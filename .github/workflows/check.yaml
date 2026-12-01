@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: "22"
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -98,7 +98,7 @@ jobs:
         with:
           node-version: "22"
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -137,7 +137,7 @@ jobs:
         with:
           node-version: "22"
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -162,7 +162,7 @@ jobs:
       - name: 📦 Install unifdef
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends unifdef
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -185,7 +185,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -230,7 +230,7 @@ jobs:
             run: npm ci
             working-directory: tools/bench/node
           - name: 🐍 Install uv
-            uses: astral-sh/setup-uv@v10.3.3
+            uses: astral-sh/setup-uv@v10.4.0
             with:
               version: latest-known
               python-version: "3.15"
@@ -263,7 +263,7 @@ jobs:
           fetch-depth: 0 # meson project() derives the version from git history
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -295,7 +295,7 @@ jobs:
           persist-credentials: false
       - name: 🐍 Install arm64 dev Python (carries the .lib meson needs)
         if: matrix.arm
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         env:
           UV_VENV_SEED: "true"
         with:
@@ -305,11 +305,11 @@ jobs:
           python-version: "3.15"
       - name: 🪟 Activate native arm64 MSVC (so meson picks cl over MinGW gcc)
         if: matrix.arm
-        uses: TheMrMilchmann/setup-msvc-dev@v4.1.0
+        uses: TheMrMilchmann/setup-msvc-dev@v4.1.1
         with:
           arch: arm64
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -338,7 +338,7 @@ jobs:
           fetch-depth: 0 # meson project() derives the version from git history
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -376,7 +376,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"

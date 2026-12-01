@@ -65,7 +65,7 @@ jobs:
       - name: 📥 Install benchmark data
         run: git submodule update --init --depth 1 tools/html5lib-python tools/bench-data/war-and-peace
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: false
           # CodSpeed diffs this run against the base commit's run, measured whenever that commit landed, so an
@@ -111,7 +111,7 @@ jobs:
             glibc.malloc.arena_max=1)
           echo "GLIBC_TUNABLES=${tunables%:}" >> "$GITHUB_ENV"
       - name: ⏱️ Run benchmarks
-        uses: CodSpeedHQ/action@v5.6.3
+        uses: CodSpeedHQ/action@v5.8.0
         env:
           # str hashes seed the dict and set probes the benchmarks walk; a fresh seed per run is a small run-to-run
           # term the CPU pins above do not cover.
