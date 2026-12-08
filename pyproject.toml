@@ -342,7 +342,7 @@ extend-exclude = [
   "tests/conformance/unicodetools",
   "tests/html5lib-tests",
   "tools/fuzz-data",
-  "tools/html5lib-python"
+  "tools/html5lib-python",
 ]  # vendored suites, not our code
 format.preview = true
 format.docstring-code-line-length = 100
@@ -438,11 +438,11 @@ src.exclude = [
   "tests/conformance/unicodetools",
   "tests/html5lib-tests",
   "tools/fuzz-data",
-  "tools/html5lib-python"
+  "tools/html5lib-python",
 ]  # vendored suites, not our code
 environment.extra-paths = [
   "tools",
-  "docs/_ext"
+  "docs/_ext",
 ]  # bench registry from tools/bench; the bench-table directive from docs/_ext
 environment.python-version = "3.15"
 

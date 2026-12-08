@@ -12,7 +12,7 @@ env_list = [
   "fix",
   "pkg_meta",
   "type",
-  "warnings"
+  "warnings",
 ]
 skip_missing_interpreters = true
 
@@ -24,7 +24,7 @@ package = "skip"  # we install an instrumented editable build ourselves below
 # no gcov on Windows, so pull it in only where the coverage gate actually runs
 deps = [
   { replace = "if", condition = "factor.win32 or factor['3.15'] or factor['3.14t'] or factor['3.15t']", then = [], else = [
-    "gcovr>=8.6"
+    "gcovr>=8.6",
   ], extend = true },
   # lxml backs the cssselect oracle and the lxml comparisons, resiliparse an encoding-detection oracle (it ships no PyPy
   # or Windows ARM64 wheel). Neither lxml.etree nor brotli, which resiliparse pulls in through fastwarc and httpx2 then
@@ -167,7 +167,7 @@ print('gcda files:', len(gcda), 'bytes:', size, 'runs per file:', sorted(set(map
   ], else = [
     "python",
     "-c",
-    "print('free-threaded parallel stress skipped (GIL build)')"
+    "print('free-threaded parallel stress skipped (GIL build)')",
   ] },
 ]
 commands_post = [
@@ -365,7 +365,7 @@ commands_pre = [
     "--config-settings=setup-args=-Dbuildtype=debug",
     # the input header's failure_pos drives the PyMem failure hook only this build defines
     "--config-settings=setup-args=-Dfuzzing=true",
-    "--config-settings=compile-args=-j2"
+    "--config-settings=compile-args=-j2",
   ],
   [
     "env",
@@ -393,7 +393,7 @@ commands = [
     "atheris_native",
     "--noconftest",
     "--basetemp={env_tmp_dir}/native",
-  ]
+  ],
 ]
 allowlist_externals = [ "env", "npm" ]
 
@@ -820,7 +820,7 @@ commands = [
   [
     "python",
     "{tox_root}{/}tools{/}generate_css_colors.py",
-    "{tox_root}{/}src{/}turbohtml{/}_c{/}data{/}css_colors.h"
+    "{tox_root}{/}src{/}turbohtml{/}_c{/}data{/}css_colors.h",
   ],
   [
     "python",
