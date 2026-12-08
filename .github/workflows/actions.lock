@@ -12,7 +12,7 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'astral-sh/setup-uv@v10.4.0'
         - 'themrmilchmann/setup-msvc-dev@v4.1.1'
-        - 'tox-dev/github-workflows@6.8.9'
+        - 'tox-dev/github-workflows@6.9.0'
     '.github/workflows/codeql.yaml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.0'
@@ -29,7 +29,7 @@ workflows:
     '.github/workflows/news.yaml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.0'
-        - 'tox-dev/github-workflows@6.8.9'
+        - 'tox-dev/github-workflows@6.9.0'
     '.github/workflows/oss-scanner.yaml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/prepare-release.yaml': []
@@ -40,7 +40,7 @@ workflows:
         - 'astral-sh/setup-uv@v10.4.0'
         - 'pypa/cibuildwheel@v4.3.5'
         - 'pypa/gh-action-pypi-publish@v1.14.3'
-        - 'tox-dev/github-workflows@6.8.9'
+        - 'tox-dev/github-workflows@6.9.0'
     '.github/workflows/scorecard.yaml': []
     '.github/workflows/upgrade-release-tools.yaml': []
 dependencies:
@@ -121,8 +121,8 @@ dependencies:
         commit: 'sha1-b01428496a7be6ea8716337c299ffccc9fadc0c8'
         owner_id: 4029915
         repo_id: 421435832
-    'tox-dev/github-workflows@6.8.9':
-        ref: '6.8.9'
-        commit: 'sha1-274e22ea0ef577fc2bd0d4b9a4ac0d96e21e049d'
+    'tox-dev/github-workflows@6.9.0':
+        ref: '6.9.0'
+        commit: 'sha1-b9f1edf8ded87a4b7cf02bf504b23b3deac0309f'
         owner_id: 20345659
         repo_id: 1426182029
