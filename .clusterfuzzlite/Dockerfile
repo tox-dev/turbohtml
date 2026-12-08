@@ -1,5 +1,5 @@
 # The image publishes only a latest tag, so the digest is the pin; Dependabot refreshes it.
-FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:555fd42d9373f7ca4b3dcc1f2f7c7e38b77c614ebe34a127967e08d83d7f6fae
+FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:14e5e4959046013b03dd824d214812310842f5850604970781c59c7bdcb4082a
 # The build tools come hash-pinned from the fuzz-build group of the release build's lock.
 COPY --from=ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 /uv /bin/
 COPY pylock.pgo.toml /tmp/pylock.pgo.toml
