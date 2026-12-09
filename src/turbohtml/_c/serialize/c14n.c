@@ -16,6 +16,7 @@
 
 #include "serialize/internal.h"
 #include "serialize/c14n_base.h"
+#include "serialize/c14n_uri.h"
 
 #include "core/work_steps.h"
 #include "dom/tree.h"
@@ -27,7 +28,6 @@
 static const char C14N_SVG[] = "http://www.w3.org/2000/svg";
 static const char C14N_MATHML[] = "http://www.w3.org/1998/Math/MathML";
 static const char C14N_XLINK[] = "http://www.w3.org/1999/xlink";
-static const char C14N_XML[] = "http://www.w3.org/XML/1998/namespace";
 
 static int c14n_1_1_inherits_xml_attribute(const char *name, Py_ssize_t len) {
     return (len == 8 && (memcmp(name + 4, "lang", 4) == 0 || memcmp(name + 4, "base", 4) == 0)) ||
@@ -151,32 +151,19 @@ static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
 /* The scope of a tree that declares a prefix (c14n_scoped.h), NULL for one that declares none. */
 typedef struct c14n_ns c14n_ns;
 
-static int c14n_ns_prefix_bound(const c14n_ns *scope, const char *prefix, Py_ssize_t len);
+typedef struct {
+    Py_ssize_t xlink, xml;
+} c14n_fixed_ranks;
 
-/* XML binds xml implicitly, and the HTML writer declares xlink on the element that uses it. Other prefixes need
-   a declaration in scope. */
-static C14N_NOINLINE int c14n_attr_unbound(const c14n_ns *scope, const char *name, Py_ssize_t name_len) {
-    const char *colon = memchr(name, ':', (size_t)name_len);
-    if (colon == NULL) {
-        return 0;
-    }
-    Py_ssize_t prefix_len = colon - name;
-    if (prefix_len == 3 && memcmp(name, "xml", 3) == 0) {
-        return 0;
-    }
-    if (prefix_len == 5 && memcmp(name, "xlink", 5) == 0) {
-        return 0;
-    }
-    return scope == NULL || !c14n_ns_prefix_bound(scope, name, prefix_len);
-}
+static c14n_fixed_ranks c14n_ns_fixed_ranks(const c14n_ns *scope);
+static Py_ssize_t c14n_ns_prefix_rank(const c14n_ns *scope, const char *name, Py_ssize_t len);
 
 /* One attribute queued for the sorted emission, resolved to the (namespace URI,
    local name) key c14n orders on and holding the qualified name and value to write. */
 typedef struct {
     const char *name;
     Py_ssize_t name_len;
-    const char *ns;
-    Py_ssize_t ns_len;
+    Py_ssize_t uri_rank;
     const char *local;
     Py_ssize_t local_len;
     const Py_UCS4 *value;
@@ -184,36 +171,39 @@ typedef struct {
     Py_ssize_t position; /* order gathered: the element's own attributes, then the nearest ancestor's first */
 } c14n_attr;
 
-/* Resolve a stored attribute name/value to its c14n sort key: an xml:/xlink: prefix
-   maps to its namespace URI and strips to the local name, everything else is in no
-   namespace and keys on the whole name. */
-static c14n_attr c14n_make_ref(const char *name, Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t value_len) {
-    c14n_attr ref = {name, name_len, "", 0, name, name_len, value, value_len, 0};
+static c14n_attr c14n_make_ref(const char *name, Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t value_len,
+                               c14n_fixed_ranks ranks) {
+    c14n_attr ref = {name, name_len, 0, name, name_len, value, value_len, 0};
     if (name_len > 4 && memcmp(name, "xml:", 4) == 0) {
-        ref.ns = C14N_XML;
-        ref.ns_len = (Py_ssize_t)sizeof(C14N_XML) - 1;
+        ref.uri_rank = ranks.xml;
         ref.local = name + 4;
         ref.local_len = name_len - 4;
     } else if (c14n_name_is_xlink(name, name_len)) {
-        ref.ns = C14N_XLINK;
-        ref.ns_len = (Py_ssize_t)sizeof(C14N_XLINK) - 1;
+        ref.uri_rank = ranks.xlink;
         ref.local = name + 6;
         ref.local_len = name_len - 6;
     }
     return ref;
 }
 
-static int c14n_key_cmp(const c14n_attr *left, const c14n_attr *right) {
-    Py_ssize_t min_ns = left->ns_len < right->ns_len ? left->ns_len : right->ns_len;
-    int order = memcmp(left->ns, right->ns, (size_t)min_ns);
-    if (order != 0) {
-        return order;
+static C14N_NOINLINE int c14n_attr_unbound(const c14n_ns *scope, c14n_attr *ref) {
+    const char *colon = memchr(ref->name, ':', (size_t)ref->name_len);
+    if (colon == NULL || ref->uri_rank != 0) {
+        return 0;
     }
-    if (left->ns_len != right->ns_len) {
-        return left->ns_len < right->ns_len ? -1 : 1;
+    Py_ssize_t prefix_len = colon - ref->name;
+    ref->uri_rank = scope == NULL ? -1 : c14n_ns_prefix_rank(scope, ref->name, prefix_len);
+    ref->local = colon + 1;
+    ref->local_len -= prefix_len + 1;
+    return ref->uri_rank < 0;
+}
+
+static int c14n_key_cmp(const c14n_attr *left, const c14n_attr *right) {
+    if (left->uri_rank != right->uri_rank) {
+        return left->uri_rank < right->uri_rank ? -1 : 1;
     }
     Py_ssize_t min_local = left->local_len < right->local_len ? left->local_len : right->local_len;
-    order = memcmp(left->local, right->local, (size_t)min_local);
+    int order = memcmp(left->local, right->local, (size_t)min_local);
     if (order != 0) {
         return order;
     }
@@ -360,6 +350,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     if (attrs == NULL) { /* GCOVR_EXCL_BR_LINE: only the heap path can fail, and OOM is unforceable */
         return;          /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    c14n_fixed_ranks ranks = scope == NULL ? (c14n_fixed_ranks){1, 2} : c14n_ns_fixed_ranks(scope);
     Py_ssize_t count = 0;
     int needs_base_fixup = 0;
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
@@ -368,10 +359,11 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
         if (c14n_name_is_nsdecl(name, name_len) || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
             continue;
         }
-        if (tree->has_prefixed_attr && c14n_attr_unbound(scope, name, name_len)) {
+        attrs[count] = c14n_make_ref(name, name_len, node->attrs[index].value, node->attrs[index].value_len, ranks);
+        if (tree->has_prefixed_attr && c14n_attr_unbound(scope, &attrs[count])) {
             continue;
         }
-        attrs[count++] = c14n_make_ref(name, name_len, node->attrs[index].value, node->attrs[index].value_len);
+        count++;
     }
     if (is_apex && !opts->exclusive) {
         Py_ssize_t own = count;
@@ -390,7 +382,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
                 if (opts->version == 1 && !c14n_1_1_inherits_xml_attribute(name, name_len)) {
                     continue;
                 }
-                attrs[count++] = c14n_make_ref(name, name_len, anc->attrs[index].value, anc->attrs[index].value_len);
+                attrs[count++] =
+                    c14n_make_ref(name, name_len, anc->attrs[index].value, anc->attrs[index].value_len, ranks);
             }
         }
         if (count > own) {

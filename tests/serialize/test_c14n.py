@@ -716,7 +716,7 @@ def test_html_c14n_renders_prefixed_declaration_where_used(
             Canonical(),
             (
                 b'<r xmlns:abc="urn:a" xmlns:hello="urn:h" xmlns:xlink="http://www.w3.org/1999/xlink"'
-                b' abc:x="1" hello:y="2" xlink:href="v"></r>'
+                b' xlink:href="v" abc:x="1" hello:y="2"></r>'
             ),
             id="reserved-and-short-or-long-prefixes",
         ),
@@ -993,6 +993,41 @@ def test_html_c14n_declares_non_ascii_prefix(prefix: str, options: Canonical) ->
     assert node.canonicalize(options) == f'<{prefix}:x xmlns:{prefix}="urn:x"></{prefix}:x>'.encode()
 
 
+@pytest.mark.parametrize(
+    "options", [pytest.param(Canonical(), id="inclusive"), pytest.param(Canonical(exclusive=True), id="exclusive")]
+)
+@pytest.mark.parametrize(
+    ("source", "attributes"),
+    [
+        pytest.param(
+            '<p xmlns:a="urn:z" xmlns:b="urn:a" a:x="1" b:y="2" z="3">',
+            b' z="3" b:y="2" a:x="1">',
+            id="namespace-uri-before-local-name",
+        ),
+        pytest.param(
+            '<p xmlns:a="urn:x" xmlns:b="urn:x" a:z="1" b:a="2">',
+            b' b:a="2" a:z="1">',
+            id="aliases-order-by-local-name",
+        ),
+        pytest.param(
+            '<div xmlns:q="urn:q"><p xmlns:q="a:q" xmlns:a="urn:a" a:b="1" xml:lang="en" xlink:x="2" q:y="3">',
+            b' q:y="3" xlink:x="2" xml:lang="en" a:b="1">',
+            id="rebound-prefix-and-implicit-namespaces",
+        ),
+        pytest.param(
+            '<div xmlns:a="urn:ā" xmlns:b="urn:ÿ"><p a:x="1" b:x="2">',
+            b' b:x="2" a:x="1">',
+            id="inherited-unicode-uri",
+        ),
+    ],
+)
+def test_html_c14n_orders_attributes_by_expanded_name(source: str, attributes: bytes, options: Canonical) -> None:
+    doc = parse(source)
+    expected = parse_xml(doc.serialize(Html(xml=True))).canonicalize(options)
+    assert attributes in expected
+    assert doc.canonicalize(options) == expected
+
+
 _SVG_ELEMENT: Final[bytes] = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
 
 
@@ -1262,8 +1297,13 @@ def test_xml_c14n_sorts_attributes_by_distinct_long_uris() -> None:
     assert parse_xml(source).canonicalize() == f"<r {declarations} {plain} {' '.join(attributes)}></r>".encode()
 
 
-def test_xml_c14n_attribute_sort_steps_grow_linearly_in_uri_length(work_steps: WorkSteps) -> None:
-    work_steps.assert_linear(lambda count: partial(parse_xml(_attributes_on_one_uri(count)).canonicalize), (500, 2000))
+@pytest.mark.parametrize("parse_markup", [pytest.param(parse, id="html"), pytest.param(parse_xml, id="xml")])
+def test_c14n_attribute_sort_steps_grow_linearly_in_uri_length(
+    parse_markup: Callable[[str], Document], work_steps: WorkSteps
+) -> None:
+    work_steps.assert_linear(
+        lambda count: partial(parse_markup(_attributes_on_one_uri(count)).canonicalize), (500, 2000)
+    )
 
 
 def test_xml_c14n_exclusive_redeclared_uri_steps_grow_linearly_in_uri_length(work_steps: WorkSteps) -> None:

@@ -1,5 +1,6 @@
 #include "core/work_steps.h"
 #include "serialize/internal.h"
+#include "serialize/c14n_uri.h"
 #include "serialize/c14n_writers.h"
 
 #include "dom/tree.h"
@@ -56,43 +57,17 @@ typedef struct {
     Py_ssize_t position; /* order gathered: the element's own attributes, then the nearest ancestor's first */
 } c14n_xml_attr;
 
-typedef struct {
-    const Py_UCS4 *uri;
-    Py_ssize_t uri_len;
-    Py_ssize_t rank; /* in code point order, equal URIs share one */
-} c14n_xml_uri;
-
 /* The declarations of long URIs in reach of the subtree, ranked by URI text. It is built at the first comparison of
    two long URIs, so a subtree without one never lists its declarations. */
 typedef struct {
     th_tree *tree;
     th_node *apex;
-    c14n_xml_uri *items; /* by address once built, for c14n_xml_uri_rank */
+    c14n_uri *items; /* by address once built, for c14n_xml_uri_rank */
     Py_ssize_t count;
     Py_ssize_t capacity;
     int built;
     int failed;
 } c14n_xml_uris;
-
-static int c14n_xml_uri_cmp_text(const void *left, const void *right) {
-    const c14n_xml_uri *first = left;
-    const c14n_xml_uri *second = right;
-    Py_ssize_t common = first->uri_len < second->uri_len ? first->uri_len : second->uri_len;
-    for (Py_ssize_t index = 0; index < common; index++) {
-        TH_WORK_STEP();
-        if (first->uri[index] != second->uri[index]) {
-            return first->uri[index] < second->uri[index] ? -1 : 1;
-        }
-    }
-    return (first->uri_len > second->uri_len) - (first->uri_len < second->uri_len);
-}
-
-/* A declaration is known by where its value is stored. */
-static int c14n_xml_uri_cmp_address(const void *left, const void *right) {
-    uintptr_t first = (uintptr_t)((const c14n_xml_uri *)left)->uri;
-    uintptr_t second = (uintptr_t)((const c14n_xml_uri *)right)->uri;
-    return (first > second) - (first < second);
-}
 
 static int c14n_xml_uris_add(c14n_xml_uris *uris, const th_node *node) {
     TH_WORK_STEP();
@@ -108,14 +83,14 @@ static int c14n_xml_uris_add(c14n_xml_uris *uris, const th_node *node) {
         }
         if (uris->count == uris->capacity) {
             Py_ssize_t capacity = uris->capacity > 0 ? 2 * uris->capacity : 16;
-            c14n_xml_uri *items = PyMem_Realloc(uris->items, (size_t)capacity * sizeof(c14n_xml_uri));
+            c14n_uri *items = PyMem_Realloc(uris->items, (size_t)capacity * sizeof(c14n_uri));
             if (items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
             }
             uris->items = items;
             uris->capacity = capacity;
         }
-        uris->items[uris->count++] = (c14n_xml_uri){attr->value, attr->value_len, 0};
+        uris->items[uris->count++] = (c14n_uri){attr->value, attr->value_len, 0};
     }
     return 0;
 }
@@ -140,13 +115,7 @@ static void c14n_xml_uris_build(c14n_xml_uris *uris) {
         uris->failed = 1;               /* GCOVR_EXCL_LINE: allocation-failure path */
         return;                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    /* a comparison reads no further than the shorter URI, which a declaration in the input paid for */
-    qsort(uris->items, (size_t)uris->count, sizeof(c14n_xml_uri), c14n_xml_uri_cmp_text);
-    for (Py_ssize_t index = 1; index < uris->count; index++) {
-        c14n_xml_uri *item = &uris->items[index];
-        item->rank = item[-1].rank + (c14n_xml_uri_cmp_text(item - 1, item) != 0);
-    }
-    qsort(uris->items, (size_t)uris->count, sizeof(c14n_xml_uri), c14n_xml_uri_cmp_address);
+    c14n_uri_sort(uris->items, uris->count);
 }
 
 /* The rank of a declared URI longer than C14N_LONG_URI. Every such declaration in reach is listed, so the search
@@ -158,17 +127,7 @@ static Py_ssize_t c14n_xml_uri_rank(c14n_xml_uris *uris, const Py_UCS4 *uri) {
     if (uris->failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return 0;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    Py_ssize_t low = 0;
-    Py_ssize_t high = uris->count;
-    while (low < high) {
-        Py_ssize_t middle = low + (high - low) / 2;
-        if ((uintptr_t)uris->items[middle].uri < (uintptr_t)uri) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    return uris->items[low].rank;
+    return c14n_uri_find(uris->items, uris->count, uri);
 }
 
 /* One distinct prefix the walk has met, in a declaration or in a name. `binding` is its innermost

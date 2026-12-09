@@ -48,6 +48,7 @@ typedef struct {
     Py_ssize_t prefix;
     const Py_UCS4 *uri;
     Py_ssize_t uri_len;
+    Py_ssize_t uri_rank;
     const th_node *owner;
     Py_ssize_t shadowed;
 } c14n_ns_decl;
@@ -64,6 +65,9 @@ struct c14n_ns {
     int exclusive;
     c14n_ns_prefix *prefixes;
     Py_ssize_t prefix_count;
+    c14n_uri *uris;
+    Py_ssize_t uri_count;
+    c14n_fixed_ranks ranks;
     c14n_ns_decl *decls;
     Py_ssize_t decls_len;
     c14n_ns_use *uses;
@@ -113,8 +117,7 @@ static Py_ssize_t c14n_ns_find(const c14n_ns *scope, const char *name, Py_ssize_
 }
 
 static int c14n_ns_same_uri(const c14n_ns_decl *left, const c14n_ns_decl *right) {
-    return left->uri_len == right->uri_len &&
-           memcmp(left->uri, right->uri, (size_t)left->uri_len * sizeof(Py_UCS4)) == 0;
+    return left->uri_rank == right->uri_rank;
 }
 
 /* Count the attributes of the apex's ancestors and subtree, which bounds the declarations, and the prefixed names the
@@ -142,6 +145,7 @@ static void c14n_ns_census(th_tree *tree, th_node *apex, Py_ssize_t *attributes,
 static void c14n_ns_end(c14n_ns *scope) {
     PyMem_Free(scope->prefixes);
     PyMem_Free(scope->decls);
+    PyMem_Free(scope->uris);
     PyMem_Free(scope->uses);
     PyMem_Free(scope->candidates);
     PyMem_Free(scope->tag_prefix);
@@ -192,6 +196,7 @@ static void c14n_ns_collect(c14n_ns *scope, th_tree *tree, th_node *apex, const 
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, ancestor->attrs[index].name_atom, &name_len);
             if (c14n_is_prefix_decl(name, name_len, &ancestor->attrs[index])) {
+                scope->uris[collected] = (c14n_uri){ancestor->attrs[index].value, ancestor->attrs[index].value_len, 0};
                 scope->prefixes[collected++] = (c14n_ns_prefix){name + 6, name_len - 6, 0, -1, -1, 0};
             }
         }
@@ -204,10 +209,19 @@ static void c14n_ns_collect(c14n_ns *scope, th_tree *tree, th_node *apex, const 
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
             if (c14n_is_prefix_decl(name, name_len, &node->attrs[index])) {
+                scope->uris[collected] = (c14n_uri){node->attrs[index].value, node->attrs[index].value_len, 0};
                 scope->prefixes[collected++] = (c14n_ns_prefix){name + 6, name_len - 6, 0, -1, -1, 0};
             }
         }
     }
+    static const Py_UCS4 xlink[] = U"http://www.w3.org/1999/xlink";
+    static const Py_UCS4 xml[] = U"http://www.w3.org/XML/1998/namespace";
+    scope->uris[collected] = (c14n_uri){xlink, (Py_ssize_t)Py_ARRAY_LENGTH(xlink) - 1, 0};
+    scope->uris[collected + 1] = (c14n_uri){xml, (Py_ssize_t)Py_ARRAY_LENGTH(xml) - 1, 0};
+    scope->uri_count = collected + 2;
+    c14n_uri_sort(scope->uris, scope->uri_count);
+    scope->ranks.xlink = 1 + c14n_uri_find(scope->uris, scope->uri_count, xlink);
+    scope->ranks.xml = 1 + c14n_uri_find(scope->uris, scope->uri_count, xml);
     qsort(scope->prefixes, (size_t)collected, sizeof(c14n_ns_prefix), c14n_ns_prefix_cmp);
     for (Py_ssize_t index = 0; index < collected; index++) {
         if (scope->prefix_count == 0 ||
@@ -221,6 +235,13 @@ static void c14n_ns_collect(c14n_ns *scope, th_tree *tree, th_node *apex, const 
         c14n_ns_prefix *prefix = &scope->prefixes[index];
         prefix->forced = opts->exclusive && c14n_scoped_listed(opts, prefix->name, prefix->name_len);
     }
+}
+
+static void c14n_ns_push(c14n_ns *scope, Py_ssize_t prefix, const th_node_attr *attr, const th_node *owner) {
+    Py_ssize_t rank = 1 + c14n_uri_find(scope->uris, scope->uri_count, attr->value);
+    scope->decls[scope->decls_len] =
+        (c14n_ns_decl){prefix, attr->value, attr->value_len, rank, owner, scope->prefixes[prefix].decl};
+    scope->prefixes[prefix].decl = scope->decls_len++;
 }
 
 /* Push the ancestors' declarations, innermost first, so the nearest binding of a prefix wins; the walk never pops
@@ -238,9 +259,7 @@ static void c14n_ns_push_ancestors(c14n_ns *scope, th_tree *tree, th_node *apex)
             }
             Py_ssize_t prefix = c14n_ns_find(scope, name + 6, name_len - 6);
             if (scope->prefixes[prefix].decl < 0) {
-                scope->decls[scope->decls_len] = (c14n_ns_decl){prefix, ancestor->attrs[index].value,
-                                                                ancestor->attrs[index].value_len, ancestor, -1};
-                scope->prefixes[prefix].decl = scope->decls_len++;
+                c14n_ns_push(scope, prefix, &ancestor->attrs[index], ancestor);
             }
         }
     }
@@ -261,11 +280,13 @@ static int c14n_ns_begin(c14n_ns *scope, th_tree *tree, th_node *apex, const th_
     scope->tag_prefix_cap = 0;
     scope->copied = 0;
     scope->prefixes = PyMem_Malloc((size_t)(attributes + 1) * sizeof(c14n_ns_prefix));
+    scope->uris = PyMem_Malloc((size_t)(attributes + 2) * sizeof(c14n_uri));
     scope->decls = PyMem_Malloc((size_t)(attributes + 1) * sizeof(c14n_ns_decl));
     scope->uses = PyMem_Malloc((size_t)(names + 1) * sizeof(c14n_ns_use));
     scope->candidates = PyMem_Malloc((size_t)(attributes + names + 2) * sizeof(Py_ssize_t));
     /* GCOVR_EXCL_START: allocation failure cannot be forced from a test */
-    if (scope->prefixes == NULL || scope->decls == NULL || scope->uses == NULL || scope->candidates == NULL) {
+    if (scope->prefixes == NULL || scope->uris == NULL || scope->decls == NULL || scope->uses == NULL ||
+        scope->candidates == NULL) {
         c14n_ns_end(scope);
         PyErr_NoMemory();
         return -1;
@@ -276,9 +297,18 @@ static int c14n_ns_begin(c14n_ns *scope, th_tree *tree, th_node *apex, const th_
     return 0;
 }
 
-static int c14n_ns_prefix_bound(const c14n_ns *scope, const char *prefix, Py_ssize_t len) {
+static c14n_fixed_ranks c14n_ns_fixed_ranks(const c14n_ns *scope) {
+    return scope->ranks;
+}
+
+static Py_ssize_t c14n_ns_binding(const c14n_ns *scope, const char *prefix, Py_ssize_t len) {
     Py_ssize_t found = c14n_ns_find(scope, prefix, len);
-    return found >= 0 && scope->prefixes[found].decl >= 0;
+    return found < 0 ? -1 : scope->prefixes[found].decl;
+}
+
+static Py_ssize_t c14n_ns_prefix_rank(const c14n_ns *scope, const char *prefix, Py_ssize_t len) {
+    Py_ssize_t decl = c14n_ns_binding(scope, prefix, len);
+    return decl < 0 ? -1 : scope->decls[decl].uri_rank;
 }
 
 /* Whether node's tag name, one with a prefix only a declaration binds, has a prefix nothing binds: neither node nor the
@@ -298,7 +328,7 @@ static int c14n_ns_tag_unbound(c14n_ns *scope, const th_node *node) {
             return 0;
         }
     }
-    return !c14n_ns_prefix_bound(scope, scope->tag_prefix, bytes);
+    return c14n_ns_binding(scope, scope->tag_prefix, bytes) < 0;
 }
 
 /* c14n_xlink_in_scope for the apex's parent in a tree that declares a prefix: an ancestor whose tag name has such a
@@ -370,9 +400,7 @@ static void c14n_ns_declare(c14n_ns *scope, const th_node *node) {
             continue;
         }
         Py_ssize_t prefix = c14n_ns_find(scope, name + 6, name_len - 6);
-        scope->decls[scope->decls_len] = (c14n_ns_decl){prefix, node->attrs[index].value, node->attrs[index].value_len,
-                                                        node, scope->prefixes[prefix].decl};
-        scope->prefixes[prefix].decl = scope->decls_len++;
+        c14n_ns_push(scope, prefix, &node->attrs[index], node);
     }
 }
 
