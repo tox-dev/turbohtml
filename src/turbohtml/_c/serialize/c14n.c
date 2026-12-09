@@ -121,9 +121,11 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node) {
             return 1;
         }
     }
-    /* a code point compare: decoding the prefix for every element showed in the canonicalize-deep benchmark */
+    /* a code point compare: decoding the prefix for every element showed in the canonicalize-deep benchmark; a tag
+       XML cannot spell is left out of the output, so it binds nothing */
     static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k', ':'};
-    return node->text_len > 6 && memcmp(node->text, XLINK_PREFIX, sizeof(XLINK_PREFIX)) == 0;
+    return node->text_len > 6 && memcmp(node->text, XLINK_PREFIX, sizeof(XLINK_PREFIX)) == 0 &&
+           th_xml_element_name_wellformed(node->text, node->text_len);
 }
 
 /* Whether the xlink prefix is in scope at node: bound by node or any ancestor. */
@@ -308,7 +310,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     } else {
         render_xlink = has_xlink && *xlink_binding == NULL;
     }
-    if (has_xlink && *xlink_binding == NULL) {
+    /* an exclusive apex can render a forced prefix it does not use itself, and its descendants inherit that */
+    if (render_xlink && *xlink_binding == NULL) {
         *xlink_binding = node;
     }
     if (render_xlink) {

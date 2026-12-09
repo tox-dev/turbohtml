@@ -66,10 +66,10 @@ segments when the result has no absolute base. Both rules can change the apex's 
 turbohtml parses HTML, not arbitrary namespaced XML, so the namespace axis it canonicalizes is the one the WHATWG tree
 carries: HTML elements are in no namespace, SVG and MathML carry their default namespace, and an ``xlink:`` tag or
 attribute name binds the xlink prefix on the element that uses it. That is exactly the infoset the
-:class:`~turbohtml.Html` ``xml=True`` serialization emits, so canonicalizing a tree and canonicalizing a reparse of its
-XML serialization agree. An ``xmlns:foo`` binding on an HTML element is rendered where a name in the subtree uses
-``foo``, as it is for a parsed XML tree; a binding nothing in the subtree uses is dropped unless
-``inclusive_ns_prefixes`` lists its prefix, and a relative namespace URI in a rendered binding raises
+:class:`~turbohtml.Html` ``xml=True`` serialization emits, so with the default options canonicalizing a tree and
+canonicalizing a reparse of its XML serialization agree. An ``xmlns:foo`` binding on an HTML element is rendered where a
+name in the subtree uses ``foo``, as it is for a parsed XML tree; a binding nothing in the subtree uses is dropped
+unless ``inclusive_ns_prefixes`` lists its prefix, and a relative namespace URI in a rendered binding raises
 :class:`ValueError`. An ``xmlns`` attribute does not change an HTML element's namespace.
 
 ***********************
