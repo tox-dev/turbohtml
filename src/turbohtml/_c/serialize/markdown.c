@@ -2846,6 +2846,10 @@ static void md_emit_html_attribute(sbuf *out, const Py_UCS4 *value, Py_ssize_t l
         case '\f':
             sbuf_puts(out, "&#12;");
             break;
+        case '|':
+            /* the row splits into cells before the raw HTML is parsed, and that split drops the backslash */
+            sbuf_puts(out, in_cell ? "\\|" : "|");
+            break;
         case ' ':
             if (in_cell) {
                 sbuf_puts(out, "&#32;");
