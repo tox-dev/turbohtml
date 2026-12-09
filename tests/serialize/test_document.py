@@ -321,6 +321,8 @@ def test_document_html_round_trips() -> None:
         pytest.param("<div><template><b>x</b></template></div>", id="non-empty-template"),
         pytest.param("<div>\x08</div>", id="only-invalid-text"),
         pytest.param("<svg xlink:href=a>", id="injected-namespace-declarations"),
+        pytest.param("<svg><xlink:m>", id="xlink-prefixed-svg-element"),
+        pytest.param("<math><xlink:i>", id="xlink-prefixed-mathml-element"),
     ],
 )
 def test_xml_serialization_re_reads_unchanged(source: str) -> None:

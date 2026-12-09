@@ -1538,15 +1538,8 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
                                                : " xmlns=\"http://www.w3.org/1998/Math/MathML\"");
         emitted.default_ns = 1;
     }
-    th_xml_xlink_walk *walk = opts->xml_xlink;
-    if (node->attr_count == 0) {
-        if (walk != NULL && walk->last != NULL) {
-            ser_xml_xlink_inherited(tree, node, walk);
-        }
-        ser_xml_copied_ns_decls(out, tree, node, emitted, 0, opts, unwrapped, parent);
-        return emitted;
-    }
-    int has_xlink_attr = 0;
+    /* HTML trees keep an xlink: tag name as a local name, so the tag needs the binding like an attribute does. */
+    int uses_xlink = ser_xml_qname_uses(node->text, node->text_len, "xlink", 5);
     int has_xlink_decl = 0;
     for (Py_ssize_t position = 0; position < node->attr_count; position++) {
         Py_ssize_t name_len;
@@ -1555,16 +1548,17 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
             ser_xml_ns_binding_valid(name, name_len, node->attrs[position].value, node->attrs[position].value_len)) {
             has_xlink_decl = 1;
         } else if (name_len >= 6 && memcmp(name, "xlink:", 6) == 0) {
-            has_xlink_attr = 1;
+            uses_xlink = 1;
         }
     }
+    th_xml_xlink_walk *walk = opts->xml_xlink;
     /* Once a tag has asked, every later one keeps the walk's place, whether or not it asks itself. */
-    if (walk != NULL && (walk->last != NULL || (has_xlink_attr && !has_xlink_decl)) &&
+    if (walk != NULL && (walk->last != NULL || (uses_xlink && !has_xlink_decl)) &&
         ser_xml_xlink_inherited(tree, node, walk)) {
         has_xlink_decl = 1;
     }
     /* A local binding is written with attributes; an XML ancestor already binds the prefix. */
-    int injected_xlink = has_xlink_attr && !has_xlink_decl;
+    int injected_xlink = uses_xlink && !has_xlink_decl;
     if (injected_xlink) {
         sbuf_puts(out, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
