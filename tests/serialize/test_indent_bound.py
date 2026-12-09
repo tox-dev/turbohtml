@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Final, Literal
 import pytest
 from markdown_it import MarkdownIt
 
-from turbohtml import Html, Indent, Markdown, Minify, PlainText, parse, parse_xml
+from turbohtml import Canonical, Html, Indent, Markdown, Minify, PlainText, parse, parse_xml
 from turbohtml.clean import OnDisallowed, Policy, minify, sanitize
 
 if TYPE_CHECKING:
@@ -308,6 +308,16 @@ def test_prefix_declared_clone_keeps_its_value_once_its_source_is_removed() -> N
 def test_html_clone_namespace_declarations_share_the_attribute_budget() -> None:
     document = parse(f"<p><a xmlns:y=urn:{_WIDE_TARGET} href=/u>one<p>two<p>three")
     assert document.canonicalize() == parse_xml(document.serialize(Html(xml=True))).canonicalize()
+
+
+@pytest.mark.parametrize(
+    "options", [pytest.param(Canonical(), id="inclusive"), pytest.param(Canonical(exclusive=True), id="exclusive")]
+)
+def test_refused_clone_leaves_its_descendants_without_its_namespace(options: Canonical) -> None:
+    document = parse(f"<p><a xmlns:y=urn:y xlink:href=u title={_WIDE_TARGET}>one<p>two<p>three<y:e><b y:a=v>x</b>")
+    canonical = document.canonicalize(options)
+    assert canonical.endswith(b">three<b>x</b></a></p></body></html>")
+    assert canonical == parse_xml(document.serialize(Html(xml=True))).canonicalize(options)
 
 
 def test_prefix_declared_clone_past_the_budget_writes_none_of_its_start_tag() -> None:

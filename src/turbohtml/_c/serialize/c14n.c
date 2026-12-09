@@ -316,6 +316,7 @@ static Py_ssize_t c14n_tag_prefix_len(const th_node *node) {
 
 static Py_ssize_t c14n_ns_cost(const c14n_ns *scope, Py_ssize_t count);
 static int c14n_ns_put(sbuf *out, c14n_ns *scope, const th_node *node, Py_ssize_t count, int render_xlink);
+static void c14n_ns_leave(c14n_ns *scope, const th_node *node);
 
 static void c14n_put_xlink_decl(sbuf *out) {
     sbuf_puts(out, " xmlns:xlink=\"");
@@ -346,13 +347,6 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     }
     node->c14n_default_ns = default_ns;
 
-    /* an apex renders the binding it inherits, which the walk sets above it when the apex must render it */
-    int has_xlink = c14n_has_xlink(tree, node, opts->exclusive && !opts->xlink_forced);
-    int render_xlink = is_apex ? has_xlink || *xlink_binding != NULL : has_xlink && *xlink_binding == NULL;
-    /* an exclusive apex can render a forced prefix it does not use itself, and its descendants inherit that */
-    if (render_xlink && *xlink_binding == NULL) {
-        *xlink_binding = node;
-    }
     Py_ssize_t capacity = node->attr_count;
     if (is_apex && !opts->exclusive) {
         for (const th_node *anc = node->parent; anc != NULL; anc = anc->parent) {
@@ -437,6 +431,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
             attrs[prev + 1] = key;
         }
     }
+    int visible_only = opts->exclusive && !opts->xlink_forced;
+    int has_xlink = c14n_has_xlink(tree, node, visible_only);
     Py_ssize_t clone_start = ser_clone_start(out, node);
     if (clone_start >= 0) {
         Py_ssize_t cost = scope == NULL ? 0 : c14n_ns_cost(scope, ns_count);
@@ -446,7 +442,17 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
         if (!ser_clone_admit(out, clone_start, node, cost)) {
             count = 0;
             ns_count = 0;
+            if (scope != NULL) {
+                c14n_ns_leave(scope, node);
+            }
+            if (visible_only) {
+                has_xlink = ser_xml_qname_uses(node->text, node->text_len, "xlink", 5);
+            }
         }
+    }
+    int render_xlink = is_apex ? has_xlink || *xlink_binding != NULL : has_xlink && *xlink_binding == NULL;
+    if (render_xlink && *xlink_binding == NULL) {
+        *xlink_binding = node;
     }
     if (scope != NULL) {
         if (c14n_ns_put(out, scope, node, ns_count, render_xlink) < 0) {
