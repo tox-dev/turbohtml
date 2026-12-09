@@ -2561,6 +2561,27 @@ def test_tables(html: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("html", "selector", "expected"),
+    [
+        pytest.param(
+            '<table><td><img src="a.png" alt="a  b|c">',
+            "table th img",
+            [{"src": "a.png", "alt": "a  b|c"}],
+            id="cell-alt-space-run",
+        ),
+        pytest.param(
+            '<table><td><img src="|\n">', "table th img", [{"src": "|\n", "alt": ""}], id="cell-src-line-break"
+        ),
+        pytest.param('<p><img src="|\n">', "img", [{"src": "|\n", "alt": ""}], id="outside-cell"),
+    ],
+)
+def test_pipe_in_raw_html_image_attribute_survives_the_round_trip(
+    html: str, selector: str, expected: list[dict[str, str]]
+) -> None:
+    assert [dict(image.attrs) for image in parse_fragment(_render(md(html))).select(selector)] == expected
+
+
+@pytest.mark.parametrize(
     ("html", "expected"),
     [
         pytest.param("<table><td><table><!-", "| <table></table> |\n| --- |", id="table-dash-comment-at-eof"),
