@@ -121,17 +121,17 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node) {
             return 1;
         }
     }
-    /* a code point compare: decoding the prefix for every element showed in the canonicalize-deep benchmark; a tag
-       XML cannot spell is left out of the output, so it binds nothing */
+    /* a code point compare: decoding the prefix for every element showed in the canonicalize-deep benchmark */
     static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k', ':'};
-    return node->text_len > 6 && memcmp(node->text, XLINK_PREFIX, sizeof(XLINK_PREFIX)) == 0 &&
-           th_xml_element_name_wellformed(node->text, node->text_len);
+    return node->text_len > 6 && memcmp(node->text, XLINK_PREFIX, sizeof(XLINK_PREFIX)) == 0;
 }
 
-/* Whether the xlink prefix is in scope at node: bound by node or any ancestor. */
+/* Whether the xlink prefix is in scope at node: bound by node or any ancestor. An ancestor whose name XML cannot spell
+   is left out of the output, so it binds nothing. */
 static int c14n_xlink_in_scope(th_tree *tree, const th_node *node) {
     for (const th_node *scan = node; scan != NULL; scan = scan->parent) {
-        if (c14n_has_xlink(tree, scan)) {
+        if (c14n_has_xlink(tree, scan) &&
+            (scan->atom != TH_TAG_UNKNOWN || th_xml_element_name_wellformed(scan->text, scan->text_len))) {
             return 1;
         }
     }

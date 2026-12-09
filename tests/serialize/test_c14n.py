@@ -862,14 +862,25 @@ def test_xlink_prefixed_element_matches_reparsed_xml_serialization(source: str) 
 
 
 @pytest.mark.parametrize(
-    "options",
+    ("markup", "options"),
     [
-        pytest.param(Canonical(), id="inclusive"),
-        pytest.param(Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",)), id="exclusive-forced-xlink"),
+        pytest.param("<svg><xlink:a:b><g>", Canonical(), id="tag-inclusive"),
+        pytest.param(
+            "<svg><xlink:a:b><g>",
+            Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",)),
+            id="tag-exclusive-forced-xlink",
+        ),
+        pytest.param('<svg><xlink:a:b xlink:href="q"><g>', Canonical(), id="attribute-inclusive"),
     ],
 )
-def test_left_out_xlink_tag_binds_nothing(options: Canonical) -> None:
-    assert _one("<svg><xlink:a:b><g>", "g").canonicalize(options) == b'<g xmlns="http://www.w3.org/2000/svg"></g>'
+def test_left_out_xlink_tag_binds_nothing(markup: str, options: Canonical) -> None:
+    assert _one(markup, "g").canonicalize(options) == b'<g xmlns="http://www.w3.org/2000/svg"></g>'
+
+
+def test_written_xlink_tag_binds_subtree() -> None:
+    assert _one("<svg><xlink:m><g>", "g").canonicalize() == (
+        b'<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"></g>'
+    )
 
 
 def test_exclusive_forced_xlink_on_apex_covers_tag_child() -> None:
