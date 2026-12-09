@@ -871,6 +871,7 @@ def test_code(html: str, expected: str) -> None:
         pytest.param(
             "<del><del><del>x</del></del></del>", "<del><del><del>x</del></del></del>", id="strike-nested-deep"
         ),
+        pytest.param("<s><b>x</b></s>", "~~**x**~~", id="strike-around-strong"),
         pytest.param("<p><del>a</del><del>b</del></p>", "~~a~~<del>b</del>", id="strike-adjacent"),
         pytest.param("<p><code>a</code><code>b</code></p>", "`a`<code>b</code>", id="code-adjacent"),
         pytest.param(
@@ -2558,6 +2559,27 @@ def test_quote_around_a_block_opens_a_line_only_for_a_mark_it_writes(html: str, 
 )
 def test_tables(html: str, expected: str) -> None:
     assert md(html) == expected
+
+
+@pytest.mark.parametrize(
+    ("html", "selector", "expected"),
+    [
+        pytest.param(
+            '<table><td><img src="a.png" alt="a  b|c">',
+            "table th img",
+            [{"src": "a.png", "alt": "a  b|c"}],
+            id="cell-alt-space-run",
+        ),
+        pytest.param(
+            '<table><td><img src="|\n">', "table th img", [{"src": "|\n", "alt": ""}], id="cell-src-line-break"
+        ),
+        pytest.param('<p><img src="|\n">', "img", [{"src": "|\n", "alt": ""}], id="outside-cell"),
+    ],
+)
+def test_pipe_in_raw_html_image_attribute_survives_the_round_trip(
+    html: str, selector: str, expected: list[dict[str, str]]
+) -> None:
+    assert [dict(image.attrs) for image in parse_fragment(_render(md(html))).select(selector)] == expected
 
 
 @pytest.mark.parametrize(
