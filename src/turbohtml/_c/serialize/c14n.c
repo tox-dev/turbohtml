@@ -110,14 +110,15 @@ static int c14n_name_is_xlink(const char *name, Py_ssize_t len) {
 /* Whether an element's tag name or any of its attribute names is xlink:-prefixed, which is
    what binds the xlink prefix on it in turbohtml's infoset. A non-element (a document or
    content ancestor on the scope walk) binds nothing. */
-static int c14n_has_xlink(th_tree *tree, const th_node *node) {
+static int c14n_has_xlink(th_tree *tree, const th_node *node, int visible_only) {
     if (node->type != TH_NODE_ELEMENT) {
         return 0;
     }
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
-        if (c14n_name_is_xlink(name, name_len)) {
+        if (name_len >= 6 && memcmp(name, "xlink:", 6) == 0 &&
+            (!visible_only || ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom))) {
             return 1;
         }
     }
@@ -131,19 +132,11 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node) {
    the walk's own checks write it in. */
 static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
     for (th_node *scan = node; scan != NULL; scan = scan->parent) {
-        if (c14n_has_xlink(tree, scan) && (scan->atom != TH_TAG_UNKNOWN || ser_xml_element_name_wellformed(scan))) {
+        if (c14n_has_xlink(tree, scan, 0) && (scan->atom != TH_TAG_UNKNOWN || ser_xml_element_name_wellformed(scan))) {
             return 1;
         }
     }
     return 0;
-}
-
-static int c14n_prefix_forced(const th_c14n_opts *opts, const char *prefix) {
-    int forced = 0;
-    for (Py_ssize_t index = 0; index < opts->inclusive_count && !forced; index++) {
-        forced = strcmp(opts->inclusive[index], prefix) == 0;
-    }
-    return forced;
 }
 
 /* One attribute queued for the sorted emission, resolved to the (namespace URI,
@@ -299,11 +292,11 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
         sbuf_putc(out, '"');
     }
 
-    int has_xlink = c14n_has_xlink(tree, node);
+    int has_xlink = c14n_has_xlink(tree, node, opts->exclusive && !opts->xlink_forced);
     int render_xlink;
     if (is_apex) {
         if (opts->exclusive) {
-            render_xlink = has_xlink || (c14n_prefix_forced(opts, "xlink") && c14n_xlink_in_scope(tree, node));
+            render_xlink = has_xlink || (opts->xlink_forced && c14n_xlink_in_scope(tree, node));
         } else {
             render_xlink = has_xlink || *xlink_binding != NULL;
         }
@@ -338,7 +331,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
-        if (c14n_name_is_nsdecl(name, name_len)) {
+        if (c14n_name_is_nsdecl(name, name_len) || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
             continue;
         }
         attrs[count++] = c14n_make_ref(name, name_len, node->attrs[index].value, node->attrs[index].value_len);
@@ -353,7 +346,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
                 Py_ssize_t name_len;
                 const char *name = th_attr_name(tree, anc->attrs[index].name_atom, &name_len);
                 needs_base_fixup |= name_len == 8 && memcmp(name, "xml:base", 8) == 0;
-                if (name_len <= 4 || memcmp(name, "xml:", 4) != 0) {
+                if (name_len <= 4 || memcmp(name, "xml:", 4) != 0 ||
+                    !ser_xml_attr_name_wellformed(tree, anc->attrs[index].name_atom)) {
                     continue;
                 }
                 if (opts->version == 1 && !c14n_1_1_inherits_xml_attribute(name, name_len)) {

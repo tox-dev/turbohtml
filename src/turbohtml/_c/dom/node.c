@@ -3109,6 +3109,7 @@ static int parse_canonical_spec(PyObject *spec, th_c14n_opts *opts, const char *
             PyMem_Free(names);      /* GCOVR_EXCL_LINE: encode-failure path */
             return -1;              /* GCOVR_EXCL_LINE: encode-failure path */
         }
+        opts->xlink_forced |= strcmp(names[index], "xlink") == 0;
     }
     opts->inclusive = names;
     opts->inclusive_count = count;
@@ -3124,7 +3125,7 @@ static Py_NO_INLINE PyObject *canonicalize_failed(void) {
 }
 
 static PyObject *node_canonicalize_from_spec(PyObject *self, PyObject *spec) {
-    th_c14n_opts opts = {0, 0, 0, NULL, 0};
+    th_c14n_opts opts = {0};
     const char **inclusive_utf8;
     /* parse_canonical_spec fails only on the excluded allocation/encode paths */
     if (parse_canonical_spec(spec, &opts, &inclusive_utf8) < 0) { /* GCOVR_EXCL_BR_LINE */

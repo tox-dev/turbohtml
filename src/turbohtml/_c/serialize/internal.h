@@ -1613,6 +1613,19 @@ static inline int xml_attr_name_writable(const char *name, Py_ssize_t name_len, 
     return 1;
 }
 
+/* Interned names are immutable. Check each dynamic name once even when many elements share it. */
+static inline int ser_xml_attr_name_wellformed(th_tree *tree, uint32_t atom) {
+    if (atom < TH_ATTR__DYNAMIC_BASE) {
+        return 1;
+    }
+    th_attr_record *record = &tree->attr_recs[atom - TH_ATTR__DYNAMIC_BASE];
+    if (record->xml_name_wellformed == 0) {
+        record->xml_name_wellformed =
+            xml_attr_name_writable(record->name, record->name_len, (xml_ns_emitted){0}) ? 1 : 2;
+    }
+    return record->xml_name_wellformed == 1;
+}
+
 /* Whether CommonMark reads an attribute name inside raw HTML: an ASCII
    [A-Za-z_:][A-Za-z0-9_.:-]* (spec 6.6), the same classes as an ASCII XML Name. */
 static inline int commonmark_attr_name_valid(const char *name, Py_ssize_t name_len) {

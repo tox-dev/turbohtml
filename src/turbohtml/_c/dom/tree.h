@@ -1135,6 +1135,7 @@ typedef struct {
     int with_comments;
     const char *const *inclusive;
     Py_ssize_t inclusive_count;
+    int xlink_forced;
 } th_c14n_opts;
 
 /* Canonicalize node and its complete subtree to Canonical XML under opts, as a

@@ -451,7 +451,7 @@ static int c14n_xml_scope_uses(c14n_xml_scope *scope, th_tree *tree, const th_no
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         for (Py_ssize_t offset = 1; offset < name_len; offset++) {
-            if (name[offset] != ':') {
+            if (name[offset] != ':' || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
                 continue;
             }
             if (c14n_xml_scope_use(scope, node, name, offset, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -732,7 +732,7 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
-        if (!c14n_name_is_nsdecl(name, name_len)) {
+        if (!c14n_name_is_nsdecl(name, name_len) && ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
             attrs[count] = c14n_xml_make_attr(name, name_len, node->attrs[index].value, node->attrs[index].value_len,
                                               scope, count);
             count++;
@@ -750,6 +750,7 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
                 const char *name = th_attr_name(tree, ancestor->attrs[index].name_atom, &name_len);
                 needs_base_fixup |= name_len == 8 && memcmp(name, "xml:base", 8) == 0;
                 if (name_len <= 4 || memcmp(name, "xml:", 4) != 0 ||
+                    !ser_xml_attr_name_wellformed(tree, ancestor->attrs[index].name_atom) ||
                     (opts->version == 1 && !c14n_xml_1_1_inherits_xml_attribute(name, name_len))) {
                     continue;
                 }

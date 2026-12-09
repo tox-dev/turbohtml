@@ -284,7 +284,7 @@ static int c14n_ns_mark_uses(c14n_ns *scope, th_tree *tree, th_node *apex) {
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
             Py_ssize_t prefix_len = c14n_attr_prefix_len(name, name_len);
-            if (prefix_len > 0) {
+            if (prefix_len > 0 && ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
                 c14n_ns_mark_used(scope, name, prefix_len);
             }
         }
@@ -384,7 +384,7 @@ static Py_ssize_t c14n_ns_enter(c14n_ns *scope, const th_node *node, int is_apex
             Py_ssize_t name_len;
             const char *name = th_attr_name(scope->tree, node->attrs[index].name_atom, &name_len);
             Py_ssize_t prefix_len = c14n_attr_prefix_len(name, name_len);
-            if (prefix_len > 0) {
+            if (prefix_len > 0 && ser_xml_attr_name_wellformed(scope->tree, node->attrs[index].name_atom)) {
                 c14n_ns_use_name(scope, node, name, prefix_len, use_mark);
             }
         }

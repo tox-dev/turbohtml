@@ -239,6 +239,47 @@ def test_attribute_value_drops_characters_xml_cannot_hold(
     ET.fromstring(out)  # ruff:ignore[suspicious-xml-element-tree-usage]  # our own canonical output, parsed to assert it is well-formed
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param(Canonical(), id="inclusive"),
+        pytest.param(Canonical(version="1.1"), id="1.1"),
+        pytest.param(Canonical(exclusive=True), id="exclusive"),
+        pytest.param(Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",)), id="forced-xlink"),
+    ],
+)
+def test_html_canonicalize_drops_invalid_attribute_names(options: Canonical) -> None:
+    document = parse('<p xml:a:b="bad" xml:lang="en"><b 1="w" xml:="w" xlink:a:b="v" title="yes">t</b>')
+    apex = document.select("b")[0]
+    reparsed = parse_xml(document.serialize(Html(xml=True))).select("b")[0]
+    assert apex.canonicalize(options) == reparsed.canonicalize(options)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [pytest.param(Canonical(), id="inclusive"), pytest.param(Canonical(exclusive=True), id="exclusive")],
+)
+def test_html_canonicalize_drops_invalid_use_of_declared_prefix(options: Canonical) -> None:
+    node = _one('<p xmlns:q="urn:q" q:a:b="x" lang="en">t</p>', "p")
+    assert node.canonicalize(options) == b'<p lang="en">t</p>'
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param(Canonical(), b'<b xmlns:q="urn:q" xml:lang="en">t</b>', id="inclusive"),
+        pytest.param(Canonical(exclusive=True), b"<b>t</b>", id="exclusive"),
+    ],
+)
+def test_xml_canonicalize_drops_assigned_invalid_attribute_names(options: Canonical, expected: bytes) -> None:
+    document = parse_xml('<p xmlns:q="urn:q" xml:lang="en"><b>t</b></p>')
+    document.select("p")[0].attrs["xml:a:b"] = "bad"
+    apex = document.select("b")[0]
+    apex.attrs["q:a:b"] = "bad"
+    apex.attrs["1"] = "bad"
+    assert apex.canonicalize(options) == expected
+
+
 def test_processing_instruction_with_data() -> None:
     assert Element("a", children=[ProcessingInstruction("pi", "d a")]).canonicalize() == b"<a><?pi d a?></a>"
 
