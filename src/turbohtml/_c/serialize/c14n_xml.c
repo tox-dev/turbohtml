@@ -21,8 +21,7 @@ static int c14n_xml_1_1_inherits_xml_attribute(const char *name, Py_ssize_t len)
 
 static int c14n_prefix_forced(const th_c14n_opts *opts, const char *prefix, Py_ssize_t prefix_len) {
     if (prefix_len == 0) {
-        prefix = "#default";
-        prefix_len = 8;
+        return opts->default_forced;
     }
     int forced = 0;
     for (Py_ssize_t index = 0; index < opts->inclusive_count && !forced; index++) {

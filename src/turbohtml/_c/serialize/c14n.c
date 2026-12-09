@@ -301,8 +301,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
 
     uint8_t default_ns = node->ns;
     if (default_ns != parent_ns) {
-        if (opts->exclusive && node->atom == TH_TAG_UNKNOWN && c14n_tag_prefix_len(node) > 0 &&
-            !c14n_prefix_forced(opts, "#default")) {
+        if (opts->exclusive && !opts->default_forced && node->atom == TH_TAG_UNKNOWN && c14n_tag_prefix_len(node) > 0) {
             default_ns = parent_ns;
         } else {
             sbuf_puts(out, " xmlns=\"");

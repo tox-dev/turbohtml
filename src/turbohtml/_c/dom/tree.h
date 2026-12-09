@@ -1134,6 +1134,7 @@ Py_UCS4 *th_node_minify(th_tree *tree, th_node *node, const th_minify_opts *mini
    InclusiveNamespaces prefix list (NULL / 0 count when unused). */
 typedef struct {
     int version;
+    int default_forced;
     int exclusive;
     int with_comments;
     const char *const *inclusive;
