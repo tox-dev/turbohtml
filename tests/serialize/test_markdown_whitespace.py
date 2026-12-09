@@ -162,6 +162,9 @@ def test_cell_link_title_space_run_reads_back(title: str) -> None:
     [
         pytest.param("<pre> z </pre>", "minimal", "| `  z  ` |\n| --- |", id="edge-spaces"),
         pytest.param("<pre>a  b</pre>", "minimal", "| `a  b` |\n| --- |", id="inner-space-run"),
+        pytest.param(
+            "<code>a</code><code>b  c</code>", "minimal", "| `a`<code>b  c</code> |\n| --- |", id="adjacent-code"
+        ),
         pytest.param("a<pre>   </pre>", "minimal", "| a `   ` |\n| --- |", id="only-spaces"),
         pytest.param("<pre>a `` b  c</pre>", "minimal", "| ```a `` b  c``` |\n| --- |", id="shorter-run-inside"),
         pytest.param("<pre>`  ```</pre>", "minimal", "| ```` `  ``` ```` |\n| --- |", id="runs-of-both-lengths"),
