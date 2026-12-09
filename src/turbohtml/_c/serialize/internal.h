@@ -1651,12 +1651,12 @@ static inline int ser_xml_attr_name_wellformed(th_tree *tree, uint32_t atom) {
     if (atom < TH_ATTR__DYNAMIC_BASE) {
         return 1;
     }
-    th_attr_record *record = &tree->attr_recs[atom - TH_ATTR__DYNAMIC_BASE];
-    if (record->xml_name_wellformed == 0) {
-        record->xml_name_wellformed =
-            xml_attr_name_writable(record->name, record->name_len, (xml_ns_emitted){0}) ? 1 : 2;
+    const th_attr_record *record = &tree->attr_recs[atom - TH_ATTR__DYNAMIC_BASE];
+    char *validity = record->name - 1;
+    if (*validity == 0) {
+        *validity = xml_attr_name_writable(record->name, record->name_len, (xml_ns_emitted){0}) ? 1 : 2;
     }
-    return record->xml_name_wellformed == 1;
+    return *validity == 1;
 }
 
 /* Whether CommonMark reads an attribute name inside raw HTML: an ASCII

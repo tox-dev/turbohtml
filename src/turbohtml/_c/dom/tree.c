@@ -198,14 +198,15 @@ TH_NOINLINE uint32_t intern_attr_insert(th_tree *tree, const char *bytes, Py_ssi
     if (attr_table_reserve(tree) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return TH_ATTR_UNKNOWN;         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    char *stored = arena_alloc(tree, len + 1);
+    char *stored = arena_alloc(tree, len + 2);
     if (stored == NULL) {       /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return TH_ATTR_UNKNOWN; /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    memcpy(stored, bytes, (size_t)len);
-    stored[len] = '\0';
+    stored[0] = 0;
+    memcpy(stored + 1, bytes, (size_t)len);
+    stored[len + 1] = '\0';
     uint32_t index = tree->attr_rec_count++;
-    tree->attr_recs[index] = (th_attr_record){stored, (uint32_t)len, hash, 0};
+    tree->attr_recs[index] = (th_attr_record){stored + 1, (uint32_t)len, hash};
     uint32_t mask = tree->attr_slot_mask;
     uint32_t probe = hash & mask;
     while (tree->attr_slots[probe] != 0) {

@@ -56,13 +56,12 @@ typedef struct arena_block {
     char data[];
 } arena_block;
 
-/* One interned dynamic attribute name (a name outside the static attr_atom.h
-   table). The bytes are arena-owned UTF-8, NUL-terminated. */
+/* Keep the XML validity byte just before each NUL-terminated UTF-8 name in the arena,
+   so the lookup table still fits four records per 64-byte cache line on 64-bit systems. */
 typedef struct {
-    const char *name;
+    char *name;
     uint32_t name_len;
     uint32_t hash;
-    uint8_t xml_name_wellformed;
 } th_attr_record;
 
 /* One host<->shadow-root link recorded by attach_shadow. A shadow root is off the
