@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Final
+from typing import Final, Literal
 
 import pytest
 from markdown_it import MarkdownIt
@@ -151,6 +151,35 @@ def test_css_whitespace_table_cell(attributes: str, expected: str) -> None:
 def test_cell_link_title_space_run_reads_back(title: str) -> None:
     markdown: Final[str] = parse(f'<table><td><a href="x" title="{title}">y</a>').to_markdown()
     assert f'title="{title}"' in MarkdownIt().enable("table").render(markdown)
+
+
+@pytest.mark.parametrize(
+    ("html", "escaping", "expected"),
+    [
+        pytest.param("<pre> z </pre>", "minimal", "| `  z  ` |\n| --- |", id="edge-spaces"),
+        pytest.param("<pre>a  b</pre>", "minimal", "| `a  b` |\n| --- |", id="inner-space-run"),
+        pytest.param("a<pre>   </pre>", "minimal", "| a `   ` |\n| --- |", id="only-spaces"),
+        pytest.param("<pre>a `` b  c</pre>", "minimal", "| ```a `` b  c``` |\n| --- |", id="shorter-run-inside"),
+        pytest.param("<pre>`  ```</pre>", "minimal", "| ```` `  ``` ```` |\n| --- |", id="runs-of-both-lengths"),
+        pytest.param("<pre>x | y  z</pre>", "minimal", "| `x \\| y  z` |\n| --- |", id="escaped-pipe-inside"),
+        pytest.param("``<pre>a  b</pre>", "minimal", "| \\`\\` `a  b` |\n| --- |", id="escaped-run-before"),
+        pytest.param("``  a<pre>x  y</pre>", "none", "| `` a `x  y` |\n| --- |", id="unmatched-run-before"),
+        pytest.param("\\`<pre>x  y</pre>", "none", "| \\` `x  y` |\n| --- |", id="escaped-backtick-before"),
+        pytest.param("\\\\`<pre>x  y</pre>", "none", "| \\\\` `x y` |\n| --- |", id="backslash-then-backtick"),
+        pytest.param("\\a<pre>x  y</pre>", "none", "| \\a `x  y` |\n| --- |", id="backslash-then-letter"),
+        pytest.param("<pre>x  y</pre>a\\", "none", "| `x  y` a\\ |\n| --- |", id="backslash-ends-cell"),
+        pytest.param("`<ul>\n<li>a</li>\n</ul>`", "none", "| `<ul> <li>a</li> </ul>` |\n| --- |", id="line-ending"),
+    ],
+)
+def test_cell_code_span_keeps_its_spaces(html: str, escaping: Literal["minimal", "none"], expected: str) -> None:
+    options: Final[Markdown] = Markdown(escaping=Markdown.Escaping(mode=escaping))
+    assert parse(f"<table><td>{html}").to_markdown(options) == expected
+
+
+@pytest.mark.parametrize("text", [" z ", "a  b", "   ", "a `` b  c", "x | y  z"])
+def test_cell_code_span_spaces_read_back(text: str) -> None:
+    markdown: Final[str] = parse(f"<table><td><pre>{text}</pre>").to_markdown()
+    assert f"<th><code>{text}</code></th>" in MarkdownIt().enable("table").render(markdown)
 
 
 def test_css_whitespace_deep_tree() -> None:

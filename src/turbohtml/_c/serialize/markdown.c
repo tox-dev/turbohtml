@@ -4506,8 +4506,8 @@ static void md_render_root_item(md_ctx *ctx, th_node *node) {
     md_render_item(ctx, node, &state);
 }
 
-/* Start rendering a cell's content on its own, collapsing internal whitespace to single
-   spaces so the cell stays on one row once md_leave_cell copies it out. in_cell steers
+/* Start rendering a cell's content on its own, collapsing whitespace outside code spans to
+   single spaces so the cell stays on one row once md_leave_cell copies it out. in_cell steers
    the writers themselves: a pipe is escaped where it is written and a block that a cell
    cannot hold becomes HTML, so nothing here has to reinterpret finished markdown. */
 static void md_enter_cell(md_ctx *ctx, md_table *table) {
@@ -4548,6 +4548,8 @@ static void md_enter_cell(md_ctx *ctx, md_table *table) {
     ctx->in_cell = 1;
 }
 
+static void md_flatten_cell(sbuf *dst, const Py_UCS4 *text, Py_ssize_t len);
+
 static void md_leave_cell(md_ctx *ctx, md_table *table) {
     if (ctx->marker_count > ctx->marker_base) {
         md_suspend_markers(ctx); /* the runs reopened in the cell close inside it */
@@ -4572,23 +4574,7 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
     ctx->table_end = table->saved_table_end;
     ctx->in_cell = 0;
     sbuf *dst = table->grid != NULL ? &table->grid[table->row * table->columns + table->column] : &ctx->out;
-    /* a block in the cell opens on a fresh line, so the rendering can start with a
-       whitespace run; only a run between two characters becomes a space */
-    int space_run = 0;
-    int wrote = 0;
-    for (Py_ssize_t index = 0; index < rendered.len; index++) {
-        Py_UCS4 ch = rendered.data[index];
-        if (ch == '\n' || ch == ' ') {
-            space_run = wrote;
-            continue;
-        }
-        if (space_run) {
-            sbuf_putc(dst, ' ');
-            space_run = 0;
-        }
-        sbuf_putc(dst, ch);
-        wrote = 1;
-    }
+    md_flatten_cell(dst, rendered.data, rendered.len);
     PyMem_Free(rendered.data);
     ctx->out.failed |= failed | dst->failed;
     if (table->grid != NULL) {
@@ -4599,6 +4585,75 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
         sbuf_puts(&ctx->out, " |");
     }
     table->column++;
+}
+
+/* Copy a rendered cell onto one line. A block in the cell opens on a fresh line, so the
+   rendering can start with a whitespace run; only a run between two characters becomes a
+   space. A code span's spaces are its content (CommonMark 6.1), so a backtick run that a
+   reader pairs with a later run of the same length is copied through that closing run as
+   written, a line ending turned into a space. Runs pair as a reader pairs them: a
+   backslash escape opens none, and a run with no closer stays literal text. */
+static void md_flatten_cell(sbuf *dst, const Py_UCS4 *text, Py_ssize_t len) {
+    Py_ssize_t longest = md_max_backtick_run(text, len);
+    /* where the last run of each length starts, so finding that a run has no closer
+       is one lookup rather than a scan to the end for every such run */
+    Py_ssize_t *last_run = NULL;
+    if (longest > 0) {
+        last_run = PyMem_Calloc((size_t)longest + 1, sizeof(Py_ssize_t));
+        if (last_run == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            dst->failed = 1;    /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;             /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        for (Py_ssize_t index = 0; index < len; index++) {
+            if (text[index] == '`') {
+                Py_ssize_t start = index;
+                while (index + 1 < len && text[index + 1] == '`') {
+                    index++;
+                }
+                last_run[index + 1 - start] = start;
+            }
+        }
+    }
+    int space_run = 0;
+    int wrote = 0;
+    for (Py_ssize_t index = 0; index < len;) {
+        Py_UCS4 ch = text[index];
+        if (ch == '\n' || ch == ' ') {
+            space_run = wrote;
+            index++;
+            continue;
+        }
+        if (space_run) {
+            sbuf_putc(dst, ' ');
+            space_run = 0;
+        }
+        wrote = 1;
+        Py_ssize_t end = index + 1;
+        if (ch == '\\' && end < len && md_is_ascii_punct(text[end])) {
+            end++;
+        } else if (ch == '`') {
+            while (end < len && text[end] == '`') {
+                end++;
+            }
+            Py_ssize_t run = end - index;
+            if (last_run[run] > index) {
+                Py_ssize_t closer;
+                do {
+                    while (text[end] != '`') {
+                        end++;
+                    }
+                    closer = end;
+                    while (end < len && text[end] == '`') {
+                        end++;
+                    }
+                } while (end - closer != run);
+            }
+        }
+        for (; index < end; index++) {
+            sbuf_putc(dst, text[index] == '\n' ? ' ' : text[index]);
+        }
+    }
+    PyMem_Free(last_run);
 }
 
 /* A row's element children come only from HTML table parsing (foreign content is
