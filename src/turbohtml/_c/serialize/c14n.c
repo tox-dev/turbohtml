@@ -114,9 +114,6 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node) {
     if (node->type != TH_NODE_ELEMENT) {
         return 0;
     }
-    if (ser_xml_qname_uses(node->text, node->text_len, "xlink", 5)) {
-        return 1;
-    }
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
@@ -124,7 +121,9 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node) {
             return 1;
         }
     }
-    return 0;
+    /* a code point compare: decoding the prefix for every element showed in the canonicalize-deep benchmark */
+    static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k', ':'};
+    return node->text_len > 6 && memcmp(node->text, XLINK_PREFIX, sizeof(XLINK_PREFIX)) == 0;
 }
 
 /* Whether the xlink prefix is in scope at node: bound by node or any ancestor. */
