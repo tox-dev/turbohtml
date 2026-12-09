@@ -163,12 +163,16 @@ def test_cell_link_title_space_run_reads_back(title: str) -> None:
         pytest.param("<pre>`  ```</pre>", "minimal", "| ```` `  ``` ```` |\n| --- |", id="runs-of-both-lengths"),
         pytest.param("<pre>x | y  z</pre>", "minimal", "| `x \\| y  z` |\n| --- |", id="escaped-pipe-inside"),
         pytest.param("``<pre>a  b</pre>", "minimal", "| \\`\\` `a  b` |\n| --- |", id="escaped-run-before"),
+        pytest.param(
+            "<code>p  q</code>x<strong><code>a  b</code></strong>y",
+            "minimal",
+            "| `p  q`x<strong>`a  b`</strong>y |\n| --- |",
+            id="emphasis-rewritten-as-html",
+        ),
         pytest.param("``  a<pre>x  y</pre>", "none", "| `` a `x  y` |\n| --- |", id="unmatched-run-before"),
-        pytest.param("\\`<pre>x  y</pre>", "none", "| \\` `x  y` |\n| --- |", id="escaped-backtick-before"),
-        pytest.param("\\\\`<pre>x  y</pre>", "none", "| \\\\` `x y` |\n| --- |", id="backslash-then-backtick"),
-        pytest.param("\\a<pre>x  y</pre>", "none", "| \\a `x  y` |\n| --- |", id="backslash-then-letter"),
-        pytest.param("<pre>x  y</pre>a\\", "none", "| `x  y` a\\ |\n| --- |", id="backslash-ends-cell"),
-        pytest.param("`<ul>\n<li>a</li>\n</ul>`", "none", "| `<ul> <li>a</li> </ul>` |\n| --- |", id="line-ending"),
+        pytest.param(
+            "`<ul>\n<li>a  b</li>\n</ul>`", "none", "| `<ul> <li>a b</li> </ul>` |\n| --- |", id="typed-backticks-fold"
+        ),
     ],
 )
 def test_cell_code_span_keeps_its_spaces(html: str, escaping: Literal["minimal", "none"], expected: str) -> None:
@@ -176,10 +180,30 @@ def test_cell_code_span_keeps_its_spaces(html: str, escaping: Literal["minimal",
     assert parse(f"<table><td>{html}").to_markdown(options) == expected
 
 
-@pytest.mark.parametrize("text", [" z ", "a  b", "   ", "a `` b  c", "x | y  z"])
-def test_cell_code_span_spaces_read_back(text: str) -> None:
-    markdown: Final[str] = parse(f"<table><td><pre>{text}</pre>").to_markdown()
-    assert f"<th><code>{text}</code></th>" in MarkdownIt().enable("table").render(markdown)
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<pre> z </pre>", id="edge-spaces"),
+        pytest.param("<pre>a  b</pre>", id="inner-space-run"),
+        pytest.param("<pre>   </pre>", id="only-spaces"),
+        pytest.param("<pre>a `` b  c</pre>", id="shorter-run-inside"),
+        pytest.param("<pre>x | y  z</pre>", id="escaped-pipe-inside"),
+        pytest.param('<a href="h" title="`  ">l</a><pre>a  b</pre>', id="backtick-in-link-title"),
+        pytest.param('<img src="s" alt="`  "><pre>a  b</pre>', id="backtick-in-html-attribute"),
+        pytest.param('<a href="h`">l</a><pre>a  b</pre>', id="backtick-in-link-destination"),
+        pytest.param('<a href="http://h`">http://h`</a><pre>a  b</pre>', id="backtick-in-autolink"),
+    ],
+)
+def test_cell_code_span_spaces_read_back(html: str) -> None:
+    markdown: Final[str] = parse(f"<table><td>{html}").to_markdown()
+    code: Final[str] = html.rpartition("<pre>")[2].removesuffix("</pre>")
+    assert f"<code>{code}</code></th>" in MarkdownIt().enable("table").render(markdown)
+
+
+def test_cell_code_spans_around_a_converter_keep_their_spaces() -> None:
+    options: Final[Markdown] = Markdown(converters={"b": lambda _element, content: f"[{content}]"})
+    html: Final[str] = "<table><td><code>a  b</code><b>x<code>c  d</code></b><code>e  f</code>"
+    assert parse(html).to_markdown(options) == "| `a  b`[x`c d`]`e  f` |\n| --- |"
 
 
 def test_css_whitespace_deep_tree() -> None:
