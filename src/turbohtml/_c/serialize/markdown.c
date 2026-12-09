@@ -93,6 +93,12 @@ typedef struct {
     Py_ssize_t title_len;
 } md_reference;
 
+/* Where a code span the writer put in a table cell starts and ends in the output. */
+typedef struct {
+    Py_ssize_t start;
+    Py_ssize_t end;
+} md_code_span;
+
 /* An emphasis/strikethrough marker or a link's opening bracket whose run is deferred
    until the first visible character of its content, so a leading inner space lands
    outside the marker (`a<b> x</b>` -> `a **x**`, never the invalid `a** x**`). The
@@ -238,6 +244,8 @@ typedef struct {
     int deep_block_span;
     Py_UCS4 list_end_marker;
     Py_ssize_t table_end;
+    Py_ssize_t code_span_base;
+    Py_ssize_t code_span_count;
     int converting;
 } md_converting;
 
@@ -312,6 +320,10 @@ typedef struct {
     md_reference *refs;      /* collected reference-link targets */
     Py_ssize_t ref_count;
     Py_ssize_t ref_cap;
+    md_code_span *code_spans;  /* the code spans written in the current cell, in output order */
+    Py_ssize_t code_span_base; /* spans below it belong to the output a converter set aside */
+    Py_ssize_t code_span_count;
+    Py_ssize_t code_span_cap;
     int started;          /* has any block content been emitted yet */
     int line_has_content; /* real content past the prefix/marker on the current line */
     Py_ssize_t line_number_start;
@@ -1706,6 +1718,14 @@ static void md_rewrite_open(md_ctx *ctx, md_marker *marker) {
         ctx->break_start += shift;
         ctx->break_end += shift;
     }
+    /* spans are in output order, so the ones past the run are the newest; stopping at the first one
+       before it keeps this to the content the memmove above already moved */
+    for (Py_ssize_t index = ctx->code_span_count - 1;
+         index >= ctx->code_span_base && ctx->code_spans[index].start > marker->open_at; index--) {
+        TH_WORK_STEP();
+        ctx->code_spans[index].start += shift;
+        ctx->code_spans[index].end += shift;
+    }
     /* the wrap column rescans the line from the last newline */
     ctx->line_start = 0;
     ctx->line_checked = 0;
@@ -2123,6 +2143,8 @@ static void md_collect_code_text(th_tree *tree, th_node *root, sbuf *out, Py_UCS
     }
 }
 
+static void md_add_code_span(md_ctx *ctx, Py_ssize_t start);
+
 /* Write an element's text as a code span. block marks a code block written inline,
    whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
@@ -2171,6 +2193,7 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
        one more on each side */
     int pad = content.data[0] == '`' || content.data[len - 1] == '`' ||
               (content.data[0] == ' ' && content.data[len - 1] == ' ' && !md_all_spaces(content.data, len));
+    Py_ssize_t start = ctx->out.len;
     for (Py_ssize_t index = 0; index < fence; index++) {
         sbuf_putc(&ctx->out, '`');
     }
@@ -2184,8 +2207,36 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
     for (Py_ssize_t index = 0; index < fence; index++) {
         sbuf_putc(&ctx->out, '`');
     }
+    if (ctx->in_cell) {
+        md_add_code_span(ctx, start);
+    }
     ctx->line_has_content = 1;
     PyMem_Free(content.data);
+}
+
+/* Record a code span written in a table cell, so md_flatten_cell keeps its spaces. A
+   reader pairs backticks only outside link destinations, titles, autolinks and HTML
+   tags, which can hold a bare backtick, so the cell's finished Markdown cannot be
+   rescanned for spans; the writer knows where it put them. */
+static void md_add_code_span(md_ctx *ctx, Py_ssize_t start) {
+    if (ctx->code_span_count == ctx->code_span_cap) {
+        size_t cap;
+        size_t bytes;
+        int grew = th_grow_cap((size_t)(ctx->code_span_count + 1), (size_t)ctx->code_span_cap, 8, sizeof(md_code_span),
+                               &cap, &bytes);
+        if (!grew) {             /* GCOVR_EXCL_BR_LINE: size overflow needs a length no allocation could hold */
+            ctx->out.failed = 1; /* GCOVR_EXCL_LINE: size-overflow path, unreachable from a test */
+            return;              /* GCOVR_EXCL_LINE: size-overflow path, unreachable from a test */
+        }
+        md_code_span *grown = PyMem_Realloc(ctx->code_spans, bytes);
+        if (grown == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            ctx->out.failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;              /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        ctx->code_spans = grown;
+        ctx->code_span_cap = (Py_ssize_t)cap;
+    }
+    ctx->code_spans[ctx->code_span_count++] = (md_code_span){start, ctx->out.len};
 }
 
 static void md_emit_url_without_breaks(md_ctx *ctx, const char *base, const Py_UCS4 *url, Py_ssize_t len);
@@ -3653,8 +3704,11 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .deep_block_span = ctx->deep_block_span,
         .list_end_marker = ctx->list_end_marker,
         .table_end = ctx->table_end,
+        .code_span_base = ctx->code_span_base,
+        .code_span_count = ctx->code_span_count,
         .converting = ctx->converting,
     };
+    ctx->code_span_base = ctx->code_span_count;
     ctx->out = (sbuf){0};
     ctx->prefix = (sbuf){0};
     ctx->marker_base = ctx->marker_count;
@@ -3801,6 +3855,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->deep_block_span = saved->deep_block_span;
     ctx->list_end_marker = saved->list_end_marker;
     ctx->table_end = saved->table_end;
+    /* the spans written in here hold offsets into the converter's own output, which it replaces */
+    ctx->code_span_base = saved->code_span_base;
+    ctx->code_span_count = saved->code_span_count;
     ctx->converting = saved->converting;
     PyObject *tag = saved->tag;
     PyObject *converter = saved->converter;
@@ -4506,10 +4563,11 @@ static void md_render_root_item(md_ctx *ctx, th_node *node) {
     md_render_item(ctx, node, &state);
 }
 
-/* Start rendering a cell's content on its own, collapsing internal whitespace to single
-   spaces so the cell stays on one row once md_leave_cell copies it out. in_cell steers
-   the writers themselves: a pipe is escaped where it is written and a block that a cell
-   cannot hold becomes HTML, so nothing here has to reinterpret finished markdown. */
+/* Start rendering a cell's content on its own, collapsing whitespace outside code spans to
+   single spaces so the cell stays on one row once md_leave_cell copies it out. in_cell steers
+   the writers themselves: a pipe is escaped where it is written, a block that a cell cannot
+   hold becomes HTML and a code span records where it lies, so nothing here has to
+   reinterpret finished markdown. */
 static void md_enter_cell(md_ctx *ctx, md_table *table) {
     table->saved_out = ctx->out;
     table->saved_prefix = ctx->prefix;
@@ -4548,6 +4606,8 @@ static void md_enter_cell(md_ctx *ctx, md_table *table) {
     ctx->in_cell = 1;
 }
 
+static void md_flatten_cell(sbuf *dst, const sbuf *rendered, const md_code_span *spans, Py_ssize_t span_count);
+
 static void md_leave_cell(md_ctx *ctx, md_table *table) {
     if (ctx->marker_count > ctx->marker_base) {
         md_suspend_markers(ctx); /* the runs reopened in the cell close inside it */
@@ -4572,23 +4632,8 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
     ctx->table_end = table->saved_table_end;
     ctx->in_cell = 0;
     sbuf *dst = table->grid != NULL ? &table->grid[table->row * table->columns + table->column] : &ctx->out;
-    /* a block in the cell opens on a fresh line, so the rendering can start with a
-       whitespace run; only a run between two characters becomes a space */
-    int space_run = 0;
-    int wrote = 0;
-    for (Py_ssize_t index = 0; index < rendered.len; index++) {
-        Py_UCS4 ch = rendered.data[index];
-        if (ch == '\n' || ch == ' ') {
-            space_run = wrote;
-            continue;
-        }
-        if (space_run) {
-            sbuf_putc(dst, ' ');
-            space_run = 0;
-        }
-        sbuf_putc(dst, ch);
-        wrote = 1;
-    }
+    md_flatten_cell(dst, &rendered, ctx->code_spans, ctx->code_span_count);
+    ctx->code_span_count = 0; /* a cell holds no table of its own (it becomes HTML), so the next cell starts empty */
     PyMem_Free(rendered.data);
     ctx->out.failed |= failed | dst->failed;
     if (table->grid != NULL) {
@@ -4599,6 +4644,35 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
         sbuf_puts(&ctx->out, " |");
     }
     table->column++;
+}
+
+/* Copy a rendered cell onto one line. A block in the cell opens on a fresh line, so the
+   rendering can start with a whitespace run; only a run between two characters becomes a
+   space. A code span's spaces are its content (CommonMark 6.1), so each span the writer
+   recorded is copied as written; it holds no line ending, which the writer turned into a
+   space. */
+static void md_flatten_cell(sbuf *dst, const sbuf *rendered, const md_code_span *spans, Py_ssize_t span_count) {
+    int space_run = 0;
+    int wrote = 0;
+    Py_ssize_t span = 0;
+    for (Py_ssize_t index = 0; index < rendered->len; index++) {
+        Py_UCS4 ch = rendered->data[index];
+        if (ch == '\n' || ch == ' ') {
+            space_run = wrote;
+            continue;
+        }
+        if (space_run) {
+            sbuf_putc(dst, ' ');
+            space_run = 0;
+        }
+        wrote = 1;
+        if (span < span_count && spans[span].start == index) {
+            sbuf_put_run(dst, &rendered->data[index], spans[span].end - index);
+            index = spans[span++].end - 1;
+            continue;
+        }
+        sbuf_putc(dst, ch);
+    }
 }
 
 /* A row's element children come only from HTML table parsing (foreign content is
@@ -5739,6 +5813,7 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.out.failed |= ctx.prefix.failed | tree->failed;
     PyMem_Free(ctx.prefix.data);
     PyMem_Free(ctx.refs);
+    PyMem_Free(ctx.code_spans);
     if (ctx.failed) {
         PyMem_Free(ctx.out.data);
         return NULL;
