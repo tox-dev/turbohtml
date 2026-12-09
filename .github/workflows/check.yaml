@@ -171,6 +171,30 @@ jobs:
         run: uvx --with tox-uv tox run -e preprocess-identity
         env:
           UV_PYTHON_PREFERENCE: only-managed
+  fuzz-smoke:
+    name: 🧪 ASan/UBSan fuzz smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # replays past fuzz finds and the seed corpus once, deterministically, through parse, HTML serialize, sanitize, URL,
+    # IDNA, phone and the minifiers, so a C memory error on those paths fails the PR that adds it. Markdown, XML and
+    # canonical output have no harness and get only the fixed-input allocation-failure tests. The mutation, oracle and
+    # allocation-failure hunts stay in the scheduled fuzz workflow, as their finds need triage
+    steps:
+      - name: 📥 Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # meson project() derives the version from git history
+          persist-credentials: false
+      - name: 🐍 Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: latest-known
+          python-version: "3.15"
+          enable-cache: false
+      - name: 🧪 Run fuzz-smoke
+        run: uvx --with tox-uv tox run -e fuzz-smoke
+        env:
+          UV_PYTHON_PREFERENCE: only-managed
   check:
     name: 🔍 ${{ matrix.tox_env }}
     runs-on: ubuntu-24.04
@@ -413,6 +437,7 @@ jobs:
       - pypy
       - scalar
       - preprocess-identity
+      - fuzz-smoke
       - check
       - conformance
       - warnings
