@@ -848,10 +848,16 @@ static int md_marker_html(md_ctx *ctx, Py_ssize_t index, Py_ssize_t first) {
         marker->close = alternate;
         return 0;
     }
-    if ((marker->flags & MD_MARK_STRIKE) &&
-        ((index > first && (ctx->markers[index - 1].flags & MD_MARK_STRIKE)) ||
-         (index + 1 < ctx->marker_count && (ctx->markers[index + 1].flags & MD_MARK_STRIKE)))) {
-        return 1; /* a ~~ run directly inside another: the pair would read as `~~~~` */
+    /* a ~~ run directly inside another: the pair would read as `~~~~`. Split rather than one
+       compound condition: clang's branch instrumentation miscounts the short-circuit edges of
+       (... && ...) || ... and, depending on the fuzz corpus, fails the gate */
+    if (marker->flags & MD_MARK_STRIKE) {
+        if (index > first && (ctx->markers[index - 1].flags & MD_MARK_STRIKE)) {
+            return 1;
+        }
+        if (index + 1 < ctx->marker_count && (ctx->markers[index + 1].flags & MD_MARK_STRIKE)) {
+            return 1;
+        }
     }
     return (marker->flags & MD_MARK_CLOSE_FAILS) ||
            ((marker->flags & MD_MARK_OPEN_PUNCT) && md_edge(len > 0 ? ctx->out.data[len - 1] : ' ') == 0);

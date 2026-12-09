@@ -871,6 +871,7 @@ def test_code(html: str, expected: str) -> None:
         pytest.param(
             "<del><del><del>x</del></del></del>", "<del><del><del>x</del></del></del>", id="strike-nested-deep"
         ),
+        pytest.param("<s><b>x</b></s>", "~~**x**~~", id="strike-around-strong"),
         pytest.param("<p><del>a</del><del>b</del></p>", "~~a~~<del>b</del>", id="strike-adjacent"),
         pytest.param("<p><code>a</code><code>b</code></p>", "`a`<code>b</code>", id="code-adjacent"),
         pytest.param(
