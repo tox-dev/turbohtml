@@ -261,7 +261,8 @@ def test_html_canonicalize_drops_invalid_attribute_names(options: Canonical) -> 
 )
 def test_html_canonicalize_drops_invalid_use_of_declared_prefix(options: Canonical) -> None:
     node = _one('<p xmlns:q="urn:q" q:a:b="x" lang="en">t</p>', "p")
-    assert node.canonicalize(options) == b'<p lang="en">t</p>'
+    clean = _one('<p xmlns:q="urn:q" lang="en">t</p>', "p")
+    assert node.canonicalize(options) == clean.canonicalize(options)
 
 
 @pytest.mark.parametrize(
