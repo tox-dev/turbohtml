@@ -1510,16 +1510,16 @@ static inline const th_xml_unwrap_frame *ser_xml_unwrapped(const th_xml_unwrap *
 }
 
 void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                int injected_xlink, th_xml_unwrap *unwrap, Py_ssize_t chain);
+                                th_xml_unwrap *unwrap, Py_ssize_t chain);
 
 /* Copy onto node the namespace declarations of what its tag stands in for: the ancestors above the boundary when node
    is written right below it, after those of a left-out run between the two, or the left-out run node is a child of. */
 static inline void ser_xml_copied_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                           int injected_xlink, const th_serialize_opts *opts,
-                                           const th_xml_unwrap_frame *unwrapped, const th_node *parent) {
+                                           const th_serialize_opts *opts, const th_xml_unwrap_frame *unwrapped,
+                                           const th_node *parent) {
     th_xml_unwrap *unwrap = opts->xml_unwrap;
     if (unwrapped != NULL && unwrapped->chain < unwrap->decls_len) {
-        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, injected_xlink, unwrap, unwrapped->chain);
+        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, unwrap, unwrapped->chain);
     }
     if (opts->xml_scope != NULL && parent == opts->xml_scope->boundary) {
         ser_xml_inherited_ns_decls(
@@ -1562,11 +1562,10 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
         has_xlink_decl = 1;
     }
     /* A local binding is written with attributes; an XML ancestor already binds the prefix. */
-    int injected_xlink = uses_xlink && !has_xlink_decl;
-    if (injected_xlink) {
+    if (uses_xlink && !has_xlink_decl) {
         sbuf_puts(out, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
-    ser_xml_copied_ns_decls(out, tree, node, emitted, injected_xlink, opts, unwrapped, parent);
+    ser_xml_copied_ns_decls(out, tree, node, emitted, opts, unwrapped, parent);
     return emitted;
 }
 

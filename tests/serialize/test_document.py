@@ -1544,6 +1544,24 @@ def test_inner_xml_rebinds_invalid_xlink_declaration() -> None:
 
 
 @pytest.mark.parametrize(
+    "uri",
+    ["http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/"],
+)
+def test_xml_drops_reserved_default_namespace_after_mutation(uri: str) -> None:
+    root = parse_xml("<r/>").root
+    assert root is not None
+    root.attrs["xmlns"] = uri
+    assert root.serialize(_XML) == "<r/>"
+
+
+def test_xml_rebinds_empty_xlink_namespace_after_mutation() -> None:
+    root = parse_xml('<r xmlns:xlink="urn:old" xlink:href="v"/>').root
+    assert root is not None
+    root.attrs["xmlns:xlink"] = ""
+    assert root.serialize(_XML) == '<r xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="v"/>'
+
+
+@pytest.mark.parametrize(
     ("attributes", "expected"),
     [
         pytest.param({"ü": "1"}, '<p ü="1"/>', id="non-ascii-start"),

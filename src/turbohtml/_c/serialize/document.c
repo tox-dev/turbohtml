@@ -411,7 +411,7 @@ static Py_ssize_t ser_xml_run_decl_find(const ser_xml_run_decl *decls, Py_ssize_
    are charged to unwrap->spend, since one left-out element above many children would multiply them; past the
    allowance the serialization fails with ValueError rather than write names whose prefixes nothing binds. */
 SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                             int injected_xlink, th_xml_unwrap *unwrap, Py_ssize_t chain) {
+                                             th_xml_unwrap *unwrap, Py_ssize_t chain) {
     if (out->failed) {
         return;
     }
@@ -445,7 +445,6 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
         if ((name_len == 5 && emitted.default_ns) ||
-            (injected_xlink && name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0) ||
             !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len)) {
             continue;
         }
