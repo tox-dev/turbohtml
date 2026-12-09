@@ -344,7 +344,8 @@ static int c14n_xml_scope_declare(c14n_xml_scope *scope, th_tree *tree, const th
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
-        if (!c14n_name_is_nsdecl(name, name_len)) {
+        if (!c14n_name_is_nsdecl(name, name_len) ||
+            !ser_xml_attr_name_wellformed(tree, element->attrs[index].name_atom)) {
             continue;
         }
         const char *prefix = name_len == 5 ? "" : name + 6;

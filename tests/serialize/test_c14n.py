@@ -276,6 +276,7 @@ def test_xml_canonicalize_drops_assigned_invalid_attribute_names(options: Canoni
     document = parse_xml('<p xmlns:q="urn:q" xml:lang="en"><b>t</b></p>')
     document.select("p")[0].attrs["xml:a:b"] = "bad"
     apex = document.select("b")[0]
+    apex.attrs["xmlns:q:a"] = "urn:bad"
     apex.attrs["q:a:b"] = "bad"
     apex.attrs["1"] = "bad"
     assert apex.canonicalize(options) == expected
