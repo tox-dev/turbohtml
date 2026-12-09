@@ -1942,30 +1942,38 @@ static int inner_preserves_text(th_tree *tree, th_node *root, const th_serialize
             root->atom == TH_TAG_LISTING);
 }
 
+static void serialize_layout(sbuf *out, th_tree *tree, th_node *node, const th_serialize_opts *opts,
+                             const Py_UCS4 *indent, Py_ssize_t indent_len) {
+    if (indent == NULL || inner_preserves_text(tree, node, opts)) {
+        serialize_compact(out, tree, node, opts);
+    } else {
+        ser_opts pretty = {opts, indent, indent_len};
+        serialize_pretty(out, tree, node, &pretty, 0);
+    }
+}
+
 Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const Py_UCS4 *indent,
                            Py_ssize_t indent_len, Py_ssize_t *out_len) {
     sbuf out = {NULL, 0, 0, 0, 0, NULL};
-    th_serialize_opts context = *opts;
-    th_xml_xlink_walk xlink = {NULL, NULL};
-    th_xml_ns_spend spend = {0, 0, TH_XML_NS_BASE};
-    th_xml_unwrap unwrap = {.spend = {0, 0, TH_XML_NS_BASE}};
-    th_xml_ns_scope scope;
-    ser_xml_ns_scope_init(&scope, opts->inner ? node : node->parent);
-    context.xml_scope = opts->xml && th_tree_is_xml(tree) ? &scope : NULL;
-    context.xml_xlink = th_tree_is_xml(tree) ? &xlink : NULL;
-    context.xml_ns_spend = opts->inner ? &spend : NULL; /* the one copy a whole subtree carries multiplies nothing */
-    context.xml_unwrap = &unwrap;
-    context.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
-    opts = &context;
     sbuf_presize_for_markup(&out, tree, node, opts->formatter);
-    if (indent == NULL || inner_preserves_text(tree, node, opts)) {
-        serialize_compact(&out, tree, node, opts);
+    if (opts->xml) {
+        th_serialize_opts context = *opts;
+        th_xml_xlink_walk xlink = {NULL, NULL};
+        th_xml_ns_spend spend = {0, 0, TH_XML_NS_BASE};
+        th_xml_unwrap unwrap = {.spend = {0, 0, TH_XML_NS_BASE}};
+        th_xml_ns_scope scope;
+        ser_xml_ns_scope_init(&scope, opts->inner ? node : node->parent);
+        context.xml_scope = th_tree_is_xml(tree) ? &scope : NULL;
+        context.xml_xlink = th_tree_is_xml(tree) ? &xlink : NULL;
+        context.xml_ns_spend = opts->inner ? &spend : NULL; /* the one copy a whole subtree carries multiplies nothing */
+        context.xml_unwrap = &unwrap;
+        context.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
+        serialize_layout(&out, tree, node, &context, indent, indent_len);
+        th_xml_unwrap_free(&unwrap);
+        ser_xml_ns_scope_free(&scope);
     } else {
-        ser_opts pretty = {opts, indent, indent_len};
-        serialize_pretty(&out, tree, node, &pretty, 0);
+        serialize_layout(&out, tree, node, opts, indent, indent_len);
     }
-    th_xml_unwrap_free(&unwrap);
-    ser_xml_ns_scope_free(&scope);
     return sbuf_finish(&out, out_len);
 }
 

@@ -1759,6 +1759,9 @@ static inline void ser_open_tag(sbuf *out, th_tree *tree, th_node *node, const t
     if (opts->xml) {
         emitted = ser_xml_ns_decls(out, tree, node, opts);
     }
+    if (node->attr_count == 0 && !(node->tag_flags & TH_ELEM_IMPLIED)) {
+        return;
+    }
     Py_ssize_t stack_order[MAX_SORTED_ATTRS];
     Py_ssize_t *order = ser_attr_order(tree, node, opts->sort_attributes, stack_order);
     int charset_kind = opts->inject_meta && !opts->xml ? ser_meta_charset_kind(tree, node) : 0;
