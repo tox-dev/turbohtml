@@ -338,7 +338,7 @@ static int ser_xml_unwrap_push(th_tree *tree, th_xml_unwrap *unwrap, const th_no
     for (Py_ssize_t position = 0; position < element->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
-        if (!ser_xml_ns_name(name, name_len)) {
+        if (!ser_xml_ns_name(name, name_len) || (!th_tree_is_xml(tree) && ser_xml_tree_binding(name, name_len))) {
             continue;
         }
         const th_node_attr **decls = ser_reserve(unwrap->decls, unwrap->decls_len, &unwrap->decls_cap, sizeof(*decls));

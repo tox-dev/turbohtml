@@ -400,9 +400,21 @@ def test_attributes_sort_shorter_local_name_first(source_order: dict[str, str]) 
     assert Element("p", source_order).canonicalize() == b'<p a="1" ab="2"></p>'
 
 
-def test_stored_namespace_prefix_declaration_is_dropped() -> None:
-    # turbohtml's HTML infoset binds no arbitrary prefix, so a stored xmlns:* is not a plain attribute
-    assert Element("p", {"xmlns:foo": "bar", "id": "x"}).canonicalize() == b'<p id="x"></p>'
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<p xmlns="urn:o">t', id="html-default"),
+        pytest.param('<svg><g xmlns="urn:o"/></svg>', id="svg-default"),
+        pytest.param('<b xmlns:xlink="urn:o">t</b>', id="unused-xlink"),
+        pytest.param('<svg><a xlink:href="q" xmlns:xlink="urn:other"/></svg>', id="xlink-attribute"),
+        pytest.param('<p xmlns:foo="urn:foo"></p>', id="unused-prefix"),
+        pytest.param('<p xmlns:foo:bar="urn:foo"></p>', id="invalid-prefix"),
+        pytest.param('<p xmlns:p="http://www.w3.org/XML/1998/namespace"></p>', id="reserved-uri"),
+    ],
+)
+def test_html_namespace_declarations_canonicalize_across_xml_reparse(source: str) -> None:
+    document = parse(source)
+    assert document.canonicalize() == parse_xml(document.serialize(Html(xml=True))).canonicalize()
 
 
 @pytest.mark.parametrize(
@@ -503,7 +515,7 @@ def test_stored_namespace_prefix_declaration_is_dropped() -> None:
             '<r xmlns:p="urn:p"><a><b></b></a></r>',
             "a",
             Canonical(),
-            b"<a><b></b></a>",
+            b'<a xmlns:p="urn:p"><b></b></a>',
             id="unused-ancestor-inclusive",
         ),
         pytest.param(
@@ -749,7 +761,7 @@ def test_html_c14n_prefixed_declaration_edge_shapes(
             '<p xmlns:p="urn:p"></p>',
             "p",
             Canonical(),
-            b"<p></p>",
+            b'<p xmlns:p="urn:p"></p>',
             id="unused-declaration-on-root",
         ),
     ],
@@ -894,6 +906,7 @@ def test_exclusive_forced_xlink_on_apex_covers_tag_child() -> None:
     ("source", "selector", "options"),
     [
         pytest.param('<p xmlns:p="relative"><p:x></p:x></p>', "p", Canonical(), id="declared-inclusive"),
+        pytest.param('<p xmlns:p="relative"><x></x></p>', "p", Canonical(), id="unused-inclusive"),
         pytest.param('<p xmlns:p="relative"><p:x></p:x></p>', "p", Canonical(exclusive=True), id="declared-exclusive"),
         pytest.param('<r xmlns:p="relative"><a><p:b></p:b></a></r>', "a", Canonical(), id="inherited-inclusive"),
         pytest.param(
@@ -901,13 +914,14 @@ def test_exclusive_forced_xlink_on_apex_covers_tag_child() -> None:
         ),
     ],
 )
-def test_html_c14n_rejects_used_relative_namespace(source: str, selector: str, options: Canonical) -> None:
+def test_html_c14n_rejects_rendered_relative_namespace(source: str, selector: str, options: Canonical) -> None:
     with pytest.raises(ValueError, match="relative namespace URI cannot be canonicalized"):
         _one(source, selector).canonicalize(options)
 
 
-def test_html_c14n_drops_unused_relative_namespace() -> None:
-    assert _one('<p xmlns:p="relative"><x></x></p>', "p").canonicalize() == b"<p><x></x></p>"
+def test_exclusive_html_c14n_drops_unused_relative_namespace() -> None:
+    node = _one('<p xmlns:p="relative"><x></x></p>', "p")
+    assert node.canonicalize(Canonical(exclusive=True)) == b"<p><x></x></p>"
 
 
 @pytest.mark.parametrize(

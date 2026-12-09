@@ -909,8 +909,7 @@ static inline void ser_inject_head_meta(sbuf *out, th_tree *tree, const th_node 
 
 /* Whether ser_xml_ns_decls injected the foreign-root default namespace for a start tag, so
    the attribute writer drops a stored xmlns that would duplicate it (a second xmlns on the
-   same tag is ill-formed). The xlink binding needs no such flag: it is injected only when
-   the element carries no stored xmlns:xlink, so there is never a duplicate to drop. */
+   same tag is ill-formed). XML trees can also supply a local XLink binding; HTML trees derive it from use. */
 typedef struct {
     int default_ns;
 } xml_ns_emitted;
@@ -945,6 +944,11 @@ static inline int ser_xml_ns_uri_equals(const Py_UCS4 *value, Py_ssize_t len, co
         }
     }
     return 1;
+}
+
+/* HTML assigns the default namespace and XLink from the tree. Only XML trees can override either in markup. */
+static inline int ser_xml_tree_binding(const char *name, Py_ssize_t name_len) {
+    return name_len == 5 || (name_len == 11 && memcmp(name + 6, "xlink", 5) == 0);
 }
 
 /* XML Namespaces 1.0 forbids empty prefixed bindings and reserves the xml and xmlns URIs. */
@@ -1544,7 +1548,7 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
     for (Py_ssize_t position = 0; position < node->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[position].name_atom, &name_len);
-        if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0 &&
+        if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0 && opts->xml_xlink != NULL &&
             ser_xml_ns_binding_valid(name, name_len, node->attrs[position].value, node->attrs[position].value_len)) {
             has_xlink_decl = 1;
         } else if (name_len >= 6 && memcmp(name, "xlink:", 6) == 0) {
@@ -1675,7 +1679,8 @@ static inline int ser_open_attr_left_out(const char *name, Py_ssize_t name_len, 
                                          const th_serialize_opts *opts, xml_ns_emitted emitted) {
     return (opts->xml && (!xml_attr_name_writable(name, name_len, emitted) ||
                           (ser_xml_ns_name(name, name_len) &&
-                           !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len)))) ||
+                           ((opts->xml_xlink == NULL && ser_xml_tree_binding(name, name_len)) ||
+                            !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len))))) ||
            (opts->markdown && !commonmark_attr_name_valid(name, name_len));
 }
 

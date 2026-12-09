@@ -282,12 +282,24 @@ static uint8_t c14n_parent_ns(const th_node *node, int is_apex, const c14n_left_
     return node->parent->type == TH_NODE_ELEMENT ? node->parent->ns : TH_NS_HTML;
 }
 
+typedef struct c14n_ns c14n_ns;
+
+static Py_ssize_t c14n_ns_cost(const c14n_ns *scope, Py_ssize_t count);
+static int c14n_ns_put(sbuf *out, c14n_ns *scope, const th_node *node, Py_ssize_t count, int render_xlink);
+
+static void c14n_put_xlink_decl(sbuf *out) {
+    sbuf_puts(out, " xmlns:xlink=\"");
+    sbuf_puts(out, C14N_XLINK);
+    sbuf_putc(out, '"');
+}
+
 /* Emit an element's start tag "<name decls attrs>": the namespace declarations the
    c14n namespace axis renders (default namespace, then the xlink prefix), followed
    by the attributes in (namespace URI, local name) order. When node is written as an
    apex its ancestors' xml: attributes are inherited onto it (c14n 1.1 excludes xml:id). */
 static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *node, int is_apex, uint8_t parent_ns,
-                                            const th_c14n_opts *opts, const th_node **xlink_binding) {
+                                            const th_c14n_opts *opts, const th_node **xlink_binding, c14n_ns *scope,
+                                            Py_ssize_t ns_count) {
     sbuf_putc(out, '<');
     sbuf_put_ucs4(out, node->text, node->text_len);
 
@@ -314,12 +326,6 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     if (render_xlink && *xlink_binding == NULL) {
         *xlink_binding = node;
     }
-    if (render_xlink) {
-        sbuf_puts(out, " xmlns:xlink=\"");
-        sbuf_puts(out, C14N_XLINK);
-        sbuf_putc(out, '"');
-    }
-
     Py_ssize_t capacity = node->attr_count;
     if (is_apex && !opts->exclusive) {
         for (const th_node *anc = node->parent; anc != NULL; anc = anc->parent) {
@@ -402,13 +408,22 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     }
     Py_ssize_t clone_start = ser_clone_start(out, node);
     if (clone_start >= 0) {
-        Py_ssize_t cost = 0;
+        Py_ssize_t cost = scope == NULL ? 0 : c14n_ns_cost(scope, ns_count);
         for (Py_ssize_t index = 0; index < count; index++) {
             cost += attrs[index].name_len + attrs[index].value_len;
         }
         if (!ser_clone_admit(out, clone_start, node, cost)) {
             count = 0;
+            ns_count = 0;
         }
+    }
+    if (scope != NULL) {
+        if (c14n_ns_put(out, scope, node, ns_count, render_xlink) < 0) {
+            out->failed = 1;
+            count = 0;
+        }
+    } else if (render_xlink) {
+        c14n_put_xlink_decl(out);
     }
     for (Py_ssize_t index = 0; index < count; index++) {
         TH_WORK_STEPS_ADD(attrs[index].name_len + attrs[index].value_len);
@@ -436,7 +451,7 @@ static void c14n_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_node
     if (node != apex && node->parent->type == TH_NODE_ELEMENT) {
         parent_ns = node->parent->ns;
     }
-    c14n_open_tag_as(out, tree, node, node == apex, parent_ns, opts, xlink_binding);
+    c14n_open_tag_as(out, tree, node, node == apex, parent_ns, opts, xlink_binding, NULL, 0);
 }
 
 #if defined(_MSC_VER)
@@ -454,7 +469,7 @@ static C14N_NOINLINE void c14n_left_out_open_tag(sbuf *out, th_tree *tree, th_no
                                                  const c14n_left_out *left_out, const th_c14n_opts *opts,
                                                  const th_node **xlink_binding) {
     int is_apex = c14n_is_apex(node, apex, left_out);
-    c14n_open_tag_as(out, tree, node, is_apex, c14n_parent_ns(node, is_apex, left_out), opts, xlink_binding);
+    c14n_open_tag_as(out, tree, node, is_apex, c14n_parent_ns(node, is_apex, left_out), opts, xlink_binding, NULL, 0);
 }
 
 static void c14n_close_tag(sbuf *out, const th_node *node) {

@@ -1524,7 +1524,9 @@ def test_inner_xml_drops_attributes_with_invalid_names(markup: str, expected: st
             '<p xmlns:xml="http://www.w3.org/XML/1998/namespace"/>',
             id="valid-xml-prefix",
         ),
-        pytest.param('<p xmlns="">', '<p xmlns=""/>', id="empty-default-uri"),
+        pytest.param('<p xmlns="">', "<p/>", id="empty-default-uri"),
+        pytest.param('<p xmlns="urn:x">', "<p/>", id="html-default-uri"),
+        pytest.param('<p xmlns:xlink="urn:x">', "<p/>", id="unused-xlink"),
     ],
 )
 def test_inner_xml_namespace_declaration_bindings(markup: str, expected: str) -> None:
@@ -1548,8 +1550,6 @@ def test_inner_xml_rebinds_invalid_xlink_declaration() -> None:
         pytest.param({"data-ü": "1"}, '<p data-ü="1"/>', id="non-ascii-later"),
         pytest.param({"data-x": "1"}, '<p data-x="1"/>', id="ascii-name-kept"),
         pytest.param({"aria-hidden": "1"}, '<p aria-hidden="1"/>', id="eleven-char-name-not-a-declaration"),
-        pytest.param({"xmlns": "urn:x"}, '<p xmlns="urn:x"/>', id="xmlns-kept-when-not-a-foreign-root"),
-        pytest.param({"xmlns:xlink": "urn:x"}, '<p xmlns:xlink="urn:x"/>', id="xmlns-prefix-kept-without-xlink-attr"),
     ],
 )
 def test_inner_xml_keeps_valid_attribute_names(attributes: dict[str, str], expected: str) -> None:
