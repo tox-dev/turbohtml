@@ -279,7 +279,15 @@ static uint8_t c14n_parent_ns(const th_node *node, int is_apex, const c14n_left_
     if (left_out != NULL) {
         return left_out->ns;
     }
-    return node->parent->type == TH_NODE_ELEMENT ? node->parent->ns : TH_NS_HTML;
+    return node->parent->type == TH_NODE_ELEMENT ? node->parent->c14n_default_ns : TH_NS_HTML;
+}
+
+static Py_ssize_t c14n_tag_prefix_len(const th_node *node) {
+    Py_ssize_t colon = 0;
+    while (colon < node->text_len && node->text[colon] != ':') {
+        colon++;
+    }
+    return colon == node->text_len ? 0 : colon;
 }
 
 /* Emit an element's start tag "<name decls attrs>": the namespace declarations the
@@ -291,13 +299,18 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     sbuf_putc(out, '<');
     sbuf_put_ucs4(out, node->text, node->text_len);
 
-    /* the default namespace is rendered when it differs from the output parent's;
-       comparing the ns enum covers this exactly, HTML being the empty default */
-    if (node->ns != parent_ns) {
-        sbuf_puts(out, " xmlns=\"");
-        sbuf_puts(out, c14n_default_uri(node->ns));
-        sbuf_putc(out, '"');
+    uint8_t default_ns = node->ns;
+    if (default_ns != parent_ns) {
+        if (opts->exclusive && node->atom == TH_TAG_UNKNOWN && c14n_tag_prefix_len(node) > 0 &&
+            !c14n_prefix_forced(opts, "#default")) {
+            default_ns = parent_ns;
+        } else {
+            sbuf_puts(out, " xmlns=\"");
+            sbuf_puts(out, c14n_default_uri(default_ns));
+            sbuf_putc(out, '"');
+        }
     }
+    node->c14n_default_ns = default_ns;
 
     int has_xlink = c14n_has_xlink(tree, node);
     int render_xlink;
@@ -434,7 +447,7 @@ static void c14n_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_node
                           const th_node **xlink_binding) {
     uint8_t parent_ns = TH_NS_HTML;
     if (node != apex && node->parent->type == TH_NODE_ELEMENT) {
-        parent_ns = node->parent->ns;
+        parent_ns = node->parent->c14n_default_ns;
     }
     c14n_open_tag_as(out, tree, node, node == apex, parent_ns, opts, xlink_binding);
 }

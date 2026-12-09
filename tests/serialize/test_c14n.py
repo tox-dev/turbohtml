@@ -854,11 +854,24 @@ def test_html_c14n_reparses_to_the_xml_canonical_form(
         pytest.param("<svg><xlink:m>", id="svg"),
         pytest.param("<math><xlink:i>", id="mathml"),
         pytest.param("<svg><xlink:m><xlink:n>", id="nested"),
+        pytest.param("<svg><foreignObject><xlink:m><xlink:n><p>x</p></xlink:n><svg>", id="svg-html-svg"),
+        pytest.param("<math><mi><xlink:m><b>", id="mathml-html"),
+        pytest.param('<svg><foreignObject xmlns:q="urn:q"><q:a><p>', id="declared-prefix"),
+        pytest.param("<svg><foreignObject><xlink:m><a:b:c><p>", id="omitted-parent"),
+        pytest.param("<svg><foreignObject><custom-element>", id="unprefixed-custom-element"),
     ],
 )
-def test_xlink_prefixed_element_matches_reparsed_xml_serialization(source: str) -> None:
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param(Canonical(), id="inclusive"),
+        pytest.param(Canonical(exclusive=True), id="exclusive"),
+        pytest.param(Canonical(exclusive=True, inclusive_ns_prefixes=("#default",)), id="forced-default"),
+    ],
+)
+def test_prefixed_element_matches_reparsed_xml_serialization(source: str, options: Canonical) -> None:
     tree: Final[Document] = parse(source)
-    assert tree.canonicalize() == parse_xml(tree.serialize(Html(xml=True))).canonicalize()
+    assert tree.canonicalize(options) == parse_xml(tree.serialize(Html(xml=True))).canonicalize(options)
 
 
 @pytest.mark.parametrize(

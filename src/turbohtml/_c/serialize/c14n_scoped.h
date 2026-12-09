@@ -27,14 +27,6 @@ static int c14n_is_prefix_decl(const char *name, Py_ssize_t len, Py_ssize_t valu
     return c14n_name_is_nsdecl(name, len) && len > 6 && value_len > 0 && !c14n_prefix_reserved(name + 6, len - 6);
 }
 
-static Py_ssize_t c14n_tag_prefix_len(const th_node *node) {
-    Py_ssize_t colon = 0;
-    while (colon < node->text_len && node->text[colon] != ':') {
-        colon++;
-    }
-    return colon == node->text_len ? 0 : colon;
-}
-
 static Py_ssize_t c14n_attr_prefix_len(const char *name, Py_ssize_t len) {
     const char *colon = memchr(name, ':', (size_t)len);
     return colon == NULL ? 0 : colon - name;
