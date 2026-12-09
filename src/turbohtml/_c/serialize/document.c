@@ -316,7 +316,15 @@ static void ser_xml_prefixes_push(sbuf *out, th_tree *tree, th_xml_prefixes *wal
         return;          /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     walk->decls = decls;
-    int valid = ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
+    th_xml_prefix_count *count = &walk->counts[slot];
+    if (count->value_len != attr->value_len ||
+        (attr->value_len > 0 && memcmp(count->value, attr->value, (size_t)attr->value_len * sizeof(Py_UCS4)) != 0)) {
+        count->valid = memchr(name + 6, ':', (size_t)(name_len - 6)) == NULL &&
+                       ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
+        count->value = attr->value;
+        count->value_len = attr->value_len;
+    }
+    int valid = count->valid;
     walk->decls[walk->len++] = (th_xml_prefix_decl){element, attr->name_atom, valid};
     walk->counts[slot].declared++;
     walk->counts[slot].bound += (uint32_t)valid;
@@ -394,6 +402,15 @@ static int ser_xml_prefix_unbound(sbuf *out, th_tree *tree, const th_serialize_o
         return opts->xml_prefixes == TH_XML_PREFIXES_NONE;
     }
     th_xml_prefixes *walk = &opts->xml_unwrap->prefixes;
+    if (walk->len == 1) {
+        const th_xml_prefix_decl *decl = walk->decls;
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, decl->atom, &name_len);
+        if (utf8 != NULL ? name_len == 6 + len && memcmp(name + 6, utf8, (size_t)len) == 0
+                         : ser_xml_prefix_cmp(name + 6, name_len - 6, ucs4, len) == 0) {
+            return !decl->valid;
+        }
+    }
     Py_ssize_t cap = 6 + 4 * len;
     if (cap > walk->name_cap) {
         char *grown = PyMem_Realloc(walk->name, (size_t)cap);
@@ -1965,7 +1982,8 @@ Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts
         ser_xml_ns_scope_init(&scope, opts->inner ? node : node->parent);
         context.xml_scope = th_tree_is_xml(tree) ? &scope : NULL;
         context.xml_xlink = th_tree_is_xml(tree) ? &xlink : NULL;
-        context.xml_ns_spend = opts->inner ? &spend : NULL; /* the one copy a whole subtree carries multiplies nothing */
+        context.xml_ns_spend =
+            opts->inner ? &spend : NULL; /* the one copy a whole subtree carries multiplies nothing */
         context.xml_unwrap = &unwrap;
         context.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
         serialize_layout(&out, tree, node, &context, indent, indent_len);

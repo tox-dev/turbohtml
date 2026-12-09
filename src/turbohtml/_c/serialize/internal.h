@@ -1700,6 +1700,15 @@ static inline Py_ssize_t ser_clone_attrs_cost(th_tree *tree, const th_node *node
 static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const char *name, Py_ssize_t name_len,
                                         const th_node_attr *attr, const th_serialize_opts *opts,
                                         xml_ns_emitted emitted) {
+    if (name_len > 6 && memcmp(name, "xmlns:", 6) == 0 && opts->xml_prefixes == TH_XML_PREFIXES_WALK) {
+        const th_xml_prefixes *walk = &opts->xml_unwrap->prefixes;
+        Py_ssize_t slot = attr->name_atom - TH_ATTR__DYNAMIC_BASE;
+        /* Entering this element checked each prefixed declaration before the start tag. */
+        if (out->failed) { /* GCOVR_EXCL_BR_LINE: allocation failure while entering the element */
+            return 1;      /* GCOVR_EXCL_LINE */
+        }
+        return !walk->counts[slot].valid;
+    }
     if (!xml_attr_name_writable(name, name_len, emitted)) {
         return 1;
     }

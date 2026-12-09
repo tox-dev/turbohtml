@@ -1120,6 +1120,13 @@ _XLINK_NS: Final[str] = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
             id="empty-declaration-under-declared",
         ),
         pytest.param(
+            "<p xmlns:o='http://www.w3.org/2000/xmlns/'><o:m>x</o:m></p>"
+            "<p xmlns:o='http://www.w3.org/2000/xmlnsx'><o:m>y",
+            '<body><p>x</p><p xmlns:o="http://www.w3.org/2000/xmlnsx"><o:m>y</o:m></p></body>',
+            id="same-length-namespace-values",
+        ),
+        pytest.param("<p xmlns:o:p='urn:p'>x", "<body><p>x</p></body>", id="colon-in-declared-prefix"),
+        pytest.param(
             "<p xml:lang='en'><svg xlink:href='x'>",
             f'<body><p xml:lang="en"><svg {_SVG_NS} {_XLINK_NS} xlink:href="x"/></p></body>',
             id="xml-and-xlink",

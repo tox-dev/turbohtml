@@ -966,6 +966,9 @@ typedef struct {
 typedef struct {
     uint32_t declared;
     uint32_t bound;
+    const Py_UCS4 *value; /* immutable attribute value from the most recent declaration of this name */
+    Py_ssize_t value_len;
+    int valid;
 } th_xml_prefix_count;
 
 /* How the XML writer decides whether a prefix is bound. */
