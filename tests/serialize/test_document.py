@@ -1534,6 +1534,7 @@ def test_inner_xml_drops_attributes_with_invalid_names(markup: str, expected: st
         pytest.param('<p xmlns="http://www.w3.org/XML/1998/namespace">', "<p/>", id="default-xml-uri"),
         pytest.param('<p xmlns="http://www.w3.org/2000/xmlns/">', "<p/>", id="default-xmlns-uri"),
         pytest.param('<p xmlns:1="urn:x">', "<p/>", id="invalid-prefix-name"),
+        pytest.param('<xml:1 xmlns:1="urn:x"><p>', "<p/>", id="invalid-prefix-on-unwrapped-element"),
         pytest.param('<p xmlns:p="urn:x\x01">', "<p/>", id="invalid-prefix-uri-character"),
         pytest.param('<p xmlns:p="urn:p">', '<p xmlns:p="urn:p"/>', id="valid-prefix-uri"),
         pytest.param(
