@@ -156,8 +156,9 @@ Two mechanisms share one driver (``tools/fuzz/fuzz.py``):
   a stack trace and the harness survives internal C refactors.
 
 The ``fuzz-smoke`` environment replays every past find in ``tests/fuzz_regressions/`` through every harness, then a
-benign seed corpus (``tools/fuzz/corpus/``) once per target. The separate daily ``🔒 fuzz`` workflow runs it before the
-``fuzz`` environment adds a mutation loop and escalating-depth structural probes for a per-target budget.
+benign seed corpus (``tools/fuzz/corpus/``) once per target. The ``🧪 check`` workflow runs it on every pull request and
+``main`` push, and a failure blocks the merge. The separate daily ``🧪 fuzz`` workflow runs it before the ``fuzz``
+environment adds a mutation loop and escalating-depth structural probes for a per-target budget.
 
 .. code-block:: console
 
@@ -194,7 +195,7 @@ parallel threads and compared with their serial run.
 once per PyMem allocation. Each input starts with a big-endian 32-bit ``failure_pos`` header, the field libxml2's
 fuzzers read with ``xmlFuzzReadInt(4)``, and the hook fails that allocation. Position 0 counts a seed's N allocations,
 and positions 1 to N then fail one each. The run requires ``MemoryError`` exactly when the injected failure fires, so a
-``SystemError``, a returned result or a sanitizer report counts as a finding. The scheduled ``🔒 fuzz`` workflow runs it
+``SystemError``, a returned result or a sanitizer report counts as a finding. The scheduled ``🧪 fuzz`` workflow runs it
 and encrypts what it finds.
 
 .. code-block:: console
@@ -291,7 +292,7 @@ it owns executes no line (``tox r -e fuzz-reachability``).
 workspace instead of the console. The scheduled workflow commits those files to the private repository named by the
 ``CFLITE_STORAGE_REPO`` variable, written with the ``CFLITE_STORAGE_TOKEN`` secret, because the branch holds raw crash
 inputs and full fuzz logs. The jobs use the ``cflite-storage`` environment, which allows only ``main``. The workflow
-uploads SARIF to Code Scanning and reports the address, undefined, prune and coverage jobs on ``main``. The ``🔒 fuzz``
+uploads SARIF to Code Scanning and reports the address, undefined, prune and coverage jobs on ``main``. The ``🧪 fuzz``
 workflow runs separately each day, with a longer run on Mondays. Start ClusterFuzzLite manually from this repository's
 ``main`` branch.
 
