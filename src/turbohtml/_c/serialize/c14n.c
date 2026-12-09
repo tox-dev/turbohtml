@@ -107,9 +107,9 @@ static int c14n_name_is_xlink(const char *name, Py_ssize_t len) {
     return len > 6 && memcmp(name, "xlink:", 6) == 0;
 }
 
-/* Whether an element carries any xlink:-prefixed attribute, which is what binds the
-   xlink prefix on it in turbohtml's infoset. A non-element (a document or content
-   ancestor on the scope walk) binds nothing. */
+/* Whether an element's tag name or any of its attribute names is xlink:-prefixed, which is
+   what binds the xlink prefix on it in turbohtml's infoset. A non-element (a document or
+   content ancestor on the scope walk) binds nothing. */
 static int c14n_has_xlink(th_tree *tree, const th_node *node) {
     if (node->type != TH_NODE_ELEMENT) {
         return 0;
@@ -121,13 +121,17 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node) {
             return 1;
         }
     }
-    return 0;
+    /* a code point compare: decoding the prefix for every element showed in the canonicalize-deep benchmark */
+    static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k', ':'};
+    return node->text_len > 6 && memcmp(node->text, XLINK_PREFIX, sizeof(XLINK_PREFIX)) == 0;
 }
 
-/* Whether the xlink prefix is in scope at node: bound by node or any ancestor. */
-static int c14n_xlink_in_scope(th_tree *tree, const th_node *node) {
-    for (const th_node *scan = node; scan != NULL; scan = scan->parent) {
-        if (c14n_has_xlink(tree, scan)) {
+/* Whether the xlink prefix is in scope at node: bound by node or any ancestor. An ancestor whose name XML cannot spell
+   is left out of the output, so it binds nothing; the name check caches on the element under the same critical section
+   the walk's own checks write it in. */
+static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
+    for (th_node *scan = node; scan != NULL; scan = scan->parent) {
+        if (c14n_has_xlink(tree, scan) && (scan->atom != TH_TAG_UNKNOWN || ser_xml_element_name_wellformed(scan))) {
             return 1;
         }
     }
@@ -306,7 +310,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     } else {
         render_xlink = has_xlink && *xlink_binding == NULL;
     }
-    if (has_xlink && *xlink_binding == NULL) {
+    /* an exclusive apex can render a forced prefix it does not use itself, and its descendants inherit that */
+    if (render_xlink && *xlink_binding == NULL) {
         *xlink_binding = node;
     }
     if (render_xlink) {

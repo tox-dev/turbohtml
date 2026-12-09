@@ -321,6 +321,8 @@ def test_document_html_round_trips() -> None:
         pytest.param("<div><template><b>x</b></template></div>", id="non-empty-template"),
         pytest.param("<div>\x08</div>", id="only-invalid-text"),
         pytest.param("<svg xlink:href=a>", id="injected-namespace-declarations"),
+        pytest.param("<svg><xlink:m>", id="xlink-prefixed-svg-element"),
+        pytest.param("<math><xlink:i>", id="xlink-prefixed-mathml-element"),
     ],
 )
 def test_xml_serialization_re_reads_unchanged(source: str) -> None:
@@ -1067,6 +1069,17 @@ def test_xlink_attribute_declares_prefix() -> None:
     assert node.serialize(_XML) == (
         '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="x"/>'
     )
+
+
+def test_html_element_with_xlink_prefix_declares_prefix() -> None:
+    assert parse("<xlink:m>").serialize(_XML) == (
+        '<html><head/><body><xlink:m xmlns:xlink="http://www.w3.org/1999/xlink"/></body></html>'
+    )
+
+
+def test_xlink_prefixed_element_reuses_inherited_binding() -> None:
+    source: Final[str] = '<r xmlns:xlink="http://www.w3.org/1999/xlink"><xlink:m/></r>'
+    assert parse_xml(source).serialize(_XML) == source
 
 
 def test_foreign_element_without_xlink_omits_prefix() -> None:

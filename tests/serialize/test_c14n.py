@@ -849,6 +849,48 @@ def test_html_c14n_reparses_to_the_xml_canonical_form(
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("<svg><xlink:m>", id="svg"),
+        pytest.param("<math><xlink:i>", id="mathml"),
+        pytest.param("<svg><xlink:m><xlink:n>", id="nested"),
+    ],
+)
+def test_xlink_prefixed_element_matches_reparsed_xml_serialization(source: str) -> None:
+    tree: Final[Document] = parse(source)
+    assert tree.canonicalize() == parse_xml(tree.serialize(Html(xml=True))).canonicalize()
+
+
+@pytest.mark.parametrize(
+    ("markup", "options"),
+    [
+        pytest.param("<svg><xlink:a:b><g>", Canonical(), id="tag-inclusive"),
+        pytest.param(
+            "<svg><xlink:a:b><g>",
+            Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",)),
+            id="tag-exclusive-forced-xlink",
+        ),
+        pytest.param('<svg><xlink:a:b xlink:href="q"><g>', Canonical(), id="attribute-inclusive"),
+    ],
+)
+def test_left_out_xlink_tag_binds_nothing(markup: str, options: Canonical) -> None:
+    assert _one(markup, "g").canonicalize(options) == b'<g xmlns="http://www.w3.org/2000/svg"></g>'
+
+
+def test_written_xlink_tag_binds_subtree() -> None:
+    assert _one("<svg><xlink:m><g>", "g").canonicalize() == (
+        b'<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"></g>'
+    )
+
+
+def test_exclusive_forced_xlink_on_apex_covers_tag_child() -> None:
+    node: Final[Element] = _one('<p xlink:svg="w"><a><xlink:desc></xlink:desc></p>', "a")
+    assert node.canonicalize(Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",))) == (
+        b'<a xmlns:xlink="http://www.w3.org/1999/xlink"><xlink:desc></xlink:desc></a>'
+    )
+
+
+@pytest.mark.parametrize(
     ("source", "selector", "options"),
     [
         pytest.param('<p xmlns:p="relative"><p:x></p:x></p>', "p", Canonical(), id="declared-inclusive"),
@@ -2185,9 +2227,7 @@ def test_canonicalize_sibling_scopes(children: str, expected: str, *, exclusive:
     [
         pytest.param(Canonical(), _XLINK, "", ' xml:lang="en"', id="inclusive"),
         pytest.param(Canonical(exclusive=True), "", _XLINK, "", id="exclusive"),
-        pytest.param(
-            Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",)), _XLINK, _XLINK, "", id="forced-prefix"
-        ),
+        pytest.param(Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",)), _XLINK, "", "", id="forced-prefix"),
     ],
 )
 def test_canonicalize_inherited_scope(
