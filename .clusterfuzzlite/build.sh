@@ -48,12 +48,21 @@ if [[ $SANITIZER != coverage ]]; then
     read -ra compile_flags <<< "$CFLAGS"
     read -ra link_flags <<< "$CXXFLAGS"
     native() {
-        local name=$1 seeds=$2 && shift 2
+        local target="$OUT/${1}_fuzzer" seeds=$2 && shift 2
         "$CC" "${compile_flags[@]}" -I "$SRC/turbohtml/src/turbohtml/_c" -c "$@"
-        "$CXX" "${link_flags[@]}" ./*.o "$LIB_FUZZING_ENGINE" -o "$OUT/${name}_fuzzer"
+        "$CXX" "${link_flags[@]}" ./*.o "$LIB_FUZZING_ENGINE" -o "$target.pkg"
         rm ./*.o
+        # A Python project's build check inspects the .pkg for its architecture and runs the extensionless launcher.
+        chmod -x "$target.pkg"
+        cat > "$target" <<'SH'
+#!/bin/sh
+# LLVMFuzzerTestOneInput for target discovery.
+chmod +x "$0.pkg"
+exec "$0.pkg" "$@"
+SH
+        chmod +x "$target"
         if [[ -n $seeds ]]; then
-            zip -jq "$OUT/${name}_fuzzer_seed_corpus.zip" "$seeds"/*
+            zip -jq "${target}_seed_corpus.zip" "$seeds"/*
         fi
     }
     mkdir -p "$WORK/native" && pushd "$WORK/native" > /dev/null
