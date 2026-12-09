@@ -144,6 +144,9 @@ struct th_node {
        keeps going there even once the adoption agency has moved the element shallower, or it would land before the
        nodes already sent after it. */
     uint8_t cap_refused : 1;
+    /* The canonical walk under the tree lock writes this before visiting children. A prefixed tag in exclusive
+       mode can pass its parent's rendered default to its children even across a namespace change. */
+    uint8_t c14n_default_ns : 2;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
        slots, values included, rather than copy them. A value is never written in place, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */
@@ -1171,10 +1174,12 @@ Py_UCS4 *th_node_minify(th_tree *tree, th_node *node, const th_minify_opts *mini
    InclusiveNamespaces prefix list (NULL / 0 count when unused). */
 typedef struct {
     int version;
+    int default_forced;
     int exclusive;
     int with_comments;
     const char *const *inclusive;
     Py_ssize_t inclusive_count;
+    int xlink_forced;
 } th_c14n_opts;
 
 /* Canonicalize node and its complete subtree to Canonical XML under opts, as a

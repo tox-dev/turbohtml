@@ -205,7 +205,7 @@ TH_NOINLINE uint32_t intern_attr_insert(th_tree *tree, const char *bytes, Py_ssi
     memcpy(stored, bytes, (size_t)len);
     stored[len] = '\0';
     uint32_t index = tree->attr_rec_count++;
-    tree->attr_recs[index] = (th_attr_record){stored, (uint32_t)len, hash};
+    tree->attr_recs[index] = (th_attr_record){stored, (uint32_t)len, hash, 0};
     uint32_t mask = tree->attr_slot_mask;
     uint32_t probe = hash & mask;
     while (tree->attr_slots[probe] != 0) {

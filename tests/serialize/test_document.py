@@ -1484,6 +1484,23 @@ def test_xml_element_name_colons(name: str, expected: str) -> None:
     assert Element(name, attrs={"xmlns:a": "urn:a"}).serialize(_XML) == expected
 
 
+@pytest.mark.parametrize(
+    ("local", "expected"),
+    [
+        pytest.param("1", "<p>kept</p>", id="digit"),
+        pytest.param("-a", "<p>kept</p>", id="hyphen"),
+        pytest.param(".a", "<p>kept</p>", id="period"),
+        pytest.param("\u0301a", "<p>kept</p>", id="combining-mark"),
+        pytest.param("é1\u0301", '<p xml:é1\u0301="v"><xml:é1\u0301>kept</xml:é1\u0301></p>', id="unicode-letter"),
+    ],
+)
+def test_xml_qualified_names_require_a_local_name_start(local: str, expected: str) -> None:
+    tag = f"xml:{local}"
+    out = _fragment(f'<p {tag}="v"><{tag}>kept</{tag}></p>', "p").serialize(_XML)
+    assert out == expected
+    assert parse_xml(out).serialize(_XML) == out
+
+
 def test_xml_visible_child_after_invalid_wrapper() -> None:
     node = Element("p", children=[Element(":a", children=[ProcessingInstruction("1x", "")]), Element("b")])
     assert node.serialize(_XML) == "<p><b/></p>"
@@ -1696,6 +1713,7 @@ def test_inner_xml_drops_attributes_with_invalid_names(markup: str, expected: st
         pytest.param('<p xmlns="http://www.w3.org/XML/1998/namespace">', "<p/>", id="default-xml-uri"),
         pytest.param('<p xmlns="http://www.w3.org/2000/xmlns/">', "<p/>", id="default-xmlns-uri"),
         pytest.param('<p xmlns:1="urn:x">', "<p/>", id="invalid-prefix-name"),
+        pytest.param('<xml:1 xmlns:1="urn:x"><p>', "<p/>", id="invalid-prefix-on-unwrapped-element"),
         pytest.param('<p xmlns:p="urn:x\x01">', "<p/>", id="invalid-prefix-uri-character"),
         pytest.param('<p xmlns:p="urn:p">', '<p xmlns:p="urn:p"/>', id="valid-prefix-uri"),
         pytest.param(
@@ -1703,7 +1721,9 @@ def test_inner_xml_drops_attributes_with_invalid_names(markup: str, expected: st
             '<p xmlns:xml="http://www.w3.org/XML/1998/namespace"/>',
             id="valid-xml-prefix",
         ),
-        pytest.param('<p xmlns="">', '<p xmlns=""/>', id="empty-default-uri"),
+        pytest.param('<p xmlns="">', "<p/>", id="empty-default-uri"),
+        pytest.param('<p xmlns="urn:x">', "<p/>", id="html-default-uri"),
+        pytest.param('<p xmlns:xlink="urn:x">', "<p/>", id="unused-xlink"),
     ],
 )
 def test_inner_xml_namespace_declaration_bindings(markup: str, expected: str) -> None:
@@ -1721,14 +1741,30 @@ def test_inner_xml_rebinds_invalid_xlink_declaration() -> None:
 
 
 @pytest.mark.parametrize(
+    "uri",
+    ["http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/"],
+)
+def test_xml_drops_reserved_default_namespace_after_mutation(uri: str) -> None:
+    root = parse_xml("<r/>").root
+    assert root is not None
+    root.attrs["xmlns"] = uri
+    assert root.serialize(_XML) == "<r/>"
+
+
+def test_xml_rebinds_empty_xlink_namespace_after_mutation() -> None:
+    root = parse_xml('<r xmlns:xlink="urn:old" xlink:href="v"/>').root
+    assert root is not None
+    root.attrs["xmlns:xlink"] = ""
+    assert root.serialize(_XML) == '<r xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="v"/>'
+
+
+@pytest.mark.parametrize(
     ("attributes", "expected"),
     [
         pytest.param({"ü": "1"}, '<p ü="1"/>', id="non-ascii-start"),
         pytest.param({"data-ü": "1"}, '<p data-ü="1"/>', id="non-ascii-later"),
         pytest.param({"data-x": "1"}, '<p data-x="1"/>', id="ascii-name-kept"),
         pytest.param({"aria-hidden": "1"}, '<p aria-hidden="1"/>', id="eleven-char-name-not-a-declaration"),
-        pytest.param({"xmlns": "urn:x"}, '<p xmlns="urn:x"/>', id="xmlns-kept-when-not-a-foreign-root"),
-        pytest.param({"xmlns:xlink": "urn:x"}, '<p xmlns:xlink="urn:x"/>', id="xmlns-prefix-kept-without-xlink-attr"),
     ],
 )
 def test_inner_xml_keeps_valid_attribute_names(attributes: dict[str, str], expected: str) -> None:

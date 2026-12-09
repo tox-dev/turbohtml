@@ -8323,6 +8323,8 @@ static PyObject *serialize_markup(engine *eng, th_node *root) {
     }
     th_serialize_opts opts = {0};
     opts.xml = eng->output_method == OUT_XML;
+    /* The default output method depends on the completed result's root element. */
+    th_tree_set_xml(eng->out_tree, opts.xml);
     if (eng->output_method == OUT_HTML) {
         opts.inject_meta = 1;
         opts.charset = "UTF-8";

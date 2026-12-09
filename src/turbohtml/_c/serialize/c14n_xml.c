@@ -21,8 +21,7 @@ static int c14n_xml_1_1_inherits_xml_attribute(const char *name, Py_ssize_t len)
 
 static int c14n_prefix_forced(const th_c14n_opts *opts, const char *prefix, Py_ssize_t prefix_len) {
     if (prefix_len == 0) {
-        prefix = "#default";
-        prefix_len = 8;
+        return opts->default_forced;
     }
     int forced = 0;
     for (Py_ssize_t index = 0; index < opts->inclusive_count && !forced; index++) {
@@ -344,7 +343,8 @@ static int c14n_xml_scope_declare(c14n_xml_scope *scope, th_tree *tree, const th
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
-        if (!c14n_name_is_nsdecl(name, name_len)) {
+        if (!c14n_name_is_nsdecl(name, name_len) ||
+            !ser_xml_attr_name_wellformed(tree, element->attrs[index].name_atom)) {
             continue;
         }
         const char *prefix = name_len == 5 ? "" : name + 6;
@@ -460,7 +460,7 @@ static int c14n_xml_scope_uses(c14n_xml_scope *scope, th_tree *tree, const th_no
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         for (Py_ssize_t offset = 1; offset < name_len; offset++) {
-            if (name[offset] != ':') {
+            if (name[offset] != ':' || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
                 continue;
             }
             if (c14n_xml_scope_use(scope, node, name, offset, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -655,14 +655,9 @@ static c14n_xml_attr c14n_xml_make_attr(const char *name, Py_ssize_t name_len, c
     return attr;
 }
 
-/* Whether an attribute name, a QName with a prefix, has one nothing binds. A name that is no QName keeps its
-   spelling. */
 static int c14n_xml_attr_unbound(const c14n_xml_attr *attr) {
     Py_ssize_t prefix_len = attr->name_len - attr->local_len - 1;
-    if (prefix_len <= 0 || attr->uri_len > 0) {
-        return 0;
-    }
-    return th_xml_attr_name_wellformed_utf8(attr->name, attr->name_len);
+    return prefix_len > 0 && attr->uri_len == 0;
 }
 
 static int c14n_xml_attr_cmp(const void *left, const void *right) {
@@ -782,7 +777,7 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
-        if (c14n_name_is_nsdecl(name, name_len)) {
+        if (c14n_name_is_nsdecl(name, name_len) || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
             continue;
         }
         c14n_xml_attr attr =
@@ -803,6 +798,7 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
                 const char *name = th_attr_name(tree, ancestor->attrs[index].name_atom, &name_len);
                 needs_base_fixup |= name_len == 8 && memcmp(name, "xml:base", 8) == 0;
                 if (name_len <= 4 || memcmp(name, "xml:", 4) != 0 ||
+                    !ser_xml_attr_name_wellformed(tree, ancestor->attrs[index].name_atom) ||
                     (opts->version == 1 && !c14n_xml_1_1_inherits_xml_attribute(name, name_len))) {
                     continue;
                 }

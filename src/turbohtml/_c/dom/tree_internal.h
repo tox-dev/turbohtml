@@ -62,6 +62,7 @@ typedef struct {
     const char *name;
     uint32_t name_len;
     uint32_t hash;
+    uint8_t xml_name_wellformed;
 } th_attr_record;
 
 /* One host<->shadow-root link recorded by attach_shadow. A shadow root is off the

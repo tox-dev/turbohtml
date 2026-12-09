@@ -39,7 +39,7 @@ static int xml_element_name_class(const Py_UCS4 *name, Py_ssize_t len) {
     Py_ssize_t colon = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
         if (name[index] == ':') {
-            if (index == 0 || index == len - 1 || colon > 0) {
+            if (index == 0 || index == len - 1 || colon > 0 || !is_name_start(name[index + 1])) {
                 return TH_XML_NAME_INVALID;
             }
             colon = index;
@@ -245,9 +245,9 @@ int th_xml_element_name_class(const Py_UCS4 *name, Py_ssize_t len) {
 
 SER_NOINLINE int th_xml_attr_name_wellformed_utf8(const char *name, Py_ssize_t name_len) {
     Py_ssize_t index = 0;
-    int colon = 0;
+    Py_ssize_t part_start = 0;
     while (index < name_len) {
-        int first = index == 0;
+        int first = index == part_start;
         unsigned char lead = (unsigned char)name[index];
         Py_UCS4 character;
         if (lead < 0x80) {
@@ -269,10 +269,10 @@ SER_NOINLINE int th_xml_attr_name_wellformed_utf8(const char *name, Py_ssize_t n
             return 0;
         }
         if (character == ':') {
-            if (index == name_len || colon) {
+            if (index == name_len || part_start != 0) {
                 return 0;
             }
-            colon = 1;
+            part_start = index;
         }
     }
     return 1;
@@ -319,7 +319,8 @@ static void ser_xml_prefixes_push(sbuf *out, th_tree *tree, th_xml_prefixes *wal
     th_xml_prefix_count *count = &walk->counts[slot];
     if (count->value_len != attr->value_len ||
         (attr->value_len > 0 && memcmp(count->value, attr->value, (size_t)attr->value_len * sizeof(Py_UCS4)) != 0)) {
-        count->valid = memchr(name + 6, ':', (size_t)(name_len - 6)) == NULL &&
+        count->valid = (th_tree_is_xml(tree) || !ser_xml_tree_binding(name, name_len)) &&
+                       memchr(name + 6, ':', (size_t)(name_len - 6)) == NULL &&
                        ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
         count->value = attr->value;
         count->value_len = attr->value_len;
@@ -552,7 +553,7 @@ static int ser_xml_unwrap_push(th_tree *tree, th_xml_unwrap *unwrap, const th_no
     for (Py_ssize_t position = 0; position < element->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
-        if (!ser_xml_ns_name(name, name_len)) {
+        if (!ser_xml_ns_name(name, name_len) || (!th_tree_is_xml(tree) && ser_xml_tree_binding(name, name_len))) {
             continue;
         }
         const th_node_attr **decls = ser_reserve(unwrap->decls, unwrap->decls_len, &unwrap->decls_cap, sizeof(*decls));
@@ -625,7 +626,7 @@ static Py_ssize_t ser_xml_run_decl_find(const ser_xml_run_decl *decls, Py_ssize_
    are charged to unwrap->spend, since one left-out element above many children would multiply them; past the
    allowance the serialization fails with ValueError rather than write names whose prefixes nothing binds. */
 SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                             int injected_xlink, th_xml_unwrap *unwrap, Py_ssize_t chain) {
+                                             th_xml_unwrap *unwrap, Py_ssize_t chain) {
     if (out->failed) {
         return;
     }
@@ -659,7 +660,6 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
         if ((name_len == 5 && emitted.default_ns) ||
-            (injected_xlink && name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0) ||
             !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len)) {
             continue;
         }

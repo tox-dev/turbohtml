@@ -305,6 +305,11 @@ def test_prefix_declared_clone_keeps_its_value_once_its_source_is_removed() -> N
     assert document.canonicalize().decode().count(_WIDE_TARGET) == 1
 
 
+def test_html_clone_namespace_declarations_share_the_attribute_budget() -> None:
+    document = parse(f"<p><a xmlns:y=urn:{_WIDE_TARGET} href=/u>one<p>two<p>three")
+    assert document.canonicalize() == parse_xml(document.serialize(Html(xml=True))).canonicalize()
+
+
 def test_prefix_declared_clone_past_the_budget_writes_none_of_its_start_tag() -> None:
     text = parse(f"<p xmlns:y=urn:y><a y:b=1 title=t href={_WIDE_TARGET}>one<p>two<p>three").canonicalize().decode()
     assert text.count(_WIDE_TARGET) == 2

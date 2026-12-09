@@ -909,8 +909,7 @@ static inline void ser_inject_head_meta(sbuf *out, th_tree *tree, const th_node 
 
 /* Whether ser_xml_ns_decls injected the foreign-root default namespace for a start tag, so
    the attribute writer drops a stored xmlns that would duplicate it (a second xmlns on the
-   same tag is ill-formed). The xlink binding needs no such flag: it is injected only when
-   the element carries no stored xmlns:xlink, so there is never a duplicate to drop. */
+   same tag is ill-formed). XML trees can also supply a local XLink binding; HTML trees derive it from use. */
 typedef struct {
     int default_ns;
 } xml_ns_emitted;
@@ -971,6 +970,11 @@ static inline int ser_xml_ns_uri_equals(const Py_UCS4 *value, Py_ssize_t len, co
         }
     }
     return 1;
+}
+
+/* HTML assigns the default namespace and XLink from the tree. Only XML trees can override either in markup. */
+static inline int ser_xml_tree_binding(const char *name, Py_ssize_t name_len) {
+    return name_len == 5 || (name_len == 11 && memcmp(name + 6, "xlink", 5) == 0);
 }
 
 /* XML Namespaces 1.0 forbids empty prefixed bindings and reserves the xml and xmlns URIs. */
@@ -1532,16 +1536,16 @@ static inline const th_xml_unwrap_frame *ser_xml_unwrapped(const th_xml_unwrap *
 }
 
 void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                int injected_xlink, th_xml_unwrap *unwrap, Py_ssize_t chain);
+                                th_xml_unwrap *unwrap, Py_ssize_t chain);
 
 /* Copy onto node the namespace declarations of what its tag stands in for: the ancestors above the boundary when node
    is written right below it, after those of a left-out run between the two, or the left-out run node is a child of. */
 static inline void ser_xml_copied_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                           int injected_xlink, const th_serialize_opts *opts,
-                                           const th_xml_unwrap_frame *unwrapped, const th_node *parent) {
+                                           const th_serialize_opts *opts, const th_xml_unwrap_frame *unwrapped,
+                                           const th_node *parent) {
     th_xml_unwrap *unwrap = opts->xml_unwrap;
     if (unwrapped != NULL && unwrapped->chain < unwrap->decls_len) {
-        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, injected_xlink, unwrap, unwrapped->chain);
+        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, unwrap, unwrapped->chain);
     }
     if (opts->xml_scope != NULL && parent == opts->xml_scope->boundary) {
         ser_xml_inherited_ns_decls(
@@ -1570,7 +1574,7 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
     for (Py_ssize_t position = 0; position < node->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[position].name_atom, &name_len);
-        if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0 &&
+        if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0 && opts->xml_xlink != NULL &&
             ser_xml_ns_binding_valid(name, name_len, node->attrs[position].value, node->attrs[position].value_len)) {
             has_xlink_decl = 1;
         } else if (name_len >= 6 && memcmp(name, "xlink:", 6) == 0) {
@@ -1584,11 +1588,10 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
         has_xlink_decl = 1;
     }
     /* A local binding is written with attributes; an XML ancestor already binds the prefix. */
-    int injected_xlink = uses_xlink && !has_xlink_decl;
-    if (injected_xlink) {
+    if (uses_xlink && !has_xlink_decl) {
         sbuf_puts(out, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
-    ser_xml_copied_ns_decls(out, tree, node, emitted, injected_xlink, opts, unwrapped, parent);
+    ser_xml_copied_ns_decls(out, tree, node, emitted, opts, unwrapped, parent);
     return emitted;
 }
 
@@ -1633,10 +1636,27 @@ static inline int xml_attr_name_writable(const char *name, Py_ssize_t name_len, 
             if (index == name_len - 1 || colon) {
                 return 0;
             }
+            unsigned char local = (unsigned char)name[index + 1];
+            if (local < 0x80 && (XML_NAME_FLAGS[local] & 0x1) == 0) {
+                return 0;
+            }
             colon = 1;
         }
     }
     return 1;
+}
+
+/* Interned names are immutable. Check each dynamic name once even when many elements share it. */
+static inline int ser_xml_attr_name_wellformed(th_tree *tree, uint32_t atom) {
+    if (atom < TH_ATTR__DYNAMIC_BASE) {
+        return 1;
+    }
+    th_attr_record *record = &tree->attr_recs[atom - TH_ATTR__DYNAMIC_BASE];
+    if (record->xml_name_wellformed == 0) {
+        record->xml_name_wellformed =
+            xml_attr_name_writable(record->name, record->name_len, (xml_ns_emitted){0}) ? 1 : 2;
+    }
+    return record->xml_name_wellformed == 1;
 }
 
 /* Whether CommonMark reads an attribute name inside raw HTML: an ASCII
@@ -1713,7 +1733,8 @@ static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const char *na
         return 1;
     }
     if (ser_xml_ns_name(name, name_len)) {
-        return !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
+        return (opts->xml_xlink == NULL && ser_xml_tree_binding(name, name_len)) ||
+               !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
     }
     return tree->has_prefixed_attr && ser_xml_attr_unbound(out, tree, opts, name, name_len);
 }
