@@ -1098,6 +1098,11 @@ _XLINK_NS: Final[str] = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
     [
         pytest.param("<o:p>word</o:p>", "<body>word</body>", id="element"),
         pytest.param("<div foo:bar='x'>", "<body><div/></body>", id="attribute"),
+        pytest.param(
+            "<p xmlns:q='urn:q' other:x='gone' q:keep='yes'>",
+            '<body><p xmlns:q="urn:q" q:keep="yes"/></body>',
+            id="longer-unbound-attribute-prefix",
+        ),
         pytest.param("<svg><foo:m>", f"<body><svg {_SVG_NS}/></body>", id="foreign-element"),
         pytest.param("<svg foo:href='x'>", f"<body><svg {_SVG_NS}/></body>", id="foreign-attribute"),
         pytest.param("<svg><xmlns:m>", f"<body><svg {_SVG_NS}/></body>", id="xmlns-prefixed-element"),

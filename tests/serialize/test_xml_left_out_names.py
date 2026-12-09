@@ -344,8 +344,11 @@ def test_minify_xml_writes_markup_inside_raw_text() -> None:
 
 
 def test_minify_xml_writes_prefixed_markup_inside_raw_text() -> None:
-    markup = [Element("o:p", children=[Text("x")]), Element("q:r", attrs={"q:a": "1"})]
+    markup = [
+        Element("o:p", children=[Text("x")]),
+        Element("q:r", attrs={"q:a": "1", "xmlns:r": "urn:r", "xmlns:xlink": "urn:wrong"}),
+    ]
     node = Element("div", attrs={"xmlns:o": "urn:o"}, children=[Element("script", children=markup)])
     assert node.serialize(Html(xml=True, layout=Minify())) == (
-        '<div xmlns:o=urn:o><script><o:p>x</o:p><q:r q:a="1"/></script></div>'
+        '<div xmlns:o=urn:o><script><o:p>x</o:p><q:r q:a="1" xmlns:r="urn:r"/></script></div>'
     )
