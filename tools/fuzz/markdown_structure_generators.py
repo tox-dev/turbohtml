@@ -27,8 +27,9 @@ from fuzz.structure_generators import (
     write_corpus,
 )
 from markdown_it import MarkdownIt
-from markdown_it.common.utils import MD_WHITESPACE
+from markdown_it.parser_inline import ParserInline
 from markdown_it.renderer import RendererHTML
+from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.tree import SyntaxTreeNode
 from typing_extensions import override
 
@@ -37,6 +38,7 @@ from turbohtml import Element, Namespace, Node, Text, parse_fragment
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
 
+    from markdown_it.rules_inline.state_inline import Scanned
     from markdown_it.token import Token
     from markdown_it.utils import EnvType, OptionsDict
 
@@ -590,6 +592,15 @@ _LINE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[ \t\n\f\r]+")
 
 
 class _FaithfulMarkdown(MarkdownIt):
+    def __init__(self) -> None:
+        super().__init__("gfm-like", {"linkify": False}, renderer_cls=_FaithfulAltRenderer)
+        self.inline.tokenize = self._tokenize_inline
+
+    def _tokenize_inline(self, state: StateInline) -> None:
+        if state.pos == 0 and "\x0b" in state.src:
+            state.scanDelims = _DelimiterContext(state).scanDelims
+        ParserInline.tokenize(self.inline, state)
+
     # Keep link spelling and policy independent of the reader's URL normalization.
     @override
     def normalizeLink(self, url: str) -> str:
@@ -598,6 +609,18 @@ class _FaithfulMarkdown(MarkdownIt):
     @override
     def validateLink(self, url: str) -> bool:
         return True
+
+
+class _DelimiterContext(StateInline):
+    def __init__(self, state: StateInline) -> None:
+        # CommonMark §2.1 treats vertical tab like a letter for delimiter flanking. Keep the original text for tokens.
+        super().__init__(state.src.replace("\x0b", "x"), state.md, state.env, [])
+        self._state = state
+
+    @override
+    def scanDelims(self, start: int, canSplitWord: bool) -> Scanned:
+        self.posMax = self._state.posMax  # Markdown links narrow the inline source to their label.
+        return super().scanDelims(start, canSplitWord)
 
 
 class _FaithfulAltRenderer(RendererHTML):
@@ -888,9 +911,7 @@ _CONTENT_MODEL: Final[MappingProxyType[str, frozenset[str]]] = MappingProxyType(
     "tbody": frozenset({"tr", "script"}),
     "tr": frozenset({"td", "th", "script"}),
 })
-# CommonMark §2.1 excludes vertical tab from the whitespace used to pair emphasis delimiters.
-MD_WHITESPACE.discard(0x0B)
-_READER: Final[_FaithfulMarkdown] = _FaithfulMarkdown("gfm-like", {"linkify": False}, renderer_cls=_FaithfulAltRenderer)
+_READER: Final[_FaithfulMarkdown] = _FaithfulMarkdown()
 _RAW_GRAMMAR: Final[Grammar] = _raw_grammar()
 _HTML_GRAMMAR: Final[Grammar] = _html_grammar()
 

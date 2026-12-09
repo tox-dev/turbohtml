@@ -102,6 +102,7 @@ from fuzz.xml_structure_generators import (
     xml_source_seeds,
     xml_structure_check,
 )
+from markdown_it import MarkdownIt
 from tinycss2 import parse_stylesheet, serialize
 
 from turbohtml import Document, Element, Html, HTMLParseError, Node, Text, parse, parse_fragment, parse_xml
@@ -880,9 +881,20 @@ def test_markdown_unicode_spacing_loss_detected(space: str) -> None:
     assert markdown_html_check(f"<p>x{space}y</p>", lambda _node: "x y") == "Markdown conversion changes meaning"
 
 
-def test_markdown_vertical_tab_keeps_emphasis() -> None:
-    assert markdown_html_check("<b>\x0b") is None
+@pytest.mark.parametrize(
+    "markup",
+    [pytest.param("<b>\x0b", id="paragraph"), pytest.param('<a href="/x"><strong>\x0b</strong></a>', id="link-label")],
+)
+def test_markdown_vertical_tab_keeps_emphasis(markup: str) -> None:
+    assert markdown_html_check(markup) is None
+
+
+def test_markdown_vertical_tab_emphasis_loss_detected() -> None:
     assert markdown_html_check("<p>x<b>\x0b</b>y", lambda node: node.text) == "Markdown conversion changes meaning"
+
+
+def test_markdown_reference_keeps_other_readers_independent() -> None:
+    assert MarkdownIt().render("**\x0b**") == "<p>**\x0b**</p>\n"
 
 
 @pytest.mark.parametrize(
