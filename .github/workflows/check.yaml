@@ -175,9 +175,10 @@ jobs:
     name: 🧪 ASan/UBSan fuzz smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # replays past fuzz finds and the seed corpus once, deterministically, so a C memory error fails the PR that adds
-    # it; the mutation, oracle and allocation-failure hunts stay in the scheduled fuzz workflow, as their finds need
-    # triage
+    # replays past fuzz finds and the seed corpus once, deterministically, through parse, HTML serialize, sanitize, URL,
+    # IDNA, phone and the minifiers, so a C memory error on those paths fails the PR that adds it. Markdown, XML and
+    # canonical output have no harness and get only the fixed-input allocation-failure tests. The mutation, oracle and
+    # allocation-failure hunts stay in the scheduled fuzz workflow, as their finds need triage
     steps:
       - name: 📥 Check out code
         uses: actions/checkout@v7.0.1

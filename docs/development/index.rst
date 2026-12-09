@@ -156,9 +156,11 @@ Two mechanisms share one driver (``tools/fuzz/fuzz.py``):
   a stack trace and the harness survives internal C refactors.
 
 The ``fuzz-smoke`` environment replays every past find in ``tests/fuzz_regressions/`` through every harness, then a
-benign seed corpus (``tools/fuzz/corpus/``) once per target. The ``🧪 check`` workflow runs it on every pull request and
-``main`` push, and a failure blocks the merge. The separate daily ``🧪 fuzz`` workflow runs it before the ``fuzz``
-environment adds a mutation loop and escalating-depth structural probes for a per-target budget.
+benign seed corpus (``tools/fuzz/corpus/``) once per target. No harness drives Markdown, XML or canonical (C14N) output,
+so the replay does not reach those writers; the fixed-input allocation-failure tests below are their only fuzz-build
+check. The ``🧪 check`` workflow runs it on every pull request and ``main`` push, and a failure blocks the merge. The
+separate daily ``🧪 fuzz`` workflow runs it before the ``fuzz`` environment adds a mutation loop and escalating-depth
+structural probes for a per-target budget.
 
 .. code-block:: console
 
