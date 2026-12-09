@@ -880,6 +880,11 @@ def test_markdown_unicode_spacing_loss_detected(space: str) -> None:
     assert markdown_html_check(f"<p>x{space}y</p>", lambda _node: "x y") == "Markdown conversion changes meaning"
 
 
+def test_markdown_vertical_tab_keeps_emphasis() -> None:
+    assert markdown_html_check("<b>\x0b") is None
+    assert markdown_html_check("<p>x<b>\x0b</b>y", lambda node: node.text) == "Markdown conversion changes meaning"
+
+
 @pytest.mark.parametrize(
     "markup", [pytest.param("<p>\x0bx</p>", id="literal"), pytest.param("<p>&#11;x</p>", id="entity")]
 )

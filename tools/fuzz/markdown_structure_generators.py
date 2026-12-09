@@ -27,6 +27,7 @@ from fuzz.structure_generators import (
     write_corpus,
 )
 from markdown_it import MarkdownIt
+from markdown_it.common.utils import MD_WHITESPACE
 from markdown_it.renderer import RendererHTML
 from markdown_it.tree import SyntaxTreeNode
 from typing_extensions import override
@@ -887,6 +888,8 @@ _CONTENT_MODEL: Final[MappingProxyType[str, frozenset[str]]] = MappingProxyType(
     "tbody": frozenset({"tr", "script"}),
     "tr": frozenset({"td", "th", "script"}),
 })
+# CommonMark §2.1 excludes vertical tab from the whitespace used to pair emphasis delimiters.
+MD_WHITESPACE.discard(0x0B)
 _READER: Final[_FaithfulMarkdown] = _FaithfulMarkdown("gfm-like", {"linkify": False}, renderer_cls=_FaithfulAltRenderer)
 _RAW_GRAMMAR: Final[Grammar] = _raw_grammar()
 _HTML_GRAMMAR: Final[Grammar] = _html_grammar()

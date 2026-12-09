@@ -8,6 +8,9 @@ from fuzz.generation_targets import encoding_observation
     ("markup", "expected"),
     [
         pytest.param("<a><b><e><r><k><p><a>a<p>\n", "a\n", id="adoption-agency-inner-loop-past-three"),
+        pytest.param("<a><math><mi><svg></a>\x00", "�", id="formatting-end-tag-outside-mathml-scope"),
+        pytest.param("<table><td>><tr><option><option>p", "p>", id="foster-both-options"),
+        pytest.param("<table><td>><tr><option><optgroup>p", "p>", id="foster-optgroup-after-option"),
         pytest.param("<table><<!doctype>\n<l>b", "<b\n", id="doctype-flushes-table-text"),
         pytest.param("<select><table><td>b<tr><", "<b", id="select-closed-by-table-start"),
         pytest.param("<table>\n<p><li > ", " \n", id="list-item-after-foster-paragraph"),
