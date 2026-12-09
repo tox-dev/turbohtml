@@ -345,6 +345,13 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
             }
         }
     }
+    if (scope == NULL && capacity == 0 && node->atom != TH_TAG_UNKNOWN && (!is_apex || *xlink_binding == NULL)) {
+        if (node->tag_flags & TH_ELEM_IMPLIED) {
+            ser_clone_first(out, node);
+        }
+        sbuf_putc(out, '>');
+        return;
+    }
     c14n_attr stack_attrs[C14N_STACK_ATTRS];
     c14n_attr *attrs = capacity <= C14N_STACK_ATTRS ? stack_attrs : PyMem_Malloc((size_t)capacity * sizeof(c14n_attr));
     if (attrs == NULL) { /* GCOVR_EXCL_BR_LINE: only the heap path can fail, and OOM is unforceable */
