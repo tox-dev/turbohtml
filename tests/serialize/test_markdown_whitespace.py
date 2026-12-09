@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-from typing import Final, Literal
+from functools import partial
+from typing import TYPE_CHECKING, Final, Literal
 
 import pytest
 from markdown_it import MarkdownIt
 
 from turbohtml import Element, Markdown, Text, parse
+
+if TYPE_CHECKING:
+    from work_steps import WorkSteps
 
 
 @pytest.mark.parametrize(
@@ -204,6 +208,11 @@ def test_cell_code_spans_around_a_converter_keep_their_spaces() -> None:
     options: Final[Markdown] = Markdown(converters={"b": lambda _element, content: f"[{content}]"})
     html: Final[str] = "<table><td><code>a  b</code><b>x<code>c  d</code></b><code>e  f</code>"
     assert parse(html).to_markdown(options) == "| `a  b`[x`c d`]`e  f` |\n| --- |"
+
+
+def test_cell_code_spans_around_rewritten_runs_steps_grow_linearly(work_steps: WorkSteps) -> None:
+    run: Final[str] = "<code>p  q</code>x<strong><code>a  b</code></strong>y"
+    work_steps.assert_linear(lambda count: partial(parse(f"<table><td>{run * count}").to_markdown), (1000, 4000))
 
 
 def test_css_whitespace_deep_tree() -> None:

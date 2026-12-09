@@ -1718,11 +1718,13 @@ static void md_rewrite_open(md_ctx *ctx, md_marker *marker) {
         ctx->break_start += shift;
         ctx->break_end += shift;
     }
-    for (Py_ssize_t index = ctx->code_span_base; index < ctx->code_span_count; index++) {
-        if (ctx->code_spans[index].start > marker->open_at) {
-            ctx->code_spans[index].start += shift;
-            ctx->code_spans[index].end += shift;
-        }
+    /* spans are in output order, so the ones past the run are the newest; stopping at the first one
+       before it keeps this to the content the memmove above already moved */
+    for (Py_ssize_t index = ctx->code_span_count - 1;
+         index >= ctx->code_span_base && ctx->code_spans[index].start > marker->open_at; index--) {
+        TH_WORK_STEP();
+        ctx->code_spans[index].start += shift;
+        ctx->code_spans[index].end += shift;
     }
     /* the wrap column rescans the line from the last newline */
     ctx->line_start = 0;
