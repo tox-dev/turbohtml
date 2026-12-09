@@ -849,6 +849,19 @@ def test_html_c14n_reparses_to_the_xml_canonical_form(
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("<svg><xlink:m>", id="svg"),
+        pytest.param("<math><xlink:i>", id="mathml"),
+        pytest.param("<svg><xlink:m><xlink:n>", id="nested"),
+    ],
+)
+def test_xlink_prefixed_element_matches_reparsed_xml_serialization(source: str) -> None:
+    tree: Final[Document] = parse(source)
+    assert tree.canonicalize() == parse_xml(tree.serialize(Html(xml=True))).canonicalize()
+
+
+@pytest.mark.parametrize(
     ("source", "selector", "options"),
     [
         pytest.param('<p xmlns:p="relative"><p:x></p:x></p>', "p", Canonical(), id="declared-inclusive"),

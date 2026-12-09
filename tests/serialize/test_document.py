@@ -1071,6 +1071,17 @@ def test_xlink_attribute_declares_prefix() -> None:
     )
 
 
+def test_html_element_with_xlink_prefix_declares_prefix() -> None:
+    assert parse("<xlink:m>").serialize(_XML) == (
+        '<html><head/><body><xlink:m xmlns:xlink="http://www.w3.org/1999/xlink"/></body></html>'
+    )
+
+
+def test_xlink_prefixed_element_reuses_inherited_binding() -> None:
+    source: Final[str] = '<r xmlns:xlink="http://www.w3.org/1999/xlink"><xlink:m/></r>'
+    assert parse_xml(source).serialize(_XML) == source
+
+
 def test_foreign_element_without_xlink_omits_prefix() -> None:
     node = _fragment("<svg width=10></svg>", "svg")
     assert "xmlns:xlink" not in node.serialize(_XML)

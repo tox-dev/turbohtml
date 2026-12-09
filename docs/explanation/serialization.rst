@@ -86,11 +86,11 @@ inside an attribute (tab, newline, carriage return) become numeric references so
 The fourth is namespaces. turbohtml parses HTML, so an inline ``<svg>`` or ``<math>`` lands in the SVG or MathML
 namespace inside an otherwise-HTML tree, with no namespace prefixes -- HTML has none. XML has no such implicit
 namespaces, so serializing that subtree well-formed means declaring them: the root of a foreign subtree gets the default
-``xmlns`` for its namespace, and an element carrying an ``xlink:``-prefixed attribute gets the ``xlink`` prefix declared
-on itself. Declaring the prefix on the element that uses it (rather than tracking which ancestor already declared it)
-keeps any subtree well-formed on its own, at the cost of a redundant-but-legal redeclaration on a nested user. The
-result parses with any XML reader, which is the whole point: an HTML tree becomes input for an XSLT or XPath 2.0
-pipeline that would reject HTML's unclosed tags. A :class:`~turbohtml.Minify` layout is inherently HTML (its
+``xmlns`` for its namespace, and an element whose tag name or attribute name carries the ``xlink:`` prefix gets that
+prefix declared on itself. Declaring the prefix on the element that uses it (rather than tracking which ancestor already
+declared it) keeps any subtree well-formed on its own, at the cost of a redundant-but-legal redeclaration on a nested
+user. The result parses with any XML reader, which is the whole point: an HTML tree becomes input for an XSLT or XPath
+2.0 pipeline that would reject HTML's unclosed tags. A :class:`~turbohtml.Minify` layout is inherently HTML (its
 optional-tag and unquoted-attribute rules are HTML-parser rules), so it stays HTML even under ``xml=True``.
 
 The fifth is content XML cannot represent. The XML 1.0 ``Char`` production excludes the C0 controls other than tab,

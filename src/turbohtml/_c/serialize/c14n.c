@@ -107,12 +107,15 @@ static int c14n_name_is_xlink(const char *name, Py_ssize_t len) {
     return len > 6 && memcmp(name, "xlink:", 6) == 0;
 }
 
-/* Whether an element carries any xlink:-prefixed attribute, which is what binds the
-   xlink prefix on it in turbohtml's infoset. A non-element (a document or content
-   ancestor on the scope walk) binds nothing. */
+/* Whether an element's tag name or any of its attribute names is xlink:-prefixed, which is
+   what binds the xlink prefix on it in turbohtml's infoset. A non-element (a document or
+   content ancestor on the scope walk) binds nothing. */
 static int c14n_has_xlink(th_tree *tree, const th_node *node) {
     if (node->type != TH_NODE_ELEMENT) {
         return 0;
+    }
+    if (ser_xml_qname_uses(node->text, node->text_len, "xlink", 5)) {
+        return 1;
     }
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;

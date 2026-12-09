@@ -14,7 +14,7 @@ static int c14n_scoped_listed(const th_c14n_opts *opts, const char *prefix, Py_s
     return listed;
 }
 
-/* The xml and xmlns prefixes are reserved, and xlink is rendered from an element's xlink: attributes, so none of
+/* The xml and xmlns prefixes are reserved, and xlink is rendered from an element's xlink: names, so none of
    them takes the prefixed-declaration path below. */
 static int c14n_prefix_reserved(const char *prefix, Py_ssize_t len) {
     return (len == 3 && memcmp(prefix, "xml", 3) == 0) ||
