@@ -933,8 +933,9 @@ static void ser_put_markdown_preformatted(sbuf *out, const Py_UCS4 *text, Py_ssi
    driver stops it at a chunk boundary, so both paths emit byte-identical markup. The
    walk is iterative -- descending through first_child, ascending through parent
    pointers -- so a tree of any depth serializes without one C stack frame per level. */
-static th_node *serialize_compact_step(sbuf *out, th_tree *tree, th_node *node, th_node *root,
-                                       const th_serialize_opts *opts, const th_cell_wrap *cell_wrap) {
+static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *tree, th_node *node, th_node *root,
+                                                           const th_serialize_opts *opts,
+                                                           const th_cell_wrap *cell_wrap) {
     th_node *descend = NULL;
     if (opts->inner && node == root) {
         if (!opts->xml && node->type == TH_NODE_ELEMENT) {
@@ -1125,6 +1126,11 @@ static th_node *serialize_compact_step(sbuf *out, th_tree *tree, th_node *node, 
         }
     }
     return NULL;
+}
+
+static th_node *serialize_compact_step(sbuf *out, th_tree *tree, th_node *node, th_node *root,
+                                       const th_serialize_opts *opts, const th_cell_wrap *cell_wrap) {
+    return serialize_compact_step_impl(out, tree, node, root, opts, cell_wrap);
 }
 
 static void serialize_compact(sbuf *out, th_tree *tree, th_node *root, const th_serialize_opts *opts) {
@@ -1857,10 +1863,18 @@ int th_node_collect_text(th_tree *tree, th_node *node, Py_UCS4 *buf, Py_ssize_t 
 static const th_serialize_opts ser_default_opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0,    0, 0,    NULL, 0,
                                                    NULL,          NULL, NULL, NULL, NULL, 0, NULL, 0};
 
+/* The HTML accessors use fixed options, so their walk can compile away the per-node XML and Markdown checks. */
+static void serialize_default_html(sbuf *out, th_tree *tree, th_node *root) {
+    th_node *node = root;
+    while (node != NULL) {
+        node = serialize_compact_step_impl(out, tree, node, root, &ser_default_opts, NULL);
+    }
+}
+
 Py_UCS4 *th_node_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
     sbuf out = {NULL, 0, 0, 0, 0, NULL};
     sbuf_presize_for_root(&out, tree, node);
-    serialize_compact(&out, tree, node, &ser_default_opts);
+    serialize_default_html(&out, tree, node);
     return sbuf_finish(&out, out_len);
 }
 
@@ -1906,7 +1920,7 @@ Py_UCS4 *th_node_inner_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
         ser_put_rawtext(&out, tree, node, &ser_default_opts);
     } else {
         for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
-            serialize_compact(&out, tree, child, &ser_default_opts);
+            serialize_default_html(&out, tree, child);
         }
     }
     return sbuf_finish(&out, out_len);
