@@ -3091,7 +3091,7 @@ def test_transform_valid_element_name_is_kept(name: str, expected: str) -> None:
         pytest.param(_COMPUTED_ATTRIBUTE, "b onclick", "<r/>", id="space-dropped"),
         pytest.param(_COMPUTED_ATTRIBUTE, "xmlns", "<r/>", id="xmlns-dropped"),
         pytest.param(_COMPUTED_ATTRIBUTE, "xmlns:foo", "<r/>", id="xmlns-prefix-dropped"),
-        pytest.param(_COMPUTED_ATTRIBUTE, "p:q", '<r p:q="v"/>', id="qname-kept"),
+        pytest.param(_COMPUTED_ATTRIBUTE, "p:q", "<r/>", id="unbound-prefix-dropped"),
         pytest.param(_COMPUTED_NAMESPACED_ATTRIBUTE, "xmlns", "<r/>", id="namespaced-xmlns-dropped"),
         pytest.param(
             _COMPUTED_NAMESPACED_ATTRIBUTE,
@@ -4490,7 +4490,7 @@ def test_transform_unbound_attribute_prefix_is_literal() -> None:
         '<xsl:template match="/"><out xmlns:t="http://www.w3.org/1999/XSL/Transform" xmlns:u="urn:literal" '
         'u:use-attribute-sets="s"/></xsl:template>'
     )
-    sheet = _sheet(body, method="xml")
+    sheet = _sheet(body, method="html")
     out = sheet.find("out")
     assert out is not None
     del out.attrs["xmlns:u"]

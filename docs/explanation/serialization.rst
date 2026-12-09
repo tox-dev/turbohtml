@@ -95,12 +95,18 @@ optional-tag and unquoted-attribute rules are HTML-parser rules), so it stays HT
 
 The fifth is content XML cannot represent. The XML 1.0 ``Char`` production excludes the C0 controls other than tab,
 newline and carriage return, the surrogate block, and the noncharacters U+FFFE/U+FFFF; a comment cannot contain ``--``
-or end on ``-``; and an element or attribute name must be an XML ``Name``. The HTML parser keeps such content (a stray
-control in text, a ``--`` in a comment, a tag-soup ``a"b`` attribute name), so ``xml=True`` drops the forbidden
-characters and attribute names, writes the children of an element with such a name in its place, and spaces the comment
-hyphens. Those children keep their namespaces: each one gets the declarations the left-out element made, and the
-serialization raises :exc:`ValueError` when these copies would outgrow the rest of the output. ``canonicalize()`` leaves
-the same elements out. The output of ``serialize(Html(xml=True))`` then re-parses with :func:`~turbohtml.parse_xml`.
+or end on ``-``; and an element or attribute name must be an XML ``Name`` whose prefix, if it has one, is declared. The
+HTML parser keeps such content (a stray control in text, a ``--`` in a comment, a tag-soup ``a"b`` attribute name, a
+Word ``<o:p>`` with no ``xmlns:o`` around it), so ``xml=True`` drops the forbidden characters and attribute names,
+writes the children of an element with such a name in its place, and spaces the comment hyphens. Those children keep
+their namespaces: each one gets the declarations the left-out element made, and the serialization raises
+:exc:`ValueError` when these copies would outgrow the rest of the output. ``canonicalize()`` leaves the same elements
+out. The output of ``serialize(Html(xml=True))`` then re-parses with :func:`~turbohtml.parse_xml`.
+
+A prefix is declared when it is ``xml``, when it is ``xlink``, which the writer declares itself, or when an ``xmlns:``
+attribute with a non-empty value names it on the element or on an ancestor, written or left out. ``xmlns`` is never an
+element's prefix. Serializing part of an HTML tree copies no declaration from above that part, so there a prefix only an
+ancestor declares counts as undeclared; part of a parsed XML tree keeps the bindings it has in the document.
 
 **********************
  Minifying JavaScript

@@ -401,9 +401,42 @@ static int c14n_xml_scope_use(c14n_xml_scope *scope, const th_node *node, const 
     return 0;
 }
 
+/* Write the prefix of node's tag name, its first `colon` code points, into the scope's tag buffer as the UTF-8 that
+   attribute names, and so prefixes, are kept in. Returns the byte count, or -1 on allocation failure. */
+static Py_ssize_t c14n_xml_tag_prefix(c14n_xml_scope *scope, const th_node *node, Py_ssize_t colon) {
+    if (colon * 4 > scope->tag_prefix_cap) {
+        char *grown = PyMem_Realloc(scope->tag_prefix, (size_t)colon * 4);
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        scope->tag_prefix = grown;
+        scope->tag_prefix_cap = colon * 4;
+    }
+    unsigned char *encoded = (unsigned char *)scope->tag_prefix;
+    Py_ssize_t byte = 0;
+    for (Py_ssize_t index = 0; index < colon; index++) {
+        Py_UCS4 character = node->text[index];
+        if (character < 0x80) {
+            encoded[byte++] = (unsigned char)character;
+        } else if (character < 0x800) {
+            encoded[byte++] = (unsigned char)(0xC0 | (character >> 6));
+            encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
+        } else if (character < 0x10000) {
+            encoded[byte++] = (unsigned char)(0xE0 | (character >> 12));
+            encoded[byte++] = (unsigned char)(0x80 | ((character >> 6) & 0x3F));
+            encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
+        } else {
+            encoded[byte++] = (unsigned char)(0xF0 | (character >> 18));
+            encoded[byte++] = (unsigned char)(0x80 | ((character >> 12) & 0x3F));
+            encoded[byte++] = (unsigned char)(0x80 | ((character >> 6) & 0x3F));
+            encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
+        }
+    }
+    return byte;
+}
+
 /* Record the prefixes `node` visibly uses: the one its tag name carries, or the default namespace for
-   an unprefixed name, and the one each attribute name carries. A tag name is stored as code points, so
-   its prefix is first written out as the UTF-8 that attribute names, and so prefixes, are kept in. */
+   an unprefixed name, and the one each attribute name carries. */
 static int c14n_xml_scope_uses(c14n_xml_scope *scope, th_tree *tree, const th_node *node) {
     Py_ssize_t colon = 0;
     while (colon < node->text_len && node->text[colon] != ':') {
@@ -414,33 +447,9 @@ static int c14n_xml_scope_uses(c14n_xml_scope *scope, th_tree *tree, const th_no
             return -1;                                       /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     } else { /* a written name is a QName, so a colon in it is never first */
-        if (colon * 4 > scope->tag_prefix_cap) {
-            char *grown = PyMem_Realloc(scope->tag_prefix, (size_t)colon * 4);
-            if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-                return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
-            }
-            scope->tag_prefix = grown;
-            scope->tag_prefix_cap = colon * 4;
-        }
-        unsigned char *encoded = (unsigned char *)scope->tag_prefix;
-        Py_ssize_t byte = 0;
-        for (Py_ssize_t index = 0; index < colon; index++) {
-            Py_UCS4 character = node->text[index];
-            if (character < 0x80) {
-                encoded[byte++] = (unsigned char)character;
-            } else if (character < 0x800) {
-                encoded[byte++] = (unsigned char)(0xC0 | (character >> 6));
-                encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
-            } else if (character < 0x10000) {
-                encoded[byte++] = (unsigned char)(0xE0 | (character >> 12));
-                encoded[byte++] = (unsigned char)(0x80 | ((character >> 6) & 0x3F));
-                encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
-            } else {
-                encoded[byte++] = (unsigned char)(0xF0 | (character >> 18));
-                encoded[byte++] = (unsigned char)(0x80 | ((character >> 12) & 0x3F));
-                encoded[byte++] = (unsigned char)(0x80 | ((character >> 6) & 0x3F));
-                encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
-            }
+        Py_ssize_t byte = c14n_xml_tag_prefix(scope, node, colon);
+        if (byte < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return -1;  /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         int used = c14n_xml_scope_use(scope, node, scope->tag_prefix, byte, 1);
         if (used < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -474,6 +483,37 @@ static void c14n_xml_scope_close(c14n_xml_scope *scope, const th_node *node) {
         const c14n_xml_use *closing = &scope->uses[--scope->uses_len];
         scope->prefixes[closing->prefix].use = closing->outer;
     }
+}
+
+/* Whether the canonical form leaves node out, writing its children in its place: XML cannot spell its name, or nothing
+   binds its prefix where it is written, neither a declaration on node nor one in scope. xml is always bound; this
+   writer declares nothing of its own, so xlink needs a declaration as any other prefix does. Returns -1 on allocation
+   failure. */
+static int c14n_xml_name_left_out(c14n_xml_scope *scope, th_tree *tree, th_node *node) {
+    static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k', ':'};
+    int name_class = ser_xml_element_name_class(node);
+    if (name_class == TH_XML_NAME_INVALID) {
+        return 1;
+    }
+    if (name_class == TH_XML_NAME_BARE) {
+        if (node->text_len <= 6 || memcmp(node->text, XLINK_PREFIX, sizeof(XLINK_PREFIX)) != 0) {
+            return 0;
+        }
+    }
+    Py_ssize_t bytes = c14n_xml_tag_prefix(scope, node, ser_xml_qname_prefix_len(node->text));
+    if (bytes < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
+        if (name_len == bytes + 6 && memcmp(name, "xmlns:", 6) == 0 &&
+            memcmp(name + 6, scope->tag_prefix, (size_t)bytes) == 0) {
+            return node->attrs[index].value_len == 0;
+        }
+    }
+    const c14n_xml_prefix *prefix = c14n_xml_prefix_find(scope, scope->tag_prefix, bytes);
+    return prefix == NULL || prefix->binding < 0 || scope->bindings[prefix->binding].ns.uri_len == 0;
 }
 
 static void c14n_xml_scope_free(c14n_xml_scope *scope) {
@@ -615,6 +655,16 @@ static c14n_xml_attr c14n_xml_make_attr(const char *name, Py_ssize_t name_len, c
     return attr;
 }
 
+/* Whether an attribute name, a QName with a prefix, has one nothing binds. A name that is no QName keeps its
+   spelling. */
+static int c14n_xml_attr_unbound(const c14n_xml_attr *attr) {
+    Py_ssize_t prefix_len = attr->name_len - attr->local_len - 1;
+    if (prefix_len <= 0 || attr->uri_len > 0) {
+        return 0;
+    }
+    return th_xml_attr_name_wellformed_utf8(attr->name, attr->name_len);
+}
+
 static int c14n_xml_attr_cmp(const void *left, const void *right) {
     const c14n_xml_attr *first = left;
     const c14n_xml_attr *second = right;
@@ -732,10 +782,13 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
-        if (!c14n_name_is_nsdecl(name, name_len)) {
-            attrs[count] = c14n_xml_make_attr(name, name_len, node->attrs[index].value, node->attrs[index].value_len,
-                                              scope, count);
-            count++;
+        if (c14n_name_is_nsdecl(name, name_len)) {
+            continue;
+        }
+        c14n_xml_attr attr =
+            c14n_xml_make_attr(name, name_len, node->attrs[index].value, node->attrs[index].value_len, scope, count);
+        if (!c14n_xml_attr_unbound(&attr)) {
+            attrs[count++] = attr;
         }
     }
     if (is_apex && !opts->exclusive) {
@@ -801,6 +854,8 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         if (!ser_clone_admit(out, clone_start, node, cost)) {
             ns_count = 0;
             count = 0;
+            /* nothing the start tag leaves out binds a prefix below it */
+            c14n_xml_scope_close(scope, node);
         }
     }
     for (Py_ssize_t index = 0; index < ns_count; index++) {
@@ -881,7 +936,12 @@ static C14N_NOINLINE th_node *c14n_xml_step(sbuf *out, th_tree *tree, th_node *n
         const c14n_xml_left_out *parent = c14n_xml_left_out_of(scope, node->parent);
         int is_apex = node == apex || (parent != NULL && parent->apex);
         Py_ssize_t own_bindings = parent != NULL ? parent->chain : scope->bindings_len;
-        if (!ser_xml_element_name_wellformed(node)) { /* an XML tree gives no element an atom */
+        int left_out = c14n_xml_name_left_out(scope, tree, node); /* an XML tree gives no element an atom */
+        if (left_out < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            out->failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
+            return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        if (left_out) {
             if (node->first_child == NULL) {
                 break;
             }

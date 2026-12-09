@@ -888,8 +888,18 @@ def xml_check(markup: str, serialize: Callable[[Node], str] = _xml) -> str | Non
     # controls, surrogates, U+FFFE/U+FFFF, ``--`` or a trailing ``-`` in a comment, non-XML attribute names) waives only
     # the tree comparison.
     document = parse(markup)
-    if _xml_has_unbound_prefix(document):
-        raise OutOfScopeError
+    # The writer leaves out a name whose prefix nothing binds, but still writes a bound prefix before a local part that
+    # is no NCName, such as xlink:1 (#2589).
+    for element in document.iter_elements():
+        for name in (element.tag, *(attr for attr in element.attrs if not attr.startswith("xmlns:"))):
+            prefix, _, local = name.partition(":")
+            if not prefix or not local or ":" in local or _XML_NAME.fullmatch(local) is not None:
+                continue
+            if prefix in {"xml", "xlink"} or any(
+                isinstance(ancestor, Element) and ancestor.attrs.get(f"xmlns:{prefix}")
+                for ancestor in (element, *element.ancestors)
+            ):
+                raise OutOfScopeError
     try:
         reread = parse_xml(once := serialize(document))
     except (ValueError, HTMLParseError):
@@ -904,23 +914,6 @@ def xml_check(markup: str, serialize: Callable[[Node], str] = _xml) -> str | Non
     return f"""xml re-read tree differs: {
         next(f"{want[:1]} vs {have[:1]}" for want, have in zip(expected, got, strict=False) if want != have)
     }"""
-
-
-def _xml_has_unbound_prefix(document: Document) -> bool:
-    for element in document.iter_elements():
-        # xmlns:* declares a prefix only as an attribute; as a tag it uses the unbindable xmlns prefix
-        for name in (element.tag, *(attr for attr in element.attrs if not attr.startswith("xmlns:"))):
-            if ":" not in name or name.startswith(":") or name.endswith(":") or name.count(":") > 1:
-                continue
-            prefix = name.split(":", 1)[0]
-            if prefix == "xml" or (prefix == "xlink" and element.namespace is not Namespace.HTML):
-                continue
-            if not any(
-                isinstance(ancestor, Element) and ancestor.attrs.get(f"xmlns:{prefix}")
-                for ancestor in (element, *element.ancestors)
-            ):
-                return True
-    return False
 
 
 # XML 1.0 Char (https://www.w3.org/TR/xml/#NT-Char) and Name (https://www.w3.org/TR/xml/#NT-Name) productions

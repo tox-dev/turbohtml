@@ -71,7 +71,8 @@ its own and whose attribute names XML can spell, canonicalizing it with the defa
 of its XML serialization agree. An ``xmlns:foo`` binding on an HTML element is rendered where a name in the subtree uses
 ``foo``, as it is for a parsed XML tree; a binding nothing in the subtree uses is dropped unless
 ``inclusive_ns_prefixes`` lists its prefix, and a relative namespace URI in a rendered binding raises
-:class:`ValueError`. An ``xmlns`` attribute does not change an HTML element's namespace.
+:class:`ValueError`. An element or attribute whose prefix nothing declares is left out, as the XML serialization leaves
+it out. An ``xmlns`` attribute does not change an HTML element's namespace.
 
 ***********************
  Conformance validated

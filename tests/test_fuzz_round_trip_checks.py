@@ -317,8 +317,13 @@ def test_xml_check_accepts_dropped_invalid_names(markup: str) -> None:
     assert xml_check(markup) is None
 
 
-@pytest.mark.parametrize("markup", ["<z:b>", "<l a:c>", "<xmlns:m>"])
-def test_xml_check_skips_unbound_prefixes(markup: str) -> None:
+@pytest.mark.parametrize("markup", ["<z:b>", "<l a:c>", "<xmlns:m>", "<z:1>", "<p xmlns:z=u><z:b z:c=1>"])
+def test_xml_check_passes_prefixed_names(markup: str) -> None:
+    assert xml_check(markup) is None
+
+
+@pytest.mark.parametrize("markup", ["<svg><xlink:1>", "<p xml:-a=1>", "<p xmlns:z=u><z:1>"])
+def test_xml_check_skips_bound_prefix_before_no_local_name(markup: str) -> None:
     with pytest.raises(OutOfScopeError):
         xml_check(markup)
 

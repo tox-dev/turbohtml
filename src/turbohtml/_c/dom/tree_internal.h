@@ -190,13 +190,15 @@ struct th_tree {
     int has_nul;            /* the input contains a U+0000; otherwise text needs no NUL filtering */
     int xml;                /* parsed under XML rules: tag and attribute names are case-sensitive */
     int has_xml_ns;
-    int has_prefix_decl; /* an attribute name xmlns:P was ever interned; canonicalization renders such declarations */
-    int can_span;        /* input is borrowed and outlives the tree: text nodes may be
-                             zero-copy spans into it instead of materialized copies */
-    int track_positions; /* record each element's source line/col in trailing node slots */
-    int track_locations; /* record each element's granular source spans (implies track_positions) */
-    int kind;            /* borrowed input storage */
-    int small_arena;     /* made by th_tree_new_small: the arena starts with an ARENA_SMALL_BLOCK */
+    int has_prefix_decl;   /* an attribute name xmlns:P was ever interned; canonicalization renders such declarations */
+    int has_prefixed_attr; /* an attribute name with a prefix but xml, xlink or xmlns was ever interned: the XML writers
+                              leave such a name out where nothing binds its prefix */
+    int can_span;          /* input is borrowed and outlives the tree: text nodes may be
+                               zero-copy spans into it instead of materialized copies */
+    int track_positions;   /* record each element's source line/col in trailing node slots */
+    int track_locations;   /* record each element's granular source spans (implies track_positions) */
+    int kind;              /* borrowed input storage */
+    int small_arena;       /* made by th_tree_new_small: the arena starts with an ARENA_SMALL_BLOCK */
     /* attribute slots copied onto formatting-element clones so far, which clone_formatting bounds; it fills the
        padding before data, so th_tree stays at 512 bytes */
     uint32_t clone_attr_slots;
