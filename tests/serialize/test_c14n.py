@@ -407,6 +407,7 @@ def test_attributes_sort_shorter_local_name_first(source_order: dict[str, str]) 
         pytest.param('<svg><g xmlns="urn:o"/></svg>', id="svg-default"),
         pytest.param('<b xmlns:xlink="urn:o">t</b>', id="unused-xlink"),
         pytest.param('<svg><a xlink:href="q" xmlns:xlink="urn:other"/></svg>', id="xlink-attribute"),
+        pytest.param('<svg xmlns:q="urn:q" xlink:href="q" xmlns:xlink="urn:other"/>', id="xlink-and-unused-prefix"),
         pytest.param('<p xmlns:foo="urn:foo"></p>', id="unused-prefix"),
         pytest.param('<p xmlns:foo:bar="urn:foo"></p>', id="invalid-prefix"),
         pytest.param('<p xmlns:p="http://www.w3.org/XML/1998/namespace"></p>', id="reserved-uri"),
