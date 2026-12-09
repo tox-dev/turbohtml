@@ -127,11 +127,11 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node) {
 }
 
 /* Whether the xlink prefix is in scope at node: bound by node or any ancestor. An ancestor whose name XML cannot spell
-   is left out of the output, so it binds nothing. */
-static int c14n_xlink_in_scope(th_tree *tree, const th_node *node) {
-    for (const th_node *scan = node; scan != NULL; scan = scan->parent) {
-        if (c14n_has_xlink(tree, scan) &&
-            (scan->atom != TH_TAG_UNKNOWN || th_xml_element_name_wellformed(scan->text, scan->text_len))) {
+   is left out of the output, so it binds nothing; the name check caches on the element under the same critical section
+   the walk's own checks write it in. */
+static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
+    for (th_node *scan = node; scan != NULL; scan = scan->parent) {
+        if (c14n_has_xlink(tree, scan) && (scan->atom != TH_TAG_UNKNOWN || ser_xml_element_name_wellformed(scan))) {
             return 1;
         }
     }
