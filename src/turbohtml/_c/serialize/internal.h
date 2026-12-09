@@ -1607,6 +1607,10 @@ static inline int xml_attr_name_writable(const char *name, Py_ssize_t name_len, 
             if (index == name_len - 1 || colon) {
                 return 0;
             }
+            unsigned char local = (unsigned char)name[index + 1];
+            if (local < 0x80 && (XML_NAME_FLAGS[local] & 0x1) == 0) {
+                return 0;
+            }
             colon = 1;
         }
     }

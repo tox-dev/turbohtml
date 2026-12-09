@@ -1305,6 +1305,23 @@ def test_xml_element_name_colons(name: str, expected: str) -> None:
     assert Element(name).serialize(_XML) == expected
 
 
+@pytest.mark.parametrize(
+    ("local", "expected"),
+    [
+        pytest.param("1", "<p>kept</p>", id="digit"),
+        pytest.param("-a", "<p>kept</p>", id="hyphen"),
+        pytest.param(".a", "<p>kept</p>", id="period"),
+        pytest.param("\u0301a", "<p>kept</p>", id="combining-mark"),
+        pytest.param("é1\u0301", '<p xml:é1\u0301="v"><xml:é1\u0301>kept</xml:é1\u0301></p>', id="unicode-letter"),
+    ],
+)
+def test_xml_qualified_names_require_a_local_name_start(local: str, expected: str) -> None:
+    tag = f"xml:{local}"
+    out = _fragment(f'<p {tag}="v"><{tag}>kept</{tag}></p>', "p").serialize(_XML)
+    assert out == expected
+    assert parse_xml(out).serialize(_XML) == out
+
+
 def test_xml_visible_child_after_invalid_wrapper() -> None:
     node = Element("p", children=[Element(":a", children=[ProcessingInstruction("1x", "")]), Element("b")])
     assert node.serialize(_XML) == "<p><b/></p>"

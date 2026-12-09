@@ -30,7 +30,7 @@ static int xml_element_name_wellformed(const Py_UCS4 *name, Py_ssize_t len) {
     int colon = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
         if (name[index] == ':') {
-            if (index == 0 || index == len - 1 || colon) {
+            if (index == 0 || index == len - 1 || colon || !is_name_start(name[index + 1])) {
                 return 0;
             }
             colon = 1;
@@ -233,9 +233,9 @@ int th_xml_element_name_wellformed(const Py_UCS4 *name, Py_ssize_t len) {
 
 SER_NOINLINE int th_xml_attr_name_wellformed_utf8(const char *name, Py_ssize_t name_len) {
     Py_ssize_t index = 0;
-    int colon = 0;
+    Py_ssize_t part_start = 0;
     while (index < name_len) {
-        int first = index == 0;
+        int first = index == part_start;
         unsigned char lead = (unsigned char)name[index];
         Py_UCS4 character;
         if (lead < 0x80) {
@@ -257,10 +257,10 @@ SER_NOINLINE int th_xml_attr_name_wellformed_utf8(const char *name, Py_ssize_t n
             return 0;
         }
         if (character == ':') {
-            if (index == name_len || colon) {
+            if (index == name_len || part_start != 0) {
                 return 0;
             }
-            colon = 1;
+            part_start = index;
         }
     }
     return 1;
