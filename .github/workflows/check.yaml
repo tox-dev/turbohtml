@@ -21,14 +21,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The C-coverage gate runs where gcov/llvm-cov exist; on Windows the same
-        # suite runs without it (MSVC has no gcov), gated natively in tox.toml.
         os: ["ubuntu-24.04", "macos-15", "windows-2025"]
         py: ["3.15", "3.14", "3.13", "3.12", "3.11", "3.15t", "3.14t"]
         include:
-          - {os: "ubuntu-24.04", label: Linux, cov: "gcov"}
-          - {os: "macos-15", label: macOS, cov: "xcrun llvm-cov gcov"}
-          - {os: "windows-2025", label: Windows, cov: ""}
+          - {os: "ubuntu-24.04", label: Linux}
+          - {os: "macos-15", label: macOS}
+          - {os: "windows-2025", label: Windows}
         # macOS keeps 3.15, 3.15t and 3.11 on every event; the other interpreters run in the weekly full matrix.
         exclude: ${{ fromJSON(github.event.schedule == '55 11 * * 1' && '[]' || '[{"os":"macos-15","py":"3.14"},{"os":"macos-15","py":"3.14t"},{"os":"macos-15","py":"3.13"},{"os":"macos-15","py":"3.12"}]') }}
     steps:
@@ -55,20 +53,26 @@ jobs:
           enable-cache: false
       - name: ⏳ Wait for test data
         wait: test-data
+      - name: Select GCC for C coverage
+        if: runner.os == 'macOS' && contains(fromJSON('["3.11","3.12","3.13","3.14"]'), matrix.py)
+        # Apple Clang's gcov counters miscount branches in nested short-circuit conditions (#2593).
+        run: |
+          gcc_bin="$(brew --prefix gcc@15)/bin"
+          echo "CC=$gcc_bin/gcc-15" >> "$GITHUB_ENV"
+          echo "COV_GCOV=$gcc_bin/gcov-15" >> "$GITHUB_ENV"
       - name: 🧪 Run ${{ matrix.py }}
         run: uvx --with tox-uv tox run --skip-missing-interpreters false -e ${{ matrix.py }}
         env:
           UV_PYTHON_PREFERENCE: only-managed
-          COV_GCOV: ${{ matrix.cov }}
       - name: 📊 Report failed selector branches
         if: ${{ failure() && runner.os == 'macOS' && contains(fromJSON('["3.11","3.12","3.13","3.14"]'), matrix.py) }}
         run: |
-          xcrun clang --version
+          "$CC" --version
           xcode-select -p
           cat ".tox/$TOX_ENV/cbuild/meson-info/intro-compilers.json"
           ".tox/$TOX_ENV/bin/gcovr" ".tox/$TOX_ENV/cbuild" --root "$PWD" \
             --filter 'src/turbohtml/_c/css/select/selector.c' \
-            --gcov-executable 'xcrun llvm-cov gcov' --json ".tox/$TOX_ENV/tmp/selector-coverage.json"
+            --gcov-executable "$COV_GCOV" --json ".tox/$TOX_ENV/tmp/selector-coverage.json"
           jq '[.files[].lines[] | select(.line_number == 379)]' ".tox/$TOX_ENV/tmp/selector-coverage.json"
         env:
           TOX_ENV: ${{ matrix.py }}

@@ -37,11 +37,7 @@ deps = [
 ]
 dependency_groups = [ "test", "test-native" ]
 pass_env = [ "COV_GCOV", "PYTEST_*" ]
-# Pin the hash seed so set iteration order is fixed across runs. Without it every CI process draws a
-# fresh seed, and a test whose path through the C core depends on set ordering then exercises a
-# branch on some runs and not others. The C branch gate wants every branch every run, and llvm-cov
-# (the macOS cells) counts branches gcc does not, so such a branch flakes only on macOS -- one cell,
-# rotating by interpreter, green on rerun. A fixed seed makes the gate reproducible.
+# Set iteration order can change which C branches a test exercises.
 set_env = { PYTHONHASHSEED = "0", COVERAGE_FILE = "{env_tmp_dir}{/}.coverage" }
 commands_pre = [
   [
