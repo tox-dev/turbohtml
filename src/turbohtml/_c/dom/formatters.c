@@ -321,12 +321,14 @@ static PyObject *indent_new(PyTypeObject *type, PyObject *args, PyObject *kwds) 
         return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     self->opts = (th_indent_opts){.unit = unit, .unit_len = unit_len, .default_block = default_block};
-    self->opts.block_tags = indent_tag_set(block_tags, NULL);
+    module_state *state = PyType_GetModuleState(type);
+    self->opts.block_tags = block_tags == NULL ? Py_NewRef(state->indent_empty_tags) : indent_tag_set(block_tags, NULL);
     if (self->opts.block_tags == NULL) {
         Py_DECREF(self);
         return NULL;
     }
-    self->opts.inline_tags = indent_tag_set(inline_tags, self->opts.block_tags);
+    self->opts.inline_tags =
+        inline_tags == NULL ? Py_NewRef(state->indent_empty_tags) : indent_tag_set(inline_tags, self->opts.block_tags);
     if (self->opts.inline_tags == NULL) {
         Py_DECREF(self);
         return NULL;
@@ -339,9 +341,6 @@ static PyObject *indent_tag_set(PyObject *tags, PyObject *other) {
     PyObject *result = PyFrozenSet_New(NULL);
     if (result == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return NULL;      /* GCOVR_EXCL_LINE: allocation failure */
-    }
-    if (tags == NULL) {
-        return result;
     }
     if (PyUnicode_Check(tags)) {
         Py_DECREF(result);
