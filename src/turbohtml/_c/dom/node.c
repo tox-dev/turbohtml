@@ -628,7 +628,7 @@ PyType_Spec string_walker_spec = {
 /* opts.charset is static, layout keeps the indent buffer alive and handle pins the tree, but an edit can still detach
    or move the resume node, so each chunk first compares the handle's mutation_version with the one recorded here. */
 static PyObject *serialize_iter_new(module_state *state, PyObject *handle, th_node *root, const th_serialize_opts *opts,
-                                    const Py_UCS4 *indent, Py_ssize_t indent_len, PyObject *layout) {
+                                    const th_indent_opts *indent, PyObject *layout) {
     PyTypeObject *type = (PyTypeObject *)state->serialize_iter_type;
     SerializeIterObject *self = (SerializeIterObject *)type->tp_alloc(type, 0);
     if (self == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -646,8 +646,8 @@ static PyObject *serialize_iter_new(module_state *state, PyObject *handle, th_no
     self->cursor.unwrap = (th_xml_unwrap){.spend = {0, 0, TH_XML_NS_BASE}};
     self->cursor.clone_credit = 0;
     self->cursor.clone_seen = NULL;
+    self->cursor.pretty_runs = (th_pretty_runs){0};
     self->indent = indent;
-    self->indent_len = indent_len;
     self->mutation_version = ((HandleObject *)handle)->mutation_version;
     return (PyObject *)self;
 }
@@ -658,6 +658,7 @@ static void serialize_iter_dealloc(PyObject *self) {
     Py_XDECREF(((SerializeIterObject *)self)->layout);
     th_xml_unwrap_free(&((SerializeIterObject *)self)->cursor.unwrap);
     th_clone_seen_free(((SerializeIterObject *)self)->cursor.clone_seen);
+    PyMem_Free(((SerializeIterObject *)self)->cursor.pretty_runs.levels);
     type->tp_free(self);
     Py_DECREF(type);
 }
@@ -687,8 +688,7 @@ static PyObject *serialize_iter_next(PyObject *self) {
     Py_BEGIN_CRITICAL_SECTION(iter->handle);
     changed = handle->mutation_version != iter->mutation_version || !cursor_reaches_root(iter->cursor.node, iter->root);
     if (!changed) {
-        data = th_node_serialize_chunk(handle->tree, iter->root, &iter->opts, iter->indent, iter->indent_len,
-                                       &iter->cursor, &out_len);
+        data = th_node_serialize_chunk(handle->tree, iter->root, &iter->opts, iter->indent, &iter->cursor, &out_len);
     }
     Py_END_CRITICAL_SECTION();
     if (changed) {
@@ -2326,15 +2326,13 @@ enum th_layout_mode {
    _unpack omits a None layout, so layout_obj arrives here NULL (absent) or a real object,
    never Py_None. Returns 0 on success (mode set) or -1 with a TypeError on any other object. */
 static int resolve_layout(module_state *state, PyObject *layout_obj, enum th_layout_mode *mode,
-                          const Py_UCS4 **indent_unit, Py_ssize_t *indent_len, th_minify_opts *opts) {
+                          const th_indent_opts **indent, th_minify_opts *opts) {
     if (layout_obj == NULL) {
         *mode = TH_LAYOUT_COMPACT;
         return 0;
     }
     if (Py_IS_TYPE(layout_obj, (PyTypeObject *)state->indent_type)) {
-        IndentObject *indent = (IndentObject *)layout_obj;
-        *indent_unit = indent->unit;
-        *indent_len = indent->unit_len;
+        *indent = &((IndentObject *)layout_obj)->opts;
         *mode = TH_LAYOUT_INDENT;
         return 0;
     }
@@ -2404,10 +2402,9 @@ static PyObject *node_serialize_str(PyObject *self, PyObject *formatter_obj, PyO
         return NULL;
     }
     enum th_layout_mode mode;
-    const Py_UCS4 *indent_unit = NULL;
-    Py_ssize_t indent_len = 0;
+    const th_indent_opts *indent = NULL;
     th_minify_opts minify_opts;
-    if (resolve_layout(state_of(self), layout_obj, &mode, &indent_unit, &indent_len, &minify_opts) < 0) {
+    if (resolve_layout(state_of(self), layout_obj, &mode, &indent, &minify_opts) < 0) {
         return NULL;
     }
     Py_ssize_t out_len;
@@ -2418,8 +2415,7 @@ static PyObject *node_serialize_str(PyObject *self, PyObject *formatter_obj, PyO
     if (mode == TH_LAYOUT_MINIFY) {
         data = th_node_minify(tree_of(self), ((NodeObject *)self)->node, &minify_opts, &opts, &out_len);
     } else {
-        const Py_UCS4 *indent = mode == TH_LAYOUT_INDENT ? indent_unit : NULL;
-        data = th_node_serialize(tree_of(self), ((NodeObject *)self)->node, &opts, indent, indent_len, &out_len);
+        data = th_node_serialize(tree_of(self), ((NodeObject *)self)->node, &opts, indent, &out_len);
     }
     Py_END_CRITICAL_SECTION();
     if (data == NULL) {
@@ -2712,10 +2708,9 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
     }
     module_state *state = PyModule_GetState(module);
     enum th_layout_mode mode;
-    const Py_UCS4 *indent_unit = NULL;
-    Py_ssize_t indent_len = 0;
+    const th_indent_opts *indent = NULL;
     th_minify_opts minify_opts;
-    if (resolve_layout(state, layout, &mode, &indent_unit, &indent_len, &minify_opts) < 0) {
+    if (resolve_layout(state, layout, &mode, &indent, &minify_opts) < 0) {
         return NULL;
     }
     if (mode != TH_LAYOUT_MINIFY) {
@@ -3222,10 +3217,9 @@ static PyObject *node_make_serialize_iter(PyObject *self, PyObject *formatter_ob
         return NULL;
     }
     enum th_layout_mode mode;
-    const Py_UCS4 *indent_unit = NULL;
-    Py_ssize_t indent_len = 0;
+    const th_indent_opts *indent = NULL;
     th_minify_opts minify_opts;
-    if (resolve_layout(state, layout_obj, &mode, &indent_unit, &indent_len, &minify_opts) < 0) {
+    if (resolve_layout(state, layout_obj, &mode, &indent, &minify_opts) < 0) {
         return NULL;
     }
     if (mode == TH_LAYOUT_MINIFY) {
@@ -3233,10 +3227,8 @@ static PyObject *node_make_serialize_iter(PyObject *self, PyObject *formatter_ob
                         "serialize_iter() cannot stream a Minify layout; minification needs the whole tree");
         return NULL;
     }
-    const Py_UCS4 *indent = mode == TH_LAYOUT_INDENT ? indent_unit : NULL;
     PyObject *layout = mode == TH_LAYOUT_INDENT ? layout_obj : NULL;
-    return serialize_iter_new(state, ((NodeObject *)self)->handle, ((NodeObject *)self)->node, &opts, indent,
-                              indent_len, layout);
+    return serialize_iter_new(state, ((NodeObject *)self)->handle, ((NodeObject *)self)->node, &opts, indent, layout);
 }
 
 TH_NODE_API(static, PyObject *, node_serialize_iter, (PyObject * self, PyObject *args, PyObject *kwds),

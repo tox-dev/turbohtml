@@ -1054,12 +1054,21 @@ typedef struct {
     int xml_prefixes;              /* TH_XML_PREFIXES_*, set with xml_unwrap */
 } th_serialize_opts;
 
+typedef struct {
+    Py_UCS4 *unit;
+    Py_ssize_t unit_len;
+    PyObject *block_tags;
+    PyObject *inline_tags;
+    int default_block;
+    int has_overrides;
+} th_indent_opts;
+
 /* Serialize node and its subtree under opts. When indent is non-NULL it is the
-   per-level whitespace unit for pretty output; NULL emits the compact form. PyMem-
+   unit and tag policy for pretty output; NULL emits the compact form. PyMem-
    allocated; *out_len receives the length. NULL on failure, with ValueError set when
    opts->inner has the children inherit namespace declarations beyond their allowance. */
-Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const Py_UCS4 *indent,
-                           Py_ssize_t indent_len, Py_ssize_t *out_len);
+Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const th_indent_opts *indent,
+                           Py_ssize_t *out_len);
 
 /* Losslessly serialize node and its subtree, re-emitting the verbatim source bytes
    of every element and text run the parse left untouched and reserializing only the
@@ -1068,12 +1077,23 @@ Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts
    allocated; *out_len receives the length. NULL on failure. */
 Py_UCS4 *th_node_serialize_source(th_tree *tree, th_node *node, Py_ssize_t *out_len);
 
+typedef struct {
+    const th_node *parent;
+    const th_node *end;
+    int has_inline;
+} th_pretty_run;
+
+typedef struct {
+    th_pretty_run *levels;
+    size_t capacity;
+} th_pretty_runs;
+
 /* Where a streaming serialization (serialize_iter) resumes between chunks: the next
    node to emit (NULL once the subtree is done), the pretty layout's current
    indentation depth, the xlink walk, the inherited namespace declarations charged
    so far, the clone credit and the value sets the earlier chunks left and the
-   left-out elements the walk is inside. Start it at {root, 0, {NULL, NULL}, {0, 0, TH_XML_NS_BASE}, 0, NULL} with
-   unwrap as th_xml_unwrap asks, and release unwrap with th_xml_unwrap_free and clone_seen with th_clone_seen_free. */
+   left-out elements the walk is inside. pretty_runs remembers the sibling runs already inspected at each active
+   indentation depth. Initialize it to zero and free its levels when the cursor is released. */
 typedef struct {
     th_node *node;
     int depth;
@@ -1082,6 +1102,7 @@ typedef struct {
     Py_ssize_t clone_credit;          /* sbuf clone_credit of the next chunk: what the earlier chunks funded and kept */
     struct th_clone_seen *clone_seen; /* the value sets the earlier chunks wrote a clone of */
     th_xml_unwrap unwrap;
+    th_pretty_runs pretty_runs;
 } th_ser_cursor;
 
 /* Serialize the next bounded chunk of the subtree rooted at root, resuming from
@@ -1090,8 +1111,8 @@ typedef struct {
    Joining every chunk reproduces th_node_serialize's output byte for byte, since
    both drive the same per-node walk. PyMem-allocated; *out_len receives the chunk's
    length (0 only on the terminal empty chunk). NULL on failure. */
-Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts, const Py_UCS4 *indent,
-                                 Py_ssize_t indent_len, th_ser_cursor *cursor, Py_ssize_t *out_len);
+Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts,
+                                 const th_indent_opts *indent, th_ser_cursor *cursor, Py_ssize_t *out_len);
 
 /* A noscript element a scripting-off parse built from a start tag that a scripting-on parse reads as raw text up to the
    first `</noscript`. Offsets index the newline-normalized source. stable says both parses agree on everything outside

@@ -3,6 +3,8 @@
 
 #include "dom/nodes.h"
 
+#include "core/ascii.h"
+
 /* Read the two toggles off a JSMinify and cache them as flags. The argument was already
    confirmed to be a JSMinify, so the attributes always exist; only allocation can fail. */
 static int minify_unpack_js(PyObject *config, unsigned char *fold, unsigned char *mangle) {
@@ -272,10 +274,16 @@ PyType_Spec minify_spec = {
     .slots = minify_slots,
 };
 
+static PyObject *indent_tag_set(PyObject *tags, PyObject *other);
+
 static PyObject *indent_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
-    static char *keywords[] = {"indent", NULL};
+    static char *keywords[] = {"indent", "default_block", "block_tags", "inline_tags", NULL};
     PyObject *spec = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O:Indent", keywords, &spec)) {
+    int default_block = 0;
+    PyObject *block_tags = NULL;
+    PyObject *inline_tags = NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O$pOO:Indent", keywords, &spec, &default_block, &block_tags,
+                                     &inline_tags)) {
         return NULL;
     }
     Py_UCS4 *unit;
@@ -312,37 +320,126 @@ static PyObject *indent_new(PyTypeObject *type, PyObject *args, PyObject *kwds) 
         PyMem_Free(unit); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    self->unit = unit;
-    self->unit_len = unit_len;
+    self->opts = (th_indent_opts){.unit = unit, .unit_len = unit_len, .default_block = default_block};
+    self->opts.block_tags = indent_tag_set(block_tags, NULL);
+    if (self->opts.block_tags == NULL) {
+        Py_DECREF(self);
+        return NULL;
+    }
+    self->opts.inline_tags = indent_tag_set(inline_tags, self->opts.block_tags);
+    if (self->opts.inline_tags == NULL) {
+        Py_DECREF(self);
+        return NULL;
+    }
+    self->opts.has_overrides = PySet_GET_SIZE(self->opts.block_tags) > 0 || PySet_GET_SIZE(self->opts.inline_tags) > 0;
     return (PyObject *)self;
+}
+
+static PyObject *indent_tag_set(PyObject *tags, PyObject *other) {
+    PyObject *result = PyFrozenSet_New(NULL);
+    if (result == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;      /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    if (tags == NULL) {
+        return result;
+    }
+    if (PyUnicode_Check(tags)) {
+        Py_DECREF(result);
+        PyErr_SetString(PyExc_TypeError, "block_tags and inline_tags must be non-string iterables of tag names");
+        return NULL;
+    }
+    PyObject *iterator = PyObject_GetIter(tags);
+    if (iterator == NULL) {
+        Py_DECREF(result);
+        return NULL;
+    }
+    PyObject *item;
+    while ((item = PyIter_Next(iterator)) != NULL) {
+        if (!PyUnicode_Check(item)) {
+            Py_DECREF(item);
+            PyErr_SetString(PyExc_TypeError, "tag names must be strings");
+            break;
+        }
+        Py_ssize_t length = PyUnicode_GET_LENGTH(item);
+        Py_UCS4 *points = PyUnicode_AsUCS4Copy(item);
+        Py_DECREF(item);
+        if (points == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            break;            /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        for (Py_ssize_t index = 0; index < length; index++) {
+            points[index] = lower_ascii(points[index]);
+        }
+        PyObject *name = ucs4_to_str(points, length);
+        PyMem_Free(points);
+        if (name == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            break;          /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        if (other != NULL && PySet_Contains(other, name) == 1) {
+            Py_DECREF(name);
+            PyErr_SetString(PyExc_ValueError, "block_tags and inline_tags must be disjoint");
+            break;
+        }
+        int added = PySet_Add(result, name);
+        Py_DECREF(name);
+        if (added < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            break;       /* GCOVR_EXCL_LINE: allocation failure */
+        }
+    }
+    Py_DECREF(iterator);
+    if (PyErr_Occurred()) {
+        Py_DECREF(result);
+        return NULL;
+    }
+    return result;
 }
 
 static void indent_dealloc(PyObject *self) {
     PyTypeObject *type = Py_TYPE(self);
-    PyMem_Free(((IndentObject *)self)->unit);
+    th_indent_opts *opts = &((IndentObject *)self)->opts;
+    PyMem_Free(opts->unit);
+    Py_XDECREF(opts->block_tags);
+    Py_XDECREF(opts->inline_tags);
     type->tp_free(self);
     Py_DECREF(type);
 }
 
 static PyObject *indent_get_unit(PyObject *self, void *Py_UNUSED(closure)) {
-    IndentObject *indent = (IndentObject *)self;
+    const th_indent_opts *indent = &((IndentObject *)self)->opts;
     return ucs4_to_str(indent->unit, indent->unit_len);
+}
+
+static PyObject *indent_get_default_block(PyObject *self, void *Py_UNUSED(closure)) {
+    return PyBool_FromLong(((IndentObject *)self)->opts.default_block);
+}
+
+static PyObject *indent_get_block_tags(PyObject *self, void *Py_UNUSED(closure)) {
+    return Py_NewRef(((IndentObject *)self)->opts.block_tags);
+}
+
+static PyObject *indent_get_inline_tags(PyObject *self, void *Py_UNUSED(closure)) {
+    return Py_NewRef(((IndentObject *)self)->opts.inline_tags);
 }
 
 static PyGetSetDef indent_getset[] = {
     {"unit", indent_get_unit, NULL, "the whitespace inserted per nesting level", NULL},
+    {"default_block", indent_get_default_block, NULL, "whether unrecognized HTML tags are treated as blocks", NULL},
+    {"block_tags", indent_get_block_tags, NULL, "HTML tag names forced to block layout", NULL},
+    {"inline_tags", indent_get_inline_tags, NULL, "HTML tag names forced to inline layout", NULL},
     {NULL, NULL, NULL, NULL, NULL},
 };
 
 /* Mask off the sign bit so the hash is always non-negative and so never collides
    with the -1 error sentinel, which removes the branch a sentinel remap would add. */
 static Py_hash_t indent_hash(PyObject *self) {
-    IndentObject *indent = (IndentObject *)self;
+    const th_indent_opts *indent = &((IndentObject *)self)->opts;
     Py_uhash_t hash = 14695981039346656037ULL;
     for (Py_ssize_t index = 0; index < indent->unit_len; index++) {
         hash = (hash ^ indent->unit[index]) * 1099511628211ULL;
     }
-    return (Py_hash_t)(hash & 0x7fffffffffffffffULL);
+    hash = (hash ^ (Py_uhash_t)indent->default_block) * 1099511628211ULL;
+    hash = (hash ^ (Py_uhash_t)PyObject_Hash(indent->block_tags)) * 1099511628211ULL;
+    hash = (hash ^ (Py_uhash_t)PyObject_Hash(indent->inline_tags)) * 1099511628211ULL;
+    return (Py_hash_t)(hash & PY_SSIZE_T_MAX);
 }
 
 static PyObject *indent_richcompare(PyObject *self, PyObject *other, int op) {
@@ -353,32 +450,47 @@ static PyObject *indent_richcompare(PyObject *self, PyObject *other, int op) {
     if (op != Py_EQ && op != Py_NE) {
         Py_RETURN_NOTIMPLEMENTED;
     }
-    IndentObject *left = (IndentObject *)self;
-    IndentObject *right = (IndentObject *)other;
+    const th_indent_opts *left = &((IndentObject *)self)->opts;
+    const th_indent_opts *right = &((IndentObject *)other)->opts;
     int equal = left->unit_len == right->unit_len &&
-                memcmp(left->unit, right->unit, (size_t)left->unit_len * sizeof(Py_UCS4)) == 0;
+                memcmp(left->unit, right->unit, (size_t)left->unit_len * sizeof(Py_UCS4)) == 0 &&
+                left->default_block == right->default_block &&
+                PyObject_RichCompareBool(left->block_tags, right->block_tags, Py_EQ) == 1 &&
+                PyObject_RichCompareBool(left->inline_tags, right->inline_tags, Py_EQ) == 1;
     return PyBool_FromLong(op == Py_EQ ? equal : !equal);
 }
 
 static PyObject *indent_repr(PyObject *self) {
-    IndentObject *indent = (IndentObject *)self;
+    const th_indent_opts *indent = &((IndentObject *)self)->opts;
     PyObject *unit = ucs4_to_str(indent->unit, indent->unit_len);
     if (unit == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    PyObject *repr = th_str_format("Indent(%R)", unit);
+    PyObject *repr;
+    if (!indent->default_block && !indent->has_overrides) {
+        repr = th_str_format("Indent(%R)", unit);
+    } else {
+        repr = th_str_format("Indent(%R, default_block=%s, block_tags=%R, inline_tags=%R)", unit,
+                             indent->default_block ? "True" : "False", indent->block_tags, indent->inline_tags);
+    }
     Py_DECREF(unit);
     return repr;
 }
 
-PyDoc_STRVAR(indent_doc, "Indent(indent=2)\n--\n\n"
+PyDoc_STRVAR(indent_doc, "Indent(indent=2, *, default_block=False, block_tags=(), inline_tags=())\n--\n\n"
                          "A serialize(layout=...)/encode(layout=...) mode that pretty-prints. It puts\n"
                          "block-level elements on their own indented lines and keeps inline content on\n"
                          "one line, so the rendered text stays the same, and indenting its own output\n"
                          "again reproduces it. Lines nested deeper than 64 levels keep the indentation\n"
                          "of that depth, so output stays proportional to the input.\n\n"
                          ":param indent: the per-level unit: an int for that many spaces, or a string\n"
-                         "    used verbatim.");
+                         "    used verbatim.\n"
+                         ":param default_block: treat unrecognized HTML tags as blocks where they are\n"
+                         "    separate from inline content. Recognized tags retain their usual layout.\n"
+                         ":param block_tags: HTML tag names to treat as blocks. ASCII case is ignored.\n"
+                         ":param inline_tags: HTML tag names to keep inline. ASCII case is ignored.\n"
+                         ":raises TypeError: if a tag collection is a string or contains a non-string.\n"
+                         ":raises ValueError: if the two collections share a name after folding ASCII case.");
 
 static PyType_Slot indent_slots[] = {
     {Py_tp_doc, (void *)indent_doc}, {Py_tp_new, indent_new},

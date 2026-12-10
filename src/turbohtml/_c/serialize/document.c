@@ -4,6 +4,7 @@
 
 #include "serialize/internal.h"
 
+#include "core/vec.h"
 #include "core/work_steps.h"
 #include "dom/tree.h"
 #include "dom/tree_internal.h"
@@ -1186,8 +1187,8 @@ SER_NOINLINE void ser_put_rawtext_markup(sbuf *out, th_tree *tree, th_node *elem
    unit the layout's Indent supplies. */
 typedef struct {
     const th_serialize_opts *out;
-    const Py_UCS4 *indent;
-    Py_ssize_t indent_len;
+    const th_indent_opts *indent;
+    th_pretty_runs *runs;
 } ser_opts;
 
 /* Lines past this depth keep its prefix: parse_xml nests without limit, and a prefix that grew with the depth would
@@ -1195,17 +1196,17 @@ typedef struct {
 #define TH_MAX_PRETTY_INDENT_LEVELS 64
 
 static void ser_newline_indent(sbuf *out, const ser_opts *opts, int depth) {
-    if (depth == 0 || opts->indent_len == 0) {
+    if (depth == 0 || opts->indent->unit_len == 0) {
         sbuf_putc(out, '\n');
         return;
     }
     int levels = depth < TH_MAX_PRETTY_INDENT_LEVELS ? depth : TH_MAX_PRETTY_INDENT_LEVELS;
-    const Py_ssize_t room = (PY_SSIZE_T_MAX - out->len - 1) / opts->indent_len;
+    const Py_ssize_t room = (PY_SSIZE_T_MAX - out->len - 1) / opts->indent->unit_len;
     if (levels > room) { /* GCOVR_EXCL_BR_LINE: allocation size overflow */
         out->failed = 1; /* GCOVR_EXCL_LINE: allocation size overflow */
         return;          /* GCOVR_EXCL_LINE: allocation size overflow */
     }
-    Py_ssize_t length = levels * opts->indent_len;
+    Py_ssize_t length = levels * opts->indent->unit_len;
     TH_WORK_STEPS_ADD(length);
     sbuf_reserve(out, length + 1);
     if (out->failed) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -1213,9 +1214,9 @@ static void ser_newline_indent(sbuf *out, const ser_opts *opts, int depth) {
     }
     out->data[out->len++] = '\n';
     Py_UCS4 *indent = out->data + out->len;
-    memcpy(indent, opts->indent, (size_t)opts->indent_len * sizeof(Py_UCS4));
+    memcpy(indent, opts->indent->unit, (size_t)opts->indent->unit_len * sizeof(Py_UCS4));
     /* Doubling the copied prefix avoids one capacity check and small copy per level. */
-    for (Py_ssize_t written = opts->indent_len; written < length;) {
+    for (Py_ssize_t written = opts->indent->unit_len; written < length;) {
         Py_ssize_t chunk = written < length - written ? written : length - written;
         memcpy(indent + written, indent, (size_t)chunk * sizeof(Py_UCS4));
         written += chunk;
@@ -1290,6 +1291,47 @@ static int pretty_is_block_atom(uint16_t atom) {
     }
 }
 
+typedef enum {
+    PRETTY_TAG_INLINE,
+    PRETTY_TAG_BLOCK,
+    PRETTY_TAG_INFERRED_BLOCK,
+    PRETTY_TAG_FORCED_INLINE,
+    PRETTY_TAG_NEUTRAL,
+} pretty_tag_layout;
+
+static uint16_t pretty_atom(th_tree *tree, const th_node *node, const th_indent_opts *indent) {
+    /* HTML fragment roots carry the html atom for parsing, even when their context is another tag. */
+    if ((indent->default_block || indent->has_overrides) && node->atom == TH_TAG_HTML && node == tree->fragment_root &&
+        !ser_value_iequals(node->text, node->text_len, "html")) {
+        return tree->ctx_atom;
+    }
+    return node->atom;
+}
+
+static pretty_tag_layout pretty_tag(sbuf *out, th_tree *tree, const th_node *node, const th_indent_opts *indent) {
+    if (indent->has_overrides) {
+        PyObject *name = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, node->text, node->text_len);
+        if (name == NULL) {           /* GCOVR_EXCL_BR_LINE: allocation failure */
+            out->failed = 1;          /* GCOVR_EXCL_LINE: allocation failure */
+            return PRETTY_TAG_INLINE; /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        int block = PySet_Contains(indent->block_tags, name);
+        int inline_tag = PySet_Contains(indent->inline_tags, name);
+        Py_DECREF(name);
+        if (block == 1) {
+            return PRETTY_TAG_BLOCK;
+        }
+        if (inline_tag == 1) {
+            return PRETTY_TAG_FORCED_INLINE;
+        }
+    }
+    uint16_t atom = pretty_atom(tree, node, indent);
+    if (indent->default_block && atom == TH_TAG_UNKNOWN) {
+        return PRETTY_TAG_INFERRED_BLOCK;
+    }
+    return pretty_is_block_atom(atom) ? PRETTY_TAG_BLOCK : PRETTY_TAG_INLINE;
+}
+
 /* How the pretty layout writes a node's children. */
 enum {
     PRETTY_INLINE,   /* verbatim on the node's own line: its whitespace may render */
@@ -1298,46 +1340,6 @@ enum {
     PRETTY_ELEMENTS, /* element-only content with no rendering rules (XML, SVG,
                         MathML): one child per line */
 };
-
-/* An XML tree carries no HTML rendering, and in foreign content only the absence
-   of text says whitespace is free to add (the libxml2 rule): any text child keeps
-   the element verbatim, so reindenting its own output reproduces it. SVG <text>
-   renders the whitespace between its tspans, so it stays verbatim even without. */
-static int pretty_layout(th_tree *tree, th_node *node) {
-    if (node->type != TH_NODE_ELEMENT) {
-        return PRETTY_RUNS; /* the document and a content fragment are block containers */
-    }
-    if (th_tree_is_xml(tree) || node->ns != TH_NS_HTML) {
-        if (node->ns == TH_NS_SVG && ser_value_iequals(node->text, node->text_len, "text")) {
-            return PRETTY_INLINE;
-        }
-        for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
-            if (child->type == TH_NODE_TEXT) {
-                return PRETTY_INLINE;
-            }
-        }
-        return PRETTY_ELEMENTS;
-    }
-    /* pre and listing are blocks whose whitespace renders */
-    return pretty_is_block_atom(node->atom) && node->atom != TH_TAG_PRE && node->atom != TH_TAG_LISTING ? PRETTY_RUNS
-                                                                                                        : PRETTY_INLINE;
-}
-
-/* Whether child gets a line of its own inside parent. Everything in the document
-   node, <html> and <head> does, since none of it renders inline; so does every
-   child of an element-only container, which holds no text. In a block container
-   only a block-level child does. */
-static int pretty_is_block(th_tree *tree, const th_node *parent, const th_node *child) {
-    if (child->type == TH_NODE_TEXT) {
-        return 0;
-    }
-    if (parent->type == TH_NODE_DOCUMENT ||
-        (parent->type == TH_NODE_ELEMENT && (th_tree_is_xml(tree) || parent->ns != TH_NS_HTML ||
-                                             parent->atom == TH_TAG_HTML || parent->atom == TH_TAG_HEAD))) {
-        return 1;
-    }
-    return child->type == TH_NODE_ELEMENT && child->ns == TH_NS_HTML && pretty_is_block_atom(child->atom);
-}
 
 static int pretty_is_blank(th_tree *tree, th_node *node) {
     if (node->type != TH_NODE_TEXT) {
@@ -1355,19 +1357,152 @@ static int pretty_is_blank(th_tree *tree, th_node *node) {
     return 1;
 }
 
+/* An inferred block may render inline, making its leading and trailing spaces significant. */
+static int pretty_has_inline(sbuf *out, th_tree *tree, const th_node *parent, const th_indent_opts *indent) {
+    for (th_node *child = parent->first_child; child != NULL; child = child->next_sibling) {
+        if (child->type == TH_NODE_ELEMENT) {
+            if (child->ns != TH_NS_HTML) {
+                return 1;
+            }
+            pretty_tag_layout tag = pretty_tag(out, tree, child, indent);
+            if (tag == PRETTY_TAG_INLINE || tag == PRETTY_TAG_FORCED_INLINE) {
+                return 1;
+            }
+        } else if (child->type == TH_NODE_CDATA || (child->type == TH_NODE_TEXT && !pretty_is_blank(tree, child))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* An XML tree carries no HTML rendering, and in foreign content only the absence
+   of text says whitespace is free to add (the libxml2 rule): any text child keeps
+   the element verbatim, so reindenting its own output reproduces it. SVG <text>
+   renders the whitespace between its tspans, so it stays verbatim even without. */
+static int pretty_layout(sbuf *out, th_tree *tree, th_node *node, const th_indent_opts *indent) {
+    if (node->type != TH_NODE_ELEMENT) {
+        return PRETTY_RUNS;
+    }
+    if (th_tree_is_xml(tree) || node->ns != TH_NS_HTML) {
+        if (node->ns == TH_NS_SVG && ser_value_iequals(node->text, node->text_len, "text")) {
+            return PRETTY_INLINE;
+        }
+        for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
+            if (child->type == TH_NODE_TEXT) {
+                return PRETTY_INLINE;
+            }
+        }
+        return PRETTY_ELEMENTS;
+    }
+    pretty_tag_layout tag = pretty_tag(out, tree, node, indent);
+    uint16_t atom = pretty_atom(tree, node, indent);
+    if (tag == PRETTY_TAG_INLINE || tag == PRETTY_TAG_FORCED_INLINE || atom == TH_TAG_PRE || atom == TH_TAG_LISTING ||
+        atom == TH_TAG_TEXTAREA || atom == TH_TAG_TITLE ||
+        (atom != node->atom && is_rawtext_tag(atom, th_tag_atom_flags[atom], tree->scripting))) {
+        return PRETTY_INLINE;
+    }
+    if (tag == PRETTY_TAG_INFERRED_BLOCK && pretty_has_inline(out, tree, node, indent)) {
+        return PRETTY_INLINE;
+    }
+    return PRETTY_RUNS;
+}
+
+static pretty_tag_layout pretty_child_tag(sbuf *out, th_tree *tree, const th_node *child,
+                                          const th_indent_opts *indent) {
+    if (child->type == TH_NODE_TEXT) {
+        return PRETTY_TAG_INLINE;
+    }
+    const th_node *parent = child->parent;
+    if (parent->type == TH_NODE_DOCUMENT) {
+        return PRETTY_TAG_BLOCK;
+    }
+    if (parent->type == TH_NODE_ELEMENT && (th_tree_is_xml(tree) || parent->ns != TH_NS_HTML)) {
+        return PRETTY_TAG_BLOCK;
+    }
+    pretty_tag_layout tag = PRETTY_TAG_NEUTRAL;
+    if (child->type == TH_NODE_ELEMENT) {
+        tag = child->ns == TH_NS_HTML ? pretty_tag(out, tree, child, indent) : PRETTY_TAG_INLINE;
+    }
+    if (tag == PRETTY_TAG_FORCED_INLINE) {
+        return PRETTY_TAG_INLINE;
+    }
+    uint16_t atom = pretty_atom(tree, parent, indent);
+    if (parent->type == TH_NODE_ELEMENT && (atom == TH_TAG_HTML || atom == TH_TAG_HEAD)) {
+        return PRETTY_TAG_BLOCK;
+    }
+    return child->type == TH_NODE_CDATA ? PRETTY_TAG_INLINE : tag;
+}
+
+static th_pretty_run *pretty_level(sbuf *out, th_pretty_runs *runs, size_t depth) {
+    if (depth >= runs->capacity) {
+        size_t capacity, bytes;
+        int fits = th_grow_cap(depth + 1, runs->capacity, 8, sizeof(th_pretty_run), &capacity, &bytes);
+        if (!fits) {         /* GCOVR_EXCL_BR_LINE: allocation size overflow */
+            out->failed = 1; /* GCOVR_EXCL_LINE: allocation size overflow */
+            return NULL;     /* GCOVR_EXCL_LINE: allocation size overflow */
+        }
+        th_pretty_run *levels = PyMem_Realloc(runs->levels, bytes);
+        if (levels == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            out->failed = 1;  /* GCOVR_EXCL_LINE: allocation failure */
+            return NULL;      /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        memset(levels + runs->capacity, 0, (capacity - runs->capacity) * sizeof(th_pretty_run));
+        runs->levels = levels;
+        runs->capacity = capacity;
+    }
+    return &runs->levels[depth];
+}
+
+/* Siblings between definite blocks are scanned once, even if inferred blocks in the run nest or span chunks. */
+static int pretty_is_block(sbuf *out, th_tree *tree, th_node *child, const ser_opts *opts, int depth) {
+    pretty_tag_layout tag = pretty_child_tag(out, tree, child, opts->indent);
+    if (tag == PRETTY_TAG_BLOCK) {
+        return 1;
+    }
+    if (!opts->indent->default_block) {
+        return 0;
+    }
+    th_pretty_run *run = pretty_level(out, opts->runs, (size_t)depth);
+    if (run == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;      /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    if (run->parent != child->parent) {
+        *run = (th_pretty_run){.parent = child->parent};
+        th_node *item = child;
+        for (; item != NULL; item = item->next_sibling) {
+            TH_WORK_STEPS_ADD(1);
+            pretty_tag_layout next = pretty_child_tag(out, tree, item, opts->indent);
+            if (next == PRETTY_TAG_BLOCK) {
+                break;
+            }
+            if (next == PRETTY_TAG_INLINE && !pretty_is_blank(tree, item)) {
+                run->has_inline = 1;
+            }
+        }
+        run->end = item;
+    }
+    return tag == PRETTY_TAG_INFERRED_BLOCK && !run->has_inline;
+}
+
+static void pretty_advance_block(th_pretty_runs *runs, size_t depth, const th_node *child) {
+    if (depth < runs->capacity && runs->levels[depth].end == child) {
+        runs->levels[depth].parent = NULL;
+    }
+}
+
 /* The first node from start on that begins a line inside parent: a block child, or
    the first visible node of an inline run. Whitespace-only text between blocks is
    skipped, since the layout writes its own. */
-static th_node *pretty_first_item(th_tree *tree, const th_node *parent, th_node *start) {
-    while (start != NULL && !pretty_is_block(tree, parent, start) && pretty_is_blank(tree, start)) {
+static th_node *pretty_first_item(th_tree *tree, th_node *start) {
+    while (start != NULL && pretty_is_blank(tree, start)) {
         start = start->next_sibling;
     }
     return start;
 }
 
-static int pretty_has_block(th_tree *tree, const th_node *parent) {
-    for (th_node *child = parent->first_child; child != NULL; child = child->next_sibling) {
-        if (pretty_is_block(tree, parent, child)) {
+static int pretty_has_block(sbuf *out, th_tree *tree, th_node *first, const ser_opts *opts, int depth) {
+    for (th_node *child = first; child != NULL; child = child->next_sibling) {
+        if (pretty_is_block(out, tree, child, opts, depth)) {
             return 1;
         }
     }
@@ -1378,10 +1513,11 @@ static int pretty_has_block(th_tree *tree, const th_node *parent) {
    verbatim on one line, trimming the whitespace at its two ends: they touch a
    block boundary, where whitespace renders nothing, and the layout's own newline
    replaces it. Returns the run's last sibling, so the walk resumes after it. */
-static th_node *pretty_emit_run(sbuf *out, th_tree *tree, th_node *start, const th_serialize_opts *opts) {
+static th_node *pretty_emit_run(sbuf *out, th_tree *tree, th_node *start, const th_serialize_opts *opts,
+                                const ser_opts *pretty, int depth) {
     th_node *last = start;
     th_node *visible = start;
-    for (th_node *node = start->next_sibling; node != NULL && !pretty_is_block(tree, start->parent, node);
+    for (th_node *node = start->next_sibling; node != NULL && !pretty_is_block(out, tree, node, pretty, depth);
          node = node->next_sibling) {
         last = node;
         if (!pretty_is_blank(tree, node)) {
@@ -1429,6 +1565,7 @@ static th_node *serialize_pretty_step(sbuf *out, th_tree *tree, th_node *node, t
                                       int *depth) {
     th_serialize_opts leaf_opts = *opts->out;
     leaf_opts.inner = 0;
+    pretty_advance_block(opts->runs, (size_t)*depth, node);
     if (opts->out->inner && node == root) {
         if (!opts->out->xml && node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML) {
             if (is_serialize_void_atom(node->atom)) {
@@ -1436,28 +1573,29 @@ static th_node *serialize_pretty_step(sbuf *out, th_tree *tree, th_node *node, t
             }
             if (opts->out->inject_meta && node->atom == TH_TAG_HEAD && !ser_head_has_charset_meta(tree, node)) {
                 ser_emit_meta_charset(out, opts->out);
-                if (pretty_first_item(tree, node, node->first_child) != NULL) {
+                if (pretty_first_item(tree, node->first_child) != NULL) {
                     ser_newline_indent(out, opts, *depth);
                 }
             }
         }
-        if (pretty_layout(tree, node) == PRETTY_INLINE) {
+        if (pretty_layout(out, tree, node, opts->indent) == PRETTY_INLINE) {
             for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
                 serialize_compact(out, tree, child, &leaf_opts);
             }
             return NULL;
         }
-        return pretty_first_item(tree, node, node->first_child);
+        return pretty_first_item(tree, node->first_child);
     }
-    if (node != root && !pretty_is_block(tree, node->parent, node)) {
-        node = pretty_emit_run(out, tree, node, &leaf_opts);
+    if (node != root && !pretty_is_block(out, tree, node, opts, *depth)) {
+        node = pretty_emit_run(out, tree, node, &leaf_opts, opts, *depth);
     } else if (node->type == TH_NODE_DOCUMENT || node->type == TH_NODE_CONTENT) {
         if (opts->out->xml) {
             ser_xml_prefixes_pass(out, tree, node, opts->out);
         }
-        return pretty_first_item(tree, node, node->first_child);
+        return pretty_first_item(tree, node->first_child);
     } else if (node->type != TH_NODE_ELEMENT || (node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) ||
-               is_rawtext_element(node, tree->scripting) || pretty_layout(tree, node) == PRETTY_INLINE ||
+               is_rawtext_element(node, tree->scripting) ||
+               pretty_layout(out, tree, node, opts->indent) == PRETTY_INLINE ||
                (opts->out->xml && ser_xml_left_out(out, tree, node, opts->out))) {
         /* a leaf, a raw-text or whitespace-significant element, inline content, or an element
            XML leaves out: written verbatim, and treated as a leaf by the walk */
@@ -1467,7 +1605,7 @@ static th_node *serialize_pretty_step(sbuf *out, th_tree *tree, th_node *node, t
            indented line */
         int inject = !opts->out->xml && opts->out->inject_meta && node->ns == TH_NS_HTML && node->atom == TH_TAG_HEAD &&
                      !ser_head_has_charset_meta(tree, node);
-        th_node *first = pretty_first_item(tree, node, node->first_child);
+        th_node *first = pretty_first_item(tree, node->first_child);
         ser_open_tag(out, tree, node, opts->out);
         if (first == NULL && !inject) {
             if (opts->out->xml) {
@@ -1476,10 +1614,10 @@ static th_node *serialize_pretty_step(sbuf *out, th_tree *tree, th_node *node, t
                 sbuf_putc(out, '>');
                 ser_close_tag(out, node);
             }
-        } else if (!inject && !pretty_has_block(tree, node)) {
+        } else if (!inject && !pretty_has_block(out, tree, first, opts, *depth + 1)) {
             /* one inline run and no block child: the run stays on the tag's line */
             sbuf_putc(out, '>');
-            pretty_emit_run(out, tree, first, &leaf_opts);
+            pretty_emit_run(out, tree, first, &leaf_opts, opts, *depth + 1);
             ser_close_tag(out, node);
         } else {
             sbuf_putc(out, '>');
@@ -1499,7 +1637,7 @@ static th_node *serialize_pretty_step(sbuf *out, th_tree *tree, th_node *node, t
     /* ascend toward the root, closing each element once its children are done */
     while (node != root) {
         th_node *parent = node->parent;
-        th_node *next = pretty_first_item(tree, parent, node->next_sibling);
+        th_node *next = pretty_first_item(tree, node->next_sibling);
         if (next != NULL) {
             ser_newline_indent(out, opts, *depth);
             return next;
@@ -1974,17 +2112,19 @@ static int inner_preserves_text(th_tree *tree, th_node *root, const th_serialize
 }
 
 static void serialize_layout(sbuf *out, th_tree *tree, th_node *node, const th_serialize_opts *opts,
-                             const Py_UCS4 *indent, Py_ssize_t indent_len) {
+                             const th_indent_opts *indent) {
     if (indent == NULL || inner_preserves_text(tree, node, opts)) {
         serialize_compact(out, tree, node, opts);
     } else {
-        ser_opts pretty = {opts, indent, indent_len};
+        th_pretty_runs runs = {0};
+        ser_opts pretty = {opts, indent, &runs};
         serialize_pretty(out, tree, node, &pretty, 0);
+        PyMem_Free(runs.levels);
     }
 }
 
-Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const Py_UCS4 *indent,
-                           Py_ssize_t indent_len, Py_ssize_t *out_len) {
+Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const th_indent_opts *indent,
+                           Py_ssize_t *out_len) {
     sbuf out = {NULL, 0, 0, 0, 0, NULL};
     sbuf_presize_for_markup(&out, tree, node, opts->formatter);
     if (opts->xml) {
@@ -2000,11 +2140,11 @@ Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts
             opts->inner ? &spend : NULL; /* the one copy a whole subtree carries multiplies nothing */
         context.xml_unwrap = &unwrap;
         context.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
-        serialize_layout(&out, tree, node, &context, indent, indent_len);
+        serialize_layout(&out, tree, node, &context, indent);
         th_xml_unwrap_free(&unwrap);
         ser_xml_ns_scope_free(&scope);
     } else {
-        serialize_layout(&out, tree, node, opts, indent, indent_len);
+        serialize_layout(&out, tree, node, opts, indent);
     }
     return sbuf_finish(&out, out_len);
 }
@@ -2023,8 +2163,8 @@ static int chunk_has_room(const sbuf *out, const th_xml_ns_scope *scope) {
     return out->len < TH_SERIALIZE_CHUNK || out->len < scope->walked;
 }
 
-Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts, const Py_UCS4 *indent,
-                                 Py_ssize_t indent_len, th_ser_cursor *cursor, Py_ssize_t *out_len) {
+Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts,
+                                 const th_indent_opts *indent, th_ser_cursor *cursor, Py_ssize_t *out_len) {
     /* the earlier chunks still fund clone attributes, and the value sets they wrote stay written */
     sbuf out = {NULL, 0, 0, 0, cursor->clone_credit, cursor->clone_seen};
     th_serialize_opts context = *opts;
@@ -2045,7 +2185,7 @@ Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serializ
             cursor->node = serialize_compact_step(&out, tree, cursor->node, root, opts, NULL);
         }
     } else {
-        ser_opts pretty = {opts, indent, indent_len};
+        ser_opts pretty = {opts, indent, &cursor->pretty_runs};
         while (cursor->node != NULL && chunk_has_room(&out, &scope)) {
             cursor->node = serialize_pretty_step(&out, tree, cursor->node, root, &pretty, &cursor->depth);
         }

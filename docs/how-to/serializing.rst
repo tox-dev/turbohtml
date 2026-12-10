@@ -62,6 +62,29 @@ levels: deeper lines keep that indentation, so a deeply nested document cannot m
     </ul>
     True
 
+By default, custom tags stay inline. Use ``Indent(default_block=True)`` when custom tags usually represent blocks in
+your HTML. The built-in HTML tag table still identifies familiar inline tags such as ``<span>`` and ``<em>``. Between
+known blocks, an inferred block stays on the same line as neighboring text or inline elements. This keeps a custom
+inline element beside text from picking up a space. If you know how a tag is styled, supply its name in ``block_tags``
+or ``inline_tags`` to override either mode. The two collections accept HTML tag names in any ASCII case and must be
+disjoint. XML and foreign content still follow their own whitespace rules.
+
+.. testcode::
+
+    from turbohtml import Html, Indent, parse_fragment
+
+    root = parse_fragment(
+        "<x-card><p>Hello <em>reader</em>.</p></x-card><x-card><x-label>New</x-label> <x-label>Free</x-label></x-card>"
+    )
+    print(root.serialize(Html(layout=Indent(default_block=True, inline_tags=("x-label",))), inner=True))
+
+.. testoutput::
+
+    <x-card>
+      <p>Hello <em>reader</em>.</p>
+    </x-card>
+    <x-card><x-label>New</x-label> <x-label>Free</x-label></x-card>
+
 ***********************************
  Normalize attributes and encoding
 ***********************************

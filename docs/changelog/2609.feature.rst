@@ -1,0 +1,1 @@
+``Indent`` can treat unrecognized HTML tags as blocks and accept per-tag block and inline overrides.

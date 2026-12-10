@@ -387,12 +387,11 @@ typedef struct {
 
 typedef struct {
     PyObject_HEAD PyObject *handle; /* keeps the tree and root node alive and carries the per-tree lock */
-    PyObject *layout;               /* the Indent whose unit `indent` points into, held alive; NULL when compact */
+    PyObject *layout;               /* keeps the Indent options alive, NULL when compact */
     th_node *root;                  /* the subtree being serialized */
     th_serialize_opts opts;         /* escape / attribute-order / meta options; opts.charset is a static "utf-8" */
     th_ser_cursor cursor;           /* the walk's resume point between chunks */
-    const Py_UCS4 *indent;          /* the pretty layout's per-level unit, or NULL for the compact form */
-    Py_ssize_t indent_len;
+    const th_indent_opts *indent;
     uint64_t mutation_version; /* the handle's mutation_version when the stream started */
 } SerializeIterObject;
 
@@ -419,13 +418,9 @@ typedef struct {
     int minify_css_baseline;  /* the CSSMinify baseline year bounding the output syntax, 0 for None */
 } MinifyObject;
 
-/* The serialize(layout=...) pretty-print mode: a per-level whitespace unit. Like
-   Minify it is immutable; it owns its unit as plain C memory and holds no Python
-   references, so it lives outside the garbage collector and only needs a dealloc
-   to free the buffer. */
+/* The tag sets hold only exact strings, so the layout cannot participate in a reference cycle. */
 typedef struct {
-    PyObject_HEAD Py_UCS4 *unit;
-    Py_ssize_t unit_len;
+    PyObject_HEAD th_indent_opts opts;
 } IndentObject;
 
 /* A precompiled, reusable XPath 1.0 expression (issue #267). It owns the immutable
