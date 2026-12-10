@@ -802,7 +802,7 @@ def test_indent_accepts_inline_overrides_in_head() -> None:
 @pytest.mark.parametrize(
     "contents",
     [
-        pytest.param(" hi <span>there</span> ", id="known-inline"),
+        pytest.param("<span> hi there </span> ", id="known-inline"),
         pytest.param("<svg><text>hi</text></svg>", id="foreign-inline"),
         pytest.param("<x-label>one</x-label> <x-label>two</x-label>", id="forced-inline"),
     ],
@@ -873,10 +873,10 @@ def test_indent_can_force_the_root_inline() -> None:
     assert root.serialize(Html(layout=Indent(inline_tags=["section"]))) == "<section><p>one</p><p>two</p></section>"
 
 
-def test_indent_can_replace_blank_lines_between_inferred_children() -> None:
-    root = parse_fragment("<x-card><x-panel>one</x-panel> <x-panel>two</x-panel></x-card>")
+def test_indent_can_replace_whitespace_between_inferred_children() -> None:
+    root = parse_fragment("<x-card><!--note--><x-panel>one</x-panel> <x-panel>two</x-panel></x-card>")
     assert root.serialize(Html(layout=Indent(default_block=True)), inner=True) == (
-        "<x-card>\n  <x-panel>one</x-panel>\n  <x-panel>two</x-panel>\n</x-card>"
+        "<x-card>\n  <!--note-->\n  <x-panel>one</x-panel>\n  <x-panel>two</x-panel>\n</x-card>"
     )
 
 
