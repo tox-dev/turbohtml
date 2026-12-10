@@ -142,6 +142,20 @@ def test_concurrent_find_by_text_and_extract_is_memory_safe() -> None:
     _run(reader, mutator)
 
 
+def test_concurrent_canonicalize_siblings_inherit_xlink() -> None:
+    group = "<xlink:group><g>left</g><g>right</g></xlink:group>"
+    # Each pair shares an ancestor whose XML name has yet to be checked.
+    siblings = turbohtml.parse(f"<svg>{group * 32}</svg>").select("g")
+    start = threading.Barrier(2)
+
+    def reader(nodes: list[turbohtml.Element], text: bytes) -> None:
+        start.wait()
+        expected = b'<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' + text + b"</g>"
+        assert [node.canonicalize() for node in nodes] == [expected] * 32
+
+    _run(lambda: reader(siblings[::2], b"left"), lambda: reader(siblings[1::2], b"right"))
+
+
 def test_concurrent_reads_and_mixed_mutations_are_memory_safe() -> None:
     doc = _doc(300)
     body = doc.find("body")
