@@ -2177,7 +2177,8 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         }
     }
     md_before_visible(ctx);
-    if (ctx->out.len > 0 && ctx->out.data[ctx->out.len - 1] == '`') {
+    Py_ssize_t start = ctx->out.len;
+    if (start > 0 && ctx->out.data[start - 1] == '`') {
         /* a backtick right before this span would merge the two code runs into one
            (CommonMark 6.1); raw inline HTML keeps them apart, its content escaped so a
            reader takes it literally */
@@ -2189,29 +2190,26 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
             sbuf_putc(&ctx->out, content.data[index]);
         }
         sbuf_puts(&ctx->out, "</code>");
-        ctx->line_has_content = 1;
-        PyMem_Free(content.data);
-        return;
-    }
-    Py_ssize_t fence = md_max_backtick_run(content.data, len) + 1;
-    /* a reader strips one space from each end of content that both starts and ends with
-       one (CommonMark 6.1), so such content, like content edged with a backtick, gets
-       one more on each side */
-    int pad = content.data[0] == '`' || content.data[len - 1] == '`' ||
-              (content.data[0] == ' ' && content.data[len - 1] == ' ' && !md_all_spaces(content.data, len));
-    Py_ssize_t start = ctx->out.len;
-    for (Py_ssize_t index = 0; index < fence; index++) {
-        sbuf_putc(&ctx->out, '`');
-    }
-    if (pad) {
-        sbuf_putc(&ctx->out, ' ');
-    }
-    md_put_run(ctx, content.data, len);
-    if (pad) {
-        sbuf_putc(&ctx->out, ' ');
-    }
-    for (Py_ssize_t index = 0; index < fence; index++) {
-        sbuf_putc(&ctx->out, '`');
+    } else {
+        Py_ssize_t fence = md_max_backtick_run(content.data, len) + 1;
+        /* a reader strips one space from each end of content that both starts and ends with
+           one (CommonMark 6.1), so such content, like content edged with a backtick, gets
+           one more on each side */
+        int pad = content.data[0] == '`' || content.data[len - 1] == '`' ||
+                  (content.data[0] == ' ' && content.data[len - 1] == ' ' && !md_all_spaces(content.data, len));
+        for (Py_ssize_t index = 0; index < fence; index++) {
+            sbuf_putc(&ctx->out, '`');
+        }
+        if (pad) {
+            sbuf_putc(&ctx->out, ' ');
+        }
+        md_put_run(ctx, content.data, len);
+        if (pad) {
+            sbuf_putc(&ctx->out, ' ');
+        }
+        for (Py_ssize_t index = 0; index < fence; index++) {
+            sbuf_putc(&ctx->out, '`');
+        }
     }
     if (ctx->in_cell) {
         md_add_code_span(ctx, start);
