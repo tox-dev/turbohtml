@@ -263,6 +263,13 @@ def test_inner_xml_binds_what_a_left_out_child_declares(inner: Callable[[Node], 
     assert _names(inner(holder)) == [("{urn:p}x", []), ("{urn:q}y", [])]
 
 
+def test_foreign_child_of_left_out_xml_element_keeps_its_namespace() -> None:
+    svg = parse("<svg/>").select_one("svg")
+    assert svg is not None
+    root = _under_xml(Element("1a", {"xmlns": "urn:other"}, children=[svg]))
+    assert _names(root.serialize(Html(xml=True)))[-1] == (f"{_SVG}svg", [])
+
+
 def test_serialize_xml_skips_declarations_a_child_has_or_cannot_use() -> None:
     declarations = {f"xmlns:n{index:02}": f"urn:n{index}" for index in range(20)}
     run = Element(
@@ -334,3 +341,14 @@ def test_xslt_reports_declaration_copies_past_their_allowance() -> None:
 def test_minify_xml_writes_markup_inside_raw_text() -> None:
     node = Element("div", children=[Element("script", children=[Element("b", children=[Text("x")])])])
     assert node.serialize(Html(xml=True, layout=Minify())) == "<div><script><b>x</b></script></div>"
+
+
+def test_minify_xml_writes_prefixed_markup_inside_raw_text() -> None:
+    markup = [
+        Element("o:p", children=[Text("x")]),
+        Element("q:r", attrs={"q:a": "1", "xmlns:r": "urn:r", "xmlns:xlink": "urn:wrong"}),
+    ]
+    node = Element("div", attrs={"xmlns:o": "urn:o"}, children=[Element("script", children=markup)])
+    assert node.serialize(Html(xml=True, layout=Minify())) == (
+        '<div xmlns:o=urn:o><script><o:p>x</o:p><q:r q:a="1" xmlns:r="urn:r"/></script></div>'
+    )

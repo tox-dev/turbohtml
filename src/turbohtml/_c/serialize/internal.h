@@ -909,8 +909,7 @@ static inline void ser_inject_head_meta(sbuf *out, th_tree *tree, const th_node 
 
 /* Whether ser_xml_ns_decls injected the foreign-root default namespace for a start tag, so
    the attribute writer drops a stored xmlns that would duplicate it (a second xmlns on the
-   same tag is ill-formed). The xlink binding needs no such flag: it is injected only when
-   the element carries no stored xmlns:xlink, so there is never a duplicate to drop. */
+   same tag is ill-formed). XML trees can also supply a local XLink binding; HTML trees derive it from use. */
 typedef struct {
     int default_ns;
 } xml_ns_emitted;
@@ -921,18 +920,44 @@ static inline int ser_xml_ns_name(const char *name, Py_ssize_t len) {
 
 int th_xml_attr_name_wellformed_utf8(const char *name, Py_ssize_t name_len);
 
-/* Whether an element name is an XML QName: a Name with at most one colon, neither first nor last. The XML output
-   and the canonical form leave out an element whose name is not and write its children in its place. */
-int th_xml_element_name_wellformed(const Py_UCS4 *name, Py_ssize_t len);
+/* How the XML writers can spell an element name. The XML output and the canonical form leave out an element whose name
+   they cannot write and write its children in its place. Namespaces in XML requires every prefix to be bound, so a
+   prefixed name is written only where a declaration binds its prefix. */
+enum {
+    TH_XML_NAME_UNKNOWN, /* not worked out yet */
+    TH_XML_NAME_BARE,    /* a QName that needs no declaration: no prefix, xml, which is always bound, or xlink, which
+                            the XML output, and the canonical form of an HTML tree, declare themselves */
+    TH_XML_NAME_INVALID, /* no QName: not a Name, more than one colon, a colon first or last, or the xmlns prefix */
+    TH_XML_NAME_PREFIXED /* a QName whose prefix only an xmlns: declaration in scope binds */
+};
 
-/* th_xml_element_name_wellformed of element's name, kept on the element so a tree canonicalized again, or a name
-   repeated across it, is not scanned each time. */
-static inline int ser_xml_element_name_wellformed(th_node *element) {
-    if (element->xml_name_wellformed == 0) {
-        element->xml_name_wellformed = th_xml_element_name_wellformed(element->text, element->text_len) ? 1 : 2;
+int th_xml_element_name_class(const Py_UCS4 *name, Py_ssize_t len);
+
+/* th_xml_element_name_class of element's name, kept on the element so a tree canonicalized again, or a name repeated
+   across it, is not scanned each time. */
+static inline int ser_xml_element_name_class(th_node *element) {
+    if (element->xml_name_class == TH_XML_NAME_UNKNOWN) {
+        element->xml_name_class = (uint8_t)th_xml_element_name_class(element->text, element->text_len);
     }
-    return element->xml_name_wellformed == 1;
+    return element->xml_name_class;
 }
+
+/* The length of the prefix of a prefixed QName, the code points before its colon. */
+static inline Py_ssize_t ser_xml_qname_prefix_len(const Py_UCS4 *name) {
+    Py_ssize_t index = 0;
+    while (name[index] != ':') {
+        index++;
+    }
+    return index;
+}
+
+/* Whether the XML output leaves out an attribute, one whose name XML can write, for a prefix nothing binds where it
+   writes the element entered last. Out of line: only a tree with such a prefixed name reaches it. */
+int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_serialize_opts *opts, const char *name,
+                         Py_ssize_t name_len);
+
+/* Drop the declarations element pushed, which its start tag leaves out after all. */
+void ser_xml_prefixes_drop(th_xml_prefixes *walk, const th_node *element);
 
 static inline int ser_xml_ns_uri_equals(const Py_UCS4 *value, Py_ssize_t len, const char *uri) {
     Py_ssize_t uri_len = (Py_ssize_t)strlen(uri);
@@ -945,6 +970,11 @@ static inline int ser_xml_ns_uri_equals(const Py_UCS4 *value, Py_ssize_t len, co
         }
     }
     return 1;
+}
+
+/* HTML assigns the default namespace and XLink from the tree. Only XML trees can override either in markup. */
+static inline int ser_xml_tree_binding(const char *name, Py_ssize_t name_len) {
+    return name_len == 5 || (name_len == 11 && memcmp(name + 6, "xlink", 5) == 0);
 }
 
 /* XML Namespaces 1.0 forbids empty prefixed bindings and reserves the xml and xmlns URIs. */
@@ -1506,16 +1536,16 @@ static inline const th_xml_unwrap_frame *ser_xml_unwrapped(const th_xml_unwrap *
 }
 
 void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                int injected_xlink, th_xml_unwrap *unwrap, Py_ssize_t chain);
+                                th_xml_unwrap *unwrap, Py_ssize_t chain);
 
 /* Copy onto node the namespace declarations of what its tag stands in for: the ancestors above the boundary when node
    is written right below it, after those of a left-out run between the two, or the left-out run node is a child of. */
 static inline void ser_xml_copied_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                           int injected_xlink, const th_serialize_opts *opts,
-                                           const th_xml_unwrap_frame *unwrapped, const th_node *parent) {
+                                           const th_serialize_opts *opts, const th_xml_unwrap_frame *unwrapped,
+                                           const th_node *parent) {
     th_xml_unwrap *unwrap = opts->xml_unwrap;
     if (unwrapped != NULL && unwrapped->chain < unwrap->decls_len) {
-        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, injected_xlink, unwrap, unwrapped->chain);
+        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, unwrap, unwrapped->chain);
     }
     if (opts->xml_scope != NULL && parent == opts->xml_scope->boundary) {
         ser_xml_inherited_ns_decls(
@@ -1544,7 +1574,7 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
     for (Py_ssize_t position = 0; position < node->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[position].name_atom, &name_len);
-        if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0 &&
+        if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0 && opts->xml_xlink != NULL &&
             ser_xml_ns_binding_valid(name, name_len, node->attrs[position].value, node->attrs[position].value_len)) {
             has_xlink_decl = 1;
         } else if (name_len >= 6 && memcmp(name, "xlink:", 6) == 0) {
@@ -1558,11 +1588,10 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
         has_xlink_decl = 1;
     }
     /* A local binding is written with attributes; an XML ancestor already binds the prefix. */
-    int injected_xlink = uses_xlink && !has_xlink_decl;
-    if (injected_xlink) {
+    if (uses_xlink && !has_xlink_decl) {
         sbuf_puts(out, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
-    ser_xml_copied_ns_decls(out, tree, node, emitted, injected_xlink, opts, unwrapped, parent);
+    ser_xml_copied_ns_decls(out, tree, node, emitted, opts, unwrapped, parent);
     return emitted;
 }
 
@@ -1607,10 +1636,27 @@ static inline int xml_attr_name_writable(const char *name, Py_ssize_t name_len, 
             if (index == name_len - 1 || colon) {
                 return 0;
             }
+            unsigned char local = (unsigned char)name[index + 1];
+            if (local < 0x80 && (XML_NAME_FLAGS[local] & 0x1) == 0) {
+                return 0;
+            }
             colon = 1;
         }
     }
     return 1;
+}
+
+/* Interned names are immutable. Check each dynamic name once even when many elements share it. */
+static inline int ser_xml_attr_name_wellformed(th_tree *tree, uint32_t atom) {
+    if (atom < TH_ATTR__DYNAMIC_BASE) {
+        return 1;
+    }
+    const th_attr_record *record = &tree->attr_recs[atom - TH_ATTR__DYNAMIC_BASE];
+    char *validity = record->name - 1;
+    if (*validity == 0) {
+        *validity = xml_attr_name_writable(record->name, record->name_len, (xml_ns_emitted){0}) ? 1 : 2;
+    }
+    return *validity == 1;
 }
 
 /* Whether CommonMark reads an attribute name inside raw HTML: an ASCII
@@ -1669,25 +1715,48 @@ static inline Py_ssize_t ser_clone_attrs_cost(th_tree *tree, const th_node *node
     return cost;
 }
 
-/* Whether a start tag leaves the attribute named name out: under XML a name XML cannot hold or a namespace binding that
-   would not reparse, and under Markdown a name CommonMark does not read. */
-static inline int ser_open_attr_left_out(const char *name, Py_ssize_t name_len, const th_node_attr *attr,
-                                         const th_serialize_opts *opts, xml_ns_emitted emitted) {
-    return (opts->xml && (!xml_attr_name_writable(name, name_len, emitted) ||
-                          (ser_xml_ns_name(name, name_len) &&
-                           !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len)))) ||
+/* Whether the XML output leaves an attribute out: a name XML cannot hold, a namespace binding that would not reparse,
+   or a name whose prefix nothing binds. */
+static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const char *name, Py_ssize_t name_len,
+                                        const th_node_attr *attr, const th_serialize_opts *opts,
+                                        xml_ns_emitted emitted) {
+    if (name_len > 6 && memcmp(name, "xmlns:", 6) == 0 && opts->xml_prefixes == TH_XML_PREFIXES_WALK) {
+        const th_xml_prefixes *walk = &opts->xml_unwrap->prefixes;
+        Py_ssize_t slot = attr->name_atom - TH_ATTR__DYNAMIC_BASE;
+        /* Entering this element checked each prefixed declaration before the start tag. */
+        if (out->failed) { /* GCOVR_EXCL_BR_LINE: allocation failure while entering the element */
+            return 1;      /* GCOVR_EXCL_LINE */
+        }
+        return !walk->counts[slot].valid;
+    }
+    if (!xml_attr_name_writable(name, name_len, emitted)) {
+        return 1;
+    }
+    if (ser_xml_ns_name(name, name_len)) {
+        return (opts->xml_xlink == NULL && ser_xml_tree_binding(name, name_len)) ||
+               !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
+    }
+    return tree->has_prefixed_attr && ser_xml_attr_unbound(out, tree, opts, name, name_len);
+}
+
+/* Whether a start tag leaves the attribute named name out: under XML one ser_xml_attr_left_out names, and under
+   Markdown a name CommonMark does not read. */
+static inline int ser_open_attr_left_out(sbuf *out, th_tree *tree, const char *name, Py_ssize_t name_len,
+                                         const th_node_attr *attr, const th_serialize_opts *opts,
+                                         xml_ns_emitted emitted) {
+    return (opts->xml && ser_xml_attr_left_out(out, tree, name, name_len, attr, opts, emitted)) ||
            (opts->markdown && !commonmark_attr_name_valid(name, name_len));
 }
 
 /* The characters the attributes a clone's start tag writes cost, which ser_clone_admit weighs as a whole. */
-static inline Py_ssize_t ser_open_attrs_cost(th_tree *tree, const th_node *node, const th_serialize_opts *opts,
-                                             xml_ns_emitted emitted) {
+static inline Py_ssize_t ser_open_attrs_cost(sbuf *out, th_tree *tree, const th_node *node,
+                                             const th_serialize_opts *opts, xml_ns_emitted emitted) {
     Py_ssize_t cost = 0;
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         const th_node_attr *attr = &node->attrs[index];
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
-        if (!ser_open_attr_left_out(name, name_len, attr, opts, emitted)) {
+        if (!ser_open_attr_left_out(out, tree, name, name_len, attr, opts, emitted)) {
             cost += name_len + attr->value_len;
         }
     }
@@ -1699,10 +1768,12 @@ static inline Py_ssize_t ser_open_attrs_cost(th_tree *tree, const th_node *node,
 static TH_NOINLINE int ser_open_clone_refused(sbuf *out, Py_ssize_t start, th_tree *tree, const th_node *node,
                                               const th_serialize_opts *opts, xml_ns_emitted emitted) {
     int added = ser_clone_first(out, node);
-    if (added != 0) {
-        return added < 0;
+    int refused =
+        added != 0 ? added < 0 : !ser_clone_fits(out, start, ser_open_attrs_cost(out, tree, node, opts, emitted));
+    if (refused && opts->xml) {
+        ser_xml_prefixes_drop(&opts->xml_unwrap->prefixes, node);
     }
-    return !ser_clone_fits(out, start, ser_open_attrs_cost(tree, node, opts, emitted));
+    return refused;
 }
 
 /* Write an element's start tag up to but not including its closing delimiter,
@@ -1718,6 +1789,9 @@ static inline void ser_open_tag(sbuf *out, th_tree *tree, th_node *node, const t
     if (opts->xml) {
         emitted = ser_xml_ns_decls(out, tree, node, opts);
     }
+    if (node->attr_count == 0 && !(node->tag_flags & TH_ELEM_IMPLIED)) {
+        return;
+    }
     Py_ssize_t stack_order[MAX_SORTED_ATTRS];
     Py_ssize_t *order = ser_attr_order(tree, node, opts->sort_attributes, stack_order);
     int charset_kind = opts->inject_meta && !opts->xml ? ser_meta_charset_kind(tree, node) : 0;
@@ -1731,7 +1805,7 @@ static inline void ser_open_tag(sbuf *out, th_tree *tree, th_node *node, const t
         th_node_attr *attr = &node->attrs[order != NULL ? order[position] : position];
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
-        if (ser_open_attr_left_out(name, name_len, attr, opts, emitted)) {
+        if (ser_open_attr_left_out(out, tree, name, name_len, attr, opts, emitted)) {
             continue;
         }
         if (opts->clone_budget != NULL) {

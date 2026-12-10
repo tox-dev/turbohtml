@@ -2398,7 +2398,8 @@ static PyObject *node_serialize_str(PyObject *self, PyObject *formatter_obj, PyO
                               NULL,
                               NULL,
                               0,
-                              charset_written};
+                              charset_written,
+                              0};
     if (resolve_formatter(state_of(self), formatter_obj, &opts.formatter) < 0) {
         return NULL;
     }
@@ -2736,7 +2737,7 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
     } else {
         th_minify_source source = {track.spans, track.count};
         minify_opts.source = track.count > 0 ? &source : NULL; /* with no noscript, the walk skips the source checks */
-        th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL};
+        th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0};
         Py_ssize_t out_len;
         Py_UCS4 *data = th_node_minify(tree, th_tree_document(tree), &minify_opts, &opts, &out_len);
         result = data == NULL ? PyErr_NoMemory() : ucs4_to_str(data, out_len); /* GCOVR_EXCL_BR_LINE: OOM */
@@ -3109,6 +3110,8 @@ static int parse_canonical_spec(PyObject *spec, th_c14n_opts *opts, const char *
             PyMem_Free(names);      /* GCOVR_EXCL_LINE: encode-failure path */
             return -1;              /* GCOVR_EXCL_LINE: encode-failure path */
         }
+        opts->default_forced |= strcmp(names[index], "#default") == 0;
+        opts->xlink_forced |= strcmp(names[index], "xlink") == 0;
     }
     opts->inclusive = names;
     opts->inclusive_count = count;
@@ -3124,7 +3127,7 @@ static Py_NO_INLINE PyObject *canonicalize_failed(void) {
 }
 
 static PyObject *node_canonicalize_from_spec(PyObject *self, PyObject *spec) {
-    th_c14n_opts opts = {0, 0, 0, NULL, 0};
+    th_c14n_opts opts = {0};
     const char **inclusive_utf8;
     /* parse_canonical_spec fails only on the excluded allocation/encode paths */
     if (parse_canonical_spec(spec, &opts, &inclusive_utf8) < 0) { /* GCOVR_EXCL_BR_LINE */
@@ -3213,7 +3216,8 @@ static PyObject *node_make_serialize_iter(PyObject *self, PyObject *formatter_ob
                               NULL,
                               NULL,
                               0,
-                              NULL};
+                              NULL,
+                              0};
     if (resolve_formatter(state, formatter_obj, &opts.formatter) < 0) {
         return NULL;
     }

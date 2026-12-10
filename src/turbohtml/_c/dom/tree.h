@@ -144,6 +144,9 @@ struct th_node {
        keeps going there even once the adoption agency has moved the element shallower, or it would land before the
        nodes already sent after it. */
     uint8_t cap_refused : 1;
+    /* The canonical walk under the tree lock writes this before visiting children. A prefixed tag in exclusive
+       mode can pass its parent's rendered default to its children even across a namespace change. */
+    uint8_t c14n_default_ns : 2;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
        slots, values included, rather than copy them. A value is never written in place, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */
@@ -155,9 +158,9 @@ struct th_node {
        and normalize write within it in place, so a node that shares its buffer with another, or whose text no longer
        starts at its buffer, must keep it zero. */
     uint8_t text_capacity_shift;
-    /* Element: whether its name is an XML QName, worked out by the first canonicalization that needs it: 0 not yet, 1
-       yes, 2 no. A rename resets it. */
-    uint8_t xml_name_wellformed;
+    /* Element: how the XML writers can spell its name (TH_XML_NAME_*, serialize/internal.h), worked out by the first
+       canonicalization that needs it. A rename resets it. */
+    uint8_t xml_name_class;
     /* Valid while attr_values_shared: the seq of the element whose values the sharing started from, the same for
        every element sharing them, so the selector memo hashes a shared value alike from each (th_node_values_seq). */
     uint32_t values_seq;
@@ -955,6 +958,44 @@ typedef struct {
     Py_ssize_t own;        /* index in decls of the first declaration node carries */
 } th_xml_unwrap_frame;
 
+/* An xmlns:P declaration on an element the XML writer has entered, by the atom of its name. */
+typedef struct {
+    const th_node *owner;
+    uint32_t atom;
+    int valid; /* written, so it binds P; one the writer drops only hides a binding copied from above the output */
+} th_xml_prefix_decl;
+
+/* How many of the listed declarations carry one xmlns:P name, and how many of those are valid. */
+typedef struct {
+    uint32_t declared;
+    uint32_t bound;
+    const Py_UCS4 *value; /* immutable attribute value from the most recent declaration of this name */
+    Py_ssize_t value_len;
+    int valid;
+} th_xml_prefix_count;
+
+/* How the XML writer decides whether a prefix is bound. */
+enum {
+    TH_XML_PREFIXES_NONE, /* the tree holds no xmlns:P name, so no prefix but xml and xlink is bound */
+    TH_XML_PREFIXES_WALK, /* by the declarations th_xml_prefixes tracks */
+    TH_XML_PREFIXES_KEEP, /* every prefix: Minify output is HTML, which reads the markup inside raw text as text */
+};
+
+/* The xmlns:P declarations in force where the XML writer is, on a tree that holds one: those on last, the node entered
+   last, and on its entered ancestors, outermost first. Entering a node pops what the nodes closed since last declared,
+   so each node is passed once on the way back up, as the xlink walk passes them. */
+typedef struct {
+    const th_node *last;
+    th_xml_prefix_decl *decls;
+    Py_ssize_t len, cap;
+    th_xml_prefix_count *counts; /* by dynamic attribute atom: no xmlns:P name is a static one */
+    Py_ssize_t counts_len;
+    char *name; /* scratch: "xmlns:" and a prefix, as the UTF-8 attribute names are interned in */
+    Py_ssize_t name_cap;
+    struct th_xml_ns_scope *above; /* th_node_inner_xml_local: the bindings above node, which it does not copy but
+                                      whose names it writes all the same */
+} th_xml_prefixes;
+
 /* The left-out elements the walk is inside, innermost last, and the namespace declarations they carry. Start it zeroed
    with spend at {0, 0, TH_XML_NS_BASE}, and release it with th_xml_unwrap_free. */
 typedef struct {
@@ -962,7 +1003,8 @@ typedef struct {
     Py_ssize_t len, cap;
     const th_node_attr **decls;
     Py_ssize_t decls_len, decls_cap;
-    th_xml_ns_spend spend; /* the copies of the declarations onto the children, funded by the rest of the output */
+    th_xml_ns_spend spend;    /* the copies of the declarations onto the children, funded by the rest of the output */
+    th_xml_prefixes prefixes; /* what decides whether a prefixed name is written or left out */
 } th_xml_unwrap;
 
 void th_xml_unwrap_free(th_xml_unwrap *unwrap);
@@ -1009,6 +1051,7 @@ typedef struct {
                                       with text, so the element that holds it decides its end tag */
     int *charset_written;          /* non-NULL when charset is windows-1252: a writer sets *charset_written when it
                                       declares the label, so the caller refuses C1 controls that label misreads */
+    int xml_prefixes;              /* TH_XML_PREFIXES_*, set with xml_unwrap */
 } th_serialize_opts;
 
 /* Serialize node and its subtree under opts. When indent is non-NULL it is the
@@ -1131,10 +1174,12 @@ Py_UCS4 *th_node_minify(th_tree *tree, th_node *node, const th_minify_opts *mini
    InclusiveNamespaces prefix list (NULL / 0 count when unused). */
 typedef struct {
     int version;
+    int default_forced;
     int exclusive;
     int with_comments;
     const char *const *inclusive;
     Py_ssize_t inclusive_count;
+    int xlink_forced;
 } th_c14n_opts;
 
 /* Canonicalize node and its complete subtree to Canonical XML under opts, as a

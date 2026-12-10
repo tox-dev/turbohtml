@@ -1,5 +1,6 @@
 #include "core/work_steps.h"
 #include "serialize/internal.h"
+#include "serialize/c14n_uri.h"
 #include "serialize/c14n_writers.h"
 
 #include "dom/tree.h"
@@ -21,8 +22,7 @@ static int c14n_xml_1_1_inherits_xml_attribute(const char *name, Py_ssize_t len)
 
 static int c14n_prefix_forced(const th_c14n_opts *opts, const char *prefix, Py_ssize_t prefix_len) {
     if (prefix_len == 0) {
-        prefix = "#default";
-        prefix_len = 8;
+        return opts->default_forced;
     }
     int forced = 0;
     for (Py_ssize_t index = 0; index < opts->inclusive_count && !forced; index++) {
@@ -57,43 +57,17 @@ typedef struct {
     Py_ssize_t position; /* order gathered: the element's own attributes, then the nearest ancestor's first */
 } c14n_xml_attr;
 
-typedef struct {
-    const Py_UCS4 *uri;
-    Py_ssize_t uri_len;
-    Py_ssize_t rank; /* in code point order, equal URIs share one */
-} c14n_xml_uri;
-
 /* The declarations of long URIs in reach of the subtree, ranked by URI text. It is built at the first comparison of
    two long URIs, so a subtree without one never lists its declarations. */
 typedef struct {
     th_tree *tree;
     th_node *apex;
-    c14n_xml_uri *items; /* by address once built, for c14n_xml_uri_rank */
+    c14n_uri *items; /* by address once built, for c14n_xml_uri_rank */
     Py_ssize_t count;
     Py_ssize_t capacity;
     int built;
     int failed;
 } c14n_xml_uris;
-
-static int c14n_xml_uri_cmp_text(const void *left, const void *right) {
-    const c14n_xml_uri *first = left;
-    const c14n_xml_uri *second = right;
-    Py_ssize_t common = first->uri_len < second->uri_len ? first->uri_len : second->uri_len;
-    for (Py_ssize_t index = 0; index < common; index++) {
-        TH_WORK_STEP();
-        if (first->uri[index] != second->uri[index]) {
-            return first->uri[index] < second->uri[index] ? -1 : 1;
-        }
-    }
-    return (first->uri_len > second->uri_len) - (first->uri_len < second->uri_len);
-}
-
-/* A declaration is known by where its value is stored. */
-static int c14n_xml_uri_cmp_address(const void *left, const void *right) {
-    uintptr_t first = (uintptr_t)((const c14n_xml_uri *)left)->uri;
-    uintptr_t second = (uintptr_t)((const c14n_xml_uri *)right)->uri;
-    return (first > second) - (first < second);
-}
 
 static int c14n_xml_uris_add(c14n_xml_uris *uris, const th_node *node) {
     TH_WORK_STEP();
@@ -109,14 +83,14 @@ static int c14n_xml_uris_add(c14n_xml_uris *uris, const th_node *node) {
         }
         if (uris->count == uris->capacity) {
             Py_ssize_t capacity = uris->capacity > 0 ? 2 * uris->capacity : 16;
-            c14n_xml_uri *items = PyMem_Realloc(uris->items, (size_t)capacity * sizeof(c14n_xml_uri));
+            c14n_uri *items = PyMem_Realloc(uris->items, (size_t)capacity * sizeof(c14n_uri));
             if (items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
             }
             uris->items = items;
             uris->capacity = capacity;
         }
-        uris->items[uris->count++] = (c14n_xml_uri){attr->value, attr->value_len, 0};
+        uris->items[uris->count++] = (c14n_uri){attr->value, attr->value_len, 0};
     }
     return 0;
 }
@@ -141,13 +115,7 @@ static void c14n_xml_uris_build(c14n_xml_uris *uris) {
         uris->failed = 1;               /* GCOVR_EXCL_LINE: allocation-failure path */
         return;                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    /* a comparison reads no further than the shorter URI, which a declaration in the input paid for */
-    qsort(uris->items, (size_t)uris->count, sizeof(c14n_xml_uri), c14n_xml_uri_cmp_text);
-    for (Py_ssize_t index = 1; index < uris->count; index++) {
-        c14n_xml_uri *item = &uris->items[index];
-        item->rank = item[-1].rank + (c14n_xml_uri_cmp_text(item - 1, item) != 0);
-    }
-    qsort(uris->items, (size_t)uris->count, sizeof(c14n_xml_uri), c14n_xml_uri_cmp_address);
+    c14n_uri_sort(uris->items, uris->count);
 }
 
 /* The rank of a declared URI longer than C14N_LONG_URI. Every such declaration in reach is listed, so the search
@@ -159,17 +127,7 @@ static Py_ssize_t c14n_xml_uri_rank(c14n_xml_uris *uris, const Py_UCS4 *uri) {
     if (uris->failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return 0;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    Py_ssize_t low = 0;
-    Py_ssize_t high = uris->count;
-    while (low < high) {
-        Py_ssize_t middle = low + (high - low) / 2;
-        if ((uintptr_t)uris->items[middle].uri < (uintptr_t)uri) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    return uris->items[low].rank;
+    return c14n_uri_find(uris->items, uris->count, uri);
 }
 
 /* One distinct prefix the walk has met, in a declaration or in a name. `binding` is its innermost
@@ -344,7 +302,8 @@ static int c14n_xml_scope_declare(c14n_xml_scope *scope, th_tree *tree, const th
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
-        if (!c14n_name_is_nsdecl(name, name_len)) {
+        if (!c14n_name_is_nsdecl(name, name_len) ||
+            !ser_xml_attr_name_wellformed(tree, element->attrs[index].name_atom)) {
             continue;
         }
         const char *prefix = name_len == 5 ? "" : name + 6;
@@ -401,9 +360,42 @@ static int c14n_xml_scope_use(c14n_xml_scope *scope, const th_node *node, const 
     return 0;
 }
 
+/* Write the prefix of node's tag name, its first `colon` code points, into the scope's tag buffer as the UTF-8 that
+   attribute names, and so prefixes, are kept in. Returns the byte count, or -1 on allocation failure. */
+static Py_ssize_t c14n_xml_tag_prefix(c14n_xml_scope *scope, const th_node *node, Py_ssize_t colon) {
+    if (colon * 4 > scope->tag_prefix_cap) {
+        char *grown = PyMem_Realloc(scope->tag_prefix, (size_t)colon * 4);
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        scope->tag_prefix = grown;
+        scope->tag_prefix_cap = colon * 4;
+    }
+    unsigned char *encoded = (unsigned char *)scope->tag_prefix;
+    Py_ssize_t byte = 0;
+    for (Py_ssize_t index = 0; index < colon; index++) {
+        Py_UCS4 character = node->text[index];
+        if (character < 0x80) {
+            encoded[byte++] = (unsigned char)character;
+        } else if (character < 0x800) {
+            encoded[byte++] = (unsigned char)(0xC0 | (character >> 6));
+            encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
+        } else if (character < 0x10000) {
+            encoded[byte++] = (unsigned char)(0xE0 | (character >> 12));
+            encoded[byte++] = (unsigned char)(0x80 | ((character >> 6) & 0x3F));
+            encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
+        } else {
+            encoded[byte++] = (unsigned char)(0xF0 | (character >> 18));
+            encoded[byte++] = (unsigned char)(0x80 | ((character >> 12) & 0x3F));
+            encoded[byte++] = (unsigned char)(0x80 | ((character >> 6) & 0x3F));
+            encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
+        }
+    }
+    return byte;
+}
+
 /* Record the prefixes `node` visibly uses: the one its tag name carries, or the default namespace for
-   an unprefixed name, and the one each attribute name carries. A tag name is stored as code points, so
-   its prefix is first written out as the UTF-8 that attribute names, and so prefixes, are kept in. */
+   an unprefixed name, and the one each attribute name carries. */
 static int c14n_xml_scope_uses(c14n_xml_scope *scope, th_tree *tree, const th_node *node) {
     Py_ssize_t colon = 0;
     while (colon < node->text_len && node->text[colon] != ':') {
@@ -414,33 +406,9 @@ static int c14n_xml_scope_uses(c14n_xml_scope *scope, th_tree *tree, const th_no
             return -1;                                       /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     } else { /* a written name is a QName, so a colon in it is never first */
-        if (colon * 4 > scope->tag_prefix_cap) {
-            char *grown = PyMem_Realloc(scope->tag_prefix, (size_t)colon * 4);
-            if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-                return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
-            }
-            scope->tag_prefix = grown;
-            scope->tag_prefix_cap = colon * 4;
-        }
-        unsigned char *encoded = (unsigned char *)scope->tag_prefix;
-        Py_ssize_t byte = 0;
-        for (Py_ssize_t index = 0; index < colon; index++) {
-            Py_UCS4 character = node->text[index];
-            if (character < 0x80) {
-                encoded[byte++] = (unsigned char)character;
-            } else if (character < 0x800) {
-                encoded[byte++] = (unsigned char)(0xC0 | (character >> 6));
-                encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
-            } else if (character < 0x10000) {
-                encoded[byte++] = (unsigned char)(0xE0 | (character >> 12));
-                encoded[byte++] = (unsigned char)(0x80 | ((character >> 6) & 0x3F));
-                encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
-            } else {
-                encoded[byte++] = (unsigned char)(0xF0 | (character >> 18));
-                encoded[byte++] = (unsigned char)(0x80 | ((character >> 12) & 0x3F));
-                encoded[byte++] = (unsigned char)(0x80 | ((character >> 6) & 0x3F));
-                encoded[byte++] = (unsigned char)(0x80 | (character & 0x3F));
-            }
+        Py_ssize_t byte = c14n_xml_tag_prefix(scope, node, colon);
+        if (byte < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return -1;  /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         int used = c14n_xml_scope_use(scope, node, scope->tag_prefix, byte, 1);
         if (used < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -451,7 +419,7 @@ static int c14n_xml_scope_uses(c14n_xml_scope *scope, th_tree *tree, const th_no
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         for (Py_ssize_t offset = 1; offset < name_len; offset++) {
-            if (name[offset] != ':') {
+            if (name[offset] != ':' || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
                 continue;
             }
             if (c14n_xml_scope_use(scope, node, name, offset, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -474,6 +442,37 @@ static void c14n_xml_scope_close(c14n_xml_scope *scope, const th_node *node) {
         const c14n_xml_use *closing = &scope->uses[--scope->uses_len];
         scope->prefixes[closing->prefix].use = closing->outer;
     }
+}
+
+/* Whether the canonical form leaves node out, writing its children in its place: XML cannot spell its name, or nothing
+   binds its prefix where it is written, neither a declaration on node nor one in scope. xml is always bound; this
+   writer declares nothing of its own, so xlink needs a declaration as any other prefix does. Returns -1 on allocation
+   failure. */
+static int c14n_xml_name_left_out(c14n_xml_scope *scope, th_tree *tree, th_node *node) {
+    static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k', ':'};
+    int name_class = ser_xml_element_name_class(node);
+    if (name_class == TH_XML_NAME_INVALID) {
+        return 1;
+    }
+    if (name_class == TH_XML_NAME_BARE) {
+        if (node->text_len <= 6 || memcmp(node->text, XLINK_PREFIX, sizeof(XLINK_PREFIX)) != 0) {
+            return 0;
+        }
+    }
+    Py_ssize_t bytes = c14n_xml_tag_prefix(scope, node, ser_xml_qname_prefix_len(node->text));
+    if (bytes < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
+        if (name_len == bytes + 6 && memcmp(name, "xmlns:", 6) == 0 &&
+            memcmp(name + 6, scope->tag_prefix, (size_t)bytes) == 0) {
+            return node->attrs[index].value_len == 0;
+        }
+    }
+    const c14n_xml_prefix *prefix = c14n_xml_prefix_find(scope, scope->tag_prefix, bytes);
+    return prefix == NULL || prefix->binding < 0 || scope->bindings[prefix->binding].ns.uri_len == 0;
 }
 
 static void c14n_xml_scope_free(c14n_xml_scope *scope) {
@@ -615,6 +614,11 @@ static c14n_xml_attr c14n_xml_make_attr(const char *name, Py_ssize_t name_len, c
     return attr;
 }
 
+static int c14n_xml_attr_unbound(const c14n_xml_attr *attr) {
+    Py_ssize_t prefix_len = attr->name_len - attr->local_len - 1;
+    return prefix_len > 0 && attr->uri_len == 0;
+}
+
 static int c14n_xml_attr_cmp(const void *left, const void *right) {
     const c14n_xml_attr *first = left;
     const c14n_xml_attr *second = right;
@@ -732,10 +736,13 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
-        if (!c14n_name_is_nsdecl(name, name_len)) {
-            attrs[count] = c14n_xml_make_attr(name, name_len, node->attrs[index].value, node->attrs[index].value_len,
-                                              scope, count);
-            count++;
+        if (c14n_name_is_nsdecl(name, name_len) || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
+            continue;
+        }
+        c14n_xml_attr attr =
+            c14n_xml_make_attr(name, name_len, node->attrs[index].value, node->attrs[index].value_len, scope, count);
+        if (!c14n_xml_attr_unbound(&attr)) {
+            attrs[count++] = attr;
         }
     }
     if (is_apex && !opts->exclusive) {
@@ -750,6 +757,7 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
                 const char *name = th_attr_name(tree, ancestor->attrs[index].name_atom, &name_len);
                 needs_base_fixup |= name_len == 8 && memcmp(name, "xml:base", 8) == 0;
                 if (name_len <= 4 || memcmp(name, "xml:", 4) != 0 ||
+                    !ser_xml_attr_name_wellformed(tree, ancestor->attrs[index].name_atom) ||
                     (opts->version == 1 && !c14n_xml_1_1_inherits_xml_attribute(name, name_len))) {
                     continue;
                 }
@@ -801,6 +809,8 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         if (!ser_clone_admit(out, clone_start, node, cost)) {
             ns_count = 0;
             count = 0;
+            /* nothing the start tag leaves out binds a prefix below it */
+            c14n_xml_scope_close(scope, node);
         }
     }
     for (Py_ssize_t index = 0; index < ns_count; index++) {
@@ -881,7 +891,12 @@ static C14N_NOINLINE th_node *c14n_xml_step(sbuf *out, th_tree *tree, th_node *n
         const c14n_xml_left_out *parent = c14n_xml_left_out_of(scope, node->parent);
         int is_apex = node == apex || (parent != NULL && parent->apex);
         Py_ssize_t own_bindings = parent != NULL ? parent->chain : scope->bindings_len;
-        if (!ser_xml_element_name_wellformed(node)) { /* an XML tree gives no element an atom */
+        int left_out = c14n_xml_name_left_out(scope, tree, node); /* an XML tree gives no element an atom */
+        if (left_out < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            out->failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
+            return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        if (left_out) {
             if (node->first_child == NULL) {
                 break;
             }

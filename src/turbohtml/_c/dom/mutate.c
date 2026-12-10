@@ -247,7 +247,7 @@ int th_node_rename(th_tree *tree, th_node *node, const Py_UCS4 *tag, Py_ssize_t 
     }
     node->atom = atom;
     node->css_name_safety = 0;
-    node->xml_name_wellformed = 0;
+    node->xml_name_class = 0;
     th_src_loc *loc = tree->track_locations ? *node_loc(node) : NULL;
     if (loc != NULL) {
         loc->start_dirty = 1;
@@ -600,6 +600,30 @@ ATTR_INDEX_FN Py_ssize_t node_attr_find_large(th_tree *tree, th_node *node, cons
     return node_attr_find_indexed(tree, node, name, name_len, atom);
 }
 
+static Py_ssize_t node_attr_scan(th_tree *tree, th_node *node, uint32_t atom, const char *name, Py_ssize_t name_len) {
+    if (atom != UINT32_MAX) {
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            TH_WORK_STEP();
+            if (node->attrs[index].name_atom == atom) {
+                return index;
+            }
+        }
+    }
+    /* A foreign element can store a case-adjusted attribute name (definitionURL)
+       whose atom differs from the lowercased probe, so match case-insensitively
+       against the stored names; the probe is already lowercased by the caller. XML
+       keeps names case-sensitive, so its exact-atom match above is the only pass. */
+    if (!tree->xml && node->ns != TH_NS_HTML) {
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            TH_WORK_STEP();
+            if (attr_name_folds_to(tree, node->attrs[index].name_atom, name, name_len)) {
+                return index;
+            }
+        }
+    }
+    return -1;
+}
+
 /* Shared by both writers. */
 static inline uint32_t node_attr_begin(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len) {
     tree->attr_version++;
@@ -637,7 +661,7 @@ static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char 
             return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     } else {
-        existing = th_node_attr_find(tree, node, name, name_len);
+        existing = node_attr_scan(tree, node, atom, name, name_len);
     }
     /* testing right after interning changed how LTO inlined the lookup and cost a class edit 150 instructions */
     if (atom == TH_ATTR_UNKNOWN) { /* GCOVR_EXCL_BR_LINE: interning fails only to allocate */
@@ -877,27 +901,7 @@ Py_ssize_t th_node_attr_find(th_tree *tree, th_node *node, const char *name, Py_
     if (found >= -1) {
         return found;
     }
-    if (atom != UINT32_MAX) {
-        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
-            TH_WORK_STEP();
-            if (node->attrs[index].name_atom == atom) {
-                return index;
-            }
-        }
-    }
-    /* A foreign element can store a case-adjusted attribute name (definitionURL)
-       whose atom differs from the lowercased probe, so match case-insensitively
-       against the stored names; the probe is already lowercased by the caller. XML
-       keeps names case-sensitive, so its exact-atom match above is the only pass. */
-    if (!tree->xml && node->ns != TH_NS_HTML) {
-        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
-            TH_WORK_STEP();
-            if (attr_name_folds_to(tree, node->attrs[index].name_atom, name, name_len)) {
-                return index;
-            }
-        }
-    }
-    return -1;
+    return node_attr_scan(tree, node, atom, name, name_len);
 }
 
 /* Close the gap at index of an indexed array by moving the shorter side, the attributes before it one slot up or the
