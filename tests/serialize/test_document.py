@@ -792,10 +792,11 @@ def test_indent_can_format_nested_inferred_blocks() -> None:
 
 
 def test_indent_accepts_inline_overrides_in_head() -> None:
-    document = parse("<meta name=one><meta name=two>")
+    document = parse("<title>site</title><meta name=one><meta name=two>")
     options = Html(layout=Indent(inline_tags=["meta"]))
     assert document.serialize(options) == (
-        '<html>\n  <head><meta name="one"><meta name="two"></head>\n  <body></body>\n</html>'
+        '<html>\n  <head>\n    <title>site</title>\n    <meta name="one"><meta name="two">\n  </head>\n'
+        "  <body></body>\n</html>"
     )
 
 
@@ -868,9 +869,21 @@ def test_indent_default_block_keeps_html_fragment_structure() -> None:
     )
 
 
-def test_indent_can_force_the_root_inline() -> None:
-    root = parse_fragment("<p>one</p><p>two</p>", context="section")
-    assert root.serialize(Html(layout=Indent(inline_tags=["section"]))) == "<section><p>one</p><p>two</p></section>"
+@pytest.mark.parametrize(
+    ("context", "layout", "expected"),
+    [
+        pytest.param("span", Indent(default_block=True), "<span><p>one</p><p>two</p></span>", id="built-in-inline"),
+        pytest.param(
+            "section",
+            Indent(inline_tags=["section"]),
+            "<section><p>one</p><p>two</p></section>",
+            id="overridden",
+        ),
+    ],
+)
+def test_indent_keeps_an_inline_root_compact(context: str, layout: Indent, expected: str) -> None:
+    root = parse_fragment("<p>one</p><p>two</p>", context=context)
+    assert root.serialize(Html(layout=layout)) == expected
 
 
 def test_indent_can_replace_whitespace_between_inferred_children() -> None:
