@@ -628,15 +628,17 @@ static Py_ssize_t written_start(const void *data, int kind, Py_ssize_t first) {
 
 /* Every ISO, day-month-year, and written-out date in the text, each pattern swept independently over the whole
    text and reported in that order. A match whose calendar is impossible is skipped but still advances the scan
-   past its span, the way re.finditer does. Propagates a nonzero visitor result. The ISO and day-month-year
-   patterns open with a digit, so each tries position 0 and then hops from digit to digit; the written-out pass
-   starts where a month name can first reach the first digit, and a text without one ends there. Nothing skipped
-   can match. */
+   past its span, the way re.finditer does. Propagates a nonzero visitor result. Every pattern needs a digit.
+   A written-out month can precede the first digit, so only that pass looks back into the prefix. */
 static int scan_every_date(const void *data, int kind, Py_ssize_t len, int current_year, date_visitor visit,
                            void *context) {
+    Py_ssize_t first = first_ascii_digit(data, kind, 0, len);
+    if (first == len) {
+        return 0;
+    }
     int year, month, day;
     Py_ssize_t end;
-    Py_ssize_t pos = 0;
+    Py_ssize_t pos = first;
     while (pos < len) {
         if (iso_at(data, kind, len, pos, &year, &month, &day, &end)) {
             if (ymd_valid(year, month, day)) {
@@ -650,7 +652,7 @@ static int scan_every_date(const void *data, int kind, Py_ssize_t len, int curre
             pos = first_ascii_digit(data, kind, pos + 1, len);
         }
     }
-    pos = 0;
+    pos = first;
     while (pos < len) {
         int raw_day, raw_month, raw_year;
         if ((pos == 0 || !is_ascii_digit(CP(pos - 1))) &&
@@ -666,10 +668,6 @@ static int scan_every_date(const void *data, int kind, Py_ssize_t len, int curre
         } else {
             pos = first_ascii_digit(data, kind, pos + 1, len);
         }
-    }
-    Py_ssize_t first = first_ascii_digit(data, kind, 0, len);
-    if (first == len) {
-        return 0;
     }
     pos = written_start(data, kind, first);
     while (pos < len) {
