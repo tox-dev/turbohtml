@@ -102,6 +102,7 @@ def _correct_in_body_and_template(parser: _Untyped) -> None:
     end_handlers["select"] = _end_tag_select
     end_handlers["template"] = _end_to_in_head
     start_handlers = _with_method(in_body, "startTagHandler", in_body.startTagListItem, _start_tag_list_item)
+    start_handlers.update(dict.fromkeys(("option", "optgroup"), _start_tag_option))
     start_handlers["select"] = _start_tag_select
     start_handlers["frameset"] = _frameset_outside_template(in_body.startTagFrameset)
     start_handlers["body"] = _body_outside_template(in_body.startTagBody)
@@ -155,12 +156,15 @@ def _adoption_agency(self: _Untyped, token: _Token) -> None:
     # is reached: html5lib stops after three iterations (html5parser.py, `while innerLoopCounter < 3`).
     for _ in range(8):
         formatting = self.tree.elementInActiveFormattingElements(token["name"])
-        if not formatting or (formatting in self.tree.openElements and not self.tree.elementInScope(formatting.name)):
+        if formatting is None:
             self.endTagOther(token)
             return
         if formatting not in self.tree.openElements:
             self.parser.parseError("adoption-agency-1.2", {"name": token["name"]})
             self.tree.activeFormattingElements.remove(formatting)
+            return
+        if not self.tree.elementInScope(formatting):
+            self.parser.parseError("adoption-agency-4.4", {"name": token["name"]})
             return
         if formatting != self.tree.openElements[-1]:
             self.parser.parseError("adoption-agency-1.3", {"name": token["name"]})
@@ -284,6 +288,16 @@ def _start_tag_list_item(self: _Untyped, token: _Token) -> None:
         self.parser.phases["inBody"].processEndTag(impliedTagToken(stop.name, "EndTag"))
     if self.tree.elementInScope("p", variant="button"):
         self.parser.phases["inBody"].processEndTag(impliedTagToken("p", "EndTag"))
+    self.tree.insertElement(token)
+
+
+def _start_tag_option(self: _Untyped, token: _Token) -> None:
+    if self.tree.elementInScope("select"):
+        self.tree.generateImpliedEndTags(exclude="optgroup" if token["name"] == "option" else None)
+    elif self.tree.openElements[-1].nameTuple == (namespaces["html"], "option"):
+        # Dispatching an implied end tag through the table phase would turn off foster parenting.
+        self.tree.openElements.pop()
+    self.tree.reconstructActiveFormattingElements()
     self.tree.insertElement(token)
 
 
