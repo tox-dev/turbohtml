@@ -13,7 +13,7 @@ edits, and serializes like a parsed one.
 .. autodata:: E
     :no-value:
 
-.. autoclass:: ElementMaker
+.. autoclass:: ElementMaker(*, xml=False)
     :members:
 
 .. autofunction:: document

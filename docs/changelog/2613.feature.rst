@@ -1,0 +1,1 @@
+Use :class:`turbohtml.build.ElementMaker` with ``xml=True`` to retain the case of XML tag and attribute names.

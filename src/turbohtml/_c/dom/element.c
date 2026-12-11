@@ -4919,7 +4919,7 @@ static int build_link_children(module_state *state, PyObject *element, PyObject 
    part is a child, a str becoming a Text node, a node passing through, and a mapping past the first position a
    TypeError. */
 static PyObject *build_tagged(module_state *state, PyObject *tag, PyObject *mapping_type, PyObject *const *parts,
-                              Py_ssize_t count) {
+                              Py_ssize_t count, int xml) {
     if (!PyUnicode_Check(tag)) {
         PyErr_Format(PyExc_TypeError, "tag must be a str, not %.80s", Py_TYPE(tag)->tp_name);
         return NULL;
@@ -4953,7 +4953,7 @@ static PyObject *build_tagged(module_state *state, PyObject *tag, PyObject *mapp
     if (th_validate_markup_name(tag, 0) < 0) {
         return NULL;
     }
-    PyObject *element = make_element((PyTypeObject *)state->element_type, tag, attrs, 0, 0);
+    PyObject *element = make_element((PyTypeObject *)state->element_type, tag, attrs, xml, 0);
     if (element == NULL || count == first) {
         return element;
     }
@@ -4971,28 +4971,30 @@ static PyObject *build_tagged(module_state *state, PyObject *tag, PyObject *mapp
     return element;
 }
 
-/* build_element(tag, mapping_type, *parts) -> Element: the turbohtml.build call form, E(tag, *parts).
+/* build_element(tag, mapping_type, xml, *parts) -> Element: the turbohtml.build call form, E(tag, *parts).
    `mapping_type` is collections.abc.Mapping. */
 PyObject *turbohtml_build_element(PyObject *module, PyObject *const *args, Py_ssize_t nargs) {
-    if (nargs < 2) {
-        PyErr_Format(PyExc_TypeError, "build_element() takes at least 2 arguments (%zd given)", nargs);
+    if (nargs < 3) {
+        PyErr_Format(PyExc_TypeError, "build_element() takes at least 3 arguments (%zd given)", nargs);
         return NULL;
     }
-    return build_tagged(PyModule_GetState(module), args[0], args[1], args + 2, nargs - 2);
+    return build_tagged(PyModule_GetState(module), args[0], args[1], args + 3, nargs - 3, args[2] == Py_True);
 }
 
 /* What E.<tag> returns: a callable building tag from its arguments as build_element() does. */
 typedef struct {
     PyObject_HEAD PyObject *tag;
+    int xml;
 } TagFactoryObject;
 
 static PyObject *tag_factory_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
     PyObject *tag;
+    int xml = 0;
     if (kwds != NULL && PyDict_GET_SIZE(kwds) > 0) {
         PyErr_SetString(PyExc_TypeError, "TagFactory() takes no keyword arguments");
         return NULL;
     }
-    if (!PyArg_ParseTuple(args, "U:TagFactory", &tag)) {
+    if (!PyArg_ParseTuple(args, "U|p:TagFactory", &tag, &xml)) {
         return NULL;
     }
     TagFactoryObject *self = (TagFactoryObject *)type->tp_alloc(type, 0);
@@ -5000,6 +5002,7 @@ static PyObject *tag_factory_new(PyTypeObject *type, PyObject *args, PyObject *k
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     self->tag = Py_NewRef(tag);
+    self->xml = xml;
     return (PyObject *)self;
 }
 
@@ -5011,21 +5014,25 @@ static void tag_factory_dealloc(PyObject *self) {
 }
 
 static PyObject *tag_factory_call(PyObject *self, PyObject *args, PyObject *kwds) {
-    PyObject *tag = ((TagFactoryObject *)self)->tag;
+    TagFactoryObject *factory = (TagFactoryObject *)self;
     if (kwds != NULL && PyDict_GET_SIZE(kwds) > 0) {
-        PyErr_Format(PyExc_TypeError, "E.%U() takes no keyword arguments", tag);
+        PyErr_Format(PyExc_TypeError, "E.%U() takes no keyword arguments", factory->tag);
         return NULL;
     }
     module_state *state = state_of(self);
-    return build_tagged(state, tag, state->mapping_abc, ((PyTupleObject *)args)->ob_item, PyTuple_GET_SIZE(args));
+    return build_tagged(state, factory->tag, state->mapping_abc, ((PyTupleObject *)args)->ob_item,
+                        PyTuple_GET_SIZE(args), factory->xml);
 }
 
 static PyObject *tag_factory_reduce(PyObject *self, PyObject *Py_UNUSED(ignored)) {
-    return Py_BuildValue("O(O)", Py_TYPE(self), ((TagFactoryObject *)self)->tag);
+    TagFactoryObject *factory = (TagFactoryObject *)self;
+    return factory->xml ? Py_BuildValue("O(OO)", Py_TYPE(self), factory->tag, Py_True)
+                        : Py_BuildValue("O(O)", Py_TYPE(self), factory->tag);
 }
 
 static PyObject *tag_factory_repr(PyObject *self) {
-    return th_str_format("E.%U", ((TagFactoryObject *)self)->tag);
+    TagFactoryObject *factory = (TagFactoryObject *)self;
+    return th_str_format(factory->xml ? "ElementMaker(xml=True).%U" : "E.%U", factory->tag);
 }
 
 static PyMethodDef tag_factory_methods[] = {
@@ -5044,6 +5051,48 @@ PyType_Spec tag_factory_spec = {
     .flags = Py_TPFLAGS_DEFAULT,
     .slots = tag_factory_slots,
 };
+
+typedef struct {
+    PyObject_HEAD int xml;
+} TagMakerObject;
+
+static PyObject *tag_maker_new(PyTypeObject *type, PyObject *Py_UNUSED(args), PyObject *kwds) {
+    TagMakerObject *self = (TagMakerObject *)type->tp_alloc(type, 0);
+    if (self == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    /* Unpickling calls __new__ without __init__. */
+    self->xml = kwds != NULL && PyDict_GetItemString(kwds, "__xml__") == Py_True;
+    return (PyObject *)self;
+}
+
+static int tag_maker_init(PyObject *self, PyObject *args, PyObject *kwds) {
+    static char *keywords[] = {"xml", NULL};
+    PyObject *xml = Py_False;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|$O!:ElementMaker", keywords, &PyBool_Type, &xml)) {
+        return -1;
+    }
+    Py_BEGIN_CRITICAL_SECTION(self);
+    ((TagMakerObject *)self)->xml = xml == Py_True;
+    Py_END_CRITICAL_SECTION();
+    return 0;
+}
+
+static int tag_maker_mode(PyObject *self) {
+    int xml;
+    Py_BEGIN_CRITICAL_SECTION(self);
+    xml = ((TagMakerObject *)self)->xml;
+    Py_END_CRITICAL_SECTION();
+    return xml;
+}
+
+static PyObject *tag_maker_xml(PyObject *self, void *Py_UNUSED(closure)) {
+    return PyBool_FromLong(tag_maker_mode(self));
+}
+
+static PyObject *tag_maker_newargs(PyObject *self, PyObject *Py_UNUSED(ignored)) {
+    return tag_maker_mode(self) ? Py_BuildValue("(){s:O}", "__xml__", Py_True) : Py_BuildValue("(){}");
+}
 
 /* The base of turbohtml.build.ElementMaker: an attribute the normal lookup does not find names a tag, and reading it
    returns that tag's factory. The lookup runs first, so what a subclass or an instance defines wins, and a dunder name
@@ -5078,18 +5127,28 @@ static PyObject *tag_maker_getattro(PyObject *self, PyObject *name) {
         return NULL;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     factory->tag = Py_NewRef(name);
+    factory->xml = tag_maker_mode(self);
     return (PyObject *)factory;
 }
 
+static PyGetSetDef tag_maker_getsets[] = {
+    {"__xml__", tag_maker_xml, NULL, NULL, NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static PyMethodDef tag_maker_methods[] = {
+    {"__getnewargs_ex__", tag_maker_newargs, METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
 static PyType_Slot tag_maker_slots[] = {
-    {Py_tp_getattro, tag_maker_getattro},
-    {Py_tp_new, PyType_GenericNew},
-    {0, NULL},
+    {Py_tp_getattro, tag_maker_getattro}, {Py_tp_new, tag_maker_new},         {Py_tp_init, tag_maker_init},
+    {Py_tp_getset, tag_maker_getsets},    {Py_tp_methods, tag_maker_methods}, {0, NULL},
 };
 
 PyType_Spec tag_maker_spec = {
     .name = "turbohtml._html.TagMaker",
-    .basicsize = sizeof(PyObject),
+    .basicsize = sizeof(TagMakerObject),
     .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
     .slots = tag_maker_slots,
 };

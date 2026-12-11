@@ -48,6 +48,8 @@ class ElementMaker(TagMaker):
 
     Use the singleton ``E``, or instantiate a private maker. ``E.section(...)`` and ``E("section", ...)`` are
     equivalent; the call form takes a tag that is not a Python identifier.
+
+    :param xml: build case-sensitive XML elements. The default folds HTML names to lowercase.
     """
 
     if TYPE_CHECKING:
@@ -66,12 +68,12 @@ class ElementMaker(TagMaker):
 
         :param tag: the element's tag name.
         :param args: an optional leading attribute mapping, then the child nodes and strings.
-        :raises ValueError: if the tag or an attribute name carries a character HTML forbids there, or if a
+        :raises ValueError: if the tag or an attribute name carries a forbidden character, or if an HTML
             void element such as ``br`` or ``img`` is given children.
         :raises TypeError: if an attribute mapping is not the first argument.
         :returns: the element built from ``tag``, its attributes, and its children.
         """
-        return build_element(tag, Mapping, *args)
+        return build_element(tag, Mapping, self.__xml__, *args)
 
 
 #: The shared builder: ``E.div(...)`` or ``E("div", ...)`` builds a ``<div>`` element.

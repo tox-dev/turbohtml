@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Final
 
 import pytest
 
 from turbohtml import Element
 from turbohtml._html import TagFactory, build_document, build_element
+
+_HTML_MODE: Final[bool] = False
 
 
 def test_build_document_requires_head_and_body() -> None:
@@ -15,7 +18,12 @@ def test_build_document_requires_head_and_body() -> None:
 
 def test_build_element_rejects_a_shape_test_that_is_not_a_type() -> None:
     with pytest.raises(TypeError):
-        build_element("p", 5, {})  # ty: ignore[invalid-argument-type]  # the argument check is the point
+        build_element("p", 5, _HTML_MODE, {})  # ty: ignore[invalid-argument-type]  # the argument check is the point
+
+
+def test_build_element_propagates_a_late_shape_test_error() -> None:
+    with pytest.raises(RuntimeError, match="cannot judge 5"):
+        build_element("p", _Shape, _HTML_MODE, "a", 5)
 
 
 class _Picky(type):
@@ -29,9 +37,15 @@ class _Picky(type):
 class _Shape(metaclass=_Picky): ...
 
 
-def test_build_element_propagates_a_late_shape_test_error() -> None:
-    with pytest.raises(RuntimeError, match="cannot judge 5"):
-        build_element("p", _Shape, "a", 5)
+def test_build_element_asks_the_shape_test_for_a_dict_that_is_not_mapping_abc() -> None:
+    assert build_element("p", _Anything, _HTML_MODE, {"a": "1"}).html == '<p a="1"></p>'
+    with pytest.raises(TypeError, match="child must be a node"):
+        build_element("p", _Shape, _HTML_MODE, {"a": "1"})
+
+
+def test_build_element_asks_the_shape_test_for_an_element_argument() -> None:
+    with pytest.raises(TypeError, match="attrs must be a mapping"):
+        build_element("p", _Anything, _HTML_MODE, Element("b"))
 
 
 class _EveryShape(type):
@@ -42,31 +56,20 @@ class _EveryShape(type):
 class _Anything(metaclass=_EveryShape): ...
 
 
-def test_build_element_asks_the_shape_test_for_a_dict_that_is_not_mapping_abc() -> None:
-    assert build_element("p", _Anything, {"a": "1"}).html == '<p a="1"></p>'
-    with pytest.raises(TypeError, match="child must be a node"):
-        build_element("p", _Shape, {"a": "1"})
-
-
-def test_build_element_asks_the_shape_test_for_an_element_argument() -> None:
-    with pytest.raises(TypeError, match="attrs must be a mapping"):
-        build_element("p", _Anything, Element("b"))
-
-
-def test_build_element_needs_a_tag_and_a_shape_test() -> None:
-    with pytest.raises(TypeError, match=r"build_element\(\) takes at least 2 arguments \(1 given\)"):
-        build_element("p")  # ty: ignore[missing-argument]  # the argument check is the point
+def test_build_element_needs_a_tag_a_shape_test_and_a_mode() -> None:
+    with pytest.raises(TypeError, match=r"build_element\(\) takes at least 3 arguments \(2 given\)"):
+        build_element("p", Mapping)  # ty: ignore[missing-argument]  # the argument check is the point
 
 
 def test_build_element_rejects_a_tag_that_is_not_a_str() -> None:
     with pytest.raises(TypeError, match="tag must be a str, not int"):
-        build_element(5, Mapping)  # ty: ignore[invalid-argument-type]  # the argument check is the point
+        build_element(5, Mapping, _HTML_MODE)  # ty: ignore[invalid-argument-type]  # the argument check is the point
 
 
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        pytest.param((), r"TagFactory\(\) takes exactly 1 argument \(0 given\)", id="no-tag"),
+        pytest.param((), r"TagFactory\(\) takes at least 1 argument \(0 given\)", id="no-tag"),
         pytest.param((5,), "argument 1 must be str, not int", id="non-str-tag"),
     ],
 )

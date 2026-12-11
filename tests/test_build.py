@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import Comment, Document, DocumentFragment, Element, Text, parse, parse_fragment
+from turbohtml import Comment, Document, DocumentFragment, Element, Html, Text, parse, parse_fragment, parse_xml
 from turbohtml.build import E, ElementMaker, document
 
 if TYPE_CHECKING:
@@ -63,6 +63,93 @@ def maker() -> ElementMaker:
 )
 def test_serialize(build: Callable[[], Element], expected: str) -> None:
     assert build().serialize() == expected
+
+
+def test_xml_builder_keeps_the_case_of_invoice_names() -> None:
+    maker = ElementMaker(xml=True)
+    attrs = {"xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance", "xsi:schemaLocation": "..."}
+    markup = maker.invoiceData(attrs).serialize(Html(xml=True))
+    root = parse_xml(markup).root
+    assert root is not None
+    assert (
+        markup,
+        root.tag,
+        root.attrs["xsi:schemaLocation"],
+    ) == (
+        '<invoiceData xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="..."/>',
+        "invoiceData",
+        "...",
+    )
+
+
+def test_xml_builder_keeps_unbound_attribute_names_in_the_tree() -> None:
+    invoice = ElementMaker(xml=True).invoiceData({"xsi:schemaLocation": "..."})
+    assert (invoice.tag, dict(invoice.attrs), invoice.serialize(Html(xml=True))) == (
+        "invoiceData",
+        {"xsi:schemaLocation": "..."},
+        "<invoiceData/>",
+    )
+
+
+def test_xml_builder_call_preserves_distinct_names() -> None:
+    maker = ElementMaker(xml=True)
+    attrs = MappingProxyType({"xmlns:i": "urn:invoice", "Code": "1", "code": "2"})
+    assert maker("i:Invoice", attrs, maker.Line(), maker.line()).serialize(Html(xml=True)) == (
+        '<i:Invoice xmlns:i="urn:invoice" Code="1" code="2"><Line/><line/></i:Invoice>'
+    )
+
+
+def test_xml_builder_allows_children_of_html_void_tags() -> None:
+    maker = ElementMaker(xml=True)
+    assert maker.br("a & b").serialize(Html(xml=True)) == "<br>a &amp; b</br>"
+
+
+def test_xml_builder_preserves_names_when_editing() -> None:
+    element = ElementMaker(xml=True).Invoice({"Code": "1", "code": "2"})
+    element.tag = "InvoiceData"
+    element.attrs["Code"] = "3"
+    element.attrs["CODE"] = "4"
+    del element.attrs["code"]
+    assert (element.attrs["Code"], element.serialize(Html(xml=True))) == (
+        "3",
+        '<InvoiceData Code="3" CODE="4"/>',
+    )
+
+
+def test_html_builder_still_folds_names_when_serializing_xml() -> None:
+    assert E.Invoice({"Code": "1", "code": "2"}).serialize(Html(xml=True)) == '<invoice code="1"/>'
+
+
+@pytest.mark.parametrize(
+    ("tag", "attrs", "message"),
+    [
+        pytest.param("Invoice/Data", {}, "tag name .* contains an invalid character", id="tag"),
+        pytest.param(
+            "InvoiceData", {"Schema/Location": "x"}, "attribute name .* contains an invalid character", id="attr"
+        ),
+    ],
+)
+def test_xml_builder_rejects_invalid_names(tag: str, attrs: Mapping[str, str], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        ElementMaker(xml=True)(tag, attrs)
+
+
+def test_xml_maker_can_be_copied() -> None:
+    maker = copy.deepcopy(ElementMaker(xml=True))
+    assert maker("InvoiceData").serialize(Html(xml=True)) == "<InvoiceData/>"
+
+
+def test_xml_factory_can_be_copied() -> None:
+    assert copy.copy(ElementMaker(xml=True).InvoiceData)().serialize(Html(xml=True)) == "<InvoiceData/>"
+
+
+def test_xml_factory_repr_includes_its_mode() -> None:
+    assert repr(ElementMaker(xml=True).InvoiceData) == "ElementMaker(xml=True).InvoiceData"
+
+
+def test_maker_rejects_unknown_settings() -> None:
+    with pytest.raises(TypeError, match=r"keyword argument.*kind|kind.*keyword argument"):
+        ElementMaker(kind="xml")  # ty: ignore[unknown-argument]  # checks the constructor's keyword validation
 
 
 @pytest.mark.parametrize(
@@ -225,6 +312,16 @@ def test_instance_attribute_wins_over_a_tag() -> None:
             self.em = "set"
 
     assert Maker().em == "set"
+
+
+def test_subclass_can_accept_other_maker_arguments() -> None:
+    class Maker(ElementMaker):
+        def __init__(self, content: str, *, xml: bool) -> None:
+            super().__init__(xml=xml)
+            self.content = content
+
+    maker = Maker("data", xml=True)
+    assert (maker.Invoice(maker.content).tag, maker("Invoice").tag) == ("Invoice", "Invoice")
 
 
 def test_non_str_attribute_name_is_a_type_error(maker: ElementMaker) -> None:
