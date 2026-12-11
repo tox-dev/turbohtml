@@ -1508,9 +1508,11 @@ static int prepare_candidate(const link_callbacks *link, PyObject *url, PyObject
         }
         return -1;
     }
+    /* Each lookup may fail: run the next one only while no exception is set, or a
+       CPython debug build aborts in _PyType_LookupStackRefAndVersion (#2611). */
     result->url = PyObject_GetAttrString(candidate, "url");
-    result->text = PyObject_GetAttrString(candidate, "text");
-    PyObject *candidate_attrs = PyObject_GetAttrString(candidate, "attrs");
+    result->text = result->url == NULL ? NULL : PyObject_GetAttrString(candidate, "text");
+    PyObject *candidate_attrs = result->text == NULL ? NULL : PyObject_GetAttrString(candidate, "attrs");
     Py_DECREF(candidate);
     if (result->url == NULL || result->text == NULL || candidate_attrs == NULL) {
         Py_XDECREF(candidate_attrs);
