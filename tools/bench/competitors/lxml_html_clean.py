@@ -11,6 +11,7 @@ from bench.timing import Mutating
 
 if TYPE_CHECKING:
     from lxml.html import HtmlElement
+    from typing_extensions import TypedDict
 
     from bench.operations import Timed
 
@@ -41,7 +42,18 @@ def _linkify_node(node: HtmlElement) -> HtmlElement:
     return node
 
 
-OPERATIONS: Final[dict[str, tuple[Timed, str]]] = {
+if TYPE_CHECKING:
+    _Operations = TypedDict(
+        "_Operations",
+        {
+            "sanitize-node": tuple[Mutating[str, HtmlElement, HtmlElement], str],
+            "linkify-node": tuple[Mutating[str, HtmlElement, HtmlElement], str],
+        },
+        extra_items=tuple[Timed, str],
+    )
+
+
+OPERATIONS: Final[_Operations] = {
     "sanitize-node": (Mutating(setup=_fresh, run=_sanitize_node), "lxml-html-clean"),
     "linkify-node": (Mutating(setup=_fresh, run=_linkify_node), "lxml-html-clean"),
     "sanitize": (sanitize, "lxml-html-clean"),

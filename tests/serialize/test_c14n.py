@@ -2602,6 +2602,7 @@ def test_subtree_matches_lxml(selector: str, xpath: str, *, exclusive: bool, pre
     target: Final[lxml_types._Element | None] = root.find(
         xpath, namespaces={"s": "http://www.w3.org/2000/svg", "m": "http://www.w3.org/1998/Math/MathML"}
     )
+    assert target is not None
     theirs: Final[bytes] = etree.tostring(target, method="c14n", exclusive=exclusive, inclusive_ns_prefixes=prefixes)
     assert ours == theirs
 

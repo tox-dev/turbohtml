@@ -5,7 +5,7 @@ from importlib import import_module
 from itertools import product
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, TypeAlias, cast
+from typing import TYPE_CHECKING, Final, Literal, TypeAlias, cast
 
 import pytest
 
@@ -22,9 +22,11 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture, SpyType
     from selectolax.lexbor import LexborHTMLParser
 
+    _Mutation: TypeAlias = Literal["collapse-whitespace", "strip-comments", "transform-tree"]
+
 _MUTATORS: Final[tuple[str, ...]] = ("lxml", "beautifulsoup4", "beautifulsoup4_lxml", "selectolax")
 _OUTPUTS: Final[tuple[str, ...]] = (*_MUTATORS, "html5lib", "pyquery", "parsel")
-_MUTATIONS: Final[tuple[str, ...]] = ("collapse-whitespace", "strip-comments", "transform-tree")
+_MUTATIONS: Final[tuple[_Mutation, ...]] = ("collapse-whitespace", "strip-comments", "transform-tree")
 _FRAGMENTS: Final[MappingProxyType[str, str]] = MappingProxyType({
     "comment-tail": "<p>a  <!--note--> b <b>c  d</b> e</p>",
     "unicode-escaping": "<p> café\t \u03b1\n😀 &amp; &lt; &gt; \u00a0 x </p>",
@@ -76,7 +78,7 @@ def test_mutation(library: str, operation: str, fragment: str) -> None:
 
 
 @pytest.mark.parametrize("operation", _MUTATIONS)
-def test_selectolax_refuses_template_contents(operation: str) -> None:
+def test_selectolax_refuses_template_contents(operation: _Mutation) -> None:
     module: Final[ModuleType] = pytest.importorskip("bench.competitors.selectolax", exc_type=ImportError)
     mutation: Final[Mutating[str, LexborHTMLParser, None]] = module.OPERATIONS[operation][0]
     with pytest.raises(ValueError, match="template contents"):
@@ -114,7 +116,10 @@ def test_pretty_inner_output(library: str, operation: str) -> None:
 
 @pytest.mark.parametrize("operation", ["serialize-inner-minify", "encode-inner-minify"])
 @pytest.mark.parametrize("fragment", _CASES[1:4])
-def test_html5lib_minified_output(operation: str, fragment: str) -> None:
+def test_html5lib_minified_output(
+    operation: Literal["serialize-inner-minify", "encode-inner-minify"],
+    fragment: str,
+) -> None:
     module: Final[ModuleType] = pytest.importorskip("bench.competitors.html5lib", exc_type=ImportError)
     run: Final[Callable[[str], str | bytes]] = module.OPERATIONS[operation][0]
     output: Final[str | bytes] = run(f"<html><head></head><body>{fragment}</body></html>")

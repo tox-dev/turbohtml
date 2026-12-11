@@ -3,7 +3,7 @@ from __future__ import annotations
 import operator
 import sys
 from functools import partial
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 import pytest
 from bench.core import OPERATIONS
@@ -1088,7 +1088,7 @@ def test_pyquery_join_shared_benchmark_output() -> None:
     [pytest.param("query-parents", id="distinct-parents"), pytest.param("query-closest", id="distinct-ancestors")],
 )
 @pytest.mark.oracle
-def test_pyquery_join_distinct_benchmark_output(operation: str) -> None:
+def test_pyquery_join_distinct_benchmark_output(operation: Literal["query-parents", "query-closest"]) -> None:
     pyquery: Final[ModuleType] = pytest.importorskip("bench.competitors.pyquery", exc_type=ImportError)
     case: Final[tuple[int, bool]] = cast("tuple[int, bool]", INPUTS[operation]()[1][1])
     count, _ = case
@@ -1100,8 +1100,14 @@ def test_pyquery_join_distinct_benchmark_output(operation: str) -> None:
 @pytest.mark.oracle
 def test_pyquery_closest_benchmark_rejects_duplicate_results() -> None:
     pyquery: Final[ModuleType] = pytest.importorskip("bench.competitors.pyquery", exc_type=ImportError)
+    _, case = INPUTS["query-closest"]()[0]
+    assert isinstance(case, tuple)
+    assert len(case) == 2
+    count, shared = case
+    assert isinstance(count, int)
+    assert isinstance(shared, bool)
     with pytest.raises(NotImplementedError, match="duplicate ancestors"):
-        pyquery.OPERATIONS["query-closest"][0](INPUTS["query-closest"]()[0][1])
+        pyquery.OPERATIONS["query-closest"][0]((count, shared))
 
 
 def test_paths_and_index_follow_linkify_node() -> None:

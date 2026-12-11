@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from lxml.html import HtmlElement
+    from typing_extensions import TypedDict
 
     from bench.operations import Timed
 
@@ -534,7 +535,19 @@ def _strip_comments(tree: HtmlElement) -> None:
     lxml_etree.strip_elements(tree, lxml_etree.Comment, with_tail=False)
 
 
-OPERATIONS: Final[dict[str, tuple[Timed, str]]] = {
+if TYPE_CHECKING:
+    _Operations = TypedDict(
+        "_Operations",
+        {
+            "compile-pattern": tuple[Callable[[str], lxml_etree.XMLSchema], str],
+            "compile-facets": tuple[Callable[[str], lxml_etree.XMLSchema], str],
+            "set-html": tuple[Mutating[str, HtmlElement, None], str],
+        },
+        extra_items=tuple[Timed, str],
+    )
+
+
+OPERATIONS: Final[_Operations] = {
     "collapse-whitespace": (Mutating(setup=lxml_html.document_fromstring, run=_collapse_whitespace), "lxml"),
     "transform-tree": (Mutating(setup=lxml_html.document_fromstring, run=_transform_tree), "lxml"),
     "serialize-inner": (_serialize_inner, "lxml"),

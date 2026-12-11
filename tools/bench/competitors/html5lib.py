@@ -9,10 +9,11 @@ from typing import TYPE_CHECKING, Final, cast
 from html5lib.serializer import HTMLSerializer
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from xml.etree.ElementTree import Element
 
     from html5lib.treewalkers.base import TreeWalker
+    from typing_extensions import TypedDict
 
     from bench.operations import Timed
 
@@ -127,7 +128,19 @@ def _whitespace_roundtrip(text: str) -> str:
     )
 
 
-OPERATIONS: Final[dict[str, tuple[Timed, str]]] = {
+if TYPE_CHECKING:
+    _Operations = TypedDict(
+        "_Operations",
+        {
+            "serialize-inner-minify": tuple[Callable[[str], str], str],
+            "encode-inner-minify": tuple[Callable[[str], bytes], str],
+            "whitespace-roundtrip": tuple[Callable[[str], str], str],
+        },
+        extra_items=tuple[Timed, str],
+    )
+
+
+OPERATIONS: Final[_Operations] = {
     "serialize-inner": (_serialize_inner, "html5lib"),
     "encode-inner": (_encode_inner, "html5lib"),
     "iterate-inner": (_iterate_inner, "html5lib"),
