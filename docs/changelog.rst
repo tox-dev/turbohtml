@@ -6,6 +6,68 @@
 
 .. towncrier release notes start
 
+.. _release-1-17-0:
+
+**********************
+ v1.17.0 (2026-12-11)
+**********************
+
+.. _release-1-17-0-added:
+
+Added
+=====
+
+- ``Indent`` can treat unrecognized HTML tags as blocks and accept per-tag block and inline overrides (:pr:`2610`) by
+  :user:`gaborbernat`. (:issue:`2609`)
+- Use :class:`turbohtml.build.ElementMaker` with ``xml=True`` to retain the case of XML tag and attribute names
+  (:pr:`2615`) by :user:`gaborbernat`. (:issue:`2613`)
+
+.. _release-1-17-0-fixed:
+
+Fixed
+=====
+
+- Report the first missing field on a link callback result. CPython builds with assertions enabled could abort here
+  (:pr:`2612`) by :user:`levox00` and :user:`gaborbernat`. (:issue:`2611`)
+- Preserve RELAX NG reference errors on debug builds of CPython, where schema compilation could abort the interpreter
+  (:pr:`2617`) by :user:`gaborbernat`. (:issue:`2616`)
+- Exclusive canonicalization now places the default namespace declaration on the first unprefixed element that needs it.
+  For example, in an SVG ``foreignObject`` containing ``<xlink:m><p>``, the ``<p>`` receives ``xmlns=""`` (:pr:`2598`)
+  by :user:`gaborbernat`.
+- Handle failure to allocate an uninterned HTML tag name by returning the parser’s existing allocation error
+  (:pr:`2567`) by :user:`gaborbernat`.
+- Keep CSS minification stable when a sheet with repeated conditional rules ends in stray delimiters (:pr:`2567`) by
+  :user:`gaborbernat`.
+- Keep a Markdown table intact when an image in a cell is written as raw HTML and one of its attributes holds a ``|``
+  (:pr:`2583`) by :user:`gaborbernat`.
+- Keep repeated spaces inside adjacent code spans when converting a table cell to Markdown (:pr:`2599`) by
+  :user:`gaborbernat`.
+- XML output from an HTML tree now preserves the element and XLink namespaces when the page supplies its own ``xmlns``
+  or ``xmlns:xlink`` attribute. Inclusive ``canonicalize()`` retains unused declarations for other prefixes (:pr:`2598`)
+  by :user:`gaborbernat`.
+- XML serialization drops attributes such as ``xml:1`` and unwraps elements such as ``<xlink:-tag>``, keeping their
+  children. XML requires the name after the colon to start with a letter, underscore, or another XML name-start
+  character (:pr:`2598`) by :user:`gaborbernat`.
+- ``Html(xml=True)`` output and ``canonicalize()`` now declare the ``xlink`` prefix on an element whose own tag uses it,
+  such as ``<xlink:m>`` inside ``<svg>`` or ``<math>``, so ``parse_xml`` reads the output back. Exclusive
+  ``canonicalize()`` with ``xlink`` in ``inclusive_ns_prefixes`` no longer declares the prefix again below an apex that
+  already renders it (:pr:`2584`) by :user:`gaborbernat`.
+- ``Html(xml=True)`` output, ``inner_xml`` and ``canonicalize()`` now leave out an element or attribute whose prefix
+  nothing declares, such as a Word ``<o:p>`` or a tag-soup ``foo:bar`` attribute, and write the element's children in
+  its place, so ``parse_xml`` reads the output back (:pr:`2598`) by :user:`gaborbernat`.
+- ``canonicalize()`` now omits attributes whose names XML cannot represent, such as ``1`` or ``xlink:a:b``. This also
+  applies to ``xml:`` attributes inherited when canonicalizing a subtree (:pr:`2598`) by :user:`gaborbernat`.
+- ``to_markdown()`` keeps the spaces of a code span in a table cell, such as a ``<pre>`` written as one. The cell's text
+  is folded onto one line, which turned each run of spaces inside the span into one space, so ``<pre> z </pre>`` read
+  back as ``z`` and indentation or aligned columns lost their spacing (:pr:`2585`) by :user:`gaborbernat`.
+
+.. _release-1-17-0-performance:
+
+Performance
+===========
+
+- Publication date extraction scans long text with no digits once per date search (:pr:`2603`) by :user:`gaborbernat`.
+
 .. _release-1-16-5:
 
 **********************

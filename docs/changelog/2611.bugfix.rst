@@ -1,1 +1,0 @@
-Report the first missing field on a link callback result. CPython builds with assertions enabled could abort here.

@@ -1,1 +1,0 @@
-Preserve RELAX NG reference errors on debug builds of CPython, where schema compilation could abort the interpreter.
