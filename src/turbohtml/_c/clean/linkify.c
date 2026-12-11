@@ -1508,12 +1508,12 @@ static int prepare_candidate(const link_callbacks *link, PyObject *url, PyObject
         }
         return -1;
     }
+    /* CPython attribute lookups require a clear exception indicator. */
     result->url = PyObject_GetAttrString(candidate, "url");
-    result->text = PyObject_GetAttrString(candidate, "text");
-    PyObject *candidate_attrs = PyObject_GetAttrString(candidate, "attrs");
+    result->text = result->url == NULL ? NULL : PyObject_GetAttrString(candidate, "text");
+    PyObject *candidate_attrs = result->text == NULL ? NULL : PyObject_GetAttrString(candidate, "attrs");
     Py_DECREF(candidate);
-    if (result->url == NULL || result->text == NULL || candidate_attrs == NULL) {
-        Py_XDECREF(candidate_attrs);
+    if (candidate_attrs == NULL) {
         clear_candidate_result(result);
         return -1;
     }
