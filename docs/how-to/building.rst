@@ -55,6 +55,30 @@ builder only saves the construction step.
 
     <my-card class="card lg">hi</my-card>
 
+**************************
+ Build case-sensitive XML
+**************************
+
+Use :class:`~turbohtml.build.ElementMaker` with ``xml=True`` to keep the case of element and attribute names. Pass
+:class:`~turbohtml.Html` with ``xml=True`` when serializing to get XML syntax. Include namespace declarations in the
+attribute mapping for prefixes you use.
+
+.. testcode::
+
+    from turbohtml import Html
+    from turbohtml.build import ElementMaker
+
+    xml = ElementMaker(xml=True)
+    invoice = xml.invoiceData({"xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance", "xsi:schemaLocation": "..."})
+    print(invoice.serialize(Html(xml=True)))
+
+.. testoutput::
+
+    <invoiceData xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="..."/>
+
+Use ``xml("prefix:Tag", ...)`` for a tag whose name is not a Python identifier. ``E`` folds names to lowercase at
+construction, even when you request XML syntax at serialization.
+
 *********************************
  Build a whole page with a shell
 *********************************
