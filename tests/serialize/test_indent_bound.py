@@ -612,3 +612,14 @@ def test_pretty_deep_nesting_stays_linear(options: Html, work_steps: WorkSteps) 
 
 def _pretty_chain(depth: int, options: Html) -> str:
     return parse_xml("<a>" * depth + "</a>" * depth).serialize(options)
+
+
+def test_pretty_inferred_sibling_scan_stays_linear(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(_pretty_inferred_siblings, (500, 2000))
+
+
+def _pretty_inferred_siblings(size: int) -> Callable[[], str]:
+    return partial(
+        parse(f"<main>{'<x-card><p>x</p></x-card>' * size}</main>").serialize,
+        Html(layout=Indent(default_block=True)),
+    )

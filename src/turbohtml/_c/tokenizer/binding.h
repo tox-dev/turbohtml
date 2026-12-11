@@ -84,6 +84,7 @@ typedef struct {
     PyObject *formatters[3];          /* cached Formatter members, indexed by enum th_formatter */
     PyObject *minify_type;            /* Minify (a serialize(layout=...) mode) */
     PyObject *indent_type;            /* Indent (a serialize(layout=...) mode) */
+    PyObject *indent_empty_tags;      /* shared per module to save constructor allocations */
     PyObject *pattern_type;           /* re.Pattern, to recognize a compiled-regex filter */
     PyObject *re_compile;             /* re.compile, to turn a str pattern into a program for re()/re_first() */
     PyObject *mapping_abc;            /* collections.abc.Mapping, the shape test of turbohtml.build */

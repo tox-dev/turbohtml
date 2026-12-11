@@ -700,6 +700,7 @@ static int html_traverse(PyObject *module, visitproc visit, void *arg) {
     Py_VISIT(state->formatter_enum);         /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->minify_type);            /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->indent_type);            /* GCOVR_EXCL_BR_LINE: same */
+    Py_VISIT(state->indent_empty_tags);      /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->pattern_type);           /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->re_compile);             /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->mapping_abc);            /* GCOVR_EXCL_BR_LINE: same */
@@ -792,6 +793,7 @@ static int html_clear(PyObject *module) {
     Py_CLEAR(state->formatter_enum);
     Py_CLEAR(state->minify_type);
     Py_CLEAR(state->indent_type);
+    Py_CLEAR(state->indent_empty_tags);
     Py_CLEAR(state->pattern_type);
     Py_CLEAR(state->re_compile);
     Py_CLEAR(state->mapping_abc);

@@ -602,15 +602,16 @@ static inline void sbuf_put_xml_cdata(sbuf *out, const Py_UCS4 *text, Py_ssize_t
    WHATWG literal set is style/script/xmp/iframe/noembed/noframes/plaintext.
    noscript carries the rawtext flag for tokenization but is raw-text only when the
    tree was parsed with the scripting flag on; otherwise its content is escaped. */
-static inline int is_rawtext_element(const th_node *node, int scripting) {
-    /* the caller passes only element nodes, so this skips the node-type check */
-    if (node->ns != TH_NS_HTML) {
-        return 0; /* foreign elements (svg, mathml) never carry html raw-text content */
-    }
-    if (node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_PLAINTEXT) {
+static inline int is_rawtext_tag(uint16_t atom, uint8_t flags, int scripting) {
+    if (atom == TH_TAG_SCRIPT || atom == TH_TAG_PLAINTEXT) {
         return 1;
     }
-    return (node->tag_flags & TH_TAG_RAWTEXT) && (node->atom != TH_TAG_NOSCRIPT || scripting);
+    return (flags & TH_TAG_RAWTEXT) && (atom != TH_TAG_NOSCRIPT || scripting);
+}
+
+static inline int is_rawtext_element(const th_node *node, int scripting) {
+    /* The caller passes only elements. Foreign elements never carry HTML raw text. */
+    return node->ns == TH_NS_HTML && is_rawtext_tag(node->atom, node->tag_flags, scripting);
 }
 
 /* A raw-text element's first child that is not text, or NULL: a parse gives such an element only text children, so

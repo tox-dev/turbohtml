@@ -1021,7 +1021,7 @@ static PyObject *atom_xhtml_text(ns_index *ns, th_node *node, int binary) {
             PyMem_Free(data);
         } else if (child->type == TH_NODE_COMMENT || child->type == TH_NODE_PI) {
             Py_ssize_t len;
-            Py_UCS4 *data = th_node_serialize(tree, child, &opts, NULL, 0, &len);
+            Py_UCS4 *data = th_node_serialize(tree, child, &opts, NULL, &len);
             if (data == NULL) {          /* GCOVR_EXCL_BR_LINE: serialization fails only on allocation */
                 xhtml_ns_free(&scope);   /* GCOVR_EXCL_LINE: allocation failure */
                 PyMem_Free(out.data);    /* GCOVR_EXCL_LINE: allocation failure */

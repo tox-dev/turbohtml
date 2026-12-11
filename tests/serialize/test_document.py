@@ -194,6 +194,23 @@ def test_indent_shadow_root() -> None:
     assert shadow.serialize(_PRETTY) == "a\n<p>x</p>\n<b>y</b>"
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            "<x-card>one</x-card><x-card>two</x-card>",
+            "<x-card>one</x-card>\n<x-card>two</x-card>",
+            id="block-siblings",
+        ),
+        pytest.param("one<x-inline>two</x-inline>three", "one<x-inline>two</x-inline>three", id="mixed-content"),
+    ],
+)
+def test_indent_default_block_in_a_shadow_root(source: str, expected: str) -> None:
+    shadow = Element("div").attach_shadow()
+    shadow.set_inner_html(source)
+    assert shadow.serialize(Html(layout=Indent(default_block=True))) == expected
+
+
 def test_indent_inline_inner_root_is_verbatim() -> None:
     root: Final[Node] = parse_fragment("<span> a <b>b</b> </span>").children[0]
     assert root.serialize(_PRETTY, inner=True) == " a <b>b</b> "
@@ -669,6 +686,239 @@ _INDENT_RENDERS: Final[MappingProxyType[str, _Render]] = MappingProxyType({
 
 
 @pytest.mark.parametrize(
+    ("layout", "expected"),
+    [
+        pytest.param(
+            Indent(),
+            "<div>\n  <x-panel><p>first</p></x-panel>\n  <section>\n    <p>second</p>\n  </section>\n</div>",
+            id="default",
+        ),
+        pytest.param(
+            Indent(default_block=True),
+            """\
+<div>
+  <x-panel>
+    <p>first</p>
+  </x-panel>
+  <section>
+    <p>second</p>
+  </section>
+</div>""",
+            id="infer-custom-blocks",
+        ),
+        pytest.param(
+            Indent(block_tags={"X-PANEL"}, inline_tags={"SECTION"}),
+            """\
+<div>
+  <x-panel>
+    <p>first</p>
+  </x-panel>
+  <section><p>second</p></section>
+</div>""",
+            id="override-default",
+        ),
+        pytest.param(
+            Indent(default_block=True, inline_tags={"x-panel"}),
+            """\
+<div>
+  <x-panel><p>first</p></x-panel>
+  <section>
+    <p>second</p>
+  </section>
+</div>""",
+            id="override-inferred",
+        ),
+    ],
+)
+@pytest.mark.parametrize("method", list(_INDENT_RENDERS))
+def test_indent_tag_layout(layout: Indent, expected: str, method: str) -> None:
+    source = "<x-panel><p>first</p></x-panel><section><p>second</p></section>"
+    assert _INDENT_RENDERS[method](parse_fragment(source), Html(layout=layout), inner=False) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("one<x-inline> two </x-inline>three", id="prose"),
+        pytest.param("<span>one</span><x-inline>two</x-inline>", id="inline-sibling"),
+        pytest.param("<svg><text>one</text></svg><x-inline>two</x-inline>", id="foreign-sibling"),
+        pytest.param("<p>one <x-inline> two </x-inline> three</p>", id="nested-prose"),
+        pytest.param("<x-inline>one</x-inline> <span>two</span>", id="blank-sibling-between-inline"),
+        pytest.param("<!--note--><x-inline>one</x-inline><span>two</span>", id="comment-before-inline"),
+    ],
+)
+def test_indent_default_block_keeps_mixed_content(source: str) -> None:
+    options = Html(layout=Indent(default_block=True))
+    assert parse_fragment(source).serialize(options, inner=True) == source
+
+
+@pytest.mark.parametrize("method", list(_INDENT_RENDERS))
+def test_indent_formats_blocks_beside_an_inline_run(method: str) -> None:
+    source = (
+        "<p>Intro</p>one<x-inline>two</x-inline><x-inline>three</x-inline>"
+        "<section><p>later</p></section><x-card><p>Final</p></x-card>"
+    )
+    expected = """\
+<p>Intro</p>
+one<x-inline>two</x-inline><x-inline>three</x-inline>
+<section>
+  <p>later</p>
+</section>
+<x-card>
+  <p>Final</p>
+</x-card>"""
+    assert _INDENT_RENDERS[method](parse_fragment(source), Html(layout=Indent(default_block=True)), inner=True) == (
+        expected
+    )
+
+
+def test_indent_stream_keeps_inferred_blocks_across_chunks() -> None:
+    line = f"<x-card>{'a' * 1024}</x-card>"
+    source = f"{line * 25}<div></div><x-inline>b</x-inline><span>c</span>"
+    expected = "\n".join([*[line] * 25, "<div></div>", "<x-inline>b</x-inline><span>c</span>"])
+    options = Html(layout=Indent(default_block=True))
+    assert "".join(parse_fragment(source).serialize_iter(options, inner=True)) == expected
+
+
+def test_indent_can_format_nested_inferred_blocks() -> None:
+    root = parse_fragment(f"{'<x-panel>' * 12}text{'</x-panel>' * 12}")
+    options = Html(layout=Indent(default_block=True))
+    expected = [
+        *(f"{'  ' * level}<x-panel>" for level in range(11)),
+        f"{'  ' * 11}<x-panel>text</x-panel>",
+        *(f"{'  ' * level}</x-panel>" for level in reversed(range(11))),
+    ]
+    assert root.serialize(options, inner=True).splitlines() == expected
+
+
+def test_indent_accepts_inline_overrides_in_head() -> None:
+    document = parse("<title>site</title><meta name=one><meta name=two>")
+    options = Html(layout=Indent(inline_tags=["meta"]))
+    assert document.serialize(options) == (
+        '<html>\n  <head>\n    <title>site</title>\n    <meta name="one"><meta name="two">\n  </head>\n'
+        "  <body></body>\n</html>"
+    )
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        pytest.param("<span> hi there </span> ", id="known-inline"),
+        pytest.param("<svg><text>hi</text></svg>", id="foreign-inline"),
+        pytest.param("<x-label>one</x-label> <x-label>two</x-label>", id="forced-inline"),
+    ],
+)
+def test_indent_default_block_keeps_inferred_block_contents(contents: str) -> None:
+    options = Html(layout=Indent(default_block=True, inline_tags=["x-label"]))
+    assert parse_fragment(f"<x-card>{contents}</x-card>").serialize(options) == (
+        f"<div>\n  <x-card>{contents}</x-card>\n</div>"
+    )
+
+
+@pytest.mark.parametrize("default_block", [pytest.param(False, id="default"), pytest.param(True, id="infer")])
+def test_indent_can_force_a_known_inline_tag_to_block(*, default_block: bool) -> None:
+    options = Html(layout=Indent(default_block=default_block, block_tags=("SPAN",)))
+    assert parse_fragment("<span>one</span><span>two</span>").serialize(options, inner=True) == (
+        "<span>one</span>\n<span>two</span>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            "<pre> a <b>b</b> </pre><listing> c </listing>",
+            "<div>\n  <pre> a <b>b</b> </pre>\n  <listing> c </listing>\n</div>",
+            id="pre-and-listing",
+        ),
+        pytest.param(
+            "<textarea> a </textarea><script> x() </script>",
+            "<div>\n  <textarea> a </textarea>\n  <script> x() </script>\n</div>",
+            id="textarea-and-script",
+        ),
+    ],
+)
+def test_indent_tag_layout_keeps_whitespace_sensitive_contents(source: str, expected: str) -> None:
+    options = Html(layout=Indent(default_block=True, block_tags=("pre", "listing", "textarea", "script")))
+    assert parse_fragment(source).serialize(options) == expected
+
+
+@pytest.mark.parametrize("context", [pytest.param("pre", id="preformatted"), pytest.param("script", id="rawtext")])
+def test_indent_tag_override_preserves_fragment_context_whitespace(context: str) -> None:
+    root = parse_fragment("  text  ", context=context)
+    options = Html(layout=Indent(block_tags=[context]))
+    assert root.serialize(options) == f"<{context}>  text  </{context}>"
+
+
+@pytest.mark.parametrize(
+    ("source", "scripting", "expected"),
+    [
+        pytest.param("  text  ", True, "<noscript>  text  </noscript>", id="rawtext"),
+        pytest.param("<p>part</p>", False, "<noscript>\n  <p>part</p>\n</noscript>", id="markup"),
+    ],
+)
+def test_indent_tag_override_respects_fragment_scripting(source: str, *, scripting: bool, expected: str) -> None:
+    root = parse_fragment(source, context="noscript", scripting=scripting)
+    assert root.serialize(Html(layout=Indent(block_tags=["noscript"]))) == expected
+
+
+def test_indent_default_block_keeps_html_fragment_structure() -> None:
+    root = parse_fragment("<head></head><body><x-card>body</x-card></body>", context="html")
+    assert root.serialize(Html(layout=Indent(default_block=True))) == (
+        "<html>\n  <head></head>\n  <body>\n    <x-card>body</x-card>\n  </body>\n</html>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("context", "layout", "expected"),
+    [
+        pytest.param("span", Indent(default_block=True), "<span><p>one</p><p>two</p></span>", id="built-in-inline"),
+        pytest.param(
+            "section",
+            Indent(inline_tags=["section"]),
+            "<section><p>one</p><p>two</p></section>",
+            id="overridden",
+        ),
+    ],
+)
+def test_indent_keeps_an_inline_root_compact(context: str, layout: Indent, expected: str) -> None:
+    root = parse_fragment("<p>one</p><p>two</p>", context=context)
+    assert root.serialize(Html(layout=layout)) == expected
+
+
+def test_indent_can_replace_whitespace_between_inferred_children() -> None:
+    root = parse_fragment("<x-card><!--note--><x-panel>one</x-panel> <x-panel>two</x-panel></x-card>")
+    assert root.serialize(Html(layout=Indent(default_block=True)), inner=True) == (
+        "<x-card>\n  <!--note-->\n  <x-panel>one</x-panel>\n  <x-panel>two</x-panel>\n</x-card>"
+    )
+
+
+def test_indent_default_block_respects_renamed_fragment_root() -> None:
+    root = parse_fragment("  a <b>b</b>  ")
+    root.tag = "pre"
+    assert root.serialize(Html(layout=Indent(default_block=True))) == "<pre>  a <b>b</b>  </pre>"
+
+
+@pytest.mark.parametrize("tag", [pytest.param("div", id="known-parent"), pytest.param("x-card", id="inferred-parent")])
+def test_indent_default_block_keeps_cdata_beside_inline_content(tag: str) -> None:
+    node = Element(tag, children=[CData("a>b"), Element("x-label", children=[Text("c")])])
+    assert node.serialize(Html(layout=Indent(default_block=True))) == f"<{tag}>a&gt;b<x-label>c</x-label></{tag}>"
+
+
+def test_indent_tag_layout_leaves_xml_element_layout_to_xml_rules() -> None:
+    options = Html(xml=True, layout=Indent(default_block=True, inline_tags=("x-card",)))
+    assert parse_xml("<x-card><p>one</p><p>two</p></x-card>").serialize(options) == (
+        "<x-card>\n  <p>one</p>\n  <p>two</p>\n</x-card>"
+    )
+
+
+def test_indent_default_block_reindents_its_own_output() -> None:
+    options = Html(layout=Indent(default_block=True))
+    output = parse_fragment("<x-list><x-item>first</x-item><p>second</p></x-list>").serialize(options, inner=True)
+    assert parse_fragment(output).serialize(options, inner=True) == output
+
+
+@pytest.mark.parametrize(
     "unit",
     [
         pytest.param("", id="empty"),
@@ -868,6 +1118,18 @@ def _one(html: str, selector: str) -> Node:
     node = parse(html).select_one(selector)
     assert node is not None
     return node
+
+
+def test_indent_title_contents_keep_surrounding_whitespace() -> None:
+    options = Html(layout=Indent(block_tags=("title",)))
+    assert _one("<title> one </title>", "title").serialize(options) == "<title> one </title>"
+
+
+def test_indent_tag_layout_leaves_svg_element_layout_to_foreign_rules() -> None:
+    options = Html(layout=Indent(default_block=True, inline_tags=("svg", "g")))
+    assert _one("<svg><g><circle></circle></g></svg>", "svg").serialize(options) == (
+        "<svg>\n  <g>\n    <circle></circle>\n  </g>\n</svg>"
+    )
 
 
 @pytest.mark.parametrize("layout", _LAYOUTS)
@@ -2048,6 +2310,76 @@ def test_indent_equality_and_hash() -> None:
     assert Indent(2) != "Indent(2)"
     assert (Indent(2) == 3) is False
     assert hash(Indent(2)) == hash(Indent("  "))
+
+
+def test_indent_tag_options_are_snapshots() -> None:
+    blocks = ["X-Ä", "x-Ä"]
+    layout = Indent(default_block=True, block_tags=blocks, inline_tags=iter(["SPAN"]))
+    blocks.clear()
+    assert (layout.default_block, layout.block_tags, layout.inline_tags) == (
+        True,
+        frozenset({"x-Ä"}),
+        frozenset({"span"}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("layout", "expected"),
+    [
+        pytest.param(
+            Indent(default_block=True, block_tags={"x-card"}, inline_tags={"span"}),
+            "Indent('  ', default_block=True, block_tags=frozenset({'x-card'}), inline_tags=frozenset({'span'}))",
+            id="inferred",
+        ),
+        pytest.param(
+            Indent(inline_tags={"span"}),
+            "Indent('  ', default_block=False, block_tags=frozenset(), inline_tags=frozenset({'span'}))",
+            id="default",
+        ),
+    ],
+)
+def test_indent_tag_options_in_repr(layout: Indent, expected: str) -> None:
+    assert repr(layout) == expected
+
+
+def test_indent_tag_options_in_equality_and_hash() -> None:
+    assert len({Indent(block_tags=["X-PANEL", "x-list"]), Indent(block_tags=["X-LIST", "x-panel"])}) == 1
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        pytest.param(Indent(default_block=True), id="mode"),
+        pytest.param(Indent(block_tags=["x-panel"]), id="block-tags"),
+        pytest.param(Indent(inline_tags=["x-panel"]), id="inline-tags"),
+    ],
+)
+def test_indent_tag_options_affect_equality(layout: Indent) -> None:
+    assert layout != Indent()
+
+
+@pytest.mark.parametrize(
+    "make_layout",
+    [
+        pytest.param(lambda: Indent(block_tags="span"), id="bare-string"),
+        pytest.param(
+            lambda: Indent(block_tags=17),  # ty: ignore[invalid-argument-type]  # exercise the native constructor
+            id="non-iterable",
+        ),
+        pytest.param(
+            lambda: Indent(inline_tags=["p", 17]),  # ty: ignore[invalid-argument-type]  # exercise an invalid item
+            id="non-string-item",
+        ),
+    ],
+)
+def test_indent_rejects_invalid_tag_collections(make_layout: Callable[[], Indent]) -> None:
+    with pytest.raises(TypeError):
+        make_layout()
+
+
+def test_indent_rejects_conflicting_tag_overrides() -> None:
+    with pytest.raises(ValueError, match="block_tags and inline_tags must be disjoint"):
+        Indent(block_tags=["X-PANEL"], inline_tags=["x-panel"])
 
 
 def test_indent_unorderable() -> None:

@@ -3956,6 +3956,10 @@ int tree_register(PyObject *module, module_state *state) {
         PyModule_AddObjectRef(module, "Minify", state->minify_type) < 0) { /* GCOVR_EXCL_BR_LINE */
         return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    state->indent_empty_tags = PyFrozenSet_New(NULL);
+    if (state->indent_empty_tags == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                          /* GCOVR_EXCL_LINE: allocation failure */
+    }
     state->indent_type = PyType_FromModuleAndSpec(module, &indent_spec, NULL);
     /* allocation failure cannot be forced from a test */
     if (state->indent_type == NULL ||                                      /* GCOVR_EXCL_BR_LINE */
