@@ -1178,7 +1178,9 @@ _BS4_DETECTOR: Final[str | None] = (
 def test_encoding_result_turbohtml_detect_preserves_decoded_text(case: int, expected: str) -> None:
     library: Final[ModuleType] = pytest.importorskip("turbohtml.detect")
     data: Final[bytes] = cast("tuple[int, bytes]", INPUTS["encoding-result"]()[case][1])[1]
-    assert data.decode(library.detect(data).codec).removeprefix("﻿") == expected
+    encoding: Final[str | None] = library.detect(data).codec
+    assert encoding is not None
+    assert data.decode(encoding).removeprefix("﻿") == expected
 
 
 @pytest.mark.oracle
@@ -1286,7 +1288,7 @@ def test_encoding_result_bs4_preserves_decoded_text(case: int, expected: str) ->
 def test_encoding_result_resiliparse_preserves_decoded_text(case: int, expected: str) -> None:
     library: Final[ModuleType] = pytest.importorskip("resiliparse.parse.encoding")
     data: Final[bytes] = cast("tuple[int, bytes]", INPUTS["encoding-result"]()[case][1])[1]
-    encoding: Final[str] = library.detect_encoding(data)
+    encoding: Final[str | None] = library.detect_encoding(data)
     assert encoding is not None
     assert data.decode(encoding).removeprefix("﻿") == expected
 

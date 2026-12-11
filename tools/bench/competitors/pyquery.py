@@ -13,6 +13,10 @@ from bench.link_attributes import element_links
 from bench.timing import Mutating
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from typing_extensions import TypedDict
+
     from bench.operations import Timed
 
 _REQUIREMENTS: Final[tuple[str, ...]] = ("pyquery>=2.0.1",)
@@ -256,7 +260,18 @@ def _query_siblings_case(case: tuple[int, bool]) -> PyQuery:
     return PyQuery(f"<main>{'<p>x</p>' * count}</main>", parser="html")("p").eq(0)
 
 
-OPERATIONS: Final[dict[str, tuple[Timed, str]]] = {
+if TYPE_CHECKING:
+    _Operations = TypedDict(
+        "_Operations",
+        {
+            "query-closest": tuple[Callable[[tuple[int, bool]], PyQuery], str],
+            "query-parents": tuple[Callable[[tuple[int, bool]], PyQuery], str],
+        },
+        extra_items=tuple[Timed, str],
+    )
+
+
+OPERATIONS: Final[_Operations] = {
     "query-closest": (_query_closest, "pyquery"),
     "query-parents": (_query_parents, "pyquery"),
     "query-siblings": (_query_siblings, "pyquery"),
