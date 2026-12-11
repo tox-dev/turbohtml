@@ -13,6 +13,8 @@ from bench.timing import Mutating
 from bench.tree_text import PRESERVE_TAGS, SPACE_RUN
 
 if TYPE_CHECKING:
+    from typing_extensions import TypedDict
+
     from bench.operations import Timed
 
 _REQUIREMENTS: Final[tuple[str, ...]] = ("selectolax>=0.4.10",)
@@ -235,7 +237,19 @@ def _strip_comments(tree: LexborHTMLParser) -> None:
             node.remove()
 
 
-OPERATIONS: Final[dict[str, tuple[Timed, str]]] = {
+if TYPE_CHECKING:
+    _Operations = TypedDict(
+        "_Operations",
+        {
+            "collapse-whitespace": tuple[Mutating[str, LexborHTMLParser, None], str],
+            "strip-comments": tuple[Mutating[str, LexborHTMLParser, None], str],
+            "transform-tree": tuple[Mutating[str, LexborHTMLParser, None], str],
+        },
+        extra_items=tuple[Timed, str],
+    )
+
+
+OPERATIONS: Final[_Operations] = {
     "collapse-whitespace": (Mutating(setup=_fresh_transform, run=_collapse_whitespace), "selectolax"),
     "transform-tree": (Mutating(setup=_fresh_transform, run=_transform_tree), "selectolax"),
     "serialize-inner": (_serialize_inner, "selectolax"),

@@ -1,4 +1,5 @@
 # Subsystem: serialize (_c/serialize) — output formatting, escaping, and markup-safe helpers.
+from collections.abc import Iterable
 from enum import Enum
 from typing import final
 
@@ -12,9 +13,22 @@ class Formatter(Enum):
 
 @final
 class Indent:
-    def __init__(self, indent: int | str = 2) -> None: ...
+    def __init__(
+        self,
+        indent: int | str = 2,
+        *,
+        default_block: bool = False,
+        block_tags: Iterable[str] = (),
+        inline_tags: Iterable[str] = (),
+    ) -> None: ...
     @property
     def unit(self) -> str: ...
+    @property
+    def default_block(self) -> bool: ...
+    @property
+    def block_tags(self) -> frozenset[str]: ...
+    @property
+    def inline_tags(self) -> frozenset[str]: ...
 
 @final
 class Minify:

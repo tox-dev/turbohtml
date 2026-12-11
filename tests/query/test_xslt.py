@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import ModuleType
 
+    from typing_extensions import TypedDict
     from work_steps import WorkSteps
 
     from turbohtml import Node
@@ -8475,9 +8476,15 @@ _MARKUP_ORACLE_CASES: Final[list[pytest.ParameterSet]] = [
 ]
 
 
+if TYPE_CHECKING:
+
+    class _OracleParams(TypedDict, total=False, closed=True):
+        who: str
+
+
 @pytest.mark.parametrize(("source", "sheet", "params"), _TEXT_ORACLE_CASES)
 @pytest.mark.oracle
-def test_transform_text_matches_lxml(source: str, sheet: str, params: dict[str, str]) -> None:
+def test_transform_text_matches_lxml(source: str, sheet: str, params: _OracleParams) -> None:
     mine = Transform(turbohtml.parse_xml(sheet))(turbohtml.parse_xml(source), **params)
     etree: Final[ModuleType] = pytest.importorskip("lxml.etree")
     theirs = str(etree.XSLT(etree.fromstring(sheet.encode()))(etree.fromstring(source.encode()), **params))
@@ -8486,7 +8493,7 @@ def test_transform_text_matches_lxml(source: str, sheet: str, params: dict[str, 
 
 @pytest.mark.parametrize(("source", "sheet", "params"), _MARKUP_ORACLE_CASES)
 @pytest.mark.oracle
-def test_transform_markup_matches_lxml(source: str, sheet: str, params: dict[str, str]) -> None:
+def test_transform_markup_matches_lxml(source: str, sheet: str, params: _OracleParams) -> None:
     mine = Transform(turbohtml.parse_xml(sheet))(turbohtml.parse_xml(source), **params)
     etree: Final[ModuleType] = pytest.importorskip("lxml.etree")
     theirs = str(etree.XSLT(etree.fromstring(sheet.encode()))(etree.fromstring(source.encode()), **params))

@@ -2235,7 +2235,7 @@ TH_NODE_API(static, PyObject *, view_serialize_node, (NodeObject * owner), (owne
     PyObject *result = NULL;
     Py_BEGIN_CRITICAL_SECTION(owner->handle);
     Py_ssize_t length;
-    Py_UCS4 *text = th_node_serialize(tree_of((PyObject *)owner), owner->node, &options, NULL, 0, &length);
+    Py_UCS4 *text = th_node_serialize(tree_of((PyObject *)owner), owner->node, &options, NULL, &length);
     /* GCOVR_EXCL_BR_START: the untested arms require allocation failure */
     if (text != NULL) {
         /* GCOVR_EXCL_BR_STOP */
