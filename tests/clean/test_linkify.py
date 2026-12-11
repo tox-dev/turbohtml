@@ -375,21 +375,8 @@ def test_linkify_rejects_non_candidate_callback_result(
     def replace(_link: LinkCandidate) -> LinkCandidate:
         return object()  # ty: ignore[invalid-explicit-return]  # callback validation requires an invalid result type
 
-    with pytest.raises(AttributeError):
-        linkify(html, Linkify(callbacks=[replace], process_existing=process_existing))
-
-
-def test_non_candidate_callback_result_reports_the_first_missing_attribute() -> None:
-    # The first failed lookup is the one reported (#2611).
-    #
-    # Looking up the remaining attributes with an exception already set is a C
-    # API misuse that aborts a CPython debug build in _PyType_LookupStackRefAndVersion.
-
-    def replace(_link: LinkCandidate) -> LinkCandidate:
-        return object()  # ty: ignore[invalid-explicit-return]  # callback validation requires an invalid result type
-
     with pytest.raises(AttributeError, match="'url'"):
-        linkify("http://x.com", Linkify(callbacks=[replace]))
+        linkify(html, Linkify(callbacks=[replace], process_existing=process_existing))
 
 
 @pytest.mark.parametrize("field", ["text", "attrs"])
