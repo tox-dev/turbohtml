@@ -319,7 +319,14 @@ static th_node *rng_read_reference(rng_loader *loader, PyObject *path, int inclu
         Py_LeaveRecursiveCall();
     }
     Py_DECREF(uri);
-    (void)PySequence_DelItem(loader->active, PyList_GET_SIZE(loader->active) - 1);
+    /* The caller discards the stack on failure. Deleting an item requires a clear exception state. */
+    if (resolved == NULL) {
+        return NULL;
+    }
+    Py_ssize_t last = PyList_GET_SIZE(loader->active) - 1;
+    if (PySequence_DelItem(loader->active, last) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;                                    /* GCOVR_EXCL_LINE */
+    }
     return resolved;
 }
 
