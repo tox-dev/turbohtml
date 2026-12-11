@@ -385,6 +385,7 @@ def test_non_candidate_callback_result_reports_the_first_missing_attribute() -> 
     Looking up the remaining attributes with an exception already set is a C
     API misuse that aborts a CPython debug build in _PyType_LookupStackRefAndVersion.
     """
+
     def replace(_link: LinkCandidate) -> LinkCandidate:
         return object()  # ty: ignore[invalid-explicit-return]  # callback validation requires an invalid result type
 
