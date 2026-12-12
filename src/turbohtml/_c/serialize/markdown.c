@@ -178,7 +178,8 @@ enum md_leave {
     MD_LEAVE_TABLE,
     MD_LEAVE_BLOCKQUOTE, /* mark a quote that opened no block of its own */
     MD_LEAVE_BLOCK_END,  /* the block inside an inline element is done */
-    MD_LEAVE_SPACE,      /* a flattened block's end reads as a space */
+    MD_LEAVE_CELL_QUOTE,
+    MD_LEAVE_SPACE, /* a flattened block's end reads as a space */
 };
 
 enum md_table_phase {
@@ -314,10 +315,11 @@ typedef struct {
     md_marker *inline_markers;
     Py_ssize_t marker_count;
     Py_ssize_t marker_cap;
-    Py_ssize_t marker_base;  /* markers below it belong to the output a cell or converter set aside */
-    Py_ssize_t open_markers; /* emitted markers that still need closing at a block */
-    md_marker *pending;      /* the innermost marker above marker_base, NULL when there is none */
-    md_reference *refs;      /* collected reference-link targets */
+    Py_ssize_t marker_base;     /* markers below it belong to the output a cell or converter set aside */
+    Py_ssize_t cell_quote_base; /* first marker inside a flattened quote, or -1 */
+    Py_ssize_t open_markers;    /* emitted markers that still need closing at a block */
+    md_marker *pending;         /* the innermost marker above marker_base, NULL when there is none */
+    md_reference *refs;         /* collected reference-link targets */
     Py_ssize_t ref_count;
     Py_ssize_t ref_cap;
     md_code_span *code_spans;  /* the code spans written in the current cell, in output order */
@@ -638,10 +640,10 @@ static int md_after_table(md_ctx *ctx) {
 /* Position the cursor at the start of a fresh, prefixed line for the next block,
    collapsing the margin with the previous block (a blank line when either side
    is loose). loose marks whether this block wants blank lines around it. */
-static void md_suspend_markers(md_ctx *ctx);
+static void md_suspend_markers(md_ctx *ctx, Py_ssize_t base);
 
 static void md_block_line(md_ctx *ctx, int loose) {
-    md_suspend_markers(ctx);
+    md_suspend_markers(ctx, ctx->marker_base);
     ctx->block_ended = 0;
     if (!ctx->started) {
         ctx->started = 1;
@@ -1854,17 +1856,17 @@ static void md_settle_run(md_ctx *ctx, Py_ssize_t index, th_node *node) {
 /* A delimiter run pairs only within one block's inline content (CommonMark 6.2).
    Deep raw HTML markers also need closing here, or the HTML reader may drop
    formatting when it reconstructs later blocks. */
-static void md_suspend_markers(md_ctx *ctx) {
+static void md_suspend_markers(md_ctx *ctx, Py_ssize_t base) {
     if (ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return;            /* GCOVR_EXCL_LINE: allocation failure */
     }
-    if (ctx->marker_count - ctx->marker_base > 8) {
+    if (ctx->marker_count - base > 8) {
         ctx->deep_block_span = 1;
     }
     if (ctx->open_markers == 0) {
         return;
     }
-    for (Py_ssize_t index = ctx->marker_count; index > ctx->marker_base; index--) {
+    for (Py_ssize_t index = ctx->marker_count; index > base; index--) {
         md_marker *marker = &ctx->markers[index - 1];
         if (!marker->emitted) {
             continue;
@@ -2703,15 +2705,11 @@ static int md_is_cell_block(uint16_t atom) {
     return atom == TH_TAG_TABLE || atom == TH_TAG_UL || atom == TH_TAG_OL || atom == TH_TAG_MENU;
 }
 
-static int md_in_cell_quote(const th_node *node) {
-    /* Called only while rendering a td/th descendant. */
-    for (const th_node *ancestor = node; ancestor->atom != TH_TAG_TD && ancestor->atom != TH_TAG_TH;
-         ancestor = ancestor->parent) {
-        if (ancestor->atom == TH_TAG_BLOCKQUOTE) {
-            return 1;
-        }
+/* Only runs that started inside the outermost quote split at its block boundaries. Link text stays on one line. */
+static void md_cell_quote_boundary(md_ctx *ctx) {
+    if (ctx->cell_quote_base >= 0 && !ctx->inline_only) {
+        md_suspend_markers(ctx, Py_MAX(ctx->marker_base, ctx->cell_quote_base));
     }
-    return 0;
 }
 
 /* Collapsed block boundaries need spaces to keep adjacent words apart. */
@@ -3240,17 +3238,19 @@ static void md_render_inline_tag(md_ctx *ctx, th_node *node) {
            blank line would split the CommonMark link, a heading is one line, and a GFM
            cell holds inline content, 4.10), so it flattens to inline; its boundary still
            reads as a space so adjacent words never fuse */
-        if (ctx->in_cell && !ctx->inline_only && md_in_cell_quote(node)) {
-            /* A quote has its own flow of inline runs inside a flattened cell. */
-            md_suspend_markers(ctx);
-        }
+        md_cell_quote_boundary(ctx);
         ctx->space_pending = 1;
         if (atom == TH_TAG_PRE) {
             md_emit_code_span(ctx, node, 1); /* a code span is the inline form of a code block (CommonMark 6.1) */
             ctx->space_pending = 1;
             return;
         }
-        md_push(ctx, node, MD_WALK_INLINE, MD_LEAVE_SPACE);
+        if (ctx->in_cell && atom == TH_TAG_BLOCKQUOTE && ctx->cell_quote_base < 0) {
+            ctx->cell_quote_base = ctx->marker_count;
+            md_push(ctx, node, MD_WALK_INLINE, MD_LEAVE_CELL_QUOTE);
+        } else {
+            md_push(ctx, node, MD_WALK_INLINE, MD_LEAVE_SPACE);
+        }
         return;
     }
     if (atom == TH_TAG_TR || atom == TH_TAG_TD || atom == TH_TAG_TH) {
@@ -4618,7 +4618,7 @@ static void md_flatten_cell(sbuf *dst, const sbuf *rendered, const md_code_span 
 
 static void md_leave_cell(md_ctx *ctx, md_table *table) {
     if (ctx->marker_count > ctx->marker_base) {
-        md_suspend_markers(ctx); /* the runs reopened in the cell close inside it */
+        md_suspend_markers(ctx, ctx->marker_base); /* the runs reopened in the cell close inside it */
         ctx->marker_count = ctx->marker_base;
     }
     sbuf rendered = ctx->out;
@@ -5498,7 +5498,7 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         /* the quote opens its lines here rather than through md_block_line, so it closes
            the runs before it (CommonMark 6.2 pairs them within one block) and takes the
            block start an inner block left pending */
-        md_suspend_markers(ctx);
+        md_suspend_markers(ctx, ctx->marker_base);
         ctx->block_ended = 0;
         Py_ssize_t base = ctx->prefix.len;
         int saved_levels = ctx->indent_levels;
@@ -5647,7 +5647,12 @@ static void md_leave(md_ctx *ctx) {
     case MD_LEAVE_BLOCK_END:
         ctx->block_ended = 1;
         break;
+    case MD_LEAVE_CELL_QUOTE:
+        ctx->cell_quote_base = -1;
+        ctx->space_pending = 1;
+        break;
     case MD_LEAVE_SPACE:
+        md_cell_quote_boundary(ctx);
         ctx->space_pending = 1;
         break;
     case MD_LEAVE_BLOCKQUOTE:
@@ -5778,6 +5783,7 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.frame_cap = MD_INLINE_FRAMES;
     ctx.markers = ctx.inline_markers = inline_markers;
     ctx.marker_cap = MD_INLINE_MARKERS;
+    ctx.cell_quote_base = -1;
     ctx.break_end = -1;
     ctx.table_end = -1;
     /* a few short targets repeat in clones before any rendered text funds the budget */

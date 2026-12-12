@@ -2430,6 +2430,26 @@ def test_quote_around_a_block_opens_a_line_only_for_a_mark_it_writes(html: str, 
             id="table-block-splits-cell-emphasis",
         ),
         pytest.param(
+            "<table><td><b>one<blockquote>two</blockquote>three</b></td></table>",
+            "| **one two three** |\n| --- |",
+            id="table-quote-inside-emphasis",
+        ),
+        pytest.param(
+            "<table><td><b>one<blockquote><i>two<p>three</p></i></blockquote>four</b></td></table>",
+            "| **one *two* *three* four** |\n| --- |",
+            id="table-quote-splits-only-inner-emphasis",
+        ),
+        pytest.param(
+            '<table><td><blockquote><a href="/x"><i>one<p>two</p></i></a></blockquote></td></table>',
+            "| [*one two*](/x) |\n| --- |",
+            id="table-quote-keeps-link-emphasis",
+        ),
+        pytest.param(
+            "<table><td><blockquote><b>one<blockquote>two</blockquote>three</b></blockquote></td></table>",
+            "| **one** **two** **three** |\n| --- |",
+            id="table-nested-quote-splits-inner-emphasis",
+        ),
+        pytest.param(
             "<table><tr><td><ul><li>x</li><li>y</li></ul></td></tr><tr><td>z</td></tr></table>",
             "| <ul><li>x</li><li>y</li></ul> |\n| --- |\n| z |",
             id="table-list-in-cell-becomes-html",
