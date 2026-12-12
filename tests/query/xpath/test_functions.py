@@ -7,6 +7,7 @@ import re
 import string
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
 import sys
+from contextlib import contextmanager
 from functools import partial
 from string import ascii_lowercase, ascii_uppercase
 from types import MappingProxyType
@@ -22,7 +23,7 @@ from turbohtml import Document, Element, Range, Text, XPath, parse, parse_xml
 from turbohtml.clean import LinkCandidate, Linkify, linkify_node
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
     from types import ModuleType, SimpleNamespace
 
     from bench.operations import Case
@@ -2088,17 +2089,6 @@ _PYTHON_FLAGS: Final[MappingProxyType[str, re.RegexFlag]] = MappingProxyType({
 })
 
 
-@pytest.fixture
-def native_regex(mocker: MockerFixture) -> None:
-    _forbid_python_re(mocker)
-
-
-def _forbid_python_re(mocker: MockerFixture) -> None:
-    # the regex functions must never hand a pattern to Python's backtracking re engine
-    mocker.patch.object(re, "compile", autospec=True, side_effect=AssertionError("re.compile called"))
-    mocker.patch.object(re, "sub", autospec=True, side_effect=AssertionError("re.sub called"))
-
-
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
@@ -2212,9 +2202,19 @@ def test_regex_backreference_backtracking_limit_raises(
 ) -> None:
     document: Final[Document] = parse_xml(f"<r>{body}</r>")
     expected: Final[re.Pattern[str]] = re.compile(message)
-    _forbid_python_re(mocker)
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match=expected), _forbid_python_re(mocker):
         document.xpath(expression)
+
+
+@contextmanager
+def _forbid_python_re(mocker: MockerFixture) -> Generator[None, None, None]:
+    # pytest needs re.sub again when it writes the JUnit report.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            re, "compile", mocker.create_autospec(re.compile, side_effect=AssertionError("re.compile called"))
+        )
+        patch.setattr(re, "sub", mocker.create_autospec(re.sub, side_effect=AssertionError("re.sub called")))
+        yield
 
 
 @pytest.mark.parametrize(
@@ -2356,15 +2356,15 @@ def test_regex_matches_like_python_re(mocker: MockerFixture, pattern: str, flags
     expected: Final[list[tuple[bool, str]]] = [
         (compiled.search(text) is not None, compiled.sub(template, text)) for text in regex_texts
     ]
-    _forbid_python_re(mocker)
-    document: Final[Document] = parse_xml("<r/>")
-    assert [
-        (
-            _REGEX_TEST(document, text=text, pattern=pattern, flags=flags),
-            _REGEX_REPLACE(document, text=text, pattern=pattern, flags=f"{flags}g", replacement=template),
-        )
-        for text in regex_texts
-    ] == expected
+    with _forbid_python_re(mocker):
+        document: Final[Document] = parse_xml("<r/>")
+        assert [
+            (
+                _REGEX_TEST(document, text=text, pattern=pattern, flags=flags),
+                _REGEX_REPLACE(document, text=text, pattern=pattern, flags=f"{flags}g", replacement=template),
+            )
+            for text in regex_texts
+        ] == expected
 
 
 def _python_regex(pattern: str, flags: str) -> re.Pattern[str]:
@@ -2450,9 +2450,9 @@ _FOLD_TEXTS: Final[tuple[str, ...]] = tuple(
 def test_regex_ignore_case_matches_like_python_re(mocker: MockerFixture, pattern: str) -> None:
     compiled: Final[re.Pattern[str]] = re.compile(pattern, re.IGNORECASE)
     expected: Final[list[bool]] = [compiled.search(char) is not None for char in _FOLD_TEXTS]
-    _forbid_python_re(mocker)
-    document: Final[Document] = parse_xml("<r/>")
-    assert [_REGEX_TEST(document, text=char, pattern=pattern, flags="i") for char in _FOLD_TEXTS] == expected
+    with _forbid_python_re(mocker):
+        document: Final[Document] = parse_xml("<r/>")
+        assert [_REGEX_TEST(document, text=char, pattern=pattern, flags="i") for char in _FOLD_TEXTS] == expected
 
 
 @pytest.mark.parametrize(
@@ -2463,9 +2463,9 @@ def test_regex_ignore_case_matches_like_python_re(mocker: MockerFixture, pattern
         pytest.param("a", "\\B", False, id="not-boundary-at-word"),
     ],
 )
-@pytest.mark.usefixtures("native_regex")
-def test_regex_word_boundary_on_empty_text(text: str, pattern: str, *, expected: bool) -> None:
-    assert _REGEX_TEST(parse_xml("<r/>"), text=text, pattern=pattern, flags="") is expected
+def test_regex_word_boundary_on_empty_text(mocker: MockerFixture, text: str, pattern: str, *, expected: bool) -> None:
+    with _forbid_python_re(mocker):
+        assert _REGEX_TEST(parse_xml("<r/>"), text=text, pattern=pattern, flags="") is expected
 
 
 _EXPECTED_PATTERN: Final[re.Pattern[str]] = re.compile(r"unsupported regular expression syntax: ")
@@ -2489,8 +2489,7 @@ _EXPECTED_PATTERN: Final[re.Pattern[str]] = re.compile(r"unsupported regular exp
 )
 def test_regex_syntax_beyond_the_linear_engine_raises_value_error(mocker: MockerFixture, pattern: str) -> None:
     expected: Final[re.Pattern[str]] = _EXPECTED_PATTERN
-    _forbid_python_re(mocker)
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match=expected), _forbid_python_re(mocker):
         _REGEX_TEST(parse_xml("<r/>"), text="ab", pattern=pattern, flags="")
 
 
@@ -2552,8 +2551,7 @@ def test_regex_syntax_beyond_the_linear_engine_raises_value_error(mocker: Mocker
 )
 def test_regex_malformed_pattern_raises_re_error(mocker: MockerFixture, pattern: str, message: str) -> None:
     expected: Final[re.Pattern[str]] = re.compile(re.escape(message))
-    _forbid_python_re(mocker)
-    with pytest.raises(re.error, match=expected):
+    with pytest.raises(re.error, match=expected), _forbid_python_re(mocker):
         _REGEX_TEST(parse_xml("<r/>"), text="ab", pattern=pattern, flags="")
 
 
@@ -2573,8 +2571,7 @@ def test_regex_oversized_pattern_raises_value_error(mocker: MockerFixture, patte
             " split it into several patterns"
         )
     )
-    _forbid_python_re(mocker)
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match=expected), _forbid_python_re(mocker):
         _REGEX_TEST(parse_xml("<r/>"), text="ab", pattern=pattern, flags="")
 
 
@@ -2597,8 +2594,7 @@ def test_regex_matching_is_bounded(
             " in this XPath evaluation); simplify the pattern or search a shorter string"
         )
     )
-    _forbid_python_re(mocker)
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match=expected), _forbid_python_re(mocker):
         expression(parse_xml("<r/>"), text=text, pattern=pattern, flags="", replacement="")
 
 
@@ -2620,8 +2616,8 @@ _REGEX_WORD_LIST: Final[tuple[str, ...]] = tuple(
     ],
 )
 def test_regex_matching_within_the_budget(mocker: MockerFixture, text: str, pattern: str, *, expected: bool) -> None:
-    _forbid_python_re(mocker)
-    assert _REGEX_TEST(parse_xml("<r/>"), text=text, pattern=pattern, flags="") is expected
+    with _forbid_python_re(mocker):
+        assert _REGEX_TEST(parse_xml("<r/>"), text=text, pattern=pattern, flags="") is expected
 
 
 def test_regex_matching_budget_is_shared_by_the_evaluation(mocker: MockerFixture) -> None:
@@ -2630,10 +2626,10 @@ def test_regex_matching_budget_is_shared_by_the_evaluation(mocker: MockerFixture
     expected: Final[re.Pattern[str]] = re.compile(
         re.escape("regular expression needs more than 10800000 matching steps")
     )
-    _forbid_python_re(mocker)
-    assert parse_xml(f"<r>{paragraph}</r>").xpath(expression) == 0
-    with pytest.raises(ValueError, match=expected):
-        parse_xml(f"<r>{paragraph * 2}</r>").xpath(expression)
+    with _forbid_python_re(mocker):
+        assert parse_xml(f"<r>{paragraph}</r>").xpath(expression) == 0
+        with pytest.raises(ValueError, match=expected):
+            parse_xml(f"<r>{paragraph * 2}</r>").xpath(expression)
 
 
 _NEAR_CAP: Final[str] = "(?:(?:a?){500}){640}"  # 640,000 of the 655,360 instructions one program may have
@@ -2688,13 +2684,13 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     # each pattern keeps to the per-program caps and lands in a slot of its own, so without a bound on the cache a
     # case keeps all its programs until the evaluation ends, well past the four programs at every cap the bound allows
     tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")  # PyPy has no tracemalloc
-    _forbid_python_re(mocker)
-    tracing.start()
-    try:
-        assert parse_xml("<r/>").xpath(expression, text=text) == expected
-        peak: Final[int] = tracing.get_traced_memory()[1]
-    finally:
-        tracing.stop()
+    with _forbid_python_re(mocker):
+        tracing.start()
+        try:
+            assert parse_xml("<r/>").xpath(expression, text=text) == expected
+            peak: Final[int] = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
     assert peak < limit << 20
 
 
@@ -2714,8 +2710,7 @@ def test_regex_replace_with_too_many_groups_raises_value_error(mocker: MockerFix
             " 1100 groups); make groups the replacement does not use non-capturing with (?:...)"
         )
     )
-    _forbid_python_re(mocker)
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match=expected), _forbid_python_re(mocker):
         _FN_REPLACE(parse_xml("<r/>"), text="a", pattern="(a)" * 1100, replacement="")
 
 
@@ -2742,28 +2737,29 @@ def test_re_replace_template_matches_python_re(
     mocker: MockerFixture, pattern: str, replacement: str, text: str
 ) -> None:
     expected: Final[str] = re.sub(pattern, replacement, text)
-    _forbid_python_re(mocker)
-    assert _REGEX_REPLACE(parse_xml("<r/>"), text=text, pattern=pattern, flags="g", replacement=replacement) == expected
+    with _forbid_python_re(mocker):
+        replaced = _REGEX_REPLACE(parse_xml("<r/>"), text=text, pattern=pattern, flags="g", replacement=replacement)
+    assert replaced == expected
 
 
-@pytest.mark.usefixtures("native_regex")
-def test_regex_resolves_each_of_many_group_names() -> None:
+def test_regex_resolves_each_of_many_group_names(mocker: MockerFixture) -> None:
     digits: Final[str] = "".join(str(index % 10) for index in range(150))
     groups: Final[str] = "".join(f"(?P<n{index}>{index % 10})" for index in range(150))
     pattern: Final[str] = f"{groups}(?P=n7)(?P=n148)"
-    replaced = _REGEX_REPLACE(
-        parse_xml("<r/>"), text=f"{digits}78", pattern=pattern, flags="", replacement="\\g<n149>\\g<n3>\\g<n42>"
-    )
+    with _forbid_python_re(mocker):
+        replaced = _REGEX_REPLACE(
+            parse_xml("<r/>"), text=f"{digits}78", pattern=pattern, flags="", replacement="\\g<n149>\\g<n3>\\g<n42>"
+        )
     assert replaced == "932"
 
 
-@pytest.mark.usefixtures("native_regex")
-def test_regex_compiles_many_named_groups_in_linear_time(work_steps: WorkSteps) -> None:
+def test_regex_compiles_many_named_groups_in_linear_time(mocker: MockerFixture, work_steps: WorkSteps) -> None:
     document: Final[Document] = parse_xml("<r/>")
-    work_steps.assert_linear(
-        lambda count: partial(_REGEX_TEST, document, text="x", pattern=_named_groups(count), flags=""),
-        (1000, 4000),
-    )
+    with _forbid_python_re(mocker):
+        work_steps.assert_linear(
+            lambda count: partial(_REGEX_TEST, document, text="x", pattern=_named_groups(count), flags=""),
+            (1000, 4000),
+        )
 
 
 def _named_groups(count: int) -> str:
@@ -2795,8 +2791,7 @@ def test_re_replace_malformed_template_raises(
     mocker: MockerFixture, replacement: str, error: type[Exception], message: str
 ) -> None:
     expected: Final[re.Pattern[str]] = re.compile(re.escape(message))
-    _forbid_python_re(mocker)
-    with pytest.raises(error, match=expected):
+    with pytest.raises(error, match=expected), _forbid_python_re(mocker):
         _REGEX_REPLACE(parse_xml("<r/>"), text="ab", pattern="(?P<name>a)", flags="", replacement=replacement)
 
 
@@ -2812,14 +2807,14 @@ def test_re_replace_malformed_template_raises(
         pytest.param("b", "\\$\\\\", "a$\\c", id="escaped-dollar-and-backslash"),
     ],
 )
-@pytest.mark.usefixtures("native_regex")
-def test_fn_replace_dollar_references(pattern: str, replacement: str, expected: str) -> None:
-    assert _FN_REPLACE(parse_xml("<r/>"), text="abc", pattern=pattern, replacement=replacement) == expected
+def test_fn_replace_dollar_references(mocker: MockerFixture, pattern: str, replacement: str, expected: str) -> None:
+    with _forbid_python_re(mocker):
+        assert _FN_REPLACE(parse_xml("<r/>"), text="abc", pattern=pattern, replacement=replacement) == expected
 
 
-@pytest.mark.usefixtures("native_regex")
-def test_regex_flags_ignore_unknown_letters() -> None:
-    assert _REGEX_REPLACE(parse_xml("<r/>"), text="A.B", pattern="a.b", flags="gimsxzq", replacement="!") == "!"
+def test_regex_flags_ignore_unknown_letters(mocker: MockerFixture) -> None:
+    with _forbid_python_re(mocker):
+        assert _REGEX_REPLACE(parse_xml("<r/>"), text="A.B", pattern="a.b", flags="gimsxzq", replacement="!") == "!"
 
 
 @pytest.mark.parametrize("repetitions", [pytest.param(1, id="single-search"), pytest.param(2, id="reused-pattern")])
