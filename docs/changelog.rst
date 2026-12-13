@@ -6,6 +6,20 @@
 
 .. towncrier release notes start
 
+.. _release-1-17-2:
+
+**********************
+ v1.17.2 (2026-12-13)
+**********************
+
+.. _release-1-17-2-fixed:
+
+Fixed
+=====
+
+- Keep a single span of emphasis around the outermost block quote in a Markdown table cell (:pr:`2621`) by
+  :user:`gaborbernat`.
+
 .. _release-1-17-1:
 
 **********************
