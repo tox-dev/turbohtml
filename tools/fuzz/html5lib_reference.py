@@ -156,7 +156,7 @@ def _adoption_agency(self: _Untyped, token: _Token) -> None:
     # is reached: html5lib stops after three iterations (html5parser.py, `while innerLoopCounter < 3`).
     for _ in range(8):
         formatting = self.tree.elementInActiveFormattingElements(token["name"])
-        if formatting is None:
+        if formatting is False:
             self.endTagOther(token)
             return
         if formatting not in self.tree.openElements:
