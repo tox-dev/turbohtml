@@ -4778,7 +4778,7 @@ sha256 = "90212930078980bc9f5f627f0574dcb012aabc4f0a9001c0fb23a142ac2c1f2c"
 
 [[packages]]
 name = "release-creator"
-version = "4.4.0"
+version = "4.4.1"
 marker = "\"dev\" in dependency_groups or \"release\" in dependency_groups or \"release-news\" in dependency_groups or \"release-notes\" in dependency_groups or \"release-prepare\" in dependency_groups"
 requires-python = ">=3.15"
 dependencies = [
@@ -4792,22 +4792,22 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "release_creator-4.4.0.tar.gz"
-upload-time = 2026-11-02T21:44:48.475063+00:00
-url = "https://files.pythonhosted.org/packages/d8/cf/8f376cc925c26fa5434d327ba03f4ed709b80d2077edda865fc3b2fe1940/release_creator-4.4.0.tar.gz"
-size = 171450
+name = "release_creator-4.4.1.tar.gz"
+upload-time = 2026-12-14T03:32:40.426359+00:00
+url = "https://files.pythonhosted.org/packages/05/7e/98525ede3921ee8e97b9f458c446350ac2e48b618b52713fce357e9d24c5/release_creator-4.4.1.tar.gz"
+size = 171879
 
 [packages.sdist.hashes]
-sha256 = "263d518ddee6371fa13d25bd07f7b5af0fa7a6e421b16f1e8143b0a9443bc84d"
+sha256 = "6a58437cf2a452c8ef6bf8d795195f9b87ece2a07eb4bc57fc33a6d4381dfd19"
 
 [[packages.wheels]]
-name = "release_creator-4.4.0-py3-none-any.whl"
-upload-time = 2026-11-02T21:44:47.195366+00:00
-url = "https://files.pythonhosted.org/packages/7b/29/6f2a3158b082b3bf8a94eb93662d80b4db4212abea0fc1fae07ac9a043da/release_creator-4.4.0-py3-none-any.whl"
-size = 54784
+name = "release_creator-4.4.1-py3-none-any.whl"
+upload-time = 2026-12-14T03:32:39.031084+00:00
+url = "https://files.pythonhosted.org/packages/ad/38/e6260b501314adf8d7ea3890aa3afaec042dbdd8eee0ded55cfc227f66cd/release_creator-4.4.1-py3-none-any.whl"
+size = 54788
 
 [packages.wheels.hashes]
-sha256 = "560ed208cca0dc53bc227878e5596e3e26e44fa277658c5d0dc662901d95f8cb"
+sha256 = "b318faa4d44dda519b410b55f264efb2184132a07a0db4f8c74532b214531f22"
 
 [[packages]]
 name = "requests"
@@ -6787,7 +6787,6 @@ command-line = [
     "--all-groups",
     "--all-extras",
     "--no-cache",
-    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -6801,6 +6800,6 @@ platforms = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "c9ec9ed41f628d1c578d30490f40589699257f4f5ff1b03b67f6b2285c3b7cd3"
-selection-inputs-sha256 = "c0203eb993a8e5ec94fce22094b518c2eb5394d9a5c99d67ebf0b59cfab5a84b"
-contents-sha256 = "30f3b8d5cc8b2e313047aae703a2f20093318d372a0cff10b0f571e55c3a0e70"
+all-inputs-sha256 = "ba8147206266eebdd9b4332d98d2e146e8ac526cc02e905980f38014d4bbd632"
+selection-inputs-sha256 = "ec3ac156a379c28990fa6b1fdb4b2f3d13017ac7f97aebb684b6f6bb427d58e0"
+contents-sha256 = "b11ad890f630ed4dd1d1a2ff2dfce600887e41c63e6c49b391149819ace7a7f6"
