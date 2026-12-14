@@ -84,7 +84,7 @@ def _venv(root: Path, name: str) -> str:
     location = root / name
     subprocess.run(["uv", "venv", "--python", sys.executable, str(location)], check=True)
     python = str(location / "bin" / "python")
-    requires = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["build-system"]["requires"]
+    requires = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["dependency-groups"]["pgo"]
     subprocess.run(["uv", "pip", "install", "--python", python, *requires], check=True)
     return python
 

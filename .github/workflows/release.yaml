@@ -210,7 +210,7 @@ jobs:
           CIBW_BUILD: ${{ matrix.build }}
           SOURCE_DATE_EPOCH: ${{ steps.timestamp.outputs.epoch }}
           CIBW_ENVIRONMENT: UV_BUILD_CONSTRAINT=build-constraints-${{ matrix.constraints }}.txt UV_REQUIRE_BUILD_HASHES=true SOURCE_DATE_EPOCH=${{ steps.timestamp.outputs.epoch }}
-      # python_sbom.backend wrote an SBOM during the build, but cibuildwheel's repair renames the wheel and may bundle
+      # After the build, cibuildwheel's repair renames the wheel and may bundle
       # libraries, so describe the wheels again as they will be published. embed lists the packages of the environment
       # it runs in, so it runs from one installed from the same hashed build constraints the build used.
       - name: 📝 Write the SBOM into the finished wheels
