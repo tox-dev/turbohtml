@@ -18,6 +18,9 @@ from urllib.parse import urlsplit
 
 from docutils import nodes
 from docutils.parsers.rst import Directive
+from sphinx import addnodes
+from sphinx_design.shared import PassthroughTextElement
+from sphinxcontrib.mermaid import mermaid
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -311,6 +314,7 @@ def setup(app: Sphinx) -> dict[str, bool]:
     _patch_autodoc_engine()
     app.connect("autodoc-process-signature", _stub_signature_for_alias)
     app.connect("html-page-context", _add_page_description)
+    app.connect("doctree-resolved", _render_markdown_nodes)
     app.add_directive("package-meta", _PackageMeta)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
 
@@ -386,6 +390,19 @@ def _add_page_description(
         tag = f'<meta name="description" content="{escape(summary, quote=True)}" />'
         context["metatags"] = f"{context.get('metatags', '')}\n    {tag}"
         return
+
+
+def _render_markdown_nodes(app: Sphinx, tree: nodes.document, _docname: str) -> None:
+    if app.builder.format != "markdown":
+        return
+    for diagram in tree.findall(mermaid):
+        diagram.replace_self(nodes.literal_block("", diagram["code"], language="mermaid"))
+    for card in tree.findall(PassthroughTextElement):
+        card.replace_self(nodes.paragraph("", "", *card.children))
+    for separator in tree.findall(nodes.abbreviation):
+        separator.replace_self(nodes.Text(separator.astext()))
+    for parameters in tree.findall(addnodes.desc_type_parameter_list):
+        parameters.replace_self(nodes.literal("", parameters.astext()))
 
 
 class _PackageMeta(Directive):
