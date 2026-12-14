@@ -289,12 +289,32 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: jq -e 'all(.[]; .result == "success")' <<<"$NEEDS_JSON"
-  publish:
-    name: 🚀 Publish ${{ matrix.artifact }}
+  publish-sdist:
+    name: 🚀 Publish dist-sdist
     needs:
       - release-gate
       - github-notes
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    environment: &release-environment
+      name: release
+      url: https://pypi.org/project/turbohtml
+    permissions: &publish-permissions
+      id-token: write # trusted publishing, no API token stored
+    steps:
+      - name: 📩 Download dist-sdist
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: dist-sdist
+          path: dist
+      - &publish-to-pypi
+        name: 🚀 Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          packages-dir: dist
+  publish-wheels:
+    name: 🚀 Publish ${{ matrix.artifact }}
+    needs: publish-sdist
     runs-on: ubuntu-24.04
     # one job per build artifact: signing every wheel in a single job exceeds the
     # Sigstore identity lifetime (sigstore.oidc.ExpiredIdentity), so split the upload
@@ -303,28 +323,21 @@ jobs:
       fail-fast: false
       matrix:
         artifact:
-          - dist-sdist
           - dist-linux-manylinux
           - dist-linux-musllinux
           - dist-linux-arm-manylinux
           - dist-linux-arm-musllinux
           - dist-macos-15
           - dist-windows-2025
-    environment:
-      name: release
-      url: https://pypi.org/project/turbohtml
-    permissions:
-      id-token: write # trusted publishing, no API token stored
+    environment: *release-environment
+    permissions: *publish-permissions
     steps:
       - name: 📩 Download ${{ matrix.artifact }}
         uses: actions/download-artifact@v8.0.2
         with:
           name: ${{ matrix.artifact }}
           path: dist
-      - name: 🚀 Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@v1.14.3
-        with:
-          packages-dir: dist
+      - *publish-to-pypi
   github-notes:
     name: 📝 Render GitHub Release notes
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -337,7 +350,7 @@ jobs:
       artifact-url: https://pypi.org/project/turbohtml/${{ github.ref_name }}/
   github-release:
     name: 🚀 Publish GitHub Release
-    needs: [publish, github-notes]
+    needs: [publish-wheels, github-notes]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     uses: tox-dev/github-workflows/.github/workflows/github-release.yaml@b9f1edf8ded87a4b7cf02bf504b23b3deac0309f # 6.9.0
     permissions:
