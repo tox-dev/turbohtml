@@ -42,11 +42,11 @@ jobs:
         run: bash tools/ci_test_data.sh
       - name: 🟢 Install Node
         # zizmor: ignore[cache-poisoning] no cache: input is set, so setup-node writes no restorable cache
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -98,11 +98,11 @@ jobs:
         run: bash tools/ci_test_data.sh
       - name: 🟢 Install Node
         # zizmor: ignore[cache-poisoning] no cache: input is set, so setup-node writes no restorable cache
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -137,11 +137,11 @@ jobs:
         run: bash tools/ci_test_data.sh
       - name: 🟢 Install Node
         # zizmor: ignore[cache-poisoning] no cache: input is set, so setup-node writes no restorable cache
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -166,7 +166,7 @@ jobs:
       - name: 📦 Install unifdef
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends unifdef
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -190,7 +190,7 @@ jobs:
           fetch-depth: 0 # meson project() derives the version from git history
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -213,7 +213,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -250,7 +250,7 @@ jobs:
           exit 1
       - name: 🟢 Install Node
         # zizmor: ignore[cache-poisoning] no cache: input is set, so setup-node writes no restorable cache
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
       - parallel:
@@ -258,7 +258,7 @@ jobs:
             run: npm ci
             working-directory: tools/bench/node
           - name: 🐍 Install uv
-            uses: astral-sh/setup-uv@v10.4.0
+            uses: astral-sh/setup-uv@v10.4.2
             with:
               version: latest-known
               python-version: "3.15"
@@ -291,7 +291,7 @@ jobs:
           fetch-depth: 0 # meson project() derives the version from git history
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -323,7 +323,7 @@ jobs:
           persist-credentials: false
       - name: 🐍 Install arm64 dev Python (carries the .lib meson needs)
         if: matrix.arm
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         env:
           UV_VENV_SEED: "true"
         with:
@@ -337,7 +337,7 @@ jobs:
         with:
           arch: arm64
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -366,7 +366,7 @@ jobs:
           fetch-depth: 0 # meson project() derives the version from git history
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
@@ -404,7 +404,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: latest-known
           python-version: "3.15"
