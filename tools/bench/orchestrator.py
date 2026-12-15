@@ -225,7 +225,7 @@ def baseline_python(workdir: Path, *, pgo: bool) -> Path:
         _uv("build", "--wheel", "--out-dir", str(workdir), str(REPO_ROOT))
         return venv_python(workdir, "core", (str(next(workdir.glob("*.whl"))),))
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    python = venv_python(workdir, "core", tuple(pyproject["build-system"]["requires"]))
+    python = venv_python(workdir, "core", tuple(pyproject["dependency-groups"]["pgo"]))
     pgo_build.build(str(python), workdir / "core-pgo-build", REPO_ROOT, "full", system=False)
     return python
 
