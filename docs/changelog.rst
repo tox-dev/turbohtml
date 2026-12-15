@@ -6,6 +6,21 @@
 
 .. towncrier release notes start
 
+.. _release-1-17-3:
+
+**********************
+ v1.17.3 (2026-12-15)
+**********************
+
+.. _release-1-17-3-packaging:
+
+Packaging
+=========
+
+- Editable installs no longer need the software bill of materials (SBOM) generator. For wheel or source builds without
+  build isolation, install the ``build`` dependency group to include ``python-sbom>=0.6`` (:pr:`2626`) by
+  :user:`gaborbernat`.
+
 .. _release-1-17-2:
 
 **********************
