@@ -533,10 +533,6 @@ type = [
   { directory = "packaging", name = "Packaging", showcontent = true },
 ]
 
-[tool.flake8-lazy]
-# Importing detect registers the WHATWG codecs.
-standalone.lazy-exclude-modules = [ "turbohtml.detect" ]
-
 [tool.python-sbom]
 supplier = { name = "tox-dev", url = [ "https://github.com/tox-dev" ] }
 

@@ -53,6 +53,7 @@ repos:
     rev: 902f401b8bf051ff7e0acb03c4bee38005204859 # frozen: v1.0.0
     hooks:
       - id: flake8-lazy
+        args: ["--lazy-exclude-modules=turbohtml.detect"] # registers the WHATWG codecs
         priority: 4
         files: ^src/turbohtml/.*\.py$
         exclude: ^src/turbohtml/(__init__\.py|_internal/(__init__|_minify|_render)\.py)$ # eager imports register C types
