@@ -900,9 +900,9 @@ def test_markdown_reference_keeps_other_readers_independent() -> None:
 @pytest.mark.parametrize(
     "markup", [pytest.param("<p>\x0bx</p>", id="literal"), pytest.param("<p>&#11;x</p>", id="entity")]
 )
-def test_markdown_reader_drops_control_whitespace_at_paragraph_edge(markup: str) -> None:
+def test_markdown_check_rejects_lost_control_whitespace_at_paragraph_edge(markup: str) -> None:
     with pytest.raises(MarkdownProfileError, match="Markdown reader discards control whitespace"):
-        markdown_html_check(markup)
+        markdown_html_check(markup, lambda _node: "x")
 
 
 def test_markdown_check_detects_one_lost_control_beside_a_kept_copy() -> None:
