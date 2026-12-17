@@ -898,16 +898,19 @@ def test_markdown_reference_keeps_other_readers_independent() -> None:
 
 
 @pytest.mark.parametrize(
-    "markup", [pytest.param("<p>\x0bx</p>", id="literal"), pytest.param("<p>&#11;x</p>", id="entity")]
+    ("check", "markup", "control"),
+    [
+        pytest.param(markdown_html_check, "<p>\x0bx</p>", "\x0b", id="literal"),
+        pytest.param(markdown_html_check, "<p>&#11;x</p>", "\x0b", id="entity"),
+        pytest.param(markdown_html_check, "<p>\x1fa\x1fb</p>", "\x1f", id="one-kept-copy"),
+        pytest.param(markdown_source_check, "<p>\x0bx</p>", "\x0b", id="markdown-source"),
+    ],
 )
-def test_markdown_reader_drops_control_whitespace_at_paragraph_edge(markup: str) -> None:
+def test_markdown_check_detects_lost_control_whitespace(
+    check: Callable[[str, Callable[[Node], str]], str | None], markup: str, control: str
+) -> None:
     with pytest.raises(MarkdownProfileError, match="Markdown reader discards control whitespace"):
-        markdown_html_check(markup)
-
-
-def test_markdown_check_detects_one_lost_control_beside_a_kept_copy() -> None:
-    with pytest.raises(MarkdownProfileError, match="Markdown reader discards control whitespace"):
-        markdown_html_check("<p>\x1fa\x1fb</p>", lambda node: node.to_markdown().replace("\x1f", "", 1))
+        check(markup, lambda node: node.to_markdown().removeprefix(control))
 
 
 _FUZZ_XML_STRUCTURE_GENERATION_CASES: Final[tuple[Generated, ...]] = generation_sweep(
