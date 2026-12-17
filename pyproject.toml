@@ -223,6 +223,7 @@ fuzz-build = [
   "meson>=1.12.1",
   "meson-python>=0.22.1",
   "ninja>=1.13.2",
+  "python-sbom>=0.6",
   "python-sbom-backend>=0.1",
   "tinycss2>=1.5.1",
   "typing-extensions>=4.16",
