@@ -160,9 +160,9 @@ limits:
   of the pattern alive there and, in a ``replace``, one for every 64 capture slots those states carry. Ordinary patterns
   stay far below 100 steps a character. A pattern with counted repeats nested inside each other, or a ``replace`` that
   scans the remaining text again after every match, can exceed that.
-- Back-references such as ``(\w+) \1`` run on a backtracking matcher that keeps at most 655,360 saved positions (10
-  MiB). A back-reference costs a step for each character it compares, and each search spends two steps for each group in
-  the pattern before it starts.
+- Back-references such as ``(\w+) \1`` run on a backtracking matcher with 10 MiB for saved positions (655,360 on 64-bit
+  builds and 873,813 on 32-bit builds). A back-reference costs a step for each character it compares, and each search
+  spends two steps for each group in the pattern before it starts.
 - One XPath evaluation keeps up to 64 compiled patterns for reuse, holding at most 220 MiB together besides the one in
   use: room for four patterns at every limit above. A pattern that does not fit is compiled again each time the
   expression returns to it.
