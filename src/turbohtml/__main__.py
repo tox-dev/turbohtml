@@ -15,7 +15,6 @@ __lazy_modules__ = [
     f"{__spec__.parent}",  # ty: ignore[missing-union-attribute]  # imported modules have a spec
     f"{__spec__.parent}._html",  # ty: ignore[missing-union-attribute]  # imported modules have a spec
     f"{__spec__.parent}.clean",  # ty: ignore[missing-union-attribute]  # imported modules have a spec
-    f"{__spec__.parent}.detect",  # ty: ignore[missing-union-attribute]  # imported modules have a spec
 ]
 
 import argparse
