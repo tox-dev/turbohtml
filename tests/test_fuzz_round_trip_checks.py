@@ -785,9 +785,9 @@ def test_markdown_html_grammar_skips_trees_beyond_meaning_depth() -> None:
         ORACLES["markdown-html-grammar"].check(f"{'<div>' * 130}x{'</div>' * 130}")
 
 
-def test_markdown_source_grammar_skips_lost_control_whitespace() -> None:
+def test_markdown_source_grammar_skips_undeclared_html() -> None:
     with pytest.raises(OutOfScopeError):
-        ORACLES["markdown-source-grammar"].check("<p>\x0bx</p>")
+        ORACLES["markdown-source-grammar"].check("<video>unsupported</video>\n")
 
 
 def test_markdown_source_keeps_deep_list_paragraph() -> None:
