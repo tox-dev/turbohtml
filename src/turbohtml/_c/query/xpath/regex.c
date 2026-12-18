@@ -104,7 +104,7 @@ typedef struct {
 /* PCRE2's default match_limit, plus a per-character share so a long text is not starved: 100 is five times the 18 a
    global replace of (\w+)\W+\1 over prose spends, the heaviest common pattern measured. */
 #define XR_BUDGET_BASE 10000000
-#define XR_BUDGET_PER_CHAR 100
+#define XR_BUDGET_PER_CHAR 100LL
 /* The Pike VM's work grows with the states alive at each position and the capture slots they carry, not only with the
    positions, so the budget charges those too. */
 #define XR_STATES_PER_STEP 8
@@ -1718,10 +1718,10 @@ static int xr_pike(xr_program *program, xr_cache *cache, const Py_UCS4 *text, Py
         if (width > 0) {
             spent += (size_t)(current->active_len + 1) * (size_t)width / XR_SLOTS_PER_STEP;
         }
-        cache->budget -= (Py_ssize_t)spent;
+        cache->budget -= (long long)spent;
         if (cache->budget < 0) {
             PyErr_Format(PyExc_ValueError,
-                         "regular expression needs more than %zd matching steps (10000000 plus 100 per character "
+                         "regular expression needs more than %lld matching steps (10000000 plus 100 per character "
                          "searched in this XPath evaluation); simplify the pattern or search a shorter string",
                          cache->allowance);
             return -1;
@@ -1768,7 +1768,7 @@ static int xr_pike(xr_program *program, xr_cache *cache, const Py_UCS4 *text, Py
 
 static int xr_exhausted(const xr_cache *cache) {
     PyErr_Format(PyExc_ValueError,
-                 "regular expression back-references need more than %zd backtracking steps (10000000 plus 100 per "
+                 "regular expression back-references need more than %lld backtracking steps (10000000 plus 100 per "
                  "character searched in this XPath evaluation); simplify the pattern or drop the back-reference",
                  cache->allowance);
     return -1;
@@ -1804,7 +1804,7 @@ static int xr_reserve(xr_program *program, Py_ssize_t depth) {
    step from the budget: the group can span half the text, so charging the instruction alone would let one step cost
    that much. */
 static int xr_backref(const xr_inst *inst, const Py_ssize_t *caps, const Py_UCS4 *text, Py_ssize_t len, Py_ssize_t *pos,
-                      Py_ssize_t *budget) {
+                      long long *budget) {
     Py_ssize_t slot = 2 * (Py_ssize_t)inst->arg;
     Py_ssize_t from = caps[slot];
     if (from < 0) {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
@@ -1601,13 +1602,13 @@ def test_loose_list_nested_heading_and_link_stay_structural() -> None:
         pytest.param('<ol><li value="x">a</li></ol>', "li", "1. a", id="invalid-value"),
         pytest.param('<ol><li value="999999999999999999999999999999">a</li></ol>', "li", "1. a", id="overflow-value"),
         pytest.param(
-            '<ol><li value="9223372036854775807">a</li></ol>',
+            f'<ol><li value="{sys.maxsize}">a</li></ol>',
             "li",
             "999999999. a",
             id="maximum-value",
         ),
         pytest.param(
-            '<ol><li value="9223372036854775807">a</li><li>b</li></ol>',
+            f'<ol><li value="{sys.maxsize}">a</li><li>b</li></ol>',
             "li:last-child",
             "999999999. b",
             id="maximum-preceding-value",
@@ -5352,9 +5353,9 @@ def test_alt_image_with_empty_alt_opens_no_emphasis() -> None:
             id="cell-blocks-text-keeps-ordered-numbers",
         ),
         pytest.param(
-            '<table><tr><td><ol start="9223372036854775807"><li>a</li><li>b</li></ol></td></tr></table>',
+            f'<table><tr><td><ol start="{sys.maxsize}"><li>a</li><li>b</li></ol></td></tr></table>',
             Markdown(tables=Markdown.Tables(cell_blocks="text")),
-            "| 9223372036854775807. a 9223372036854775807. b |\n| --- |",
+            f"| {sys.maxsize}. a {sys.maxsize}. b |\n| --- |",
             id="cell-blocks-text-ordered-number-limit",
         ),
         pytest.param(

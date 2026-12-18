@@ -5,6 +5,7 @@ import operator
 import random
 import re
 import string
+import struct
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
 import sys
 from contextlib import contextmanager
@@ -2181,9 +2182,10 @@ def test_regex_nesting_needs_no_c_stack(shape: str, expected: str) -> None:
             id="long-group-ignore-case",
         ),
         pytest.param(
-            "a" * 700_000,
+            "a" * 900_000,
             "re:test(/r, '(x)?a*\\1')",
-            r"regular expression back-references need more than 655360 saved backtracking positions \(10 MiB\); "
+            f"regular expression back-references need more than {(10 << 20) // struct.calcsize('iin')} "
+            r"saved backtracking positions \(10 MiB\); "
             r"search a shorter string or drop the back-reference$",
             id="trail",
         ),
@@ -2692,6 +2694,10 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
         finally:
             tracing.stop()
     assert peak < limit << 20
+
+
+def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
+    assert parse_xml("<r/>").xpath("matches($text, 'a')", text="a" * 22_000_000) is True
 
 
 def test_regex_backreference_search_grows_linearly(work_steps: WorkSteps) -> None:

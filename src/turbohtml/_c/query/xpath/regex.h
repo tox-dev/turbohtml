@@ -29,10 +29,10 @@ typedef struct xr_program xr_program;
 typedef struct xr_cache {
     xr_program *programs[XR_CACHE_SLOTS];
     xr_program *recent;
-    size_t rest;          /* bytes the cached programs other than recent hold */
-    Py_ssize_t allowance; /* matching steps granted so far in the evaluation */
-    Py_ssize_t budget;    /* the part of the allowance still unspent */
-    Py_ssize_t grown;     /* characters replacing, joining and padding have added to their inputs */
+    size_t rest;         /* bytes the cached programs other than recent hold */
+    long long allowance; /* matching steps granted so far in the evaluation */
+    long long budget;    /* the part of the allowance still unspent */
+    Py_ssize_t grown;    /* characters replacing, joining and padding have added to their inputs */
 } xr_cache;
 
 /* Free the compiled patterns; the cache's own storage belongs to the caller. */
