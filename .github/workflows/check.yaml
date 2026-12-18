@@ -153,27 +153,27 @@ jobs:
         env:
           UV_PYTHON_PREFERENCE: only-managed
   big-endian:
-    name: 🧪 PPC64 and SPARC64 (${{ matrix.suite }})
+    name: 🧪 3.14 - Linux ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        suite: [native, css, query, documents, tools, other]
-    env:
-      SUITE: ${{ matrix.suite }}
-    runs-on: ubuntu-24.04
+        include:
+          - {arch: ppc64, triple: powerpc64-linux-gnu}
+          - {arch: sparc64, triple: sparc64-linux-gnu}
     container:
       image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    env:
+      ARCH: ${{ matrix.arch }}
+      TRIPLE: ${{ matrix.triple }}
     steps:
-      - name: 📦 Install QEMU and cross compilers
+      - name: 📦 Install QEMU and the cross compiler
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl debian-ports-archive-keyring \
-            gcc-powerpc64-linux-gnu gcc-sparc64-linux-gnu git libc6-dev-ppc64-cross libc6-dev-sparc64-cross \
-            meson ninja-build nodejs pkgconf qemu-user
-          echo 'deb [arch=ppc64,sparc64 signed-by=/usr/share/keyrings/debian-ports-archive-keyring.gpg] https://deb.debian.org/debian-ports unstable main' > /etc/apt/sources.list.d/ports.list
-          apt-get update -o Acquire::Retries=3
+            dpkg-dev "gcc-$TRIPLE" git "libc6-dev-$ARCH-cross" meson mmdebstrap ninja-build nodejs pkgconf qemu-user
       - name: 📥 Check out code
         uses: actions/checkout@v7.0.1
         with:
@@ -189,13 +189,32 @@ jobs:
           version: latest-known
           python-version: "3.14"
           enable-cache: false
-      - name: 📦 Install shared test dependencies
-        run: uv pip install --python 3.14 --target "$RUNNER_TEMP/deps" --group test
-      - parallel:
-          - name: 🧪 Run the PPC64 suite
-            run: bash tools/ci_big_endian.sh ppc64
-          - name: 🧪 Run the SPARC64 suite
-            run: bash tools/ci_big_endian.sh sparc64
+      - name: 🐍 Install target Python from Debian Ports
+        run: |
+          root=$RUNNER_TEMP/target
+          mmdebstrap --variant=extract --mode=root --architectures="$ARCH" --include=python3.14,libpython3.14-dev \
+            --keyring=/usr/share/keyrings/debian-ports-archive-keyring.gpg unstable "$root" https://deb.debian.org/debian-ports
+          # Keep sys.executable usable by subprocesses. QEMU -L would redirect open("/") to the target tree.
+          cat > "$root/usr/bin/python" <<EOF
+          #!/bin/sh
+          exec qemu-$ARCH "$root"/usr/lib64/ld*.so.* --library-path "$root/usr/lib/$TRIPLE" --argv0 "\$0" "$root/usr/bin/python3.14" "\$@"
+          EOF
+          chmod +x "$root/usr/bin/python"
+          "$root/usr/bin/python" -c 'import platform, sys; print(sys.version, platform.machine()); assert sys.byteorder == "big"'
+          echo "TARGET_PYTHON=$root/usr/bin/python" >> "$GITHUB_ENV"
+      - name: 🏗️ Cross-compile the extension
+        run: |
+          root=$RUNNER_TEMP/target
+          export CFLAGS="-I$root/usr/include/python3.14 -isystem $root/usr/include/$TRIPLE -isystem $root/usr/include"
+          meson env2mfile --cross --debarch "$ARCH" -o "$root/linux.ini"
+          printf "[binaries]\npython = '%s'\n[host_machine]\ncpu_family = '%s'\n" "$TARGET_PYTHON" "$ARCH" > "$root/python.ini"
+          meson setup --cross-file "$root/linux.ini" --cross-file "$root/python.ini" -Dwork_steps=true --buildtype release "$root/build"
+          meson compile -C "$root/build"
+          cp "$root"/build/_html.*.so "$root/build/_version.py" src/turbohtml/
+          mkdir -p "$root/usr/lib/python3.14/dist-packages"
+          echo "$PWD/src" > "$root/usr/lib/python3.14/dist-packages/turbohtml.pth"
+      - name: 🧪 Run the Linux suite
+        run: uvx --with tox-uv tox p -e 'endian-{core,css,query,rest}' --parallel-live
   preprocess-identity:
     name: 🧪 production preprocessing identity
     runs-on: ubuntu-24.04
