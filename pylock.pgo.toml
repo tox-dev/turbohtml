@@ -449,7 +449,7 @@ sha256 = "387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7"
 [[packages]]
 name = "installer"
 version = "1.1.0"
-marker = "\"build\" in dependency_groups or \"pgo\" in dependency_groups"
+marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
@@ -643,7 +643,7 @@ sha256 = "1db9852e528efa7702f5123969f86678663e46d57ff28ab13f5fd84d64a85fb1"
 [[packages]]
 name = "packageurl-python"
 version = "0.17.6"
-marker = "\"build\" in dependency_groups or \"pgo\" in dependency_groups"
+marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.8"
 index = "https://pypi.org/simple/"
 
@@ -755,7 +755,7 @@ sha256 = "f7162d580a96386a8eb096da06215f981f547d1490f03055ef99e323bc2da427"
 [[packages]]
 name = "python-sbom"
 version = "0.6.0"
-marker = "\"build\" in dependency_groups or \"pgo\" in dependency_groups"
+marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.11"
 dependencies = [
     { name = "installer" },
@@ -989,7 +989,7 @@ sha256 = "7fab6269c8bf237c657876b52058ccb182e861518d1c695c1a9aaa8c1c105d5b"
 [[packages]]
 name = "zipremove"
 version = "0.10.0"
-marker = "\"build\" in dependency_groups or \"pgo\" in dependency_groups"
+marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = "~=3.7"
 index = "https://pypi.org/simple/"
 
@@ -1017,7 +1017,6 @@ created-at = 2026-12-16T03:21:32.981218+00:00
 command-line = [
     "nab",
     "lock",
-    "--no-cache",
     "pyproject.toml",
     "--groups",
     "pgo",
@@ -1036,7 +1035,6 @@ command-line = [
     "pypy",
     "--output",
     "pylock.pgo.toml",
-    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -1056,6 +1054,6 @@ cli-project-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "ed97b563f66c01a8206ebd4130ef931846212772c9d6bc2fe4afa1a567b45769"
-selection-inputs-sha256 = "0c95194ad7f8f537168f4c6e4408c2f731ceddfb78a8ec658deb07d20bad48f9"
-contents-sha256 = "36929f7da7ffa5cbbdbc0e34175b90124e92a035ffb04324b54c99b356a32f41"
+all-inputs-sha256 = "e1dd0cb4eaed6a5fc73325bcff01a5d19b068568acd6df74112ba1b4f32ff463"
+selection-inputs-sha256 = "06cf3be944e41df746b7f4a96b94533334474692c7a3ab26e145c56f9d853797"
+contents-sha256 = "d2152934d5948efd23ec90a4d19816f9aa415e50dead0d398e532362370ab57e"

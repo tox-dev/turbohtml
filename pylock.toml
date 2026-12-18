@@ -2200,7 +2200,7 @@ sha256 = "14b6e1e3152ff5e5278d98696e30ca23c933b94f0c17a24bfa912d3ee1879b4b"
 [[packages]]
 name = "installer"
 version = "1.1.0"
-marker = "\"build\" in dependency_groups or \"pgo\" in dependency_groups"
+marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
@@ -3390,7 +3390,7 @@ sha256 = "4ae982cc02fceda9b47fa3e4e860aebc387210bc153c7328e76a1c85ccc94d1c"
 [[packages]]
 name = "packageurl-python"
 version = "0.17.6"
-marker = "\"build\" in dependency_groups or \"pgo\" in dependency_groups"
+marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.8"
 index = "https://pypi.org/simple/"
 
@@ -4437,7 +4437,7 @@ sha256 = "d6807cc4100f1479bf06e0758bccd07e51781da9562cae90ab24252516f0fc66"
 [[packages]]
 name = "python-sbom"
 version = "0.6.0"
-marker = "\"build\" in dependency_groups or \"pgo\" in dependency_groups"
+marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.11"
 dependencies = [
     { name = "installer" },
@@ -6783,7 +6783,7 @@ sha256 = "baa8f254e7ea5d3e0618281ad2ff5610e0e5360b3608e695c29bfb3b29d051f4"
 [[packages]]
 name = "zipremove"
 version = "0.10.0"
-marker = "\"build\" in dependency_groups or \"pgo\" in dependency_groups"
+marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = "~=3.7"
 index = "https://pypi.org/simple/"
 
@@ -6813,8 +6813,6 @@ command-line = [
     "lock",
     "--all-groups",
     "--all-extras",
-    "--no-cache",
-    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -6828,6 +6826,6 @@ platforms = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "38e9baf05e96a76a9d8e3e9c4cdb28f8aec79f4c2d15b1e4270faab44ac2c64c"
-selection-inputs-sha256 = "0bb213e1f44bc9163aebcae22845a95bcef0abfa92cc19a935aafe943cc4b479"
-contents-sha256 = "a722c5d069182fc61711cea5031baa81811d7fb5753482f8d2978db4f440ddda"
+all-inputs-sha256 = "e0f38fbdb0c1f6443886be627fde10debfcd065147b4d5ec6a52300ea5be2c14"
+selection-inputs-sha256 = "29c5565528afe7061a41fbf9cf579ba1d0c2944d97ae03d1feb763bb37064a7f"
+contents-sha256 = "c8ac9153e08ba203d0e60c9fa5a33800fc88f641e6994a7c82ecccf4e2e13088"
