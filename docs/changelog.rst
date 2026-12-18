@@ -6,6 +6,27 @@
 
 .. towncrier release notes start
 
+.. _release-1-17-4:
+
+**********************
+ v1.17.4 (2026-12-18)
+**********************
+
+.. _release-1-17-4-fixed:
+
+Fixed
+=====
+
+- On 32-bit Python, XPath regular expressions no longer raise :exc:`ValueError` with a negative step limit after
+  searching more than 21,374,836 characters in one evaluation (:pr:`2630`) by :user:`gaborbernat`.
+
+.. _release-1-17-4-performance:
+
+Performance
+===========
+
+- Sanitizing nested tags that escape entirely to text now takes linear time (:pr:`2633`) by :user:`gaborbernat`.
+
 .. _release-1-17-3:
 
 **********************
