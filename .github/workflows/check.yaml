@@ -153,7 +153,13 @@ jobs:
         env:
           UV_PYTHON_PREFERENCE: only-managed
   big-endian:
-    name: 🧪 Big-endian Linux (PPC64 and SPARC64)
+    name: 🧪 PPC64 and SPARC64 (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [native, css, query, documents, tools, other]
+    env:
+      SUITE: ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     container:
       image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0

@@ -54,6 +54,45 @@ mkdir -p "$site"
 cp -as "$PWD/src/turbohtml" "$site/"
 cp "$root"/build/{_html.*.so,_version.py} "$site/turbohtml/"
 printf '%s\n' "$RUNNER_TEMP/deps" >"$site/test.pth"
-export TMPDIR=$root
-"$python" -m pytest -n 2 --dist worksteal --no-cov -p no:cacheprovider --durations=10 \
-  --ignore=tests/conformance --ignore=tests/_html/fuzz/test_self_test.py tests
+
+# Under QEMU, collecting every case in each xdist worker took up to nine minutes before the first test.
+# Split by file before collection. The default group picks up new tests.
+first=()
+second=()
+while IFS= read -r -d '' file; do
+  case $file in
+    tests/conformance/*|tests/_html/fuzz/test_self_test.py) continue ;;
+    tests/_html/tokenizer/*) group=native-1 ;;
+    tests/_html/*) group=native-2 ;;
+    tests/css/minify/*) group=css-1 ;;
+    tests/css/cssom/*|tests/core/*) group=css-2 ;;
+    tests/query/xpath/test_eval.py) group=query-1 ;;
+    tests/query/*) group=query-2 ;;
+    tests/serialize/*|tests/migration/*|tests/dom/*) group=documents-1 ;;
+    tests/css/*|tests/validate/*) group=documents-2 ;;
+    tests/test_fuzz_amplify*) group=tools-1 ;;
+    tests/test_fuzz_*) group=tools-2 ;;
+    tests/tokenizer/*|tests/clean/*|tests/build/*|tests/extract/*|tests/benchmarks/*) group=other-1 ;;
+    *) group=other-2 ;;
+  esac
+  case $group in
+    "$SUITE-1") first+=("$file") ;;
+    "$SUITE-2") second+=("$file") ;;
+  esac
+done < <(git ls-files -z 'tests/test_*.py' 'tests/*/test_*.py' 'tests/*_test.py')
+
+run_suite() {
+  local tmp=$root/$1
+  shift
+  if (($# == 0)); then
+    echo "No test files assigned to $SUITE in $tmp" >&2
+    return 1
+  fi
+  mkdir -p "$tmp"
+  TMPDIR=$tmp "$python" -m pytest -q --no-cov -p no:cacheprovider --durations=10 "$@"
+}
+
+run_suite first "${first[@]}" &
+pid=$!
+run_suite second "${second[@]}"
+wait "$pid"
