@@ -155,7 +155,7 @@ static void ms_fill(int kind, const void *data, Py_ssize_t length, int out_kind,
         for (; pos + MS_BLOCK <= length; pos += MS_BLOCK) {
             uint64_t word;
             memcpy(&word, input + pos, sizeof(word));
-            uint64_t mask = ms_special_mask(word);
+            uint64_t mask = swar_mask_in_input_order(ms_special_mask(word));
             if (mask == 0) {
                 memcpy(output + written, input + pos, MS_BLOCK);
                 written += MS_BLOCK;

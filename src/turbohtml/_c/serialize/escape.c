@@ -204,7 +204,7 @@ static inline uint64_t block_special_mask(const uint8_t *block, int quote) {
     if (quote) {
         mask |= swar_hasbyte(word, '"') | swar_hasbyte(word, '\'');
     }
-    return mask;
+    return swar_mask_in_input_order(mask);
 }
 
 #define SPECIAL_INDEX(mask) (ctz64(mask) >> 3)
