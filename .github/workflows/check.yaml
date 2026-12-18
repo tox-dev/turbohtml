@@ -174,7 +174,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: 📥 Install test data
-        run: bash tools/ci_test_data.sh
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bash tools/ci_test_data.sh
       - name: 🐍 Install uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
