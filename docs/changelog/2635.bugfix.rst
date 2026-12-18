@@ -1,2 +1,4 @@
 On big-endian systems such as PPC64 and SPARC64, :func:`turbohtml.escape` and
 :func:`turbohtml.migration.markupsafe.escape` now escape characters in input order without adding trailing NUL bytes.
+
+Compiling a deeply nested RELAX NG schema on a small thread stack no longer crashes on SPARC64.
