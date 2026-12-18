@@ -62,17 +62,17 @@ second=()
 while IFS= read -r -d '' file; do
   case $file in
     tests/conformance/*|tests/_html/fuzz/test_self_test.py) continue ;;
-    tests/_html/tokenizer/*) group=native-1 ;;
+    tests/_html/tokenizer/*|tests/build/*|tests/core/*) group=native-1 ;;
     tests/_html/*) group=native-2 ;;
-    tests/css/minify/*) group=css-1 ;;
-    tests/css/cssom/*|tests/core/*) group=css-2 ;;
+    tests/css/minify/*|tests/css/select/test_selector.py) group=css-1 ;;
+    tests/css/*) group=css-2 ;;
     tests/query/xpath/test_eval.py) group=query-1 ;;
     tests/query/*) group=query-2 ;;
-    tests/serialize/*|tests/migration/*|tests/dom/*) group=documents-1 ;;
-    tests/css/*|tests/validate/*) group=documents-2 ;;
-    tests/test_fuzz_amplify*) group=tools-1 ;;
-    tests/test_fuzz_*) group=tools-2 ;;
-    tests/tokenizer/*|tests/clean/*|tests/build/*|tests/extract/*|tests/benchmarks/*) group=other-1 ;;
+    tests/serialize/*|tests/migration/*|tests/clean/*) group=documents-1 ;;
+    tests/extract/*|tests/validate/*) group=documents-2 ;;
+    tests/test_fuzz_amplify*|tests/test_bench_worker.py) group=tools-1 ;;
+    tests/test_fuzz_*|tests/test_bench_*) group=tools-2 ;;
+    tests/tokenizer/*|tests/js/*) group=other-1 ;;
     *) group=other-2 ;;
   esac
   case $group in
