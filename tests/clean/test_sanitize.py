@@ -129,6 +129,31 @@ def test_deep_disallowed_input_completes_postorder_actions(mode: OnDisallowed, e
     assert (output.count("&lt;x&gt;"), "bottom" in output) == (expected_open_count, True)
 
 
+def test_nested_escapes_move_text_once(work_steps: WorkSteps) -> None:
+    def markup(depth: int) -> str:
+        return f"{'<section>' * depth}text{'</section>' * depth}"
+
+    work_steps.assert_linear(lambda depth: partial(sanitize_report, markup(depth)), (64, 256))
+    assert sanitize_report(markup(64)) == (escape(markup(64)), [Removed("section", None)] * 64)
+
+
+def test_nested_escapes_keep_final_heading_balance() -> None:
+    sections: Final[str] = f"{'<section>' * 33}y{'</section>' * 33}"
+    policy: Final[Policy] = Policy(tags=frozenset({"h1", "h2"}), transform_tags={"div": "h1", "span": "h2"})
+    assert sanitize(f"<div><span>x</span></div>{sections}", policy) == (
+        f"<h1>&lt;h2&gt;x&lt;/h2&gt;</h1>{escape(sections)}"
+    )
+
+
+def test_nested_escapes_preserve_siblings_and_report_order() -> None:
+    source: Final[str] = "<div>one<section><span>two</span><br></section><b>three</b></div>"
+    root, removed = sanitize_report_node(parse_fragment(source))
+    assert (root.inner_html, removed) == (
+        "&lt;div&gt;one&lt;section&gt;&lt;span&gt;two&lt;/span&gt;&lt;br&gt;&lt;/section&gt;<b>three</b>&lt;/div&gt;",
+        [Removed(tag, None) for tag in ("div", "section", "span", "br")],
+    )
+
+
 _UNWRAP_LIMIT: Final[int] = 3 * 512
 
 

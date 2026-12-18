@@ -3011,6 +3011,7 @@ static void hoist_children(th_node *element) {
     th_node *parent = element->parent;
     th_node *child = element->first_child;
     while (child != NULL) {
+        TH_WORK_STEP();
         th_node *next = child->next_sibling;
         th_node_remove(child);
         th_node_insert_before(parent, child, element);
@@ -3509,6 +3510,22 @@ static int unwrap_element(sanitizer *s, th_node *element, enum sanitize_action a
         th_node_remove(element);
         return 0;
     }
+    /* Escape deferred wrappers from the outside in. Each hoist then moves only the immediate children, never the
+       accumulated text of every descendant. The opening and closing text need no further visit. */
+    th_node *child = element->first_child;
+    while (child != NULL) {
+        TH_WORK_STEP();
+        th_node *next = child->next_sibling;
+        if (child->deferred_escape) {
+            if (child->first_child != NULL) {
+                next = child->first_child;
+            }
+            if (escape_element(s, child) < 0) { /* GCOVR_EXCL_BR_LINE: escape only fails on allocation */
+                return -1;                      /* GCOVR_EXCL_LINE: allocation-failure path */
+            }
+        }
+        child = next;
+    }
     return escape_element(s, element);
 }
 
@@ -3785,8 +3802,8 @@ static int balanced_unwrap_pending(const void *stack, Py_ssize_t depth, const th
     return 0;
 }
 
-/* Escaping or stripping an element lifts its children a level, so a chain of them costs time quadratic in its length.
-   The parser caps its trees, while parse_xml and hand-built trees are uncapped, so the walks refuse longer chains. */
+/* Kept elements can need a fresh namespace check at each unwrap. Unlike the parser, parse_xml and hand-built
+   trees have no depth cap. */
 #define SANITIZE_MAX_UNWRAP_DEPTH ((Py_ssize_t)3 * TH_MAX_TREE_DEPTH)
 
 /* Count one more open element awaiting its unwrap. Returns 0, or -1 with RecursionError set past the limit. */
@@ -3797,6 +3814,21 @@ static int unwrap_depth_enter(Py_ssize_t *unwrapping) {
     PyErr_Format(PyExc_RecursionError, "sanitize does not support more than %zd nested disallowed elements",
                  SANITIZE_MAX_UNWRAP_DEPTH);
     return -1;
+}
+
+static int defer_escape(th_node *element, enum sanitize_action action, int parent_kept) {
+    /* Only leaves can skip the intermediate parent checks. Table contexts can move even text out of the range. */
+    if (action != SANITIZE_ESCAPE_CHILDREN || parent_kept || balancer_fosters_from(element->parent)) {
+        return 0;
+    }
+    for (th_node *child = element->first_child; child != NULL; child = child->next_sibling) {
+        TH_WORK_STEP();
+        if (child->type == TH_NODE_ELEMENT && !child->deferred_escape) {
+            return 0;
+        }
+    }
+    element->deferred_escape = 1;
+    return 1;
 }
 
 /* Walk descendants with an explicit stack. A frame keeps the post-order strip/escape action and the sibling that
@@ -3817,19 +3849,21 @@ static int sanitize_children(sanitizer *s, th_node *parent, int parent_kept) {
             if (frame.action != SANITIZE_KEEP_CHILDREN) {
                 th_node *grandparent = frame.element->parent;
                 th_node *before = frame.element->prev_sibling;
-                /* GCOVR_EXCL_BR_START: unwrapping and settling only fail on allocation */
                 /* Bound repeated deep settles; the final pass balances their hoisted descendants once. */
                 int defer_balance = depth >= 32 && !balancer_fosters_from(grandparent);
-                if (unwrap_element(s, frame.element, frame.action) < 0 ||
-                    (defer_balance ? settle_range(s, grandparent, before, frame.next, 0, 0, 0, 0)
-                                   : settle_hoisted(s, grandparent, before, frame.next, frame.element,
-                                                    plain_unwrap_pending, frames, depth)) < 0) {
-                    PyMem_Free(frames); /* GCOVR_EXCL_LINE: allocation-failure cleanup */
-                    return -1;          /* GCOVR_EXCL_LINE: allocation-failure path */
-                }
                 s->balance_edited |= defer_balance;
-                /* GCOVR_EXCL_BR_STOP */
                 unwrapping--;
+                if (!defer_escape(frame.element, frame.action, frame.parent_kept)) {
+                    /* GCOVR_EXCL_BR_START: unwrapping and settling only fail on allocation */
+                    if (unwrap_element(s, frame.element, frame.action) < 0 ||
+                        (defer_balance ? settle_range(s, grandparent, before, frame.next, 0, 0, 0, 0)
+                                       : settle_hoisted(s, grandparent, before, frame.next, frame.element,
+                                                        plain_unwrap_pending, frames, depth)) < 0) {
+                        PyMem_Free(frames); /* GCOVR_EXCL_LINE: allocation-failure cleanup */
+                        return -1;          /* GCOVR_EXCL_LINE: allocation-failure path */
+                    }
+                    /* GCOVR_EXCL_BR_STOP */
+                }
             }
             parent_kept = frame.parent_kept;
             child = frame.next;
@@ -3925,15 +3959,17 @@ static int sanitize_balanced_children(sanitizer *s, th_node *root) {
                 /* Bound repeated deep settles, as sanitize_children does; the final pass balances their hoisted
                    descendants once. */
                 int defer_balance = depth >= 32 && !balancer_fosters_from(grandparent);
-                status = unwrap_element(s, frame->element, frame->action);
-                if (status == 0) { /* GCOVR_EXCL_BR_LINE: unwrapping and settling only fail on allocation */
-                    status = defer_balance ? settle_range(s, grandparent, before, frame->next, 0, 0, 0, 0)
-                                           : settle_hoisted(s, grandparent, before, frame->next, frame->element,
-                                                            balanced_unwrap_pending, frames, depth);
-                }
                 s->balance_edited |= defer_balance;
                 walk.deferred |= defer_balance;
                 unwrapping--;
+                if (!defer_escape(frame->element, frame->action, frame->parent_kept)) {
+                    status = unwrap_element(s, frame->element, frame->action);
+                    if (status == 0) { /* GCOVR_EXCL_BR_LINE: unwrapping and settling only fail on allocation */
+                        status = defer_balance ? settle_range(s, grandparent, before, frame->next, 0, 0, 0, 0)
+                                               : settle_hoisted(s, grandparent, before, frame->next, frame->element,
+                                                                balanced_unwrap_pending, frames, depth);
+                    }
+                }
             }
             if (frame->role > ROLE_RECORDED) {
                 if (status == 0) { /* GCOVR_EXCL_BR_LINE: unwrapping and settling only fail on allocation */
