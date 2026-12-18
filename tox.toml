@@ -914,3 +914,61 @@ commands = [
     ], else = [], extend = true },
   ],
 ]
+
+[env_base.endian]
+factors = [ [ "core", "css", "query", "rest" ] ]
+description = "run part of the Linux suite with a cross-built CPython extension"
+base_python = [ "3.14" ]
+deps = []
+dependency_groups = [ "test" ]
+set_env = { PYTHONPATH = "{env_site_packages_dir}", PYTHONHASHSEED = "0", TMPDIR = "{env_tmp_dir}" }
+commands_pre = []
+commands = [
+  [
+    "{env:TARGET_PYTHON:python}",
+    "-m",
+    "pytest",
+    "--no-cov",
+    "-p",
+    "no:cacheprovider",
+    "--durations=10",
+    "--ignore=tests/conformance",
+    "--ignore=tests/_html/fuzz/test_self_test.py",
+    { replace = "if", condition = "factor.core", then = [
+      "tests/_html",
+      "tests/core",
+      "tests/tokenizer",
+      "tests/build",
+      "tests/serialize",
+      "tests/migration",
+    ], else = [], extend = true },
+    { replace = "if", condition = "factor.css", then = [
+      "tests/css",
+      "tests/dom",
+      "tests/js",
+    ], else = [], extend = true },
+    { replace = "if", condition = "factor.query", then = [
+      "tests/query",
+      "tests/validate",
+      "tests/extract",
+    ], else = [], extend = true },
+    { replace = "if", condition = "factor.rest", then = [
+      "tests",
+      "--ignore=tests/_html",
+      "--ignore=tests/core",
+      "--ignore=tests/tokenizer",
+      "--ignore=tests/build",
+      "--ignore=tests/serialize",
+      "--ignore=tests/migration",
+      "--ignore=tests/css",
+      "--ignore=tests/dom",
+      "--ignore=tests/js",
+      "--ignore=tests/query",
+      "--ignore=tests/validate",
+      "--ignore=tests/extract",
+    ], else = [], extend = true },
+    { replace = "posargs", extend = true },
+  ],
+]
+commands_post = []
+allowlist_externals = [ "{env:TARGET_PYTHON:python}" ]

@@ -446,6 +446,15 @@ PyObject *turbohtml_conformance_filter(PyObject *module, PyObject *args);
 #define UCS2_LANES 4
 #define UCS4_LANES 2
 
+/* The escape writers take the lowest set bit first, so the first input byte must occupy the low byte. */
+static inline uint64_t swar_mask_in_input_order(uint64_t mask) {
+#if PY_BIG_ENDIAN
+    return __builtin_bswap64(mask);
+#else
+    return mask;
+#endif
+}
+
 static inline uint64_t swar_haslane16(uint64_t word, uint16_t value) {
     uint64_t lanes = word ^ (0x0001000100010001ULL * value);
     return (lanes - 0x0001000100010001ULL) & ~lanes & 0x8000800080008000ULL;

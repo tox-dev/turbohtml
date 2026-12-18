@@ -96,6 +96,7 @@ struct pattern {
     };
     uint32_t seq; /* creation number within the compile or the validation, so a trie's shape follows the input alone */
     signed char weak; /* -1 unknown, else 1 when removing an item keeps a match */
+    unsigned char settled;
     pattern *uniform; /* the one content every element inside holds: RNG_UNIFORM_NONE with no element, RNG_UNIFORM_MIXED
                          when they differ or cannot be judged, NULL while unknown */
     union {
@@ -3539,40 +3540,14 @@ static int rng_local_is(th_node *node, const char *local);
 static int rng_grammar_components(th_schema *schema, th_node *container, def_entry *starts);
 static int rng_check_scopes(th_schema *schema, th_node *node);
 
-#define RNG_SETTLE_SEEN 1
-#define RNG_SETTLE_NULLABLE 2
-
-/* Settles the nullable, weak and uniform answers of every node the compiled start tree holds, once the compile is over
+/* Settles the weak and uniform answers of every node the compiled start tree holds, once the compile is over
    and before validations share the schema. A reference resolves only during validation, so it holds MIXED contents
    here. Its weak answer is 0, and so is that of every node the constructors left unknown: such a node has a reference
    on its weak spine, since only a reference (or a node above one) leaves weak unknown, and a choice, group or repeat is
    weak only when every operand on that spine is. The tree has no cycles at this point, so one walk settles each node
    after its operands. Every node reachable from the start tree leaves with its weak and uniform answers known, which is
    why rng_shape_of never writes a compiled node. */
-static int rng_settle(th_schema *schema, pattern *p, unsigned char *seen) {
-    if (seen[p->seq] & RNG_SETTLE_SEEN) {
-        return (seen[p->seq] & RNG_SETTLE_NULLABLE) != 0;
-    }
-    seen[p->seq] = RNG_SETTLE_SEEN;
-    int first = p->p1 != NULL && rng_settle(schema, p->p1, seen);
-    int second = p->p2 != NULL && rng_settle(schema, p->p2, seen);
-    int nullable = p->nullable;
-    if (nullable < 0) {
-        switch (p->type) {
-        case P_CHOICE:
-            nullable = first || second;
-            break;
-        case P_GROUP:
-        case P_INTERLEAVE:
-            nullable = first && second;
-            break;
-        case P_ONEMORE:
-            nullable = first;
-            break;
-        default: /* P_REF */
-            nullable = 0;
-        }
-    }
+static void rng_settle(pattern *p) {
     if (p->weak < 0) {
         p->weak = 0;
     }
@@ -3591,17 +3566,31 @@ static int rng_settle(th_schema *schema, pattern *p, unsigned char *seen) {
             p->uniform = pat_uniform_join(p->p1->uniform, p->p2->uniform);
         }
     }
-    seen[p->seq] |= nullable ? RNG_SETTLE_NULLABLE : 0;
-    return nullable;
 }
 
-static void rng_settle_weak(th_schema *schema) {
-    unsigned char *seen = arena_alloc(&schema->mem, schema->pattern_count);
-    if (seen == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return;         /* GCOVR_EXCL_LINE: the compile raises the MemoryError */
+static int rng_settle_weak(th_schema *schema) {
+    pattern *local[32] = {schema->start};
+    pattern **stack = local;
+    Py_ssize_t top = 1, cap = 32;
+    while (top > 0) {
+        pattern *p = stack[top - 1];
+        pattern *child = p->p1 != NULL && !p->p1->settled ? p->p1 : p->p2;
+        if (child != NULL && !child->settled) {
+            pattern **grown = walk_reserve(stack, local, top, &cap, sizeof(pattern *));
+            if (grown == NULL) {            /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                walk_release(stack, local); /* GCOVR_EXCL_LINE */
+                return 0;                   /* GCOVR_EXCL_LINE */
+            }
+            stack = grown;
+            stack[top++] = child;
+        } else {
+            rng_settle(p);
+            p->settled = 1;
+            top--;
+        }
     }
-    memset(seen, 0, schema->pattern_count);
-    rng_settle(schema, schema->start, seen);
+    walk_release(stack, local);
+    return 1;
 }
 
 static int rng_compile(th_schema *schema, PyObject *base_url, PyObject *include_root) {
@@ -3635,8 +3624,7 @@ static int rng_compile(th_schema *schema, PyObject *base_url, PyObject *include_
         if (PyErr_Occurred()) {
             return 0;
         }
-        rng_settle_weak(schema);
-        return 1;
+        return rng_settle_weak(schema);
     }
     def_entry starts = {0};
     if (rng_grammar_components(schema, schema->root, &starts) < 0) {
@@ -3670,8 +3658,7 @@ static int rng_compile(th_schema *schema, PyObject *base_url, PyObject *include_
     if (PyErr_Occurred()) {
         return 0;
     }
-    rng_settle_weak(schema);
-    return 1;
+    return rng_settle_weak(schema);
 }
 
 /* Gather the start and define components of a grammar, looking through div (4.11, and the divs 4.7 makes of each
