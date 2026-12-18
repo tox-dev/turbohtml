@@ -152,6 +152,42 @@ jobs:
         run: uvx --with tox-uv tox run --skip-missing-interpreters false -e scalar
         env:
           UV_PYTHON_PREFERENCE: only-managed
+  big-endian:
+    name: 🧪 Big-endian Linux (PPC64 and SPARC64)
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    steps:
+      - name: 📦 Install QEMU and cross compilers
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl debian-ports-archive-keyring \
+            gcc-powerpc64-linux-gnu gcc-sparc64-linux-gnu git libc6-dev-ppc64-cross libc6-dev-sparc64-cross \
+            meson ninja-build nodejs pkgconf qemu-user
+          echo 'deb [arch=ppc64,sparc64 signed-by=/usr/share/keyrings/debian-ports-archive-keyring.gpg] https://deb.debian.org/debian-ports unstable main' > /etc/apt/sources.list.d/ports.list
+          apt-get update -o Acquire::Retries=3
+      - name: 📥 Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 📥 Install test data
+        run: bash tools/ci_test_data.sh
+      - name: 🐍 Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: latest-known
+          python-version: "3.14"
+          enable-cache: false
+      - name: 📦 Install shared test dependencies
+        run: uv pip install --python 3.14 --target "$RUNNER_TEMP/deps" --group test
+      - parallel:
+          - name: 🧪 Run the PPC64 suite
+            run: bash tools/ci_big_endian.sh ppc64
+          - name: 🧪 Run the SPARC64 suite
+            run: bash tools/ci_big_endian.sh sparc64
   preprocess-identity:
     name: 🧪 production preprocessing identity
     runs-on: ubuntu-24.04
@@ -440,6 +476,7 @@ jobs:
       - test
       - pypy
       - scalar
+      - big-endian
       - preprocess-identity
       - fuzz-smoke
       - check

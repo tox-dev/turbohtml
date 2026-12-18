@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+arch=$1
+root=$RUNNER_TEMP/$arch
+triple=${arch/ppc/powerpc}-linux-gnu
+mkdir -p "$root"
+(
+  cd "$root"
+  packages=(
+    python3.14-minimal libpython3.14-minimal libpython3.14-stdlib libpython3.14-dev
+    libssl3t64 libexpat1 zlib1g libbz2-1.0 libc6 libdb5.3t64 libffi8 libgcc-s1 liblzma5
+    libncursesw6 libreadline8t64 libsqlite3-0 libtinfo6 libuuid1 libzstd1
+  )
+  apt-get -o Acquire::Retries=3 download "${packages[@]/%/:$arch}"
+  for deb in *.deb; do
+    dpkg-deb -x "$deb" .
+  done
+)
+
+# QEMU's -L redirects open("/") to the guest tree, which breaks directory-relative resource lookups.
+# Load guest libraries explicitly and keep sys.executable pointing at the wrapper for subprocesses.
+python=$root/usr/bin/python
+cat >"$python" <<EOF
+#!/bin/sh
+exec qemu-$arch "$root"/usr/lib64/ld*.so.* --library-path "$root/usr/lib/$triple" \
+  --argv0 "$python" "$root/usr/bin/python3.14" "\$@"
+EOF
+chmod +x "$python"
+"$python" -c 'import platform, sys; print(sys.version, platform.machine(), sys.byteorder); assert sys.byteorder == "big"'
+
+cat >"$root/cross.ini" <<EOF
+[binaries]
+c = '$triple-gcc'
+ar = '$triple-ar'
+strip = '$triple-strip'
+python = '$python'
+
+[host_machine]
+system = 'linux'
+cpu_family = '$arch'
+cpu = '$arch'
+endian = 'big'
+
+[built-in options]
+c_args = ['-I$root/usr/include/python3.14', '-I$root/usr/include']
+EOF
+meson setup --cross-file "$root/cross.ini" --buildtype release -Dwork_steps=true "$root/build"
+meson compile -C "$root/build" -j 2
+
+site=$root/usr/lib/python3.14/dist-packages
+mkdir -p "$site"
+# The reachability checks resolve Python sources relative to the checkout.
+cp -as "$PWD/src/turbohtml" "$site/"
+cp "$root"/build/{_html.*.so,_version.py} "$site/turbohtml/"
+printf '%s\n' "$RUNNER_TEMP/deps" >"$site/test.pth"
+export TMPDIR=$root
+"$python" -m pytest -n 2 --dist worksteal --no-cov -p no:cacheprovider --durations=10 \
+  --ignore=tests/conformance --ignore=tests/_html/fuzz/test_self_test.py tests
