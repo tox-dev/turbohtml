@@ -96,6 +96,7 @@ struct pattern {
     };
     uint32_t seq; /* creation number within the compile or the validation, so a trie's shape follows the input alone */
     signed char weak; /* -1 unknown, else 1 when removing an item keeps a match */
+    unsigned char settled;
     pattern *uniform; /* the one content every element inside holds: RNG_UNIFORM_NONE with no element, RNG_UNIFORM_MIXED
                          when they differ or cannot be judged, NULL while unknown */
     union {
@@ -3568,18 +3569,13 @@ static void rng_settle(pattern *p) {
 }
 
 static int rng_settle_weak(th_schema *schema) {
-    unsigned char *seen = arena_alloc(&schema->mem, schema->pattern_count);
-    if (seen == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return 0;       /* GCOVR_EXCL_LINE: the compile raises the MemoryError */
-    }
-    memset(seen, 0, schema->pattern_count);
     pattern *local[32] = {schema->start};
     pattern **stack = local;
     Py_ssize_t top = 1, cap = 32;
     while (top > 0) {
         pattern *p = stack[top - 1];
-        pattern *child = p->p1 != NULL && !seen[p->p1->seq] ? p->p1 : p->p2;
-        if (child != NULL && !seen[child->seq]) {
+        pattern *child = p->p1 != NULL && !p->p1->settled ? p->p1 : p->p2;
+        if (child != NULL && !child->settled) {
             pattern **grown = walk_reserve(stack, local, top, &cap, sizeof(pattern *));
             if (grown == NULL) {            /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 walk_release(stack, local); /* GCOVR_EXCL_LINE */
@@ -3589,7 +3585,7 @@ static int rng_settle_weak(th_schema *schema) {
             stack[top++] = child;
         } else {
             rng_settle(p);
-            seen[p->seq] = 1;
+            p->settled = 1;
             top--;
         }
     }
