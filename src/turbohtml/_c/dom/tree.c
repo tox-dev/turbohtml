@@ -2874,16 +2874,18 @@ static int afe_hash_insert(th_tree *tree, uint64_t key) {
         if (tree->afe_hashes[slot] == key) {
             return 1;
         }
-        if (++probes > TH_FAST_PROBE_LIMIT && !tree->afe_hash_keyed) {
-            tree->afe_hash_keyed = 1;
-            Py_ssize_t start = afe_segment_start(tree);
-            for (Py_ssize_t index = start; index < tree->afe_len; index++) {
-                afe_keys(tree)[index] = 0;
+        if (++probes > TH_FAST_PROBE_LIMIT) {
+            if (!tree->afe_hash_keyed) { /* GCOVR_EXCL_BR_LINE: a keyed hash needs an unpredictable long collision run */
+                tree->afe_hash_keyed = 1;
+                Py_ssize_t start = afe_segment_start(tree);
+                for (Py_ssize_t index = start; index < tree->afe_len; index++) {
+                    afe_keys(tree)[index] = 0;
+                }
+                if (afe_hash_reseed(tree, start) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;                          /* GCOVR_EXCL_LINE */
+                }
+                return 2;
             }
-            if (afe_hash_reseed(tree, start) < 0) {
-                return -1;
-            }
-            return 2;
         }
         slot = (slot + 1) & (tree->afe_hash_capacity - 1);
     }
