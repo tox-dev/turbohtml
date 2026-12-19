@@ -2774,3 +2774,15 @@ def test_xml_c14n_namespaced_documents_keep_their_canonical_form(
     source: str, expected: bytes, *, exclusive: bool
 ) -> None:
     assert parse_xml(source).canonicalize(Canonical(exclusive=exclusive)) == expected
+
+
+def test_scoped_escaped_namespace_copy_has_allowance() -> None:
+    source = f'<x@y xmlns:q="urn:{"&amp;" * 1000}">{"<p q:z=1>" * 2500}'
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        parse(source).canonicalize()
+
+
+def test_cloned_attributes_and_namespace_copies_share_allowance() -> None:
+    source = f'<x@y xmlns:q="urn:{"u" * 800}"><p q:z><b class="{"c" * 800}">x{"<p>x" * 300}'
+    with pytest.raises(ValueError, match="allowance"):
+        parse(source).canonicalize()

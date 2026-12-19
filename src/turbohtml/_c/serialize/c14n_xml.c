@@ -831,7 +831,13 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         c14n_put_attr(out, namespace->uri, namespace->uri_len);
         sbuf_putc(out, '"');
         if (copy) {
+            if (!c14n_ns_copy_funded_at(out, scope->copied, out->len - start, start)) {
+                out->failed = 1;
+                break;
+            }
             scope->copied += out->len - start; /* what was written: escaping can lengthen the URI */
+            out->clone_credit -= 2 * (out->len - start);
+            out->namespace_copied += out->len - start;
         }
     }
     for (Py_ssize_t index = 0; index < count; index++) {
@@ -1027,7 +1033,7 @@ static void c14n_xml_document(sbuf *out, th_tree *tree, th_node *doc, const th_c
 }
 
 Py_UCS4 *th_node_canonicalize_xml(th_tree *tree, th_node *node, const th_c14n_opts *opts, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {
         sbuf_presize_for_c14n(&out, tree);
         c14n_xml_document(&out, tree, node, opts);

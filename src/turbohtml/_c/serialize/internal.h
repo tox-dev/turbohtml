@@ -1416,7 +1416,7 @@ static inline int ser_xml_ns_copy(sbuf *out, th_tree *tree, const ser_xml_ns_bin
     Py_ssize_t name_len;
     const char *name = th_attr_name(tree, binding->attr->name_atom, &name_len);
     Py_ssize_t start = out->len;
-    if (spend != NULL && !xml_ns_copy_funded(spend->copied, spend->flushed + start,
+    if (spend != NULL && !xml_ns_copy_funded(spend->copied + out->clone_copied, spend->flushed + start,
                                              name_len + binding->attr->value_len + 4, spend->base)) {
         PyErr_Format(PyExc_ValueError,
                      "the namespace declarations the children inherit exceed the allowance of %zd characters "
@@ -1431,7 +1431,18 @@ static inline int ser_xml_ns_copy(sbuf *out, th_tree *tree, const ser_xml_ns_bin
     sbuf_put_xml_text(out, binding->attr->value, binding->attr->value_len, 1);
     sbuf_putc(out, '"');
     if (spend != NULL) {
-        spend->copied += out->len - start; /* what was written: escaping can lengthen the value */
+        Py_ssize_t cost = out->len - start;
+        if (!xml_ns_copy_funded(spend->copied + out->clone_copied, spend->flushed + start, cost, spend->base)) {
+            PyErr_Format(PyExc_ValueError,
+                         "the namespace declarations the children inherit exceed the allowance of %zd characters "
+                         "plus %d per character of other output; serialize the element itself to write them once",
+                         spend->base, TH_XML_NS_PER_CHAR);
+            out->failed = 1;
+            return 0;
+        }
+        spend->copied += cost;
+        out->clone_credit -= 2 * cost;
+        out->namespace_copied += cost;
     }
     return 1;
 }
@@ -1537,7 +1548,7 @@ static inline const th_xml_unwrap_frame *ser_xml_unwrapped(const th_xml_unwrap *
 }
 
 void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                th_xml_unwrap *unwrap, Py_ssize_t chain);
+                                th_xml_unwrap *unwrap, Py_ssize_t chain, th_xml_ns_spend *spend);
 
 /* Copy onto node the namespace declarations of what its tag stands in for: the ancestors above the boundary when node
    is written right below it, after those of a left-out run between the two, or the left-out run node is a child of. */
@@ -1546,7 +1557,8 @@ static inline void ser_xml_copied_ns_decls(sbuf *out, th_tree *tree, const th_no
                                            const th_node *parent) {
     th_xml_unwrap *unwrap = opts->xml_unwrap;
     if (unwrapped != NULL && unwrapped->chain < unwrap->decls_len) {
-        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, unwrap, unwrapped->chain);
+        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, unwrap, unwrapped->chain,
+                                   opts->xml_ns_spend != NULL ? opts->xml_ns_spend : &unwrap->spend);
     }
     if (opts->xml_scope != NULL && parent == opts->xml_scope->boundary) {
         ser_xml_inherited_ns_decls(
@@ -1675,7 +1687,8 @@ static inline int commonmark_attr_name_valid(const char *name, Py_ssize_t name_l
 /* The tree builder reopens an unclosed formatting element in every block after it, attributes and all. The output a
    writer has produced funds the attributes of those clones, so a value spelled once cannot multiply the output. This is
    where a clone's attributes start in out, or -1 for an element the source wrote, which pays for itself. */
-static inline Py_ssize_t ser_clone_start(const sbuf *out, const th_node *node) {
+static inline Py_ssize_t ser_clone_start(sbuf *out, const th_node *node) {
+    out->clone_namespace_start = out->namespace_copied;
     return node->tag_flags & TH_ELEM_IMPLIED ? out->len : -1;
 }
 
@@ -1701,7 +1714,9 @@ static inline int ser_clone_admit(sbuf *out, Py_ssize_t start, const th_node *no
    allowance; a no-op for an element the source wrote. */
 static inline void ser_clone_settle(sbuf *out, Py_ssize_t start) {
     if (start >= 0) {
-        out->clone_credit -= 2 * (out->len - start);
+        Py_ssize_t copied = out->len - start - (out->namespace_copied - out->clone_namespace_start);
+        out->clone_credit -= 2 * copied;
+        out->clone_copied += copied;
     }
 }
 

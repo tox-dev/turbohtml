@@ -205,7 +205,7 @@ static void serialize_node(sbuf *out, th_tree *tree, th_node *root, int depth0) 
 }
 
 Py_UCS4 *th_tree_serialize(th_tree *tree, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     /* a fragment serializes the context root's children; a document serializes
        the document node's children */
     th_node *top = tree->fragment_root != NULL ? tree->fragment_root : tree->document;
@@ -627,7 +627,7 @@ static Py_ssize_t ser_xml_run_decl_find(const ser_xml_run_decl *decls, Py_ssize_
    are charged to unwrap->spend, since one left-out element above many children would multiply them; past the
    allowance the serialization fails with ValueError rather than write names whose prefixes nothing binds. */
 SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                             th_xml_unwrap *unwrap, Py_ssize_t chain) {
+                                             th_xml_unwrap *unwrap, Py_ssize_t chain, th_xml_ns_spend *spend) {
     if (out->failed) {
         return;
     }
@@ -638,8 +638,7 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         th_attr_name(tree, unwrap->decls[index]->name_atom, &name_len);
         cost += name_len + unwrap->decls[index]->value_len + 4;
     }
-    th_xml_ns_spend *spend = &unwrap->spend;
-    if (!xml_ns_copy_funded(spend->copied, spend->flushed + out->len, cost, spend->base)) {
+    if (!xml_ns_copy_funded(spend->copied + out->clone_copied, spend->flushed + out->len, cost, spend->base)) {
         PyErr_Format(PyExc_ValueError,
                      "the namespace declarations on elements left out for their names exceed the allowance of %zd "
                      "characters plus %d per character of other output",
@@ -647,7 +646,7 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         out->failed = 1;
         return;
     }
-    spend->copied += cost;
+    Py_ssize_t start = out->len;
     ser_xml_run_decl stack_decls[SER_XML_RUN_DECLS];
     ser_xml_run_decl *decls =
         count <= SER_XML_RUN_DECLS ? stack_decls : PyMem_Malloc((size_t)count * sizeof(ser_xml_run_decl));
@@ -695,6 +694,18 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
     if (decls != stack_decls) {
         PyMem_Free(decls);
     }
+    cost = out->len - start;
+    if (!xml_ns_copy_funded(spend->copied + out->clone_copied, spend->flushed + start, cost, spend->base)) {
+        PyErr_Format(PyExc_ValueError,
+                     "the namespace declarations on elements left out for their names exceed the allowance of %zd "
+                     "characters plus %d per character of other output",
+                     spend->base, TH_XML_NS_PER_CHAR);
+        out->failed = 1;
+        return;
+    }
+    spend->copied += cost;
+    out->clone_credit -= 2 * cost;
+    out->namespace_copied += cost;
 }
 
 /* A raw-text element's text children go out literally; the first markup child hands the rest to the markup walk. */
@@ -1747,7 +1758,7 @@ static void collect_text(sbuf *out, th_tree *tree, th_node *root) {
 }
 
 Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_TEXT) {
         sbuf_put_ucs4(&out, need_text(tree, node), node->text_len);
     } else {
@@ -1757,7 +1768,7 @@ Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
 }
 
 Py_UCS4 *th_node_child_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         if (child->type == TH_NODE_TEXT) {
             sbuf_put_ucs4(&out, need_text(tree, child), child->text_len);
@@ -1850,7 +1861,7 @@ Py_UCS4 th_chars_width_bits_long(const void *data, int kind, Py_ssize_t length) 
 
 /* The text of a subtree with several Text nodes, from `first` on: a UCS-4 snapshot whose OR picks the output width. */
 static PyObject *snapshot_text_string(th_tree *tree, th_node *root, th_node *first) {
-    sbuf snapshot = {NULL, 0, 0, 0, 0, NULL};
+    sbuf snapshot = {0};
     Py_UCS4 bits = 0;
     for (th_node *node = first; node != NULL; node = preorder_next(node, root)) {
         if (node->type != TH_NODE_TEXT || node->text_len == 0) {
@@ -2040,7 +2051,7 @@ static void serialize_default_html(sbuf *out, th_tree *tree, th_node *root) {
 }
 
 Py_UCS4 *th_node_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     sbuf_presize_for_root(&out, tree, node);
     serialize_default_html(&out, tree, node);
     return sbuf_finish(&out, out_len);
@@ -2049,7 +2060,7 @@ Py_UCS4 *th_node_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
 /* The html accessor defaults with the CommonMark attribute-name filter, for the HTML Markdown embeds raw. */
 Py_UCS4 *th_node_markdown_html(th_tree *tree, th_node *node, th_markdown_html context, Py_ssize_t *clone_budget,
                                Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, (int)context, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     serialize_compact(&out, tree, node, &opts);
@@ -2058,7 +2069,7 @@ Py_UCS4 *th_node_markdown_html(th_tree *tree, th_node *node, th_markdown_html co
 
 Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_html context, Py_ssize_t *clone_budget,
                                    Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, (int)context, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     ser_open_tag(&out, tree, node, &opts);
@@ -2068,7 +2079,7 @@ Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_htm
 
 Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell_wrap *wrap, Py_ssize_t *clone_budget,
                                      Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, TH_MARKDOWN_HTML_CELL, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     th_node *current = node;
@@ -2079,7 +2090,7 @@ Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell
 }
 
 Py_UCS4 *th_node_inner_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) {
         return sbuf_finish(&out, out_len);
     }
@@ -2101,15 +2112,15 @@ static const th_serialize_opts ser_xml_opts = {TH_FMT_WHATWG, 0,    0,    NULL, 
 /* The children of node as XML. A non-NULL spend has each child of an XML tree carry the namespace declarations it
    inherits, charged to that account; NULL leaves them out. */
 static Py_UCS4 *inner_xml(th_tree *tree, th_node *node, th_xml_ns_spend *spend, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     th_serialize_opts opts = ser_xml_opts;
     th_xml_xlink_walk xlink = {NULL, NULL};
     th_xml_ns_scope scope;
     ser_xml_ns_scope_init(&scope, node);
     opts.xml_scope = spend != NULL && th_tree_is_xml(tree) ? &scope : NULL;
     opts.xml_xlink = th_tree_is_xml(tree) ? &xlink : NULL;
-    opts.xml_ns_spend = spend;
     th_xml_unwrap unwrap = {.spend = {0, 0, TH_XML_NS_BASE}};
+    opts.xml_ns_spend = spend != NULL ? spend : &unwrap.spend;
     unwrap.prefixes.above = spend == NULL ? &scope : NULL;
     opts.xml_unwrap = &unwrap;
     opts.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
@@ -2165,7 +2176,7 @@ static void serialize_layout(sbuf *out, th_tree *tree, th_node *node, const th_s
 
 Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const th_indent_opts *indent,
                            Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     sbuf_presize_for_markup(&out, tree, node, opts->formatter);
     if (opts->xml) {
         th_serialize_opts context = *opts;
@@ -2176,8 +2187,7 @@ Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts
         ser_xml_ns_scope_init(&scope, opts->inner ? node : node->parent);
         context.xml_scope = th_tree_is_xml(tree) ? &scope : NULL;
         context.xml_xlink = th_tree_is_xml(tree) ? &xlink : NULL;
-        context.xml_ns_spend =
-            opts->inner ? &spend : NULL; /* the one copy a whole subtree carries multiplies nothing */
+        context.xml_ns_spend = opts->inner ? &spend : NULL;
         context.xml_unwrap = &unwrap;
         context.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
         serialize_layout(&out, tree, node, &context, indent);
@@ -2206,7 +2216,8 @@ static int chunk_has_room(const sbuf *out, const th_xml_ns_scope *scope) {
 Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts,
                                  const th_indent_opts *indent, th_ser_cursor *cursor, Py_ssize_t *out_len) {
     /* the earlier chunks still fund clone attributes, and the value sets they wrote stay written */
-    sbuf out = {NULL, 0, 0, 0, cursor->clone_credit, cursor->clone_seen};
+    sbuf out = {
+        .clone_credit = cursor->clone_credit, .clone_seen = cursor->clone_seen, .clone_copied = cursor->clone_copied};
     th_serialize_opts context = *opts;
     th_xml_ns_scope scope;
     ser_xml_ns_scope_init(&scope, opts->inner ? root : root->parent);
@@ -2233,6 +2244,7 @@ Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serializ
     cursor->xml_ns.flushed += out.len;
     cursor->unwrap.spend.flushed += out.len;
     cursor->clone_credit = out.clone_credit + out.len;
+    cursor->clone_copied = out.clone_copied;
     cursor->clone_seen = out.clone_seen;
     out.clone_seen = NULL;
     ser_xml_ns_scope_free(&scope);
