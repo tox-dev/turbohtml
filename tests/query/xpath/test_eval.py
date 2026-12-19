@@ -10,7 +10,6 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
-from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -151,17 +150,15 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     assert tags(document.xpath("//b[/p]")) == ["b"]
 
 
-def test_many_indexed_xpath_steps_do_not_scan_prior_steps() -> None:
-    document = parse("<p>" * 500)
+def test_many_indexed_xpath_steps_do_not_scan_prior_steps(work_steps: WorkSteps) -> None:
+    document = parse("<p>" * 1500)
     split = f"//p[{' or '.join(['descendant::q'] * 100)}]"
-    joined = f"//p[{' or '.join(['descendant::q'] * 2000)}]"
-    start = process_time()
-    for _ in range(20):
-        assert document.xpath(split) == []
-    split_time = process_time() - start
-    start = process_time()
+    joined = f"//p[{' or '.join(['descendant::q'] * 4000)}]"
+    assert document.xpath(split) == []
     assert document.xpath(joined) == []
-    assert process_time() - start < split_time * 5
+    work_steps.assert_within(
+        partial(document.xpath, joined), lambda: [document.xpath(split) for _ in range(40)], factor=5
+    )
 
 
 @pytest.mark.parametrize(
