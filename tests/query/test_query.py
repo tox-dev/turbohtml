@@ -627,6 +627,12 @@ def test_the_query_facade_still_composes() -> None:
     assert query.remove_class("a").attr("class") == "z"
 
 
+def test_query_text_bounds_nested_subtree_copies() -> None:
+    document = turbohtml.parse_xml("<root>" + "<p>abc" * 7000 + "</p>" * 7000 + "</root>")
+    with pytest.raises(ValueError, match="allowance"):
+        Query(document.select("p")).text()
+
+
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
 @pytest.mark.parametrize(
     "size", [pytest.param(1, id="single"), pytest.param(2, id="pair"), pytest.param(100, id="wide")]

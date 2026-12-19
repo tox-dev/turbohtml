@@ -475,8 +475,19 @@ PyObject *turbohtml_query_text(PyObject *Py_UNUSED(module), PyObject *args) {
         return NULL; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
+    Py_ssize_t total = 0;
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
         PyObject *text = PyObject_GetAttrString(PyList_GET_ITEM(nodes, index), "text");
+        if (text != NULL) {
+            Py_ssize_t length = PyUnicode_GET_LENGTH(text);
+            if (length > 67108864 - total) {
+                Py_DECREF(text);
+                Py_DECREF(parts);
+                PyErr_SetString(PyExc_ValueError, "query text exceeds allowance");
+                return NULL;
+            }
+            total += length;
+        }
         /* GCOVR_EXCL_BR_START: the text property and the append only fail on allocation failure */
         int status = text == NULL ? -1 : PyList_Append(parts, text);
         Py_XDECREF(text);
