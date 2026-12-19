@@ -1561,7 +1561,25 @@ static int emit_pair(form_pairs *pairs, const th_node_attr *name, PyObject *valu
 
 /* Append the submitted option(s) of a select as (name, value) pairs: every selected
    non-disabled option for a multiple select, else the resolved single selection. */
-static int collect_select(th_tree *tree, th_node *select, const th_node_attr *name, form_pairs *pairs) {
+static int charge_option_text(th_node *option, Py_ssize_t *allowance) {
+    const th_node_attr *value = find_node_attr(option, TH_ATTR_VALUE);
+    if (value != NULL) {
+        return 0;
+    }
+    for (th_node *child = option->first_child; child != NULL; child = preorder_next(child, option)) {
+        if (child->type == TH_NODE_TEXT) {
+            if (child->text_len > *allowance) {
+                PyErr_SetString(PyExc_ValueError, "form data exceeds text allowance");
+                return -1;
+            }
+            *allowance -= child->text_len;
+        }
+    }
+    return 0;
+}
+
+static int collect_select(th_tree *tree, th_node *select, const th_node_attr *name, form_pairs *pairs,
+                          Py_ssize_t *allowance) {
     optgroup_memo memo;
     optgroup_memo_init(&memo);
     if (find_node_attr(select, TH_ATTR_MULTIPLE) != NULL) {
@@ -1576,6 +1594,10 @@ static int collect_select(th_tree *tree, th_node *select, const th_node_attr *na
             if (option_disabled(tree, option, &memo) || find_node_attr(option, TH_ATTR_SELECTED) == NULL) {
                 continue;
             }
+            if (charge_option_text(option, allowance) < 0) {
+                rc = -1;
+                break;
+            }
             rc = emit_named_pair(pairs, name_obj, option_value_str(tree, option));
             if (rc < 0) { /* GCOVR_EXCL_BR_LINE: OOM only */
                 break;    /* GCOVR_EXCL_LINE: alloc-failure */
@@ -1588,11 +1610,11 @@ static int collect_select(th_tree *tree, th_node *select, const th_node_attr *na
     if (use == NULL || option_disabled(tree, use, &memo)) { /* a disabled resolved option is not submittable */
         return 0;
     }
-    return emit_pair(pairs, name, option_value_str(tree, use));
+    return charge_option_text(use, allowance) < 0 ? -1 : emit_pair(pairs, name, option_value_str(tree, use));
 }
 
 /* Append node's submission pair(s) to pairs when it is a successful control. */
-static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pairs *pairs) {
+static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pairs *pairs, Py_ssize_t *allowance) {
     uint16_t atom = node->atom;
     /* Atoms span namespaces: an SVG or MathML element named like a control is not one. Unlike an HTML textarea those
        nest, so each in a chain would submit the text of every one below it. */
@@ -1612,7 +1634,7 @@ static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pai
     (void)form;
 #endif
     if (atom == TH_TAG_SELECT) {
-        return collect_select(tree, node, name, pairs);
+        return collect_select(tree, node, name, pairs, allowance);
     }
     if (atom == TH_TAG_TEXTAREA) {
         return emit_pair(pairs, name, th_form_textarea_value(tree, node));
@@ -1692,6 +1714,13 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
         return NULL;
     }
     th_tree *tree = tree_of(self);
+    Py_ssize_t text_len = 0;
+    for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
+        if (child->type == TH_NODE_TEXT) {
+            text_len = child->text_len > PY_SSIZE_T_MAX - text_len ? PY_SSIZE_T_MAX : text_len + child->text_len;
+        }
+    }
+    Py_ssize_t allowance = text_len > (PY_SSIZE_T_MAX - 1048576) / 16 ? PY_SSIZE_T_MAX : text_len * 16 + 1048576;
 #ifdef FORM_WALKS_ANCESTOR_FIELDSETS
     form_pairs *pairs = PyList_New(0);
     if (pairs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -1707,7 +1736,7 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     th_node *control = next_form_control(node, node);
     while (control != NULL) {
-        if (collect_control(tree, node, control, pairs) < 0) { /* GCOVR_EXCL_BR_LINE: fails only on OOM */
+        if (collect_control(tree, node, control, pairs, &allowance) < 0) {
             error = 1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
             break;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
         }
