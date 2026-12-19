@@ -2330,10 +2330,10 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
     const int resolved = css_cascade_element(element, sheets, sheet_count, tree, th_tree_quirks(tree),
                                              parent != NULL ? parent->values : no_parent, entry->values, cache);
     cache->active_descendants = NULL;
-    if (resolved < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+    if (resolved < 0) {                 /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyMem_Free(entry->descendants); /* GCOVR_EXCL_LINE: allocation failure */
-        PyMem_Free(entry); /* GCOVR_EXCL_LINE: allocation failure */
-        return -1;         /* GCOVR_EXCL_LINE: allocation failure */
+        PyMem_Free(entry);              /* GCOVR_EXCL_LINE: allocation failure */
+        return -1;                      /* GCOVR_EXCL_LINE: allocation failure */
     }
     if (cache->deep_memo.over) {
         PyMem_Free(entry->descendants);
