@@ -2743,6 +2743,27 @@ def test_regex_program_cache_handles_colliding_patterns() -> None:
 
 
 @pytest.mark.parametrize(
+    ("call", "values"),
+    [
+        pytest.param("matches(@a{index}, '1')", ("false", "true"), id="test"),
+        pytest.param("replace(@a{index}, '1', 'x')", ("0", "x"), id="replace"),
+    ],
+)
+def test_regex_result_cache_handles_colliding_attributes(call: str, values: tuple[str, str]) -> None:
+    markup = "<r {} />".format(" ".join(f'a{index}="{index % 2}"' for index in range(65)))
+    expression = "concat({})".format(", ".join(call.format(index=index) for index in range(65)))
+    assert parse_xml(markup).select("r")[0].xpath(expression) == "".join(values[index % 2] for index in range(65))
+
+
+def test_regex_replacement_skips_large_cache_values() -> None:
+    anchor = parse_xml('<r x="a"/>').select("r")[0]
+    replacement = "z" * 16385
+    assert anchor.xpath(
+        "concat(replace(@x, 'a', $replacement), replace(@x, 'a', $replacement))", replacement=replacement
+    ) == (replacement * 2)
+
+
+@pytest.mark.parametrize(
     ("expression", "expected"),
     [
         pytest.param("concat(replace(@x, 'a', 'zz'), replace(@x, 'a', 'zz'))", "zzzzzzzz", id="growth"),

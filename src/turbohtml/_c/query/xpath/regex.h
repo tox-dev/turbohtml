@@ -28,14 +28,12 @@ typedef struct xr_program xr_program;
 typedef struct {
     xr_program *program;
     const Py_UCS4 *source;
-    Py_ssize_t length;
     int found;
 } xr_test_verdict;
 
 typedef struct {
     xr_program *program;
     const Py_UCS4 *source;
-    Py_ssize_t source_len;
     Py_UCS4 *replacement;
     Py_ssize_t replacement_len;
     int xpath_syntax;
