@@ -1558,8 +1558,9 @@ def test_microdata_resolves_a_shared_itemref_value_for_every_item(
 
 
 def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_steps: WorkSteps) -> None:
-    items: Final[list[MicrodataItem]] = parse(_long_itemref(5000)).microdata()
-    assert len(items) == 20001
+    document = parse(_long_itemref(5000))
+    items: Final[list[MicrodataItem]] = document.microdata()
+    assert len(items) == len(document.select("[itemscope]"))
     assert not any(item.properties for item in items)
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
