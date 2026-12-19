@@ -655,8 +655,15 @@ static void walk_block(M *mangler, int32_t first, int32_t scope) {
     undo_to(mangler, mark);
 }
 
+static void mark_lone_var(M *mangler, int32_t stmt) {
+    if (stmt >= 0 && mangler->prog->nodes[stmt].kind == JN_VAR) {
+        mangler->prog->nodes[stmt].flags |= JN_F_LOOP_HEAD;
+    }
+}
+
 /* Annex B.3.3: a function declaration as a sloppy if clause scopes as the sole statement of a block. */
 static void walk_if_clause(M *mangler, int32_t clause, int32_t scope) {
+    mark_lone_var(mangler, clause);
     if (clause >= 0 && mangler->prog->nodes[clause].kind == JN_FUNC) {
         walk_block(mangler, clause, scope);
     } else {
@@ -839,6 +846,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             mangler->failed = 1; /* GCOVR_EXCL_LINE */
             return;              /* GCOVR_EXCL_LINE */
         }
+        mark_lone_var(mangler, node->kind == JN_DOWHILE ? node->a : node->b);
         walk(mangler, node->a, inner, 0);
         walk(mangler, node->b, inner, 0);
         return;
@@ -858,6 +866,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             return;              /* GCOVR_EXCL_LINE */
         }
         int32_t mark = mangler->undo_count;
+        mark_lone_var(mangler, node->kind == JN_FOR ? node->d : node->c);
         if (node->kind == JN_FOR) {
             if (node->a >= 0 && mangler->prog->nodes[node->a].kind == JN_VAR) {
                 mangler->prog->nodes[node->a].flags |= JN_F_LOOP_HEAD;
@@ -870,6 +879,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             walk(mangler, node->c, inner, 0);
             walk(mangler, node->d, inner, 0);
         } else {
+            mark_lone_var(mangler, node->a);
             if (mangler->prog->nodes[node->a].kind == JN_VAR && mangler->prog->nodes[node->a].decl != 0) {
                 hoist_block(mangler, node->a, inner);
             }
@@ -1048,6 +1058,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
         walk(mangler, node->b, scope, 0);
         return;
     case JN_LABEL: {
+        mark_lone_var(mangler, node->a);
         /* labels are their own namespace (a label and a variable may share a name) and are always
            statically resolved, so they rename safely even under poison. The n-th enclosing label
            takes the n-th single-letter name (none of which is a reserved word); past 52 the label
@@ -1883,7 +1894,7 @@ static int settle_declarations(jm_program *prog, int *open) {
             int32_t stmt = sym->decl_node;
             if (stmt < 0 || prog->nodes[stmt].kind != JN_VAR || (prog->nodes[stmt].flags & JN_F_LOOP_HEAD) ||
                 prog->nodes[sym->declr_node].next >= 0) {
-                continue; /* a for head is no statement, and only the last declarator stands for its declaration */
+                continue; /* only declarations in a statement list can be split through next */
             }
             int32_t scope = sym->scope;
             int rewrote = fuse_unread_tail(prog, stmt, open);
@@ -2513,7 +2524,7 @@ static void replace_reads(jm_program *prog, int32_t idx, jm_propagation *plans) 
                 prog->nodes[idx].flags &= ~(uint32_t)JN_F_SHORTHAND;
             }
         }
-        if (prog->nodes[idx].kind == JN_IDENT && prog->nodes[idx].sym >= 0) {
+        if (prog->nodes[idx].kind == JN_IDENT && prog->nodes[idx].sym >= 0 && prog->nodes[idx].sym < prog->sym_count) {
             jm_propagation *plan = &plans[prog->nodes[idx].sym];
             if (plan->target >= 0 && idx != plan->target) {
                 jm_node_replace(prog, idx, plan->init);

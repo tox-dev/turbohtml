@@ -635,3 +635,38 @@ def test_escaped_identifier_binds_as_stringvalue(source: str, expected: str) -> 
 )
 def test_escaped_identifier_preserves_behavior(snippet: str) -> None:
     assert _run(snippet) == _run(minify_js(snippet))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("if(q)var k=q(),u=q(x)", id="if"),
+        pytest.param("if(0);else var k=q(),u=q(x)", id="else"),
+        pytest.param("for(var i=0;i<1;i++)var k=q(),u=q(x)", id="for"),
+        pytest.param("while(i--)var k=q(),u=q(x)", id="while"),
+        pytest.param("do var k=q(),u=q(x);while(i--)", id="do-while"),
+        pytest.param("for(var i in {a:1})var k=q(),u=q(x)", id="for-in"),
+        pytest.param("for(var i of [1])var k=q(),u=q(x)", id="for-of"),
+        pytest.param("label:var k=q(),u=q(x)", id="label"),
+    ],
+)
+@pytest.mark.skipif(_NODE is None, reason="node not available")
+def test_unbraced_var_tail_preserves_call(body: str) -> None:
+    snippet = (
+        "var calls=[];function q(x){calls.push(x);return 2}"
+        f"function f(x){{var i=1;{body};return k}}console.log(f(3),calls.length)"
+    )
+    assert _run(snippet) == _run(minify_js(snippet))
+
+
+def test_unbraced_var_tail_keeps_split_off_call() -> None:
+    assert minify_js("function f(q,x){if(q)var k=q(),u=q(x);return k+k}") == (
+        "function f(a,c){if(a)var b=a(),d=a(c);return b+b}"
+    )
+    assert (
+        minify_js(
+            "function z(w){function d(){var a,b,c,d,e;n=1}let n=5;w(n,n);"
+            "function l(q,h){if(q)var k=q(),u=q(h);return k+k}w(l,l)}"
+        )
+        == "function z(a){a(5,5);function b(a,c){if(a)var b=a(),d=a(c);return b+b}a(b,b)}"
+    )
