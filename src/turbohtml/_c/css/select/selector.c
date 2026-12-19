@@ -2142,6 +2142,27 @@ static int sel_sibling_index(th_node *node, int from_end, int of_type, const sel
     return index;
 }
 
+static int sel_nth_charge(const sel_ctx *ctx) {
+    if (ctx->nth_memo != NULL && ctx->nth_memo->work_limit != 0) {
+        if (ctx->nth_memo->work_spent < ctx->nth_memo->work_limit) {
+            ctx->nth_memo->work_spent++;
+            return 0;
+        }
+        ctx->nth_memo->over = 1;
+    } else if (ctx->value_memo != NULL && ctx->value_memo->work_limited) {
+        if (ctx->value_memo->work_left != 0) {
+            ctx->value_memo->work_left--;
+            return 0;
+        }
+    } else {
+        return 0;
+    }
+    if (ctx->value_memo != NULL) {
+        ctx->value_memo->failed = 1;
+    }
+    return -1;
+}
+
 /* The 1-based position of node among its inclusive siblings that match the
    :nth-child(... of S) selector list (from the end when from_end), or 0 when node
    itself does not match S, so a non-matching element is never selected. */
@@ -2149,9 +2170,7 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     int index = 1;
     for (th_node *sibling = from_end ? node->next_sibling : node->prev_sibling; sibling != NULL;
          sibling = from_end ? sibling->next_sibling : sibling->prev_sibling) {
-        if (ctx->nth_memo != NULL && ctx->nth_memo->work_limit != 0 &&
-            ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) {
-            ctx->nth_memo->over = 1;
+        if (sel_nth_charge(ctx) < 0) {
             return 0;
         }
         if (sibling->type == TH_NODE_ELEMENT && sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx)) {
@@ -2214,8 +2233,7 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             th_node *before = node->prev_sibling;
             while (before != NULL && before != previous->node &&
                    (before->type != TH_NODE_ELEMENT || (of_type && !sel_same_type(node, before)))) {
-                if (ctx->nth_memo->work_limit != 0 && ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) {
-                    ctx->nth_memo->over = 1;
+                if (sel_nth_charge(ctx) < 0) {
                     return 0;
                 }
                 if (++walked == walk_limit) {
@@ -2232,6 +2250,9 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             th_node *after = node->next_sibling;
             while (after != NULL && after != previous->node &&
                    (after->type != TH_NODE_ELEMENT || (of_type && !sel_same_type(node, after)))) {
+                if (sel_nth_charge(ctx) < 0) {
+                    return 0;
+                }
                 if (++walked == walk_limit) {
                     goto walk;
                 }
@@ -2251,8 +2272,7 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                 int distance = 0;
                 for (th_node *sibling = previous->node->next_sibling; sibling != NULL;
                      sibling = sibling->next_sibling) {
-                    if (ctx->nth_memo->work_limit != 0 && ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) {
-                        ctx->nth_memo->over = 1;
+                    if (sel_nth_charge(ctx) < 0) {
                         return 0;
                     }
                     if (++walked == walk_limit) {
@@ -2264,7 +2284,10 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                     }
                     if (sibling == node) {
                         const int index = previous_index + (direction < 0 ? -distance : distance);
-                        *previous = (sel_nth_memo){node, ctx->scope, simple, index};
+                        previous->node = node;
+                        previous->scope = ctx->scope;
+                        previous->simple = simple;
+                        previous->index = index;
                         return index;
                     }
                 }
@@ -2275,7 +2298,10 @@ walk:;
     const int index = simple->sub == NULL ? sel_sibling_index(node, direction < 0, of_type, ctx)
                                           : sel_nth_of_index(node, direction < 0, simple, ctx);
     if (previous != NULL) {
-        *previous = (sel_nth_memo){node, ctx->scope, simple, index};
+        previous->node = node;
+        previous->scope = ctx->scope;
+        previous->simple = simple;
+        previous->index = index;
     }
     return index;
 }

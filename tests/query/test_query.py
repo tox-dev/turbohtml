@@ -137,6 +137,14 @@ def test_filter_keeps_matching_elements() -> None:
     assert [e.text for e in Query(_DOC)("li").filter(".on")] == ["b"]
 
 
+def test_filter_bounds_nth_child_of_sibling_walks() -> None:
+    nodes = parse(f"<main>{'<i class=x></i>' * 5000}</main>").select("i")
+    reordered = [node for pair in zip(nodes[:2500], reversed(nodes[2500:]), strict=True) for node in pair]
+    assert len(Query(reordered[:2000]).filter(":nth-child(n of .x)")) == 2000
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        Query(reordered).filter(":nth-child(n of .x)")
+
+
 def test_filter_empty_query_is_empty() -> None:
     assert len(Query([]).filter("[")) == 0
 
