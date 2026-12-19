@@ -531,7 +531,7 @@ class Linker:
         :returns: the linkified HTML.
         """
         if isinstance(text, str):
-            return self.linkify_node(parse_fragment(text)).inner_html
+            return self.linkify_node(parse_fragment(text, scripting=True)).inner_html
         linked = self.linkify_node(copy.deepcopy(text))
         # the serializer writes a raw-text element's text unescaped, but the returned string is read as plain content
         if isinstance(linked, Element) and linked.tag in {
