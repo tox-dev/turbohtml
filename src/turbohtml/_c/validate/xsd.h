@@ -2270,6 +2270,9 @@ static th_node *xsd_type_content(const th_schema *schema, th_node *ctype) {
 static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared, xattr_index *attrs,
                               edecl_vec *wilds) {
     th_schema *schema = ctx->schema;
+    if (SCHEMA_STACK_LOW(schema, SCHEMA_STACK_XSD_ATTRS)) {
+        return;
+    }
     th_tree *tree = schema->tree;
     /* Only a complexType has a base. An attribute group or a derivation holds attributes and attribute group refs, so
        from there the walk follows nothing but the refs the attribute group cycle check covers. */
