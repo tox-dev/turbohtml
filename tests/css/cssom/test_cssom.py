@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import statistics
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs a fixed argv in a child interpreter
 import sys
+import time
 from functools import partial
 from typing import TYPE_CHECKING, Final
 
@@ -2671,3 +2673,18 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     assert [computed_style(node)["color"] for node in nodes] == [
         "red" if any(node.matches(rule) for rule in rules) else "blue" for node in nodes
     ]
+
+
+def test_computed_style_reuses_empty_result() -> None:
+    rules = f"{':empty *{}' * 1000}p{{color:blue}}"
+    comments = "<!>" * 10000
+    nested = "<div>" * 100
+    before = [parse(f"<style>{rules}</style><div>{comments}{nested}<p></div>").select("p")[0] for _ in range(3)]
+    after = [parse(f"<style>{rules}</style><div>{nested}<p>{comments}</div>").select("p")[0] for _ in range(3)]
+
+    def elapsed(node: Element) -> int:
+        start = time.thread_time_ns()
+        assert computed_style(node)["color"] == "blue"
+        return time.thread_time_ns() - start
+
+    assert statistics.median(elapsed(node) for node in before) <= 3 * statistics.median(elapsed(node) for node in after)
