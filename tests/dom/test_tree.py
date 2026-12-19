@@ -762,6 +762,17 @@ def test_formatting_entries_below_a_deep_stack_reopen_in_linear_steps(unit: str,
     work_steps.assert_linear(lambda count: partial(parse, unit * count), (500, 2000))
 
 
+@pytest.mark.parametrize("call", [parse, sanitize])
+def test_misnested_formatting_above_deep_stack_stops_at_work_limit(call: Callable[[str], object]) -> None:
+    for count in (125, 500):
+        page = (
+            f"<b><i><s><u><a>{'<ul>' * (8 * count)}{'<z>' * (16 * count)}"
+            f"{''.join(f'</{name}>' * count for name in ('a', 'u', 's', 'i', 'b'))}"
+        )
+        with pytest.raises(MemoryError):
+            call(page)
+
+
 def test_colgroup_fragment_keeps_whitespace_after_ignored_characters() -> None:
     # with no colgroup to pop, each non-whitespace character is ignored in "in column group" and the
     # whitespace between them is still inserted

@@ -3262,6 +3262,17 @@ static int adoption_agency(th_tree *tree, uint16_t atom) {
             afe_remove_at(tree, fi);
             return 1;
         }
+        uint64_t size = (uint64_t)tree->length > tree->node_seq ? (uint64_t)tree->length : tree->node_seq;
+        uint64_t allowance = 32 * size;
+        if (allowance < 100000) {
+            allowance = 100000;
+        }
+        TH_WORK_STEPS_ADD(tree->open_len - fmt_stack);
+        if ((uint64_t)(tree->open_len - fmt_stack) > allowance - tree->adoption_work) {
+            tree->failed = 1;
+            return 1;
+        }
+        tree->adoption_work += (uint64_t)(tree->open_len - fmt_stack);
         /* moving the furthest block under a formatting clone can nest it where its own start tag would not */
         tree->reparse_hazard = 1;
         tree->nest_bound = 0;
@@ -5756,7 +5767,7 @@ static TH_TREE_INLINE void run_drain_with(th_tree *tree, th_tokenizer *sm, th_ru
 
     /* the <![CDATA[ decision depends on the adjusted current node, so the
        tokenizer is told before every pull whether it is foreign */
-    /* tree->failed is only set on allocation failure */
+    /* a failed resource limit stops the token loop as an allocation failure does */
     while (!tree->failed /* GCOVR_EXCL_BR_LINE */ &&
            (th_tok_set_cdata(sm, tree->open_len > 0 && current_node(tree)->ns != TH_NS_HTML),
             th_tok_next(sm, &tok) == TH_STEP_TOKEN)) {
