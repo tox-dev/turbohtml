@@ -144,8 +144,7 @@ def test_absolute_path_in_a_parsed_fragment_starts_at_the_fragment() -> None:
 @pytest.mark.parametrize("expression", ["//keyword = //body//*", "//body//* = //keyword"])
 def test_node_set_equality_does_not_retain_nested_text_copies(expression: str) -> None:
     tracing = pytest.importorskip("tracemalloc")
-    source = "<root>" + "<keyword>X</keyword>" * 16 + "<body>" * 300 + "Y" * 100000 + "</body>" * 300 + "</root>"
-    document = parse_xml(source)
+    document = parse_xml(f"<root>{'<keyword>X</keyword>' * 16}{'<body>' * 300}{'Y' * 100000}{'</body>' * 300}</root>")
     tracing.start()
     try:
         with pytest.raises(ValueError, match="repeat more than"):
