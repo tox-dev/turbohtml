@@ -5517,6 +5517,7 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         return;
     }
     case TH_TAG_HR:
+        ctx->interrupt_blank = ctx->line_has_content;
         md_block_line(ctx, 1);
         sbuf_puts(&ctx->out, "---");
         ctx->line_has_content = 1;

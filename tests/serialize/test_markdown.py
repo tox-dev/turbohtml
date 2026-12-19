@@ -6147,3 +6147,16 @@ def test_prose_does_not_open_a_table(row: str) -> None:
     markdown = parse_fragment(html).to_markdown()
     assert markdown.endswith(f"\\{row}")
     assert "<code>a|b</code>" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<ul><li>Price<hr></li></ul>", id="tight-item"),
+        pytest.param("<p>Price</p><hr>", id="paragraph"),
+    ],
+)
+def test_rule_after_text_keeps_blank_line(html: str) -> None:
+    options = Markdown(document=Markdown.Document(block_spacing="single"))
+    markdown = parse(html).to_markdown(options)
+    assert "<hr />" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
