@@ -826,8 +826,8 @@ static int resolve_named_runs(micro_ctx *ctx, const th_node_attr *itemref) {
     }
     if (ctx->named_cache_len == ctx->named_cache_cap) {
         size_t capacity, bytes;
-        if (!th_grow_cap((size_t)ctx->named_cache_len + 1, (size_t)ctx->named_cache_cap, 8,
-                         sizeof(micro_named_cache), &capacity, &bytes)) {
+        if (!th_grow_cap((size_t)ctx->named_cache_len + 1, (size_t)ctx->named_cache_cap, 8, sizeof(micro_named_cache),
+                         &capacity, &bytes)) {
             goto done;
         }
         micro_named_cache *grown = PyMem_Realloc(ctx->named_cache, bytes);
