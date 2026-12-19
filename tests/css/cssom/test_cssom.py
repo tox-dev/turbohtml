@@ -2680,4 +2680,3 @@ def test_computed_style_nth_of_s_reuses_each_rule_position(work_steps: WorkSteps
 
     work_steps.assert_linear(build, (100, 400))
     assert build(4)() == ["red"] * 4
-

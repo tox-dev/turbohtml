@@ -2244,9 +2244,8 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
     if (simple->sub != NULL && !sel_matches_alts(node, simple->sub, simple->sub_count, ctx)) {
         return 0;
     }
-    sel_nth_memo *previous = ctx->nth_memo != NULL && ctx->nth_memo->capacity != 0
-                                 ? sel_nth_slot(ctx->nth_memo, simple)
-                                 : ctx->nth_memo;
+    sel_nth_memo *previous =
+        ctx->nth_memo != NULL && ctx->nth_memo->capacity != 0 ? sel_nth_slot(ctx->nth_memo, simple) : ctx->nth_memo;
     if (previous != NULL) {
         if (previous->node != NULL && previous->simple == simple &&
             (simple->sub == NULL || !sel_alts_write_scope(simple->sub, simple->sub_count) ||
