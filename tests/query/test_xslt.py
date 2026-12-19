@@ -10006,3 +10006,12 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+def test_default_namespace_lookup_does_not_rescan_sheet(work_steps: WorkSteps) -> None:
+    declarations = " ".join(f'xmlns:n{index}="urn:x"' for index in range(500))
+    body = '<xsl:template match="/"><xsl:for-each select="//a"><xsl:element name="b"/></xsl:for-each></xsl:template>'
+    convert = Transform(_sheet(body, method="xml", declare=declarations))
+    source = parse_xml(f"<r>{'<a/>' * 100}</r>")
+    assert convert(source) == "<b/>" * 100
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body, method="xml")), source), factor=2)
