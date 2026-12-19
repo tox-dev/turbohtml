@@ -1740,12 +1740,12 @@ static int concat_begin(F *folder, concat_run *run) {
     if (!concat_reserve(folder, run, operand->str_len)) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
         return 0;                                         /* GCOVR_EXCL_LINE */
     }
-    Py_ssize_t len = jm_str_decode(operand->str, operand->str_len, run->value);
+    Py_ssize_t len = jm_str_decode(operand->str, operand->str_len, run->value + run->len);
     if (len < 0) { /* an operand with an escape that has no value is left as written */
         run->open = 0;
         return 0;
     }
-    run->len = len;
+    run->len += len;
     run->started = 1;
     return 1;
 }
@@ -1896,6 +1896,29 @@ static void walk_plus_chain(F *folder, int32_t idx, int32_t depth, concat_run *r
     } else {
         walk(folder, child_a, depth + 1);
         concat_start(folder, run, child_a);
+    }
+    if (run->open && is_plus(folder, child_b) && (run->started || concat_begin(folder, run))) {
+        /* A nested right operand borrows the end of the outer buffer. Only a complete string sum can
+           join its parent: a partial prefix must stay inside its own parentheses. */
+        concat_run nested = {run->value, run->len, run->cap, 0, -1, -1, folder->prog->owned_count, 1, 0, -1};
+        note_depth(folder, depth + 1);
+        walk_plus_chain(folder, child_b, depth + 1, &nested);
+        run->value = nested.value;
+        run->cap = nested.cap;
+        if (nested.join == child_b) {
+            run->len = nested.len;
+            run->join = idx;
+            run->boundary = nested.boundary;
+        } else {
+            if (nested.join >= 0) {
+                nested.value += run->len;
+                nested.len -= run->len;
+                concat_commit(folder, &nested);
+            }
+            fold_arithmetic(folder, child_b);
+            run->open = 0;
+        }
+        return;
     }
     walk(folder, child_b, depth + 1);
     concat_join(folder, run, idx, child_b);

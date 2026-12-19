@@ -1937,6 +1937,22 @@ static int css_inside_style(const th_node *node) {
     return 0;
 }
 
+void handle_css_data_edit(HandleObject *handle, th_node *node, const Py_UCS4 *text, Py_ssize_t len) {
+    if (!handle->css_sheets_ready) {
+        return;
+    }
+    if (css_inside_style(node->parent)) {
+        handle_clear_css_cache(handle);
+    } else if (node->type == TH_NODE_TEXT && handle->css_computed != NULL) {
+        const Py_UCS4 *previous = th_node_realize_text(handle->tree, node);
+        if (previous == NULL && node->text_len > 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            css_free_computed(handle);                /* GCOVR_EXCL_LINE: allocation failure */
+        } else if (sel_text_state(previous, node->text_len) != sel_text_state(text, len)) {
+            css_free_computed(handle);
+        }
+    }
+}
+
 /* Called while each node is still where the edit finds it. Any edit can change a match, so the computed values always
    go; the compiled sheets depend only on the <style> elements and their text, so they go only when one is involved. */
 void handle_clear_css_edit(HandleObject *handle, const th_node *parent, th_node *const *nodes, Py_ssize_t count) {

@@ -924,6 +924,7 @@ void handle_clear_caches(HandleObject *handle);
    that involves no <style> element. */
 void handle_clear_css_cache(HandleObject *handle);
 void handle_clear_css_edit(HandleObject *handle, const th_node *parent, th_node *const *nodes, Py_ssize_t count);
+void handle_css_data_edit(HandleObject *handle, th_node *node, const Py_UCS4 *text, Py_ssize_t len);
 
 /* Drop a handle's cached selector index and id map after a structural mutation. Lives in
    element.c beside the mutation bindings; query/methods.c calls it from prune/remove/strip. The edit form is for a
