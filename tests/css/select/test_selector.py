@@ -5,7 +5,7 @@ import random
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs a fixed argv in a child interpreter
 import sys
 from functools import partial
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 import pytest
 
@@ -3112,6 +3112,26 @@ def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
 def test_query_closest_has_returns_shared_ancestor() -> None:
     document = parse("<div id=outer><p></p><p></p></div>")
     assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
+
+
+@pytest.mark.parametrize(
+    ("source", "depth", "clauses", "prefix"),
+    [
+        pytest.param("xml", 3000, 3000, "div", id="plain"),
+        pytest.param("html", 450, 20_000, "div:dir(ltr)", id="direction"),
+    ],
+)
+def test_element_closest_bounds_repeated_has_checks(
+    source: Literal["html", "xml"], depth: int, clauses: int, prefix: str
+) -> None:
+    document = (
+        parse("<div dir=ltr>" * depth)
+        if source == "html"
+        else parse_xml("<r>" + "<div>" * depth + "</div>" * depth + "</r>")
+    )
+    selector = prefix + ":has(> div)" * clauses + ":has(> absent)"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select("div")[-1].closest(selector)
 
 
 @pytest.mark.parametrize(

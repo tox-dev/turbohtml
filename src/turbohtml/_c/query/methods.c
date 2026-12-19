@@ -2693,27 +2693,27 @@ TH_NODE_API(, PyObject *, node_css_closest, (PyObject * self, PyObject *arg), (s
 /* The nearest inclusive ancestor of scope that matches a :dir() selector, under one context for the whole walk so
    the ancestors below a dir=auto element share its answers. The context binds a legend table on its first dir=auto
    read, unless a :disabled-family pseudo-class reads one from the start. */
-static TH_NOINLINE th_node *closest_sharing_dir(th_node *scope, const sel_compiled *compiled) {
+static TH_NOINLINE int closest_sharing_dir(th_node *scope, const sel_compiled *compiled, th_node **found) {
     sel_memo legend_memo = {0};
-    sel_ctx ctx = {compiled->tree,
-                   scope,
-                   compiled->quirks,
-                   NULL,
-                   NULL,
-                   NULL,
-                   NULL,
-                   compiled->reads_legend ? &legend_memo : NULL,
-                   NULL,
-                   &legend_memo};
-    th_node *found = NULL;
+    sel_sibling_memo siblings = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
+    sel_ctx ctx = {
+        compiled->tree, scope,          compiled->quirks, selector_uses_has_memo(compiled) ? &siblings.table : NULL,
+        NULL,           NULL,           &siblings,        compiled->reads_legend ? &legend_memo : NULL,
+        NULL,           &siblings.table};
     for (th_node *node = scope; node != NULL; node = node->parent) {
         if (node->type == TH_NODE_ELEMENT && selector_matches_c(node, compiled, &ctx)) {
-            found = node;
+            *found = node;
             break;
         }
     }
     sel_memo_free(&legend_memo);
-    return found;
+    sel_memo_free(&siblings.table);
+    if (siblings.table.failed) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        return -1;
+    }
+    return 0;
 }
 
 static CLOSEST_INLINE int node_css_closest_borrowed(PyObject *self, PyObject *arg, th_node **found) {
@@ -2737,13 +2737,22 @@ retry:;
         sel_deep_query deep;
         compiled = sel_deep_enter(compiled, &deep);
         if (compiled->reads_dir) {
-            *found = closest_sharing_dir(scope, compiled);
+            error = closest_sharing_dir(scope, compiled, found) < 0;
         } else {
             /* each ancestor's test reads the long values above it again */
-            sel_sibling_memo memo = {0};
-            sel_ctx ctx = {compiled->tree, scope, compiled->quirks,
-                           selector_uses_has_memo(compiled) ? &memo.table : NULL, NULL, NULL, &memo, &memo.table,
-                           NULL, &memo.table};
+            sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT,
+                                               .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
+                                               .work_limited = 1}};
+            sel_ctx ctx = {compiled->tree,
+                           scope,
+                           compiled->quirks,
+                           selector_uses_has_memo(compiled) ? &memo.table : NULL,
+                           NULL,
+                           NULL,
+                           &memo,
+                           &memo.table,
+                           NULL,
+                           &memo.table};
             for (th_node *node = scope; node != NULL; node = node->parent) {
                 if (node->type == TH_NODE_ELEMENT && selector_matches_c(node, compiled, &ctx)) {
                     *found = node;
@@ -2751,6 +2760,10 @@ retry:;
                 }
             }
             sel_memo_free(&memo.table);
+            if (memo.table.failed) {
+                PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+                error = 1;
+            }
         }
         if (sel_deep_leave(&deep)) {
             PyErr_SetString(PyExc_ValueError, "selector query exceeds walk allowance");
