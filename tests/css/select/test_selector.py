@@ -3067,3 +3067,63 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+@pytest.mark.parametrize("method", ["matches", "select"])
+def test_selector_bounds_repeated_sibling_checks(method: Literal["matches", "select"]) -> None:
+    count = 3000
+    document = parse_xml("<r><div/>" + "<span/>" * count + "</r>")
+    selector = "div" + ":has(~ span:last-child)" * count + ":has(~ absent)"
+    call = document.select("div")[0].matches if method == "matches" else document.select
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        call(selector)
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        pytest.param(":disabled", "input", id="disabled"),
+        pytest.param(":enabled", "missing", id="enabled"),
+        pytest.param(":read-only", "input", id="read-only"),
+        pytest.param(":read-write", "missing", id="read-write"),
+    ],
+)
+def test_query_closest_state_pseudo_has_legend_memo(selector: str, expected: str) -> None:
+    document = parse("<fieldset disabled><div><input></div></fieldset>")
+    assert list(Query(document.select("input")).closest(selector)) == document.select(expected)
+
+
+def test_query_closest_nth_child_reuses_positions(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"<div>{'<p><b></b></p>' * size}</div>").select("b")).closest, "p:nth-child(-n+3)"
+        ),
+        (250, 1000),
+    )
+
+
+def test_query_closest_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"{'<div>' * size}<span class=title></span>{'</div>' * size}").select("div")).closest,
+            "div:has(.title)",
+        ),
+        (100, 400),
+    )
+
+
+def test_query_filter_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"{'<div>' * size}<span class=title></span>{'</div>' * size}").select("div")).filter,
+            "div:has(.title)",
+        ),
+        (100, 400),
+    )
+
+
+def test_query_has_returns_matching_ancestors() -> None:
+    document = parse("<div id=outer><div id=inner><span class=title></span></div></div>")
+    assert [node.attrs["id"] for node in Query(document.select("div")).filter("div:has(.title)")] == ["outer", "inner"]
+    assert [node.attrs["id"] for node in Query(document.select("div")).closest("div:has(.title)")] == ["outer", "inner"]
+
