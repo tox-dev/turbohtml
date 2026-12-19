@@ -471,7 +471,43 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
-static inline void sbuf_put_html_pi(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
+/* In a text-only element, the tokenizer recognizes its end tag even inside comment or PI data. */
+static inline int ser_comment_as_text(const th_node *node) {
+    const th_node *parent = node->parent;
+    if (parent == NULL || parent->type != TH_NODE_ELEMENT || parent->ns != TH_NS_HTML) {
+        return 0;
+    }
+    uint16_t atom = parent->atom;
+    if (atom == TH_TAG_UNKNOWN) {
+        /* XML nodes carry their original name without an HTML tag atom. */
+        char name[sizeof("textarea") - 1];
+        if (parent->text_len > (Py_ssize_t)sizeof(name)) {
+            return 0;
+        }
+        for (Py_ssize_t index = 0; index < parent->text_len; index++) {
+            name[index] = (char)lower_ascii(parent->text[index]);
+        }
+        atom = th_tag_lookup(name, parent->text_len);
+    }
+    if (atom == TH_TAG_SCRIPT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA))) {
+        for (Py_ssize_t index = 1; index < node->text_len; index++) {
+            if (node->text[index - 1] == '<' && node->text[index] == '/') {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static inline void sbuf_put_html_pi(sbuf *out, const th_node *node) {
+    const Py_UCS4 *text = node->text;
+    Py_ssize_t len = node->text_len;
+    if (ser_comment_as_text(node)) {
+        sbuf_puts(out, "<?");
+        sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
+        sbuf_putc(out, '>');
+        return;
+    }
     if (ucs4_has_gt(text, len)) {
         sbuf_puts(out, "<!--?");
         sbuf_put_xml_comment(out, text, len);
@@ -533,7 +569,13 @@ static inline void sbuf_put_rawtext_node(sbuf *out, th_tree *tree, th_node *node
 }
 
 /* The HTML tokenizer also ends a comment at `-->` or `--!>`; parsed data does not hold these, DOM-built data can. */
-static inline void sbuf_put_comment(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
+static inline void sbuf_put_comment(sbuf *out, const th_node *node) {
+    const Py_UCS4 *text = node->text;
+    Py_ssize_t len = node->text_len;
+    if (ser_comment_as_text(node)) {
+        sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
+        return;
+    }
     sbuf_put_comment_start(out, text, len);
     Py_ssize_t start = 0;
     for (Py_ssize_t index = 1; index + 1 < len; index++) {
@@ -614,6 +656,33 @@ static inline int is_rawtext_element(const th_node *node, int scripting) {
     return node->ns == TH_NS_HTML && is_rawtext_tag(node->atom, node->tag_flags, scripting);
 }
 
+/* Foster parenting can place an HTML mglyph directly under a MathML text integration point. A nested form
+   ignored on reparse can also pop an SVG form and move later siblings into foreign content. */
+static inline int ser_writes_rawtext(const th_tree *tree, const th_node *node) {
+    if (!is_rawtext_element(node, tree->scripting)) {
+        return 0;
+    }
+    if (!th_tree_reparse_hazard(tree)) {
+        return 1;
+    }
+    int foreign_form = 0;
+    const th_node *up = node->parent;
+    for (int depth = 0; up != NULL && depth < TH_MAX_TREE_DEPTH; depth++, up = up->parent) {
+        TH_WORK_STEP();
+        if ((up->atom == TH_TAG_MGLYPH || up->atom == TH_TAG_MALIGNMARK) && up->ns == TH_NS_HTML &&
+            up->parent != NULL && up->parent->ns == TH_NS_MATHML && (up->parent->tag_flags & TH_TAG_SPECIAL)) {
+            return 0;
+        }
+        if (up->atom == TH_TAG_FORM) {
+            if (foreign_form && up->ns == TH_NS_HTML) {
+                return 0;
+            }
+            foreign_form = up->ns != TH_NS_HTML;
+        }
+    }
+    return 1;
+}
+
 /* A raw-text element's first child that is not text, or NULL: a parse gives such an element only text children, so
    anything else came from the DOM API. */
 static inline th_node *rawtext_markup_child(const th_node *node) {
@@ -635,6 +704,7 @@ void ser_put_rawtext_markup(sbuf *out, th_tree *tree, th_node *element, th_node 
 /* Write a doctype in HTML syntax with the public and system identifiers that choose the document mode, or the
    shortest malformed spelling that keeps a forced quirks mode; an identifier HTML cannot spell is left out. */
 void ser_put_html_doctype(sbuf *out, th_tree *tree, th_node *node);
+int ser_reparses_quirks(th_tree *tree, th_node *root);
 
 /* Whether a reparse closes node where the tree does once its end tag is left out: the WHATWG optional-tag rule on the
    tree as it stands, for the minifier and for the lossless serializer. formatting_depth counts the formatting elements
@@ -1715,6 +1785,8 @@ static inline Py_ssize_t ser_clone_attrs_cost(th_tree *tree, const th_node *node
     }
     return cost;
 }
+
+int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target);
 
 /* Whether the XML output leaves an attribute out: a name XML cannot hold, a namespace binding that would not reparse,
    or a name whose prefix nothing binds. */

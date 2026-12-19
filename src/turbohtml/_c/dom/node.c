@@ -2626,6 +2626,11 @@ static unsigned renest_flags(const th_node *node) {
 /* Whether a subtree holds a start tag that would close an element above it, with no scope boundary in between. armed
    holds the families with such an element open above node. */
 static int renest_subtree(const th_node *node, unsigned armed) {
+    if (node->type == TH_NODE_ELEMENT &&
+        ((node->atom == TH_TAG_FORM && node->ns != TH_NS_HTML) ||
+         (node->ns == TH_NS_HTML && (node->atom == TH_TAG_MGLYPH || node->atom == TH_TAG_MALIGNMARK)))) {
+        return 1;
+    }
     unsigned flags = node->type == TH_NODE_ELEMENT ? renest_flags(node) : 0;
     if (armed & (flags >> RENEST_FAMILIES) & RENEST_ALL) {
         return 1;
@@ -2744,10 +2749,13 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
     const th_noscript_span *unstable = first_unstable(&track);
     PyObject *result;
     /* a node the cap moved has no minified form that reparses to the same tree, so the markup comes back as written */
-    if ((unstable != NULL && !unstable->cut) || th_tree_depth_capped(tree)) {
+    if ((unstable != NULL && (!unstable->cut || !cursor_reaches_root(unstable->node, th_tree_document(tree)))) ||
+        th_tree_depth_capped(tree)) {
         result = Py_NewRef(html);
     } else {
-        th_minify_source source = {track.spans, track.count};
+        /* An explicit body keeps a frameset copied in the tail from replacing the body on reparse. */
+        const th_node *body = unstable != NULL && track.has_frameset ? unstable->body : NULL;
+        th_minify_source source = {track.spans, track.count, body};
         minify_opts.source = track.count > 0 ? &source : NULL; /* with no noscript, the walk skips the source checks */
         th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0};
         Py_ssize_t out_len;

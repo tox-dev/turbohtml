@@ -149,6 +149,7 @@ struct th_node {
     uint8_t c14n_default_ns : 2;
     /* On the sanitizer's private copy, an escaped wrapper whose contents need no further policy checks. */
     uint8_t deferred_escape : 1;
+    uint8_t option_copy : 1;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
        slots, values included, rather than copy them. A value is never written in place, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */
@@ -1169,6 +1170,8 @@ typedef struct {
     int frameset_ok;
     int mode;
     Py_ssize_t frameset_span; /* the first span whose content cleared frameset-ok, -1 for none */
+    int has_frameset;
+    int noscript_option;
     int failed;
 } th_noscript_track;
 
@@ -1182,6 +1185,7 @@ void th_noscript_track_free(th_noscript_track *track);
 typedef struct {
     const th_noscript_span *spans;
     Py_ssize_t span_count;
+    const th_node *keep_body;
 } th_minify_source;
 
 /* The minification transforms serialize(minify=...) toggles, each round-trip safe

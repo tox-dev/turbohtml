@@ -5,8 +5,21 @@ from typing import Final
 
 import pytest
 
-from turbohtml import CData, Comment, Document, Element, Html, Indent, Minify, ShadowRoot, Text, parse, parse_fragment
-from turbohtml.clean import CSSMinify, JSMinify
+from turbohtml import (
+    CData,
+    Comment,
+    Document,
+    Element,
+    Html,
+    Indent,
+    Minify,
+    ShadowRoot,
+    Text,
+    parse,
+    parse_fragment,
+    parse_xml,
+)
+from turbohtml.clean import CSSMinify, JSMinify, linkify, minify
 
 _RAW_TEXT_TAGS: Final[tuple[str, ...]] = ("script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext")
 
@@ -191,3 +204,39 @@ def test_rawtext_children_reparse_as_text() -> None:
     script: Final[Element | None] = parse_fragment(_mixed("script").html).find("script")
     assert script is not None
     assert [(type(child), child.text) for child in script.children] == [(Text, "a<<b>i&lt;</b><!--c-->")]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param("<!DOCTYPE html><math><mtext><table><mglyph><style><p><img src=x></style>", id="mglyph"),
+        pytest.param(
+            "<!DOCTYPE html><form><div></form><svg><form><foreignObject><form></form><style><img src=x></style>",
+            id="nested-form",
+        ),
+    ],
+)
+def test_rawtext_reparsed_in_foreign_content_stays_text(page: str) -> None:
+    document = parse(page, source_locations=True)
+    assert "&lt;img" in document.serialize()
+    assert not parse(document.serialize(Html(layout=Minify()))).select("img")
+    assert not parse(document.to_source()).select("img")
+    assert not parse(linkify(page)).select("img")
+    assert minify(page) == page
+
+
+@pytest.mark.parametrize(
+    "tag", ["title", "style", "textarea", "script", "noscript", "noembed", "iframe", "xmp", "noframes"]
+)
+@pytest.mark.parametrize("child", [pytest.param("<!--{}-->", id="comment"), pytest.param("<?pi {}?>", id="pi")])
+def test_xml_comment_cannot_close_html_text_parent(tag: str, child: str) -> None:
+    content = child.format(f"</{tag}><b>comment</b>")
+    document = parse_xml(f"<html><head><{tag}>Chapter{content}</{tag}></head><body/></html>")
+    assert not parse(document.serialize(), scripting=True).select("b")
+    assert not parse(document.to_source(), scripting=True).select("b")
+    assert not parse(document.serialize(Html(layout=Minify(strip_comments=False))), scripting=True).select("b")
+
+
+def test_xml_comment_in_ordinary_element_keeps_end_tag_text() -> None:
+    page = "<custom-tag><!--</custom-tag>--></custom-tag>"
+    assert parse_xml(page).serialize() == page
