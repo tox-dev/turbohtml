@@ -1186,6 +1186,20 @@ def test_lang_reads_a_subtree_an_extension_moved() -> None:
     assert document.xpath(expr, extensions={(None, "move"): move}) == "100/0/100"
 
 
+def test_extension_move_in_another_tree_invalidates_document_order() -> None:
+    document = parse_xml("<r><a/></r>")
+    other = parse_xml("<r><x/><b/></r>")
+    moved = cast("Element", other.xpath_one("//x"))
+    target = cast("Element", other.xpath_one("//b"))
+
+    def move(_context: SimpleNamespace) -> str:
+        target.append(moved)
+        return ""
+
+    assert document.xpath("concat(count(//a), move(), count(//a))", extensions={(None, "move"): move}) == "11"
+    assert other.xpath_one("//b/x") is moved
+
+
 def test_lang_reads_a_detached_subtree_an_extension_attached() -> None:
     document: Final[Document] = parse_xml(f"<r><a xml:lang='en'/><o>{'<x>' * 100}{'</x>' * 100}</o></r>")
     detached: Final[Element] = cast("Element", document.xpath_one("//o")).extract()
