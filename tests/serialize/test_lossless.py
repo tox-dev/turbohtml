@@ -532,3 +532,11 @@ def test_source_closes_foster_parented_mglyph() -> None:
     document = parse("<math><mtext><table><mglyph/></table></mtext></math>", source_locations=True)
     assert "<mglyph></mglyph>" in document.to_source()
     assert parse(document.to_source()).serialize() == parse(document.serialize()).serialize()
+
+
+@pytest.mark.parametrize("wrapper", ["noscript", "style", "textarea"])
+def test_source_rebuilds_tags_with_embedded_end_tags(wrapper: str) -> None:
+    document = parse(f'<p>Holiday</p><div><img alt="</{wrapper}><b>text</b>"></div>', source_locations=True)
+    document.select("div")[0].wrap(Element(wrapper))
+    expected = parse(document.serialize(), scripting=True).serialize()
+    assert parse(document.to_source(), scripting=True).serialize() == expected
