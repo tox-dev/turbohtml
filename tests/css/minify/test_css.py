@@ -317,6 +317,7 @@ def test_minify_css_interleaved_duplicate_shorthand_keeps_longhands() -> None:
         pytest.param("a{width:5000em}", "a{width:5e3em}", id="scientific-when-shorter"),
         pytest.param("a{z-index:1000}", "a{z-index:1000}", id="no-scientific-on-plain-int"),
         pytest.param("a{margin:1px 2px 1px 2px}", "a{margin:1px 2px}", id="collapse-mirrored-box"),
+        pytest.param("a{margin:] [ ]}", "a{margin:][]}", id="box-keeps-closing-bracket"),
         pytest.param(
             "a{margin-top:1px;margin-right:2px;margin-bottom:3px;margin-left:4px}",
             "a{margin:1px 2px 3px 4px}",

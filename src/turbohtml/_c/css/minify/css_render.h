@@ -530,7 +530,8 @@ static void css_handle_box(const css_buf *pool, comp_vec *comps) {
         return;
     }
     for (Py_ssize_t index = 0; index < count; index++) {
-        if (comps->items[index].kind == CK_FUNC) {
+        css_compkind kind = comps->items[index].kind;
+        if (kind != CK_IDENT && kind != CK_NUM && kind != CK_DIM && kind != CK_PCT) {
             return;
         }
     }
