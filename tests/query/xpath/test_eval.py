@@ -158,6 +158,15 @@ def test_fragment_predicates_index_each_tree(count: int) -> None:
     assert fragment.xpath("concat(count(//b[//b]), ' ', count(//b))") == f"{count} {count}"
 
 
+def test_positional_predicate_indexes_each_variable_tree() -> None:
+    document = parse_xml("<r><g><a/><b/></g><g><a/><b/></g></r>")
+    groups = document.select("g")
+    nodes = [group.select("b")[0] for group in groups]
+    for group in groups:
+        group.extract()
+    assert document.xpath("count($nodes[preceding-sibling::a[1]])", nodes=nodes) == 2
+
+
 def test_many_indexed_xpath_steps_do_not_scan_prior_steps() -> None:
     document = parse("<p>" * 500)
     split = f"//p[{' or '.join(['descendant::q'] * 100)}]"
