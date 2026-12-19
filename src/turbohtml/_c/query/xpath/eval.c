@@ -1696,7 +1696,6 @@ struct xp_caches {
     int counted_descendants;
     const xp_program *step_program;
     struct th_tree *step_tree;
-    const xp_namespaces *step_namespaces;
     uint64_t step_attr_version;
     uint64_t step_unlinks;
     step_match *step_matches;
@@ -3087,11 +3086,10 @@ static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step,
     }
     uint64_t unlinks = th_tree_unlinks();
     uint64_t attr_version = th_tree_attr_version(ctx->tree);
-    if (caches->step_tree != ctx->tree || caches->step_namespaces != ctx->namespaces ||
-        caches->step_unlinks != unlinks || caches->step_attr_version != attr_version) {
+    if (caches->step_tree != ctx->tree || caches->step_unlinks != unlinks ||
+        caches->step_attr_version != attr_version) {
         memset(caches->step_known, 0, (size_t)prog->count);
         caches->step_tree = ctx->tree;
-        caches->step_namespaces = ctx->namespaces;
         caches->step_unlinks = unlinks;
         caches->step_attr_version = attr_version;
     }
