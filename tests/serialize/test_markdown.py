@@ -6204,3 +6204,9 @@ def test_ordinary_link_when_autolink_cannot_hold_url(href: str) -> None:
 
 def test_autolink_accepts_scheme_punctuation() -> None:
     assert parse('<a href="a1+.-:x">a1+.-:x</a>').to_markdown() == "<a1+.-:x>"
+
+
+@pytest.mark.parametrize("separator", [pytest.param("&#13;", id="cr"), pytest.param("&#13;&#10;", id="crlf")])
+def test_markdown_code_line_endings(separator: str) -> None:
+    page = parse(f"<code>a{separator}# b</code><blockquote><pre>x{separator}y&#13;</pre></blockquote>")
+    assert page.to_markdown() == "`a # b`\n\n> ```\n> x\n> y\n> ```"
