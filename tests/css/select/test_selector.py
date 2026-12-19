@@ -2862,6 +2862,15 @@ def test_long_class_value_is_read_again_after_a_change() -> None:
     assert (before, len(document.select(".hit li"))) == (1, 0)
 
 
+def test_selector_after_editing_recreated_classes_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], list[Element]]:
+        document = parse(f'<p><b class="{_PAD}">x{"<p>x" * size}')
+        Query(document)("b").add_class("user")
+        return partial(document.select, ".ad, .ads, .banner, .promo, .user")
+
+    work_steps.assert_linear(build, (500, 4000))
+
+
 def _long_class_recreated(size: int) -> Document:
     return parse(f'<ul><li><u class="{"w " * size}">{"<li>v" * size}')
 
