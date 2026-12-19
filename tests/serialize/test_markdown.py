@@ -3652,6 +3652,12 @@ def test_converter_edge_skips_empty_text_nodes() -> None:
     assert document.to_markdown(Markdown(converters={"u": wrap("_")})) == "x _t_ y"
 
 
+def test_code_follows_converted_list() -> None:
+    page = parse("<blockquote><ul><li>item</li></ul></blockquote><pre>&lt;b&gt;</pre>")
+    options = Markdown(code=Markdown.Code(block_style="indented"), converters={"blockquote": lambda _e, text: text})
+    assert page.to_markdown(options) == "- item\n\n```\n<b>\n```"
+
+
 def test_converter_on_inline_root_owes_no_leading_space() -> None:
     span = parse("<p><span> hi </span></p>").find("span")
     assert span is not None

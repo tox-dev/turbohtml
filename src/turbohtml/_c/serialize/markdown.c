@@ -244,6 +244,9 @@ typedef struct {
     int inline_only;
     int deep_block_span;
     Py_UCS4 list_end_marker;
+    Py_ssize_t list_end;
+    Py_ssize_t list_end_prefix;
+    Py_ssize_t list_over;
     Py_ssize_t table_end;
     Py_ssize_t code_span_base;
     Py_ssize_t code_span_count;
@@ -3711,6 +3714,9 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .inline_only = ctx->inline_only,
         .deep_block_span = ctx->deep_block_span,
         .list_end_marker = ctx->list_end_marker,
+        .list_end = ctx->list_end,
+        .list_end_prefix = ctx->list_end_prefix,
+        .list_over = ctx->list_over,
         .table_end = ctx->table_end,
         .code_span_base = ctx->code_span_base,
         .code_span_count = ctx->code_span_count,
@@ -3738,6 +3744,9 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->inline_only = 0;
     ctx->deep_block_span = 0; /* it counts the markers above marker_base, and a run closing in here must not clear it */
     ctx->list_end_marker = 0;
+    ctx->list_end = 0;
+    ctx->list_end_prefix = 0;
+    ctx->list_over = 0;
     ctx->table_end = -1;
     ctx->converting = 1;
     return 1;
@@ -3833,6 +3842,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         end--;
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
+    Py_UCS4 list_marker = end == ctx->list_end ? ctx->list_end_marker : 0;
     PyObject *content = NULL;
     if (!(ctx->out.failed | ctx->prefix.failed)) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         content = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, data, end);
@@ -3862,6 +3872,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->inline_only = saved->inline_only;
     ctx->deep_block_span = saved->deep_block_span;
     ctx->list_end_marker = saved->list_end_marker;
+    ctx->list_end = saved->list_end;
+    ctx->list_end_prefix = saved->list_end_prefix;
+    ctx->list_over = saved->list_over;
     ctx->table_end = saved->table_end;
     /* the spans written in here hold offsets into the converter's own output, which it replaces */
     ctx->code_span_base = saved->code_span_base;
@@ -3909,6 +3922,11 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         if (table_ended) {
             ctx->table_end = ctx->out.len;
             ctx->table_prefix = ctx->prefix.len;
+        }
+        if (list_marker != 0) {
+            ctx->list_end_marker = list_marker;
+            ctx->list_end = ctx->list_over = ctx->out.len;
+            ctx->list_end_prefix = ctx->prefix.len;
         }
         if (table_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
             ctx->block_ended = 1;
