@@ -1154,6 +1154,7 @@ typedef struct {
     int frameset_ok;
     int mode;
     Py_ssize_t frameset_span; /* the first span whose content cleared frameset-ok, -1 for none */
+    int has_frameset;
     int failed;
 } th_noscript_track;
 
@@ -1167,6 +1168,7 @@ void th_noscript_track_free(th_noscript_track *track);
 typedef struct {
     const th_noscript_span *spans;
     Py_ssize_t span_count;
+    const th_node *keep_body;
 } th_minify_source;
 
 /* The minification transforms serialize(minify=...) toggles, each round-trip safe
