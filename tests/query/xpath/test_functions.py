@@ -2710,6 +2710,12 @@ def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> No
     assert peak < 500 << 20
 
 
+def test_regex_class_ranges_at_capacity() -> None:
+    document = parse_xml("<r/>")
+    assert document.xpath("matches('A', '[ACEGIKMOQSUWYace]')") is True
+    assert document.xpath("matches('B', '[ACEGIKMOQSUWYace]')") is False
+
+
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
     assert parse_xml("<r/>").xpath("matches($text, 'a')", text="a" * 22_000_000) is True
 

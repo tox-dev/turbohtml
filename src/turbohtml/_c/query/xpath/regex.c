@@ -1514,6 +1514,17 @@ static xr_program *xr_assemble(xr_parser *parser, int32_t root, int flags) {
         return NULL;                          /* GCOVR_EXCL_LINE */
     }
     memcpy(pattern, parser->pattern, (size_t)parser->len * sizeof(Py_UCS4));
+    if (parser->range_count == 0) {
+        PyMem_Free(parser->ranges);
+        parser->ranges = NULL;
+        parser->range_cap = 0;
+    } else if (parser->range_count < parser->range_cap) {
+        xr_range *ranges = PyMem_Realloc(parser->ranges, (size_t)parser->range_count * sizeof(xr_range));
+        if (ranges != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            parser->ranges = ranges;
+            parser->range_cap = parser->range_count;
+        }
+    }
     program->pattern = pattern;
     program->pattern_len = parser->len;
     program->flags = flags;
