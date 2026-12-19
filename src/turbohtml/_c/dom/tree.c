@@ -2106,6 +2106,19 @@ static th_node *node_clone(th_tree *tree, th_node *src, int with_attrs) {
 #define TH_CLONE_CHAR_ALLOWANCE 1048576
 #define TH_CLONE_CHARS_PER_NODE 16
 
+static th_node *clone_formatting_node(th_tree *tree, th_node *src, int with_attrs) {
+    th_node *node = node_clone(tree, src, with_attrs);
+    if (node != NULL && node->attr_count == 0) {
+        uint32_t origin = th_node_values_seq(src);
+        if ((src->tag_flags & TH_ELEM_IMPLIED) && !src->attr_values_shared && src->values_seq != 0) {
+            origin = src->values_seq - 1;
+        }
+        /* Reserve zero for implied nodes that have no formatting source. */
+        node->values_seq = origin + 1;
+    }
+    return node;
+}
+
 static TH_NOINLINE th_node *clone_formatting_counted(th_tree *tree, th_node *src, uint64_t chars) {
     uint64_t copied = tree->clone_attr_slots + (uint64_t)src->attr_count;
     uint64_t bound = TH_CLONE_ATTR_ALLOWANCE + TH_CLONE_ATTRS_PER_NODE * ((uint64_t)tree->node_seq + 1);
@@ -2115,7 +2128,7 @@ static TH_NOINLINE th_node *clone_formatting_counted(th_tree *tree, th_node *src
         tree->clone_attr_slots = (uint32_t)copied;
         tree->clone_attr_chars += chars;
     }
-    return node_clone(tree, src, with_attrs);
+    return clone_formatting_node(tree, src, with_attrs);
 }
 
 static inline th_node *clone_formatting(th_tree *tree, th_node *src) {
@@ -2128,7 +2141,7 @@ static inline th_node *clone_formatting(th_tree *tree, th_node *src) {
     if (TH_UNLIKELY(src->attr_count > TH_CLONE_ATTRS_PER_NODE || chars > TH_CLONE_CHARS_PER_NODE)) {
         return clone_formatting_counted(tree, src, chars);
     }
-    return node_clone(tree, src, 1);
+    return clone_formatting_node(tree, src, 1);
 }
 
 /* Does the element carry an attribute with this interned name? */

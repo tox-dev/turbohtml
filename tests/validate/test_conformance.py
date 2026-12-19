@@ -29,7 +29,18 @@ def test_conformance_checks_reopened_formatting_once() -> None:
     fonts = "".join(f"<font {obsolete} role=x id=a n={index}>" for index in range(16))
     report = check_html(f"<p>{fonts}{'<p>1' * 2_000}")
     assert report.valid is False
+    assert sum(message.code == "obsolete-element" for message in report.messages) == 16
     assert len(report.messages) < 400
+
+
+def test_conformance_checks_attributes_added_to_reopened_formatting() -> None:
+    document = parse("<p><font><p>x")
+    fonts = document.find_all("font")
+    assert len(fonts) == 2
+    fonts[1].attrs["role"] = "bogus"
+    report = check(document)
+    assert sum(message.code == "obsolete-element" for message in report.messages) == 2
+    assert sum(message.code == "aria-invalid-role" for message in report.messages) == 1
 
 
 def test_duplicate_id_message_quotes_at_most_eighty_characters() -> None:

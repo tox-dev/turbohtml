@@ -593,7 +593,13 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
         } else if (node->atom == TH_TAG_TITLE && subtree_has_text(ctx->tree, node)) {
             *has_title = 1;
         }
-        int first = th_clone_seen_add(&checked, th_node_values_seq(node));
+        uint32_t source_seq = node->seq;
+        if (node->attr_values_shared) {
+            source_seq = node->values_seq;
+        } else if ((node->tag_flags & TH_ELEM_IMPLIED) && node->attr_count == 0 && node->values_seq != 0) {
+            source_seq = node->values_seq - 1;
+        }
+        int first = th_clone_seen_add(&checked, source_seq);
         if (first < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             ctx->failed = 1; /* GCOVR_EXCL_LINE */
             break;           /* GCOVR_EXCL_LINE */
