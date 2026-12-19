@@ -6210,3 +6210,11 @@ def test_autolink_accepts_scheme_punctuation() -> None:
 def test_markdown_code_line_endings(separator: str) -> None:
     page = parse(f"<code>a{separator}# b</code><blockquote><pre>x{separator}y&#13;</pre></blockquote>")
     assert page.to_markdown() == "`a # b`\n\n> ```\n> x\n> y\n> ```"
+
+
+def test_deep_xml_inside_html_quote() -> None:
+    page = parse("<main></main>")
+    root = parse_xml(f"<blockquote>{'<u>' * 200000}x{'</u>' * 200000}</blockquote>").root
+    assert root is not None
+    page.select("main")[0].append(root)
+    assert page.to_markdown() == "> x"

@@ -4362,8 +4362,28 @@ static TH_NOINLINE th_node *md_list_first_item(th_node *list) {
    outside its own column. An item adds two levels and a block quote one; a child of a list that is not an item is
    indented by two more (md_list_child). Past TH_MAX_INDENT_LEVELS the prefix stops growing, so the outermost
    container that does not fit is written as one raw HTML block instead. */
-static int md_nesting_exceeds(th_node *parent, int in_list, int room) {
-    for (th_node *child = parent->first_child; child != NULL; child = child->next_sibling) {
+static int md_nesting_exceeds(md_ctx *ctx, th_node *parent, int in_list, int room) {
+    typedef struct {
+        int in_list;
+        int room;
+    } md_indent;
+    md_indent local[MD_INLINE_FRAMES];
+    md_indent *stack = local;
+    Py_ssize_t capacity = MD_INLINE_FRAMES;
+    Py_ssize_t depth = 0;
+    th_node *child = parent->first_child;
+    int exceeds = 0;
+    for (;;) {
+        while (child == NULL) {
+            if (depth == 0) {
+                goto done;
+            }
+            md_indent saved = stack[--depth];
+            in_list = saved.in_list;
+            room = saved.room;
+            child = parent->next_sibling;
+            parent = parent->parent;
+        }
         TH_WORK_STEP();
         int step = in_list ? 2 : 0;
         int child_in_list = 0;
@@ -4379,16 +4399,36 @@ static int md_nesting_exceeds(th_node *parent, int in_list, int room) {
                 child_in_list = in_list;
             }
         }
-        if (step > room || (child->first_child != NULL && md_nesting_exceeds(child, child_in_list, room - step))) {
-            return 1;
+        if (step > room) {
+            exceeds = 1;
+            break;
         }
+        if (child->first_child == NULL) {
+            child = child->next_sibling;
+            continue;
+        }
+        if (depth == capacity) {
+            int grown = md_grow_stack(ctx, (void **)&stack, &capacity, local, sizeof(md_indent));
+            if (grown < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                break;       /* GCOVR_EXCL_LINE: allocation failure */
+            }
+        }
+        stack[depth++] = (md_indent){in_list, room};
+        in_list = child_in_list;
+        room -= step;
+        parent = child;
+        child = child->first_child;
     }
-    return 0;
+done:
+    if (stack != local) {
+        PyMem_Free(stack);
+    }
+    return exceeds;
 }
 
 static void md_enter_list(md_ctx *ctx, th_node *node) {
     /* a top container that fits holds every container under it within the cap, so only the outermost one walks */
-    if (ctx->indent_levels == 0 && md_nesting_exceeds(node, 1, TH_MAX_INDENT_LEVELS)) {
+    if (ctx->indent_levels == 0 && md_nesting_exceeds(ctx, node, 1, TH_MAX_INDENT_LEVELS)) {
         md_block_line(ctx, 0);
         md_emit_raw_html(ctx, node);
         return;
@@ -5583,7 +5623,7 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         md_enter_table(ctx, node);
         return;
     case TH_TAG_BLOCKQUOTE: {
-        if (ctx->indent_levels == 0 && md_nesting_exceeds(node, 0, TH_MAX_INDENT_LEVELS - 1)) {
+        if (ctx->indent_levels == 0 && md_nesting_exceeds(ctx, node, 0, TH_MAX_INDENT_LEVELS - 1)) {
             md_block_line(ctx, 0);
             md_emit_raw_html(ctx, node);
             return;
