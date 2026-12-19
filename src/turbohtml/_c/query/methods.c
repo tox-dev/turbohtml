@@ -2634,7 +2634,7 @@ retry:;
         /* matches() scopes :scope to the node being tested */
         if (node->type == TH_NODE_ELEMENT) {
             matched = sel_climbs_deep(compiled) ? selector_matches_deep(node, compiled, node)
-                                                 : selector_matches(node, compiled, node, NULL);
+                                                : selector_matches(node, compiled, node, NULL);
         }
         error = matched < 0;
     }

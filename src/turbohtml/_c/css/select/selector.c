@@ -3099,7 +3099,7 @@ enum sel_status {
 #define SEL_SIBLING_MEMO_MIN_RUN 32
 
 static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compound, th_node *anchor,
-                                         sel_deep_memo *memo) {
+                                        sel_deep_memo *memo) {
     /* an explicit :scope in the leftmost compound already matched the anchor (the
        scope was rebound to it), so it pins the compound to the anchor: :has(:scope >
        p) equals :has(> p), and the leading combinator adds nothing (issue #431) */
@@ -3117,8 +3117,8 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
              prev = sel_prev_element(prev)) {
             TH_WORK_STEP();
             if (memo != NULL && memo->allowance-- == 0) { /* GCOVR_EXCL_BR_LINE: compound budget stops first */
-                memo->over = 1;                          /* GCOVR_EXCL_LINE: compound budget stops first */
-                break;                                   /* GCOVR_EXCL_LINE: compound budget stops first */
+                memo->over = 1;                           /* GCOVR_EXCL_LINE: compound budget stops first */
+                break;                                    /* GCOVR_EXCL_LINE: compound budget stops first */
             }
             if (prev == anchor) {
                 return SEL_MATCHES;
@@ -3131,8 +3131,8 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
              ancestor = ancestor->parent) {
             TH_WORK_STEP();
             if (memo != NULL && memo->allowance-- == 0) { /* GCOVR_EXCL_BR_LINE: compound budget stops first */
-                memo->over = 1;                          /* GCOVR_EXCL_LINE: compound budget stops first */
-                break;                                   /* GCOVR_EXCL_LINE: compound budget stops first */
+                memo->over = 1;                           /* GCOVR_EXCL_LINE: compound budget stops first */
+                break;                                    /* GCOVR_EXCL_LINE: compound budget stops first */
             }
             if (ancestor == anchor) {
                 return SEL_MATCHES;
@@ -5760,9 +5760,9 @@ TH_NOINLINE void sel_deep_memo_free(sel_deep_memo *memo) {
 #define SEL_DEEP_MEMO_LIMIT ((size_t)256 << 20)
 
 TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *deep) {
-    deep->memo = (sel_deep_memo){
-        .limit = SEL_DEEP_MEMO_LIMIT, .failed = th_tree_seq_wrapped(compiled->tree),
-        .allowance = ((size_t)1 << 23) + (size_t)th_tree_node_count(compiled->tree) * 64};
+    deep->memo = (sel_deep_memo){.limit = SEL_DEEP_MEMO_LIMIT,
+                                 .failed = th_tree_seq_wrapped(compiled->tree),
+                                 .allowance = ((size_t)1 << 23) + (size_t)th_tree_node_count(compiled->tree) * 64};
     deep->simple = (sel_simple){.kind = ':',
                                 .pseudo = compiled->climbs == SEL_CLIMBS_LISTS ? PSEUDO_DEEP_LISTS : PSEUDO_DEEP,
                                 .sub = compiled->alts,
