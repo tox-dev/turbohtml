@@ -1191,7 +1191,9 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
         int walked_from = 0; /* the compounds left of this one are tested along a walk */
         for (int index = 0; index < complex->count; index++) {
             if (relative && index > 0 &&
-                (complex->compounds[index].combinator == ' ' || complex->compounds[index].combinator == '>')) {
+                (complex->compounds[0].combinator == ' ' || complex->compounds[0].combinator == '>') &&
+                (complex->compounds[index].combinator == ' ' || complex->compounds[index].combinator == '>') &&
+                (complex->compounds[0].combinator == ' ' || complex->compounds[index].combinator == ' ')) {
                 return 2;
             }
             if (complex->compounds[index].combinator == ' ' && (index > 0 || relative)) {
@@ -3126,13 +3128,14 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
         }
         return SEL_FAILS_LOCALLY;
     default: /* descendant */
-        for (th_node *ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
+        /* The subtree walk only supplies descendants of the anchor. */
+        for (th_node *ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) { /* GCOVR_EXCL_BR_LINE */
             TH_WORK_STEP();
             if (ancestor == anchor) {
                 return SEL_MATCHES;
             }
         }
-        return SEL_FAILS_LOCALLY;
+        return SEL_FAILS_LOCALLY; /* GCOVR_EXCL_LINE */
     }
 }
 
