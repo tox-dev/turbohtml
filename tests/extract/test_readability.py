@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from work_steps import WorkSteps
+
 import pytest
 
 from turbohtml import Article, Document, Element, Text, parse, parse_fragment
@@ -729,3 +731,14 @@ def test_short_item_does_not_fall_back_to_parent_body() -> None:
     item = parse("<li><p>Twenty-five letters long." * 40).select("li")[0]
     assert item.main_content() is None
     assert item.main_text() == ""
+
+
+def test_nested_pre_text_counted_once(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda n: parse(f"{'<pre>' * n}<p><a>{'<p>x' * n}").main_content, (80, 320)
+    )
+
+
+def test_nested_pre_scores_include_descendant_commas() -> None:
+    page = parse(f"<article><pre><pre>{_PROSE}</pre></pre></article><div><p>{_SHORT_PROSE}</p></div>")
+    assert page.main_text() == _PROSE
