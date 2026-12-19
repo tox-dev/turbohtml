@@ -4346,6 +4346,20 @@ def test_nested_predicates_find_pinned_nodes_in_linear_time(work_steps: WorkStep
     work_steps.assert_within(build(1200, 10), build(1200, 0), factor=1.5)
 
 
+def test_nested_callbacks_release_a_finished_node_set() -> None:
+    calls: list[int] = []
+
+    def callback(_context: SimpleNamespace) -> bool:
+        calls.append(1)
+        return True
+
+    expression = f"{'self::node()[' * 12}concat(//li, ext()) != '' and ext(){']' * 12}"
+    assert (
+        parse_xml("<r><li>a</li></r>").xpath(f"boolean(/r[{expression}])", extensions={(None, "ext"): callback}) is True
+    )
+    assert len(calls) == 2
+
+
 def test_nested_existence_path_shares_sibling_walks(work_steps: WorkSteps) -> None:
     expression = "//div[.//h2/following-sibling::table]"
 
