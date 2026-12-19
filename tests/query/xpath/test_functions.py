@@ -2742,6 +2742,10 @@ def test_regex_program_cache_handles_colliding_patterns() -> None:
     assert parse_xml("<r/>").xpath(expression) == "false" * 65
 
 
+def test_regex_program_cache_handles_colliding_flags() -> None:
+    assert parse_xml("<r/>").xpath("concat(matches('A', 'a', 'i'), matches('A', 'z'))") == "truefalse"
+
+
 @pytest.mark.parametrize(
     ("call", "values"),
     [
@@ -2763,6 +2767,17 @@ def test_regex_replacement_skips_large_cache_values() -> None:
     ) == (replacement * 2)
 
 
+def test_regex_replacement_skips_large_output_cache_values() -> None:
+    value = "a" * 16385
+    anchor = parse_xml(f'<r x="{value}"/>').select("r")[0]
+    assert anchor.xpath("concat(replace(@x, 'a', 'a'), replace(@x, 'a', 'a'))") == value * 2
+
+
+def test_regex_replacement_caches_empty_output() -> None:
+    anchor = parse_xml('<r x="a"/>').select("r")[0]
+    assert not anchor.xpath("concat(replace(@x, 'a', ''), replace(@x, 'a', ''))")
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
@@ -2774,6 +2789,7 @@ def test_regex_replacement_skips_large_cache_values() -> None:
             "ahahbabaahah",
             id="replacement-hash-collision",
         ),
+        pytest.param("concat(replace(@x, 'a', 'a'), replace(@x, 'a', 'cv'))", "aacvcv", id="replacement-length"),
     ],
 )
 def test_regex_replacement_cache_keeps_call_semantics(expression: str, expected: str) -> None:

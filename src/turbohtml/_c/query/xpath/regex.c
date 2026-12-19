@@ -368,8 +368,8 @@ static int32_t xr_unsupported(const char *construct, const char *remedy) {
 }
 
 static int32_t xr_node_new(xr_parser *parser, int kind) {
-    if (xr_compile_charge(parser->budget, parser->allowance) < 0) {
-        return -1;
+    if (xr_compile_charge(parser->budget, parser->allowance) < 0) { /* GCOVR_EXCL_BR_LINE: 10m-step limit */
+        return -1;                                                  /* GCOVR_EXCL_LINE: 10m-step limit */
     }
     /* GCOVR_EXCL_BR_START: allocation failure */
     if (xr_grow((void **)&parser->nodes, &parser->node_cap, parser->node_count + 1, sizeof(xr_node)) < 0) {
@@ -2435,8 +2435,9 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
         if (verdict->program == program && verdict->source == shared && verdict->replacement_len == replacement_len &&
             verdict->xpath_syntax == xpath_syntax && verdict->first_only == first_only &&
             memcmp(verdict->replacement, replacement, (size_t)replacement_len * sizeof(Py_UCS4)) == 0) {
-            if (verdict->output_len > text_len && verdict->output_len - text_len > XR_MAX_GROWTH - cache->grown) {
-                return xr_overgrown();
+            if (verdict->output_len > text_len &&
+                verdict->output_len - text_len > XR_MAX_GROWTH - cache->grown) { /* GCOVR_EXCL_BR_LINE: 16m growth */
+                return xr_overgrown();                                           /* GCOVR_EXCL_LINE: 16m growth */
             }
             Py_UCS4 *copy = PyMem_Malloc((size_t)(verdict->output_len > 0 ? verdict->output_len : 1) * sizeof(Py_UCS4));
             if (copy == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -2472,8 +2473,11 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
             rc = found;
             break;
         }
-        if (xr_append(&buffer, text + last, spans[0] - last) < 0 ||
-            xr_expand(cache, &buffer, &template, text, spans) < 0) {
+        if (xr_append(&buffer, text + last, spans[0] - last) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            rc = -1;                                                /* GCOVR_EXCL_LINE: allocation failure */
+            break;                                                  /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        if (xr_expand(cache, &buffer, &template, text, spans) < 0) {
             rc = -1;
             break;
         }
