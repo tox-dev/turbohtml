@@ -237,6 +237,7 @@ typedef struct {
     int drop_space;
     int pending_loose;
     int suppress_break;
+    int interrupt_blank;
     int tight;
     int list_depth;
     int g_bold;
@@ -615,7 +616,9 @@ static int md_line_opens_html(md_ctx *ctx) {
     if (scan == name || (data[scan] != ' ' && data[scan] != '>')) {
         return MD_HTML_LINE_NONE;
     }
-    if (ser_value_iequals(&data[name], scan - name, "table") || ser_value_iequals(&data[name], scan - name, "ol")) {
+    if (ser_value_iequals(&data[name], scan - name, "table") || ser_value_iequals(&data[name], scan - name, "ol") ||
+        ser_value_iequals(&data[name], scan - name, "ul") || ser_value_iequals(&data[name], scan - name, "menu") ||
+        ser_value_iequals(&data[name], scan - name, "blockquote")) {
         return MD_HTML_LINE_BLOCK;
     }
     int quoted = 0;
@@ -3704,6 +3707,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .drop_space = ctx->drop_space,
         .pending_loose = ctx->pending_loose,
         .suppress_break = ctx->suppress_break,
+        .interrupt_blank = ctx->interrupt_blank,
         .tight = ctx->tight,
         .list_depth = ctx->list_depth,
         .g_bold = ctx->g_bold,
@@ -3731,6 +3735,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->drop_space = 1;
     ctx->pending_loose = 0;
     ctx->suppress_break = 0;
+    ctx->interrupt_blank = 0;
     ctx->tight = 0;
     ctx->list_depth = 0;
     ctx->g_bold = 0;
@@ -3833,6 +3838,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         end--;
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
+    int raw_ended = md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK;
     PyObject *content = NULL;
     if (!(ctx->out.failed | ctx->prefix.failed)) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         content = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, data, end);
@@ -3855,6 +3861,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->drop_space = saved->drop_space;
     ctx->pending_loose = saved->pending_loose;
     ctx->suppress_break = saved->suppress_break;
+    ctx->interrupt_blank = saved->interrupt_blank;
     ctx->tight = saved->tight;
     ctx->list_depth = saved->list_depth;
     ctx->g_bold = saved->g_bold;
@@ -3910,7 +3917,10 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->table_end = ctx->out.len;
             ctx->table_prefix = ctx->prefix.len;
         }
-        if (table_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
+        if (raw_ended) {
+            ctx->interrupt_blank = 1;
+        }
+        if (raw_ended || table_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
             ctx->block_ended = 1;
         }
     }

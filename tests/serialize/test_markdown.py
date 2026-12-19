@@ -1801,6 +1801,31 @@ def test_ordered_list_ordinals(html: str, expected: str) -> None:
     assert md(html) == expected
 
 
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param(f"{'<ul><li>' * 9}x{'</li></ul>' * 9}", id="ul"),
+        pytest.param(f"{'<menu><li>' * 9}x{'</li></menu>' * 9}", id="menu"),
+        pytest.param(f"{'<blockquote>' * 18}x{'</blockquote>' * 18}", id="quote"),
+    ],
+)
+def test_deep_raw_container_ends_before_text(markup: str) -> None:
+    markdown = parse(f"{markup}<ul><li>&lt;i&gt;</li></ul>").to_markdown()
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_suffix_after_raw_list() -> None:
+    nested = f"{'<ol><li>' * 9}x{'</li></ol>' * 9}"
+    markdown = parse(f"<i>x{nested}</i>&lt;i&gt;").to_markdown(Markdown(converters={"i": wrap("_")}))
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_returns_a_raw_list() -> None:
+    page = parse("<p><u>items</u>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: f"<ul><li>{text}</li></ul>"}))
+    assert markdown == "<ul><li>items</li></ul>\n\n\\<i>"
+
+
 def test_ordered_list_carriage_return_stays_inside_html_block() -> None:
     root: Final[Element] = Element("ol", {"reversed": ""}, [Element("li", children=[Text("a\rb")])])
     assert root.to_markdown() == '<ol reversed=""><li>a&#13;b</li></ol>'
