@@ -2080,7 +2080,7 @@ static th_node *node_clone(th_tree *tree, th_node *src, int with_attrs) {
 
 static th_node *clone_formatting_node(th_tree *tree, th_node *src, int with_attrs) {
     th_node *node = node_clone(tree, src, with_attrs);
-    if (node != NULL && node->attr_count == 0) {
+    if (node != NULL /* GCOVR_EXCL_BR_LINE: allocation failure */ && node->attr_count == 0) {
         uint32_t origin = th_node_values_seq(src);
         if ((src->tag_flags & TH_ELEM_IMPLIED) && !src->attr_values_shared && src->values_seq != 0) {
             origin = src->values_seq - 1;
@@ -2095,7 +2095,10 @@ static TH_NOINLINE th_node *clone_formatting_counted(th_tree *tree, th_node *src
     uint64_t copied = tree->clone_attr_slots + (uint64_t)src->attr_count;
     uint64_t bound = TH_CLONE_ATTR_ALLOWANCE + TH_CLONE_ATTRS_PER_NODE * ((uint64_t)tree->node_seq + 1);
     uint64_t char_bound = TH_CLONE_CHAR_ALLOWANCE + TH_CLONE_CHARS_PER_NODE * ((uint64_t)tree->node_seq + 1);
-    int with_attrs = copied <= bound && copied <= UINT32_MAX && chars <= char_bound - tree->clone_attr_chars;
+    int with_attrs = copied <= bound && chars <= char_bound - tree->clone_attr_chars;
+    if (with_attrs && copied > UINT32_MAX) { /* GCOVR_EXCL_BR_LINE: needs billions of cloned attributes */
+        with_attrs = 0;                      /* GCOVR_EXCL_LINE */
+    }
     if (with_attrs) {
         tree->clone_attr_slots = (uint32_t)copied;
         tree->clone_attr_chars += chars;
