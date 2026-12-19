@@ -10006,3 +10006,47 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+def test_transform_source_prefix_lookup_scales_with_prefixes_and_depth(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+            '<xsl:template match="@p:id">x</xsl:template><xsl:template match="@*"/>',
+            declare='xmlns:p="urn:x"',
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        declarations = " ".join(f'xmlns:q{index}="urn:x"' for index in range(size))
+        leaves = "".join(f'<leaf q{index}:id="1"/>' for index in range(size))
+        return partial(sheet, parse_xml(f"<root {declarations}>{'<n>' * size}{leaves}{'</n>' * size}</root>"))
+
+    assert build(100)() == "x" * 100
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
+    source = (
+        f'<r xmlns:p="urn:a" p:name="outer"><n xmlns:p="urn:b">{"<n>" * 200}<i p:name="inner"/>{"</n>" * 200}'
+        '</n><i p:name="outer"/></r>'
+    )
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@q:name">matched</xsl:template><xsl:template match="@*"/>'
+    )
+    assert Transform(_sheet(body, declare='xmlns:q="urn:b"'))(parse_xml(source)) == "matched"
+
+
+def test_nested_prefix_restoration_keeps_inner_and_outer_attribute_patterns() -> None:
+    nested = "".join(f'<n xmlns:p="urn:{index}">' for index in range(20))
+    source = (
+        f'<r xmlns:p="urn:a">{nested}{"<m>" * 200}<i p:name="inner"/>{"</m>" * 200}{"</n>" * 20}<i p:name="outer"/></r>'
+    )
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@q:name">inner</xsl:template>'
+        '<xsl:template match="@s:name">outer</xsl:template><xsl:template match="@*"/>'
+    )
+    sheet = _sheet(body, declare='xmlns:q="urn:19" xmlns:s="urn:a"')
+    assert Transform(sheet)(parse_xml(source)) == "innerouter"
