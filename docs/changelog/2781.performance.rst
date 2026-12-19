@@ -1,0 +1,1 @@
+XML Schema validation now parses date, time and duration bounds once when the schema compiles.

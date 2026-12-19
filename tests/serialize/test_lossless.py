@@ -499,3 +499,81 @@ def test_incremental_parser_round_trip_is_byte_identical(chunks: list[str]) -> N
     for chunk in chunks:
         parser.feed(chunk)
     assert parser.close().to_source() == "".join(chunks).replace("\r\n", "\n")
+
+
+def test_source_closes_foster_parented_plaintext_before_table() -> None:
+    page = '<a href="/">About</a><table><!--</noscript><b>comment</b>--><noscript><plaintext>'
+    document = parse(page, source_locations=True)
+    document.select("a")[0].attrs["rel"] = "nofollow"
+    expected = parse(document.serialize(), scripting=True).serialize()
+    assert parse(document.to_source(), scripting=True).serialize() == expected
+
+
+def test_source_keeps_paragraph_end_after_doctype_removal() -> None:
+    document = parse("<!DOCTYPE html><p>one<table></table>two", source_locations=True)
+    document.children[0].decompose()
+    assert parse(document.to_source()).serialize() == document.serialize()
+
+
+def test_source_keeps_paragraph_end_in_subtree_without_doctype() -> None:
+    document = parse("<!DOCTYPE html><div><p>one<table></table>two</div>", source_locations=True)
+    assert document.select("div")[0].to_source() == "<div><p>one</p><table></table>two</div>"
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_source_closes_style_after_foreign_wrapper_removed(wrapper: str) -> None:
+    page = f"<{wrapper}><style/></{wrapper}><p title='</style><b>title text</b>'>Hello</p>"
+    document = parse(page, source_locations=True)
+    document.strip_tags(wrapper)
+    assert parse(document.to_source()).serialize() == parse(document.serialize()).serialize()
+
+
+def test_source_closes_foster_parented_mglyph() -> None:
+    document = parse("<math><mtext><table><mglyph/></table></mtext></math>", source_locations=True)
+    assert "<mglyph></mglyph>" in document.to_source()
+    assert parse(document.to_source()).serialize() == parse(document.serialize()).serialize()
+
+
+@pytest.mark.parametrize("wrapper", ["noscript", "style", "textarea"])
+def test_source_rebuilds_tags_with_embedded_end_tags(wrapper: str) -> None:
+    document = parse(f'<p>Holiday</p><div><img alt="</{wrapper}><b>text</b>"></div>', source_locations=True)
+    document.select("div")[0].wrap(Element(wrapper))
+    expected = parse(document.serialize(), scripting=True).serialize()
+    assert parse(document.to_source(), scripting=True).serialize() == expected
+
+
+@pytest.mark.parametrize("page", ["<svg/>", "<math/>", "<div/>", "<br/>"])
+def test_source_keeps_slash_in_html_context(page: str) -> None:
+    assert page in parse(page, source_locations=True).to_source()
+
+
+@pytest.mark.parametrize(
+    ("page", "tag", "expected"),
+    [
+        pytest.param("<svg><path/></svg>", "path", "<path></path>", id="svg"),
+        pytest.param("<div/>", "div", "<div/></div>", id="html"),
+    ],
+)
+def test_source_detached_self_closing_tag(page: str, tag: str, expected: str) -> None:
+    element = parse(page, source_locations=True).select(tag)[0]
+    element.extract()
+    assert element.to_source() == expected
+
+
+def test_source_closes_foreign_child_moved_to_integration_point() -> None:
+    document = parse("<svg><foreignObject></foreignObject><style/></svg>", source_locations=True)
+    document.select("foreignObject")[0].append(document.select("style")[0])
+    assert "<style></style>" in document.to_source()
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param('<svg><path title="</noscript><b>text</b>"/></svg>', id="foreign"),
+        pytest.param('<div>x</div title="</noscript><b>text</b>">', id="end-tag"),
+    ],
+)
+def test_source_rebuilds_moved_tags_inside_noscript(page: str) -> None:
+    document = parse(page, source_locations=True)
+    document.select("body")[0].children[0].wrap(Element("noscript"))
+    assert not parse(document.to_source(), scripting=True).select("b")

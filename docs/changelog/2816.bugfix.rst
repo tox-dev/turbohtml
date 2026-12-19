@@ -1,0 +1,1 @@
+Element-scoped XPath descendant tests now search the subtree before building a document index for repeated tests.

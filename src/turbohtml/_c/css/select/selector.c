@@ -1177,7 +1177,7 @@ static int sel_is_dir_pseudo(int pseudo) {
 
 static int sel_is_legend_pseudo(int pseudo) {
     return pseudo == PSEUDO_DISABLED || pseudo == PSEUDO_ENABLED || pseudo == PSEUDO_READ_ONLY ||
-           pseudo == PSEUDO_READ_WRITE;
+           pseudo == PSEUDO_READ_WRITE || pseudo == PSEUDO_DIR;
 }
 
 /* How far matching alts walks ancestors (sel_compiled.climbs). A walk comes from a descendant combinator between two
@@ -1219,6 +1219,7 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
 static int sel_alts_write_scope(const sel_complex *alts, int count) {
     for (int alt = 0; alt < count; alt++) {
         for (int index = 0; index < alts[alt].count; index++) {
+            TH_WORK_STEP();
             const sel_compound *compound = &alts[alt].compounds[index];
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
@@ -1357,9 +1358,12 @@ static int sel_compound_scope_confined(const sel_compound *compound) {
         }
         for (int alt = 0; alt < simple->sub_count; alt++) {
             const sel_complex *nested = &simple->sub[alt];
+            if (!sel_alts_write_scope(nested, 1)) {
+                continue;
+            }
             for (int index = 0; index < nested->count; index++) {
                 if ((index > 0 && nested->compounds[index].combinator != '+' &&
-                     nested->compounds[index].combinator != '~' && sel_alts_write_scope(nested, 1)) ||
+                     nested->compounds[index].combinator != '~') ||
                     !sel_compound_scope_confined(&nested->compounds[index])) {
                     return 0;
                 }
@@ -1631,10 +1635,9 @@ static int sel_alts_nest(sel_complex *alts, int count, int asked_again, int in_o
     return walks;
 }
 
-/* The C stack one compound of a chain may take in any matcher family: about three times the most measured with gcc
-       -O2 and LTO (a :has() sibling split, 0.33 KiB), leaving room for the frames of unoptimized and other compilers.
-     */
-enum { SEL_CHAIN_BYTES = 1024 };
+/* A sibling sweep in :has() holds about 2 KiB per level, other steps about 0.33 KiB. Reserve three times each
+   measurement for different compilers and unoptimized builds. */
+enum { SEL_CHAIN_BYTES = 1024, SEL_HAS_WEIGHT = 6 };
 
 #ifndef TH_STACK_FLOOR
 /* Where the platform reports no stack bounds, the room assumed left: a 512 KiB thread less the margin other stack
@@ -1642,9 +1645,7 @@ enum { SEL_CHAIN_BYTES = 1024 };
 enum { SEL_FALLBACK_STACK = 384 * 1024 };
 #endif
 
-/* The most compounds a match of alts recurses through. Each combinator step of the matcher goes one call deeper per
-   compound, and the list of a functional pseudo-class starts its own chain on top, so the chains add up along the
-   nesting. */
+/* Combinator steps and nested pseudo-classes share the same stack, so their costs add up along each chain. */
 static Py_ssize_t sel_alts_chain(const sel_complex *alts, int count) {
     Py_ssize_t longest = 0;
     for (int alt = 0; alt < count; alt++) {
@@ -1655,7 +1656,8 @@ static Py_ssize_t sel_alts_chain(const sel_complex *alts, int count) {
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
                 if (simple->kind == ':' && simple->sub != NULL) {
-                    const Py_ssize_t inner = sel_alts_chain(simple->sub, simple->sub_count);
+                    const Py_ssize_t inner = sel_alts_chain(simple->sub, simple->sub_count) +
+                                             (simple->pseudo == PSEUDO_HAS ? SEL_HAS_WEIGHT - 1 : 0);
                     nested = inner > nested ? inner : nested;
                 }
             }
@@ -1676,7 +1678,7 @@ TH_NOINLINE int sel_stack_check_chain(Py_ssize_t chain) {
         return 0;
     }
     PyErr_Format(PyExc_RecursionError,
-                 "the selector chains %zd compound selectors, more than the C stack this thread has left can match; "
+                 "matching this selector may need %zd KiB, more than this thread has left on the C stack; "
                  "split it, or run it on a thread with a larger stack",
                  chain);
     return -1;
@@ -1815,9 +1817,10 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->reads_legend = sel_alts_have_pseudo(compiled->alts, compiled->count, sel_is_legend_pseudo);
     compiled->reads_dir = sel_alts_have_pseudo(compiled->alts, compiled->count, sel_is_dir_pseudo);
     compiled->climbs = sel_alts_climb(compiled->alts, compiled->count, 0);
-    /* the parsed total bounds the chain, so the walk runs only for a selector long enough to reach the check */
-    compiled->chain =
-        parser.compounds > SEL_CHAIN_CHECK ? sel_alts_chain(compiled->alts, compiled->count) : parser.compounds;
+    /* Skip the walk when even an all-:has() chain would fit in the stack margin. */
+    compiled->chain = parser.compounds > SEL_CHAIN_CHECK / SEL_HAS_WEIGHT
+                          ? sel_alts_chain(compiled->alts, compiled->count)
+                          : parser.compounds;
     if (sel_alts_need_nest(compiled->alts, compiled->count)) {
         compiled->nests_has = sel_alts_nest_has(compiled->alts, compiled->count, 0);
         /* the clauses number on from a hash of the selector (sel_simple.nest), so those of selectors compiled apart,
@@ -2513,22 +2516,15 @@ static th_node *sel_form_owner(th_node *node) {
     return NULL;
 }
 
-/* The first submit control under root in tree order, or NULL. */
-static th_node *sel_first_submit(th_node *root) {
-    for (th_node *child = root->first_child; child != NULL; child = child->next_sibling) {
+/* The caller already found a submit control under root. Only earlier controls can displace it. */
+static th_node *sel_first_submit(th_node *root, th_node *submit) {
+    for (th_node *child = root->first_child; child != submit; child = preorder_next(child, root)) {
         TH_WORK_STEP();
-        if (child->type != TH_NODE_ELEMENT) {
-            continue;
-        }
-        if (sel_is_submit_control(child)) {
+        if (child->type == TH_NODE_ELEMENT && sel_is_submit_control(child)) {
             return child;
         }
-        th_node *deeper = sel_first_submit(child);
-        if (deeper != NULL) {
-            return deeper;
-        }
     }
-    return NULL;
+    return submit;
 }
 
 /* :default: a default-checked checkbox/radio, a default-selected option, or a
@@ -2552,11 +2548,11 @@ static int sel_is_default(th_node *node, sel_default_memo *memo) {
             return 1;
         }
         if (memo == NULL) {
-            return sel_first_submit(form) == node;
+            return sel_first_submit(form, node) == node;
         }
         if (memo->form != form) {
             memo->form = form;
-            memo->first = sel_first_submit(form);
+            memo->first = sel_first_submit(form, node);
         }
         return memo->first == node;
     }
@@ -2712,6 +2708,16 @@ static int sel_first_strong_dir(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
+/* Outside a stylesheet only :empty and :dir() observe text. Distinguish blank text from neutral text. */
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (!is_space(text[index])) {
+            return 1 + sel_first_strong_dir(text + index, len - index);
+        }
+    }
+    return 0;
+}
+
 /* Key a node's first strong direction in a sel_memo; no selector object shares either
    address. A memo bit holds two answers, so ltr and "none strong" add the none key, and
    write it before the rtl key every read starts from: a table that stops growing
@@ -2788,13 +2794,6 @@ static int sel_subtree_dir(th_tree *tree, th_node *root, sel_memo *memo) {
     }
 }
 
-/* The legend table of a context built without one: a single test (selector_matches,
-   rewrite rules) of a selector without a :disabled-family pseudo-class, or a driver that
-   needs no table of its own. Only this per-thread table outlives such a context, so the
-   matcher binds it on the first dir=auto read rather than every caller setting up and
-   freeing one; binding empties what the previous context left. */
-static _Thread_local sel_memo sel_single_test_memo;
-
 /* The direction a dir=auto element resolves to (HTML "the directionality of an
    element"): an input element resolves from its value attribute, every other element
    from its text content, ltr when none of it is strong. Every descendant without a dir of
@@ -2809,12 +2808,6 @@ static int sel_auto_dir(th_node *node, const sel_ctx *ctx) {
         return sel_first_strong_dir(value->value, value->value_len) == 2 ? 2 : 1;
     }
     sel_memo *memo = ctx->legend_memo;
-    if (memo == NULL) {
-        memo = &sel_single_test_memo;
-        sel_memo_free(memo);
-        /* every context is a writable local of its driver or of the matcher copying it */
-        ((sel_ctx *)ctx)->legend_memo = memo;
-    }
     int dir = sel_dir_memo_get(memo, node);
     if (dir < 0) {
         dir = sel_subtree_dir(ctx->tree, node, memo);
@@ -3408,12 +3401,17 @@ static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, i
     sel_memo_store(memo, key, node, node->seq, result);
 }
 
+/* Re-created formatting elements keep their shared sequence even after an edit gives each a distinct buffer. */
+static uint32_t sel_value_hash(const th_node *node, const Py_UCS4 *value) {
+    return node->attr_values_shared ? node->values_seq ^ (uint32_t)th_key_mix((uintptr_t)value) : node->seq;
+}
+
 int sel_value_memo_get(const sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int *out) {
-    return sel_memo_lookup(memo, key, value, th_node_values_seq(node), out);
+    return sel_memo_lookup(memo, key, value, sel_value_hash(node, value), out);
 }
 
 void sel_value_memo_put(sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int result) {
-    sel_memo_store(memo, key, value, th_node_values_seq(node), result);
+    sel_memo_store(memo, key, value, sel_value_hash(node, value), result);
 }
 
 void sel_memo_free(sel_memo *memo) {
@@ -5764,8 +5762,8 @@ TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *
 /* scope is the element :scope matches: the node the query was rooted at. A single
    test builds a throwaway context with no :has() memo (nothing to amortize over), but a
    selector that nests a :has() gets a sibling table, since each nested :has() repeats its
-   sibling walks at every level without one. A selector that reads a :disabled-family pseudo-class gets
-   a legend memo, since one :has() or sibling walk tests many controls under one fieldset.
+   sibling walks at every level without one. A :dir() or :disabled-family test can read the same subtree
+   or fieldset repeatedly, so it gets a legend memo.
    Both tables live for this one test, so scope is fixed for every fact they hold. */
 static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled *compiled, th_node *scope,
                                                sel_memo *value_memo) {

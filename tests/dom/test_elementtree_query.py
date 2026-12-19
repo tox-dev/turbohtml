@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
-from turbohtml import Document, etree, parse
+from turbohtml import Document, etree, parse, parse_xml
 from turbohtml.clean import Linkify, linkify_node
 from turbohtml.etree import (
     Element,
@@ -119,11 +119,23 @@ def test_element_tree_standalone_xpath_remembers_document(standalone_tree: Eleme
     child = standalone_tree[1]
 
     @document_context
-    def detach() -> tuple[ElementView, ElementView | None]:
+    def detach() -> tuple[ElementView | None, ElementView | None]:
         standalone_tree.remove(child)
         return child.getroottree().getroot(), child.find("//h1")
 
     assert detach() == (standalone_tree, standalone_tree[0])
+
+
+@document_context
+def test_element_tree_iter_after_dropping_root() -> None:
+    root = Element("a")
+    root.drop_tree()
+    tree = root.getroottree()
+    assert tree.getroot() is None
+    assert list(tree.iter()) == []
+    assert list(tree.iter("a")) == []
+    with pytest.raises(TypeError, match="tags must be strings"):
+        tree.iter(cast("str", [42]))
 
 
 @pytest.mark.parametrize("markup", [pytest.param("<b></b>", id="element"), pytest.param("", id="text-only")])
@@ -433,3 +445,35 @@ def test_element_tree_reads_every_position_in_linear_steps(work_steps: WorkSteps
         return lambda: [tree.index(tree[index]) for index in range(count)]
 
     work_steps.assert_linear(read_positions, (1_500, 6_000))
+
+
+@pytest.mark.parametrize("path", ["hr", "./hr", ".//hr", "*", "./*", ".//*", "hr[last()]"])
+def test_find_and_iterfind_match_findall(path: str) -> None:
+    root = fromstring("<div><hr><span><hr></span><hr></div>")
+    items = root.findall(path)
+    assert root.find(path) is items[0]
+    assert list(root.iterfind(path)) == items
+
+
+def test_find_and_remove_children_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], None]:
+        root = fromstring(f"<div>{'<hr>' * size}</div>")
+
+        def remove() -> None:
+            while (child := root.find("hr")) is not None:
+                root.remove(child)
+            assert len(root) == 0
+
+        return remove
+
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_find_handles_relative_steps_and_namespaces() -> None:
+    tree = fromstring("<div><p/></div>")
+    assert tree.find(".") is tree
+    assert tree[0].find("..") is tree
+    root = parse_xml('<r xmlns:x="urn:x"><x:a/><a/></r>').root
+    assert root is not None
+    view = etree.ElementView(root)
+    assert view.find("a") is view[1]

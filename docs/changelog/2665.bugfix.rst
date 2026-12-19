@@ -1,0 +1,1 @@
+XSLT variable references now read the active scope without copying every binding.

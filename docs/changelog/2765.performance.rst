@@ -1,0 +1,1 @@
+Limit names in CSS and XPath paths to 1,024 characters and use positional steps for longer names.

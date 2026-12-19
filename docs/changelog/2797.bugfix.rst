@@ -1,0 +1,2 @@
+``Node.encode()`` now rejects yen signs and overlines that would decode as ASCII under Shift_JIS or EUC-JP. The etree
+serializer writes character references for them.

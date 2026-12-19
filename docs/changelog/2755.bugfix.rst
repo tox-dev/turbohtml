@@ -1,0 +1,1 @@
+Strip chains of nested tags without moving a live iterator through the same subtree at each level.

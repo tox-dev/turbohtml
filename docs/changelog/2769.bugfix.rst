@@ -1,0 +1,1 @@
+XML Schema validation now rejects invalid dates in unions with inherited date bounds instead of reading past the value.

@@ -1,0 +1,1 @@
+``linkify_node()`` now skips text-only elements and configured exclusions at the root and in XML documents.

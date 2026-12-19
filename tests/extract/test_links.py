@@ -353,6 +353,11 @@ def test_meta_refresh_with_valueless_content_has_no_link() -> None:
         pytest.param("@import 'a.css'", ["a.css"], id="import-single"),
         pytest.param('@import "a.css"', ["a.css"], id="import-double"),
         pytest.param("@import url(a.css)", ["a.css"], id="import-url-form"),
+        pytest.param("<!--@import 'a.css'", ["a.css"], id="cdo-import"),
+        pytest.param(r"<!--u\72l(a)", ["a"], id="cdo-escaped-url"),
+        pytest.param("color:<!--url(a/*);background:url(b.png?*/url(c.png))", ["a/*"], id="cdo-url"),
+        pytest.param("-->url(a)", ["a"], id="cdc-url"),
+        pytest.param("<url(a)", ["a"], id="less-than-before-url"),
         pytest.param("@import ", [], id="import-no-target"),
         pytest.param("@import ''", [], id="import-empty-string"),
         pytest.param("@import 'unclosed", ["unclosed"], id="import-unclosed-string-runs-to-end"),
@@ -702,6 +707,11 @@ def test_srcset_with_a_trailing_comma_and_varied_whitespace() -> None:
         pytest.param("a.jpg -x, b.jpg 1x", ["b.jpg"], id="bare-sign-density"),
         pytest.param("a.jpg .x, b.jpg 1x", ["b.jpg"], id="bare-dot-density"),
         pytest.param("a.jpg -1x, b.jpg 1x", ["b.jpg"], id="negative-density"),
+        pytest.param("a.jpg -1e-400x, b.jpg -1E+400x", ["a.jpg"], id="density-underflow"),
+        pytest.param("a.jpg -2e-324x, b.jpg -3e-324x", ["a.jpg"], id="subnormal-rounding"),
+        pytest.param("a.jpg -0.1e-323x, b.jpg -1e1x", ["a.jpg"], id="fraction-underflow"),
+        pytest.param(f"a.jpg -1e-{'9' * 30}x, b.jpg -1e9999x", ["a.jpg"], id="large-exponents"),
+        pytest.param(f"a.jpg -2.{'0' * 752}1e-324x, b.jpg -3e-324x", ["a.jpg"], id="long-significand"),
         pytest.param("a.jpg +1x, b.jpg 1x", ["b.jpg"], id="signed-density"),
         pytest.param("a.jpg .5x, b.jpg -.5x", ["a.jpg"], id="density-without-integer-part"),
         pytest.param("a.jpg 5.x, b.jpg 1x", ["b.jpg"], id="density-without-fraction-digits"),
@@ -776,6 +786,26 @@ def test_style_element_text_is_scanned_as_css() -> None:
         ("style", None, "bg.png"),
         ("style", None, "theme.css"),
     ]
+
+
+def test_svg_style_single_text_url() -> None:
+    root = parse_fragment("<svg><style>p{fill:url(icon)}</style></svg>")
+    root.resolve_links(_RESOLVE_BASE)
+    assert [link.url for link in root.links()] == ["https://example.com/dir/icon"]
+
+
+def test_svg_style_url_spans_a_comment() -> None:
+    root = parse_fragment('<svg><style>@import "a<!---->/x.css";</style></svg>')
+    assert [link.url for link in root.links()] == ["a/x.css"]
+    root.resolve_links(_RESOLVE_BASE)
+    assert [link.url for link in root.links()] == ["https://example.com/dir/a/x.css"]
+    assert "<!---->" in root.inner_html
+
+
+def test_svg_style_rewrite_keeps_urls_on_either_side_of_comment() -> None:
+    root = parse_fragment("<svg><style>/*url(hidden)*/url(a)<!---->url(b)url(c)</style></svg>")
+    root.rewrite_links(lambda url: None if url == "c" else f"/path/{url}")
+    assert root.inner_html == "<svg><style>/*url(hidden)*/url(/path/a)<!---->url(/path/b)url(c)</style></svg>"
 
 
 def test_style_with_a_non_text_child_skips_it() -> None:
@@ -938,6 +968,11 @@ def test_meta_refresh_url_is_resolved() -> None:
 def test_meta_refresh_url_without_keyword_is_resolved() -> None:
     out = _resolved('<meta http-equiv="refresh" content="0;next.html">')
     assert out == '<meta http-equiv="refresh" content="0;https://example.com/dir/next.html">'
+
+
+def test_meta_refresh_resolved_host_keeps_its_encoded_quote() -> None:
+    html = '<meta http-equiv="refresh" content="0;url=\'http://a.example%27.b.example/\'">'
+    assert _resolved(html) == html
 
 
 def test_resolve_on_a_whole_document_returns_none() -> None:
@@ -1452,6 +1487,7 @@ def test_resolve_links_special_urls_match_whatwg(href: str, expected: str) -> No
         pytest.param("../a b", "https://example.com/a%20b", id="parent-relative-path"),
         pytest.param("//h/a b", "https://h/a%20b", id="scheme-relative"),
         pytest.param("https:h/a b", "https://example.com/dir/h/a%20b", id="same-scheme-without-slashes"),
+        pytest.param("https: //h/%2e/x", "https://example.com/dir/%20//h/x", id="space-before-slashes"),
         pytest.param("a/ü", "https://example.com/dir/a/%C3%BC", id="relative-non-ascii"),
         pytest.param("#a b", "https://example.com/dir/#a%20b", id="fragment-only"),
         pytest.param("?q x", "https://example.com/dir/?q%20x", id="query-only"),
@@ -1885,6 +1921,11 @@ def test_meta_refresh_rewrite_replaces_the_target_a_browser_follows() -> None:
         '<meta http-equiv="refresh" content="0;url=/out">'
     )
     assert seen == ["/one?url=/two", "/one", "/three /four"]
+
+
+def test_meta_refresh_rewrite_protects_separators() -> None:
+    html = '<meta http-equiv="refresh" content="0;url=&quot;next&quot;">'
+    assert _rewritten(html, lambda _url: '/a"b; c') == html.replace("next", "/a%22b%3B%20c")
 
 
 def test_an_exception_during_a_meta_refresh_rewrite_stops_the_walk() -> None:

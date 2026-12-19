@@ -388,8 +388,8 @@ typedef struct {
     uint32_t col;
     uint32_t name_hash;     /* the keyed hash of a custom name (rw_open_name), unused for a known tag */
     int32_t followed;       /* index of the nearest entry from here down that follows one, or -1 */
-    uint16_t foreign_open;  /* SVG/MathML entries from here down */
-    uint16_t points_open;   /* integration point entries from here down */
+    uint8_t foreign_open;   /* SVG/MathML entries from here down */
+    uint8_t points_open;    /* integration point entries from here down */
     uint8_t edited;         /* an attribute changed: rebuild the start tag instead of verbatim */
     uint8_t reads_attr;     /* an attribute the tree builder reads changed (th_builder_reads_attr) */
     uint8_t drop_content;   /* suppress this element's inner tokens */
@@ -2221,7 +2221,7 @@ static int rw_watched(uint16_t atom) {
 static TH_NOINLINE void rw_sync_cdata(rw_ctx *ctx) {
     int cdata = rw_spine_foreign(ctx);
     if (ctx->shadow == NULL && cdata != ctx->cdata) {
-        th_tok_set_cdata(ctx->sm, cdata);
+        th_tok_set_cdata(ctx->sm, cdata, 1);
         ctx->cdata = cdata;
     }
 }
@@ -2255,8 +2255,9 @@ static uint8_t rw_start_ns(const rw_ctx *ctx, uint16_t atom) {
         return rw_opened_ns(atom);
     }
     const rw_open *current = &ctx->stack[ctx->depth - 1];
-    int html_rules = (atom == TH_TAG_SVG || atom == TH_TAG_MATH) &&
-                     (current->integration != 0 || current->node->atom == TH_TAG_ANNOTATION_XML);
+    int html_rules =
+        ((atom == TH_TAG_SVG || atom == TH_TAG_MATH) && current->integration != 0) ||
+        (atom == TH_TAG_SVG && current->ns == TH_NS_MATHML && current->node->atom == TH_TAG_ANNOTATION_XML);
     return html_rules ? rw_opened_ns(atom) : current->ns;
 }
 
@@ -2403,7 +2404,7 @@ static TH_NOINLINE void rw_start_following(rw_ctx *ctx, const th_token *token) {
     }
     ctx->parked = shadow;
     ctx->cdata = rw_spine_foreign(ctx);
-    th_tok_set_cdata(ctx->sm, ctx->cdata);
+    th_tok_set_cdata(ctx->sm, ctx->cdata, 1);
 }
 
 /* Record the first edit that can change the output's markup, while no tree follows the input: the position of its
@@ -2478,7 +2479,10 @@ static TH_NOINLINE uint8_t rw_foreign_start(rw_ctx *ctx, th_token *token, uint16
     th_node *now = rw_shadow_current(ctx);
     if (now == before || now->atom != atom) {
         *self_terminating = token->self_closing_acknowledged || th_tag_is_void(atom);
-        *ignored = !th_shadow_built(ctx->shadow);
+        *ignored = th_shadow_ignored(ctx->shadow);
+        if (atom == TH_TAG_FONT && token->self_closing_acknowledged) {
+            return now->ns;
+        }
         return TH_NS_HTML;
     }
     *self_terminating = 0;
@@ -2490,14 +2494,14 @@ static TH_NOINLINE uint8_t rw_foreign_start(rw_ctx *ctx, th_token *token, uint16
 }
 
 /* The bookkeeping of a start tag rw_foreign_start read: its integration point, the nearest followed entry, and the
-   SVG/MathML and integration point entries from it down. A start tag outside foreign content leaves the counts at 0:
+   SVG/MathML and integration point entries from it down. A start tag outside foreign content leaves the flags at 0:
    without a th_shadow running the spine has no HTML entry above a foreign one, as such a tag starts one first. */
 static TH_NOINLINE void rw_track_start(const rw_ctx *ctx, rw_open *open) {
     open->integration = open->ns != TH_NS_HTML ? rw_integration(open->ns, open->node) : 0;
     const rw_open *below = ctx->depth > 0 ? &ctx->stack[ctx->depth - 1] : NULL;
     open->followed = (int32_t)(open->shadow != NULL ? ctx->depth : below != NULL ? below->followed : -1);
-    open->foreign_open = (uint16_t)((below != NULL ? below->foreign_open : 0) + (open->ns != TH_NS_HTML));
-    open->points_open = (uint16_t)((below != NULL ? below->points_open : 0) + (open->integration != 0));
+    open->foreign_open = open->ns != TH_NS_HTML || (below != NULL && below->foreign_open);
+    open->points_open = open->integration != 0 || (below != NULL && below->points_open);
 }
 
 /* Hand the input back to the spine after a tag, when it reads what follows as the tree builder would until a tag it
@@ -2510,7 +2514,7 @@ static TH_NOINLINE void rw_park(rw_ctx *ctx, const th_token *token) {
     }
     if (ctx->depth > 0) {
         const rw_open *top = &ctx->stack[ctx->depth - 1];
-        if (top->points_open > 0 || (top->foreign_open > 0 && top->shadow != rw_shadow_current(ctx))) {
+        if (top->points_open || (top->foreign_open && top->shadow != rw_shadow_current(ctx))) {
             return;
         }
     }
@@ -2521,7 +2525,7 @@ static TH_NOINLINE void rw_park(rw_ctx *ctx, const th_token *token) {
     ctx->parked = ctx->shadow;
     ctx->shadow = NULL;
     ctx->cdata = rw_spine_foreign(ctx);
-    th_tok_set_cdata(ctx->sm, ctx->cdata);
+    th_tok_set_cdata(ctx->sm, ctx->cdata, 1);
 }
 
 /* Let go of the elements a start tag closed once its handlers ran: a handler that removed the tag, or took the last
@@ -2732,7 +2736,7 @@ static void rw_handle_element(rw_ctx *ctx, th_token *token) {
     }
     /* once an edit has changed the markup, the output can read a tag the tree builder ignored as an element (an edit
        may have let a later <frameset> replace the body), so such a tag keeps neither its start nor its end tag */
-    int ignored_dropped = ignored && closed == 0 && ctx->changed;
+    int ignored_dropped = ignored && (closed == 0 || atom == TH_TAG_FRAMESET) && ctx->changed;
     if (ignored_dropped) {
         open.drop_end_tag = 1;
     }
@@ -2972,13 +2976,8 @@ static TH_NOINLINE Py_ssize_t rw_foreign_end(rw_ctx *ctx, th_token *token, uint1
             return -1;                                 /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
-    Py_ssize_t open_before;
-    Py_ssize_t open_after;
-    th_shadow_open(ctx->shadow, &open_before);
     rw_shadow_step(ctx, token);
-    th_shadow_open(ctx->shadow, &open_after);
-    /* a stray end tag the tree builder ignored builds and closes nothing: the output must not read it as an element */
-    int ignored = !th_shadow_built(ctx->shadow) && open_before == open_after && ctx->changed;
+    int ignored = th_shadow_ignored(ctx->shadow) && ctx->changed;
     /* the element the tag names, unless one the tree builder keeps open sits above it */
     Py_ssize_t match = -1;
     for (Py_ssize_t index = ctx->depth - 1; named && index >= rw_window_floor(ctx); index--) {

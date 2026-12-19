@@ -1249,6 +1249,7 @@ static th_node *build_element(th_tree *tree, const th_token *token) {
             const th_attr *src = &token->attrs[index];
             th_node_attr *dst = &node->attrs[index];
             dst->name_atom = intern_attr(tree, &src->name);
+            dst->value_capacity_shift = 0;
             dst->value_len = src->has_value ? src->value.len : 0;
             dst->value = dst->value_len > 0 ? value : NULL;
             if (dst->value != NULL) {
@@ -1378,6 +1379,12 @@ int th_builder_reads_attr(uint8_t ns, uint16_t tag, const char *name, Py_ssize_t
                name_iequals_ascii(name, len, "size");
     }
     return 0;
+}
+
+int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom) {
+    return is_foreign_breakout(atom) || (atom == TH_TAG_FONT && (th_node_attr_find(tree, element, "color", 5) >= 0 ||
+                                                                 th_node_attr_find(tree, element, "face", 4) >= 0 ||
+                                                                 th_node_attr_find(tree, element, "size", 4) >= 0));
 }
 
 /* Record a <meta> element's encoding declarations in the order the tree-construction rule tries them: its charset
@@ -1636,6 +1643,7 @@ static void merge_attrs(th_tree *tree, th_node *node, const th_token *token) {
         // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound): merged holds one slot per source attribute
         th_node_attr *dst = &merged[at++];
         dst->name_atom = atom;
+        dst->value_capacity_shift = 0;
         dst->value = src->has_value ? buf_to_ucs4(tree, &src->value, &dst->value_len) : NULL;
         if (!src->has_value) {
             dst->value_len = 0;
@@ -1694,26 +1702,9 @@ static int atom_breaks_frameset(uint16_t atom) {
 static int input_is_hidden(const th_token *token) {
     for (Py_ssize_t index = 0; index < token->attr_count; index++) {
         const th_attr *attr = &token->attrs[index];
-        if (attr->name.len != 4 || attr->name.kind != PyUnicode_1BYTE_KIND || memcmp(attr->name.data, "type", 4) != 0 ||
-            !attr->has_value) {
-            continue;
+        if (buf_iequals_ascii(&attr->name, "type", 4)) {
+            return attr->has_value && buf_iequals_ascii(&attr->value, "hidden", 6);
         }
-        const th_buf *value = &attr->value;
-        if (value->len != 6 || value->kind != PyUnicode_1BYTE_KIND) {
-            return 0;
-        }
-        static const char hidden[6] = {'h', 'i', 'd', 'd', 'e', 'n'};
-        const unsigned char *bytes = value->data;
-        for (int pos = 0; pos < 6; pos++) {
-            unsigned char character = bytes[pos];
-            if (character >= 'A' && character <= 'Z') {
-                character = (unsigned char)(character + 32);
-            }
-            if (character != (unsigned char)hidden[pos]) {
-                return 0;
-            }
-        }
-        return 1;
     }
     return 0;
 }
@@ -1821,6 +1812,7 @@ static th_node *insert_declarative_template(th_tree *tree, const th_token *token
        every shadow node at the shadow root rather than the discarded template */
     tmpl->first_child = shadow;
     tmpl->last_child = shadow;
+    tmpl->child_count = 1;
     return tmpl;
 }
 
@@ -2499,6 +2491,7 @@ static void replace_target_children(th_tree *tree, th_select_cache *cache, th_no
         while (target->first_child != NULL) {
             node_remove(target->first_child);
         }
+        target->option_copy = 1;
         deep_copy_children(tree, option, target);
         if (tree->depth_near_cap) {
             cap_moved_subtree(tree, target);
@@ -3388,6 +3381,11 @@ static int is_select_fragment(const th_tree *tree) {
     return tree->fragment_root != NULL && tree->fragment_root->ns == TH_NS_HTML && tree->ctx_atom == TH_TAG_SELECT;
 }
 
+static int select_in_scope(th_tree *tree) {
+    /* The fragment root carries the html atom on the stack. */
+    return has_in_scope(tree, TH_TAG_SELECT) || (is_select_fragment(tree) && has_in_scope(tree, TH_TAG_HTML));
+}
+
 /* Start tags that close an open <p> in button scope before being inserted. */
 static int is_p_closing_block(uint16_t atom) {
     switch (atom) {
@@ -3541,17 +3539,13 @@ static Py_ssize_t other_end_tag_match(th_tree *tree, uint16_t atom, const th_tok
 static int foreign_end_tag_indexed(th_tree *tree, const th_token *token) {
     Py_ssize_t html = top_link(tree)->html;
     Py_ssize_t found = names_top(tree, token, 1);
-    if (found > html) {
-        /* a foreign context root: its own end tag is ignored, never popped */
-        if (tree->open[found] != tree->fragment_root) {
-            while (tree->open_len > found) {
-                stack_pop(tree);
-            }
+    if (found > html && tree->open[found] != tree->fragment_root) {
+        while (tree->open_len > found) {
+            stack_pop(tree);
         }
         return 1;
     }
-    /* no HTML element below means a foreign fragment root ends the walk */
-    return html < 0;
+    return tree->open_len == 1;
 }
 
 /* Pop to the match after implied end tags, or ignore the end tag. */
@@ -3716,13 +3710,16 @@ static enum mode reset_insertion_mode(th_tree *tree) {
 
 /* The frameset modes keep a text token's whitespace characters and drop the
    rest (per-character, not per-token); compacts in place and inserts. */
-static void insert_whitespace_only(th_tree *tree, Py_UCS4 *text, Py_ssize_t len) {
+static void insert_whitespace_only(th_tree *tree, Py_UCS4 *text, Py_ssize_t len, int in_body) {
     Py_ssize_t write_pos = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
         Py_UCS4 character = text[index];
         if (is_space(character)) {
             text[write_pos++] = character;
         }
+    }
+    if (in_body && write_pos > 0) {
+        reconstruct_afe(tree);
     }
     insert_text(tree, text, write_pos);
 }
@@ -3738,9 +3735,16 @@ static int all_whitespace(const Py_UCS4 *text, Py_ssize_t len) {
     return 1;
 }
 
-/* Like all_whitespace, but a U+0000 counts as ignorable: in "in table text" a NUL is
-   a parse error that is dropped, so an otherwise-whitespace run is still inserted in
-   the table rather than foster-parented out of it. */
+static int has_non_nul(const Py_UCS4 *text, Py_ssize_t len) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (text[index] != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* In table text, dropping NULs leaves a whitespace run inside the table instead of foster-parenting it. */
 static int all_whitespace_or_nul(const Py_UCS4 *text, Py_ssize_t len) {
     for (Py_ssize_t index = 0; index < len; index++) {
         Py_UCS4 character = text[index];
@@ -4251,7 +4255,7 @@ static enum th_drain drain_in_frameset(th_tree *tree, th_token *tok, th_insert *
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 0);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_COMMENT || tok->kind == TH_PI) {
@@ -4260,6 +4264,10 @@ static enum th_drain drain_in_frameset(th_tree *tree, th_token *tok, th_insert *
     }
     if (tok->kind == TH_START_TAG) {
         uint16_t atom = tok_atom(tok);
+        if (atom == TH_TAG_HTML) {
+            merge_attrs(tree, tree->open[0], tok);
+            return TH_DRAIN_NEXT;
+        }
         if (atom == TH_TAG_FRAMESET) {
             th_node *fs = insert_element(tree, tok);
             stack_push(tree, fs);
@@ -4295,11 +4303,15 @@ static enum th_drain drain_after_frameset(th_tree *tree, th_token *tok, th_inser
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 0);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_COMMENT || tok->kind == TH_PI) {
         insert_comment_or_pi(tree, tok, NULL);
+        return TH_DRAIN_NEXT;
+    }
+    if (tok->kind == TH_START_TAG && tok_atom(tok) == TH_TAG_HTML) {
+        merge_attrs(tree, tree->open[0], tok);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_START_TAG && tok_atom(tok) == TH_TAG_NOFRAMES) {
@@ -4375,6 +4387,9 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
             len--;
         }
         tree->drop_newline = 0;
+        if (!has_non_nul(text, len)) {
+            return TH_DRAIN_NEXT;
+        }
         reconstruct_afe(tree);
         /* a U+0000 is dropped and, like whitespace, does not clear
            frameset-ok; only a real visible character does */
@@ -4510,7 +4525,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         }
         if (atom == TH_TAG_HR) {
             close_p_in_button_scope(tree);
-            if (has_in_scope(tree, TH_TAG_SELECT) || is_select_fragment(tree)) {
+            if (select_in_scope(tree)) {
                 /* in a select (or a select-context fragment) close the open option/optgroup
                    first, so the hr lands at select level rather than inside the option */
                 generate_implied_end_tags(tree, TH_TAG_UNKNOWN);
@@ -4530,7 +4545,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         }
         if (atom == TH_TAG_OPTION || atom == TH_TAG_OPTGROUP) {
             tree->reparse_hazard = 1; /* nested option markup can reopen as elements after serialization */
-            if (has_in_scope(tree, TH_TAG_SELECT) || is_select_fragment(tree)) {
+            if (select_in_scope(tree)) {
                 /* inside a select (or a select-context fragment, where no select node
                    is on the stack), implied end tags close open option and (for an
                    optgroup start) optgroup elements */
@@ -4635,6 +4650,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         if (atom == TH_TAG_A) {
             th_node *existing = afe_find_atom(tree, TH_TAG_A);
             if (existing != NULL) {
+                tree->reparse_hazard = 1;
                 adoption_agency(tree, TH_TAG_A);
                 Py_ssize_t ai = afe_index_of(tree, existing);
                 if (ai >= 0) {
@@ -4678,7 +4694,9 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
             dc->mode = M_IN_TEMPLATE;
             return TH_DRAIN_NEXT;
         }
-        reconstruct_afe(tree);
+        if (atom != TH_TAG_PARAM && atom != TH_TAG_SOURCE && atom != TH_TAG_TRACK) {
+            reconstruct_afe(tree);
+        }
         th_node *node = is_void_atom(atom) ? insert_void_element(tree, tok) : insert_element(tree, tok);
         if (is_void_atom(atom)) {
             return TH_DRAIN_NEXT; /* void: inserted, not pushed (a stray "/" on any
@@ -4871,7 +4889,7 @@ static enum th_drain drain_in_table(th_tree *tree, th_token *tok, th_insert *dc)
         }
         tree->drop_newline = 0;
         if (all_whitespace_or_nul(text, len)) {
-            if (tree->afe_len > 0) {
+            if (tree->afe_len > 0 && has_non_nul(text, len)) {
                 uint16_t atom = current_node(tree)->atom;
                 if (atom != TH_TAG_TABLE && atom != TH_TAG_TBODY && atom != TH_TAG_TEMPLATE && atom != TH_TAG_TFOOT &&
                     atom != TH_TAG_THEAD && atom != TH_TAG_TR) {
@@ -5048,7 +5066,7 @@ static enum th_drain drain_in_column_group(th_tree *tree, th_token *tok, th_inse
         if (current_node(tree)->atom != TH_TAG_COLGROUP) {
             /* a fragment or template root ignores each non-whitespace character and stays in this mode, so the
                whitespace after it is still inserted */
-            insert_whitespace_only(tree, text, len);
+            insert_whitespace_only(tree, text, len, 0);
             return TH_DRAIN_NEXT;
         }
         Py_ssize_t ws = 0;
@@ -5327,7 +5345,7 @@ static enum th_drain drain_after_after_frameset(th_tree *tree, th_token *tok, th
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 1);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_START_TAG) {
@@ -5408,21 +5426,6 @@ reprocess:;
         tree->frameset_ok = 0; /* a template start tag sets frameset-ok to "not ok" */
         dc->mode = M_IN_TEMPLATE;
         goto token_done;
-    }
-    /* "in select in table": a select opened in a table context does not get its own
-       mode here, so a table-family start tag would nest inside the still-open select.
-       Per the spec it pops the select, resets the insertion mode, and reprocesses, so
-       the table element becomes a sibling of the closed select (#90). */
-    if (tok->kind == TH_START_TAG && (dc->mode == M_IN_TABLE || dc->mode == M_IN_TABLE_BODY || dc->mode == M_IN_ROW ||
-                                      dc->mode == M_IN_CELL || dc->mode == M_IN_CAPTION)) {
-        uint16_t atom = tok_atom(tok);
-        if ((atom == TH_TAG_CAPTION || atom == TH_TAG_TABLE || atom == TH_TAG_TBODY || atom == TH_TAG_TFOOT ||
-             atom == TH_TAG_THEAD || atom == TH_TAG_TR || atom == TH_TAG_TD || atom == TH_TAG_TH) &&
-            has_in_scope(tree, TH_TAG_SELECT)) {
-            pop_until_atom(tree, TH_TAG_SELECT);
-            dc->mode = reset_insertion_mode(tree);
-            goto reprocess;
-        }
     }
     /* a DOCTYPE in any insertion mode other than "initial" is a parse error that is
        ignored without changing the insertion mode (foreign content already handled
@@ -5628,12 +5631,16 @@ static void noscript_closed(th_tree *tree, th_insert *dc, th_noscript_track *tra
 /* drain_token with the noscript bookkeeping around it, taken only by a parse that records spans. */
 static TH_NOINLINE void drain_tracked(th_tree *tree, th_insert *dc, th_token *tok, th_noscript_track *track) {
     int opens = tok->kind == TH_START_TAG && tok->atom == TH_TAG_NOSCRIPT;
+    track->noscript_option |= track->open >= 0 && tok->kind == TH_START_TAG && tok->atom == TH_TAG_OPTION;
     int ends = tok->kind == TH_END_TAG && tok->atom == TH_TAG_NOSCRIPT;
     Py_ssize_t offset = tok->src_off; /* stamped on every tag token, read before drain_token reuses the token */
     Py_ssize_t open_before = tree->open_len;
     uint32_t seq_before = tree->node_seq;
-    if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET && track->frameset_span >= 0) {
-        track->spans[track->frameset_span].stable = 0;
+    if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET) {
+        track->has_frameset = 1;
+        if (track->frameset_span >= 0) {
+            track->spans[track->frameset_span].stable = 0;
+        }
     }
     if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET && track->open >= 0 && tree->frameset_ok) {
         /* a frameset that replaces the body detaches the open noscript, which minify would never copy */
@@ -5675,7 +5682,7 @@ static TH_TREE_INLINE void run_drain_with(th_tree *tree, th_tokenizer *sm, th_ru
        tokenizer is told before every pull whether it is foreign */
     /* tree->failed is only set on allocation failure */
     while (!tree->failed /* GCOVR_EXCL_BR_LINE */ &&
-           (th_tok_set_cdata(sm, tree->open_len > 0 && current_node(tree)->ns != TH_NS_HTML),
+           (th_tok_set_cdata(sm, tree->open_len > 0 && current_node(tree)->ns != TH_NS_HTML, tree->afe_len > 0),
             th_tok_next(sm, &tok) == TH_STEP_TOKEN)) {
         /* only a noscript or frameset tag, or a token while a noscript is open, changes the record; drain_tracked reads
            the kind, as a text token can carry a tag's stale atom */
@@ -5895,7 +5902,7 @@ th_tree *th_tree_parse_noscript(int kind, const void *data, Py_ssize_t length, t
     if (tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
     }
-    tree->declarative_shadow = 1;
+    tree->declarative_shadow = 0;
     tree->kind = kind;
     tree->data = data;
     tree->length = length;
@@ -5911,6 +5918,11 @@ th_tree *th_tree_parse_noscript(int kind, const void *data, Py_ssize_t length, t
     th_run_state run_state;
     run_state_init(&run_state, M_INITIAL);
     run_drain_with(tree, sm, &run_state, track);
+    if (track->noscript_option && tree->select_state != NULL) {
+        /* A selectedcontent copy can precede its source option, so even the prefix needs the original markup. */
+        track->spans[0].stable = 0;
+        track->spans[0].cut = 0;
+    }
     run_close(tree);
     track->open = -1; /* EOF closed it, which no raw-text reading matches: it stays unstable */
     for (Py_ssize_t index = 0; index < track->count; index++) {
@@ -5973,12 +5985,12 @@ th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, c
                                 Py_ssize_t context_len, int positions, int locations, int scripting,
                                 int declarative_shadow) {
     return th_tree_parse_fragment_ex(kind, data, length, context, context_len, positions, locations, scripting,
-                                     declarative_shadow, 0);
+                                     declarative_shadow, 0, 0);
 }
 
 th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length, const char *context,
                                    Py_ssize_t context_len, int positions, int locations, int scripting,
-                                   int declarative_shadow, int html_integration) {
+                                   int declarative_shadow, int html_integration, int in_form) {
     th_tree *tree = PyMem_Calloc(1, sizeof(th_tree));
     if (tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
@@ -6054,6 +6066,10 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
     }
     tree->fragment_root = root;
     tree->ctx_atom = ctx_atom;
+    if (in_form || (ctx_ns == TH_NS_HTML && ctx_atom == TH_TAG_FORM)) {
+        /* A context form is outside the open stack. The document stands in until a form end tag clears it. */
+        tree->form = tree->document;
+    }
     if (ctx_atom == TH_TAG_TEMPLATE) {
         tree->head = root;              /* keep reset logic happy */
         tmpl_push(tree, M_IN_TEMPLATE); /* a template context starts in "in template" */
@@ -6090,6 +6106,10 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
        the fragment root standing in for the <html> element */
     if (ctx_atom == TH_TAG_HTML) {
         ensure_head_body(tree, tree->fragment_root);
+    } else if (ctx_ns == TH_NS_HTML && (ctx_atom == TH_TAG_SVG || ctx_atom == TH_TAG_MATH)) {
+        /* The synthetic html root is no longer needed for scope checks. Its serialized tag enters foreign content. */
+        root->atom = ctx_atom;
+        root->ns = ctx_atom == TH_TAG_SVG ? TH_NS_SVG : TH_NS_MATHML;
     }
 
     if (tree->failed) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -6257,17 +6277,15 @@ struct th_shadow {
     Py_ssize_t budget;    /* allocated past which th_shadow_compact copies the tree */
     th_node gone;         /* stands in for an element the tree let go of: it has left the stack */
     int mirror;           /* sm is the shadow's own, fed by th_shadow_mirror_feed, and its input moves */
-    int built;            /* the last token th_shadow_step read built a node */
-    int discarded;        /* the last token th_shadow_step read detached the body, as a frameset replacing it does */
-    int body_open;        /* the tree has opened a body, by the token at body_line:body_col */
+    int ignored;
+    int discarded; /* the last token th_shadow_step read detached the body, as a frameset replacing it does */
+    int body_open; /* the tree has opened a body, by the token at body_line:body_col */
     Py_ssize_t body_line;
     Py_ssize_t body_col;
 };
 
 /* Arena growth a shadow tree may reach before its first copy, and on top of three times what the last copy kept. */
 #define SHADOW_SLACK ((Py_ssize_t)256 * 1024)
-/* Set on an element of the tree being copied once it has its copy, which prev_sibling then points at. */
-#define SHADOW_COPIED 0x80
 
 static th_tree *shadow_tree(th_tokenizer *sm, int mirror) {
     th_tree *tree = tree_new_document(1, 0); /* the start tag positions pair the elements with the consumer's */
@@ -6348,7 +6366,7 @@ static th_node *shadow_copy(th_tree *dest, th_tree *src, th_node *node, th_node 
         node_pos(copy)[0] = node_pos(node)[0];
         node_pos(copy)[1] = node_pos(node)[1];
     }
-    node->left_stack |= SHADOW_COPIED;
+    node->shadow_copied = 1;
     node->prev_sibling = copy;
     if (parent != NULL) {
         node_append(parent, copy);
@@ -6363,6 +6381,7 @@ static th_node *shadow_copy(th_tree *dest, th_tree *src, th_node *node, th_node 
         if (!attached) {
             copy->first_child = inner;
             copy->last_child = inner;
+            copy->child_count = 1;
         }
     }
     return copy;
@@ -6370,7 +6389,7 @@ static th_node *shadow_copy(th_tree *dest, th_tree *src, th_node *node, th_node 
 
 /* The copy of node, made with its ancestors when it has none yet. */
 static th_node *shadow_copy_rooted(th_tree *dest, th_tree *src, th_node *node) {
-    if (node->left_stack & SHADOW_COPIED) {
+    if (node->shadow_copied) {
         return node->prev_sibling;
     }
     th_node *parent = NULL;
@@ -6384,7 +6403,7 @@ static th_node *shadow_copy_rooted(th_tree *dest, th_tree *src, th_node *node) {
 }
 
 static th_node *shadow_copy_detached(th_tree *dest, th_tree *src, th_node *node) {
-    if (node->left_stack & SHADOW_COPIED) {
+    if (node->shadow_copied) {
         return node->prev_sibling;
     }
     return shadow_copy(dest, src, node, NULL);
@@ -6400,7 +6419,7 @@ static int shadow_compact(th_shadow *shadow, th_node **refs, Py_ssize_t count, s
     if (dest == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    src->document->left_stack |= SHADOW_COPIED;
+    src->document->shadow_copied = 1;
     src->document->prev_sibling = dest->document;
     for (Py_ssize_t index = 0; index < src->open_len; index++) {
         TH_WORK_STEP();
@@ -6439,7 +6458,7 @@ static int shadow_compact(th_shadow *shadow, th_node **refs, Py_ssize_t count, s
     for (Py_ssize_t index = 0; index < count; index++) {
         th_node **ref = (th_node **)((char *)refs + (size_t)index * stride);
         if (*ref != NULL) {
-            *ref = (*ref)->left_stack & SHADOW_COPIED ? (*ref)->prev_sibling : &shadow->gone;
+            *ref = (*ref)->shadow_copied ? (*ref)->prev_sibling : &shadow->gone;
         }
     }
     if (dest->failed) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -6473,6 +6492,7 @@ static int shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs,
         return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* the tree stopped after a tag and the consumer is at one, so the replay starts and ends in the data state */
+    th_tok_set_options(replay, 1, to_body, 1);
     th_tok_borrow_input(replay, tree->kind, tree->data, offset);
     th_tok_seek(replay, shadow->synced, shadow->line, shadow->col);
     th_tok_close(replay);
@@ -6481,7 +6501,8 @@ static int shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs,
     th_token *token;
     int failed = 0;
     int stopped = 0;
-    while (th_tok_set_cdata(replay, shadow->tree->open_len > 0 && current_node(shadow->tree)->ns != TH_NS_HTML),
+    while (th_tok_set_cdata(replay, shadow->tree->open_len > 0 && current_node(shadow->tree)->ns != TH_NS_HTML,
+                            shadow->tree->afe_len > 0),
            th_tok_next(replay, &token) == TH_STEP_TOKEN) {
         shadow_take(shadow, token);
         /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
@@ -6490,7 +6511,8 @@ static int shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs,
             break;      /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         /* GCOVR_EXCL_BR_STOP */
-        if (to_body && shadow->body_open) {
+        /* A text run has no source span. Park only at a tag with a known end offset. */
+        if (to_body && shadow->body_open && token->has_source) {
             th_shadow_park(shadow, token);
             stopped = 1;
             break;
@@ -6521,17 +6543,25 @@ int th_shadow_step(th_shadow *shadow, th_token *token) {
     }
     th_node *body = tree->open_len > 1 && tree->open[1]->atom == TH_TAG_BODY ? tree->open[1] : NULL;
     uint32_t seq_before = tree->node_seq;
+    uint64_t stack_before = tree->stack_version;
+    Py_ssize_t afe_before = tree->afe_len;
+    const th_node *form_before = tree->form;
+    enum mode mode_before = shadow->dc.mode;
     shadow_take(shadow, token);
-    shadow->built = tree->node_seq != seq_before;
+    shadow->ignored = tree->node_seq == seq_before;
+    if (kind == TH_END_TAG) {
+        shadow->ignored &= (tree->stack_version == stack_before) & (tree->afe_len == afe_before) &
+                           (tree->form == form_before) & (shadow->dc.mode == mode_before);
+    }
     shadow->discarded = body != NULL && body->parent == NULL;
     token->kind = kind;
     /* the tag the shadow started at put <html> on the stack, and nothing takes it off */
-    th_tok_set_cdata(shadow->sm, current_node(tree)->ns != TH_NS_HTML);
+    th_tok_set_cdata(shadow->sm, current_node(tree)->ns != TH_NS_HTML, tree->afe_len > 0);
     return tree->failed ? -1 : 0; /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
 }
 
-int th_shadow_built(const th_shadow *shadow) {
-    return shadow->built;
+int th_shadow_ignored(const th_shadow *shadow) {
+    return shadow->ignored;
 }
 
 int th_shadow_discarded(const th_shadow *shadow) {
@@ -6611,7 +6641,8 @@ int th_shadow_mirror_feed(th_shadow *mirror, const Py_UCS4 *data, Py_ssize_t len
     th_tok_feed(mirror->sm, PyUnicode_4BYTE_KIND, data, length);
     mirror->tree->data = th_tok_input_data(mirror->sm, &mirror->tree->kind);
     th_token *token;
-    while (th_tok_set_cdata(mirror->sm, th_shadow_foreign(mirror)), th_tok_next(mirror->sm, &token) == TH_STEP_TOKEN) {
+    while (th_tok_set_cdata(mirror->sm, th_shadow_foreign(mirror), mirror->tree->afe_len > 0),
+           th_tok_next(mirror->sm, &token) == TH_STEP_TOKEN) {
         shadow_take(mirror, token);
         /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
         if (mirror->tree->failed || (count >= 0 && th_shadow_compact(mirror, refs, count, stride) < 0)) {

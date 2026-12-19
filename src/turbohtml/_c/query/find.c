@@ -1356,6 +1356,8 @@ static PyObject *find_with_text(PyObject *self, query_t *query, int want_all) {
         } /* GCOVR_EXCL_LINE: brace of the never-taken alloc-failure branch */
     }
     th_node *found = NULL;
+    /* Outermost spans are disjoint. Bound the extra characters handed to Python for nested spans. */
+    Py_ssize_t remaining = (Py_ssize_t)8 * 1024 * 1024;
     for (Py_ssize_t index = 0; !error && index < count; index++) {
         if (want_all && query->limit >= 0 && PyList_GET_SIZE(result) >= query->limit) {
             break;
@@ -1363,6 +1365,14 @@ static PyObject *find_with_text(PyObject *self, query_t *query, int want_all) {
         const find_span *span = &spans[index];
         if (!span->matched) {
             continue;
+        }
+        if (span->root != index) {
+            if (span->len > remaining) {
+                PyErr_SetString(PyExc_ValueError, "nested text filter exceeds the character limit");
+                error = 1;
+                break;
+            }
+            remaining -= span->len;
         }
         PyObject *text = span->root == index
                              ? Py_NewRef(texts[index])
@@ -1499,15 +1509,12 @@ TH_NODE_API(, PyObject *, node_find, (PyObject * self, PyObject *args, PyObject 
 __attribute__((flatten))
 #endif
 static int find_index_prebuild(PyObject *self, const query_t *query) {
-    if (query->limit >= 0 && query->limit <= 8) {
-        return 0;
-    }
     PyObject *handle = ((NodeObject *)self)->handle;
     int failed = 0;
     Py_BEGIN_CRITICAL_SECTION(handle);
     HandleObject *handle_obj = (HandleObject *)handle;
-    if (!handle_obj->index_built && handle_index_usable(handle_obj, ((NodeObject *)self)->node) &&
-        query_is_indexed_tag(query)) {
+    if ((query->limit < 0 || handle_obj->index_wanted) && !handle_obj->index_built &&
+        handle_index_usable(handle_obj, ((NodeObject *)self)->node) && query_is_indexed_tag(query)) {
         failed = handle_build_index(handle_obj) < 0; /* GCOVR_EXCL_BR_LINE: the build fails only to allocate */
     }
     Py_END_CRITICAL_SECTION();
@@ -1557,10 +1564,7 @@ TH_NODE_API(, PyObject *, node_find_all, (PyObject * self, PyObject *args, PyObj
        the child/sibling pointers mid-read (a no-op on the GIL build) */
     Py_BEGIN_CRITICAL_SECTION(handle);
     HandleObject *handle_obj = (HandleObject *)handle;
-    int use_index =
-        query.limit >= 0 && query.limit <= 8
-            ? handle_obj->index_built && handle_index_usable(handle_obj, origin) && query_is_indexed_tag(&query)
-            : handle_use_index(handle_obj, origin, query_is_indexed_tag(&query));
+    int use_index = handle_obj->index_built && handle_index_usable(handle_obj, origin) && query_is_indexed_tag(&query);
     if (use_index && query_is_simple_tag(&query)) {
         Py_SETREF(out, node_wrap_indexed(state, handle, query.tag_atom, query.limit));
         error = out == NULL;
@@ -1603,7 +1607,10 @@ TH_NODE_API(, PyObject *, node_find_all, (PyObject * self, PyObject *args, PyObj
             }
         }
     } else if (query_is_simple_tag(&query)) {
+        Py_ssize_t walked = 0;
         for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+            TH_WORK_STEP();
+            walked++;
             if (query.limit >= 0 && PyList_GET_SIZE(out) >= query.limit) {
                 break;
             }
@@ -1615,6 +1622,7 @@ TH_NODE_API(, PyObject *, node_find_all, (PyObject * self, PyObject *args, PyObj
                 break;                                          /* GCOVR_EXCL_LINE: allocation-failure path */
             }
         }
+        handle_note_walk(handle_obj, origin, walked);
     } else {
         walk = axis_first(&origin, query.axis);
     }

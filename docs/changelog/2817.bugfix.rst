@@ -1,0 +1,1 @@
+``xsl:copy`` now preserves SVG and MathML namespaces so HTML output escapes text inside foreign ``style`` elements.

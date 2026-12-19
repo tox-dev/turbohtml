@@ -1639,3 +1639,46 @@ def _span(parent: Node, start: int, end: int) -> Range:
 
 def _fragment(count: int) -> Node:
     return _span(Element("div", children=[Element("b") for _ in range(count)]), 0, count).extract_contents()
+
+
+def test_live_parent_boundaries_during_deep_removals_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], object]:
+        parent = _found(parse_xml(f"{'<w>' * depth}<v>{'<s/>' * depth}</v>{'</w>' * depth}"), "v")
+        span = Range(parent, 0)
+        span.set_end(parent, depth)
+        return partial(span.surround_contents, Element("m"))
+
+    work_steps.assert_linear(build, (500, 2000))
+
+
+def test_live_boundary_follows_reverse_insertions_in_linear_steps(work_steps: WorkSteps) -> None:
+    def insert(parent: Element, kids: list[Node]) -> int:
+        boundary = Range(parent, len(kids))
+        for child in reversed(kids):
+            child.insert_before(Element("b"))
+        return boundary.start_offset
+
+    def build(count: int) -> Callable[[], int]:
+        parent = _found(parse_xml(f"<r>{'<s/>' * count}</r>"), "r")
+        return partial(insert, parent, list(parent.children))
+
+    work_steps.assert_linear(build, (300, 1200))
+    assert build(10)() == 20
+
+
+def test_live_split_moves_range_ending_on_parent() -> None:
+    text = Text("ab")
+    parent = Element("p", children=[text])
+    span = Range(text, 0)
+    span.set_end(parent, 1)
+    Range(text, 1).insert_node(Element("br"))
+    assert (span.start_container, span.end_container, span.end_offset) == (text, parent, 3)
+
+
+def test_range_moves_child_after_external_edit() -> None:
+    parent = Element("p", children=[Element("i")])
+    boundary = Range(parent)
+    last = Element("b")
+    parent.append(last)
+    boundary.insert_node(last)
+    assert (parent[0], boundary.end_offset) == (last, 1)

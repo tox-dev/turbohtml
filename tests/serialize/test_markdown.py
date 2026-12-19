@@ -189,6 +189,9 @@ def test_many_trailing_breaks_keep_visible_text() -> None:
         pytest.param(lambda n: f"<p>a{'<span><br></span>' * n}", Markdown(), id="trailing-in-wrappers"),
         pytest.param(lambda n: f"<p>a{'<a href=/x><br></a>' * n}", Markdown(), id="trailing-in-links"),
         pytest.param(
+            lambda n: f"<p><a href=https://example.com/>link</p><table>{'<br><tr>' * n}", Markdown(), id="link-copies"
+        ),
+        pytest.param(
             lambda n: f"<p>a{'<a href=/x><br></a>' * n}", Markdown(strip=["a"]), id="trailing-in-stripped-links"
         ),
         pytest.param(
@@ -674,8 +677,9 @@ def test_unicode_space_with_escaping_disabled(html: str, expected: str) -> None:
     ("html", "expected"),
     [
         pytest.param("<p>x&nbsp;</p>", "x", id="trailing"),
-        pytest.param("<p>&nbsp;x</p>", " x", id="leading"),
+        pytest.param("<p>&nbsp;x</p>", "x", id="leading"),
         pytest.param("<p>x&nbsp;y</p>", "x y", id="middle"),
+        pytest.param("<p>a<br>&nbsp;# b</p>", "a  \n\\# b", id="heading-after-break"),
     ],
 )
 def test_unicode_space_with_transliteration(html: str, expected: str) -> None:
@@ -3631,7 +3635,7 @@ def test_converter_on_root_element() -> None:
     assert out == "S[hi **there**]"
 
 
-def test_converter_moving_the_rendered_node_to_another_tree_finishes_on_the_old_one() -> None:
+def test_converter_moving_the_rendered_node_to_another_tree() -> None:
     fragment = parse_fragment('<p>see <a href="/a">one</a> and <a href="/b">two</a></p>')
     host = Element("div")
 
@@ -3639,7 +3643,8 @@ def test_converter_moving_the_rendered_node_to_another_tree_finishes_on_the_old_
         host.append(fragment)  # fragment is the only wrapper of its tree, so the move leaves the render its last owner
         return f"[{content}]({anchor.attrs['href']})"
 
-    assert fragment.to_markdown(Markdown(converters={"a": link})) == "see [one](/a) and [two](/b)"
+    with pytest.raises(RuntimeError, match="to_markdown converter modified the tree"):
+        fragment.to_markdown(Markdown(converters={"a": link}))
     assert fragment.parent == host
 
 
@@ -4852,7 +4857,7 @@ def test_inline_markers(html: str, opts: Markdown, expected: str) -> None:
         pytest.param(
             "<pre><code>x=1</code></pre>",
             Markdown(code=Markdown.Code(mark=True)),
-            "[code]\nx=1\n[/code]",
+            "[code]\n```\nx=1\n```\n[/code]",
             id="code-mark",
         ),
         pytest.param(
@@ -6038,3 +6043,301 @@ def test_code_language_fallback_with_backtick_names_no_language() -> None:
 def test_code_language_backtick_keeps_fence(source: str) -> None:
     rendered: Final[Document] = parse(MarkdownIt("commonmark").render(parse(source).to_markdown()))
     assert [(node.tag, node.text) for node in rendered.select("b, code")] == [("code", "<b>one</b>\n")]
+
+
+def test_markdown_item_inside_unwrapped_template() -> None:
+    page = parse("<ol><template><li>one</li></template><li>two</li></ol>")
+    assert [item.to_markdown() for item in page.select("li")] == ["- one", "1. two"]
+    page.strip_tags("ol > :not(li)")
+    assert [item.to_markdown() for item in page.select("li")] == ["1. one", "2. two"]
+
+
+def test_nested_converter_can_replace_itself() -> None:
+    def replace(converters: dict[str, Converter], _element: Element, content: str) -> str:
+        converters["u"] = wrap("_")
+        return f"**{content}**"
+
+    converters: dict[str, Converter] = {}
+    converters["u"] = partial(replace, converters)
+    assert parse("<u>a<u>b</u></u><u>c</u>").to_markdown(Markdown(converters=converters)) == "**a**b****_c_"
+
+
+def test_nested_converter_failure_stops_outer_converter() -> None:
+    def fail(_element: Element, _content: str) -> str:
+        msg = "nested converter failed"
+        raise ValueError(msg)
+
+    options = Markdown(converters={"u": fail, "div": lambda _element, _text: pytest.fail("outer converter ran")})
+    with pytest.raises(ValueError, match="nested converter failed"):
+        parse("<div><p><table><tr><td><b><u>x</u></b></td></tr></table></div>").to_markdown(options)
+
+
+@pytest.mark.parametrize("pad", [pytest.param(False, id="plain"), pytest.param(True, id="padded")])
+def test_converter_cannot_add_table_cells(*, pad: bool) -> None:
+    def append_cell(element: Element, content: str) -> str:
+        row = element.closest("tr")
+        assert row is not None
+        row.append(Element("td", children=[Text(content)]))
+        return ""
+
+    options = Markdown(tables=Markdown.Tables(pad=pad), converters={"small": append_cell})
+    with pytest.raises(RuntimeError, match="to_markdown converter modified the tree"):
+        parse("<table><tr><td>a<td>b<small>note</small></table>").to_markdown(options)
+
+
+def test_converter_can_change_an_attribute() -> None:
+    def identify(element: Element, content: str) -> str:
+        element.attrs["id"] = "note"
+        return content
+
+    page = parse("<p><small>note</small></p>")
+    assert page.to_markdown(Markdown(converters={"small": identify})) == "note"
+    assert page.select("#note")[0].text == "note"
+
+
+@pytest.mark.parametrize(
+    ("language", "fallback", "expected"),
+    [
+        pytest.param("|x", "", "", id="leading-pipe"),
+        pytest.param("c|cpp", "", "", id="embedded-pipe"),
+        pytest.param("", "a|b", "", id="fallback"),
+        pytest.param("C++_2.0-#", "", "C++_2.0-#", id="language-punctuation"),
+    ],
+)
+def test_code_language_keeps_fence_out_of_tables(language: str, fallback: str, expected: str) -> None:
+    page = parse(f'<pre><code class="language-{language}">-|-\n&lt;b&gt;</code></pre>')
+    markdown = page.to_markdown(Markdown(code=Markdown.Code(language=fallback)))
+    assert markdown == f"```{expected}\n-|-\n<b>\n```"
+    assert MarkdownIt("gfm-like", {"linkify": False}).render(markdown).startswith("<pre><code")
+
+
+@pytest.mark.parametrize(
+    "space",
+    [
+        pytest.param("\v", id="vertical-tab"),
+        pytest.param("\xa0", id="nbsp"),
+        pytest.param("\u2003", id="em"),
+        pytest.param("\ufeff", id="bom"),
+    ],
+)
+def test_break_after_tag_with_trailing_space(space: str) -> None:
+    markdown = parse(f"<p><b>{space}<br>&lt;i&gt;word&lt;/i&gt;.</b>x</p>").to_markdown()
+    assert "&lt;i&gt;word&lt;/i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_after_inline_code_block_keeps_closing_fence() -> None:
+    page = parse("<span><pre>make</pre><mark>CI</mark></span><pre>&lt;b&gt;</pre>")
+    options = Markdown(converters={"mark": lambda _element, text: text})
+    assert page.to_markdown(options) == "```\nmake\n```\n\nCI\n\n```\n<b>\n```"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<ul><li>item<div><pre>&lt;b&gt;</pre></div></li></ul>", id="tight-list"),
+        pytest.param("<p>text</p><div><pre>&lt;b&gt;</pre></div>", id="paragraph"),
+    ],
+)
+def test_converter_fences_indented_code(html: str) -> None:
+    options = Markdown(code=Markdown.Code(block_style="indented"), converters={"div": lambda _element, text: text})
+    markdown = parse(html).to_markdown(options)
+    assert "```" in markdown
+    assert "<pre><code>&lt;b&gt;\n</code></pre>" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize("row", [pytest.param("|-|-", id="pipe"), pytest.param(":-|:-", id="colon")])
+def test_prose_does_not_open_a_table(row: str) -> None:
+    html = f"<ul><li><blockquote><code>a|b</code></blockquote><blockquote>{row}</blockquote></li></ul>"
+    markdown = parse_fragment(html).to_markdown()
+    assert markdown.endswith(f"\\{row}")
+    assert "<code>a|b</code>" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<ul><li>Price<hr></li></ul>", id="tight-item"),
+        pytest.param("<p>Price</p><hr>", id="paragraph"),
+    ],
+)
+def test_rule_after_text_keeps_blank_line(html: str) -> None:
+    markdown = parse(html).to_markdown(Markdown(document=Markdown.Document(block_spacing="single")))
+    assert "<hr />" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
+def test_code_follows_converted_list() -> None:
+    page = parse("<blockquote><ul><li>item</li></ul></blockquote><pre>&lt;b&gt;</pre>")
+    options = Markdown(code=Markdown.Code(block_style="indented"), converters={"blockquote": lambda _e, text: text})
+    assert page.to_markdown(options) == "- item\n\n```\n<b>\n```"
+
+
+def test_marked_code_is_literal() -> None:
+    markdown = parse("<pre>  * &lt;i&gt;</pre>").to_markdown(Markdown(code=Markdown.Code(mark=True)))
+    assert "<pre><code>  * &lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_link_title_and_destination_escape_inline_delimiters() -> None:
+    markdown = parse('<a href="/[a]`" title="`[b]">word</a>').to_markdown()
+    assert markdown == r'[word](/\[a\]\` "\`\[b\]")'
+
+
+@pytest.mark.parametrize("title", [pytest.param("`", id="backtick"), pytest.param("x", id="plain")])
+def test_atx_heading_does_not_wrap_inside_link(title: str) -> None:
+    page = parse(f'<h2><a href="/" title="{title}">a long link</a> <code>&lt;i&gt;</code></h2><p>one two three</p>')
+    markdown = page.to_markdown(Markdown(wrapping=Markdown.Wrapping(width=8)))
+    assert markdown.splitlines()[1:] == ["", "one two", "three"]
+    assert "<code>&lt;i&gt;</code></h2>" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        pytest.param("x:value", id="short"),
+        pytest.param(f"{'a' * 33}:value", id="long"),
+        pytest.param("1x:value", id="digit"),
+        pytest.param("abc_def:value", id="underscore"),
+        pytest.param("http://a|b", id="pipe"),
+        pytest.param("http://a`b", id="backtick"),
+    ],
+)
+def test_ordinary_link_when_autolink_cannot_hold_url(href: str) -> None:
+    markdown = parse(f'<a href="{href}">{href}</a>').to_markdown()
+    assert markdown.startswith("[")
+    assert markdown.endswith(")")
+
+
+def test_autolink_accepts_scheme_punctuation() -> None:
+    assert parse('<a href="a1+.-:x">a1+.-:x</a>').to_markdown() == "<a1+.-:x>"
+
+
+@pytest.mark.parametrize("separator", [pytest.param("&#13;", id="cr"), pytest.param("&#13;&#10;", id="crlf")])
+def test_markdown_code_line_endings(separator: str) -> None:
+    page = parse(f"<code>a{separator}# b</code><blockquote><pre>x{separator}y&#13;</pre></blockquote>")
+    assert page.to_markdown() == "`a # b`\n\n> ```\n> x\n> y\n> ```"
+
+
+def test_deep_xml_inside_html_quote() -> None:
+    page = parse("<main></main>")
+    root = parse_xml(f"<blockquote>{'<u>' * 200000}x{'</u>' * 200000}</blockquote>").root
+    assert root is not None
+    page.select("main")[0].append(root)
+    assert page.to_markdown() == "> x"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("x_y", id="underscore"),
+        pytest.param("x:y", id="colon"),
+        pytest.param("o:p", id="office"),
+        pytest.param("café", id="accent"),
+    ],
+)
+def test_cell_unwraps_non_commonmark_tag(name: str) -> None:
+    page = parse(
+        f'<table><tr><td><ul><li><{name} title="`">note</{name}></li></ul><code>&lt;b&gt;</code></td></tr></table>'
+    )
+    markdown = page.to_markdown()
+    assert "<li>note</li>" in markdown
+    assert "<code>&lt;b&gt;</code>" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
+def test_cell_unwraps_edited_tag_starting_with_non_ascii_letter() -> None:
+    page = parse("<table><tr><td><ul><li></li></ul></td></tr></table>")
+    page.select("li")[0].append(Element("é1", children=[Text("word")]))
+    assert "<li>word</li>" in page.to_markdown()
+
+
+@pytest.mark.parametrize(
+    ("html", "options"),
+    [
+        pytest.param("<span><div>x</div></span><pre>&lt;i&gt;</pre>", Markdown(strip=["div"]), id="strip"),
+        pytest.param("<span><div>x</div></span><pre>&lt;i&gt;</pre>", Markdown(convert=["pre"]), id="convert"),
+        pytest.param('<ul><li><input type="checkbox"><br><pre>&lt;i&gt;</pre></li></ul>', Markdown(), id="checkbox"),
+    ],
+)
+def test_code_fence_starts_on_a_fresh_line(html: str, options: Markdown) -> None:
+    assert "<pre><code>&lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(parse(html).to_markdown(options))
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param(f"{'<ul><li>' * 9}x{'</li></ul>' * 9}", id="ul"),
+        pytest.param(f"{'<menu><li>' * 9}x{'</li></menu>' * 9}", id="menu"),
+        pytest.param(f"{'<blockquote>' * 18}x{'</blockquote>' * 18}", id="quote"),
+    ],
+)
+def test_deep_raw_container_ends_before_text(markup: str) -> None:
+    markdown = parse(f"{markup}<ul><li>&lt;i&gt;</li></ul>").to_markdown()
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_suffix_after_raw_list() -> None:
+    nested = f"{'<ol><li>' * 9}x{'</li></ol>' * 9}"
+    markdown = parse(f"<i>x{nested}</i>&lt;i&gt;").to_markdown(Markdown(converters={"i": wrap("_")}))
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<ol><li>Install<li style="margin-left:72px">Run<pre>&lt;i&gt;</pre></ol>', id="ordered"),
+        pytest.param('<p>Install</p><ul><li style="margin-left:144px">Run<pre>&lt;i&gt;</pre></ul>', id="first"),
+    ],
+)
+def test_google_doc_indentation_keeps_item_and_code(source: str) -> None:
+    rendered = MarkdownIt("commonmark").render(parse(source).to_markdown(Markdown.google_doc()))
+    assert "<li>Run" in rendered
+    assert "<pre><code>&lt;i&gt;\n</code></pre>" in rendered
+
+
+def test_break_after_converter_tag_and_bom() -> None:
+    page = parse("<p><u>x</u><br>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: "<b>\ufeff"}))
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_wrap_before_transliterated_space() -> None:
+    options = Markdown(wrapping=Markdown.Wrapping(width=5), document=Markdown.Document(transliterate=True))
+    assert parse("<p>a abc&nbsp;d</p>").to_markdown(options) == "a abc\nd"
+
+
+def test_converter_returns_a_raw_list() -> None:
+    page = parse("<p><u>items</u>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: f"<ul><li>{text}</li></ul>"}))
+    assert markdown == "<ul><li>items</li></ul>\n\n\\<i>"
+
+
+def test_cell_preserves_custom_element_with_digit_and_hyphen() -> None:
+    markdown = parse("<table><td><ul><li><x-2>text</x-2></li></ul></table>").to_markdown()
+    assert "<x-2>text</x-2>" in markdown
+
+
+def test_google_doc_limits_growth_between_nested_margins() -> None:
+    page = parse(f"<ul>{'<li style=margin-left:720px>item' * 10}</ul>")
+    assert [len(line) - len(line.lstrip()) for line in page.to_markdown(Markdown.google_doc()).splitlines()] == [
+        2,
+        4,
+        6,
+        8,
+        10,
+        12,
+        14,
+        16,
+        16,
+        16,
+    ]
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("a", id="link"), pytest.param("span", id="inline")])
+def test_break_nested_in_unfunded_link_copy(wrapper: str) -> None:
+    href = "u" * 300
+    document = parse(f"<div><div><a href={href}>1</div>2</div>3</div>4")
+    copy = document.select("a")[-1]
+    for child in list(copy.children):
+        child.extract()
+    copy.insert_before(*(Element("br") for _ in range(10)))
+    copy.append(Element(wrapper, {"href": "x"}, children=[Element("br")]))
+    copy.append(Element("div", children=[Text("z")]))
+    assert document.to_markdown().endswith("\n\nz")

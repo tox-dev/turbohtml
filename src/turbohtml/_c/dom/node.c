@@ -1273,6 +1273,7 @@ static PyObject *node_markdown_render(PyObject *self, PyObject *spec) {
        its own once the converters are unpacked, so the walk and the elements it wraps stay on the tree it started in */
     PyObject *handle = Py_NewRef(((NodeObject *)self)->handle);
     wrap_ctx.handle = handle;
+    opt.mutation_version = &((HandleObject *)handle)->mutation_version;
     Py_ssize_t out_len;
     Py_UCS4 *data;
     Py_BEGIN_CRITICAL_SECTION(handle);
@@ -1679,6 +1680,32 @@ static PyObject *article_tags(const th_article_tag *tags, Py_ssize_t count) {
     return tuple;
 }
 
+/* Every article on the page shares these immutable fields. Structural edits and text writes
+   clear the tuple, while attribute edits advance the version checked here. */
+static PyObject *article_metadata(HandleObject *handle) {
+    th_tree *tree = handle->tree;
+    uint64_t version = th_tree_attr_version(tree);
+    if (handle->article_meta != NULL && handle->article_attr_version == version) {
+        return Py_NewRef(handle->article_meta);
+    }
+    th_article_meta meta = {0};
+    th_article_metadata(tree, th_tree_document(tree), &meta);
+    if (th_tree_failed(tree)) {       /* GCOVR_EXCL_BR_LINE: allocation failure */
+        th_article_meta_clear(&meta); /* GCOVR_EXCL_LINE: allocation failure */
+        return PyErr_NoMemory();      /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    PyObject *fields = Py_BuildValue(
+        "(NNNNNNNNN)", article_field(meta.title, meta.title_len), article_field(meta.byline, meta.byline_len),
+        article_field(meta.date, meta.date_len), article_field(meta.description, meta.description_len),
+        article_field(meta.lang, meta.lang_len), article_field(meta.canonical, meta.canonical_len),
+        article_field(meta.site_name, meta.site_name_len), article_tags(meta.tags, meta.tags_count),
+        article_field(meta.image, meta.image_len));
+    th_article_meta_clear(&meta);
+    Py_XSETREF(handle->article_meta, fields);
+    handle->article_attr_version = version;
+    return Py_XNewRef(fields);
+}
+
 PyDoc_STRVAR(article_doc, "article()\n--\n\n"
                           "Return an Article record for the dominant content under this node: the\n"
                           "scored content body (element), its layout-aware plain text (text, as\n"
@@ -1702,7 +1729,7 @@ TH_NODE_API(static, PyObject *, node_article, (PyObject * self, PyObject *ignore
     th_node *winner = NULL;
     Py_UCS4 *text_data = NULL;
     Py_ssize_t text_len = 0;
-    th_article_meta meta = {0};
+    PyObject *fields = NULL;
     int failed;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     winner = th_node_main_content(tree, ((NodeObject *)self)->node);
@@ -1712,39 +1739,29 @@ TH_NODE_API(static, PyObject *, node_article, (PyObject * self, PyObject *ignore
     }
     /* GCOVR_EXCL_BR_START: failed or a NULL text_data only when out of memory */
     if (!failed && (winner == NULL || text_data != NULL)) {
-        th_article_metadata(tree, th_tree_document(tree), &meta);
-        failed = th_tree_failed(tree);
+        fields = article_metadata((HandleObject *)((NodeObject *)self)->handle);
     }
     Py_END_CRITICAL_SECTION();
-    if (failed || (winner != NULL && text_data == NULL)) {
+    if (fields == NULL) {
         /* GCOVR_EXCL_BR_STOP */
-        th_article_meta_clear(&meta); /* GCOVR_EXCL_LINE: allocation-failure path */
-        return PyErr_NoMemory();      /* GCOVR_EXCL_LINE: allocation-failure path */
+        PyMem_Free(text_data);   /* GCOVR_EXCL_LINE: allocation failure */
+        return PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
     }
 
     PyObject *element = winner != NULL ? turbohtml_node_wrap_in(self, winner) : Py_NewRef(Py_None);
     PyObject *text = winner != NULL ? ucs4_to_str(text_data, text_len) : ucs4_to_str(NULL, 0);
     PyMem_Free(text_data);
-    PyObject *title = article_field(meta.title, meta.title_len);
-    PyObject *byline = article_field(meta.byline, meta.byline_len);
-    PyObject *date = article_field(meta.date, meta.date_len);
-    PyObject *description = article_field(meta.description, meta.description_len);
-    PyObject *lang = article_field(meta.lang, meta.lang_len);
-    PyObject *canonical = article_field(meta.canonical, meta.canonical_len);
-    PyObject *site_name = article_field(meta.site_name, meta.site_name_len);
-    PyObject *image = article_field(meta.image, meta.image_len);
-    PyObject *tags = article_tags(meta.tags, meta.tags_count);
-    th_article_meta_clear(&meta);
-
-    /* Py_BuildValue("(N...)") steals each reference and, if any field is NULL from
-       an (unforceable) allocation failure, propagates the error and frees the rest. */
-    PyObject *args = Py_BuildValue("(NNNNNNNNNNN)", element, text, title, byline, date, description, lang, canonical,
-                                   site_name, tags, image);
-    if (args == NULL) { /* GCOVR_EXCL_BR_LINE: a field is NULL only on an unforceable allocation failure */
-        return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
+    PyObject *result = NULL;
+    if (element != NULL && text != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyObject *args[11] = {element, text};
+        for (Py_ssize_t index = 0; index < 9; index++) {
+            args[index + 2] = PyTuple_GET_ITEM(fields, index);
+        }
+        result = PyObject_Vectorcall(state_of(self)->article_type, args, 11, NULL);
     }
-    PyObject *result = PyObject_CallObject(state_of(self)->article_type, args);
-    Py_DECREF(args);
+    Py_XDECREF(element);
+    Py_XDECREF(text);
+    Py_DECREF(fields);
     return result;
 }
 
@@ -1792,11 +1809,10 @@ static PyGetSetDef node_getset[] = {
 };
 
 TH_NODE_API(static, Py_ssize_t, node_length, (PyObject * self), (self), (PyObject * self), (NodeObject *)self, NULL) {
-    Py_ssize_t count = 0;
+    Py_ssize_t count;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
-    for (th_node *child = ((NodeObject *)self)->node->first_child; child != NULL; child = child->next_sibling) {
-        count++;
-    }
+    TH_WORK_STEP();
+    count = ((NodeObject *)self)->node->child_count;
     Py_END_CRITICAL_SECTION();
     return count;
 }
@@ -1821,9 +1837,10 @@ TH_NODE_API(static, PyObject *, node_item, (PyObject * self, Py_ssize_t index), 
     }
     th_node *child;
     Py_BEGIN_CRITICAL_SECTION(node->handle);
-    child = node->node->first_child;
-    for (Py_ssize_t step = 0; step < index && child != NULL; step++) {
-        child = child->next_sibling;
+    if (index == (Py_ssize_t)node->node->child_count - 1) {
+        child = node->node->last_child;
+    } else {
+        child = th_child_at((HandleObject *)node->handle, node->node, index);
     }
     Py_END_CRITICAL_SECTION();
     if (child == NULL) {
@@ -2609,6 +2626,11 @@ static unsigned renest_flags(const th_node *node) {
 /* Whether a subtree holds a start tag that would close an element above it, with no scope boundary in between. armed
    holds the families with such an element open above node. */
 static int renest_subtree(const th_node *node, unsigned armed) {
+    if (node->type == TH_NODE_ELEMENT &&
+        ((node->atom == TH_TAG_FORM && node->ns != TH_NS_HTML) ||
+         (node->ns == TH_NS_HTML && (node->atom == TH_TAG_MGLYPH || node->atom == TH_TAG_MALIGNMARK)))) {
+        return 1;
+    }
     unsigned flags = node->type == TH_NODE_ELEMENT ? renest_flags(node) : 0;
     if (armed & (flags >> RENEST_FAMILIES) & RENEST_ALL) {
         return 1;
@@ -2727,10 +2749,13 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
     const th_noscript_span *unstable = first_unstable(&track);
     PyObject *result;
     /* a node the cap moved has no minified form that reparses to the same tree, so the markup comes back as written */
-    if ((unstable != NULL && !unstable->cut) || th_tree_depth_capped(tree)) {
+    if ((unstable != NULL && (!unstable->cut || !cursor_reaches_root(unstable->node, th_tree_document(tree)))) ||
+        th_tree_depth_capped(tree)) {
         result = Py_NewRef(html);
     } else {
-        th_minify_source source = {track.spans, track.count};
+        /* An explicit body keeps a frameset copied in the tail from replacing the body on reparse. */
+        const th_node *body = unstable != NULL && track.has_frameset ? unstable->body : NULL;
+        th_minify_source source = {track.spans, track.count, body};
         minify_opts.source = track.count > 0 ? &source : NULL; /* with no noscript, the walk skips the source checks */
         th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0};
         Py_ssize_t out_len;
@@ -2939,9 +2964,25 @@ static int codec_sweep_writes_shift(PyObject *info) {
     return shifting == 0 ? run_writes_shift(info, run, count) : shifting;
 }
 
+enum { CODEC_PLAIN, CODEC_SHIFT, CODEC_JIS_ROMAN };
+
+/* JIS X 0201 maps the yen sign and overline to bytes that HTML readers decode as backslash and tilde. */
+static int codec_maps_jis_roman(PyObject *info) {
+    PyObject *pair = PyObject_CallFunction(PyTuple_GET_ITEM(info, 0), "ss", "\xc2\xa5\xe2\x80\xbe", "strict");
+    PyObject *data = pair == NULL ? NULL : PySequence_GetItem(pair, 0);
+    Py_XDECREF(pair);
+    if (data == NULL) {
+        PyErr_Clear(); /* The codec cannot encode the sample. */
+        return 0;
+    }
+    int maps = PyBytes_Check(data) && PyBytes_GET_SIZE(data) == 2 && memcmp(PyBytes_AS_STRING(data), "\\~", 2) == 0;
+    Py_DECREF(data);
+    return maps;
+}
+
 /* The entry holds info, so its address, the cache key, cannot be taken by another codec while the entry stands. */
-static int codec_remember(module_state *state, PyObject *key, PyObject *info, int shifting) {
-    PyObject *entry = Py_BuildValue("(OO)", info, shifting ? Py_True : Py_False);
+static int codec_remember(module_state *state, PyObject *key, PyObject *info, int mode) {
+    PyObject *entry = Py_BuildValue("(Oi)", info, mode);
     if (entry == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
@@ -2953,14 +2994,14 @@ static int codec_remember(module_state *state, PyObject *key, PyObject *info, in
     return stored;
 }
 
-/* Whether the codec writes U+000E, U+000F or U+001B as bytes that switch a decoder's state: 1 or 0, or -1 with an
+/* The markup restrictions for this codec, or -1 with an
    exception set. A codec writes its switch bytes only for characters in its repertoire, which nothing exposes, so the
    three CJK samples are tried first (every ISO-2022 codec switches for them) and then the whole BMP outside ASCII is
    encoded through the incremental encoder, final flush included. The answer is cached per codec object, keyed by its
    identity: CodecInfo compares as a tuple of its four functions and streams, so two codecs can compare equal while
    their incremental encoders differ. codecs.lookup returns the same object until the codec is unregistered. hz and
    UTF-7 spell their switches as "~{" and "+" and write no raw shift byte. */
-static int codec_emits_shift_bytes(module_state *state, const char *encoding) {
+static int markup_codec_mode(module_state *state, const char *encoding) {
     PyObject *info = codec_lookup(encoding);
     if (info == NULL) {
         return -1;
@@ -2970,23 +3011,26 @@ static int codec_emits_shift_bytes(module_state *state, const char *encoding) {
         Py_DECREF(info); /* GCOVR_EXCL_LINE: allocation-failure path */
         return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    int shifting = -1;
+    int mode = -1;
     Py_BEGIN_CRITICAL_SECTION(state->codec_shift_cache);
     PyObject *entry = PyDict_GetItem(state->codec_shift_cache, key);
-    shifting = entry == NULL ? -1 : PyTuple_GET_ITEM(entry, 1) == Py_True;
+    mode = entry == NULL ? -1 : (int)PyLong_AsLong(PyTuple_GET_ITEM(entry, 1));
     Py_END_CRITICAL_SECTION();
-    if (shifting < 0) {
+    if (mode < 0) {
         /* the sweep calls into codec code, so it runs outside the critical section */
-        shifting = codec_sweep_writes_shift(info);
+        mode = codec_sweep_writes_shift(info);
+        if (mode == CODEC_PLAIN && codec_maps_jis_roman(info)) {
+            mode = CODEC_JIS_ROMAN;
+        }
         /* GCOVR_EXCL_START: the sweep and the store fail only on allocation */
-        if (shifting >= 0 && codec_remember(state, key, info, shifting) < 0) {
-            shifting = -1;
+        if (mode >= 0 && codec_remember(state, key, info, mode) < 0) {
+            mode = -1;
         }
         /* GCOVR_EXCL_STOP */
     }
     Py_DECREF(key);
     Py_DECREF(info);
-    return shifting;
+    return mode;
 }
 
 /* The first U+000E, U+000F or U+001B in text, or -1: each sweep stops where the one before it matched. */
@@ -3009,27 +3053,36 @@ static Py_ssize_t shift_code_find(PyObject *text) {
    (https://encoding.spec.whatwg.org/#iso-2022-jp-encoder), so under those codecs they are characters the encoding
    cannot represent: a strict encode raises UnicodeEncodeError, and charrefs writes them the way "xmlcharrefreplace"
    writes every other such character. The codec probe is cached per codec, so the scan of the text runs only for
-   codecs that switch. */
+   codecs with shift bytes or JIS Roman mappings. */
 PyObject *markup_encode(module_state *state, PyObject *text, const char *encoding, int charrefs) {
     const char *errors = charrefs ? "xmlcharrefreplace" : NULL;
-    int stateful = codec_emits_shift_bytes(state, encoding);
-    if (stateful < 0) {
+    int mode = markup_codec_mode(state, encoding);
+    if (mode < 0) {
         return NULL;
     }
+    int stateful = mode == CODEC_SHIFT;
     Py_ssize_t shift = stateful ? shift_code_find(text) : -1;
+    if (mode == CODEC_JIS_ROMAN) {
+        Py_ssize_t len = PyUnicode_GET_LENGTH(text);
+        Py_ssize_t yen = PyUnicode_FindChar(text, 0xA5, 0, len, 1);
+        Py_ssize_t overline = PyUnicode_FindChar(text, 0x203E, 0, yen < 0 ? len : yen, 1);
+        shift = overline < 0 ? yen : overline;
+    }
     if (shift < 0) {
         return PyUnicode_AsEncodedString(text, encoding, errors);
     }
     if (!charrefs) {
         PyObject *error = PyObject_CallFunction(PyExc_UnicodeEncodeError, "sOnns", encoding, text, shift, shift + 1,
-                                                "a shift code would change the decoder's state");
+                                                stateful ? "a shift code would change the decoder's state"
+                                                         : "character would decode as ASCII");
         if (error != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             PyErr_SetObject(PyExc_UnicodeEncodeError, error);
             Py_DECREF(error);
         }
         return NULL;
     }
-    PyObject *table = Py_BuildValue("{i:s,i:s,i:s}", 0x0E, "&#14;", 0x0F, "&#15;", 0x1B, "&#27;");
+    PyObject *table = stateful ? Py_BuildValue("{i:s,i:s,i:s}", 0x0E, "&#14;", 0x0F, "&#15;", 0x1B, "&#27;")
+                               : Py_BuildValue("{i:s,i:s}", 0xA5, "&#165;", 0x203E, "&#8254;");
     /* GCOVR_EXCL_BR_START: the untested arms require allocation failure */
     PyObject *inert = table == NULL ? NULL : PyObject_CallMethod(text, "translate", "O", table);
     Py_XDECREF(table);
@@ -3054,8 +3107,9 @@ TH_NODE_API(static, PyObject *, node_encode, (PyObject * self, PyObject *args, P
     if (text == NULL) {
         return NULL;
     }
-    PyObject *encoded = declared_label != NULL ? declared_encode(declared_label, text, encoding)
-                                               : markup_encode(state_of(self), text, encoding, 0);
+    PyObject *encoded = declared_label != NULL
+                            ? declared_encode(state_of(self)->reverse_tables, declared_label, text, encoding)
+                            : markup_encode(state_of(self), text, encoding, 0);
     Py_DECREF(text);
     return encoded;
 }
