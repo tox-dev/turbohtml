@@ -10,7 +10,6 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
-from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -18,7 +17,7 @@ from weakref import finalize, ref
 import pytest
 
 import turbohtml
-from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, etree, parse, parse_fragment, parse_xml
+from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, parse, parse_fragment, parse_xml
 from turbohtml.convert import css_to_xpath
 from turbohtml.query import XPathDepthError
 
