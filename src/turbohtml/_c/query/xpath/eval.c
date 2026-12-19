@@ -4795,10 +4795,11 @@ static xp_index *index_build(struct th_node *root, size_t step_count) {
     index->step_count = step_count;
     index->nodes = PyMem_Malloc((size_t)size * sizeof(*index->nodes));
     index->end = PyMem_Malloc((size_t)size * sizeof(*index->end));
-    if (index->steps == NULL || index->nodes == NULL || index->end == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        xp_index_free(index);                         /* GCOVR_EXCL_LINE */
-        PyErr_NoMemory();                             /* GCOVR_EXCL_LINE */
-        return NULL;                                  /* GCOVR_EXCL_LINE */
+    if (index->steps == NULL || index->nodes == NULL ||
+        index->end == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        xp_index_free(index); /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();     /* GCOVR_EXCL_LINE */
+        return NULL;          /* GCOVR_EXCL_LINE */
     }
     Py_ssize_t number = 0;
     for (struct th_node *node = root; node != NULL; node = subtree_next(node, root)) {
@@ -4843,8 +4844,7 @@ static int index_for(xp_ctx *ctx, struct th_node *root, size_t step_count, xp_in
             PyErr_NoMemory();
             return -1;
         }
-        memset(grown + caches->index->step_count, 0,
-               (step_count - caches->index->step_count) * sizeof(*grown));
+        memset(grown + caches->index->step_count, 0, (step_count - caches->index->step_count) * sizeof(*grown));
         caches->index->steps = grown;
         caches->index->step_count = step_count;
     }
