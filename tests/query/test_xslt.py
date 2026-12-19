@@ -10006,3 +10006,10 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+def test_number_any_on_detached_fragment_root() -> None:
+    fragment = parse_fragment("<ul><li>a<li>b</ul>")
+    fragment.extract()
+    body = '<xsl:template match="/"><xsl:for-each select="//li"><xsl:number level="any"/></xsl:for-each></xsl:template>'
+    assert Transform(_sheet(body))(fragment) == "12"
