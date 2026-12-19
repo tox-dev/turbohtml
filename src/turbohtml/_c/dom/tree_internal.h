@@ -516,6 +516,7 @@ void th_node_mark_ancestors(th_node *node);
    its appends out of line. */
 static TH_TREE_INLINE void node_append_inline(th_node *parent, th_node *child) {
     parent->child_count++;
+    parent->path_types_valid = parent->path_children_valid = 0;
     child->parent = parent;
     child->prev_sibling = parent->last_child;
     child->next_sibling = NULL;
@@ -560,6 +561,7 @@ static inline void node_remove(th_node *child) {
         parent->last_child = child->prev_sibling;
     }
     parent->child_count--;
+    parent->path_types_valid = parent->path_children_valid = 0;
     child->parent = NULL;
     child->prev_sibling = NULL;
     child->next_sibling = NULL;
@@ -573,6 +575,7 @@ static inline void node_insert_before(th_node *parent, th_node *child, th_node *
         return;
     }
     parent->child_count++;
+    parent->path_types_valid = parent->path_children_valid = 0;
     child->parent = parent;
     child->next_sibling = ref;
     child->prev_sibling = ref->prev_sibling;

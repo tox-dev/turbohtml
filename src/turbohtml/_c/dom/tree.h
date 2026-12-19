@@ -163,6 +163,8 @@ struct th_node {
     /* Element: how the XML writers can spell its name (TH_XML_NAME_*, serialize/internal.h), worked out by the first
        canonicalization that needs it. A rename resets it. */
     uint8_t xml_name_class : 2;
+    uint8_t path_types_valid : 1;
+    uint8_t path_children_valid : 1;
     /* Valid while attr_values_shared: the seq of the element whose values the sharing started from, the same for
        every element sharing them, so the selector memo hashes a shared value alike from each (th_node_values_seq). */
     uint32_t values_seq;
@@ -728,10 +730,10 @@ th_node *th_tree_document(th_tree *tree);
    cached compiled selector whose attribute atoms were resolved against the tree. */
 uint32_t th_tree_attr_generation(const th_tree *tree);
 uint64_t th_tree_attr_version(const th_tree *tree);
-/* Moves on every write or delete of an id attribute and on every edit that can add, drop or reorder the tree's
-   elements, so a cache of the tree's elements by id holds while it stands. */
+/* Moves on every write or delete of an id attribute and on edits that can add, drop or reorder
+   elements with ids, so a cache of the tree's elements by id holds while it stands. */
 uint64_t th_tree_id_version(const th_tree *tree);
-/* Bump th_tree_id_version for an edit to the tree's elements. Every structural mutator calls it through
+/* Bump th_tree_id_version for an edit to the tree's elements. Structural mutators call it through
    handle_drop_index, and nothing else does, so the id version runs ahead of th_tree_attr_version by at most the
    handle's mutation_version. It shares the id counter because th_tree has no room for another one within pymalloc's
    512-byte small-object limit, and leaves the attribute version alone so the caches keyed on it, such as lang()'s,
