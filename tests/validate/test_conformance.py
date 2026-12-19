@@ -4,14 +4,18 @@ import json
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the conformance oracle runs the installed vnu.jar
 from enum import Enum, auto
+from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
 import pytest
 
 from turbohtml import Element, parse
 from turbohtml.conformance import ConformanceMessage, ConformanceReport, check, check_html
+
+if TYPE_CHECKING:
+    from work_steps import WorkSteps
 
 _CLEAN: Final[str] = '<html lang="en"><head><title>Doc</title></head><body><h1>Hi</h1></body></html>'
 
@@ -48,6 +52,14 @@ def test_duplicate_id_message_quotes_at_most_eighty_characters() -> None:
     message = next(message for message in report.messages if message.code == "duplicate-id")
     assert "x" * 80 in message.message
     assert "x" * 81 not in message.message
+
+
+def test_reopened_formatting_and_long_ids_scale_linearly(work_steps: WorkSteps) -> None:
+    def markup(count: int) -> str:
+        fonts = "".join(f'<font id="{"x" * 1_000}" role=x n={index}>' for index in range(count))
+        return f"<p>{fonts}{'<p>text' * count}"
+
+    work_steps.assert_linear(lambda count: partial(check_html, markup(count)), (200, 800))
 
 
 def test_conformance_report_is_truthy_when_valid() -> None:
