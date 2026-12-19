@@ -1417,23 +1417,15 @@ static PyObject *gather_microdata(PyObject *self, PyObject *base) {
     }
     th_tree *tree = tree_of(self);
     th_node *root = ((NodeObject *)self)->node;
-    micro_ctx ctx = {state_of(self),
-                     tree,
-                     root,
-                     base,
-                     {NULL, 0, 0},
-                     {{NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, 0},
-                     {NULL, 0, 0},
-                     NULL,
-                     NULL,
-                     0,
-                     STRUCTURED_DATA_WALK_BUDGET_PER_NODE * (Py_ssize_t)th_tree_node_count(tree),
-                     STRUCTURED_DATA_MAX_ITEM_REPEATS,
-                     0,
-                     NULL,
-                     NULL,
-                     STRUCTURED_DATA_MAX_VALUE_REPEATS};
-    ctx.local_walk_left = STRUCTURED_DATA_WALK_BUDGET_PER_NODE * (Py_ssize_t)th_tree_node_count(tree);
+    Py_ssize_t walk_budget = STRUCTURED_DATA_WALK_BUDGET_PER_NODE * (Py_ssize_t)th_tree_node_count(tree);
+    micro_ctx ctx = {.state = state_of(self),
+                     .tree = tree,
+                     .document = root,
+                     .base = base,
+                     .walk_budget = walk_budget,
+                     .records_left = STRUCTURED_DATA_MAX_ITEM_REPEATS,
+                     .value_repeats_left = STRUCTURED_DATA_MAX_VALUE_REPEATS,
+                     .local_walk_left = walk_budget};
     int failed = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
@@ -2006,10 +1998,11 @@ static int resolve_child_ctx(th_tree *tree, th_node *child, rdfa_ctx parent, rdf
         return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     int prefixes_rc = resolve_child_prefixes(tree, child, parent.prefixes, parent.base, undo);
-    if (prefixes_rc < 0) {                                         /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-        rdfa_ctx partial = {vocab, NULL, NULL, parent.item_depth}; /* GCOVR_EXCL_LINE: allocation-failure path */
-        release_child_ctx(&partial, *vocab_owned, NULL);           /* GCOVR_EXCL_LINE */
-        return -1;                                                 /* GCOVR_EXCL_LINE */
+    if (prefixes_rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
+        rdfa_ctx partial = {.vocab = vocab,
+                            .item_depth = parent.item_depth}; /* GCOVR_EXCL_LINE: allocation-failure path */
+        release_child_ctx(&partial, *vocab_owned, NULL);      /* GCOVR_EXCL_LINE */
+        return -1;                                            /* GCOVR_EXCL_LINE */
     }
     child_ctx->vocab = vocab;
     child_ctx->prefixes = parent.prefixes;
