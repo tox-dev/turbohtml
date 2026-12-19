@@ -4487,6 +4487,20 @@ def test_relative_axis_positional_prefix(expression: str, expected: list[str]) -
     assert tags(context.xpath(expression)) == expected
 
 
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        pytest.param("preceding-sibling::x:a[position() <= 3]", "undefined namespace prefix", id="step-name"),
+        pytest.param("preceding-sibling::*[$missing][position() <= 3]", "unbound", id="leading-predicate"),
+        pytest.param("preceding-sibling::*[position() <= 3][$missing]", "unbound", id="trailing-predicate"),
+    ],
+)
+def test_relative_axis_positional_prefix_reports_errors(expression: str, message: str) -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match=message):
+        context.xpath(expression)
+
+
 def test_relative_axis_path_with_multiple_remainder_steps() -> None:
     context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
     assert context.xpath("boolean(preceding-sibling::a/following-sibling::b/ancestor::r)") is True
