@@ -406,6 +406,10 @@ def test_padding_up_to_the_spare_slot_limit_is_kept(rows: Callable[[str], list[l
 
 
 _SPARE_SLOT_LIMIT_CASES: Final[list[pytest.ParameterSet]] = [
+    pytest.param(
+        "<table>" + "".join(f"<tr><td colspan={width}><td colspan=1000 rowspan=0>" for width in range(100, 0, -1)),
+        id="overlap",
+    ),
     pytest.param(f"<table><tr>{'<td>x' * 2000}{'<tr>' * 2001}</table>", id="padding"),
     pytest.param(f"<table><tr>{'<td colspan=1000>x' * 5}{'<tr>' * 1000}</table>", id="colspan-padding"),
     pytest.param(f"<table><tr>{'<td colspan=1000 rowspan=0>x' * 5}{'<tr>' * 1000}</table>", id="spans"),
