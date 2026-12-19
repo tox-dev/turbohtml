@@ -485,6 +485,11 @@ void th_node_remove_silent(th_tree *tree, th_node *child);
 void th_node_append_child(th_node *parent, th_node *child);
 void th_node_insert_before(th_node *parent, th_node *child, th_node *ref);
 
+static inline th_node *th_unwrap_child(th_node *node) {
+    th_node *child = node->first_child;
+    return child->type == TH_NODE_CONTENT && child->first_child != NULL ? child->first_child : child;
+}
+
 /* The same three edits, but each queues a childList mutation record for the tree's
    MutationObservers (dom/observe.c). The binding layer routes user-driven structural
    edits through these so observation covers the public Node/Element mutation API. */

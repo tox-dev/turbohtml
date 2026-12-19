@@ -4408,9 +4408,11 @@ TH_NODE_API(, PyObject *, node_unwrap, (PyObject * self, PyObject *ignored), (se
     } else {
         handle_drop_index_edit(((NodeObject *)self)->handle, NULL, &node, 1);
         while (node->first_child != NULL) {
-            th_node *child = node->first_child;
+            th_node *child = th_unwrap_child(node);
             th_node_remove_observed(tree_of(self), child);
-            th_node_insert_before_observed(tree_of(self), parent, child, node);
+            if (child->type != TH_NODE_CONTENT) {
+                th_node_insert_before_observed(tree_of(self), parent, child, node);
+            }
         }
         th_node_remove_observed(tree_of(self), node);
     }

@@ -6047,8 +6047,9 @@ def test_code_language_backtick_keeps_fence(source: str) -> None:
 
 def test_markdown_item_inside_unwrapped_template() -> None:
     page = parse("<ol><template><li>one</li></template><li>two</li></ol>")
-    page.strip_tags("ol > :not(li)")
     assert [item.to_markdown() for item in page.select("li")] == ["- one", "1. two"]
+    page.strip_tags("ol > :not(li)")
+    assert [item.to_markdown() for item in page.select("li")] == ["1. one", "2. two"]
 
 
 def test_nested_converter_can_replace_itself() -> None:
