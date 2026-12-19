@@ -160,6 +160,11 @@ def test_union_condition_stops_after_first_matching_operand(work_steps: WorkStep
     assert middle.xpath("count(preceding-sibling::p | following-sibling::p)") == 2
 
 
+def test_union_predicate_rejects_non_node_set_left_operand() -> None:
+    with pytest.raises(TypeError, match="a union of non-node-sets"):
+        parse("<p>x").xpath("//p[1 | //p]")
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
