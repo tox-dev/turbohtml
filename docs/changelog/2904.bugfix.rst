@@ -1,0 +1,1 @@
+CSS style calculation now reuses ``:lang()`` and ``:empty`` results within a query, limiting repeated work on long tags and comment runs.
