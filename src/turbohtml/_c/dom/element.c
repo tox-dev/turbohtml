@@ -1121,15 +1121,11 @@ typedef struct {
 } radio_id;
 
 typedef struct {
-    th_tree *tree;
     th_node *root;
     radio_id *ids;
     size_t mask;
     int keyed; /* 1 once a walk on FNV-1a passed TH_FAST_PROBE_LIMIT and ids moved to path_id_keyed */
     int connected;
-    th_node_map ancestors;
-    int local_form;
-    th_node *resolved_form;
 } radio_group;
 
 /* Seat every id under the root. 1 when a walk on FNV-1a went past TH_FAST_PROBE_LIMIT, which stops the fill, so the
@@ -1208,26 +1204,11 @@ static TH_NOINLINE int radio_form_owner_keyed(radio_group *group, const th_node_
     return 0;
 }
 
-/* The form owner of radio, whose form attribute the caller already looked up. */
-static int radio_form_owner(radio_group *group, th_node *radio, const th_node_attr *form, th_node **owner,
-                            int initial) {
-    *owner = NULL;
-    if (form != NULL && group->connected < 0) {
-        group->connected = radio_tree_connected(group->tree, group->root);
-    }
+static int radio_form_owner(radio_group *group, th_node *ancestor, const th_node_attr *form, th_node **owner) {
+    *owner = ancestor;
     if (form != NULL && group->connected) {
+        *owner = NULL;
         if (form->value_len == 0) {
-            return 0;
-        }
-        if (initial) {
-            for (th_node *node = group->root; node != NULL; node = preorder_next(node, group->root)) {
-                const th_node_attr *id = node->type == TH_NODE_ELEMENT ? find_node_attr(node, TH_ATTR_ID) : NULL;
-                if (id != NULL && ucs4_runs_equal(form->value, form->value_len, id->value, id->value_len)) {
-                    *owner = node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM ? node : NULL;
-                    group->resolved_form = *owner;
-                    break;
-                }
-            }
             return 0;
         }
         if (group->ids == NULL && radio_ids_build(group) < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
@@ -1249,120 +1230,157 @@ static int radio_form_owner(radio_group *group, th_node *radio, const th_node_at
                    ? radio_form_owner_keyed(group, form, owner)
                    : 0;
     }
-    for (th_node *ancestor = radio->parent; ancestor != NULL; ancestor = ancestor->parent) {
-        if (ancestor->ns == TH_NS_HTML && ancestor->atom == TH_TAG_FORM) {
-            *owner = ancestor;
-            break;
-        }
-    }
     return 0;
 }
 
-static int radio_owner_matches(radio_group *group, th_node *radio, th_node *form, int *matches) {
-    const th_node_attr *explicit_form = find_node_attr(radio, TH_ATTR_FORM);
-    if (explicit_form != NULL && group->connected < 0) {
-        group->connected = radio_tree_connected(group->tree, group->root);
+typedef struct radio_member {
+    th_node *node;
+    struct radio_member *next;
+} radio_member;
+
+struct radio_index {
+    uint64_t attr_version;
+    th_node_map by_node;
+    radio_member *members;
+};
+
+typedef struct {
+    th_node *owner;
+    const th_node_attr *name;
+    Py_ssize_t first;
+    radio_member *last;
+} radio_bucket;
+
+void handle_drop_radios(HandleObject *handle) {
+    if (handle->radios != NULL) {
+        PyMem_Free(handle->radios->by_node.entries);
+        PyMem_Free(handle->radios->members);
+        PyMem_Free(handle->radios);
+        handle->radios = NULL;
     }
-    if (explicit_form != NULL && group->connected) {
-        if (form != NULL && form == group->resolved_form) {
-            const th_node_attr *id = find_node_attr(form, TH_ATTR_ID);
-            *matches = ucs4_runs_equal(explicit_form->value, explicit_form->value_len, id->value, id->value_len);
-            return 0;
+}
+
+static int radio_index_add(struct radio_index *index, radio_bucket *buckets, size_t mask, th_node *node, th_node *owner,
+                           const th_node_attr *name) {
+    size_t slot = (size_t)th_key_mix(path_id_hash(name->value, name->value_len, 0, 1) ^ (uintptr_t)owner) & mask;
+    while (buckets[slot].name != NULL) {
+        const th_node_attr *other = buckets[slot].name;
+        if (buckets[slot].owner == owner &&
+            ucs4_runs_equal(name->value, name->value_len, other->value, other->value_len)) {
+            break;
         }
-        th_node *owner;
-        if (radio_form_owner(group, radio, explicit_form, &owner, 0) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                      /* GCOVR_EXCL_LINE */
-        }
-        *matches = owner == form;
-        return 0;
+        slot = (slot + 1) & mask;
     }
-    if (group->local_form) {
-        *matches = 1;
-        return 0;
+    radio_bucket *bucket = &buckets[slot];
+    radio_member *member = &index->members[index->by_node.count];
+    member->node = node;
+    if (bucket->last == NULL) {
+        bucket->owner = owner;
+        bucket->name = name;
+        bucket->first = (Py_ssize_t)index->by_node.count + 1;
+    } else {
+        bucket->last->next = member;
     }
-    *matches = form == NULL;
-    th_node *ancestor = radio->parent;
+    bucket->last = member;
+    return th_node_map_insert(&index->by_node, node, bucket->first);
+}
+
+/* Keep the enclosing forms on the traversal stack. An explicit form attribute overrides the nearest form only
+   in a connected tree. The temporary buckets borrow attributes until the first checked attribute changes. */
+static int radio_index_build(HandleObject *handle, th_node *radio) {
+    th_node *root = radio;
+    while (root->parent != NULL) {
+        root = root->parent;
+    }
+    radio_group group = {.root = root, .connected = radio_tree_connected(handle->tree, root)};
+    size_t count = 0, form_count = 0;
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        TH_WORK_STEP();
+        count += node->atom == TH_TAG_INPUT;
+        form_count += node->atom == TH_TAG_FORM;
+    }
+    size_t capacity = 8;
+    while (capacity < count * 2) {
+        capacity *= 2;
+    }
+    radio_bucket *buckets = PyMem_Calloc(capacity, sizeof(*buckets));
+    th_node **forms = PyMem_Calloc(form_count + 1, sizeof(*forms));
+    handle->radios = PyMem_Calloc(1, sizeof(*handle->radios));
+    if (buckets == NULL || forms == NULL || handle->radios == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        goto fail;                                                    /* GCOVR_EXCL_LINE */
+    }
+    handle->radios->members = PyMem_Calloc(count, sizeof(radio_member));
+    if (handle->radios->members == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        goto fail;                         /* GCOVR_EXCL_LINE */
+    }
     size_t depth = 0;
-    for (; ancestor != NULL; ancestor = ancestor->parent) {
-        if (ancestor->ns == TH_NS_HTML && ancestor->atom == TH_TAG_FORM) {
-            *matches = ancestor == form;
-            break;
-        }
-        Py_ssize_t cached = th_node_map_find(&group->ancestors, ancestor);
-        if (cached != 0) {
-            *matches = cached == 2;
-            break;
-        }
-        depth++;
-    }
-    /* Shallow groups avoid an allocation; deeper groups share ancestor walks. */
-    if (depth > 8 || group->ancestors.capacity != 0) {
-        for (th_node *node = radio->parent; node != ancestor; node = node->parent) {
-            if (th_node_map_insert(&group->ancestors, node, *matches + 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                PyErr_NoMemory();                                                /* GCOVR_EXCL_LINE */
-                return -1;                                                       /* GCOVR_EXCL_LINE */
+    for (th_node *node = root;;) {
+        if (node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM) {
+            forms[++depth] = node;
+        } else if (node->atom == TH_TAG_INPUT && input_type_is(node, "radio")) {
+            const th_node_attr *name = find_node_attr(node, TH_ATTR_NAME);
+            if (name != NULL && name->value_len != 0) {
+                th_node *owner;
+                const th_node_attr *form = find_node_attr(node, TH_ATTR_FORM);
+                if (radio_form_owner(&group, forms[depth], form, &owner) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+                    goto fail;                                                  /* GCOVR_EXCL_LINE */
+                }
+                int added = radio_index_add(handle->radios, buckets, capacity - 1, node, owner, name);
+                if (added < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    goto fail;   /* GCOVR_EXCL_LINE */
+                }
             }
         }
-    }
-    return 0;
-}
-
-static th_node *radio_next(th_node *node, th_node *scope, int local_form) {
-    if (local_form && node != scope && node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM) {
-        while (node != scope && node->next_sibling == NULL) {
+        if (node->first_child != NULL) {
+            node = node->first_child;
+            continue;
+        }
+        while (node != root && node->next_sibling == NULL) {
+            depth -= node == forms[depth];
             node = node->parent;
         }
-        return node == scope ? NULL : node->next_sibling;
+        if (node == root) {
+            break;
+        }
+        depth -= node == forms[depth];
+        node = node->next_sibling;
     }
-    return preorder_next(node, scope);
+    PyMem_Free(group.ids);
+    PyMem_Free(forms);
+    PyMem_Free(buckets);
+    return 0;
+fail: /* GCOVR_EXCL_START: allocation failure */
+    PyMem_Free(group.ids);
+    PyMem_Free(forms);
+    PyMem_Free(buckets);
+    handle_drop_radios(handle);
+    return -1;
+    /* GCOVR_EXCL_STOP */
 }
 
 static int clear_radio_group(HandleObject *handle, th_node *radio) {
-    th_tree *tree = handle->tree;
     const th_node_attr *name = find_node_attr(radio, TH_ATTR_NAME);
     if (name == NULL || name->value == NULL || name->value_len == 0) {
         return 0;
     }
-    th_node *root = radio;
-    for (th_node *ancestor = radio->parent; ancestor != NULL; ancestor = ancestor->parent) {
-        root = ancestor;
-    }
-    radio_group group = {.tree = tree, .root = root, .connected = -1};
-    th_node *form;
-    if (radio_form_owner(&group, radio, find_node_attr(radio, TH_ATTR_FORM), &form, 1) < 0) { /* GCOVR_EXCL_BR_LINE */
-        return -1; /* GCOVR_EXCL_LINE: allocation cannot be forced */
-    }
-    /* Forms without IDs cannot own controls outside their subtree. The loop reads a copy, as group's address escapes
-       to the owner lookups and reading the field would reload it every step. */
-    const int local_form = form != NULL && find_node_attr(form, TH_ATTR_ID) == NULL;
-    group.local_form = local_form;
-    th_node *scope = local_form ? form : root;
-    const int indexed = scope == root && handle->index_built && handle_index_usable(handle, root);
-    Py_ssize_t cursor = indexed ? handle->index_offsets[TH_TAG_INPUT] : 0;
-    const Py_ssize_t end = indexed ? handle->index_offsets[TH_TAG_INPUT + 1] : 0;
-    int status = 0;
-    for (th_node *node = indexed ? handle->index_nodes[cursor] : scope; node != NULL;
-         node = indexed ? (++cursor < end ? handle->index_nodes[cursor] : NULL) : radio_next(node, scope, local_form)) {
-        if (node == radio || node->atom != TH_TAG_INPUT || !input_type_is(node, "radio")) {
-            continue;
+    Py_ssize_t first = handle->radios == NULL ? 0 : th_node_map_find(&handle->radios->by_node, radio);
+    if (first == 0) {
+        handle_drop_radios(handle);
+        if (radio_index_build(handle, radio) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                              /* GCOVR_EXCL_LINE */
         }
-        const th_node_attr *other = find_node_attr(node, TH_ATTR_NAME);
-        if (other != NULL && other->value != NULL &&
-            ucs4_runs_equal(name->value, name->value_len, other->value, other->value_len) &&
-            find_node_attr(node, TH_ATTR_CHECKED) != NULL) {
-            int matches;
-            status = radio_owner_matches(&group, node, form, &matches);
-            if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
-                break;        /* GCOVR_EXCL_LINE */
-            }
-            if (matches) {
-                th_node_attr_del(tree, node, "checked", 7);
-            }
+        first = th_node_map_find(&handle->radios->by_node, radio);
+    }
+    /* Clear initial checks in document order for observers. From now on only the last selection can be checked. */
+    radio_member *head = &handle->radios->members[first - 1];
+    for (radio_member *member = head; member != NULL; member = member->next) {
+        TH_WORK_STEP();
+        if (member->node != radio && find_node_attr(member->node, TH_ATTR_CHECKED) != NULL) {
+            th_node_attr_del(handle->tree, member->node, "checked", 7);
         }
     }
-    PyMem_Free(group.ids);
-    PyMem_Free(group.ancestors.entries);
-    return status;
+    *head = (radio_member){radio, NULL};
+    return 0;
 }
 
 TH_NODE_API(static, int, element_set_checked, (PyObject * self, PyObject *value, void *closure), (self, value, closure),
@@ -1386,15 +1404,22 @@ TH_NODE_API(static, int, element_set_checked, (PyObject * self, PyObject *value,
         return element_set_checked(self, on ? Py_True : Py_False, NULL);
     }
     th_tree *tree = tree_of(self);
+    HandleObject *handle = (HandleObject *)((NodeObject *)self)->handle;
     int rc = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
+    if (handle->radios != NULL && handle->radios->attr_version != th_tree_attr_version(tree)) {
+        handle_drop_radios(handle);
+    }
     if (value == Py_True) {
         rc = th_node_attr_set(tree, node, "checked", 7, NULL, 0, 0);
         if (rc >= 0 && input_type_is(node, "radio")) { /* GCOVR_EXCL_BR_LINE: attr_set only fails on OOM */
-            rc = clear_radio_group((HandleObject *)((NodeObject *)self)->handle, node);
+            rc = clear_radio_group(handle, node);
         }
     } else {
         th_node_attr_del(tree, node, "checked", 7);
+    }
+    if (handle->radios != NULL) {
+        handle->radios->attr_version = th_tree_attr_version(tree);
     }
     Py_END_CRITICAL_SECTION();
     if (rc < 0) {         /* GCOVR_EXCL_BR_LINE: the attribute store and the radio scan fail only to allocate */
@@ -1818,6 +1843,7 @@ TH_NODE_API(static, PyObject *, element_attr, (PyObject * self, PyObject *args, 
 
 static void drop_index(HandleObject *handle) {
     handle->mutation_version++;
+    handle_drop_radios(handle);
     th_tree_note_element_edit(handle->tree);
     /* only a whole-tree query builds the index, and most edits find none to free */
     if (handle->index_offsets != NULL) {

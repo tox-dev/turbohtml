@@ -1698,6 +1698,7 @@ static void handle_dealloc(PyObject *self) {
     if (handle->binding_overflow != NULL) {
         PyMem_Free(handle->binding_overflow);
     }
+    handle_drop_radios(handle);
     path_id_map_free(handle->path_ids);
     path_positions_free(handle->path_positions);
     path_positions_free(handle->path_child_positions);
