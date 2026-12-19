@@ -277,6 +277,16 @@ def test_computed_style_later_source_order_wins_on_a_tie() -> None:
     assert _style("<p></p>", css="p { color: red } p { color: blue }", tag="p")["color"] == "blue"
 
 
+def test_computed_style_shares_values_across_elements() -> None:
+    value = "a" * 9000
+    paragraphs = "".join(f'<p style="width:{i}px">' for i in range(300))
+    document = parse(f"<style>p{{color:{value}}}</style>{paragraphs}")
+    styles = [computed_style(p) for p in document.select("p")]
+    assert styles[0]["color"] == value
+    assert styles[0]["color"] is styles[-1]["color"]
+    assert [style["width"] for style in styles] == [f"{i}px" for i in range(300)]
+
+
 def test_computed_style_has_rule_is_answered_for_each_element_of_one_tree() -> None:
     document = parse("<style>div:has(b) { color: red }</style><div><b>x</b></div><div>y</div><div><b>z</b></div>")
     first, middle, last = (computed_style(div)["color"] for div in document.select("div"))
@@ -294,6 +304,24 @@ def test_computed_style_long_class_value_refreshes_after_change() -> None:
     before: Final[list[str]] = [computed_style(item)["color"] for item in items]
     document.select("ol")[0].attrs["class"] = pad
     assert (before, [computed_style(item)["color"] for item in items]) == (["red", "red"], ["blue", "blue"])
+
+
+@pytest.mark.parametrize("many_rules", [False, True])
+def test_computed_style_repeated_declarations_in_linear_time(work_steps: WorkSteps, *, many_rules: bool) -> None:
+    def styles(size: int) -> Callable[[], object]:
+        rules = "p{all:unset}" * size if many_rules else f"p{{{'all:unset;' * size}}}"
+        items = parse(f"<style>{rules}p:nth-child(odd){{color:blue}}</style>{'<p>' * size}").select("p")
+        return lambda: [computed_style(item) for item in items]
+
+    work_steps.assert_linear(styles, (250, 1000))
+
+
+def test_computed_style_reuses_only_matching_specificities() -> None:
+    document = parse(
+        "<style>p,#x{color:blue!important}p,#x{color:red}p.a{color:green!important}</style>"
+        '<p class="a"><p class="a" id="x"><p class="a" style="color:orange!important"><p class="a">'
+    )
+    assert [computed_style(p)["color"] for p in document.select("p")] == ["green", "blue", "orange", "green"]
 
 
 def test_computed_style_under_long_class_value_in_linear_time(work_steps: WorkSteps) -> None:

@@ -188,9 +188,14 @@ static void css_minify_selector(token_vec *vec, Py_ssize_t start, Py_ssize_t end
             pending_ws = 0;
             continue;
         }
-        if (token->kind == CSS_DELIM && attr_depth > 0 &&
-            (token->delim == '=' || token->delim == '~' || token->delim == '^' || token->delim == '$' ||
-             token->delim == '*' || token->delim == '|')) {
+        if ((pending_ws || comment_gap) && ((token->delim == '*' && out->data[out->len - 1] == '/') ||
+                                            (token->delim == '/' && out->data[out->len - 1] == '*'))) {
+            cbuf_putc(out, ' ');
+            pending_ws = 0;
+            comment_gap = 0;
+        } else if (token->kind == CSS_DELIM && attr_depth > 0 &&
+                   (token->delim == '=' || token->delim == '~' || token->delim == '^' || token->delim == '$' ||
+                    token->delim == '*' || token->delim == '|')) {
             css_rtrim_above(out, base);
             cbuf_putc(out, token->delim);
             pending_ws = 0;
@@ -246,7 +251,7 @@ static void css_minify_selector(token_vec *vec, Py_ssize_t start, Py_ssize_t end
                when the inner text is a valid <ident-token> (so [x="123"] keeps its quotes -- 123 is not an ident). */
             const css_char *inner = token->text + 1;
             Py_ssize_t inner_len = token->text_len - 2;
-            if (css_is_ident_string(inner, inner_len)) {
+            if (css_can_unquote(inner, inner_len, vec, index + 1, end)) {
                 cbuf_put_run(out, inner, inner_len);
             } else {
                 cbuf_put_run(out, token->text, token->text_len);
