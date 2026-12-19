@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs a fixed argv in a child interpreter
 import sys
-import tracemalloc
 from functools import partial
 from typing import TYPE_CHECKING, Final
 
@@ -2675,6 +2674,14 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
 
 
 def test_computed_style_bounds_nth_child_count_maps() -> None:
+    rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
+    document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")
+    with pytest.raises(ValueError, match="exceed the allowance"):
+        computed_style(document.select("p")[-1])
+
+
+def test_computed_style_nth_child_count_maps_use_bounded_memory() -> None:
+    tracemalloc = pytest.importorskip("tracemalloc")
     rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
     document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")
     tracemalloc.start()
