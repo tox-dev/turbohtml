@@ -2630,3 +2630,10 @@ def test_select_fragment_respects_scope_boundaries(tag: str, depth: int) -> None
     select = parse(f"<select>{markup}").find("select")
     assert select is not None
     assert parse_fragment(markup, "select").html == select.html
+
+
+@pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])
+def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> None:
+    assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
+        '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
+    )

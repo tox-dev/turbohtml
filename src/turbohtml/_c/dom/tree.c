@@ -4264,6 +4264,10 @@ static enum th_drain drain_in_frameset(th_tree *tree, th_token *tok, th_insert *
     }
     if (tok->kind == TH_START_TAG) {
         uint16_t atom = tok_atom(tok);
+        if (atom == TH_TAG_HTML) {
+            merge_attrs(tree, tree->open[0], tok);
+            return TH_DRAIN_NEXT;
+        }
         if (atom == TH_TAG_FRAMESET) {
             th_node *fs = insert_element(tree, tok);
             stack_push(tree, fs);
@@ -4304,6 +4308,10 @@ static enum th_drain drain_after_frameset(th_tree *tree, th_token *tok, th_inser
     }
     if (tok->kind == TH_COMMENT || tok->kind == TH_PI) {
         insert_comment_or_pi(tree, tok, NULL);
+        return TH_DRAIN_NEXT;
+    }
+    if (tok->kind == TH_START_TAG && tok_atom(tok) == TH_TAG_HTML) {
+        merge_attrs(tree, tree->open[0], tok);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_START_TAG && tok_atom(tok) == TH_TAG_NOFRAMES) {
