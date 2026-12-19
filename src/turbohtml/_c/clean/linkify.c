@@ -1107,18 +1107,36 @@ static int phone_config_arg(PyObject *module, PyObject *object, const PhoneConfi
     return 0;
 }
 
-/* Is this href an http or https URL? The scheme is matched case-insensitively, so HTTP:// counts. */
 static int candidate_is_web(PyObject *url) {
     static const char scheme[] = "https";
     Py_ssize_t length = PyUnicode_GET_LENGTH(url);
     int kind = PyUnicode_KIND(url);
     const void *data = PyUnicode_DATA(url);
-    Py_ssize_t matched = 0;
-    while (matched < 5 && matched < length && lower_ascii(READ(matched)) == (Py_UCS4)(unsigned char)scheme[matched]) {
-        matched++;
+    Py_ssize_t pos = 0;
+    while (pos < length && READ(pos) <= ' ') {
+        pos++;
     }
-    /* only the whole word counts, so `ht:` and `httpx:` are not web schemes */
-    return (matched == 4 || matched == 5) && matched < length && READ(matched) == ':';
+    int slash = 0;
+    Py_ssize_t matched = 0;
+    for (; pos < length; pos++) {
+        Py_UCS4 ch = READ(pos);
+        if (ch == '\t' || ch == '\n' || ch == '\r') {
+            continue;
+        }
+        if (slash) {
+            return ch == '/' || ch == '\\';
+        }
+        if (matched == 0 && (ch == '/' || ch == '\\')) {
+            slash = 1;
+        } else if (ch == ':') {
+            return matched >= 4;
+        } else if (matched == 5 || lower_ascii(ch) != (Py_UCS4)scheme[matched]) {
+            return 0;
+        } else {
+            matched++;
+        }
+    }
+    return 0;
 }
 
 /* The `url` and `attrs` of a LinkCandidate as new references, or -1 with the error set. */
