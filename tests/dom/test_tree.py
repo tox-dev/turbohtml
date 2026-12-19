@@ -2580,3 +2580,10 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
+
+
+@pytest.mark.parametrize("tag", ["isindex", "command"])
+def test_end_tag_can_cross_obsolete_elements(tag: str) -> None:
+    assert parse_fragment(f"<span><{tag}><svg></span><title>x</title>").inner_html == (
+        f"<span><{tag}><svg></svg></{tag}></span><title>x</title>"
+    )
