@@ -133,6 +133,14 @@ def test_google_style_inside_deep_block_keeps_both_blocks() -> None:
     assert len(result) <= len(source) * 4
 
 
+def test_deep_xml_inside_html_quote() -> None:
+    page = parse("<main></main>")
+    root = parse_xml(f"<blockquote>{'<u>' * 200000}x{'</u>' * 200000}</blockquote>").root
+    assert root is not None
+    page.select("main")[0].append(root)
+    assert page.to_markdown() == "> x"
+
+
 def test_deep_list_keeps_paragraph_inside_innermost_item() -> None:
     source: Final[str] = f"{'<ul><li>' * 9}s<p>1</p>"
     result: Final[str] = parse_fragment(source).to_markdown()
