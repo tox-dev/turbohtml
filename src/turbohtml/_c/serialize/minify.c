@@ -1105,7 +1105,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 }
                 break;
             }
-            if (node->first_child != NULL) {
+            if (node->first_child != NULL && !(node->option_copy && ser_option_refused(out, tree, node))) {
                 if (mini_is_preserve_atom(tree, node)) {
                     preserve++;
                 }

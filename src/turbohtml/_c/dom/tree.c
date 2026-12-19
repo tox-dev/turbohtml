@@ -2499,6 +2499,7 @@ static void replace_target_children(th_tree *tree, th_select_cache *cache, th_no
         while (target->first_child != NULL) {
             node_remove(target->first_child);
         }
+        target->option_copy = 1;
         deep_copy_children(tree, option, target);
         if (tree->depth_near_cap) {
             cap_moved_subtree(tree, target);
