@@ -189,6 +189,9 @@ def test_many_trailing_breaks_keep_visible_text() -> None:
         pytest.param(lambda n: f"<p>a{'<span><br></span>' * n}", Markdown(), id="trailing-in-wrappers"),
         pytest.param(lambda n: f"<p>a{'<a href=/x><br></a>' * n}", Markdown(), id="trailing-in-links"),
         pytest.param(
+            lambda n: f"<p><a href=https://example.com/>link</p><table>{'<br><tr>' * n}", Markdown(), id="link-copies"
+        ),
+        pytest.param(
             lambda n: f"<p>a{'<a href=/x><br></a>' * n}", Markdown(strip=["a"]), id="trailing-in-stripped-links"
         ),
         pytest.param(
