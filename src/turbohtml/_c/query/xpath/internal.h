@@ -280,13 +280,8 @@ static inline int xp_before_python(xp_ctx *ctx) {
     if (ctx->before_python == NULL) {
         return 0;
     }
-    const uint64_t id_version = th_tree_id_version(ctx->tree);
-    const uint64_t unlinks = th_tree_unlinks();
-    int rc = ctx->before_python(ctx->extension_ctx, ctx->live->current);
-    if (id_version != th_tree_id_version(ctx->tree) || unlinks != th_tree_unlinks()) {
-        xp_order_forget(*ctx->caches);
-    }
-    return rc;
+    xp_order_forget(*ctx->caches);
+    return ctx->before_python(ctx->extension_ctx, ctx->live->current);
 }
 
 /* The evaluation's regex cache slot, or NULL with MemoryError set. */
