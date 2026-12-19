@@ -750,6 +750,7 @@ def test_article_metadata_tracks_document_edits() -> None:
     assert post.article().lang == "de"
     title = page.select("title")[0].children[0]
     assert isinstance(title, Text)
+    title.data = "Draft"
     title.data = "New"
     assert post.article().title == "New"
     post.append(Element("h1", children=[Text("Heading")]))
@@ -762,3 +763,12 @@ def test_article_metadata_shared_by_siblings(work_steps: WorkSteps) -> None:
         return lambda: [post.article() for post in posts]
 
     work_steps.assert_linear(articles, (100, 400))
+
+
+def test_unlikely_paragraph_does_not_contribute_to_parent() -> None:
+    assert parse(f'<div><p class="comment">{_PROSE}</p></div>').main_content() is None
+
+
+def test_paragraph_with_fragment_parent() -> None:
+    fragment = parse(f"<template><p>{_PROSE}</p></template>").select("template")[0].children[0]
+    assert fragment.main_content() is None
