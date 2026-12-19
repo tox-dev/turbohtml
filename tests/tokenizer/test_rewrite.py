@@ -10,14 +10,13 @@ from difflib import SequenceMatcher
 from functools import partial
 from operator import methodcaller
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 import pytest
 
 from turbohtml import Comment, Namespace, SelectorSyntaxError, Text, _html, parse, parse_fragment  # ruff:ignore[import-private-name]  # the depth cap the rewriter keeps
 from turbohtml import Element as ParsedElement
 from turbohtml.rewrite import Element, rewrite
-
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Iterator, Mapping
@@ -27,17 +26,16 @@ if TYPE_CHECKING:
     from wpt_tree_corpus import WptHtmlTreeCorpus
 
     from turbohtml import Document, Node, ShadowRoot, SourceLocation
-from typing import Final, NamedTuple
 
 _Read = str | bool | None | tuple[tuple[str, str | None], ...]
 
 
 def test_deep_svg_pairing_does_not_crash() -> None:
+    source = f"<p>{'<q>' * 511}<svg><p>"
     code = (
         "import sys; from turbohtml.rewrite import rewrite; "
         "print(rewrite(sys.stdin.read(), elements=[('img', lambda element: element.set_attribute('loading', 'lazy'))]))"
     )
-    source = "<p>" + "<q>" * 511 + "<svg><p>"
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
         [sys.executable, "-c", code], input=source, capture_output=True, text=True, check=False
     )
@@ -45,19 +43,19 @@ def test_deep_svg_pairing_does_not_crash() -> None:
     assert result.stdout.strip() == source
 
 
-def test_frameset_body_offset_excludes_discarded_end_tags() -> None:
+@pytest.mark.parametrize("count", [73, 86])
+def test_frameset_body_offset_excludes_discarded_end_tags(count: int) -> None:
     def spoiler(element: Element) -> None:
         element.before("<details><summary>spoiler</summary>", html=True)
         element.after("</details>", html=True)
 
     handlers = [(".spoiler", spoiler)]
-    harmless = "<p>" * 32 + '<frameset class="spoiler">'
+    harmless = f'{"<p>" * 32}<frameset class="spoiler">'
     expected = rewrite(harmless, elements=handlers)
     rewrite("token=9b2e61c07fd4", elements=handlers)
-    for count in (73, 86):
-        actual = rewrite("</>" * count + harmless, elements=handlers)
-        assert actual == expected
-        assert "token=9b2e61c07fd4" not in actual
+    actual = rewrite(f"{'</>' * count}{harmless}", elements=handlers)
+    assert actual == expected
+    assert "token=9b2e61c07fd4" not in actual
 
 
 def test_rewrite_noop_returns_input_unchanged() -> None:

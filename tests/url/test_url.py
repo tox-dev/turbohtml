@@ -1375,15 +1375,15 @@ def test_resolve_links_keeps_a_special_host_as_written(href: str, expected: str)
 
 
 def test_resolve_links_expanded_idna_host() -> None:
-    fragment: Final[Element] = parse_fragment('<a href="//' + "é." * 200 + 'test/"></a>')
+    fragment: Final[Element] = parse_fragment(f'<a href="//{"é." * 200}test/"></a>')
     fragment.resolve_links("https://site.example/")
-    assert fragment.links()[0].url == "https://" + "xn--9ca." * 200 + "test/"
+    assert fragment.links()[0].url == f"https://{'xn--9ca.' * 200}test/"
 
 
 def test_resolve_links_dot_candidate_scan_stays_linear(work_steps: WorkSteps) -> None:
     def resolve(count: int) -> None:
-        fragment = parse_fragment('<a href="https://example.com' + "/%" * count + '">x</a>')
+        fragment = parse_fragment(f'<a href="https://example.com{"/%" * count}">x</a>')
         fragment.resolve_links("https://site.example/")
-        assert fragment.links()[0].url == "https://example.com" + "/%" * count
+        assert fragment.links()[0].url == f"https://example.com{'/%' * count}"
 
     work_steps.assert_linear(lambda count: partial(resolve, count), (1_000, 4_000))
