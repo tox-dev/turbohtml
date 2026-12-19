@@ -3610,10 +3610,8 @@ static int sel_rel_levels_bounded(const sel_complex *rel, int first) {
     return 1;
 }
 
-/* sel_has_subtree for a rel bounded by sel_rel_levels_bounded: the walk visits the elements `levels` levels below node
-   and no deeper, so each child recurses only while a level remains. */
-static int sel_has_levels(th_node *node, const sel_complex *rel, int subject, th_node *anchor, const sel_ctx *ctx,
-                          int levels) {
+/* Relative child chains use the deep matcher; a bounded relative selector here stays among the anchor's children. */
+static int sel_has_levels(th_node *node, const sel_complex *rel, int subject, th_node *anchor, const sel_ctx *ctx) {
     for (th_node *current = sel_first_element_child(node); current != NULL;
          current = sel_next_element_sibling(current)) {
         if (!sel_query_work(ctx)) {
@@ -3624,9 +3622,6 @@ static int sel_has_levels(th_node *node, const sel_complex *rel, int subject, th
             sel_match_from(current, rel, subject, anchor, ctx) == SEL_MATCHES) {
             return 1;
         }
-        if (levels > 1 && sel_has_levels(current, rel, subject, anchor, ctx, levels - 1)) {
-            return 1;
-        }
     }
     return 0;
 }
@@ -3635,7 +3630,7 @@ static int sel_has_levels(th_node *node, const sel_complex *rel, int subject, th
 static int sel_has_subtree(th_node *node, const sel_complex *rel, int subject, th_node *anchor, const sel_ctx *ctx,
                            int levels) {
     if (levels != 0) {
-        return sel_has_levels(node, rel, subject, anchor, ctx, levels);
+        return sel_has_levels(node, rel, subject, anchor, ctx);
     }
     th_node *current = sel_first_element_child(node);
     while (current != NULL) {

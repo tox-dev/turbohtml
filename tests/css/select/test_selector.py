@@ -3114,6 +3114,17 @@ def test_query_closest_has_returns_shared_ancestor() -> None:
     assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
 
 
+def test_has_bounded_siblings_skip_nested_subtrees(work_steps: WorkSteps) -> None:
+    selector = "main:has(> div + span.x)"
+
+    def select(size: int) -> Callable[[], object]:
+        children = f"<div>{'<span/>' * size}</div>"
+        return partial(parse(f"<main>{children * size}").select, selector)
+
+    work_steps.assert_linear(select, (50, 150))
+    assert parse("<main><div><span class=x></span></div></main>").select(selector) == []
+
+
 def test_matches_bounds_repeated_has_subtree_walks() -> None:
     node = parse(f"<div>{'<span></span>' * 10000}</div>").select_one("div")
     assert isinstance(node, Element)
