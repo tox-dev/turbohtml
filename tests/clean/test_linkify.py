@@ -423,6 +423,11 @@ def test_linker_is_reusable_across_concurrent_callbacks() -> None:
     assert results == [f'<a href="{url}" data-url="{url}">{url.upper()}</a>' for url in urls]
 
 
+def test_linkify_string_keeps_noscript_raw() -> None:
+    html = '<noscript><p title="x">https://example.com</p></noscript>'
+    assert linkify(html) == html
+
+
 def test_default_callbacks_is_nofollow() -> None:
     assert (nofollow,) == DEFAULT_CALLBACKS
 
