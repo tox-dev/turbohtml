@@ -1444,6 +1444,17 @@ def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
     assert Transform(_sheet(body, declare='xmlns:q="urn:b"'))(parse_xml(source)) == "matched"
 
 
+def test_nested_prefix_restoration_keeps_inner_and_outer_attribute_patterns() -> None:
+    source = '<r xmlns:p="urn:a"><n xmlns:p="urn:b"><n xmlns:p="urn:c" p:name="inner"/></n><i p:name="outer"/></r>'
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@q:name">inner</xsl:template>'
+        '<xsl:template match="@s:name">outer</xsl:template><xsl:template match="@*"/>'
+    )
+    sheet = _sheet(body, declare='xmlns:q="urn:c" xmlns:s="urn:a"')
+    assert Transform(sheet)(parse_xml(source)) == "innerouter"
+
+
 def test_transform_namespace_axis_number_counts_namespace() -> None:
     body = '<xsl:template match="/"><xsl:for-each select="//a/namespace::*"><xsl:number/></xsl:for-each></xsl:template>'
     assert _run("<a/>", body) == "1"
