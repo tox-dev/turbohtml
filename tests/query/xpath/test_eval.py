@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
+from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -3210,7 +3211,7 @@ def test_comparison_uses_attribute_values() -> None:
 
 def test_reconstructed_link_attribute_comparison_cost() -> None:
     def measure(href: str) -> float:
-        document = parse("<div>" * 120 + f"<p><a href='{href}'>" + "<p>x" * 2000)
+        document = parse(f"{'<div>' * 120}<p><a href='{href}'>{'<p>x' * 2000}")
         start = process_time()
         assert document.xpath("//div[.//a/@href = '/login']") == []
         return process_time() - start
