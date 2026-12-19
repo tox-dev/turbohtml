@@ -2263,12 +2263,14 @@ def test_transform_many_wildcard_rules_cache_their_dispatch() -> None:
 def test_transform_cached_dispatch_keeps_each_mode_apart() -> None:
     # the mode name hashes with its top 22 bits clear, so its lookup starts at the slot of the default-mode entry
     rules = "".join(f'<xsl:template match="*[@k={index}]">{index}</xsl:template>' for index in range(16))
+    named: Final[str] = '<xsl:template match="missing" mode="ewca"/>' * 16
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="r/*"/>|'
+        '<xsl:apply-templates select="r/*" mode="ewca"/>|'
         '<xsl:apply-templates select="r/*" mode="ewca"/></xsl:template>'
-        f'<xsl:template match="*" mode="ewca">M</xsl:template>{rules}'
+        f'<xsl:template match="*" mode="ewca">M</xsl:template>{rules}{named}'
     )
-    assert _run('<r><a k="3"/><b k="7"/></r>', body) == "37|MM"
+    assert _run('<r><a k="3"/><b k="7"/></r>', body) == "37|MM|MM"
 
 
 def test_transform_cached_dispatch_keeps_each_attribute_of_an_element_apart() -> None:
@@ -10138,3 +10140,13 @@ assert convert(source) == "999" * 100 + "1000" * 100
 print(tracemalloc.get_traced_memory()[1])
 """
     assert peak_bytes(script, (attributes,)) < 1_500_000
+
+
+@pytest.mark.parametrize(("pattern", "expected"), [("*/b", "idBX"), ("*/@id", "XBA"), ("*/*[1]", "idXA")])
+def test_wildcard_paths_keep_attribute_name_and_position_tests(pattern: str, expected: str) -> None:
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="r/@id | r/*"/></xsl:template>'
+        '<xsl:template match="*"><xsl:value-of select="@name"/></xsl:template>'
+        f'<xsl:template match="{pattern}">X</xsl:template>'
+    )
+    assert _run('<r id="id"><a name="B"/><b name="A"/></r>', body) == expected

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
-from turbohtml import Document, etree, parse
+from turbohtml import Document, etree, parse, parse_xml
 from turbohtml.clean import Linkify, linkify_node
 from turbohtml.etree import (
     Element,
@@ -455,3 +455,13 @@ def test_find_and_remove_children_scales_linearly(work_steps: WorkSteps) -> None
         return remove
 
     work_steps.assert_linear(build, (100, 400))
+
+
+def test_find_handles_relative_steps_and_namespaces() -> None:
+    tree = fromstring("<div><p/></div>")
+    assert tree.find(".") is tree
+    assert tree[0].find("..") is tree
+    root = parse_xml('<r xmlns:x="urn:x"><x:a/><a/></r>').root
+    assert root is not None
+    view = etree.ElementView(root)
+    assert view.find("a") is view[1]
