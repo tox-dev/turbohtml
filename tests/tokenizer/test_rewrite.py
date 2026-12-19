@@ -4157,3 +4157,9 @@ def test_self_closing_svg_font_edit_preserves_cdata_as_text(attr: str) -> None:
     result = rewrite(page, elements=[("font", _set_attr(attr, "red"))])
     assert f'<font {attr}="red"/>' in result
     assert "&lt;script&gt;x&lt;/script&gt;" in result
+
+
+@pytest.mark.parametrize("prefix", ["<svg></svg>", "<math></math>", "x", "&nbsp;", "<div></div>"])
+def test_edit_after_implied_body_preserves_template_textarea(prefix: str) -> None:
+    template = "<template><textarea></template><b>text</b></textarea></template>"
+    assert rewrite(f"{prefix}<a></a>{template}", elements=[("a", _remove)]) == f"{prefix}{template}"
