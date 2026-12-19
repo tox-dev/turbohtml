@@ -1151,7 +1151,7 @@ def test_style_double_quoted_css_string() -> None:
         pytest.param("color: url(javascript:alert(1))", False, id="url-javascript"),
         pytest.param("color: image-set('javascript:x' 1x)", False, id="image-string"),
         pytest.param("color: -WEBKIT-IMAGE-SET(url(x), 'javascript:x' 2x)", False, id="webkit-image-string"),
-        pytest.param(r"color: image-\73 et('java\73 cript:x')", False, id="escaped-image-string"),
+        pytest.param(r"color: image-\73 et('java\73 c\72 ipt:x')", False, id="escaped-image-string"),
         pytest.param("color: image-set('x' type('javascript:x'))", True, id="image-type"),
         pytest.param("color: image-set(image-set('x'))", False, id="nested-image-set"),
         pytest.param("color: image-set('x') 'javascript:x'", True, id="string-after-image-set"),
