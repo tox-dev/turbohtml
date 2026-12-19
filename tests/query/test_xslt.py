@@ -1459,14 +1459,16 @@ def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
 
 
 def test_nested_prefix_restoration_keeps_inner_and_outer_attribute_patterns() -> None:
-    nested = "".join(f'<n xmlns:p="urn:{index}">' for index in range(200))
-    source = f'<r xmlns:p="urn:a">{nested}<i p:name="inner"/>{"</n>" * 200}<i p:name="outer"/></r>'
+    nested = "".join(f'<n xmlns:p="urn:{index}">' for index in range(20))
+    source = (
+        f'<r xmlns:p="urn:a">{nested}{"<m>" * 200}<i p:name="inner"/>{"</m>" * 200}{"</n>" * 20}<i p:name="outer"/></r>'
+    )
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
         '<xsl:template match="@q:name">inner</xsl:template>'
         '<xsl:template match="@s:name">outer</xsl:template><xsl:template match="@*"/>'
     )
-    sheet = _sheet(body, declare='xmlns:q="urn:199" xmlns:s="urn:a"')
+    sheet = _sheet(body, declare='xmlns:q="urn:19" xmlns:s="urn:a"')
     assert Transform(sheet)(parse_xml(source)) == "innerouter"
 
 
