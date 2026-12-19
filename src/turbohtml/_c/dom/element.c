@@ -1717,10 +1717,17 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
     Py_ssize_t text_len = 0;
     for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
         if (child->type == TH_NODE_TEXT) {
-            text_len = child->text_len > PY_SSIZE_T_MAX - text_len ? PY_SSIZE_T_MAX : text_len + child->text_len;
+            if (child->text_len > PY_SSIZE_T_MAX - text_len) { /* GCOVR_EXCL_BR_LINE: size overflow */
+                text_len = PY_SSIZE_T_MAX;                     /* GCOVR_EXCL_LINE */
+            } else {
+                text_len += child->text_len;
+            }
         }
     }
-    Py_ssize_t allowance = text_len > (PY_SSIZE_T_MAX - 1048576) / 16 ? PY_SSIZE_T_MAX : text_len * 16 + 1048576;
+    Py_ssize_t allowance = PY_SSIZE_T_MAX;
+    if (text_len <= (PY_SSIZE_T_MAX - 1048576) / 16) { /* GCOVR_EXCL_BR_LINE: size overflow */
+        allowance = text_len * 16 + 1048576;
+    }
 #ifdef FORM_WALKS_ANCESTOR_FIELDSETS
     form_pairs *pairs = PyList_New(0);
     if (pairs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
