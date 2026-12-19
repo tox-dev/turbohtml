@@ -84,6 +84,19 @@ def test_find_nearby_roots_scales_linearly(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda size: partial(search, parse("<p>" * size).select("p")), (200, 800))
 
 
+@pytest.mark.parametrize("selector", ["p:nth-of-type(2) a", "p:nth-of-type(2) :scope > a"])
+def test_find_many_roots_reuses_sibling_positions(selector: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], Query]:
+        return partial(Query(parse(f"{'<p>' * size}<object>{'<li><a></a>' * size}"))("li").find, selector)
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_find_scoped_positions_across_roots() -> None:
+    roots = Query(parse("<p><a>1</a><p><a>2</a><p><a>3</a>"))("p")
+    assert [node.text for node in roots.find(":scope:nth-of-type(2) > a")] == ["2"]
+
+
 def test_find_across_reversed_nested_roots_keeps_document_order() -> None:
     doc = parse(
         '<div id="outer"><p id="before"></p><section id="inner"><a id="link"></a></section><p id="after"></p></div>'
