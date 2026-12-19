@@ -1657,3 +1657,9 @@ def test_text_filter_limits_repeated_searches(search: Callable[[Document], objec
     with pytest.raises(ValueError, match="nested text filter"):
         search(document)
     assert document.find(text=_TEST_TEXT_LITERAL_REGEX_FIND_RETURNS_FIRST_PATTERN_2) is None
+
+
+def test_limited_find_after_a_long_walk_keeps_document_order() -> None:
+    document = parse(f"{'<p></p>' * 100}<b>one</b><b>two</b><b>three</b>")
+    assert [item.text for item in document.find_all("b", limit=1)] == ["one"]
+    assert [item.text for item in document.find_all("b", limit=2)] == ["one", "two"]

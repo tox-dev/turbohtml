@@ -335,7 +335,7 @@ static void report(confctx *ctx, th_node *node, const char *code, const char *se
 }
 
 /* Whether any text descendant of root holds a non-whitespace character. Bounded to the
-   node's subtree so the heading-content scan never leaves it. th_node_text_is_blank
+   node's subtree so the title scan never leaves it. th_node_text_is_blank
    realizes each text node's zero-copy source span on demand. */
 static int subtree_has_text(th_tree *tree, th_node *root) {
     th_node *node = root->first_child;
