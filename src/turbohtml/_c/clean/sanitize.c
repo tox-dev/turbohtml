@@ -2900,7 +2900,7 @@ static int bleach_normalized_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssiz
 
 static int apply_attribute_predicate(sanitizer *s, th_node *element, PyObject *tag) {
     Py_ssize_t kept = 0;
-    /* Safety checks can restart the attribute walk; predicates must run once on the original values. */
+    /* Safety checks can restart the attribute walk. Check both spellings before any edits. */
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         th_node_attr *attr = &element->attrs[index];
         Py_ssize_t name_len;
@@ -2916,6 +2916,16 @@ static int apply_attribute_predicate(sanitizer *s, th_node *element, PyObject *t
         }
         PyObject *args[3] = {tag, key, value};
         int keep = value_predicate_true(s->attribute_predicate, args, 3);
+        if (keep > 0 && s->bleach_raw_values) {
+            PyObject *decoded = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, attr->value, attr->value_len);
+            if (decoded == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                keep = -1;         /* GCOVR_EXCL_LINE: allocation failure */
+            } else if (PyUnicode_Compare(value, decoded) != 0) {
+                args[2] = decoded;
+                keep = value_predicate_true(s->attribute_predicate, args, 3);
+            }
+            Py_XDECREF(decoded);
+        }
         Py_DECREF(key);
         Py_DECREF(value);
         if (keep < 0) {
