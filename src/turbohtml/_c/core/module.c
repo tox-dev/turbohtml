@@ -205,7 +205,8 @@ PyDoc_STRVAR(annotation_surface_doc, "annotation_surface(text, spans, /)\n--\n\n
                                      ":param text: the rendered text from Node.to_annotated_text().\n"
                                      ":param spans: the (start, end, label) spans from the same call.\n"
                                      ":returns: a dict mapping each label to the list of text[start:end] slices\n"
-                                     "    its spans cover, in document order.");
+                                     "    its spans cover, in document order.\n"
+                                     ":raises MemoryError: if the total surface text exceeds the allowance.");
 
 PyDoc_STRVAR(annotation_tags_doc, "annotation_tags(text, spans, /)\n--\n\n"
                                   "Weave the annotated spans back into the text as inline markup, the\n"

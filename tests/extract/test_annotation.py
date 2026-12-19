@@ -7,6 +7,13 @@ import pytest
 
 from turbohtml import annotation_surface, annotation_tags, parse
 
+
+def test_annotation_surface_limits_repeated_text() -> None:
+    text = "x" * 1000
+    with pytest.raises(MemoryError, match="allowance"):
+        annotation_surface(text, [(0, len(text), "all")] * 1100)
+
+
 _Spans = list[list[int | str] | tuple[int | str, ...]]
 
 
