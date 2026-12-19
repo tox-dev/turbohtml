@@ -748,6 +748,7 @@ typedef struct {
     th_node *body;
     Py_UCS4 *mode;
     Py_ssize_t mode_len;
+    Py_ssize_t wildcard_depth;
     const Py_UCS4 *key; /* the element name the pattern can only match, NULL for a rule any node may match */
     Py_ssize_t key_len;
     Py_ssize_t next; /* the next rule in the chain best_rule walks for this rule, or -1 */
@@ -2531,6 +2532,19 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
             continue;
         }
         if (!want_default && !str_eq(rule->mode, rule->mode_len, mode, mode_len)) {
+            continue;
+        }
+        if (rule->wildcard_depth != 0) {
+            const th_node *ancestor = node;
+            Py_ssize_t remaining = rule->wildcard_depth;
+            while (remaining > 0 && ancestor->type == TH_NODE_ELEMENT) {
+                ancestor = ancestor->parent;
+                remaining--;
+            }
+            if (attr == -1 && remaining == 0) {
+                winner = rule;
+                break;
+            }
             continue;
         }
         if (!rule->built && build_rule(eng, rule) < 0) {
@@ -8949,6 +8963,19 @@ static void rule_element_key(xslt_rule *rule) {
     const xn *path = &nodes[rule->prog->root];
     if (path->first < 0) {
         return;
+    }
+    const xn *first = &nodes[path->first];
+    if (first->axis == AX_DESCENDANT && first->test == NT_STAR && first->first < 0) {
+        Py_ssize_t depth = 1;
+        int32_t next = first->next;
+        while (next >= 0 && nodes[next].axis == AX_CHILD && nodes[next].test == NT_STAR && nodes[next].first < 0) {
+            depth++;
+            next = nodes[next].next;
+        }
+        if (next < 0) {
+            rule->wildcard_depth = depth;
+            return;
+        }
     }
     int32_t last = path->first;
     while (nodes[last].next >= 0) {
