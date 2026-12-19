@@ -21,10 +21,15 @@
 
 #include <string.h>
 
-/* pre/textarea/listing keep their text verbatim: a collapse inside them would
-   change rendered content. Raw-text elements (script/style/...) are emitted as
-   leaves by the walker, so they need no entry here. */
-static int mini_is_preserve_atom(const th_node *node) {
+/* Foreign scripts and styles need escaping, but collapsing whitespace can change their meaning. */
+static int mini_is_preserve_atom(th_tree *tree, const th_node *node) {
+    if (th_tree_is_xml(tree)) {
+        return ser_value_iequals(node->text, node->text_len, "script") ||
+               ser_value_iequals(node->text, node->text_len, "style");
+    }
+    if (node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_STYLE) {
+        return 1;
+    }
     return node->ns == TH_NS_HTML &&
            (node->atom == TH_TAG_PRE || node->atom == TH_TAG_TEXTAREA || node->atom == TH_TAG_LISTING);
 }
@@ -1085,7 +1090,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 break;
             }
             if (node->first_child != NULL) {
-                if (mini_is_preserve_atom(node)) {
+                if (mini_is_preserve_atom(tree, node)) {
                     preserve++;
                 }
                 if (node->tag_flags & TH_TAG_FORMATTING) {
@@ -1161,7 +1166,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             trailing_formatting |= node->type == TH_NODE_ELEMENT && (node->tag_flags & TH_TAG_FORMATTING);
             node = node->parent;
             if (node->type == TH_NODE_ELEMENT) {
-                if (mini_is_preserve_atom(node)) {
+                if (mini_is_preserve_atom(tree, node)) {
                     preserve--;
                 }
                 if (node->tag_flags & TH_TAG_FORMATTING) {

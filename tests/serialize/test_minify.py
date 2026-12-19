@@ -1851,3 +1851,16 @@ def test_minify_past_the_depth_cap_returns_markup_as_written(tail: str, depth: i
 
 def test_minify_below_the_depth_cap_still_minifies() -> None:
     assert minify(f"{'<div> ' * (_PARSER_DEPTH - 88)}x") != f"{'<div> ' * (_PARSER_DEPTH - 88)}x"
+
+
+@pytest.mark.parametrize(
+    ("tag", "content"),
+    [
+        pytest.param("script", "// note\nrun()\n", id="script"),
+        pytest.param("style", 'a { content: "a  b" }', id="style"),
+    ],
+)
+def test_minify_preserves_foreign_code(tag: str, content: str) -> None:
+    page = f"<svg><{tag}>{content}</{tag}></svg>"
+    assert minify(page) == page
+    assert parse_xml(page).serialize(Html(layout=Minify())) == page
