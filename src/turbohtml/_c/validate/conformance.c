@@ -554,7 +554,13 @@ static void check_duplicate_id(confctx *ctx, th_node *node, PyObject *ids) {
         return;          /* GCOVR_EXCL_LINE */
     }
     if (seen) {
-        report(ctx, node, "duplicate-id", SEVERITY_ERROR, "id %U is used more than once", key);
+        PyObject *short_id = PyUnicode_Substring(key, 0, Py_MIN(id->value_len, 80));
+        if (short_id == NULL) { /* GCOVR_EXCL_BR_LINE: substring allocation failure */
+            ctx->failed = 1;   /* GCOVR_EXCL_LINE */
+        } else {
+            report(ctx, node, "duplicate-id", SEVERITY_ERROR, "id %U is used more than once", short_id);
+            Py_DECREF(short_id);
+        }
     } else if (PyDict_SetItem(ids, key, Py_True) < 0) { /* GCOVR_EXCL_BR_LINE: dict insert OOM is unforceable */
         ctx->failed = 1;                                /* GCOVR_EXCL_LINE */
     } /* GCOVR_EXCL_LINE: llvm attributes the unexecuted fall-through to this brace */
@@ -565,6 +571,7 @@ static void check_duplicate_id(confctx *ctx, th_node *node, PyObject *ids) {
    signals (an html element, its lang attribute, a non-empty title). */
 static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang, int *has_title) {
     PyObject *ids = PyDict_New();
+    struct th_clone_seen *checked = NULL;
     if (ids == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         ctx->failed = 1; /* GCOVR_EXCL_LINE */
         return;          /* GCOVR_EXCL_LINE */
@@ -586,15 +593,25 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
         } else if (node->atom == TH_TAG_TITLE && subtree_has_text(ctx->tree, node)) {
             *has_title = 1;
         }
-        check_alt(ctx, node);
-        check_obsolete_element(ctx, node);
-        check_obsolete_attributes(ctx, node);
-        check_role(ctx, node);
-        check_redundant_type(ctx, node);
+        int first = th_clone_seen_add(&checked, th_node_values_seq(node));
+        if (first < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            ctx->failed = 1; /* GCOVR_EXCL_LINE */
+            break;           /* GCOVR_EXCL_LINE */
+        }
+        if (first) {
+            check_alt(ctx, node);
+            check_obsolete_element(ctx, node);
+            check_obsolete_attributes(ctx, node);
+            check_role(ctx, node);
+            check_redundant_type(ctx, node);
+        }
         check_heading(ctx, node);
         check_section(ctx, node, root);
-        check_duplicate_id(ctx, node, ids);
+        if (first) {
+            check_duplicate_id(ctx, node, ids);
+        }
     }
+    th_clone_seen_free(checked);
     Py_DECREF(ids);
 }
 
