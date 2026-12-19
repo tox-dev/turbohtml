@@ -2002,8 +2002,8 @@ static int sibling_order(xp_caches **caches, struct th_node *left, struct th_nod
    the budget or the nodes lie in separate trees. Never called with left == right. */
 static int node_before(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
     if (*caches != NULL && (*caches)->ranks.count != 0) {
-        if ((*caches)->rank_unlinks != th_tree_unlinks()) {
-            xp_order_forget(*caches);
+        if ((*caches)->rank_unlinks != th_tree_unlinks()) { /* GCOVR_EXCL_BR_LINE: another thread unlinked a tree */
+            xp_order_forget(*caches);                       /* GCOVR_EXCL_LINE */
         } else {
             Py_ssize_t left_root = addr_map_find(&(*caches)->rank_roots, left);
             if (left_root != 0 && left_root == addr_map_find(&(*caches)->rank_roots, right)) {
