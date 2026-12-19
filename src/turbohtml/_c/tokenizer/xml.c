@@ -1310,7 +1310,7 @@ static uint64_t dup_hash_expanded(uint64_t uri_hash, const xml_parser *parser, P
 }
 
 /* Folded on the first prefixed attribute that reads the binding, so a declaration no attribute uses costs nothing. */
-static uint64_t decl_uri_hash(xml_parser *parser, xml_nsdecl *decl) {
+static uint64_t decl_uri_hash(xml_nsdecl *decl) {
     if (!decl->uri_hashed) {
         for (Py_ssize_t offset = 0; offset < decl->uri_len; offset++) {
             TH_WORK_STEP();
@@ -1599,7 +1599,7 @@ static int consume_start_tag(xml_parser *parser) {
         const Py_ssize_t local_start = span->colon + 1;
         const Py_ssize_t local_len = span->end - local_start;
         xml_nsdecl *decl_ns = &parser->ns[span->declaration];
-        uint64_t hash = dup_hash_expanded(decl_uri_hash(parser, decl_ns), parser, local_start, local_len);
+        uint64_t hash = dup_hash_expanded(decl_uri_hash(decl_ns), parser, local_start, local_len);
         Py_ssize_t slot = (Py_ssize_t)(hash & (uint64_t)(parser->dup_cap - 1));
         while (parser->dup[slot].gen == parser->dup_gen) {
             /* Compare the stored hash first, so stepping over a neighbor in the probe run does not re-read its URI. */
