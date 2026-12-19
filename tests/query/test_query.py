@@ -1121,3 +1121,42 @@ def test_paths_and_index_follow_linkify_node() -> None:
     ]
     assert [first.xpath_path(), second.xpath_path()] == ["/html/body/div/a[1]", "/html/body/div/a[2]"]
     assert document.select(second.css_path()) == [second]
+
+
+def test_query_memo_limits_many_has_alternatives() -> None:
+    selector = f":has(~x{',~x' * 5500})"
+    with pytest.raises(ValueError, match="memo allowance"):
+        parse("<p>" * 5500).select(selector)
+
+
+def test_query_filter_memo_limits_many_has_alternatives() -> None:
+    document = parse("<p>" * 5500)
+    with pytest.raises(ValueError, match="memo allowance"):
+        Query(document.find_all("p")).filter(f":has(~x{',~x' * 5500})")
+
+
+@pytest.mark.parametrize("method", ["select_one", "remove", "prune"])
+def test_node_queries_limit_many_has_alternatives(method: str) -> None:
+    document = parse("<p>" * 5500)
+    selector = f":has(~x{',~x' * 5500})"
+    with pytest.raises(ValueError, match="memo allowance"):
+        getattr(document, method)(selector)
+    assert len(document.find_all("p")) == 5500
+
+
+def test_query_closest_limits_many_has_alternatives() -> None:
+    document = parse("<p>" * 5500)
+    with pytest.raises(ValueError, match="memo allowance"):
+        Query(document.find_all("p")).closest(f":has(~x{',~x' * 5500})")
+
+
+def test_query_scoped_closest_limits_many_has_alternatives() -> None:
+    document = parse("<p>" * 5500)
+    with pytest.raises(ValueError, match="memo allowance"):
+        Query(document.find_all("p")).closest(f":scope:has(~x{',~x' * 5500})")
+
+
+def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
+    first = parse("<p>x" * 2000).find_all("p")[0].children[0]
+    with pytest.raises(ValueError, match="memo allowance"):
+        Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")

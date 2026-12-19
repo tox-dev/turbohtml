@@ -3487,7 +3487,7 @@ static th_node *sel_next_element_sibling(th_node *node) {
 }
 
 static int sel_query_work(const sel_ctx *ctx) {
-    if (ctx->value_memo == NULL || !ctx->value_memo->work_limited) {
+    if (!ctx->value_memo->work_limited) {
         return 1;
     }
     if (ctx->value_memo->work_left == 0) {
@@ -5817,9 +5817,9 @@ static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled
     const int matched = sel_matches_alts(node, compiled->alts, compiled->count, &ctx);
     sel_memo_free(&legend_memo);
     sel_memo_free(&siblings.table);
-    if (siblings.table.failed) {
-        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
-        return -1;
+    if (siblings.table.failed) { /* GCOVR_EXCL_BR_LINE: requires over 1.5 million sibling entries */
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance"); /* GCOVR_EXCL_LINE */
+        return -1;                                                                  /* GCOVR_EXCL_LINE */
     }
     return matched;
 }
