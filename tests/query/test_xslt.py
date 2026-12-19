@@ -265,9 +265,14 @@ def test_transform_copy_of_restores_shadowed_fragments() -> None:
     assert _collapse(_run("<r><n/><n/></r>", body, method="xml")) == "<out><local/><local/><global/></out>"
 
 
+def _collapse(text: str) -> str:
+    # Drop whitespace between tags so content compares without a serializer's layout.
+    return _COLLAPSE_PATTERN.sub("><", text.strip())
+
+
 def test_content_bound_variable_releases_fragments() -> None:
     tracing = pytest.importorskip("tracemalloc")
-    source = parse_xml("<doc>" + "<s>" * 500 + "x" * 8000 + "</s>" * 500 + "<p>target</p></doc>")
+    source = parse_xml(f"<doc>{'<s>' * 500}{'x' * 8000}{'</s>' * 500}<p>target</p></doc>")
 
     def measure(binding: str) -> tuple[int, str]:
         body = (
@@ -322,11 +327,6 @@ def test_content_bound_parameter_copies_fragment_in_loop(passed: str, expected: 
         '<xsl:copy-of select="$piece"/></xsl:template>'
     )
     assert _collapse(_run("<r><i>1</i><i>2</i></r>", body, method="xml")) == expected
-
-
-def _collapse(text: str) -> str:
-    # Drop whitespace between tags so content compares without a serializer's layout.
-    return _COLLAPSE_PATTERN.sub("><", text.strip())
 
 
 def test_transform_variable_scope_recovers_after_error() -> None:
