@@ -1862,8 +1862,12 @@ static void css_free_computed(HandleObject *handle) {
 
 static css_string *css_string_slot(css_string *strings, size_t capacity, const Py_UCS4 *data, Py_ssize_t len) {
     size_t slot = (size_t)th_key_mix((uintptr_t)data ^ (uint64_t)len) & (capacity - 1);
-    while (strings[slot].text != NULL &&
-           (strings[slot].data != data || PyUnicode_GET_LENGTH(strings[slot].text) != len)) {
+    while (strings[slot].text != NULL) {
+        const int same_data = strings[slot].data == data;
+        const int same_length = PyUnicode_GET_LENGTH(strings[slot].text) == len;
+        if (same_data & same_length) {
+            break;
+        }
         slot = (slot + 1) & (capacity - 1);
     }
     return &strings[slot];
@@ -1945,9 +1949,8 @@ void handle_css_data_edit(HandleObject *handle, th_node *node, const Py_UCS4 *te
         handle_clear_css_cache(handle);
     } else if (node->type == TH_NODE_TEXT && handle->css_computed != NULL) {
         const Py_UCS4 *previous = th_node_realize_text(handle->tree, node);
-        if (previous == NULL && node->text_len > 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            css_free_computed(handle);                /* GCOVR_EXCL_LINE: allocation failure */
-        } else if (sel_text_state(previous, node->text_len) != sel_text_state(text, len)) {
+        if ((previous == NULL && node->text_len > 0) || /* GCOVR_EXCL_BR_LINE: allocation failure */
+            sel_text_state(previous, node->text_len) != sel_text_state(text, len)) {
             css_free_computed(handle);
         }
     }
