@@ -457,9 +457,9 @@ static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
         } /* GCOVR_EXCL_LINE */
         total += lens[index];
     }
-    if (rc == 0 && total > 0) {
+    if (rc == 0 && total > 0) { /* GCOVR_EXCL_BR_LINE: argument conversion allocation failure */
         xr_cache *cache = xp_regex_cache(ctx);
-        rc = cache == NULL ? -1 : xr_charge_growth(cache, total, 1);
+        rc = cache == NULL ? -1 : xr_charge_growth(cache, total, 1); /* GCOVR_EXCL_BR_LINE: cache allocation failure */
     }
     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         Py_UCS4 *buf = PyMem_Malloc((size_t)total * sizeof(Py_UCS4));
@@ -1270,8 +1270,8 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
         input = attr->value;
         input_len = attr->value_len;
         shared = input;
-    } else if (string_arg(ctx->tree, &args[0], &input, &input_len, &owned_input) < 0) {
-        failed = -1;
+    } else if (string_arg(ctx->tree, &args[0], &input, &input_len, &owned_input) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        failed = -1;                                                                    /* GCOVR_EXCL_LINE */
     }
     xr_cache *cache = NULL;
     /* GCOVR_EXCL_BR_START: alloc */
@@ -1316,8 +1316,8 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
         input = attr->value;
         input_len = attr->value_len;
         shared = input;
-    } else if (string_arg(ctx->tree, &args[0], &input, &input_len, &owned_input) < 0) {
-        input_len = -1;
+    } else if (string_arg(ctx->tree, &args[0], &input, &input_len, &owned_input) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        input_len = -1;                                                                 /* GCOVR_EXCL_LINE */
     }
     Py_UCS4 *replacement = to_string(ctx->tree, &args[exslt ? 3 : 2], &replacement_len);
     xr_cache *cache = NULL;
