@@ -3681,7 +3681,7 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
     const uint16_t target_atom = sel_compound_known_type_atom(&rel->compounds[0], ctx->tree);
     /* a sibling left unmemoized repeats the walk of rest or of a nested list, and each link multiplies that walk,
        so a test with more to verify memoizes from its second sibling, and a nested list from its first */
-    const int min_run = sel_compound_nests(&rel->compounds[0]) ? 0 : rel->count > 1 ? 1 : SEL_SIBLING_MEMO_MIN_RUN;
+    const int min_run = rel->count > 1 || sel_compound_nests(&rel->compounds[0]) ? 0 : SEL_SIBLING_MEMO_MIN_RUN;
     th_node *memo_from = NULL;
     int found = 0;
     int walked = 0;
