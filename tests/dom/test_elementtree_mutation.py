@@ -396,3 +396,9 @@ def test_repeated_drop_and_read_keeps_one_text_node() -> None:
         child.drop_tree()
         assert tree.text == "x" * index
     assert len(tree.node.children) == 1
+
+
+def test_drop_tree_keeps_text_before_an_element() -> None:
+    tree = fromstring("<div>abc<br><span>def</span></div>")
+    tree[0].drop_tree()
+    assert (tree.text, tree[0].text) == ("abc", "def")
