@@ -2694,4 +2694,3 @@ def test_computed_style_descendant_rule_reuses_ancestor_results(work_steps: Work
 def test_computed_style_descendant_rule_matches_simple_ancestor(selector: str) -> None:
     document = parse(f"<style>{selector}{{color:red}}</style><div id=outer class=foo data-x><p></p></div>")
     assert computed_style(document.select_one("p"))["color"] == "red"
-
