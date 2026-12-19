@@ -141,6 +141,21 @@ def test_absolute_path_in_a_parsed_fragment_starts_at_the_fragment() -> None:
     assert tags(bold.xpath("/p")) == ["p"]
 
 
+@pytest.mark.parametrize("expression", ["//keyword = //body//*", "//body//* = //keyword"])
+def test_node_set_equality_does_not_retain_nested_text_copies(expression: str) -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    source = "<root>" + "<keyword>X</keyword>" * 16 + "<body>" * 300 + "Y" * 100000 + "</body>" * 300 + "</root>"
+    document = parse_xml(source)
+    tracing.start()
+    try:
+        with pytest.raises(ValueError, match="repeat more than"):
+            document.xpath(expression)
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert peak < 50 << 20
+
+
 def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() -> None:
     fragment: Final[Element] = turbohtml.parse_fragment("<p><b>x</b></p>")
     assert fragment.xpath("count(//b/ancestor::node())") == 3  # the p, the fragment, the document it hangs under
