@@ -778,6 +778,26 @@ def test_style_element_text_is_scanned_as_css() -> None:
     ]
 
 
+def test_svg_style_single_text_url() -> None:
+    root = parse_fragment("<svg><style>p{fill:url(icon)}</style></svg>")
+    root.resolve_links(_RESOLVE_BASE)
+    assert [link.url for link in root.links()] == ["https://example.com/dir/icon"]
+
+
+def test_svg_style_url_spans_a_comment() -> None:
+    root = parse_fragment('<svg><style>@import "a<!---->/x.css";</style></svg>')
+    assert [link.url for link in root.links()] == ["a/x.css"]
+    root.resolve_links(_RESOLVE_BASE)
+    assert [link.url for link in root.links()] == ["https://example.com/dir/a/x.css"]
+    assert "<!---->" in root.inner_html
+
+
+def test_svg_style_rewrite_keeps_urls_on_either_side_of_comment() -> None:
+    root = parse_fragment("<svg><style>/*url(hidden)*/url(a)<!---->url(b)url(c)</style></svg>")
+    root.rewrite_links(lambda url: None if url == "c" else f"/path/{url}")
+    assert root.inner_html == "<svg><style>/*url(hidden)*/url(/path/a)<!---->url(/path/b)url(c)</style></svg>"
+
+
 def test_style_with_a_non_text_child_skips_it() -> None:
     # a parsed <style> is always rawtext, but a programmatic tree can give it an element child to skip
     style = Element("style")
