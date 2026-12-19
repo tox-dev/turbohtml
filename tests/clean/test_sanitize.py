@@ -5327,6 +5327,10 @@ def test_templates_attribute_value(value: str, expected: str) -> None:
     )
 
 
+def test_templates_in_comments() -> None:
+    assert sanitize("<!--a{{x}}b-->", Policy(strip_template_markers=True, strip_comments=False)) == "<!--a b-->"
+
+
 def test_templates_valueless_attribute_survives() -> None:
     assert sanitize("<input disabled>", _SANITIZER_TEMPLATES_ON) == '<input disabled="">'
 
