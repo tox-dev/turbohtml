@@ -4163,3 +4163,10 @@ def test_self_closing_svg_font_edit_preserves_cdata_as_text(attr: str) -> None:
 def test_edit_after_implied_body_preserves_template_textarea(prefix: str) -> None:
     template = "<template><textarea></template><b>text</b></textarea></template>"
     assert rewrite(f"{prefix}<a></a>{template}", elements=[("a", _remove)]) == f"{prefix}{template}"
+
+
+def test_replacing_nonbreaking_space_in_head_keeps_ignored_frameset_out() -> None:
+    page = "<!doctype html><html><head><title>t</title>\n&nbsp;\n<frameset onload=f()></frameset>"
+    assert rewrite(page, text=lambda text: text.set_text(text.text.replace("\xa0", " "))) == (
+        "<!doctype html><html><head><title>t</title>\n \n"
+    )
