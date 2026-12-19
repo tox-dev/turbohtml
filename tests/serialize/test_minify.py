@@ -1851,3 +1851,19 @@ def test_minify_past_the_depth_cap_returns_markup_as_written(tail: str, depth: i
 
 def test_minify_below_the_depth_cap_still_minifies() -> None:
     assert minify(f"{'<div> ' * (_PARSER_DEPTH - 88)}x") != f"{'<div> ' * (_PARSER_DEPTH - 88)}x"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param('<div><noscript><span title="</noscript>"></noscript><frameset></frameset>', id="frameset"),
+        pytest.param(
+            '<select><button><selectedcontent><noscript><span title="</noscript>"></noscript>'
+            "</selectedcontent></button><option>x</option></select>",
+            id="selectedcontent",
+        ),
+    ],
+)
+def test_minify_retains_source_for_detached_noscript(page: str) -> None:
+    assert minify(page) == page
+    assert parse(minify(page), scripting=True).serialize() == parse(page, scripting=True).serialize()
