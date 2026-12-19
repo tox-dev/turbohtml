@@ -328,6 +328,13 @@ def _wide_left_out() -> Node:
     return parse(f"<a\x01b {declarations}>{'<i></i>' * 64}</a\x01b>")
 
 
+def test_escaped_declaration_copies_count_toward_allowance() -> None:
+    declarations = " ".join(f'xmlns:n{index}="{"&amp;" * 300}"' for index in range(5))
+    page = parse(f"<a\x01b {declarations}>{'<i></i>' * 32}</a\x01b>")
+    with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
+        page.serialize(Html(xml=True))
+
+
 def test_xslt_reports_declaration_copies_past_their_allowance() -> None:
     sheet = parse_xml(
         '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
