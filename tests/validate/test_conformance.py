@@ -4,14 +4,18 @@ import json
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the conformance oracle runs the installed vnu.jar
 from enum import Enum, auto
+from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
 import pytest
 
 from turbohtml import Element, parse
 from turbohtml.conformance import ConformanceMessage, ConformanceReport, check, check_html
+
+if TYPE_CHECKING:
+    from work_steps import WorkSteps
 
 _CLEAN: Final[str] = '<html lang="en"><head><title>Doc</title></head><body><h1>Hi</h1></body></html>'
 
@@ -310,6 +314,12 @@ def test_conformance_missing_lang(markup: str, *, flagged: bool) -> None:
     assert ("missing-lang" in codes(markup)) is flagged
 
 
+def test_conformance_title_with_a_non_text_child_is_empty() -> None:
+    document = parse('<html lang="en"><title></title></html>')
+    document.select("title")[0].append(Element("span"))
+    assert [message.code for message in check(document).messages] == ["missing-title"]
+
+
 def test_conformance_document_without_html_reports_only_missing_title() -> None:
     document = parse("<title>x</title>")
     html = document.find("html")
@@ -458,3 +468,16 @@ def test_conformance_section_subtree_excludes_outer_heading() -> None:
     root: Final[Element | None] = parse("<section><article></article></section><h2>Outside</h2>").find("section")
     assert isinstance(root, Element)
     assert [message.code for message in check(root).messages] == ["section-no-heading", "section-no-heading"]
+
+
+@pytest.mark.parametrize(
+    "content", [pytest.param(" ", id="empty"), pytest.param("word", id="text"), pytest.param("<img alt=x>", id="image")]
+)
+def test_nested_headings_share_content_scan(content: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda n: partial(check, parse(f"{'<section><h1><b>' * n}{'<p> ' * n}{content}")), (32, 128)
+    )
+
+
+def test_nested_heading_with_content_outside_inner_heading() -> None:
+    assert codes(body("<h1>title<b><h2> </h2></b></h1>")) == ["empty-heading"]
