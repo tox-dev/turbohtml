@@ -29,8 +29,7 @@ _SHEET: Final[str] = (
 
 def test_sanitize_report_bounds_reopened_attribute_records() -> None:
     attributes = " ".join(f'data-{index}="x"' for index in range(18))
-    source = (f"<b {attributes}>" * 16) + "<p>1" * 2_000
-    output, removed = sanitize_report(source)
+    output, removed = sanitize_report((f"<b {attributes}>" * 16) + "<p>1" * 2_000)
     assert output.count("1") == 2_000
     assert len(removed) < 3_000
 
