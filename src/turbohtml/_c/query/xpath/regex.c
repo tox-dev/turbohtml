@@ -2300,7 +2300,16 @@ static int xr_template_parse(xr_template *template, const xr_program *program, c
     return xr_template_part(template, -1);
 }
 
-static int xr_expand(xr_buffer *buffer, const xr_template *template, const Py_UCS4 *text, const Py_ssize_t *spans) {
+static int xr_expand(xr_cache *cache, xr_buffer *buffer, const xr_template *template, const Py_UCS4 *text,
+                     const Py_ssize_t *spans) {
+    cache->budget -= 1 + template->count / 8;
+    if (cache->budget < 0) {
+        PyErr_Format(PyExc_ValueError,
+                     "regular expression needs more than %lld matching steps (10000000 plus 100 per character "
+                     "searched in this XPath evaluation); simplify the pattern or search a shorter string",
+                     cache->allowance);
+        return -1;
+    }
     for (int32_t index = 0; index < template->count; index++) {
         const xr_part *part = &template->parts[index];
         int rc;
@@ -2343,7 +2352,7 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
             rc = found;
             break;
         }
-        if (xr_append(&buffer, text + last, spans[0] - last) < 0 || xr_expand(&buffer, &template, text, spans) < 0) {
+        if (xr_append(&buffer, text + last, spans[0] - last) < 0 || xr_expand(cache, &buffer, &template, text, spans) < 0) {
             rc = -1;
             break;
         }
