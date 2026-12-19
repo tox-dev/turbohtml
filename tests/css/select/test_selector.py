@@ -3100,3 +3100,15 @@ def test_has_descendant_chain_reuses_subtree_results(selector: str, work_steps: 
 def test_has_descendant_chain_matches_ancestors(selector: str) -> None:
     document = parse("<div id=outer><div id=inner><figure><p></p></figure></div></div>")
     assert [node.attrs["id"] for node in document.select(selector)] == ["outer", "inner"]
+
+
+def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(Query(parse(f"{'<div>' * 28}{'<p></p>' * size}").select("p")).closest, "div:has(img)"),
+        (500, 2000),
+    )
+
+
+def test_query_closest_has_returns_shared_ancestor() -> None:
+    document = parse("<div id=outer><p></p><p></p></div>")
+    assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]

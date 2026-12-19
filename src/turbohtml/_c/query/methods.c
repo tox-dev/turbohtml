@@ -2839,7 +2839,7 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     /* the selector compares no node with the scope */
     sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
                    &memo.table};
-    int memo_after = CLOSEST_MEMO_MIN_RUN; /* steps a climb takes before it asks the map */
+    int memo_after = tag == TH_TAG_UNKNOWN ? 0 : CLOSEST_MEMO_MIN_RUN;
     th_node *last = NULL;                  /* the previous climb's answer, already in the map */
     int error = 0;
     Py_ssize_t position = from;
@@ -2938,7 +2938,7 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
                            NULL,           &memo.table};
     sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, NULL, NULL, NULL, NULL, NULL, &memo.table};
     th_node_map emitted = {0};
-    int memo_after = CLOSEST_MEMO_MIN_RUN;
+    int memo_after = 0;
     th_node *last = NULL; /* the previous climb's answer, already output */
     int error = 0;
     Py_ssize_t position = from;
