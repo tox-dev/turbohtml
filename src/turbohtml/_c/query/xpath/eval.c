@@ -4258,8 +4258,49 @@ static struct th_node *walk_next(struct th_node *node, enum xp_walk_kind kind) {
     }
 }
 
+static int walk_search(const walk_plan *plan, struct th_node *node, struct th_node **nearest);
+
 /* The nodes the rest of the path selects from item, into out, which is empty on entry. */
 static int walk_rest_item(const walk_plan *plan, xp_item item, xp_nodeset *out) {
+    const xn *step = &plan->prog->nodes[plan->rest];
+    if (!step->positional &&
+        (step->axis == AX_ANCESTOR || step->axis == AX_ANCESTOR_OR_SELF || step->axis == AX_PRECEDING ||
+         step->axis == AX_FOLLOWING || step->axis == AX_PRECEDING_SIBLING || step->axis == AX_FOLLOWING_SIBLING)) {
+        xp_ctx sub = *plan->ctx;
+        sub.node = item.node;
+        sub.attr = -1;
+        sub.pos = 1;
+        sub.size = 1;
+        sub.depth += XP_PREDICATE_DEPTH;
+        if (sub.depth >= XP_STACK_CHECK_DEPTH && xp_too_deep(sub.depth)) {
+            *sub.feature = "an expression nested too deeply";
+            return -5;
+        }
+        walk_plan rest = {.prog = plan->prog,
+                          .step = step,
+                          .ctx = &sub,
+                          .walks = plan->walks,
+                          .base = (uint32_t)plan->rest << 3,
+                          .rest = step->next,
+                          .predicated = step->first >= 0,
+                          .judges_rest = step->next >= 0,
+                          .stop = -1,
+                          .tail = -1,
+                          .axis = step->axis};
+        int rc = build_step_match(&sub, step, &rest.match);
+        if (rc < 0) {
+            return rc;
+        }
+        struct th_node *nearest = NULL;
+        rc = walk_search(&rest, item.node, &nearest);
+        if (rc < 0 || nearest == NULL) {
+            return rc;
+        }
+        if (rest.rest >= 0) {
+            return walk_rest_item(&rest, (xp_item){nearest, -1}, out);
+        }
+        return ns_push(out, nearest, -1);
+    }
     xp_ctx sub = *plan->ctx;
     sub.node = item.node;
     sub.attr = item.attr;
@@ -4680,6 +4721,16 @@ static int walk_gate(const xp_program *prog, int32_t path_idx, const xp_ctx *ctx
 #define XP_ROUTE_WALK 1
 #define XP_ROUTE_INDEX 2
 
+static int32_t routed_step(const xp_program *prog, int32_t path_idx) {
+    const xn *root = &prog->nodes[path_idx];
+    int32_t first = root->first;
+    if (first >= 0 && !root->absolute && prog->nodes[first].axis == AX_SELF && prog->nodes[first].test == NT_NODE &&
+        prog->nodes[first].first < 0 && prog->nodes[first].next >= 0) {
+        return prog->nodes[first].next;
+    }
+    return first;
+}
+
 /* How a path that is asked only whether it selects a node, or how many nodes it selects, is answered: by the walk memo
    (XP_ROUTE_WALK, a relative or absolute path whose walked step has no positional predicate or selects the nearest
    node with [1]), by the positional index (XP_ROUTE_INDEX, the walked steps with a position, and the descendant axes),
@@ -4691,7 +4742,10 @@ static int path_route(const xp_program *prog, int32_t path_idx, const xp_ctx *ct
         return XP_ROUTE_NONE;
     }
     const xn *root = &prog->nodes[path_idx];
-    const xn *step = &prog->nodes[root->first];
+    if (ctx->attr != -1 && routed_step(prog, path_idx) != root->first) {
+        return XP_ROUTE_NONE;
+    }
+    const xn *step = &prog->nodes[routed_step(prog, path_idx)];
     int restricted = 0;
     switch (step->axis) {
     case AX_DESCENDANT:
@@ -4721,7 +4775,8 @@ static int path_route(const xp_program *prog, int32_t path_idx, const xp_ctx *ct
 
 static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, walk_plan *plan, struct th_node **start) {
     const xn *root = &prog->nodes[path_idx];
-    const xn *step = &prog->nodes[root->first];
+    int32_t first = routed_step(prog, path_idx);
+    const xn *step = &prog->nodes[first];
     int rc = build_step_match(ctx, step, &plan->match);
     if (rc < 0) {
         return rc;
@@ -4735,7 +4790,7 @@ static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, wal
     plan->step = step;
     plan->ctx = ctx;
     plan->walks = &caches->walks;
-    plan->base = (uint32_t)root->first << 3;
+    plan->base = (uint32_t)first << 3;
     plan->rest = step->next;
     plan->stop = walk_selector(prog, step);
     plan->tail = plan->stop >= 0 ? prog->nodes[plan->stop].next : -1;
@@ -5336,11 +5391,11 @@ int xp_count_walk(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssiz
 /* Whether the first step of a path is on an axis path_route can answer. Checked first, so an existence test on any
    other axis, the attribute axis most of all, costs one comparison. */
 static int route_axis(const xp_program *prog, int32_t path_idx) {
-    const xn *root = &prog->nodes[path_idx];
-    if (root->first < 0) {
+    int32_t first = routed_step(prog, path_idx);
+    if (first < 0) {
         return 0;
     }
-    switch (prog->nodes[root->first].axis) {
+    switch (prog->nodes[first].axis) {
     case AX_ANCESTOR:
     case AX_ANCESTOR_OR_SELF:
     case AX_PRECEDING:
