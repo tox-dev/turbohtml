@@ -392,7 +392,7 @@ typedef struct {
    reopens an unclosed formatting element in every block that follows it, and each of those clones borrows the value
    buffers of the one start tag (node_clone). A str per link per clone, or a rewritten copy of the value per clone, then
    costs value length x clones for an input of value length + clones, so the clones share what the first of them got
-   as they share the source. A value is never written in place and the arena keeps it until the tree is freed, so its
+   as they share the source. The arena keeps shared values unchanged until the tree is freed, so each buffer's
    address identifies its content. */
 typedef struct {
     const Py_UCS4 *from; /* the value, by its address in the tree's arena; NULL marks a free slot */

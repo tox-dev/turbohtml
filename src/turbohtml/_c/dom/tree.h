@@ -89,7 +89,8 @@ enum th_node_type {
    compare, never a strcmp. */
 typedef struct {
     uint32_t name_atom;
-    Py_UCS4 *value; /* code points, value_len of them; NULL when valueless */
+    uint8_t value_capacity_shift; /* zero unless a setter allocated a private buffer */
+    Py_UCS4 *value;               /* code points, value_len of them; NULL when valueless */
     Py_ssize_t value_len;
 } th_node_attr;
 
@@ -150,7 +151,7 @@ struct th_node {
     /* On the sanitizer's private copy, an escaped wrapper whose contents need no further policy checks. */
     uint8_t deferred_escape : 1;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
-       slots, values included, rather than copy them. A value is never written in place, and a deep copy into another
+       slots, values included, rather than copy them. Shared values are never overwritten, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */
     uint8_t attr_values_shared;
     /* Tree builder state: set once the element leaves the stack of open elements, which the streaming rewriter reads
@@ -422,8 +423,9 @@ th_node *th_tree_build_shell(th_tree *tree, const Py_UCS4 *lang, Py_ssize_t lang
 int th_node_attr_set(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
                      Py_ssize_t value_len, int has_value);
 /* th_node_attr_set for a value that is already the value of another element's attribute in this tree's arena: the
-   slot borrows that buffer instead of holding a copy, as the reconstructions of one start tag do (node_clone). A value
-   is never written in place and the arena keeps it until the tree is freed, so the holders need no bookkeeping. */
+   slot borrows that buffer instead of holding a copy, as the reconstructions of one start tag do (node_clone). A shared
+   value is never written in place and the arena keeps it until the tree is freed, so the holders need no bookkeeping.
+ */
 int th_node_attr_set_shared(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
                             Py_ssize_t value_len);
 /* The caller has already established that this attribute name is absent. The slot takes owned, a buffer of this tree's

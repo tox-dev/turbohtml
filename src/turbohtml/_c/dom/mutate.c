@@ -643,16 +643,6 @@ static inline uint32_t node_attr_begin(th_tree *tree, th_node *node, const char 
 static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len,
                                        const Py_UCS4 *value, Py_ssize_t value_len, int has_value, int borrow) {
     uint32_t atom = node_attr_begin(tree, node, name, name_len);
-    Py_UCS4 *owned = borrow ? (Py_UCS4 *)value : NULL;
-    if (has_value && !borrow) {
-        owned = arena_alloc(tree, (value_len ? value_len : 1) * (Py_ssize_t)sizeof(Py_UCS4));
-        if (owned == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
-        }
-        if (value_len > 0) { /* an empty value may arrive as a NULL pointer */
-            memcpy(owned, value, (size_t)value_len * sizeof(Py_UCS4));
-        }
-    }
     Py_ssize_t existing;
     /* a small array is scanned even when an index is left over from when it was large */
     if (node->attr_count >= ATTR_INDEX_MIN) {
@@ -670,10 +660,43 @@ static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char 
     if (tree->xml && is_xml_namespace_decl(name, name_len)) {
         tree->has_xml_ns = 1;
     }
-    if (existing >= 0) {
-        th_mo_attr_changed(tree, node, atom, node->attrs[existing].value, node->attrs[existing].value_len, 1);
-        node->attrs[existing].value = owned;
-        node->attrs[existing].value_len = has_value ? value_len : 0;
+    th_node_attr *slot = existing >= 0 ? &node->attrs[existing] : NULL;
+    Py_UCS4 *owned = borrow ? (Py_UCS4 *)value : NULL;
+    uint8_t shift = 0;
+    if (has_value && !borrow) {
+        size_t slots = value_len ? (size_t)value_len : 1;
+        if (slot != NULL && !node->attr_values_shared) {
+            shift = slot->value_capacity_shift;
+            if (shift && slots <= ((size_t)1 << shift)) {
+                owned = slot->value;
+            } else {
+                shift = 2;
+                while (((size_t)1 << shift) < slots) {
+                    shift++;
+                }
+                slots = (size_t)1 << shift;
+            }
+        }
+        if (owned == NULL) {
+            if (slots > PY_SSIZE_T_MAX / sizeof(Py_UCS4)) { /* GCOVR_EXCL_BR_LINE: allocation-size overflow */
+                return -1;                                  /* GCOVR_EXCL_LINE: allocation-size overflow */
+            }
+            owned = arena_alloc(tree, (Py_ssize_t)(slots * sizeof(Py_UCS4)));
+            if (owned == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;       /* GCOVR_EXCL_LINE: allocation failure */
+            }
+        }
+    }
+    if (slot != NULL) {
+        th_mo_attr_changed(tree, node, atom, slot->value, slot->value_len, 1);
+    }
+    if (!borrow && has_value && value_len > 0) {
+        memmove(owned, value, (size_t)value_len * sizeof(Py_UCS4));
+    }
+    if (slot != NULL) {
+        slot->value = owned;
+        slot->value_len = has_value ? value_len : 0;
+        slot->value_capacity_shift = shift;
         return 0;
     }
     th_mo_attr_changed(tree, node, atom, NULL, 0, 0);
@@ -686,6 +709,7 @@ static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char 
         }
     }
     node->attrs[node->attr_count].name_atom = atom;
+    node->attrs[node->attr_count].value_capacity_shift = 0;
     node->attrs[node->attr_count].value = owned;
     node->attrs[node->attr_count].value_len = has_value ? value_len : 0;
     if (indexed) {
@@ -731,6 +755,7 @@ TH_NOINLINE int th_node_attr_adopt(th_tree *tree, th_node *node, const char *nam
         }
     }
     node->attrs[node->attr_count].name_atom = atom;
+    node->attrs[node->attr_count].value_capacity_shift = 0;
     node->attrs[node->attr_count].value = owned;
     node->attrs[node->attr_count].value_len = value_len;
     node->attr_count++;
@@ -1923,7 +1948,7 @@ static void copied_value_record(th_copy_memo *memo, const Py_UCS4 *from, Py_UCS4
    (node_clone), so a buffer per value of every copied element costs value length x clones for an input of value
    length + clones. The copies keep shared what their sources share: in the same tree the copy points at the source's
    value as a clone does, in another tree each value of an element that shares its values is copied once per memo
-   and source. A value is never written in place, so sharing is as safe in the copy as in the source. */
+   and source. A setter replaces shared buffers on either side of the copy. */
 static Py_UCS4 *copy_attr_value(th_tree *dest, const th_tree *src, const th_node *src_node, const th_node_attr *from,
                                 th_copy_memo *memo) {
     if (dest == src) {
