@@ -2580,3 +2580,17 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        pytest.param("\n", '<a href="#">\n</a>', id="newline"),
+        pytest.param("x y", '<a href="#"> </a>', id="mixed"),
+        pytest.param("x", "", id="ignored"),
+    ],
+)
+def test_whitespace_after_frameset_html_reopens_formatting(suffix: str, expected: str) -> None:
+    assert parse(f'<a href="#"><frameset></frameset></html>{suffix}').html == (
+        f"<html><head></head><frameset></frameset>{expected}</html>"
+    )
