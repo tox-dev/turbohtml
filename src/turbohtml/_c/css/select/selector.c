@@ -3215,54 +3215,25 @@ static inline enum sel_status sel_match_from(th_node *node, const sel_complex *c
 }
 
 /* The general sibling combinator to the left of compounds[index]: some earlier element
-   sibling of node matches compounds[index - 1] and everything left of it. Whether such a
-   sibling exists at or before a node depends only on that node, so past the first
-   SEL_SIBLING_MEMO_MIN_RUN siblings the walk stops at the first one whose answer the
-   sibling memo holds, and it stores its own answer under node's nearest earlier sibling.
-   A query walking the siblings in document order then visits each one a bounded number of
-   times. Reusing the last walk avoids the hash lookup in document order. Inside :has(),
-   the answer depends on the anchor, so the memo stays out. Memo bookkeeping stays out
-   of line to limit saved registers in other combinators. */
+   sibling of node matches compounds[index - 1] and everything left of it. */
 static TH_NOINLINE enum sel_status sel_match_sibling_walk(th_node *node, const sel_complex *complex, int index,
                                                           th_node *anchor, const sel_ctx *ctx, int skip_nearest) {
     const sel_compound *target = &complex->compounds[index - 1];
     const uint16_t target_atom = sel_compound_known_type_atom(target, ctx->tree);
-    th_node *nearest = sel_prev_element(node);
-    th_node *prev = skip_nearest ? sel_prev_element(nearest) : nearest;
-    int walked = skip_nearest;
-    sel_sibling_memo *siblings = anchor == NULL ? ctx->sibling_memo : NULL;
-    sel_memo *memo = siblings != NULL ? &siblings->table : NULL;
-    sel_sibling_record *last = siblings != NULL ? &siblings->last_walks[(unsigned)index % SEL_SIBLING_RECORDS] : NULL;
-    if (last != NULL && last->node == node && last->key == target) {
-        return (enum sel_status)last->status;
+    th_node *prev = sel_prev_element(node);
+    if (skip_nearest) {
+        prev = sel_prev_element(prev);
     }
-    enum sel_status status = SEL_FAILS_ALL_SIBLINGS;
-    for (; prev != NULL; prev = sel_prev_element(prev), walked++) {
+    for (; prev != NULL; prev = sel_prev_element(prev)) {
         TH_WORK_STEP();
-        int cached;
-        if (memo != NULL && walked >= SEL_SIBLING_MEMO_MIN_RUN && sel_memo_get(memo, target, prev, &cached)) {
-            status = cached ? SEL_MATCHES : SEL_FAILS_ALL_SIBLINGS;
-            break;
-        }
         if (target_atom != TH_TAG_UNKNOWN ? prev->atom == target_atom : sel_match_compound(prev, target, ctx)) {
             const enum sel_status left = sel_match_from(prev, complex, index - 1, anchor, ctx);
             if (left != SEL_FAILS_LOCALLY) {
-                status = left;
-                break;
+                return left;
             }
         }
-        if (last != NULL && last->node == prev && last->key == target) {
-            status = (enum sel_status)last->status;
-            break;
-        }
     }
-    if (memo != NULL) {
-        if (walked >= SEL_SIBLING_MEMO_MIN_RUN) {
-            sel_memo_put(memo, target, nearest, status == SEL_MATCHES);
-        }
-        *last = (sel_sibling_record){target, node, status};
-    }
-    return status;
+    return SEL_FAILS_ALL_SIBLINGS;
 }
 
 static enum sel_status sel_match_earlier_sibling(th_node *node, const sel_complex *complex, int index, th_node *anchor,
