@@ -6157,6 +6157,11 @@ def test_prose_does_not_open_a_table(row: str) -> None:
     ],
 )
 def test_rule_after_text_keeps_blank_line(html: str) -> None:
-    options = Markdown(document=Markdown.Document(block_spacing="single"))
-    markdown = parse(html).to_markdown(options)
+    markdown = parse(html).to_markdown(Markdown(document=Markdown.Document(block_spacing="single")))
     assert "<hr />" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
+def test_code_follows_converted_list() -> None:
+    page = parse("<blockquote><ul><li>item</li></ul></blockquote><pre>&lt;b&gt;</pre>")
+    options = Markdown(code=Markdown.Code(block_style="indented"), converters={"blockquote": lambda _e, text: text})
+    assert page.to_markdown(options) == "- item\n\n```\n<b>\n```"
