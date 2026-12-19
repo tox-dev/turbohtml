@@ -4292,7 +4292,7 @@ static int walk_rest_item(const walk_plan *plan, xp_item item, xp_nodeset *out) 
                           .stop = -1,
                           .tail = -1,
                           .axis = step->axis};
-        int rc = build_step_match(plan->prog, &sub, step, &rest.match);
+        int rc = build_step_match(&sub, step, &rest.match);
         if (rc < 0) {
             return rc;
         }
@@ -5419,7 +5419,6 @@ int xp_count_walk(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssiz
 /* Whether the first step of a path is on an axis path_route can answer. Checked first, so an existence test on any
    other axis, the attribute axis most of all, costs one comparison. */
 static int route_axis(const xp_program *prog, int32_t path_idx) {
-    const xn *root = &prog->nodes[path_idx];
     int32_t first = routed_step(prog, path_idx);
     if (first < 0) {
         return 0;
