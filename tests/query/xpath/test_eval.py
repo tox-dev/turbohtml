@@ -4407,3 +4407,96 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_positional_value_read_stops_at_nearest_heading(work_steps: WorkSteps) -> None:
+    expression = "//p[preceding-sibling::*[self::h2 or self::h3][1] = 'Notes']"
+    section = f"<h2>Notes</h2>{'<p>' * 49}"
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse(section * size).xpath, expression)
+
+    document = parse(section * 20)
+    reference = "//p[preceding-sibling::*[self::h2 or self::h3][1][. = 'Notes']]"
+    assert document.xpath(expression) == document.xpath(reference)
+    work_steps.assert_linear(build, (30, 120))
+
+
+def test_positional_range_value_read_stops_at_bound(work_steps: WorkSteps) -> None:
+    expression = "//p[preceding-sibling::*[self::h2 or self::h3][position() <= 3] = 'Notes']"
+    section = f"<h2>Notes</h2>{'<p>' * 49}"
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse(section * size).xpath, expression)
+
+    document = parse(section * 20)
+    reference = "//p[preceding-sibling::*[self::h2 or self::h3][position() <= 3][. = 'Notes']]"
+    assert document.xpath(expression) == document.xpath(reference)
+    work_steps.assert_linear(build, (30, 120))
+
+
+@pytest.mark.parametrize(
+    ("predicate", "expected"),
+    [
+        pytest.param("position() <= 3", ["c", "d", "e"], id="inclusive"),
+        pytest.param("3 >= position()", ["c", "d", "e"], id="reversed-inclusive"),
+        pytest.param("position() < 2.5", ["d", "e"], id="fractional"),
+        pytest.param("2.5 > position()", ["d", "e"], id="reversed-fractional"),
+        pytest.param("position() <= 0", [], id="empty"),
+        pytest.param("position() <= 3][position() = 2", ["d"], id="trailing-predicate"),
+    ],
+)
+def test_positional_prefix_value_read_keeps_axis_order(predicate: str, expected: list[str]) -> None:
+    document = parse_xml("<r><a/><b/><c/><d/><e/><f/></r>")
+    assert tags(document.xpath(f"//f/preceding-sibling::*[{predicate}]")) == expected
+
+
+def test_relative_axis_positional_prefix_reports_nested_name_error() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="undefined namespace prefix"):
+        context.xpath("preceding-sibling::*[child::x:a][position() <= 3]")
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("preceding-sibling::*[position() <= 0]", [], id="zero-bound"),
+        pytest.param("preceding-sibling::*[3 >= position()]", ["a", "b", "c"], id="reversed-bound"),
+        pytest.param("preceding-sibling::*[position() >= 3]", ["a"], id="lower-bound"),
+        pytest.param("preceding-sibling::*[3 <= position()]", ["a"], id="reversed-lower-bound"),
+        pytest.param("preceding-sibling::*[3 > position()]", ["b", "c"], id="reversed-strict-bound"),
+        pytest.param("preceding-sibling::*[position() <= last()]", ["a", "b", "c"], id="computed-bound"),
+        pytest.param("preceding-sibling::*[position() <= 4503599627370498]", ["a", "b", "c"], id="large-bound"),
+        pytest.param(f"preceding-sibling::*[position() < {'9' * 400}]", ["a", "b", "c"], id="infinite-bound"),
+        pytest.param("preceding-sibling::*[position() < 3][@k]", ["c"], id="trailing-predicate"),
+        pytest.param("ancestor-or-self::*[position() <= 2]", ["r", "d"], id="ancestor-or-self"),
+    ],
+)
+def test_relative_axis_positional_prefix(expression: str, expected: list[str]) -> None:
+    context = parse_xml('<r><a k="1"/><b/><c k="1"/><d/></r>').select("d")[0]
+    assert tags(context.xpath(expression)) == expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        pytest.param("preceding-sibling::x:a[position() <= 3]", "undefined namespace prefix", id="step-name"),
+        pytest.param("preceding-sibling::*[$missing][position() <= 3]", "unbound", id="leading-predicate"),
+        pytest.param("preceding-sibling::*[position() <= 3][$missing]", "unbound", id="trailing-predicate"),
+    ],
+)
+def test_relative_axis_positional_prefix_reports_errors(expression: str, message: str) -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match=message):
+        context.xpath(expression)
+
+
+def test_ancestor_positional_prefix_keeps_axis_order() -> None:
+    context = parse_xml("<r><a><b><c/></b></a></r>").select("c")[0]
+    assert tags(context.xpath("ancestor::*[position() <= 2]")) == ["a", "b"]
+    assert tags(context.xpath("ancestor-or-self::*[position() <= 2]")) == ["b", "c"]
+
+
+def test_following_sibling_positional_prefix_keeps_axis_order() -> None:
+    context = parse_xml("<r><a/><b/><c/><d/></r>").select("a")[0]
+    assert tags(context.xpath("following-sibling::*[position() <= 2]")) == ["b", "c"]
