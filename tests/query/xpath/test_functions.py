@@ -2697,7 +2697,7 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
 
 
 def test_regex_compilation_uses_evaluation_step_budget() -> None:
-    pattern = "(?:a" + "(?:)" * 2000 + "){600000}"
+    pattern = f"(?:a{'(?:)' * 2000}){{600000}}"
     with pytest.raises(ValueError, match="matching steps"):
         turbohtml.parse("<p>a</p>").xpath("//p[matches(., $search)]", search=pattern)
 
