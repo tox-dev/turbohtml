@@ -3079,6 +3079,13 @@ _GROWTH_REFUSED: Final[re.Pattern[str]] = re.compile(
 )
 
 
+def test_cached_regex_replacement_counts_each_growth() -> None:
+    expression = " and ".join(["starts-with(replace(@x, 'a', $replacement), 'b')"] * 1100)
+    anchor = parse_xml('<a x="a"/>').select("a")[0]
+    with pytest.raises(ValueError, match=_GROWTH_REFUSED):
+        anchor.xpath(expression, replacement="b" * 16000)
+
+
 @pytest.mark.parametrize(
     ("markup", "expression"),
     [
