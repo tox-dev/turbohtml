@@ -1866,3 +1866,16 @@ def test_nested_form_does_not_close_paragraph() -> None:
 
 def test_form_closes_paragraph_outside_another_form() -> None:
     assert minify("<p>x</p><form></form>") == "<p>x<form></form>"
+
+
+@pytest.mark.parametrize(
+    ("tag", "content"),
+    [
+        pytest.param("script", "// note\nrun()\n", id="script"),
+        pytest.param("style", 'a { content: "a  b" }', id="style"),
+    ],
+)
+def test_minify_preserves_foreign_code(tag: str, content: str) -> None:
+    page = f"<svg><{tag}>{content}</{tag}></svg>"
+    assert minify(page) == page
+    assert parse_xml(page).serialize(Html(layout=Minify())) == page
