@@ -636,28 +636,28 @@ def test_the_query_facade_still_composes() -> None:
 
 
 def test_query_text_bounds_nested_subtree_copies() -> None:
-    document = turbohtml.parse_xml("<root>" + "<p>abc" * 7000 + "</p>" * 7000 + "</root>")
+    document = turbohtml.parse_xml(f"<root>{'<p>abc' * 7000}{'</p>' * 7000}</root>")
     with pytest.raises(ValueError, match="allowance"):
         Query(document.select("p")).text()
 
 
 def test_has_sibling_chains_keep_query_work_linear(work_steps: WorkSteps) -> None:
-    document = parse("<ul>" + "<li>" * 600)
-    work_steps.assert_linear(lambda links: partial(document.select, "li:has(" + "~li" * links + "~x)"), (150, 600))
+    document = parse(f"<ul>{'<li>' * 600}")
+    work_steps.assert_linear(lambda links: partial(document.select, f"li:has({'~li' * links}~x)"), (150, 600))
 
 
 def test_scoped_sibling_filter_work_stays_linear(work_steps: WorkSteps) -> None:
     selector = ":is(h1, h2, h3, h4, h5, h6) ~ :scope"
 
     def candidates(count: int) -> list[Element]:
-        return parse("<h1></h1>" + "<p></p>" * count).select("p")
+        return parse(f"<h1></h1>{'<p></p>' * count}").select("p")
 
     assert len(Query(candidates(20)).filter(selector)) == 20
     work_steps.assert_linear(lambda count: partial(Query(candidates(count)).filter, selector), (250, 1000))
 
 
 def test_query_memo_limits_many_has_alternatives() -> None:
-    selector = ":has(~x" + ",~x" * 5500 + ")"
+    selector = f":has(~x{',~x' * 5500})"
     with pytest.raises(ValueError, match="memo allowance"):
         parse("<p>" * 5500).select(selector)
 
