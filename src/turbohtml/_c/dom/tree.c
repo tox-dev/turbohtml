@@ -6257,9 +6257,9 @@ struct th_shadow {
     Py_ssize_t budget;    /* allocated past which th_shadow_compact copies the tree */
     th_node gone;         /* stands in for an element the tree let go of: it has left the stack */
     int mirror;           /* sm is the shadow's own, fed by th_shadow_mirror_feed, and its input moves */
-    int built;            /* the last token th_shadow_step read built a node */
-    int discarded;        /* the last token th_shadow_step read detached the body, as a frameset replacing it does */
-    int body_open;        /* the tree has opened a body, by the token at body_line:body_col */
+    int ignored;
+    int discarded; /* the last token th_shadow_step read detached the body, as a frameset replacing it does */
+    int body_open; /* the tree has opened a body, by the token at body_line:body_col */
     Py_ssize_t body_line;
     Py_ssize_t body_col;
 };
@@ -6521,8 +6521,16 @@ int th_shadow_step(th_shadow *shadow, th_token *token) {
     }
     th_node *body = tree->open_len > 1 && tree->open[1]->atom == TH_TAG_BODY ? tree->open[1] : NULL;
     uint32_t seq_before = tree->node_seq;
+    uint64_t stack_before = tree->stack_version;
+    Py_ssize_t afe_before = tree->afe_len;
+    const th_node *form_before = tree->form;
+    enum mode mode_before = shadow->dc.mode;
     shadow_take(shadow, token);
-    shadow->built = tree->node_seq != seq_before;
+    shadow->ignored = tree->node_seq == seq_before;
+    if (kind == TH_END_TAG) {
+        shadow->ignored &= (tree->stack_version == stack_before) & (tree->afe_len == afe_before) &
+                           (tree->form == form_before) & (shadow->dc.mode == mode_before);
+    }
     shadow->discarded = body != NULL && body->parent == NULL;
     token->kind = kind;
     /* the tag the shadow started at put <html> on the stack, and nothing takes it off */
@@ -6530,8 +6538,8 @@ int th_shadow_step(th_shadow *shadow, th_token *token) {
     return tree->failed ? -1 : 0; /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
 }
 
-int th_shadow_built(const th_shadow *shadow) {
-    return shadow->built;
+int th_shadow_ignored(const th_shadow *shadow) {
+    return shadow->ignored;
 }
 
 int th_shadow_discarded(const th_shadow *shadow) {
