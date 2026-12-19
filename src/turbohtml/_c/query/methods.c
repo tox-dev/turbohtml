@@ -3327,10 +3327,21 @@ static void unwrap_matches(th_tree *tree, const node_snapshot *snapshot, int ite
     for (Py_ssize_t at = 0; at < snapshot->count; at++) {
         th_node *node = snapshot->items[at];
         th_node *parent = node->parent;
-        while (node->first_child != NULL) {
-            th_node *child = node->first_child;
+        th_node *inner = node;
+        while (iterators && at + 1 < snapshot->count && inner->first_child == inner->last_child &&
+               inner->first_child == snapshot->items[at + 1]) {
+            TH_WORK_STEP();
+            inner = snapshot->items[++at];
+        }
+        while (inner->first_child != NULL) {
+            th_node *child = inner->first_child;
             query_unlink(tree, child, iterators);
             th_node_insert_before_live(tree, parent, child, node);
+        }
+        while (inner != node) {
+            th_node *outer = inner->parent;
+            query_unlink(tree, inner, iterators);
+            inner = outer;
         }
         query_unlink(tree, node, iterators);
     }
