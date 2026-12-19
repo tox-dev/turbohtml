@@ -59,7 +59,7 @@ Py_UCS4 *th_js_minify(const Py_UCS4 *src, Py_ssize_t len, int fold, int mangle, 
     Py_UCS4 *out = prog->failed ? NULL : jm_print(prog, out_len); /* GCOVR_EXCL_BR_LINE: allocation failure */
     int too_deep = prog->failed >= 2;
     jm_program_free(prog);
-    if (out == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation-failure path */
+    if (out == NULL) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
         if (too_deep) {
             snprintf(errbuf, errlen, "nested too deeply");
         } else {
