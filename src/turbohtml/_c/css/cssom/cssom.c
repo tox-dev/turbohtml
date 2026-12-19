@@ -1656,9 +1656,9 @@ static int css_prepare_descendants(css_computed_cache *cache, const css_sheet *s
         capacity *= 2;
     }
     cache->descendant_keys = PyMem_Calloc(capacity, sizeof(css_descendant_key));
-    if (cache->descendant_alts == NULL || cache->descendant_keys == NULL) {
-        PyErr_NoMemory();
-        return -1;
+    if (cache->descendant_alts == NULL || cache->descendant_keys == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();                                                   /* GCOVR_EXCL_LINE: allocation failure */
+        return -1;                                                          /* GCOVR_EXCL_LINE: allocation failure */
     }
     cache->descendant_mask = capacity - 1;
     size_t index = 0;
@@ -2225,7 +2225,7 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                 const sel_complex *alternative = &compiled->alts[alt];
                 const size_t descendant = css_descendant_index(cache, alternative);
                 int matched;
-                if (descendant != 0 && cache->active_descendants != NULL) {
+                if (descendant != 0) {
                     if ((cache->active_descendants[(descendant - 1) >> 3] & (1u << ((descendant - 1) & 7))) == 0) {
                         continue;
                     }
@@ -2307,9 +2307,9 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
     if (cache->descendant_count != 0) {
         const size_t bytes = (cache->descendant_count + 7) / 8;
         entry->descendants = PyMem_Calloc(bytes, 1);
-        if (entry->descendants == NULL) {
-            PyMem_Free(entry);
-            return -1;
+        if (entry->descendants == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(entry);            /* GCOVR_EXCL_LINE: allocation failure */
+            return -1;                    /* GCOVR_EXCL_LINE: allocation failure */
         }
         if (parent != NULL) {
             memcpy(entry->descendants, parent->descendants, bytes);
@@ -2331,7 +2331,7 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
                                              parent != NULL ? parent->values : no_parent, entry->values, cache);
     cache->active_descendants = NULL;
     if (resolved < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyMem_Free(entry->descendants);
+        PyMem_Free(entry->descendants); /* GCOVR_EXCL_LINE: allocation failure */
         PyMem_Free(entry); /* GCOVR_EXCL_LINE: allocation failure */
         return -1;         /* GCOVR_EXCL_LINE: allocation failure */
     }
@@ -2371,9 +2371,9 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
             return -1;       /* GCOVR_EXCL_LINE: allocation failure */
         }
         handle->css_computed = cache;
-        if (css_prepare_descendants(cache, sheets, sheet_count) < 0) {
-            css_free_computed(handle);
-            return -1;
+        if (css_prepare_descendants(cache, sheets, sheet_count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            css_free_computed(handle);                                 /* GCOVR_EXCL_LINE: allocation failure */
+            return -1;                                                 /* GCOVR_EXCL_LINE: allocation failure */
         }
         size_t rules = 0;
         size_t selector_chars = 0;
