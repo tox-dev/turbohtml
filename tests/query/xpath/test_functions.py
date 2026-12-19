@@ -703,6 +703,7 @@ def test_id_string_value(ids: turbohtml.Node) -> None:
         "//note[id(.//ref)]",
         "//note[sum(.//ref) > 5]",
         "//note[math:max(.//ref) > 5]",
+        "//note[math:highest(.//ref)]",
         "//note[string-length(string-join(.//ref, ',')) > 5]",
         "//note[string-length(str:concat(.//ref)) > 5]",
         "//note[count(set:distinct(.//ref)) > 5]",
@@ -712,7 +713,7 @@ def test_nested_node_set_string_values_have_a_walk_limit(expression: str) -> Non
     document = parse_xml(f"<r>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
     with pytest.raises(ValueError, match="nested node-set members"):
         document.xpath(expression)
-    assert len(document.xpath("//note[count(.//ref) > 1]")) == 1_999
+    assert len(node_list(document.xpath("//note[count(.//ref) > 1]"))) == 1_999
 
 
 def test_flat_id_and_sum_node_sets_keep_their_values() -> None:

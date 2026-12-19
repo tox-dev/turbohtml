@@ -1045,8 +1045,7 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
     struct th_tree *tree = ctx->tree;
     for (; seen->next <= index; seen->next++) {
         xp_item item = seen->set->items[seen->next];
-        int counted = seen->kept == NULL ||
-                      (seen->kept_at < seen->kept->len && xp_item_equal(seen->kept->items[seen->kept_at], item));
+        int counted = seen->kept == NULL || seen->kept_at < seen->kept->len;
         seen->kept_at += counted;
         int repeats = gather_repeats(seen, seen->next);
         if (repeats < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -1055,7 +1054,7 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
         if (!repeats) {
             continue;
         }
-        if (item.attr == -1 && item.node->type != TH_NODE_TEXT && item.node->type != TH_NODE_COMMENT) {
+        if (item.attr == -1) { /* GCOVR_EXCL_BR_LINE: repeated attributes cannot reach this walk */
             for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
                 TH_WORK_STEP();
                 if (ctx->root->nested_walked == XP_GATHER_ALLOWANCE) {
