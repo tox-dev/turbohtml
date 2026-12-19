@@ -1358,6 +1358,67 @@ fail: /* GCOVR_EXCL_START: allocation failure */
     /* GCOVR_EXCL_STOP */
 }
 
+/* A small form without an id cannot own external radios. The document's input list also gives a complete
+   group when all inputs are siblings. Bound both scans so larger forms pay for the index only once. */
+static int clear_sibling_radios(HandleObject *handle, th_node *radio, const th_node_attr *name) {
+    enum { limit = 32 };
+    th_node *parent = radio->parent;
+    if (parent == NULL || find_node_attr(radio, TH_ATTR_FORM) != NULL) {
+        return 0;
+    }
+    th_node *checked[limit];
+    int count = 0;
+    if (parent->ns == TH_NS_HTML && parent->atom == TH_TAG_FORM && find_node_attr(parent, TH_ATTR_ID) == NULL) {
+        int visited = 0;
+        for (th_node *node = parent->first_child; node != NULL; node = node->next_sibling) {
+            if (++visited > limit || node->first_child != NULL) {
+                return 0;
+            }
+            if (node != radio && node->atom == TH_TAG_INPUT && find_node_attr(node, TH_ATTR_CHECKED) != NULL) {
+                checked[count++] = node;
+            }
+        }
+    } else {
+        if (!handle->index_built) {
+            return 0;
+        }
+        Py_ssize_t start = handle->index_offsets[TH_TAG_INPUT];
+        Py_ssize_t end = handle->index_offsets[TH_TAG_INPUT + 1];
+        if (end - start > limit) {
+            return 0;
+        }
+        int found = 0;
+        for (Py_ssize_t index = start; index < end; index++) {
+            th_node *node = handle->index_nodes[index];
+            if (node->parent != parent) {
+                return 0;
+            }
+            if (node == radio) {
+                found = 1;
+            } else if (find_node_attr(node, TH_ATTR_CHECKED) != NULL) {
+                checked[count++] = node;
+            }
+        }
+        if (!found) {
+            return 0;
+        }
+    }
+    for (int index = 0; index < count; index++) {
+        if (find_node_attr(checked[index], TH_ATTR_FORM) != NULL) {
+            return 0;
+        }
+    }
+    for (int index = 0; index < count; index++) {
+        th_node *node = checked[index];
+        const th_node_attr *other = find_node_attr(node, TH_ATTR_NAME);
+        if (other != NULL && input_type_is(node, "radio") &&
+            ucs4_runs_equal(name->value, name->value_len, other->value, other->value_len)) {
+            th_node_attr_del(handle->tree, node, "checked", 7);
+        }
+    }
+    return 1;
+}
+
 static int clear_radio_group(HandleObject *handle, th_node *radio) {
     const th_node_attr *name = find_node_attr(radio, TH_ATTR_NAME);
     if (name == NULL || name->value == NULL || name->value_len == 0) {
@@ -1365,6 +1426,9 @@ static int clear_radio_group(HandleObject *handle, th_node *radio) {
     }
     Py_ssize_t first = handle->radios == NULL ? 0 : th_node_map_find(&handle->radios->by_node, radio);
     if (first == 0) {
+        if (clear_sibling_radios(handle, radio, name)) {
+            return 0;
+        }
         handle_drop_radios(handle);
         if (radio_index_build(handle, radio) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                              /* GCOVR_EXCL_LINE */
