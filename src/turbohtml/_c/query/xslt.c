@@ -947,10 +947,32 @@ typedef struct {
 } xslt_prefix_memo;
 
 typedef struct {
+    uint32_t atom;
+    Py_ssize_t position;
+    size_t order;
+    const th_node_attr *declared;
+} xslt_decl_event;
+
+typedef struct {
+    uint32_t atom;
+    const th_node_attr *previous;
+} xslt_decl_restore;
+
+typedef struct {
+    th_node *node;
+    size_t restore_start;
+} xslt_decl_frame;
+
+typedef struct {
     xslt_prefix_memo *prefixes;
     size_t capacity;
     char *name;
     size_t name_capacity;
+    th_node_map positions;
+    xslt_decl_event *events;
+    size_t event_count;
+    size_t event_capacity;
+    int indexed;
 } xslt_declarations;
 
 /* The nearest source ancestor-or-self that declares a namespace, per node a walk has passed. */
@@ -1210,6 +1232,7 @@ typedef struct engine {
     xslt_marks marks;
     xslt_declarations src_declarations;
     xslt_declarations sheet_declarations;
+    xslt_declarations out_declarations;
 
     /* Reuse sibling counts to avoid quadratic scans during repeated numbering. Default counts depend on expanded names,
        so every default count instruction shares this memo and the counts of its sibling run; a counted pattern keeps
@@ -2993,9 +3016,17 @@ static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_
                               Py_ssize_t value_len);
 static int pattern_declaration(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
                                Py_ssize_t prefix_len, const th_node_attr **declared);
+static void declarations_free(xslt_declarations *decls);
 
 static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
     return (name_len == 5 && memcmp(name, "xmlns", 5) == 0) || (name_len > 6 && memcmp(name, "xmlns:", 6) == 0);
+}
+
+static void output_ns_cache_invalidate(engine *eng, const th_node *node, const char *name, Py_ssize_t name_len) {
+    if (node->first_child != NULL && is_xmlns_name(name, name_len)) {
+        declarations_free(&eng->out_declarations);
+        eng->out_declarations = (xslt_declarations){0};
+    }
 }
 
 static int declares_namespace(th_tree *tree, const th_node *node) {
@@ -3067,7 +3098,11 @@ static int scope_nearest(engine *eng, th_node *node, th_node **nearest) {
 static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, const th_node_attr *decl) {
     Py_ssize_t name_len = 0;
     const char *name = th_attr_name(eng->src_tree, decl->name_atom, &name_len);
-    if (output_ns_in_scope(eng, out_parent, name, name_len, decl->value, decl->value_len)) {
+    int in_scope = output_ns_in_scope(eng, out_parent, name, name_len, decl->value, decl->value_len);
+    if (in_scope < 0) {
+        return fail(eng, "out of memory");
+    }
+    if (in_scope) {
         return 0;
     }
     if (name_len + decl->value_len > 10 * 1024 * 1024 + eng->source_length - eng->copied_namespace_chars) {
@@ -3214,6 +3249,7 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
             if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
                 return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
             }
+            output_ns_cache_invalidate(eng, out_parent, attr_name, name_len);
         }
         return 0;
     }
@@ -3917,6 +3953,7 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
         if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
+        output_ns_cache_invalidate(eng, out_parent, decl, decl_len);
         prefix = generated;
         prefix_len = made;
     }
@@ -3940,6 +3977,9 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, utf8, utf8_len, value, value_len, 1);
+    if (rc >= 0) {
+        output_ns_cache_invalidate(eng, out_parent, utf8, utf8_len);
+    }
     PyMem_Free(utf8);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -3998,6 +4038,9 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, utf8, utf8_len, value, value_len, 1);
+    if (rc >= 0) {
+        output_ns_cache_invalidate(eng, out_parent, utf8, utf8_len);
+    }
     PyMem_Free(utf8);
     PyMem_Free(value);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
@@ -4020,6 +4063,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
             if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
                 return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
             }
+            output_ns_cache_invalidate(eng, out_parent, name, name_len);
         }
         return 0;
     }
@@ -5162,6 +5206,147 @@ static int declarations_atom(xslt_declarations *decls, th_tree *tree, const char
     return 0;
 }
 
+static int decl_event_add(xslt_declarations *decls, uint32_t atom, Py_ssize_t position,
+                          const th_node_attr *declared) {
+    if (decls->event_count == decls->event_capacity) {
+        size_t capacity, bytes;
+        if (!th_grow_cap(decls->event_count + 1, decls->event_capacity, 16, sizeof(*decls->events), &capacity,
+                         &bytes)) {
+            return -1;
+        }
+        xslt_decl_event *grown = PyMem_Realloc(decls->events, bytes);
+        if (grown == NULL) {
+            return -1;
+        }
+        decls->events = grown;
+        decls->event_capacity = capacity;
+    }
+    decls->events[decls->event_count] = (xslt_decl_event){atom, position, decls->event_count, declared};
+    decls->event_count++;
+    return 0;
+}
+
+static int decl_event_cmp(const void *left, const void *right) {
+    const xslt_decl_event *a = left, *b = right;
+    if (a->atom != b->atom) {
+        return (a->atom > b->atom) - (a->atom < b->atom);
+    }
+    if (a->position != b->position) {
+        return (a->position > b->position) - (a->position < b->position);
+    }
+    return (a->order > b->order) - (a->order < b->order);
+}
+
+static int declarations_resolve(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
+                                Py_ssize_t prefix_len, const th_node_attr **declared);
+
+static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
+    size_t active_count = (size_t)TH_ATTR__DYNAMIC_BASE + th_tree_attr_generation(tree);
+    const th_node_attr **active = PyMem_Calloc(active_count, sizeof(*active));
+    xslt_decl_frame *frames = NULL;
+    xslt_decl_restore *restores = NULL;
+    size_t frame_count = 0, frame_capacity = 0, restore_count = 0, restore_capacity = 0;
+    Py_ssize_t position = 0;
+    int status = -1;
+    if (active == NULL) {
+        return -1;
+    }
+    th_node *root = th_tree_document(tree);
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        while (frame_count > 0 && frames[frame_count - 1].node != node->parent) {
+            while (restore_count > frames[frame_count - 1].restore_start) {
+                xslt_decl_restore restore = restores[--restore_count];
+                active[restore.atom] = restore.previous;
+                if (decl_event_add(decls, restore.atom, position, restore.previous) < 0) {
+                    goto done;
+                }
+            }
+            frame_count--;
+        }
+        if (frame_count == frame_capacity) {
+            size_t capacity, bytes;
+            if (!th_grow_cap(frame_count + 1, frame_capacity, 16, sizeof(*frames), &capacity, &bytes)) {
+                goto done;
+            }
+            xslt_decl_frame *grown = PyMem_Realloc(frames, bytes);
+            if (grown == NULL) {
+                goto done;
+            }
+            frames = grown;
+            frame_capacity = capacity;
+        }
+        frames[frame_count++] = (xslt_decl_frame){node, restore_count};
+        position++;
+        if (th_node_map_insert(&decls->positions, node, position) < 0) {
+            goto done;
+        }
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            Py_ssize_t name_len;
+            const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
+            if (name_len <= 6 || memcmp(name, "xmlns:", 6) != 0) {
+                continue;
+            }
+            uint32_t atom = node->attrs[index].name_atom;
+            if (restore_count == restore_capacity) {
+                size_t capacity, bytes;
+                if (!th_grow_cap(restore_count + 1, restore_capacity, 16, sizeof(*restores), &capacity, &bytes)) {
+                    goto done;
+                }
+                xslt_decl_restore *grown = PyMem_Realloc(restores, bytes);
+                if (grown == NULL) {
+                    goto done;
+                }
+                restores = grown;
+                restore_capacity = capacity;
+            }
+            restores[restore_count++] = (xslt_decl_restore){atom, active[atom]};
+            active[atom] = &node->attrs[index];
+            if (decl_event_add(decls, atom, position, active[atom]) < 0) {
+                goto done;
+            }
+        }
+    }
+    qsort(decls->events, decls->event_count, sizeof(*decls->events), decl_event_cmp);
+    decls->indexed = 1;
+    status = 0;
+done:
+    PyMem_Free(active);
+    PyMem_Free(frames);
+    PyMem_Free(restores);
+    return status;
+}
+
+static int declarations_index_resolve(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
+                                      Py_ssize_t prefix_len, const th_node_attr **declared) {
+    if (!decls->indexed && declarations_index_build(decls, tree) < 0) {
+        return -1;
+    }
+    uint32_t atom;
+    if (declarations_atom(decls, tree, prefix, prefix_len, &atom) < 0) {
+        return -1;
+    }
+    if (atom == UINT32_MAX) {
+        *declared = NULL;
+        return 0;
+    }
+    Py_ssize_t position = th_node_map_find(&decls->positions, node);
+    if (position == 0) {
+        return declarations_resolve(decls, tree, node, prefix, prefix_len, declared);
+    }
+    size_t lo = 0, hi = decls->event_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const xslt_decl_event *event = &decls->events[mid];
+        if (event->atom < atom || (event->atom == atom && event->position <= position)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    *declared = lo > 0 && decls->events[lo - 1].atom == atom ? decls->events[lo - 1].declared : NULL;
+    return 0;
+}
+
 static const th_node_attr *own_declaration(const th_node *node, uint32_t atom) {
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         if (node->attrs[index].name_atom == atom) {
@@ -5257,7 +5442,7 @@ static int pattern_declaration(xslt_declarations *decls, th_tree *tree, th_node 
     if (declaration_climb(tree, node, prefix, prefix_len, declared) >= 0) {
         return 0;
     }
-    return declarations_resolve(decls, tree, node, prefix, prefix_len, declared);
+    return declarations_index_resolve(decls, tree, node, prefix, prefix_len, declared);
 }
 
 static void declarations_free(xslt_declarations *decls) {
@@ -5267,6 +5452,8 @@ static void declarations_free(xslt_declarations *decls) {
     }
     PyMem_Free(decls->prefixes);
     PyMem_Free(decls->name);
+    PyMem_Free(decls->positions.entries);
+    PyMem_Free(decls->events);
 }
 
 static int pattern_local_equals_utf8(const Py_UCS4 *local, Py_ssize_t local_len, const char *source,
@@ -6849,6 +7036,13 @@ static int ns_binding_matches(const th_node_attr *attr, const Py_UCS4 *value, Py
    failure. */
 static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
                               Py_ssize_t value_len) {
+    if (name_len > 6 && memcmp(name, "xmlns:", 6) == 0) {
+        const th_node_attr *declared = NULL;
+        if (declarations_resolve(&eng->out_declarations, eng->out_tree, start, name + 6, name_len - 6, &declared) < 0) {
+            return -1;
+        }
+        return declared != NULL && ns_binding_matches(declared, value, value_len);
+    }
     for (th_node *anc = start; anc != NULL; anc = anc->parent) {
         if (anc->type != TH_NODE_ELEMENT) {
             continue;
@@ -8488,6 +8682,7 @@ static void engine_clear(engine *eng) {
     PyMem_Free(eng->number_index.prefix);
     declarations_free(&eng->src_declarations);
     declarations_free(&eng->sheet_declarations);
+    declarations_free(&eng->out_declarations);
     for (Py_ssize_t index = 0; index < eng->nrules; index++) {
         match_set_free(&eng->rules[index].matched);
     }
@@ -8557,6 +8752,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->source_length = th_tree_input_length(src_tree);
     eng->copied_namespace_chars = 0;
     eng->held_key_chars = 0;
+    eng->out_declarations = (xslt_declarations){0};
     eng->src_root = th_tree_document(src_tree);
     eng->src_ids = (xp_id_cache){0};
     eng->src_langs = NULL;

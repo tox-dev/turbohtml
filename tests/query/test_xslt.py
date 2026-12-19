@@ -8022,6 +8022,47 @@ def test_key_table_long_derived_values_have_allowance() -> None:
         sheet(source)
 
 
+def test_copy_output_namespace_lookup_scales_with_depth(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}" xmlns:p0="urn:x">'
+            '<xsl:template match="/"><xsl:apply-templates select="r/section"/></xsl:template>'
+            '<xsl:template match="section"><div><xsl:apply-templates select="section"/>'
+            '<xsl:if test="not(section)"><xsl:copy-of select="/r/item"/></xsl:if>'
+            "</div></xsl:template></xsl:stylesheet>"
+        )
+    )
+
+    flat = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}" xmlns:p0="urn:x">'
+            '<xsl:template match="/"><div><xsl:copy-of select="r/item"/></div>'
+            "</xsl:template></xsl:stylesheet>"
+        )
+    )
+    declarations = " ".join(f'xmlns:p{index}="urn:x"' for index in range(40))
+    leaves = '<item p0:x="y"/>' * 160
+    source = parse_xml(f"<r {declarations}>{'<section>' * 160}{'</section>' * 160}{leaves}</r>")
+    work_steps.assert_within(partial(sheet, source), partial(flat, source), factor=2)
+
+
+def test_copy_output_namespace_lookup_after_attributes_stays_linear(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><out><first/><xsl:for-each select="//item">'
+            '<xsl:attribute name="a{position()}">v</xsl:attribute><xsl:copy-of select="."/>'
+            "</xsl:for-each></out></xsl:template>",
+            method="xml",
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(sheet, parse_xml(f"""<r xmlns:p="urn:x">{'<item p:x="1"/>' * size}</r>"""))
+
+    assert build(100)().count("<item") == 100
+    work_steps.assert_linear(build, (100, 400))
+
+
 def test_transform_cdata_conversion_reaches_deep_descendants() -> None:
     source = parse_xml(_nested_xml("<leaf>bottom</leaf>"))
     stylesheet = parse_xml(
@@ -9413,6 +9454,24 @@ def test_transform_pattern_attribute_prefix_rebound_beyond_climb_limit(prefix: s
         '<xsl:template match="@p:id">m</xsl:template><xsl:template match="@*">.</xsl:template></xsl:stylesheet>'
     )
     assert Transform(sheet)(source) == "m" * 150 + "." * 150
+
+
+def test_transform_source_prefix_lookup_scales_with_prefixes_and_depth(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+            '<xsl:template match="@p:id">x</xsl:template><xsl:template match="@*"/>',
+            declare='xmlns:p="urn:x"',
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        declarations = " ".join(f'xmlns:q{index}="urn:x"' for index in range(size))
+        leaves = "".join(f'<leaf q{index}:id="1"/>' for index in range(size))
+        return partial(sheet, parse_xml(f"<root {declarations}>{'<n>' * size}{leaves}{'</n>' * size}</root>"))
+
+    assert build(100)() == "x" * 100
+    work_steps.assert_linear(build, (100, 400))
 
 
 def test_transform_pattern_attribute_prefix_undeclared_beyond_climb_limit() -> None:
