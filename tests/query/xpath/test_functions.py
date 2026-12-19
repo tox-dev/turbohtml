@@ -2699,6 +2699,20 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     assert peak < limit << 20
 
 
+def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    members = "replace(str:padding(100000, 'a'), 'a', str:padding(166, 'k'))"
+    expression = f"count(//p[matches('', concat('[', {members}, ']', position()))])"
+    with _forbid_python_re(mocker):
+        tracing.start()
+        try:
+            assert turbohtml.parse("<p>" * 16).xpath(expression) == 0
+            peak: Final[int] = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+    assert peak < 500 << 20
+
+
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
     assert parse_xml("<r/>").xpath("matches($text, 'a')", text="a" * 22_000_000) is True
 
