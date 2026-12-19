@@ -5637,7 +5637,7 @@ static TH_NOINLINE int union_order(xp_caches **caches, const xp_nodeset *target,
 }
 
 static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *source, int defer) {
-    /* Keep intermediate results in operand order until the final merge. */
+    /* A smaller operand can wait until a merge costs no more than scanning the next operand. */
     if (defer || target->snapshots || source->snapshots) {
         for (Py_ssize_t index = 0; index < source->len; index++) {
             TH_WORK_STEP();
@@ -5768,7 +5768,8 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        rc = nodeset_union(ctx->caches, &left.nodes, &right.nodes, index + 1 < count);
+        int defer = index + 1 < count && right.nodes.len < left.nodes.len;
+        rc = nodeset_union(ctx->caches, &left.nodes, &right.nodes, defer);
         if (rc < 0) {               /* GCOVR_EXCL_BR_LINE: allocation failure */
             xp_result_free(&left);  /* GCOVR_EXCL_LINE */
             xp_result_free(&right); /* GCOVR_EXCL_LINE: allocation failure */
