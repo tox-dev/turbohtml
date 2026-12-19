@@ -478,10 +478,10 @@ static posset posset_alloc(th_schema *schema, Py_ssize_t size) {
     const size_t capacity = (size_t)1 << bucket;
     posset_spare *spare = schema->posset_spares[bucket];
     if (spare == NULL) {
-        if (capacity >
-            (SIZE_MAX - sizeof(posset_spare)) / (sizeof(Py_ssize_t) + 1)) { /* GCOVR_EXCL_BR_LINE: overflow */
-            schema->mem.no_memory = 1;                                      /* GCOVR_EXCL_LINE */
-            return (posset){0};                                             /* GCOVR_EXCL_LINE */
+        const size_t limit = (SIZE_MAX - sizeof(posset_spare)) / (sizeof(Py_ssize_t) + 1);
+        if (capacity > limit) {        /* GCOVR_EXCL_BR_LINE: overflow */
+            schema->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
+            return (posset){0};        /* GCOVR_EXCL_LINE */
         }
         spare = arena_alloc(&schema->mem, sizeof(posset_spare) + capacity * (sizeof(Py_ssize_t) + 1));
         if (spare == NULL) {    /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
