@@ -7909,6 +7909,37 @@ def _nested_xml(inner: str) -> str:
     return "<x>" * levels + inner + "</x>" * levels
 
 
+def test_copy_of_shadowed_prefixes_scales_linearly(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:template match="/"><xsl:for-each select="//item"><xsl:copy-of select="."/>'
+            "</xsl:for-each></xsl:template></xsl:stylesheet>"
+        )
+    )
+
+    def build(depth: int) -> Callable[[], object]:
+        opening = "".join(
+            f'<a xmlns:p0="urn:{index}" xmlns:p1="urn:{index}" xmlns:p2="urn:{index}">' for index in range(depth)
+        )
+        return partial(sheet, parse_xml(f"{opening}<item/>{'</a>' * depth}"))
+
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_copy_of_repeated_namespaces_has_allowance() -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:template match="/"><out><xsl:for-each select="//item"><xsl:copy-of select="."/>'
+            "</xsl:for-each></out></xsl:template></xsl:stylesheet>"
+        )
+    )
+    source = parse_xml(f'<r xmlns:p="urn:{"p" * 12000}">{"<item/>" * 1000}</r>')
+    with pytest.raises(ValueError, match="copied namespace declarations exceed the allowance"):
+        sheet(source)
+
+
 def test_transform_cdata_conversion_reaches_deep_descendants() -> None:
     source = parse_xml(_nested_xml("<leaf>bottom</leaf>"))
     stylesheet = parse_xml(

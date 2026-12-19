@@ -1080,6 +1080,8 @@ typedef struct engine {
     th_tree *out_tree;
     th_tree *merged_tree; /* holds copies of the principal + imported stylesheets when importing */
     th_node *src_root;
+    Py_ssize_t source_length;
+    Py_ssize_t copied_namespace_chars;
     xp_id_cache src_ids; /* id() over the source, which a run leaves alone: indexed once per run, not walked per node */
     xp_lang_memo *src_langs; /* lang()'s answers over the source, kept across the run's evaluations */
 
@@ -3056,11 +3058,56 @@ static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, 
     if (output_ns_in_scope(eng, out_parent, name, name_len, decl->value, decl->value_len)) {
         return 0;
     }
+    if (name_len + decl->value_len > 10 * 1024 * 1024 + eng->source_length - eng->copied_namespace_chars) {
+        PyErr_SetString(PyExc_ValueError, "xslt: copied namespace declarations exceed the allowance");
+        eng->py_error = 1;
+        return -1;
+    }
     int rc = th_node_attr_set(eng->out_tree, copy, name, name_len, decl->value, decl->value_len, 1);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
+    eng->copied_namespace_chars += name_len + decl->value_len;
     return 0;
+}
+
+typedef struct {
+    uint32_t *slots;
+    size_t count;
+    size_t capacity;
+} copied_prefixes;
+
+static int copied_prefix_add(copied_prefixes *seen, uint32_t atom) {
+    if (seen->count * 2 >= seen->capacity) {
+        size_t capacity = seen->capacity ? seen->capacity * 2 : 16;
+        uint32_t *slots = PyMem_Calloc(capacity, sizeof(*slots));
+        if (slots == NULL) {
+            return -1;
+        }
+        for (size_t index = 0; index < seen->capacity; index++) {
+            uint32_t previous = seen->slots[index];
+            if (previous != 0) {
+                size_t slot = th_hash_slot(previous, capacity);
+                while (slots[slot] != 0) {
+                    slot = (slot + 1) & (capacity - 1);
+                }
+                slots[slot] = previous;
+            }
+        }
+        PyMem_Free(seen->slots);
+        seen->slots = slots;
+        seen->capacity = capacity;
+    }
+    size_t slot = th_hash_slot(atom, seen->capacity);
+    while (seen->slots[slot] != 0) {
+        if (seen->slots[slot] == atom) {
+            return 0;
+        }
+        slot = (slot + 1) & (seen->capacity - 1);
+    }
+    seen->slots[slot] = atom;
+    seen->count++;
+    return 1;
 }
 
 /* Copies the declarations of declaring node `node` that bind their prefix for source element `src`: a prefix counts
@@ -3068,7 +3115,7 @@ static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, 
    namespace node, and the xml prefix is always in scope. A verbatim copy already carries the element's own
    declarations. */
 static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_node *src, th_node *node, int verbatim,
-                         int *seen_default) {
+                         int *seen_default, copied_prefixes *seen) {
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         const th_node_attr *decl = &node->attrs[index];
         Py_ssize_t name_len = 0;
@@ -3082,13 +3129,11 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
             }
             *seen_default = 1;
         } else {
-            const th_node_attr *nearest = NULL;
-            int resolved =
-                pattern_declaration(&eng->src_declarations, eng->src_tree, src, name + 6, name_len - 6, &nearest);
-            if (resolved < 0) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+            int added = copied_prefix_add(seen, decl->name_atom);
+            if (added < 0) {                       /* GCOVR_EXCL_BR_LINE: alloc */
                 return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
             }
-            if (nearest != decl) {
+            if (added == 0) {
                 continue;
             }
         }
@@ -3108,22 +3153,28 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
    checked; otherwise each declaring ancestor is walked. */
 static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_node *src, int verbatim) {
     int seen_default = 0;
+    copied_prefixes seen = {0};
     if (eng->out_src != NULL && eng->out_src == src->parent) {
-        return copy_declared(eng, out_parent, copy, src, src, verbatim, &seen_default);
+        int rc = copy_declared(eng, out_parent, copy, src, src, verbatim, &seen_default, &seen);
+        PyMem_Free(seen.slots);
+        return rc;
     }
     th_node *node = NULL;
     if (scope_nearest(eng, src, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;                            /* GCOVR_EXCL_LINE */
     }
     while (node != NULL) {
-        int rc = copy_declared(eng, out_parent, copy, src, node, verbatim, &seen_default);
+        int rc = copy_declared(eng, out_parent, copy, src, node, verbatim, &seen_default, &seen);
         if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: alloc */
+            PyMem_Free(seen.slots);
             return -1; /* GCOVR_EXCL_LINE */
         }
         if (scope_nearest(eng, node->parent, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            PyMem_Free(seen.slots);
             return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
+    PyMem_Free(seen.slots);
     return 0;
 }
 
@@ -8446,6 +8497,8 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     *eng = *model;
     eng->owns_model = 0;
     eng->src_tree = src_tree;
+    eng->source_length = th_tree_input_length(src_tree);
+    eng->copied_namespace_chars = 0;
     eng->src_root = th_tree_document(src_tree);
     eng->src_ids = (xp_id_cache){0};
     eng->src_langs = NULL;
