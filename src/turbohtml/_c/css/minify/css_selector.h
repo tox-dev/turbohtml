@@ -158,8 +158,6 @@ static void css_minify_selector(token_vec *vec, Py_ssize_t start, Py_ssize_t end
             comment_gap = 1;
             continue;
         }
-        /* the caller skips leading whitespace and comments, so pending_ws and comment_gap are only set after a token
-           has been emitted: out is non-empty whenever either is pending, unless a failed growth dropped that token */
         if (*out->oom) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             return;      /* GCOVR_EXCL_LINE: allocation-failure path */
         }
@@ -196,7 +194,7 @@ static void css_minify_selector(token_vec *vec, Py_ssize_t start, Py_ssize_t end
             pending_ws = 0;
             continue;
         }
-        if (pending_ws) {
+        if (pending_ws && out->len > base) {
             css_char last = out->data[out->len - 1];
             int blocked = last == '>' || last == '+' || last == '~' || last == ',' || last == '[' || last == '(';
             /* the space before an opening `[` separates it from the previous compound (`* [x]` is a descendant
@@ -213,7 +211,8 @@ static void css_minify_selector(token_vec *vec, Py_ssize_t start, Py_ssize_t end
             if (!blocked || (vec->escapes && css_escapes(out->data, out->len - 1))) {
                 cbuf_putc(out, ' ');
             }
-        } else if (comment_gap && (css_would_merge_after(vec->escapes, out->data, out->len, last_is_ident, token->text,
+        } else if (comment_gap && out->len > base &&
+                   (css_would_merge_after(vec->escapes, out->data, out->len, last_is_ident, token->text,
                                                          token->text_len) ||
                                    css_selector_spells_comment_delim(vec, index, end, out))) {
             /* whitespace here would be a descendant combinator, so only an empty comment keeps the tokens apart */
