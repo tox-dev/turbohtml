@@ -1870,7 +1870,7 @@ struct th_copied_value {
     uint64_t source;     /* the memo's source identity when the copy was made */
     const Py_UCS4 *from; /* an attribute value in the source arena */
     Py_ssize_t length;
-    Py_UCS4 *to;         /* its copy in the destination arena */
+    Py_UCS4 *to; /* its copy in the destination arena */
 };
 
 static struct th_copied_value *copied_value_slot(const th_copy_memo *memo, uint64_t source, const Py_UCS4 *from,
