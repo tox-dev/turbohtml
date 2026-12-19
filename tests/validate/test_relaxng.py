@@ -83,7 +83,11 @@ def test_routed_data_pattern_with_facets() -> None:
         pytest.param("<notAllowed/>", "<doc/>", False, id="notAllowed"),
     ],
 )
-def test_pattern(body: str, xml: str, ok: bool) -> None:  # a pytest parametrize value, not a boolean-trap call site
+def test_pattern(
+    body: str,
+    xml: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(wrap(body), xml).valid is ok
 
 
@@ -154,7 +158,9 @@ def test_value_pattern() -> None:
     ],
 )
 def test_value_whitespace(
-    value: str, text: str, ok: bool
+    value: str,
+    text: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
 ) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(wrap(f'<element name="s">{value}</element>'), f"<doc><s>{text}</s></doc>").valid is ok
 
@@ -178,7 +184,9 @@ def test_data_with_xsd_library() -> None:
     ],
 )
 def test_data_xsd_scalar_builtins(
-    datatype: str, text: str, ok: bool
+    datatype: str,
+    text: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
 ) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = grammar(
         f'<start><element name="n"><data type="{datatype}"/></element></start>', attrs=f'datatypeLibrary="{_DT}"'
@@ -307,7 +315,11 @@ _NESTED_REF: Final[str] = (
         pytest.param(_NESTED_REF, "<doc>x z</doc>", False, id="ref-outside-choice"),
     ],
 )
-def test_nested_list(body: str, xml: str, ok: bool) -> None:  # a pytest parametrize value, not a boolean-trap call site
+def test_nested_list(
+    body: str,
+    xml: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(grammar(body), xml).valid is ok
 
 
@@ -385,7 +397,9 @@ def test_combine_interleave() -> None:
     ],
 )
 def test_name_classes(
-    nameclass: str, xml: str, ok: bool
+    nameclass: str,
+    xml: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
 ) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = wrap(f"<oneOrMore><element>{nameclass}<text/></element></oneOrMore>")
     assert check(schema, xml).valid is ok
