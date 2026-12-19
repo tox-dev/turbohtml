@@ -4430,3 +4430,15 @@ def test_path_deduplicates_extension_results_before_running_predicates() -> None
 
     extensions: XPathExtensions = {(None, "lists"): lambda _: [parent, parent], (None, "visit"): visit}
     assert document.xpath("lists()/li[visit()]", extensions=extensions) == visits == document.select("li")
+
+
+def test_preceding_predicate_removes_a_later_context() -> None:
+    document = parse("<ul><li>a<li>b<li>c</ul>")
+    last = document.select("li")[-1]
+
+    def remove(_context: SimpleNamespace) -> bool:
+        last.extract()
+        return True
+
+    with pytest.raises(RuntimeError, match="tree changed during XPath preceding walk"):
+        document.xpath("//li/preceding::li[1][remove()]", extensions={(None, "remove"): remove})
