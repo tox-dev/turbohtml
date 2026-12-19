@@ -5674,7 +5674,7 @@ static TH_TREE_INLINE void run_drain_with(th_tree *tree, th_tokenizer *sm, th_ru
        tokenizer is told before every pull whether it is foreign */
     /* tree->failed is only set on allocation failure */
     while (!tree->failed /* GCOVR_EXCL_BR_LINE */ &&
-           (th_tok_set_cdata(sm, tree->open_len > 0 && current_node(tree)->ns != TH_NS_HTML),
+           (th_tok_set_cdata(sm, tree->open_len > 0 && current_node(tree)->ns != TH_NS_HTML, tree->afe_len > 0),
             th_tok_next(sm, &tok) == TH_STEP_TOKEN)) {
         /* only a noscript or frameset tag, or a token while a noscript is open, changes the record; drain_tracked reads
            the kind, as a text token can carry a tag's stale atom */
@@ -6480,7 +6480,8 @@ static int shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs,
     th_token *token;
     int failed = 0;
     int stopped = 0;
-    while (th_tok_set_cdata(replay, shadow->tree->open_len > 0 && current_node(shadow->tree)->ns != TH_NS_HTML),
+    while (th_tok_set_cdata(replay, shadow->tree->open_len > 0 && current_node(shadow->tree)->ns != TH_NS_HTML,
+                            shadow->tree->afe_len > 0),
            th_tok_next(replay, &token) == TH_STEP_TOKEN) {
         shadow_take(shadow, token);
         /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
@@ -6525,7 +6526,7 @@ int th_shadow_step(th_shadow *shadow, th_token *token) {
     shadow->discarded = body != NULL && body->parent == NULL;
     token->kind = kind;
     /* the tag the shadow started at put <html> on the stack, and nothing takes it off */
-    th_tok_set_cdata(shadow->sm, current_node(tree)->ns != TH_NS_HTML);
+    th_tok_set_cdata(shadow->sm, current_node(tree)->ns != TH_NS_HTML, tree->afe_len > 0);
     return tree->failed ? -1 : 0; /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
 }
 
@@ -6610,7 +6611,8 @@ int th_shadow_mirror_feed(th_shadow *mirror, const Py_UCS4 *data, Py_ssize_t len
     th_tok_feed(mirror->sm, PyUnicode_4BYTE_KIND, data, length);
     mirror->tree->data = th_tok_input_data(mirror->sm, &mirror->tree->kind);
     th_token *token;
-    while (th_tok_set_cdata(mirror->sm, th_shadow_foreign(mirror)), th_tok_next(mirror->sm, &token) == TH_STEP_TOKEN) {
+    while (th_tok_set_cdata(mirror->sm, th_shadow_foreign(mirror), mirror->tree->afe_len > 0),
+           th_tok_next(mirror->sm, &token) == TH_STEP_TOKEN) {
         shadow_take(mirror, token);
         /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
         if (mirror->tree->failed || (count >= 0 && th_shadow_compact(mirror, refs, count, stride) < 0)) {

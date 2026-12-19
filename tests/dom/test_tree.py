@@ -2637,3 +2637,13 @@ def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> No
     assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
         '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
     )
+
+
+@pytest.mark.parametrize(
+    "text", [pytest.param(" ", id="ascii"), pytest.param("Ω", id="wide"), pytest.param("𝄞", id="astral")]
+)
+def test_text_reopens_formatting_before_cdata(text: str) -> None:
+    fragment = parse_fragment(f'<math><mi><span><b>A</span>{text}<![CDATA[><a title="]]>">m</a>')
+    assert fragment.inner_html == (
+        f'<math><mi><span><b>A</b></span><b>{text}<!--[CDATA[--><a title="]]&gt;">m</a></b></mi></math>'
+    )
