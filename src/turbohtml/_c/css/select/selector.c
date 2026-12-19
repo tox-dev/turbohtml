@@ -1702,60 +1702,6 @@ static int sel_alts_nest_has(const sel_complex *alts, int count, int inside) {
     return 0;
 }
 
-/* Whether a :has() argument leads with a sibling combinator. */
-static int sel_alts_lead_sibling(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        const char combinator = alts[alt].compounds[0].combinator;
-        if (combinator == '~' || combinator == '+') {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* Whether a :has() led by a sibling combinator sits anywhere in alts. */
-static int sel_alts_sibling_has_at(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        for (int index = 0; index < alts[alt].count; index++) {
-            const sel_compound *compound = &alts[alt].compounds[index];
-            for (int at = 0; at < compound->count; at++) {
-                const sel_simple *simple = &compound->simples[at];
-                if (simple->kind == ':' && simple->sub != NULL &&
-                    ((simple->pseudo == PSEUDO_HAS && sel_alts_lead_sibling(simple->sub, simple->sub_count)) ||
-                     sel_alts_sibling_has_at(simple->sub, simple->sub_count))) {
-                    return 1;
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-/* Whether a :has() led by a sibling combinator, outside any other :has(), holds another such :has(). The sibling
-   table of the non-deep matcher keeps those walks, which the deep matcher does not reproduce. */
-static int sel_alts_nest_sibling_has(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        for (int index = 0; index < alts[alt].count; index++) {
-            const sel_compound *compound = &alts[alt].compounds[index];
-            for (int at = 0; at < compound->count; at++) {
-                const sel_simple *simple = &compound->simples[at];
-                if (simple->kind != ':' || simple->sub == NULL) {
-                    continue;
-                }
-                if (simple->pseudo == PSEUDO_HAS) {
-                    if (sel_alts_lead_sibling(simple->sub, simple->sub_count) &&
-                        sel_alts_sibling_has_at(simple->sub, simple->sub_count)) {
-                        return 1;
-                    }
-                } else if (sel_alts_nest_sibling_has(simple->sub, simple->sub_count)) {
-                    return 1;
-                }
-            }
-        }
-    }
-    return 0;
-}
-
 /* Whether alts holds a nested list the nesting analysis routes or keeps: a :has() or an 'of S' clause, or a
    :is()/:where()/:not() argument with a combinator or a list of its own. A plain argument walks nothing. A ~
    combinator needs it too, for the SEL_ALT_SIBLINGS mark the cascade routes on. */
@@ -1825,7 +1771,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
         sel_nesting nesting = {.slots = (int)(((uint64_t)(uintptr_t)compiled * 0x9E3779B97F4A7C15ull) >> 34),
                                .scoped = parser.scoped};
         sel_alts_nest(compiled->alts, compiled->count, 0, 0, &nesting);
-        if (nesting.routes != 0 && !sel_alts_nest_sibling_has(compiled->alts, compiled->count)) {
+        if (nesting.routes != 0) {
             /* only the deep matcher keeps the answers of a list asked again */
             compiled->climbs = SEL_CLIMBS_LISTS;
         }
@@ -4699,39 +4645,29 @@ static int sel_deep_has_desc(th_node *node, const sel_complex *rel, int index, c
    sibling depends only on that sibling, so past the first SEL_SIBLING_MEMO_MIN_RUN siblings the walk keeps a record
    of the run (sel_deep_run), stops where it decides and moves a bound past the siblings it passed: the anchors of a
    long sibling run pass each sibling a bounded number of times. */
-static int sel_deep_has_from(th_node *first, const th_node *parent, const sel_complex *rel, int index,
-                             const sel_ctx *ctx, sel_deep_memo *memo) {
+static int sel_deep_has_from(th_node *first, const sel_complex *rel, int index, const sel_ctx *ctx,
+                             sel_deep_memo *memo) {
     const void *key = sel_deep_has_key(rel, index);
-    int from = SEL_SIBLING_MEMO_MIN_RUN;
-    int position = 0; /* the sibling's, once the walk keeps a record */
-    int start = 0;
-    int above = SEL_DEEP_RUN_END; /* no sibling passes from this position on */
     int found = 0;
-    int walked = 0;
-    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling), walked++, position++) {
+    th_node *last = NULL;
+    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling)) {
         TH_WORK_STEP();
-        if (walked == from) {
-            const sel_deep_run *run = sel_deep_run_take(memo, key, parent, 0, &from);
-            position = run != NULL ? sel_deep_position(sibling, ctx, memo) : 0;
-            if (position != 0) {
-                start = position - walked;
-                above = run->no;
-                if (position <= run->yes) {
-                    return 1;
-                }
-            }
+        last = sibling;
+        if (sel_deep_get(memo, key, sibling, &found)) {
+            break;
         }
-        if (position >= above || (found = sel_deep_has_step(sibling, rel, index, ctx, memo)) != 0) {
+        if ((found = sel_deep_has_step(sibling, rel, index, ctx, memo)) != 0) {
             break;
         }
     }
-    /* a failed memo (-1) is not asked again: sel_deep_has_anchor walks directly from then on. The walk went on past
-       the record's yes, and no walk under the same key runs inside it, so a found position raises yes. */
-    sel_deep_run *run = start != 0 ? sel_deep_run_of(memo, key, parent, 0) : NULL;
-    if (run != NULL && found) {
-        run->yes = position;
-    } else if (run != NULL) {
-        run->no = start < run->no ? start : run->no;
+    if (found < 0) {
+        return found;
+    }
+    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling)) {
+        sel_deep_put(memo, key, sibling, found);
+        if (sibling == last) {
+            break;
+        }
     }
     return found;
 }
@@ -4744,7 +4680,7 @@ static int sel_deep_has_later(th_node *node, const sel_complex *rel, int index, 
                               sel_deep_memo *memo) {
     th_node *sibling = sel_next_element_sibling(node);
     if (rel->scope_reach == 0 || sibling == NULL || (rel->sweep_at != 0 && index >= rel->sweep_at)) {
-        return sel_deep_has_from(sibling, node->parent, rel, index, ctx, memo);
+        return sel_deep_has_from(sibling, rel, index, ctx, memo);
     }
     const int anchor_at = sel_deep_position(ctx->scope, ctx, memo);
     int at = sel_deep_position(sibling, ctx, memo);
@@ -4772,7 +4708,7 @@ static int sel_deep_has_later(th_node *node, const sel_complex *rel, int index, 
         }
     }
     if (!known && found == 0 && sibling != NULL) {
-        found = sel_deep_has_from(sibling, node->parent, rel, index, ctx, memo);
+        found = sel_deep_has_from(sibling, rel, index, ctx, memo);
     }
     for (th_node *passed = first; passed != sibling; passed = sel_next_element_sibling(passed)) {
         sel_deep_put(sel_deep_scoped(kept, ctx->scope), key, passed, found);
