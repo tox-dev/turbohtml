@@ -1477,8 +1477,9 @@ typedef struct {
     PyObject *prefixes;
     PyObject *base;
     Py_ssize_t item_depth;
-    PyObject *type_cache;
+    PyObject *expanded_cache;
     Py_ssize_t *record_left;
+    Py_ssize_t *prefix_version;
 } rdfa_ctx;
 
 static int rdfa_matches_term(PyObject *token, const char *term, Py_ssize_t len) {
@@ -1651,6 +1652,39 @@ static PyObject *rdfa_expand_term(PyObject *token, PyObject *vocab, PyObject *pr
     return result;
 }
 
+static PyObject *rdfa_cache_key(rdfa_ctx ctx, const char *kind, const Py_UCS4 *value, Py_ssize_t len) {
+    return Py_BuildValue("(sOnKn)", kind, ctx.vocab == NULL ? Py_None : ctx.vocab, *ctx.prefix_version,
+                         (unsigned long long)(uintptr_t)value, len);
+}
+
+static PyObject *rdfa_expand_term_cached(PyObject *token, PyObject *vocab, rdfa_ctx ctx) {
+    PyObject *key = Py_BuildValue("(sOnO)", "term", vocab == NULL ? Py_None : vocab, *ctx.prefix_version, token);
+    if (key == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;   /* GCOVR_EXCL_LINE */
+    }
+    PyObject *cached = PyDict_GetItemWithError(ctx.expanded_cache, key);
+    if (cached != NULL) {
+        Py_DECREF(key);
+        return Py_NewRef(cached);
+    }
+    if (PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: lookup failure */
+        Py_DECREF(key);     /* GCOVR_EXCL_LINE */
+        return NULL;        /* GCOVR_EXCL_LINE */
+    }
+    PyObject *expanded = rdfa_expand_term(token, vocab, ctx.prefixes);
+    if (expanded == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(key);     /* GCOVR_EXCL_LINE */
+        return NULL;        /* GCOVR_EXCL_LINE */
+    }
+    int failed = PyDict_SetItem(ctx.expanded_cache, key, expanded) < 0;
+    Py_DECREF(key);
+    if (failed) {            /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(expanded); /* GCOVR_EXCL_LINE */
+        return NULL;         /* GCOVR_EXCL_LINE */
+    }
+    return expanded;
+}
+
 /* RDFa 1.1 requires CURIE expansion before IRI fallback for @about/@resource. An invalid SafeCURIE has no IRI and
    cannot fall back. */
 static PyObject *rdfa_resource_iri(PyObject *value, rdfa_ctx ctx) {
@@ -1710,6 +1744,45 @@ static PyObject *rdfa_resource_iri(PyObject *value, rdfa_ctx ctx) {
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     return value;
+}
+
+static PyObject *rdfa_cached_iri(th_tree *tree, th_node *element, const th_node_attr *attr, const char *name,
+                                 Py_ssize_t name_len, rdfa_ctx ctx, int resource) {
+    PyObject *key = rdfa_cache_key(ctx, name, attr->value, attr->value_len);
+    if (key == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;   /* GCOVR_EXCL_LINE */
+    }
+    PyObject *cached = PyDict_GetItemWithError(ctx.expanded_cache, key);
+    if (cached != NULL) {
+        Py_DECREF(key);
+        return Py_NewRef(cached);
+    }
+    if (PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: lookup failure */
+        Py_DECREF(key);     /* GCOVR_EXCL_LINE */
+        return NULL;        /* GCOVR_EXCL_LINE */
+    }
+    PyObject *iri = attr_url_or_empty(tree, element, name, name_len);
+    if (iri == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(key); /* GCOVR_EXCL_LINE */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    if (resource) {
+        iri = rdfa_resource_iri(iri, ctx);
+    } else if (ctx.base != NULL && resolve_rdfa_in_place(ctx.base, &iri) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+        Py_DECREF(iri);                                                         /* GCOVR_EXCL_LINE */
+        iri = NULL;                                                             /* GCOVR_EXCL_LINE */
+    }
+    if (iri == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(key); /* GCOVR_EXCL_LINE */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    int failed = PyDict_SetItem(ctx.expanded_cache, key, iri) < 0;
+    Py_DECREF(key);
+    if (failed) {       /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(iri); /* GCOVR_EXCL_LINE */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    return iri;
 }
 
 /* Merge the whitespace-separated `prefix: iri` pairs of a @prefix attribute into `prefixes`. A `prefix:` token names a
@@ -1902,6 +1975,9 @@ static void release_child_ctx(rdfa_ctx *child_ctx, int vocab_owned, PyObject *un
    release the context. -1 only on the excluded failure path, which no test can reach. */
 static int leave_child_ctx(rdfa_ctx *child_ctx, int vocab_owned, PyObject *undo) {
     int status = undo != NULL ? restore_prefixes(child_ctx->prefixes, undo) : 0;
+    if (undo != NULL) {
+        (*child_ctx->prefix_version)++;
+    }
     release_child_ctx(child_ctx, vocab_owned, undo);
     return status;
 }
@@ -1917,17 +1993,21 @@ static int resolve_child_ctx(th_tree *tree, th_node *child, rdfa_ctx parent, rdf
         return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     int prefixes_rc = resolve_child_prefixes(tree, child, parent.prefixes, parent.base, undo);
-    if (prefixes_rc < 0) {                                         /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-        rdfa_ctx partial = {vocab, NULL, NULL, parent.item_depth}; /* GCOVR_EXCL_LINE: allocation-failure path */
-        release_child_ctx(&partial, *vocab_owned, NULL);           /* GCOVR_EXCL_LINE */
-        return -1;                                                 /* GCOVR_EXCL_LINE */
+    if (prefixes_rc < 0) {                               /* GCOVR_EXCL_BR_LINE: allocation-failure path */
+        rdfa_ctx partial = {.vocab = vocab};             /* GCOVR_EXCL_LINE: allocation-failure path */
+        release_child_ctx(&partial, *vocab_owned, NULL); /* GCOVR_EXCL_LINE */
+        return -1;                                       /* GCOVR_EXCL_LINE */
+    }
+    if (*undo != NULL) {
+        (*parent.prefix_version)++;
     }
     child_ctx->vocab = vocab;
     child_ctx->prefixes = parent.prefixes;
     child_ctx->base = parent.base;
     child_ctx->item_depth = parent.item_depth;
-    child_ctx->type_cache = parent.type_cache;
+    child_ctx->expanded_cache = parent.expanded_cache;
     child_ctx->record_left = parent.record_left;
+    child_ctx->prefix_version = parent.prefix_version;
     return 0;
 }
 
@@ -1937,19 +2017,11 @@ static PyObject *rdfa_subject(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     static const char *const names[] = {"about", "resource", "href", "src"};
     static const Py_ssize_t lens[] = {5, 8, 4, 3};
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
-        if (th_node_attr_find(tree, element, names[index], lens[index]) < 0) {
+        Py_ssize_t at = th_node_attr_find(tree, element, names[index], lens[index]);
+        if (at < 0) {
             continue;
         }
-        PyObject *iri = attr_url_or_empty(tree, element, names[index], lens[index]);
-        if (iri == NULL) { /* GCOVR_EXCL_BR_LINE: attr_url_or_empty fails only on allocation */
-            return NULL;   /* GCOVR_EXCL_LINE: allocation-failure path */
-        }
-        if (index < 2) {
-            iri = rdfa_resource_iri(iri, ctx);
-        } else if (ctx.base != NULL && resolve_rdfa_in_place(ctx.base, &iri) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
-            Py_DECREF(iri);                                                         /* GCOVR_EXCL_LINE */
-            return NULL;                                                            /* GCOVR_EXCL_LINE */
-        }
+        PyObject *iri = rdfa_cached_iri(tree, element, &element->attrs[at], names[index], lens[index], ctx, index < 2);
         if (iri == NULL) { /* GCOVR_EXCL_BR_LINE: expansion fails only on unforceable allocation */
             return NULL;   /* GCOVR_EXCL_LINE: allocation-failure path */
         }
@@ -1974,34 +2046,26 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     if (attr->value == NULL) {
         return PyList_New(0);
     }
-    PyObject *key = NULL;
-    int bare_terms = 1;
-    for (Py_ssize_t at = 0; at < attr->value_len; at++) {
-        bare_terms &= attr->value[at] != (Py_UCS4)':';
+    PyObject *key = rdfa_cache_key(ctx, "typeof", attr->value, attr->value_len);
+    if (key == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;   /* GCOVR_EXCL_LINE */
     }
-    if (bare_terms) {
-        key = Py_BuildValue("(OKn)", ctx.vocab == NULL ? Py_None : ctx.vocab,
-                            (unsigned long long)(uintptr_t)attr->value, attr->value_len);
-        if (key == NULL) {
+    PyObject *cached = PyDict_GetItemWithError(ctx.expanded_cache, key);
+    if (cached != NULL) {
+        Py_ssize_t cost = PyTuple_GET_SIZE(cached) * (Py_ssize_t)sizeof(PyObject *);
+        if (cost > *ctx.record_left) {
+            Py_DECREF(key);
+            PyErr_SetString(PyExc_MemoryError, "RDFa records exceed allowance");
             return NULL;
         }
-        PyObject *cached = PyDict_GetItemWithError(ctx.type_cache, key);
-        if (cached != NULL) {
-            Py_ssize_t cost = PyTuple_GET_SIZE(cached) * (Py_ssize_t)sizeof(PyObject *);
-            if (cost > *ctx.record_left) {
-                Py_DECREF(key);
-                PyErr_SetString(PyExc_MemoryError, "RDFa records exceed allowance");
-                return NULL;
-            }
-            *ctx.record_left -= cost;
-            PyObject *result = PySequence_List(cached);
-            Py_DECREF(key);
-            return result;
-        }
-        if (PyErr_Occurred()) {
-            Py_DECREF(key);
-            return NULL;
-        }
+        *ctx.record_left -= cost;
+        PyObject *result = PySequence_List(cached);
+        Py_DECREF(key);
+        return result;
+    }
+    if (PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: lookup failure */
+        Py_DECREF(key);     /* GCOVR_EXCL_LINE */
+        return NULL;        /* GCOVR_EXCL_LINE */
     }
     PyObject *tokens = split_token_list(attr->value, attr->value_len);
     if (tokens == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -2050,7 +2114,8 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     Py_DECREF(tokens);
     if (key != NULL) {
         PyObject *cached = PyList_AsTuple(result);
-        int stored = cached == NULL ? -1 : PyDict_SetItem(ctx.type_cache, key, cached);
+        int stored =
+            cached == NULL ? -1 : PyDict_SetItem(ctx.expanded_cache, key, cached); /* GCOVR_EXCL_BR_LINE: alloc */
         Py_XDECREF(cached);
         Py_DECREF(key);
         if (stored < 0) {
@@ -2094,7 +2159,31 @@ static PyObject *rdfa_value(th_tree *tree, module_state *state, th_node *element
         if (attr->value == NULL) {
             return PyUnicode_FromString("");
         }
-        return ucs4_to_str(attr->value, attr->value_len);
+        PyObject *key = rdfa_cache_key(ctx, "content", attr->value, attr->value_len);
+        if (key == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return NULL;   /* GCOVR_EXCL_LINE */
+        }
+        PyObject *cached = PyDict_GetItemWithError(ctx.expanded_cache, key);
+        if (cached != NULL) {
+            Py_DECREF(key);
+            return Py_NewRef(cached);
+        }
+        if (PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: lookup failure */
+            Py_DECREF(key);     /* GCOVR_EXCL_LINE */
+            return NULL;        /* GCOVR_EXCL_LINE */
+        }
+        PyObject *value = ucs4_to_str(attr->value, attr->value_len);
+        if (value == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            Py_DECREF(key);  /* GCOVR_EXCL_LINE */
+            return NULL;     /* GCOVR_EXCL_LINE */
+        }
+        int failed = PyDict_SetItem(ctx.expanded_cache, key, value) < 0;
+        Py_DECREF(key);
+        if (failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure */
+            Py_DECREF(value); /* GCOVR_EXCL_LINE */
+            return NULL;      /* GCOVR_EXCL_LINE */
+        }
+        return value;
     }
     if (th_node_attr_find(tree, element, "typeof", 6) >= 0) {
         return build_rdfa_item(tree, state, element, ctx);
@@ -2102,19 +2191,12 @@ static PyObject *rdfa_value(th_tree *tree, module_state *state, th_node *element
     static const char *const iri_names[] = {"resource", "href", "src"};
     static const Py_ssize_t iri_lens[] = {8, 4, 3};
     for (size_t index = 0; index < sizeof(iri_names) / sizeof(iri_names[0]); index++) {
-        if (th_node_attr_find(tree, element, iri_names[index], iri_lens[index]) < 0) {
+        Py_ssize_t at = th_node_attr_find(tree, element, iri_names[index], iri_lens[index]);
+        if (at < 0) {
             continue;
         }
-        PyObject *iri = attr_url_or_empty(tree, element, iri_names[index], iri_lens[index]);
-        if (iri == NULL) { /* GCOVR_EXCL_BR_LINE: attr_url_or_empty fails only on allocation */
-            return NULL;   /* GCOVR_EXCL_LINE: allocation-failure path */
-        }
-        if (index == 0) {
-            iri = rdfa_resource_iri(iri, ctx);
-        } else if (ctx.base != NULL && resolve_rdfa_in_place(ctx.base, &iri) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
-            Py_DECREF(iri);                                                         /* GCOVR_EXCL_LINE */
-            return NULL;                                                            /* GCOVR_EXCL_LINE */
-        }
+        PyObject *iri =
+            rdfa_cached_iri(tree, element, &element->attrs[at], iri_names[index], iri_lens[index], ctx, index == 0);
         if (iri == NULL) { /* GCOVR_EXCL_BR_LINE: expansion fails only on unforceable allocation */
             return NULL;   /* GCOVR_EXCL_LINE: allocation-failure path */
         }
@@ -2183,7 +2265,7 @@ static int rdfa_add_property(PyObject *properties, const Py_UCS4 *names, Py_ssiz
     Py_ssize_t count = PyList_GET_SIZE(tokens);
     int status = -1;
     for (Py_ssize_t token = 0; token < count; token++) {
-        PyObject *key = rdfa_expand_term(PyList_GET_ITEM(tokens, token), ctx.vocab, ctx.prefixes);
+        PyObject *key = rdfa_expand_term_cached(PyList_GET_ITEM(tokens, token), ctx.vocab, ctx);
         if (key == NULL) { /* GCOVR_EXCL_BR_LINE: expansion fails only on unforceable allocation */
             goto done;     /* GCOVR_EXCL_LINE: allocation-failure path */
         }
@@ -2372,15 +2454,16 @@ static PyObject *gather_rdfa(PyObject *self, PyObject *base) {
     int has_rdfa = th_attr_lookup(tree, "typeof", 6) != UINT32_MAX;
     if (has_rdfa) {
         PyObject *prefixes = build_default_prefixes();
-        PyObject *type_cache = PyDict_New();
-        failed = prefixes == NULL || type_cache == NULL;
+        PyObject *expanded_cache = PyDict_New();
+        failed = prefixes == NULL || expanded_cache == NULL; /* GCOVR_EXCL_BR_LINE: allocation failure */
         if (!failed) {
             Py_ssize_t record_left = 16777216;
-            rdfa_ctx ctx = {NULL, prefixes, base, 0, type_cache, &record_left};
+            Py_ssize_t prefix_version = 0;
+            rdfa_ctx ctx = {NULL, prefixes, base, 0, expanded_cache, &record_left, &prefix_version};
             failed = walk_rdfa(tree, state, root, ctx, items, RDFA_WALK_ITEMS) < 0;
         }
         Py_XDECREF(prefixes);
-        Py_XDECREF(type_cache);
+        Py_XDECREF(expanded_cache);
     }
     Py_END_CRITICAL_SECTION();
     if (failed) {

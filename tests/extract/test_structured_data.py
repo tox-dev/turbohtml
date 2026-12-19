@@ -1569,6 +1569,31 @@ def test_rdfa_limits_expanded_type_records() -> None:
         parse(markup).rdfa()
 
 
+def test_rdfa_cloned_items_match_explicit_items() -> None:
+    attributes = f'vocab="https://example.org/" typeof="Thing" resource="{"x" * 1_000}"'
+    property_markup = '<i property="name" content="Ada"></i>'
+    opened = f"<p><b {attributes}>{property_markup}{'<p>x' * 32}"
+    closed = f"<p></p><b {attributes}>{property_markup}</b>{f'<b {attributes}></b>' * 32}"
+    assert parse(opened).rdfa() == parse(closed).rdfa()
+
+
+def test_rdfa_cloned_properties_match_explicit_properties() -> None:
+    attributes = f'property="{"name" * 100}" content="{"Ada" * 1_000}"'
+    opened = f"<div typeof=Outer><p><b {attributes}>{'<p>x' * 32}</div>"
+    closed = f"<div typeof=Outer><p></p>{f'<b {attributes}></b>' * 33}</div>"
+    assert parse(opened).rdfa() == parse(closed).rdfa()
+
+
+def test_rdfa_property_cache_tracks_prefix_scope() -> None:
+    markup = (
+        '<div typeof=T prefix="p: https://a/">'
+        '<span property="p:x" content=1></span>'
+        '<span prefix="p: https://b/" property="p:x" content=2></span>'
+        '<span property="p:x" content=3></span></div>'
+    )
+    assert parse(markup).rdfa()[0].properties == {"https://a/x": ["1", "3"], "https://b/x": ["2"]}
+
+
 def test_microdata_resolves_itemref_in_a_copied_document() -> None:
     # a deep copy's tree has no parser document to look ids up in: they are those of the node microdata() is called on
     document: Final[Document] = copy.deepcopy(parse("<div itemscope itemref=x></div><p id=x itemprop=a>1</p>"))
