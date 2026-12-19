@@ -6257,3 +6257,22 @@ def test_cell_unwraps_edited_tag_starting_with_non_ascii_letter() -> None:
 )
 def test_code_fence_starts_on_a_fresh_line(html: str, options: Markdown) -> None:
     assert "<pre><code>&lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(parse(html).to_markdown(options))
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param("<ul><li>" * 9 + "x" + "</li></ul>" * 9, id="ul"),
+        pytest.param("<menu><li>" * 9 + "x" + "</li></menu>" * 9, id="menu"),
+        pytest.param("<blockquote>" * 18 + "x" + "</blockquote>" * 18, id="quote"),
+    ],
+)
+def test_deep_raw_container_ends_before_text(markup: str) -> None:
+    markdown = parse(f"{markup}<ul><li>&lt;i&gt;</li></ul>").to_markdown()
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_suffix_after_raw_list() -> None:
+    nested = "<ol><li>" * 9 + "x" + "</li></ol>" * 9
+    markdown = parse(f"<i>x{nested}</i>&lt;i&gt;").to_markdown(Markdown(converters={"i": wrap("_")}))
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
