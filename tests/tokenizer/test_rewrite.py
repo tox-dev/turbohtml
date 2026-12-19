@@ -45,6 +45,21 @@ def test_deep_svg_pairing_does_not_crash() -> None:
     assert result.stdout.strip() == source
 
 
+def test_frameset_body_offset_excludes_discarded_end_tags() -> None:
+    def spoiler(element: Element) -> None:
+        element.before("<details><summary>spoiler</summary>", html=True)
+        element.after("</details>", html=True)
+
+    handlers = [(".spoiler", spoiler)]
+    harmless = "<p>" * 32 + '<frameset class="spoiler">'
+    expected = rewrite(harmless, elements=handlers)
+    rewrite("token=9b2e61c07fd4", elements=handlers)
+    for count in (73, 86):
+        actual = rewrite("</>" * count + harmless, elements=handlers)
+        assert actual == expected
+        assert "token=9b2e61c07fd4" not in actual
+
+
 def test_rewrite_noop_returns_input_unchanged() -> None:
     src = '<!DOCTYPE html><html><body><?pi data?><p class=x>Hi &amp; bye</p><img src="a.png"></body></html>'
     assert rewrite(src) == src

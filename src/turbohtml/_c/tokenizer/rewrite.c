@@ -443,6 +443,11 @@ typedef struct {
     th_node *mirrored;
 } rw_closed;
 
+typedef struct {
+    Py_ssize_t input;
+    Py_ssize_t output;
+} rw_offset;
+
 /* The whole streaming rewrite: the tokenizer, the shared interning tree, the compiled
    selector rules, the open-element spine, and the growing output. */
 typedef struct {
@@ -490,6 +495,12 @@ typedef struct {
     Py_ssize_t edit_line;
     Py_ssize_t edit_col;
     Py_ssize_t edit_at;
+    rw_offset *offsets;
+    Py_ssize_t offset_count;
+    Py_ssize_t offset_capacity;
+    Py_ssize_t offset_input;
+    Py_ssize_t offset_line;
+    Py_ssize_t offset_col;
     Py_ssize_t body_at;     /* the output offset the input's body opened at, or -1 before it does (rw_note_body) */
     int frameset_hazard;    /* a removed element would have made a parse ignore a later <frameset> */
     Py_ssize_t *attr_index; /* position + 1 per slot, 0 when free; NULL until a by-name call needs it */
@@ -2313,7 +2324,52 @@ static Py_ssize_t rw_body_at(const rw_ctx *ctx, Py_ssize_t line, Py_ssize_t col)
     if (line == ctx->edit_line && col == ctx->edit_col) {
         return ctx->edit_at;
     }
-    return rw_input_offset(ctx, line, col);
+    Py_ssize_t input = rw_input_offset(ctx, line, col);
+    for (Py_ssize_t index = ctx->offset_count; index > 0; index--) {
+        if (ctx->offsets[index - 1].input <= input) {
+            return ctx->offsets[index - 1].output + input - ctx->offsets[index - 1].input;
+        }
+    }
+    return input;
+}
+
+static int rw_note_offset(rw_ctx *ctx, const th_token *token) {
+    if (ctx->body_at >= 0 || ctx->track != 0 || ctx->changed) {
+        return 0;
+    }
+    int kind;
+    const void *data = th_tok_input_data(ctx->sm, &kind);
+    while (ctx->offset_line != token->line || ctx->offset_col != token->col) {
+        if (PyUnicode_READ(kind, data, ctx->offset_input) == '\n') {
+            ctx->offset_line++;
+            ctx->offset_col = 0;
+        } else {
+            ctx->offset_col++;
+        }
+        ctx->offset_input++;
+    }
+    Py_ssize_t input = ctx->offset_input;
+    Py_ssize_t output = ctx->out.len;
+    if (ctx->offset_count > 0 &&
+        output - input == ctx->offsets[ctx->offset_count - 1].output - ctx->offsets[ctx->offset_count - 1].input) {
+        return 0;
+    }
+    if (ctx->offset_count == ctx->offset_capacity) {
+        size_t capacity;
+        size_t bytes;
+        if (!th_grow_cap((size_t)ctx->offset_count + 1, (size_t)ctx->offset_capacity, 16, sizeof(rw_offset), &capacity,
+                         &bytes)) {
+            return -1;
+        }
+        rw_offset *grown = PyMem_Realloc(ctx->offsets, bytes);
+        if (grown == NULL) {
+            return -1;
+        }
+        ctx->offsets = grown;
+        ctx->offset_capacity = (Py_ssize_t)capacity;
+    }
+    ctx->offsets[ctx->offset_count++] = (rw_offset){input, output};
+    return 0;
 }
 
 /* Record the output offset of the token that opened the body, the first time the tree has one. */
@@ -2609,6 +2665,11 @@ static TH_NOINLINE void rw_mirror_opened(rw_ctx *ctx, rw_open *open, rw_handle *
    before it for one, stays. Then start the mirror over on what is left. */
 static TH_NOINLINE void rw_drop_body(rw_ctx *ctx, Py_ssize_t written) {
     rw_out *out = &ctx->out;
+    if (ctx->body_at < 0 || ctx->body_at > written || written > out->len) {
+        PyErr_SetString(PyExc_RuntimeError, "invalid body output offset");
+        ctx->error = 1;
+        return;
+    }
     memmove(out->data + ctx->body_at, out->data + written, (size_t)(out->len - written) * sizeof(Py_UCS4));
     out->len -= written - ctx->body_at;
     out->tail = 0;
@@ -3404,6 +3465,7 @@ static void rw_ctx_clear(rw_ctx *ctx) {
     }
     PyMem_Free(ctx->rules);
     PyMem_Free(ctx->out.data);
+    PyMem_Free(ctx->offsets);
     if (ctx->tree != NULL) { /* GCOVR_EXCL_BR_LINE: the tree is set before any clear runs, never NULL here */
         th_tree_free(ctx->tree);
     }
@@ -3514,6 +3576,7 @@ PyObject *turbohtml_rewrite(PyObject *module, PyObject *args) {
     Py_DECREF(salt);
     ctx.edit_line = -1;
     ctx.body_at = -1;
+    ctx.offset_line = 1;
     Py_ssize_t length = PyUnicode_GET_LENGTH(source);
     th_tok_feed(ctx.sm, PyUnicode_KIND(source), PyUnicode_DATA(source), length);
     th_tok_close(ctx.sm);
@@ -3524,6 +3587,11 @@ PyObject *turbohtml_rewrite(PyObject *module, PyObject *args) {
     while (!ctx.error) {
         step = th_tok_next(ctx.sm, &token);
         if (step != TH_STEP_TOKEN) {
+            break;
+        }
+        if (rw_note_offset(&ctx, token) < 0) {
+            ctx.error = 1;
+            PyErr_NoMemory();
             break;
         }
         if (ctx.track == 1) {
