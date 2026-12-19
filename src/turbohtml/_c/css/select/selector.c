@@ -2403,6 +2403,8 @@ static int sel_fieldset_disables(th_node *node, sel_memo *memo) {
     return disabled;
 }
 
+static _Thread_local sel_memo sel_single_test_memo;
+
 /* Whether node is actually disabled: its own disabled attribute, an option whose
    optgroup is disabled, or a control inside a disabled fieldset (HTML "disabled"). */
 static int sel_is_disabled(th_node *node, sel_memo *memo) {
@@ -2420,6 +2422,9 @@ static int sel_is_disabled(th_node *node, sel_memo *memo) {
     }
     if (node->atom == TH_TAG_OPTGROUP || node->atom == TH_TAG_FIELDSET) {
         return 0; /* an optgroup/fieldset is disabled only by its own attribute */
+    }
+    if (memo == NULL) {
+        memo = &sel_single_test_memo;
     }
     return sel_fieldset_disables(node, memo);
 }
@@ -2793,7 +2798,6 @@ static int sel_subtree_dir(th_tree *tree, th_node *root, sel_memo *memo) {
    needs no table of its own. Only this per-thread table outlives such a context, so the
    matcher binds it on the first dir=auto read rather than every caller setting up and
    freeing one; binding empties what the previous context left. */
-static _Thread_local sel_memo sel_single_test_memo;
 
 /* The direction a dir=auto element resolves to (HTML "the directionality of an
    element"): an input element resolves from its value attribute, every other element

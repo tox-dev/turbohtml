@@ -2836,8 +2836,11 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     }
     th_node_map known = {0};
     sel_sibling_memo memo = {0};
+    sel_nth_memo nth_memo = {0};
+    sel_position_memo position_memo = {0};
     /* the selector compares no node with the scope */
-    sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
+    sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, &nth_memo, NULL, &memo, &memo.table,
+                   &position_memo,
                    &memo.table};
     int memo_after = CLOSEST_MEMO_MIN_RUN; /* steps a climb takes before it asks the map */
     th_node *last = NULL;                  /* the previous climb's answer, already in the map */
@@ -2911,6 +2914,7 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     }
     *stop = position;
     sel_memo_free(&memo.table);
+    sel_position_memo_free(&position_memo);
     PyMem_Free(known.entries);
     return -error;
 }
@@ -2929,14 +2933,18 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     const sel_simple *single_other = sel_single_simple(compiled_other);
     th_node_map known = {0};
     sel_sibling_memo memo = {0};
+    sel_nth_memo nth_memo = {0};
+    sel_position_memo position_memo = {0};
     /* the climbs of both kinds and the starts read the same values, whose answers hold under any scope */
-    sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
+    sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks, NULL, &nth_memo, NULL, &memo, &memo.table,
+                     &position_memo,
                      &memo.table};
     th_node_map known_other = {0};
     sel_sibling_memo memo_other = {0};
-    sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL, NULL, NULL, &memo_other, NULL,
-                           NULL,           &memo.table};
-    sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, NULL, NULL, NULL, NULL, NULL, &memo.table};
+    sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL, &nth_memo, NULL, &memo_other,
+                           &memo.table, &position_memo, &memo.table};
+    sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, &nth_memo, NULL, NULL, &memo.table, &position_memo,
+                   &memo.table};
     th_node_map emitted = {0};
     int memo_after = CLOSEST_MEMO_MIN_RUN;
     th_node *last = NULL; /* the previous climb's answer, already output */
@@ -3020,6 +3028,7 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     *stop = position;
     sel_memo_free(&memo.table);
     sel_memo_free(&memo_other.table);
+    sel_position_memo_free(&position_memo);
     sel_deep_leave(&deep_other);
     PyMem_Free(known.entries);
     PyMem_Free(known_other.entries);
