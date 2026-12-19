@@ -1517,7 +1517,7 @@ def test_common_ancestor_container_of_deep_boundaries_is_the_root() -> None:
             id="surround",
         ),
         pytest.param(
-            lambda wide: [_span(text, 0, 1).surround_contents(Element("b")) for text in wide.kids[1::2]],
+            lambda wide: [_contents(wide.boundary, text).surround_contents(Element("b")) for text in wide.kids[1::2]],
             id="surround-text",
         ),
         pytest.param(
@@ -1554,6 +1554,12 @@ def _compare_with_last(kid: Node, kids: list[Node]) -> int:
 
 def _select(boundary: Range, kid: Node) -> Range:
     boundary.select_node(kid)
+    return boundary
+
+
+def _contents(boundary: Range, text: Node) -> Range:
+    # PyPy can retain temporary ranges until collection. Keep one live boundary throughout the measurement.
+    boundary.select_node_contents(text)
     return boundary
 
 
@@ -1639,3 +1645,20 @@ def _span(parent: Node, start: int, end: int) -> Range:
 
 def _fragment(count: int) -> Node:
     return _span(Element("div", children=[Element("b") for _ in range(count)]), 0, count).extract_contents()
+
+
+def test_live_parent_boundaries_during_deep_removals_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], int]:
+        parent = _found(parse_xml(f"{'<w>' * depth}<v>{'<s/>' * depth}</v>{'</w>' * depth}"), "v")
+        span = Range(parent, 0)
+        span.set_end(parent, depth)
+
+        def wrap() -> int:
+            wrapper = Element("m")
+            span.surround_contents(wrapper)
+            return len(wrapper)
+
+        return wrap
+
+    work_steps.assert_linear(build, (500, 2000))
+    assert build(4)() == 4
