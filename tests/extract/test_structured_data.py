@@ -1564,9 +1564,9 @@ def _long_itemref(size: int) -> str:
 
 def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> None:
     def page(count: int) -> str:
-        filler = "<object><p>" + "".join(f"<u n={index}>" for index in range(16)) + "<p>x" * count
-        claimers = "<object><p>" + "".join(f"<i itemscope itemref=x n={index}>" for index in range(16))
-        return "<div id=x itemscope itemprop=a>" + filler + "</object></div>" + claimers + "<p>x" * (count // 20)
+        filler = f"<object><p>{''.join(f'<u n={index}>' for index in range(16))}{'<p>x' * count}"
+        claimers = f"<object><p>{''.join(f'<i itemscope itemref=x n={index}>' for index in range(16))}"
+        return f"<div id=x itemscope itemprop=a>{filler}</object></div>{claimers}{'<p>x' * (count // 20)}"
 
     work_steps.assert_linear(lambda count: partial(parse(page(count)).microdata), (200, 800))
 
