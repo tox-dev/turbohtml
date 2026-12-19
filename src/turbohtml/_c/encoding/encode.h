@@ -267,6 +267,9 @@ static PyObject *encode_iso2022_jp(PyObject *tables, const th_encoding_entry *en
             buffer[used++] = (unsigned char)packed;
         }
     }
+    if (mode != ASCII_MODE) {
+        used += iso_escape(buffer + used, '(', 'B');
+    }
     PyObject *encoded = PyBytes_FromStringAndSize((const char *)buffer, used);
     PyMem_Free(buffer);
     return encoded;
