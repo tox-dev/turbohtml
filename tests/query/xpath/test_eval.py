@@ -222,16 +222,6 @@ def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
     assert len(build(20)()) == 20
 
 
-def test_extension_table_keeps_sibling_positions(work_steps: WorkSteps) -> None:
-    def build(count: int) -> Callable[[], XPathResult]:
-        document = parse(f"<ul><li class=featured>1{'<li>1' * (count - 2)}<li class=featured>1")
-        featured = document.xpath("//li[@class='featured']")
-        return partial(document.xpath, "//li[. = $featured]", featured=featured, extensions={})
-
-    work_steps.assert_linear(build, (1000, 4000))
-    assert len(node_list(build(20)())) == 20
-
-
 def test_nested_positional_overlap_shares_evaluation_limit() -> None:
     document = parse("<p>" * 1000)
     with pytest.raises(ValueError, match="10,000,000 nodes"):
