@@ -18,7 +18,7 @@ _OPTION_HOLDS_SELECTEDCONTENT_TREE: Final[str] = "<select><option><selectedconte
 
 def test_selectedcontent_copies_have_a_node_budget() -> None:
     formatting = "".join(f"<b a b c d e f g h i j k l m n o x{index}>" for index in range(16))
-    source = "<select>" + "<selectedcontent></selectedcontent>" * 16 + "<option><p>" + formatting + "<p>x" * 3_000
+    source = f"<select>{'<selectedcontent></selectedcontent>' * 16}<option><p>{formatting}{'<p>x' * 3000}"
     document = parse(source)
     assert len(document.find_all("selectedcontent")) == 16
     assert len(document.find_all("b")) < 200_000
