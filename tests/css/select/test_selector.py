@@ -3133,6 +3133,12 @@ def test_matches_bounds_repeated_scoped_sibling_walks() -> None:
         node.matches(f"li{':has(~ li:nth-child(4999 of :scope ~ li))' * 1200}")
 
 
+def test_select_bounds_repeated_has_descendant_walks() -> None:
+    document = parse(f"{'<section>' * 40}<div>{'<span></span>' * 9999}<span class=x></span></div>")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(f"div{':has(span.x)' * 1000}")
+
+
 @pytest.mark.parametrize(
     ("parse_document", "depth", "clauses", "prefix"),
     [
