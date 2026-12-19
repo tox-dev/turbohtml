@@ -202,8 +202,8 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
     int error = 0;
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
     sel_position_memo position_memo = {0};
     HandleObject *handle_obj = (HandleObject *)handle;
     sel_ctx ctx = {compiled->tree,
@@ -416,8 +416,9 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
             moved = 1;
         } else {
             /* each candidate is its own :scope, so the sibling memo serves only a selector without one */
-            sel_sibling_memo sibling_memo = {
-                .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
+            sel_sibling_memo sibling_memo = {.table = {.limit = QUERY_MEMO_LIMIT,
+                                                       .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
+                                                       .work_limited = 1}};
             sel_sibling_memo *memo = selector_uses_scope(compiled) ? NULL : &sibling_memo;
             sel_position_memo positions = {0}; /* a sibling position does not depend on the scope */
             sel_deep_query deep;
@@ -914,8 +915,8 @@ retry:;
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
     sel_position_memo position_memo = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(tree_of(self)),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(tree_of(self)), .work_limited = 1}};
     Py_BEGIN_CRITICAL_SECTION(handle); /* per-tree lock around the walk */
     HandleObject *handle_obj = (HandleObject *)handle;
     sel_compiled *compiled = cached_compile(state_of(self)->selector_error, handle_obj, arg);
@@ -2636,7 +2637,7 @@ retry:;
         /* matches() scopes :scope to the node being tested */
         if (node->type == TH_NODE_ELEMENT) {
             matched = sel_climbs_deep(compiled) ? selector_matches_deep(node, compiled, node)
-                                                 : selector_matches(node, compiled, node, NULL);
+                                                : selector_matches(node, compiled, node, NULL);
         }
         error = matched < 0;
     }
@@ -2852,8 +2853,8 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
         tag = single->tag_atom;
     }
     th_node_map known = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
     /* the selector compares no node with the scope */
     sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
                    &memo.table};
@@ -2950,14 +2951,14 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     sel_compiled *const compiled_other = sel_deep_enter(source, &deep_other);
     const sel_simple *single_other = sel_single_simple(compiled_other);
     th_node_map known = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
     /* the climbs of both kinds and the starts read the same values, whose answers hold under any scope */
     sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
                      &memo.table};
     th_node_map known_other = {0};
-    sel_sibling_memo memo_other = {.table = {.limit = QUERY_MEMO_LIMIT,
-                                             .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
+    sel_sibling_memo memo_other = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
     sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL, NULL, NULL, &memo_other, NULL,
                            NULL,           &memo.table};
     sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, NULL, NULL, NULL, NULL, NULL, &memo.table};
@@ -3246,8 +3247,8 @@ retry:;
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
     sel_position_memo position_memo = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(tree_of(self)),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(tree_of(self)), .work_limited = 1}};
     Py_BEGIN_CRITICAL_SECTION(handle); /* per-tree lock: match and edit must see one stable tree */
     sel_compiled *compiled = cached_compile(state_of(self)->selector_error, (HandleObject *)handle, arg);
     if (compiled == NULL) {
@@ -3380,8 +3381,8 @@ static int snapshot_matches(sel_compiled *compiled, th_node *origin, node_snapsh
     const sel_simple *single = sel_single_simple(compiled);
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
     sel_position_memo position_memo = {0};
     sel_ctx ctx = {compiled->tree,
                    origin,
