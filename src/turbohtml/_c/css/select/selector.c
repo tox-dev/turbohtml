@@ -2143,23 +2143,19 @@ static int sel_sibling_index(th_node *node, int from_end, int of_type, const sel
 }
 
 static int sel_nth_charge(const sel_ctx *ctx) {
-    if (ctx->nth_memo != NULL && ctx->nth_memo->work_limit != 0) {
+    if (ctx->nth_memo != NULL) {
         if (ctx->nth_memo->work_spent < ctx->nth_memo->work_limit) {
             ctx->nth_memo->work_spent++;
             return 0;
         }
         ctx->nth_memo->over = 1;
-    } else if (ctx->value_memo != NULL && ctx->value_memo->work_limited) {
+    } else {
         if (ctx->value_memo->work_left != 0) {
             ctx->value_memo->work_left--;
             return 0;
         }
-    } else {
-        return 0;
     }
-    if (ctx->value_memo != NULL) {
-        ctx->value_memo->failed = 1;
-    }
+    ctx->value_memo->failed = 1;
     return -1;
 }
 
