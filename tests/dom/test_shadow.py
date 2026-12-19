@@ -35,7 +35,7 @@ def test_deep_declarative_shadow_root_does_not_crash() -> None:
     code = "import sys; from turbohtml import parse; print(len(parse(sys.stdin.read()).find_all('div')))"
     result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed interpreter and code
         [sys.executable, "-c", code],
-        input="<div>" * 507 + "<template shadowrootmode=open>x",
+        input=f"{'<div>' * 507}<template shadowrootmode=open>x",
         text=True,
         capture_output=True,
         check=True,
@@ -948,7 +948,7 @@ def test_linkify_node_reassigns_the_text_it_splits() -> None:
     _start_slot_cache(host.children[0])
     before: Final[list[str]] = [node.text for node in slot.assigned_nodes()]
     # a vetoed link stays text, so no attribute write announces that three Text nodes replaced the one
-    linkify_node(host, Linkify(callbacks=[lambda link: None]))  # ruff:ignore[unused-lambda-argument]  # the callback vetoes every link
+    linkify_node(host, Linkify(callbacks=[lambda link: None]))  # ruff:ignore[unused-lambda-parameter]  # the callback vetoes every link
     assert (before, [node.text for node in slot.assigned_nodes()], slot.assigned_nodes()) == (
         ["see http://example.com now"],
         ["see ", "http://example.com", " now"],
@@ -964,7 +964,7 @@ def test_linkify_node_reassigns_the_anchor_it_unwraps() -> None:
     named, default = root.select("slot")
     _start_slot_cache(host.children[0])
     before: Final[tuple[list[str], list[Node]]] = (_tags(named.assigned_nodes()), default.assigned_nodes())
-    veto: Final[Linkify] = Linkify(callbacks=[lambda link: None], process_existing=True)  # ruff:ignore[unused-lambda-argument]  # the callback vetoes every link
+    veto: Final[Linkify] = Linkify(callbacks=[lambda link: None], process_existing=True)  # ruff:ignore[unused-lambda-parameter]  # the callback vetoes every link
     linkify_node(host, veto)
     assert (before, named.assigned_nodes(), default.assigned_nodes()) == ((["a"], []), [], list(host.children))
 

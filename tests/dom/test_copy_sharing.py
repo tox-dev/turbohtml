@@ -28,7 +28,7 @@ _SHEET: Final[str] = (
 
 
 def test_reopened_links_bound_attribute_copies() -> None:
-    page: Final[Document] = parse('<p><a href="x" title="' + "x" * 60_000 + '">' + "<p>x" * 3_000)
+    page: Final[Document] = parse(f'<p><a href="x" title="{"x" * 60_000}">{"<p>x" * 3_000}')
     links: Final[list[Element]] = page.find_all("a")
     assert len(links) == 3_001
     assert links[0].attrs["href"] == "x"
@@ -37,8 +37,7 @@ def test_reopened_links_bound_attribute_copies() -> None:
 
 def test_sanitize_report_bounds_reopened_attribute_records() -> None:
     attributes = " ".join(f'data-{index}="x"' for index in range(18))
-    source = (f"<b {attributes}>" * 16) + "<p>1" * 2_000
-    output, removed = sanitize_report(source)
+    output, removed = sanitize_report(f"{f'<b {attributes}>' * 16}{'<p>1' * 2_000}")
     assert output.count("1") == 2_000
     assert len(removed) < 3_000
 
