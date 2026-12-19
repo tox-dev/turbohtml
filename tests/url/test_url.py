@@ -1371,6 +1371,6 @@ def test_resolve_links_keeps_a_special_host_as_written(href: str, expected: str)
 
 
 def test_resolve_links_expanded_idna_host() -> None:
-    fragment: Final[Element] = parse_fragment('<a href="//' + "é." * 200 + 'test/"></a>')
+    fragment: Final[Element] = parse_fragment(f'<a href="//{"é." * 200}test/"></a>')
     fragment.resolve_links("https://site.example/")
-    assert fragment.links()[0].url == "https://" + "xn--9ca." * 200 + "test/"
+    assert fragment.links()[0].url == f"https://{'xn--9ca.' * 200}test/"
