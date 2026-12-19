@@ -2524,7 +2524,8 @@ static void replace_reads(jm_program *prog, int32_t idx, jm_propagation *plans) 
                 prog->nodes[idx].flags &= ~(uint32_t)JN_F_SHORTHAND;
             }
         }
-        if (prog->nodes[idx].kind == JN_IDENT && prog->nodes[idx].sym >= 0 && prog->nodes[idx].sym < prog->sym_count) {
+        if (prog->nodes[idx].kind == JN_IDENT && prog->nodes[idx].sym >= 0 &&
+            prog->nodes[idx].sym < prog->sym_count) { /* GCOVR_EXCL_BR_LINE: stale ids require a malformed rewrite */
             jm_propagation *plan = &plans[prog->nodes[idx].sym];
             if (plan->target >= 0 && idx != plan->target) {
                 jm_node_replace(prog, idx, plan->init);
