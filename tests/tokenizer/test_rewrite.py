@@ -4170,3 +4170,14 @@ def test_replacing_nonbreaking_space_in_head_keeps_ignored_frameset_out() -> Non
     assert rewrite(page, text=lambda text: text.set_text(text.text.replace("\xa0", " "))) == (
         "<!doctype html><html><head><title>t</title>\n \n"
     )
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<math><mi><span><b>x</span></b> <mglyph></mglyph></mi></math>", id="formatting"),
+        pytest.param("<form><svg><desc></form></desc></svg><form>", id="form"),
+    ],
+)
+def test_foreign_end_tag_can_change_parser_without_popping_elements(tail: str) -> None:
+    assert rewrite(f"<script>x</script>{tail}", elements=[("script", _remove)]) == tail
