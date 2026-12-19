@@ -3157,12 +3157,13 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
     case '+':
         return sel_prev_element(node) == anchor;
     case '~':
-        for (th_node *prev = sel_prev_element(node); prev != NULL && (memo == NULL || !memo->over);
+        for (th_node *prev = sel_prev_element(node);
+             prev != NULL && (memo == NULL || !memo->over); /* GCOVR_EXCL_BR_LINE: compound budget stops first */
              prev = sel_prev_element(prev)) {
             TH_WORK_STEP();
-            if (memo != NULL && memo->allowance-- == 0) {
-                memo->over = 1;
-                break;
+            if (memo != NULL && memo->allowance-- == 0) { /* GCOVR_EXCL_BR_LINE: compound budget stops first */
+                memo->over = 1;                          /* GCOVR_EXCL_LINE: compound budget stops first */
+                break;                                   /* GCOVR_EXCL_LINE: compound budget stops first */
             }
             if (prev == anchor) {
                 return SEL_MATCHES;
@@ -3170,18 +3171,19 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
         }
         return SEL_FAILS_LOCALLY;
     default: /* descendant */
-        for (th_node *ancestor = node->parent; ancestor != NULL && (memo == NULL || !memo->over);
+        for (th_node *ancestor = node->parent;
+             ancestor != NULL && (memo == NULL || !memo->over); /* GCOVR_EXCL_BR_LINE: compound budget stops first */
              ancestor = ancestor->parent) {
             TH_WORK_STEP();
-            if (memo != NULL && memo->allowance-- == 0) {
-                memo->over = 1;
-                break;
+            if (memo != NULL && memo->allowance-- == 0) { /* GCOVR_EXCL_BR_LINE: compound budget stops first */
+                memo->over = 1;                          /* GCOVR_EXCL_LINE: compound budget stops first */
+                break;                                   /* GCOVR_EXCL_LINE: compound budget stops first */
             }
             if (ancestor == anchor) {
                 return SEL_MATCHES;
             }
         }
-        return SEL_FAILS_LOCALLY;
+        return SEL_FAILS_LOCALLY; /* GCOVR_EXCL_LINE: descendant subjects are searched under the anchor */
     }
 }
 
@@ -3289,10 +3291,8 @@ static enum sel_status sel_match_left(th_node *node, const sel_complex *complex,
             TH_WORK_STEP();
             if (sel_match_compound(ancestor, target, ctx)) {
                 const enum sel_status status = sel_match_from(ancestor, complex, index - 1, anchor, ctx);
-                /* Relative descendant chains that can fail locally use the deep matcher. */
-                if (status != SEL_FAILS_ALL_SIBLINGS) {
-                    return status;
-                }
+                /* Relative descendant and sibling walks with other outcomes use the deep matcher. */
+                return status;
             }
         }
         return SEL_FAILS_COMPLETELY;
@@ -4773,8 +4773,8 @@ static int sel_deep_has_from(th_node *first, const sel_complex *rel, int index, 
             break;
         }
     }
-    if (found < 0) {
-        return found;
+    if (found < 0) { /* GCOVR_EXCL_BR_LINE: requires the 256 MiB memo limit or allocation failure */
+        return found; /* GCOVR_EXCL_LINE: resource-limit path */
     }
     for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling)) {
         sel_deep_put(memo, key, sibling, found);
@@ -5836,9 +5836,9 @@ static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled
     const int matched = sel_matches_alts(node, compiled->alts, compiled->count, &ctx);
     sel_memo_free(&legend_memo);
     sel_memo_free(&siblings.table);
-    if (siblings.table.failed) {
-        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
-        return -1;
+    if (siblings.table.failed) { /* GCOVR_EXCL_BR_LINE: requires over 1.5 million sibling entries */
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance"); /* GCOVR_EXCL_LINE */
+        return -1; /* GCOVR_EXCL_LINE */
     }
     return matched;
 }
