@@ -1,0 +1,1 @@
+Markdown wrapping no longer splits ATX headings inside links.

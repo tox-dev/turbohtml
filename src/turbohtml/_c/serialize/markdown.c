@@ -5368,6 +5368,7 @@ static int md_before_inline_pre(md_ctx *ctx) {
             sbuf_putc(&ctx->out, ' ');
             heading->heading.mark = ctx->out.len;
             heading->leave = MD_LEAVE_ATX;
+            ctx->no_wrap++;
         }
     } else if (ctx->out.len == ctx->break_end) {
         ctx->out.len = ctx->break_start;
@@ -5521,6 +5522,7 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         int level = atom - TH_TAG_H1 + 1;
         int setext = ctx->opt->heading_style == TH_MD_HEADING_SETEXT && level <= 2;
         if (!setext) {
+            ctx->no_wrap++;
             for (int index = 0; index < level; index++) {
                 sbuf_putc(&ctx->out, '#');
             }
@@ -5630,6 +5632,7 @@ static void md_leave_heading(md_ctx *ctx, md_frame *frame) {
         ctx->line_has_content = 1;
         return;
     }
+    ctx->no_wrap--;
     if (ctx->opt->heading_style == TH_MD_HEADING_ATX_CLOSED) {
         sbuf_putc(&ctx->out, ' ');
         for (int index = 0; index < level; index++) {

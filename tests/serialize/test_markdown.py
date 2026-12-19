@@ -6175,3 +6175,11 @@ def test_marked_code_is_literal() -> None:
 def test_link_title_and_destination_escape_inline_delimiters() -> None:
     markdown = parse('<a href="/[a]`" title="`[b]">word</a>').to_markdown()
     assert markdown == r'[word](/\[a\]\` "\`\[b\]")'
+
+
+@pytest.mark.parametrize("title", [pytest.param("`", id="backtick"), pytest.param("x", id="plain")])
+def test_atx_heading_does_not_wrap_inside_link(title: str) -> None:
+    page = parse(f'<h2><a href="/" title="{title}">a long link</a> <code>&lt;i&gt;</code></h2><p>one two three</p>')
+    markdown = page.to_markdown(Markdown(wrapping=Markdown.Wrapping(width=8)))
+    assert markdown.splitlines()[1:] == ["", "one two", "three"]
+    assert "<code>&lt;i&gt;</code></h2>" in MarkdownIt("commonmark").render(markdown)
