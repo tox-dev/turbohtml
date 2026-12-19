@@ -5647,3 +5647,14 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
+
+
+def test_rng_interleaves_wide_name_set() -> None:
+    names: Final[str] = "".join(f"<name>n{i}</name>" for i in range(10_000))
+    schema: Final[RelaxNG] = RelaxNG(
+        f'<element name="r" xmlns="{_RELAXNG_NS}"><interleave>'
+        f'<element><choice>{names}</choice><empty/></element><element name="z"><empty/></element>'
+        "</interleave></element>"
+    )
+    assert schema.is_valid(parse_xml("<r><n9999/><z/></r>"))
+    assert not schema.is_valid(parse_xml("<r><n10000/><z/></r>"))
