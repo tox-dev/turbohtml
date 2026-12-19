@@ -1192,7 +1192,7 @@ CSS_NOINLINE static Py_ssize_t css_scan_stacked(token_vec *vec, Py_ssize_t index
             continue;
         }
         css_char delim = vec->items[index].delim;
-        if (blocks.len == 0 && delim != 0 && strchr(stops, (int)delim) != NULL) {
+        if (blocks.len == 0 && strchr(stops, (int)delim) != NULL) {
             break;
         }
         css_blocks_step(&blocks, delim);
@@ -1209,7 +1209,7 @@ static Py_ssize_t css_read_until(cursor *cur, const char *stops) {
         css_token *token = &cur->vec->items[cur->index];
         if (token->kind == CSS_DELIM) {
             css_char delim = token->delim;
-            if (parens_open == 0 && strchr(stops, (int)delim) != NULL && delim != 0) {
+            if (parens_open == 0 && strchr(stops, (int)delim) != NULL) {
                 break;
             }
             if (delim == '(') {
