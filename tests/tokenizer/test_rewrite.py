@@ -4138,3 +4138,9 @@ def test_custom_names_opened_after_the_counts_are_built_grow_the_table() -> None
 def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     source = f"<b>{'</q>' * 100}</b></x-after>"
     assert rewrite(source, elements=[("p", _mark)]) == source
+
+
+@pytest.mark.parametrize("count", [65535, 65536])
+def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
+    source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
+    assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
