@@ -7475,6 +7475,33 @@ def test_number_pattern_with_key_keeps_match_set(work_steps: WorkSteps) -> None:
 
 
 @pytest.mark.parametrize(
+    "predicate",
+    [
+        pytest.param("format-number(1, '0') = '1'", id="format-number"),
+        pytest.param("string-length(system-property('xsl:version')) > 0", id="system-property"),
+        pytest.param("not(function-available('missing'))", id="function-available"),
+        pytest.param("not(element-available('missing'))", id="element-available"),
+    ],
+)
+def test_number_pattern_run_fixed_functions_keep_match_set(predicate: str, work_steps: WorkSteps) -> None:
+    numbered = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            f'<xsl:number level="any" count="item[{predicate}]"/>,</xsl:for-each></xsl:template>'
+        )
+    )
+    control = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            '<xsl:value-of select="position()"/>,</xsl:for-each></xsl:template>'
+        )
+    )
+    source = parse_xml(f"<r>{'<item/>' * 200}</r>")
+    work_steps.assert_within(partial(numbered, source), partial(control, source), factor=20)
+    assert numbered(source) == control(source) == f"{','.join(str(index) for index in range(1, 201))},"
+
+
+@pytest.mark.parametrize(
     ("attributes", "level", "expected"),
     [
         pytest.param('count="i[@k=current()/@k]"', "any", "1,1,2,2,", id="count"),
