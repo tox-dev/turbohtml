@@ -4,7 +4,7 @@
    inline-<script> path adds its own fallback so a single bad script cannot break
    document serialization; the standalone minify_js() surfaces the error. */
 
-#if defined(JM_STANDALONE) && defined(__linux__) && !defined(_GNU_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE 1
 #endif
 

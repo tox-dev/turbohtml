@@ -20,11 +20,11 @@
    sibling scopes reuse slots), then the shortest names go to the slots whose bindings
    are referenced most -- the frequency ordering esbuild/terser/swc use. */
 
-#include "core/work_steps.h"
-#if defined(JM_STANDALONE) && defined(__linux__) && !defined(_GNU_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE 1
 #endif
 
+#include "core/work_steps.h"
 #include "js/internal.h"
 #include "core/stack.h"
 
