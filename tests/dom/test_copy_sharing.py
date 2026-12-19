@@ -24,6 +24,14 @@ _SHEET: Final[str] = (
 )
 
 
+def test_reopened_links_bound_attribute_copies() -> None:
+    page: Final[Document] = parse('<p><a href="x" title="' + "x" * 60_000 + '">' + "<p>x" * 3_000)
+    links: Final[list[Element]] = page.find_all("a")
+    assert len(links) == 3_001
+    assert links[0].attrs["href"] == "x"
+    assert sum("href" in link.attrs for link in links) < 100
+
+
 def _found(root: Node, tag: str) -> Element:
     node = root.find(tag)
     assert node is not None, tag
