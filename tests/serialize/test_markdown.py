@@ -3803,6 +3803,20 @@ def test_strip_heading_unwraps_to_prose() -> None:
     assert out == "Heading\n\nBody text."
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<ul><li>item<div><pre>&lt;b&gt;</pre></div></li></ul>", id="tight-list"),
+        pytest.param("<p>text</p><div><pre>&lt;b&gt;</pre></div>", id="paragraph"),
+    ],
+)
+def test_converter_fences_indented_code(html: str) -> None:
+    options = Markdown(code=Markdown.Code(block_style="indented"), converters={"div": lambda _element, text: text})
+    markdown = parse(html).to_markdown(options)
+    assert "```" in markdown
+    assert "<pre><code>&lt;b&gt;\n</code></pre>" in MarkdownIt("commonmark").render(markdown)
+
+
 def test_convert_block_drops_outer_block() -> None:
     out = parse("<blockquote><p>kept</p></blockquote>").to_markdown(Markdown(convert=["p"]))
     assert out == "kept"
