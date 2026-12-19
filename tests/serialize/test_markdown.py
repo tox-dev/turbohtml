@@ -6223,7 +6223,15 @@ def test_deep_xml_inside_html_quote() -> None:
     assert page.to_markdown() == "> x"
 
 
-@pytest.mark.parametrize("name", [pytest.param("x_y", id="underscore"), pytest.param("x:y", id="colon"), pytest.param("o:p", id="office"), pytest.param("café", id="accent")])
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("x_y", id="underscore"),
+        pytest.param("x:y", id="colon"),
+        pytest.param("o:p", id="office"),
+        pytest.param("café", id="accent"),
+    ],
+)
 def test_cell_unwraps_non_commonmark_tag(name: str) -> None:
     page = parse(
         f'<table><tr><td><ul><li><{name} title="`">note</{name}></li></ul><code>&lt;b&gt;</code></td></tr></table>'
@@ -6237,3 +6245,15 @@ def test_cell_unwraps_edited_tag_starting_with_non_ascii_letter() -> None:
     page = parse("<table><tr><td><ul><li></li></ul></td></tr></table>")
     page.select("li")[0].append(Element("é1", children=[Text("word")]))
     assert "<li>word</li>" in page.to_markdown()
+
+
+@pytest.mark.parametrize(
+    ("html", "options"),
+    [
+        pytest.param("<span><div>x</div></span><pre>&lt;i&gt;</pre>", Markdown(strip=["div"]), id="strip"),
+        pytest.param("<span><div>x</div></span><pre>&lt;i&gt;</pre>", Markdown(convert=["pre"]), id="convert"),
+        pytest.param('<ul><li><input type="checkbox"><br><pre>&lt;i&gt;</pre></li></ul>', Markdown(), id="checkbox"),
+    ],
+)
+def test_code_fence_starts_on_a_fresh_line(html: str, options: Markdown) -> None:
+    assert "<pre><code>&lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(parse(html).to_markdown(options))

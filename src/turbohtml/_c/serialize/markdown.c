@@ -5347,6 +5347,11 @@ static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_le
     if (end > 0 && text[end - 1] == '\n') {
         end--;
     }
+    /* A stripped wrapper or task checkbox can leave text on a line reserved for a block. */
+    if (ctx->line_has_content) {
+        ctx->started = 1;
+        ctx->suppress_break = 0;
+    }
     /* the text is written unescaped, so it takes the four-space style only where a reader takes that as code */
     int indented = !ctx->converting && opt->code_mark_open == NULL && opt->code_block_style == TH_MD_CODE_INDENTED &&
                    md_code_can_indent(ctx, text, end);
