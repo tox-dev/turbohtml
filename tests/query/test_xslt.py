@@ -168,6 +168,12 @@ def test_transform_new_default_namespace_ignores_other_attributes() -> None:
     assert '<child xmlns="urn:child"/>' in _run("<r/>", body, method="xml")
 
 
+def test_transform_copy_default_namespace_after_many_attributes() -> None:
+    attributes = " ".join(f'a{index}="{index}"' for index in range(12))
+    body = f'<xsl:template match="/"><out {attributes}><xsl:copy-of select="/*"/></out></xsl:template>'
+    assert '<r xmlns="urn:source"/>' in _run('<r xmlns="urn:source"/>', body, method="xml")
+
+
 def test_transform_apply_templates_select_expression() -> None:
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="//item"/></xsl:template>'
