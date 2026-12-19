@@ -10013,3 +10013,10 @@ def test_number_any_on_detached_fragment_root() -> None:
     fragment.extract()
     body = '<xsl:template match="/"><xsl:for-each select="//li"><xsl:number level="any"/></xsl:for-each></xsl:template>'
     assert Transform(_sheet(body))(fragment) == "12"
+
+
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_copy_foreign_style(tag: str) -> None:
+    page = turbohtml.parse(f"<{tag}><style>a &lt; b &lt;/style&gt;</style></{tag}>")
+    body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
+    assert "<style>a &lt; b &lt;/style&gt;</style>" in Transform(_sheet(body, method="html"))(page)

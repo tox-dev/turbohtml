@@ -3951,6 +3951,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
+        element->ns = node->ns;
         th_node_append_child(out_parent, element);
         if (number_has_namespaces(eng)) {
             if (copy_namespaces(eng, out_parent, element, node, 0) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
