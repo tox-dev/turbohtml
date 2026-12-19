@@ -3472,6 +3472,25 @@ def test_encode_preserves_yen_in_other_codecs() -> None:
     assert parse_fragment("¥").encode("latin-1", inner=True) == b"\xa5"
 
 
+def test_encode_keeps_distinct_single_byte_mappings(register_codec: Callable[[str, codecs.CodecInfo], None]) -> None:
+    table = {ord("¥"): 0xA5, ord("‾"): 0xAF}
+
+    def encode(text: str, errors: str = "strict") -> tuple[bytes, int]:
+        return codecs.charmap_encode(text, errors, table)
+
+    register_codec("turbohtml_roman", codecs.CodecInfo(encode, codecs.lookup("latin-1").decode))
+    assert parse_fragment("¥‾").encode("turbohtml_roman", inner=True) == b"\xa5\xaf"
+
+
+def test_encode_reports_nonbytes_codec_output(register_codec: Callable[[str, codecs.CodecInfo], None]) -> None:
+    def encode(text: str, errors: str = "strict") -> tuple[memoryview, int]:
+        return memoryview(text.encode("shift_jis", errors)), len(text)
+
+    register_codec("turbohtml_view", cast("codecs.CodecInfo", (encode, codecs.lookup("shift_jis").decode, None, None)))
+    with pytest.raises(TypeError, match="memoryview"):
+        parse_fragment("¥").encode("turbohtml_view", inner=True)
+
+
 def test_encode_iso_2022_jp_round_trips_without_a_shift_code() -> None:
     doc: Final[Document] = parse("<p>日本語</p><p>tail</p>")
     assert parse(doc.encode("iso-2022-jp"), encoding="iso-2022-jp").serialize() == doc.serialize()
