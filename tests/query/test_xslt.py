@@ -162,7 +162,8 @@ def test_transform_apply_templates_from_namespace_has_no_children() -> None:
 
 def test_transform_new_default_namespace_ignores_other_attributes() -> None:
     body = (
-        '<xsl:template match="/"><out style="x"><xsl:element name="child" namespace="urn:child"/></out></xsl:template>'
+        '<xsl:template match="/"><out a="x" style="x">'
+        '<xsl:element name="child" namespace="urn:child"/></out></xsl:template>'
     )
     assert '<child xmlns="urn:child"/>' in _run("<r/>", body, method="xml")
 

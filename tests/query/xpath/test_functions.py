@@ -1808,6 +1808,11 @@ def _reversed(_context: SimpleNamespace, nodes: list[Element]) -> list[Element]:
     return nodes[::-1]
 
 
+def test_unordered_comment_members_do_not_charge_subtrees() -> None:
+    document = parse_xml("<r><a><!--x--></a><a>y</a></r>")
+    assert document.xpath("str:concat(reversed(//a | //comment()))", extensions={(None, "reversed"): _reversed}) == "yx"
+
+
 def _rotated(_context: SimpleNamespace, nodes: list[Element]) -> list[Element]:
     return [*nodes[1:], nodes[0]]
 

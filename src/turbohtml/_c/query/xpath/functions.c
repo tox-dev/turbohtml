@@ -1058,7 +1058,7 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
         if (!repeats) {
             continue;
         }
-        if (item.attr == -1 && item.node->type != TH_NODE_TEXT && item.node->type != TH_NODE_COMMENT) {
+        if (item.node->type != TH_NODE_TEXT && item.node->type != TH_NODE_COMMENT) {
             for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
                 TH_WORK_STEP();
                 if (ctx->root->nested_walked == XP_GATHER_ALLOWANCE) {
@@ -2527,7 +2527,7 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             if (held_cache == NULL) {
                 held_cache = xp_regex_cache(ctx);
             }
-            int charge =
+            int charge =                                                         /* GCOVR_EXCL_LINE: declaration */
                 held_cache == NULL ? -1 : xr_charge_held(held_cache, footprint); /* GCOVR_EXCL_BR_LINE: alloc */
             if (charge < 0) {
                 xp_result_free(&args[filled]);
