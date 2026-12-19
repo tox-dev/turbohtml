@@ -427,7 +427,8 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
                 if (!node_owned_by(candidate, handle)) {
                     break;
                 }
-                sel_ctx ctx = {compiled->tree,      candidate->node, compiled->quirks,   NULL, NULL, NULL, memo,
+                sel_ctx ctx = {compiled->tree,      candidate->node, compiled->quirks,
+                               selector_uses_has_memo(compiled) ? &sibling_memo.table : NULL, NULL, NULL, memo,
                                &sibling_memo.table, &positions,      &sibling_memo.table};
                 int matched = selector_matches_c(candidate->node, compiled, &ctx);
                 results[index] = (unsigned char)matched;
@@ -2706,16 +2707,17 @@ retry:;
             *found = closest_sharing_dir(scope, compiled);
         } else {
             /* each ancestor's test reads the long values above it again */
-            sel_memo values = {0};
+            sel_sibling_memo memo = {0};
+            sel_ctx ctx = {compiled->tree, scope, compiled->quirks,
+                           selector_uses_has_memo(compiled) ? &memo.table : NULL, NULL, NULL, &memo, &memo.table,
+                           NULL, &memo.table};
             for (th_node *node = scope; node != NULL; node = node->parent) {
-                if (node->type == TH_NODE_ELEMENT && selector_matches(node, compiled, scope, &values)) {
+                if (node->type == TH_NODE_ELEMENT && selector_matches_c(node, compiled, &ctx)) {
                     *found = node;
                     break;
                 }
             }
-            if (values.slots != NULL) {
-                sel_memo_free(&values);
-            }
+            sel_memo_free(&memo.table);
         }
         sel_deep_leave(&deep);
     }
@@ -2839,7 +2841,8 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     sel_nth_memo nth_memo = {0};
     sel_position_memo position_memo = {0};
     /* the selector compares no node with the scope */
-    sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, &nth_memo, NULL, &memo, &memo.table,
+    sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks,
+                   selector_uses_has_memo(compiled) ? &memo.table : NULL, &nth_memo, NULL, &memo, &memo.table,
                    &position_memo,
                    &memo.table};
     int memo_after = tag == TH_TAG_UNKNOWN ? 0 : CLOSEST_MEMO_MIN_RUN;
@@ -2936,14 +2939,17 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     sel_nth_memo nth_memo = {0};
     sel_position_memo position_memo = {0};
     /* the climbs of both kinds and the starts read the same values, whose answers hold under any scope */
-    sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks, NULL, &nth_memo, NULL, &memo, &memo.table,
+    sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks,
+                     selector_uses_has_memo(compiled) ? &memo.table : NULL, &nth_memo, NULL, &memo, &memo.table,
                      &position_memo,
                      &memo.table};
     th_node_map known_other = {0};
     sel_sibling_memo memo_other = {0};
-    sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL, &nth_memo, NULL, &memo_other,
+    sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks,
+                           selector_uses_has_memo(compiled_other) ? &memo.table : NULL, &nth_memo, NULL, &memo_other,
                            &memo.table, &position_memo, &memo.table};
-    sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, &nth_memo, NULL, NULL, &memo.table, &position_memo,
+    sel_ctx own = {compiled->tree, NULL, compiled->quirks,
+                   selector_uses_has_memo(compiled) ? &memo.table : NULL, &nth_memo, NULL, NULL, &memo.table, &position_memo,
                    &memo.table};
     th_node_map emitted = {0};
     int memo_after = 0;

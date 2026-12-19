@@ -3135,3 +3135,29 @@ def test_query_closest_nth_child_reuses_positions(work_steps: WorkSteps) -> None
         ),
         (250, 1000),
     )
+
+
+def test_query_closest_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"{'<div>' * size}<span class=title></span>{'</div>' * size}").select("div")).closest,
+            "div:has(.title)",
+        ),
+        (100, 400),
+    )
+
+
+def test_query_filter_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"{'<div>' * size}<span class=title></span>{'</div>' * size}").select("div")).filter,
+            "div:has(.title)",
+        ),
+        (100, 400),
+    )
+
+
+def test_query_has_returns_matching_ancestors() -> None:
+    document = parse("<div id=outer><div id=inner><span class=title></span></div></div>")
+    assert [node.attrs["id"] for node in Query(document.select("div")).filter("div:has(.title)")] == ["outer", "inner"]
+    assert [node.attrs["id"] for node in Query(document.select("div")).closest("div:has(.title)")] == ["outer", "inner"]
