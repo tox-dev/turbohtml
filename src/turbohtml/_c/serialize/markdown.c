@@ -3021,8 +3021,13 @@ static inline int md_br_scan(md_ctx *ctx, th_node *node, th_node *link, th_node 
     for (;;) {
         TH_WORK_STEP();
         (*steps)++;
-        if (cursor == target && link == target_link && next == cursor->next_sibling) {
-            return -1; /* at target or stepped over it, not into it */
+        if (cursor == target && next == cursor->next_sibling) {
+            /* The renderer can omit a cloned link that the scan entered. At its last child both
+               scans leave the link immediately, before the next block can distinguish them. */
+            if (link == target_link || (target_link == NULL && next == NULL && link == cursor->parent)) {
+                return -1;
+            }
+            return 0;
         }
         while (next == NULL) {
             cursor = cursor->parent;
