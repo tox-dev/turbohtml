@@ -2509,8 +2509,8 @@ static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, in
         cost += (uint64_t)name_len + (uint64_t)element->attrs[index].value_len;
     }
     int first = element->attr_values_shared ? th_clone_seen_add(&s->clone_seen, th_node_values_seq(element)) : 1;
-    if (first < 0) {
-        return -1;
+    if (first < 0) { /* GCOVR_EXCL_BR_LINE: clone-set allocation failure */
+        return -1;   /* GCOVR_EXCL_LINE */
     }
     if (first) {
         s->clone_credit += cost;
