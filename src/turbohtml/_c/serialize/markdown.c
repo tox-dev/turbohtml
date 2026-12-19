@@ -2153,6 +2153,21 @@ static void md_collect_code_text(th_tree *tree, th_node *root, sbuf *out, Py_UCS
 
 static void md_add_code_span(md_ctx *ctx, Py_ssize_t start);
 
+static Py_ssize_t md_code_newlines(Py_UCS4 *text, Py_ssize_t len) {
+    Py_ssize_t written = 0;
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (text[index] == '\r') {
+            text[written++] = '\n';
+            if (index + 1 < len && text[index + 1] == '\n') {
+                index++;
+            }
+        } else {
+            text[written++] = text[index];
+        }
+    }
+    return written;
+}
+
 /* Write an element's text as a code span. block marks a code block written inline,
    whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
@@ -2163,7 +2178,7 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         PyMem_Free(content.data); /* GCOVR_EXCL_LINE: allocation-failure path */
         return;                   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    Py_ssize_t len = content.len;
+    Py_ssize_t len = md_code_newlines(content.data, content.len);
     if (block && len > 0 && content.data[len - 1] == '\n') {
         len--;
     }
@@ -5106,7 +5121,7 @@ static th_node *md_pre_code(md_ctx *ctx, th_node *node) {
     return code;
 }
 
-static void md_render_pre_content(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *lang,
+static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *lang,
                                   Py_ssize_t lang_len);
 
 static const Py_UCS4 *md_pre_language(md_ctx *ctx, th_node *node, th_node *code, Py_ssize_t *length) {
@@ -5206,11 +5221,11 @@ static int md_under_blank_line(md_ctx *ctx) {
     return 1;
 }
 
-static void md_render_pre_content(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *lang,
+static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *lang,
                                   Py_ssize_t lang_len) {
     const md_opts *opt = ctx->opt;
     /* drop one trailing newline so the close is not preceded by a blank line */
-    Py_ssize_t end = text_len;
+    Py_ssize_t end = md_code_newlines(text, text_len);
     if (end > 0 && text[end - 1] == '\n') {
         end--;
     }
