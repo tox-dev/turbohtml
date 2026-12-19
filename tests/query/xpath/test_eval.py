@@ -4407,3 +4407,69 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_nested_existence_path_shares_sibling_walks(work_steps: WorkSteps) -> None:
+    expression = "//div[.//h2/following-sibling::table]"
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse(f"{'<div>' * size}{'<h2></h2>' * (size * 10)}").xpath, expression)
+
+    assert build(100)() == []
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_self_step_from_attribute_keeps_attribute_context() -> None:
+    document = parse_xml('<r a="x"><child/></r>')
+    assert document.xpath("//@a[.//child]") == []
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean($nodes/ancestor::main)", True, id="ancestor"),
+        pytest.param("boolean($nodes/following::i)", True, id="following"),
+        pytest.param("boolean($nodes/preceding::i)", True, id="preceding"),
+        pytest.param("boolean($nodes/ancestor::missing)", False, id="ancestor-missing"),
+        pytest.param("boolean($nodes/following::missing)", False, id="following-missing"),
+        pytest.param("boolean($nodes/preceding::missing)", False, id="preceding-missing"),
+    ],
+)
+def test_xpath_multi_context_axis_existence(expression: str, *, expected: bool) -> None:
+    root = parse_xml("<main><i/><i/><i/></main>")
+    assert root.xpath(expression, nodes=root.select("i")) is expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean(//i[1]/@id/descendant-or-self::node())", True, id="attribute-self"),
+        pytest.param("boolean(//i[1]/@id/descendant-or-self::*)", False, id="attribute-no-descendants"),
+        pytest.param("boolean(//i[1]/@id/ancestor-or-self::node())", True, id="attribute-self-ancestor"),
+        pytest.param("boolean(//i[1]/@id/ancestor-or-self::*)", True, id="attribute-owner-ancestor"),
+        pytest.param("boolean(//i[1]/@id/ancestor::*)", True, id="attribute-ancestor"),
+        pytest.param("boolean(//i[1]/descendant-or-self::*)", True, id="element-self"),
+        pytest.param("boolean(//i[3]/preceding-sibling::i)", True, id="preceding-sibling"),
+        pytest.param("boolean(//i[3]/preceding-sibling::missing)", False, id="preceding-sibling-missing"),
+    ],
+)
+def test_xpath_first_step_existence(expression: str, *, expected: bool) -> None:
+    root: Final[Document] = parse('<main><i id="a"></i><i id="b"></i><i id="c"></i></main>')
+    assert root.xpath(expression) is expected
+
+
+@pytest.mark.parametrize(
+    ("axis", "expected"),
+    [
+        pytest.param("ancestor::a", True, id="ancestor"),
+        pytest.param("ancestor-or-self::node()", True, id="ancestor-or-self"),
+        pytest.param("descendant-or-self::node()", True, id="descendant-or-self"),
+        pytest.param("following::c", True, id="following-child"),
+        pytest.param("preceding::b", True, id="preceding"),
+        pytest.param("child::node()", False, id="child"),
+        pytest.param("following-sibling::node()", False, id="following-sibling"),
+    ],
+)
+def test_attribute_owned_axis_in_boolean_path(axis: str, *, expected: bool) -> None:
+    document = parse_xml('<r><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"boolean(/r/a/@x/{axis})") is expected
