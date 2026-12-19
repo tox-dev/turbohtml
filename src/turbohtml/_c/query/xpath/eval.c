@@ -1607,6 +1607,7 @@ struct xp_steps {
 };
 
 struct xp_index {
+    xp_index *next;
     struct th_node *root;
     Py_ssize_t size;
     struct th_node **nodes; /* in document order */
@@ -4813,21 +4814,30 @@ static xp_index *index_build(struct th_node *root) {
     return index;
 }
 
-/* The index of the evaluation's tree, built on first use. A variable cannot bring in a node of another tree (the
-   context and its variables share one tree), so every walk of the evaluation reads the same tree. */
-static int index_for(xp_ctx *ctx, struct th_node *root, xp_index **out) {
+/* The index of the tree holding start, built on first use. */
+static int index_for(xp_ctx *ctx, struct th_node *start, xp_index **out) {
     xp_caches *caches = caches_get(ctx->caches);
     if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    if (caches->index == NULL) {
-        caches->index = index_build(root);
-        if (caches->index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;               /* GCOVR_EXCL_LINE */
+    struct th_node *root = start;
+    while (root->parent != NULL) {
+        root = root->parent;
+    }
+    for (xp_index *index = caches->index; index != NULL; index = index->next) {
+        if (index->root == root) {
+            *out = index;
+            return 0;
         }
     }
-    *out = caches->index;
+    xp_index *index = index_build(root);
+    if (index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    index->next = caches->index;
+    caches->index = index;
+    *out = index;
     return 0;
 }
 
@@ -5081,9 +5091,13 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
         return rc;
     }
     xp_index *index = NULL;
-    rc = index_for(ctx, tree_root(ctx), &index);
+    rc = index_for(ctx, start, &index);
     if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
         return rc; /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t self = index_number(index, start);
+    if (self < 0) {
+        return 1;
     }
     xp_steps *steps = NULL;
     rc = steps_for(index, plan, (int32_t)(plan->base >> 3), &steps);
@@ -5091,7 +5105,6 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
         return rc;
     }
     const xn *step = plan->step;
-    Py_ssize_t self = index_number(index, start);
     Py_ssize_t number = -1;
     Py_ssize_t total = 0;
     picked->node = NULL;
@@ -5199,11 +5212,16 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
 }
 
 /* The exists result of an index-answered path, as walk_exists gives it. */
+static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out);
+
 static int index_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssize_t target, xp_nodeset *out) {
     walk_plan plan;
     xp_item picked;
     Py_ssize_t total = 0;
     int rc = index_select(prog, path_idx, ctx, target, &plan, &picked, &total);
+    if (rc == 1) {
+        return walk_exists(prog, path_idx, ctx, out);
+    }
     if (rc < 0 || picked.node == NULL) {
         return rc;
     }
@@ -5300,12 +5318,16 @@ int xp_count_walk(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssiz
         if (index_rc < 0) {
             return index_rc;
         }
-        int holds = picked.node != NULL ? walk_tail_holds(&selected, picked) : 0;
-        if (holds < 0) {
-            return holds;
+        if (index_rc == 1) {
+            route = XP_ROUTE_WALK;
+        } else {
+            int holds = picked.node != NULL ? walk_tail_holds(&selected, picked) : 0;
+            if (holds < 0) {
+                return holds;
+            }
+            *count = target == XP_POSITION_ANY ? total : holds;
+            return 1;
         }
-        *count = target == XP_POSITION_ANY ? total : holds;
-        return 1;
     }
     if (route != XP_ROUTE_WALK) {
         return 0;
@@ -6031,7 +6053,11 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     PyMem_Free(caches->roots.entries);
     PyMem_Free(caches->walks.entries);
     xp_lang_memo_free(caches->langs);
-    xp_index_free(caches->index);
+    for (xp_index *index = caches->index; index != NULL;) {
+        xp_index *next = index->next;
+        xp_index_free(index);
+        index = next;
+    }
     PyMem_Free(caches);
 }
 
