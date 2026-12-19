@@ -2094,6 +2094,14 @@ int xr_charge_growth(xr_cache *cache, Py_ssize_t length, Py_ssize_t copies) {
     return 0;
 }
 
+int xr_charge_held(xr_cache *cache, Py_ssize_t length) {
+    if (length > XR_MAX_GROWTH - cache->held) {
+        return xr_overgrown();
+    }
+    cache->held += length;
+    return 0;
+}
+
 /* Grow the buffer for len more characters, never past its limit. Out of line, so the appends of a replace stay small
    enough to inline where they are used. */
 static TH_NOINLINE int xr_buffer_grow(xr_buffer *buffer, Py_ssize_t len) {

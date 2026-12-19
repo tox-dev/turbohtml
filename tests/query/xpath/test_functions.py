@@ -2701,7 +2701,7 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
 
 def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> None:
     tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
-    members = "replace(str:padding(100000, 'a'), 'a', str:padding(166, 'k'))"
+    members = "replace(str:padding(100000, 'a'), 'a', str:padding(83, 'k'))"
     expression = f"count(//p[matches('', concat('[', {members}, ']', position()))])"
     with _forbid_python_re(mocker):
         tracing.start()
@@ -2717,6 +2717,24 @@ def test_regex_compilation_uses_evaluation_step_budget() -> None:
     pattern = "(?:a" + "(?:)" * 2000 + "){600000}"
     with pytest.raises(ValueError, match="matching steps"):
         turbohtml.parse("<p>a</p>").xpath("//p[matches(., $search)]", search=pattern)
+
+
+@pytest.mark.parametrize(
+    ("markup", "argument", "count"),
+    [
+        ("<p>" * 4000, "//*", 1100),
+        ("<p>" + "x" * 100000, "string(/)", 200),
+    ],
+)
+def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: str, count: int) -> None:
+    expression = "concat(" + ",".join([argument] * count) + ")"
+    with pytest.raises(ValueError, match="64 MiB"):
+        turbohtml.parse(markup).xpath(expression)
+
+
+def test_xpath_concat_many_short_arguments() -> None:
+    expression = "concat(" + ",".join(["'x'"] * 15000) + ")"
+    assert len(turbohtml.parse("").xpath(expression)) == 15000
 
 
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
@@ -2991,16 +3009,16 @@ def test_growth_past_the_allowance_raises(markup: str, expression: str) -> None:
             16_700_000.0,
             id="exslt-regex",
         ),
-        pytest.param(
-            "",
-            f"string-length(concat({', '.join([_PADDING] * 169)}))",
-            16_731_000.0,
-            id="padding",
-        ),
     ],
 )
 def test_growth_within_the_allowance(markup: str, expression: str, expected: float) -> None:
     assert parse_xml(f"<r>{markup}</r>").xpath(expression) == expected
+
+
+def test_concat_counts_copied_padding_against_growth_allowance() -> None:
+    expression = f"string-length(concat({', '.join([_PADDING] * 169)}))"
+    with pytest.raises(ValueError, match="64 MiB"):
+        parse_xml("<r/>").xpath(expression)
 
 
 @pytest.mark.parametrize(

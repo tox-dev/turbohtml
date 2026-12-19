@@ -1673,6 +1673,7 @@ struct xp_caches {
     walk_map walks;
     size_t memo_bytes;
     size_t overlap_spent;
+    Py_ssize_t gather_repeated;
     xp_index *index;
     int counted_descendants;
 };
@@ -1685,6 +1686,26 @@ static xp_caches *caches_get(xp_caches **caches) {
         }
     }
     return *caches;
+}
+
+Py_ssize_t xp_gather_spent(xp_ctx *ctx) {
+    return *ctx->caches == NULL ? 0 : (*ctx->caches)->gather_repeated;
+}
+
+int xp_gather_add(xp_ctx *ctx, Py_ssize_t length) {
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    caches->gather_repeated += length;
+    return 0;
+}
+
+void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent) {
+    if (*ctx->caches != NULL) {
+        (*ctx->caches)->gather_repeated = spent;
+    }
 }
 
 xr_cache *xp_regex_cache(xp_ctx *ctx) {
