@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from work_steps import WorkSteps
+
 import pytest
 
 from turbohtml import Article, Document, Element, Text, parse, parse_fragment
@@ -717,3 +719,21 @@ def test_many_link_only_candidates_have_no_main_content() -> None:
         "</main>"
     )
     assert document.main_content() is None
+
+
+def test_nested_pre_text_counted_once(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda n: parse(f"{'<pre>' * n}<p><a>{'<p>x' * n}").main_content, (80, 320))
+
+
+def test_nested_pre_scores_include_descendant_commas() -> None:
+    page = parse(f"<article><pre><pre>{_PROSE}</pre></pre></article><div><p>{_SHORT_PROSE}</p></div>")
+    assert page.main_text() == _PROSE
+
+
+def test_unlikely_paragraph_does_not_contribute_to_parent() -> None:
+    assert parse(f'<div><p class="comment">{_PROSE}</p></div>').main_content() is None
+
+
+def test_paragraph_with_fragment_parent() -> None:
+    fragment = parse(f"<template><p>{_PROSE}</p></template>").select("template")[0].children[0]
+    assert fragment.main_content() is None
