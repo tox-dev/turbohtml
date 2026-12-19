@@ -4432,6 +4432,21 @@ def test_positional_prefix_value_read_keeps_axis_order(predicate: str, expected:
     assert tags(document.xpath(f"//f/preceding-sibling::*[{predicate}]")) == expected
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("preceding-sibling::*[position() <= 0]", [], id="zero-bound"),
+        pytest.param("preceding-sibling::*[3 >= position()]", ["a", "b", "c"], id="reversed-bound"),
+        pytest.param(f"preceding-sibling::*[position() < {'9' * 400}]", ["a", "b", "c"], id="infinite-bound"),
+        pytest.param("preceding-sibling::*[position() < 3][@k]", ["c"], id="trailing-predicate"),
+        pytest.param("ancestor-or-self::*[position() <= 2]", ["r", "d"], id="ancestor-or-self"),
+    ],
+)
+def test_relative_axis_positional_prefix(expression: str, expected: list[str]) -> None:
+    context = parse_xml('<r><a k="1"/><b/><c k="1"/><d/></r>').select("d")[0]
+    assert tags(context.xpath(expression)) == expected
+
+
 def test_nested_predicates_pair_live_frames_in_linear_time(work_steps: WorkSteps) -> None:
     document: Final[Document] = parse("<li>" * 200)
 
