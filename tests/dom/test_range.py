@@ -1649,3 +1649,18 @@ def test_live_parent_boundaries_during_deep_removals_scale_linearly(work_steps: 
         return partial(span.surround_contents, Element("m"))
 
     work_steps.assert_linear(build, (500, 2000))
+
+
+def test_live_boundary_follows_reverse_insertions_in_linear_steps(work_steps: WorkSteps) -> None:
+    def insert(parent: Element, kids: list[Node]) -> int:
+        boundary = Range(parent, len(kids))
+        for child in reversed(kids):
+            child.insert_before(Element("b"))
+        return boundary.start_offset
+
+    def build(count: int) -> Callable[[], int]:
+        parent = _found(parse_xml(f"<r>{'<s/>' * count}</r>"), "r")
+        return partial(insert, parent, list(parent.children))
+
+    work_steps.assert_linear(build, (300, 1200))
+    assert build(10)() == 20

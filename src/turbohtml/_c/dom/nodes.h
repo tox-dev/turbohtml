@@ -121,10 +121,11 @@ typedef struct {
         th_node *parent;
         th_node *child;
         Py_ssize_t index;
-    } sibling_cursors[4];
+    } sibling_cursors[4], live_cursors[4];
     uint64_t sibling_cursor_version;
     uint64_t sibling_cursor_unlinks;
     unsigned sibling_cursor_next;
+    unsigned live_cursor_next;
     node_binding_slot *bindings;
     node_binding_slot inline_bindings[16];
     uint16_t binding_capacity;
