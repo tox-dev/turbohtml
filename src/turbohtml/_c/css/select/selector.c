@@ -3949,12 +3949,8 @@ static sel_deep_run *sel_deep_run_find(const sel_deep_memo *table, const void *k
 }
 
 /* The record of key over the children of parent, added when missing with nothing known yet, or NULL when the table
-   could not keep it. rising picks the bounds of a backward walk. */
-static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, const th_node *parent, int rising) {
-    sel_deep_run *run = sel_deep_run_find(table, key, parent);
-    if (run != NULL) {
-        return run;
-    }
+   could not keep it. */
+static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, const th_node *parent) {
     if ((table->runs == NULL || (table->runs_count + 1) * 4 > (table->runs_mask + 1) * 3) &&
         !sel_deep_run_grow(table)) {
         return NULL;
@@ -3963,8 +3959,8 @@ static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, cons
     while (table->runs[index].key != NULL) {
         index = (index + 1) & table->runs_mask;
     }
-    run = &table->runs[index];
-    *run = (sel_deep_run){key, parent, rising ? 0 : SEL_DEEP_RUN_END, rising ? SEL_DEEP_RUN_END : 0};
+    sel_deep_run *run = &table->runs[index];
+    *run = (sel_deep_run){key, parent, 0, SEL_DEEP_RUN_END};
     table->runs_count++;
     return run;
 }
@@ -4343,15 +4339,14 @@ static int sel_deep_position(const th_node *node, const sel_ctx *ctx, sel_deep_m
 /* The record a walk of key over the children of parent stops on once it has passed *from siblings: an existing one,
    or a new one past the table's threshold (SEL_DEEP_RUN_MIN, raised past limit). NULL while the walk has to go on to
    that threshold (raising *from) or when the table cannot keep one. */
-static sel_deep_run *sel_deep_run_take(sel_deep_memo *table, const void *key, const th_node *parent, int rising,
-                                       int *from) {
+static sel_deep_run *sel_deep_run_take(sel_deep_memo *table, const void *key, const th_node *parent, int *from) {
     if (table == NULL) { /* GCOVR_EXCL_BR_LINE: NULL only on allocation failure */
         return NULL;     /* GCOVR_EXCL_LINE: allocation failure */
     }
     sel_deep_run *run = sel_deep_run_find(table, key, parent);
     const int keep_from = SEL_DEEP_RUN_MIN << table->runs_doubled;
     if (run != NULL || *from >= keep_from) {
-        return run != NULL ? run : sel_deep_run_of(table, key, parent, rising);
+        return run != NULL ? run : sel_deep_run_of(table, key, parent);
     }
     *from = keep_from;
     return NULL;
@@ -4382,7 +4377,7 @@ static enum sel_status sel_deep_siblings(th_node *node, const sel_complex *compl
         TH_WORK_STEP();
         if (walked == from) {
             const sel_deep_run *run = sel_deep_run_take(sel_deep_sibling_table(complex, index, anchor, ctx, memo),
-                                                        target, node->parent, 1, &from);
+                                                        target, node->parent, &from);
             position = run != NULL ? sel_deep_position(prev, ctx, memo) : 0;
             if (position != 0) {
                 subject = position + walked + 1;
@@ -4660,8 +4655,8 @@ static int sel_deep_has_from(th_node *first, const sel_complex *rel, int index, 
             break;
         }
     }
-    if (found < 0) {
-        return found;
+    if (found < 0) {  /* GCOVR_EXCL_BR_LINE: requires the 256 MiB memo limit or allocation failure */
+        return found; /* GCOVR_EXCL_LINE: resource-limit path */
     }
     for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling)) {
         sel_deep_put(memo, key, sibling, found);
