@@ -4138,3 +4138,10 @@ def test_custom_names_opened_after_the_counts_are_built_grow_the_table() -> None
 def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     source = f"<b>{'</q>' * 100}</b></x-after>"
     assert rewrite(source, elements=[("p", _mark)]) == source
+
+
+def test_replacing_nonbreaking_space_in_head_keeps_ignored_frameset_out() -> None:
+    page = "<!doctype html><html><head><title>t</title>\n&nbsp;\n<frameset onload=f()></frameset>"
+    assert rewrite(page, text=lambda text: text.set_text(text.text.replace("\xa0", " "))) == (
+        "<!doctype html><html><head><title>t</title>\n \n"
+    )
