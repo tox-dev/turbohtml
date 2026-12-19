@@ -589,6 +589,7 @@ int th_node_equals(th_tree *left_tree, th_node *left, th_tree *right_tree, th_no
 /* DOM normalize over a subtree: merge each run of adjacent Text children into one node and drop empty Text nodes.
    Returns 0, or -1 on allocation failure. */
 int th_node_normalize(th_tree *tree, th_node *root);
+int th_node_merge_next_text(th_tree *tree, th_node *first);
 
 /* Parse an HTML fragment as if set as the innerHTML of the given context element
    (e.g. "td", or "svg path"). The returned tree serializes the context root's

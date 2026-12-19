@@ -372,6 +372,25 @@ static PyObject *view_holder(NodeObject *node) {
     return holder;
 }
 
+TH_NODE_API(static, int, view_drop, (PyObject * self, int unwrap), (self, unwrap), (PyObject * self, int unwrap),
+            (NodeObject *)self, NULL) {
+    NodeObject *owner = (NodeObject *)self;
+    int status;
+    Py_BEGIN_CRITICAL_SECTION(owner->handle);
+    th_node *previous = owner->node->prev_sibling;
+    th_node *last = unwrap ? owner->node->last_child : NULL;
+    status = view_discard(unwrap ? node_unwrap(self, NULL) : node_extract(self, NULL));
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (status == 0 && (th_node_merge_next_text(tree_of(self), last) < 0 ||
+                        th_node_merge_next_text(tree_of(self), previous) < 0)) {
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        status = -1;      /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    Py_END_CRITICAL_SECTION();
+    return status;
+}
+
 static int view_detach(NodeObject *node, int with_tail, int keep_origin) {
     if (keep_origin && view_remember_origin(node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                       /* GCOVR_EXCL_LINE: allocation failure */
@@ -394,7 +413,7 @@ static int view_detach(NodeObject *node, int with_tail, int keep_origin) {
     /* GCOVR_EXCL_BR_START: the untested arms require allocation failure */
     if (status == 0) {
         /* GCOVR_EXCL_BR_STOP */
-        status = view_discard(node_extract(holder, NULL));
+        status = with_tail ? view_discard(node_extract(holder, NULL)) : view_drop(holder, 0);
     }
     Py_DECREF(holder);
     Py_DECREF(tail);
@@ -581,7 +600,7 @@ static PyObject *view_replace(PyObject *self, PyObject *args) {
 
 static PyObject *view_drop_tag(PyObject *self, PyObject *Py_UNUSED(ignored)) {
     NodeObject *owner = ((ElementView *)self)->node;
-    if (view_check_sibling_parent(owner) < 0 || view_discard(node_unwrap((PyObject *)owner, NULL)) < 0) {
+    if (view_check_sibling_parent(owner) < 0 || view_drop((PyObject *)owner, 1) < 0) {
         return NULL;
     }
     Py_RETURN_NONE;
@@ -1920,8 +1939,6 @@ static PyObject *view_addnext(PyObject *self, PyObject *child) {
 }
 
 static PyObject *view_drop_tree(PyObject *self, PyObject *Py_UNUSED(ignored)) {
-    /* The tail stays in the parent: a copy on every drop would reread the text run after the element each time,
-       which costs quadratic time across repeated drops in one parent. */
     TH_WORK_STEP();
     if (view_detach(((ElementView *)self)->node, 0, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return NULL;                                          /* GCOVR_EXCL_LINE: allocation failure */
