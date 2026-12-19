@@ -197,24 +197,22 @@ PyObject *turbohtml_register_xpath_depth_error(PyObject *module, PyObject *type)
     Py_RETURN_NONE;
 }
 
+typedef struct {
+    sel_nth_memo nth;
+    sel_default_memo defaults;
+    sel_sibling_memo siblings;
+    sel_position_memo positions;
+} selection_memos;
+
 static int append_selected(PyObject *out, module_state *state, PyObject *handle, th_node *origin,
-                           sel_compiled *compiled, Py_ssize_t limit, const sel_simple *single) {
+                           sel_compiled *compiled, Py_ssize_t limit, const sel_simple *single, selection_memos *memos) {
     int error = 0;
-    sel_nth_memo nth_memo = {0};
-    sel_default_memo default_memo = {0};
-    sel_sibling_memo memo = {0};
-    sel_position_memo position_memo = {0};
     HandleObject *handle_obj = (HandleObject *)handle;
-    sel_ctx ctx = {compiled->tree,
-                   origin,
-                   compiled->quirks,
-                   selector_uses_has_memo(compiled) ? &memo.table : NULL,
-                   &nth_memo,
-                   &default_memo,
-                   &memo,
-                   &memo.table,
-                   &position_memo,
-                   &memo.table};
+    sel_ctx ctx = {compiled->tree,    origin,
+                   compiled->quirks,  selector_uses_has_memo(compiled) ? &memos->siblings.table : NULL,
+                   &memos->nth,       &memos->defaults,
+                   &memos->siblings,  &memos->siblings.table,
+                   &memos->positions, &memos->siblings.table};
     if (selector_use_index(handle_obj, origin, compiled)) {
         Py_ssize_t end = indexed_candidates_end(handle_obj, compiled);
         for (Py_ssize_t pos = handle_obj->index_offsets[compiled->subject_atom]; pos < end; pos++) {
@@ -244,10 +242,6 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
             }
         }
     }
-    if (memo.table.slots != NULL) {
-        sel_memo_free(&memo.table);
-    }
-    sel_position_memo_free(&position_memo);
     if (error) { /* GCOVR_EXCL_START: append_wrapped failed to allocate */
         return -1;
     } /* GCOVR_EXCL_STOP */
@@ -285,7 +279,10 @@ retry:;
             Py_SETREF(out, node_wrap_indexed(state, handle, single->tag_atom, limit > 0 ? limit : -1));
             error = out == NULL;
         } else {
-            error = append_selected(out, state, handle, origin, compiled, limit, single);
+            selection_memos memos = {0};
+            error = append_selected(out, state, handle, origin, compiled, limit, single, &memos);
+            sel_memo_free(&memos.siblings.table);
+            sel_position_memo_free(&memos.positions);
         }
         sel_deep_leave(&deep);
     }
@@ -839,19 +836,27 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
                     break;             /* GCOVR_EXCL_LINE */
                 }
                 batches[tree_first].offset = PyList_GET_SIZE(out);
+                selection_memos memos = {0};
+                const int scoped = selector_uses_scope(compiled);
                 for (Py_ssize_t index = 0; index < group_count; index++) {
                     th_node *origin = group[index];
                     /* each root is its own :scope, so each takes a stand-in of its own */
                     sel_deep_query deep;
                     sel_compiled *matcher = sel_deep_enter(compiled, &deep);
-                    int append_error =
-                        append_selected(out, state, anchor->handle, origin, matcher, 0, sel_single_simple(matcher));
+                    int append_error = append_selected(out, state, anchor->handle, origin, matcher, 0,
+                                                       sel_single_simple(matcher), &memos);
                     sel_deep_leave(&deep);
+                    if (scoped) {
+                        sel_memo_free(&memos.siblings.table);
+                        memos.siblings = (sel_sibling_memo){0};
+                    }
                     if (append_error < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                         error = 1;          /* GCOVR_EXCL_LINE */
                         break;              /* GCOVR_EXCL_LINE */
                     }
                 }
+                sel_memo_free(&memos.siblings.table);
+                sel_position_memo_free(&memos.positions);
                 batches[tree_first].size = PyList_GET_SIZE(out) - batches[tree_first].offset;
             }
         }
