@@ -308,7 +308,7 @@ static RNG_NOINLINE Py_ssize_t rng_choice_limit(th_schema *schema) {
    residual holds many nodes that each stay under the choice limit, or merges a wide choice once per place. The nested
    optional places that stay under the choice limit spend up to five units per alternative. */
 #define RNG_EVENT_WORK_PER_LEAF 8
-#define RNG_EVENT_FLOOR (RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF)
+#define RNG_EVENT_FLOOR ((int64_t)RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF)
 #define RNG_VALIDATION_CREDIT (4 * RNG_EVENT_FLOOR)
 #define RNG_VALIDATION_RESERVE 16
 
@@ -1802,7 +1802,7 @@ typedef struct rng_cover {
 } rng_cover;
 
 static size_t rng_cover_slot(const rng_cover *covers, const pattern *content) {
-    size_t slot = (content->seq * UINT32_C(2654435761)) & covers->mask;
+    size_t slot = ((size_t)content->seq * UINT32_C(2654435761)) & covers->mask;
     while (covers->slots[slot] != NULL && covers->slots[slot] != content) {
         slot = (slot + 1) & covers->mask;
     }
