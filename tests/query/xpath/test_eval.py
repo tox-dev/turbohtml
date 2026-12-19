@@ -152,7 +152,7 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
 
 def test_xpath_index_memory_limit() -> None:
     document = parse("<p>" * 5000)
-    expression = "//p[" + " or ".join(["preceding::q"] * 1000) + "]"
+    expression = f"//p[{' or '.join(['preceding::q'] * 1000)}]"
     with pytest.raises(ValueError, match="index memory limit"):
         document.xpath(expression)
 
