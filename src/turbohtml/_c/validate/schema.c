@@ -1736,9 +1736,9 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
             PyErr_SetString(PyExc_ValueError, "RELAX NG content model too ambiguous to validate");
         } else {
             PyErr_Format(PyExc_ValueError,
-                         "schema patterns need more than %d NFA steps on top of %d per character matched to validate "
+                         "schema patterns need more than %d NFA steps beyond the largest match allowance to validate "
                          "this document; lower their repeat counts",
-                         RX_BUDGET_BASE, RX_BUDGET_PER_CHAR);
+                         RX_BUDGET_BASE);
         }
     }
     if (local.stack_exhausted) {

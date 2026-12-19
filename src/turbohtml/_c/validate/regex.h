@@ -1148,6 +1148,7 @@ typedef struct rscratch {
     size_t *visited;
     size_t gen;
     int64_t budget; /* state visits the call may still spend; negative once a match ran out of them */
+    int64_t credit; /* Only the largest single match allowance extends the call budget. */
 } rscratch;
 
 static rscratch *rx_scratch(th_schema *schema) {
@@ -1160,7 +1161,7 @@ static rscratch *rx_scratch(th_schema *schema) {
             return NULL;                                           /* GCOVR_EXCL_LINE */
         }
         memset(visited, 0, states * sizeof(size_t));
-        *scratch = (rscratch){lists, lists + states * 2, visited, 0, RX_BUDGET_BASE};
+        *scratch = (rscratch){lists, lists + states * 2, visited, 0, RX_BUDGET_BASE, 0};
         schema->regex_scratch = scratch;
     }
     return schema->regex_scratch;
@@ -1271,7 +1272,11 @@ static int regex_full_match(th_schema *schema, const Py_UCS4 *text, Py_ssize_t t
     if (scratch->budget < 0) {
         return 0; /* the call already fails, so the rest of the document is not worth matching */
     }
-    scratch->budget += ((int64_t)len + 1) * pattern->share;
+    const int64_t credit = ((int64_t)len + 1) * pattern->share;
+    if (credit > scratch->credit) {
+        scratch->budget += credit - scratch->credit;
+        scratch->credit = credit;
+    }
     rlist current = {scratch->lists, 0};
     rlist next = {scratch->lists + schema->regex_max_states, 0};
     scratch->gen++;
