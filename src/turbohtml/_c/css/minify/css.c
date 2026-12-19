@@ -54,16 +54,16 @@ typedef ptrdiff_t Py_ssize_t;
 static int css_spell_eof(const css_token *last, const css_char *view, Py_ssize_t length, css_buf *spelled);
 static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssize_t length, css_buf *spelled);
 static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline,
-                                    Py_ssize_t *out_len);
+                                    int pass, Py_ssize_t *out_len);
 static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
-                                 Py_ssize_t *out_len);
+                                 int pass, Py_ssize_t *out_len);
 static int css_spells_style_end(const css_char *text, Py_ssize_t len);
 
 /* The allocator-agnostic core: minify a code-point view into a freshly allocated buffer (free with css_free). The
    harness and the CPython binding both call this; it touches no CPython runtime. */
 css_char *th_minify_css_bytes(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
                               Py_ssize_t *out_len) {
-    css_char *minified = css_minify_view(view, length, inline_mode, baseline, out_len);
+    css_char *minified = css_minify_view(view, length, inline_mode, baseline, 0, out_len);
     /* The HTML tokenizer reads the minified result, and a `</style` in it ends the element. The input is no
        substitute: it can spell the sequence where it closes no element, and minifying can join a sequence from
        pieces the input keeps apart. A failed call reports a length shorter than the sequence, so a NULL result is
@@ -96,7 +96,7 @@ static void css_lead_bangs(token_vec *tokens, css_buf *out) {
 }
 
 static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
-                                 Py_ssize_t *out_len) {
+                                 int pass, Py_ssize_t *out_len) {
     /* one flag for the whole call: every buffer and vector below points at it, so a failed allocation anywhere,
        including one whose buffer the caller then drops, fails the call */
     int oom = 0;
@@ -120,13 +120,13 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
          tokens.items[tokens.len - 1].kind == CSS_COMMENT)) {
         css_buf spelled = {NULL, 0, 0, &oom};
         if (css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled)) {
-            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, out_len);
+            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, 0, out_len);
         }
     }
     if (tokens.escaped) {
         css_buf spelled = {NULL, 0, 0, &oom};
         if (css_spell_names(&tokens, view, length, &spelled)) {
-            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, out_len);
+            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, pass, out_len);
         }
         cbuf_free(&spelled);
     }
@@ -223,14 +223,18 @@ static int css_spell_eof(const css_token *last, const css_char *view, Py_ssize_t
 }
 
 static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline,
-                                    Py_ssize_t *out_len) {
+                                    int pass, Py_ssize_t *out_len) {
     css_token_vec_free(tokens);
     if (*spelled->oom) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         cbuf_free(spelled); /* GCOVR_EXCL_LINE */
         *out_len = 1;       /* GCOVR_EXCL_LINE */
         return NULL;        /* GCOVR_EXCL_LINE */
     }
-    css_char *minified = css_minify_view(spelled->data, spelled->len, inline_mode, baseline, out_len);
+    if (pass > 0) {
+        *out_len = spelled->len;
+        return spelled->data;
+    }
+    css_char *minified = css_minify_view(spelled->data, spelled->len, inline_mode, baseline, pass + 1, out_len);
     cbuf_free(spelled);
     return minified;
 }
@@ -358,6 +362,9 @@ static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssi
         if (token->kind == CSS_NUM) {
             prefix = token->text_len;
             name_len = token->unit_len;
+        } else if (token->kind == CSS_URL) {
+            int escaped = 0;
+            name_len = css_scan_ident(token->text, 0, token->text_len, &escaped);
         } else if (token->kind != CSS_IDENT && token->kind != CSS_AT && token->kind != CSS_HASH) {
             continue;
         }
