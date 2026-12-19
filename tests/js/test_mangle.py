@@ -532,6 +532,24 @@ def test_catch_parameter_redeclared_by_var_kept(source: str) -> None:
     assert minify_js(source) == source
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param("let a=external;throw [a]", "throw[external]", id="global"),
+        pytest.param("let a=g(),b=a;throw [b,a]", "let a=g();throw[a,a]", id="two-reads"),
+        pytest.param("let a=g(),b=h(),c=a;throw [c]", "let a=g();throw h(),[a]", id="intervening-call"),
+        pytest.param("let a=(g(),h()),b=a;throw [b]", "let a=(g(),h());throw[a]", id="sequence"),
+    ],
+)
+def test_inline_alias_stops_at_evaluation_boundary(body: str, expected: str) -> None:
+    assert minify_js(f"function f(){{{body}}}") == f"function f(){{{expected}}}"
+
+
+def _alias_chain(count: int) -> str:
+    aliases = ",".join(f"a{index}=a{index - 1}" for index in range(1, count + 1))
+    return f"function f(a0){{let {aliases};throw[a{count}{',x' * count}]}}"
+
+
 def _locals(count: int) -> str:
     return ",".join(f"k{index}=h()" for index in range(count))  # the calls keep the compressor from dropping them
 
@@ -549,6 +567,7 @@ def _arguments_reads(count: int) -> str:
     [
         pytest.param(_catch_var_redeclarations, id="catch-var-redeclarations"),
         pytest.param(_arguments_reads, id="arguments-reads"),
+        pytest.param(_alias_chain, id="alias-chain"),
     ],
 )
 def test_scope_analysis_of_many_bindings_stays_linear(build: Callable[[int], str], work_steps: WorkSteps) -> None:
