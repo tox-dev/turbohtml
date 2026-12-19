@@ -6313,3 +6313,12 @@ def test_predicate_rejections_do_not_change_reconstructed_elements() -> None:
         '<p><b lang="en">one</b></p><b title="x" lang="en">two</b>',
         [("title", "x"), ("lang", "en"), ("title", "x"), ("lang", "en")],
     )
+
+
+@pytest.mark.parametrize("tag", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_sanitize_fragment_retains_foreign_context(tag: str) -> None:
+    policy = Policy(tags=frozenset({"style"}))
+    element = Element(tag)
+    source = "<style>p{color:red}</style>"
+    element.set_inner_html(source)
+    assert sanitize_node(parse_fragment(source, context=tag), policy).html == sanitize_node(element, policy).html
