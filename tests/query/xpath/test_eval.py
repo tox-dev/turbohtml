@@ -3350,6 +3350,12 @@ def test_node_set_equality_with_hash_bucket_collision() -> None:
     assert document.xpath("//left = //right") is False
 
 
+def test_node_set_equality_finds_shared_value_after_first_member() -> None:
+    left = f"{''.join(f'<left>l{index}</left>' for index in range(15))}<left>shared</left>"
+    right = f"<right>shared</right>{''.join(f'<right>r{index}</right>' for index in range(15))}"
+    assert parse_xml(f"<r>{left}{right}</r>").xpath("//left = //right") is True
+
+
 def test_ordered_node_sets_parse_attribute_values() -> None:
     document = parse_xml('<r><a value=""/><a value="2"/><b value="3"/></r>')
     assert document.xpath("//a/@value < //b/@value") is True
