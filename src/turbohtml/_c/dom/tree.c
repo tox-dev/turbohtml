@@ -1249,6 +1249,7 @@ static th_node *build_element(th_tree *tree, const th_token *token) {
             const th_attr *src = &token->attrs[index];
             th_node_attr *dst = &node->attrs[index];
             dst->name_atom = intern_attr(tree, &src->name);
+            dst->value_capacity_shift = 0;
             dst->value_len = src->has_value ? src->value.len : 0;
             dst->value = dst->value_len > 0 ? value : NULL;
             if (dst->value != NULL) {
@@ -1642,6 +1643,7 @@ static void merge_attrs(th_tree *tree, th_node *node, const th_token *token) {
         // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound): merged holds one slot per source attribute
         th_node_attr *dst = &merged[at++];
         dst->name_atom = atom;
+        dst->value_capacity_shift = 0;
         dst->value = src->has_value ? buf_to_ucs4(tree, &src->value, &dst->value_len) : NULL;
         if (!src->has_value) {
             dst->value_len = 0;
