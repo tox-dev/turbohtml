@@ -3139,6 +3139,12 @@ def test_select_bounds_repeated_has_descendant_walks() -> None:
         document.select(f"div{':has(span.x)' * 1000}")
 
 
+def test_select_bounds_repeated_has_sibling_levels() -> None:
+    document = parse(f"<main>{'<div></div><span></span>' * 4999}<div></div><span class=x></span></main>")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(f"main{':has(> div + span.x)' * 1000}")
+
+
 @pytest.mark.parametrize(
     ("parse_document", "depth", "clauses", "prefix"),
     [
