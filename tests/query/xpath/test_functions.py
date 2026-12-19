@@ -2901,6 +2901,7 @@ _PADDING: Final[str] = "str:padding(99000, 'x')"
     "expression",
     [
         pytest.param("replace(str:padding(90000, 'a'), '(x)?a', str:padding(2000, '$1'))", id="xpath"),
+        pytest.param("replace(str:padding(90000, 'a'), '', str:padding(2000, '$0'))", id="empty-match"),
         pytest.param("re:replace(str:padding(90000, 'a'), '(x)?a', 'g', str:padding(2000, '\\1'))", id="exslt"),
     ],
 )
@@ -2910,7 +2911,9 @@ def test_replace_empty_group_references_consume_budget(expression: str) -> None:
 
 
 def test_replace_short_replacement_stays_within_budget() -> None:
-    assert len(turbohtml.parse("").xpath("replace(str:padding(90000, 'a'), '(x)?a', '$1')")) == 0
+    result = turbohtml.parse("").xpath("replace(str:padding(90000, 'a'), '(x)?a', '$1')")
+    assert isinstance(result, str)
+    assert not result
 
 
 _GROWTH_REFUSED: Final[re.Pattern[str]] = re.compile(
