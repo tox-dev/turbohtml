@@ -5428,9 +5428,6 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
         return rc; /* GCOVR_EXCL_LINE */
     }
     Py_ssize_t self = index_number(index, start);
-    if (self < 0) {
-        return 1;
-    }
     xp_steps *steps = NULL;
     rc = steps_for(index, plan, (int32_t)(plan->base >> 3), &steps);
     if (rc < 0) {
@@ -5551,9 +5548,6 @@ static int index_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
     xp_item picked;
     Py_ssize_t total = 0;
     int rc = index_select(prog, path_idx, ctx, target, &plan, &picked, &total);
-    if (rc == 1) {
-        return walk_exists(prog, path_idx, ctx, out);
-    }
     if (rc < 0 || picked.node == NULL) {
         return rc;
     }
@@ -5650,16 +5644,12 @@ int xp_count_walk(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssiz
         if (index_rc < 0) {
             return index_rc;
         }
-        if (index_rc == 1) {
-            route = XP_ROUTE_WALK;
-        } else {
-            int holds = picked.node != NULL ? walk_tail_holds(&selected, picked) : 0;
-            if (holds < 0) {
-                return holds;
-            }
-            *count = target == XP_POSITION_ANY ? total : holds;
-            return 1;
+        int holds = picked.node != NULL ? walk_tail_holds(&selected, picked) : 0;
+        if (holds < 0) {
+            return holds;
         }
+        *count = target == XP_POSITION_ANY ? total : holds;
+        return 1;
     }
     if (route != XP_ROUTE_WALK) {
         return 0;
