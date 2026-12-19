@@ -23,6 +23,11 @@ def test_selectedcontent_copies_have_a_node_budget() -> None:
     assert len(document.find_all("b")) < 200_000
 
 
+def test_selectedcontent_discards_partial_copies_at_node_budget() -> None:
+    document = parse(f"<select>{'<selectedcontent>old</selectedcontent>' * 6}<option>{'x<!--c-->' * 1000}")
+    assert [len(element.children) for element in document.find_all("selectedcontent")] == [2000] * 4 + [0, 0]
+
+
 @pytest.mark.parametrize(
     ("markup", "body"),
     [

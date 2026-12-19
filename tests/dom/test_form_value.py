@@ -6,9 +6,16 @@ from turbohtml import Element, parse
 from turbohtml.build import E
 
 
-def test_form_data_bounds_nested_select_text() -> None:
+@pytest.mark.parametrize(
+    "nested",
+    [
+        pytest.param("<select name=a><option><object>", id="single"),
+        pytest.param("<select name=a multiple><option selected><object>", id="multiple"),
+    ],
+)
+def test_form_data_bounds_nested_select_text(nested: str) -> None:
     markup = f"<form><select>{'<selectedcontent></selectedcontent>' * 16}"
-    markup += f"<option><object>{'<select name=a><option><object>' * 168}{'x' * 5000}"
+    markup += f"<option><object>{nested * 168}{'x' * 5000}"
     form = parse(markup).find("form")
     assert form is not None
     with pytest.raises(ValueError, match="allowance"):

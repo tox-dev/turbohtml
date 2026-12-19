@@ -12,6 +12,13 @@ if TYPE_CHECKING:
 _PAGE: Final[str] = "<!DOCTYPE html><html><head></head><body><p>x</p></body></html>"
 
 
+def test_inserting_reopened_formatting_shares_attribute_values() -> None:
+    host = Element("div")
+    attributes = " ".join(f"k{index}=v{index}" for index in range(64))
+    host.insert_adjacent_html("beforeend", f"<h1><em {attributes}></h1>{'<h2>x</h2>' * 16}")
+    assert [len(element.attrs) for element in host.find_all("em")] == [64] * 17
+
+
 def _page() -> Document:
     return parse(_PAGE)
 

@@ -1717,10 +1717,14 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
     Py_ssize_t text_len = 0;
     for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
         if (child->type == TH_NODE_TEXT) {
-            text_len = child->text_len > PY_SSIZE_T_MAX - text_len ? PY_SSIZE_T_MAX : text_len + child->text_len;
+            text_len = child->text_len > PY_SSIZE_T_MAX - text_len /* GCOVR_EXCL_BR_LINE: needs exabytes of text */
+                           ? PY_SSIZE_T_MAX
+                           : text_len + child->text_len;
         }
     }
-    Py_ssize_t allowance = text_len > (PY_SSIZE_T_MAX - 1048576) / 16 ? PY_SSIZE_T_MAX : text_len * 16 + 1048576;
+    Py_ssize_t allowance = text_len > (PY_SSIZE_T_MAX - 1048576) / 16 /* GCOVR_EXCL_BR_LINE: exabyte input */
+                               ? PY_SSIZE_T_MAX
+                               : text_len * 16 + 1048576;
 #ifdef FORM_WALKS_ANCESTOR_FIELDSETS
     form_pairs *pairs = PyList_New(0);
     if (pairs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -1737,8 +1741,8 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
     th_node *control = next_form_control(node, node);
     while (control != NULL) {
         if (collect_control(tree, node, control, pairs, &allowance) < 0) {
-            error = 1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
-            break;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
+            error = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
+            break;     /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         control = next_form_control(control, node);
     }

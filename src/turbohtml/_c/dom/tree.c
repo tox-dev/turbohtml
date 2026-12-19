@@ -1155,15 +1155,17 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
     if ((Py_ssize_t)anchor->seq >= tree->cap_scan_capacity) {
         size_t capacity;
         size_t bytes;
+        /* GCOVR_EXCL_BR_START: capacity overflow needs an unallocatable tree */
         if (!th_grow_cap((size_t)anchor->seq + 1, (size_t)tree->cap_scan_capacity, 64, sizeof(th_cap_scan), &capacity,
                          &bytes)) {
-            tree->failed = 1;
-            return;
+            tree->failed = 1; /* GCOVR_EXCL_LINE */
+            return;           /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
         th_cap_scan *grown = PyMem_Realloc(tree->cap_scans, bytes);
-        if (grown == NULL) {
-            tree->failed = 1;
-            return;
+        if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+            tree->failed = 1; /* GCOVR_EXCL_LINE */
+            return;           /* GCOVR_EXCL_LINE */
         }
         memset(grown + tree->cap_scan_capacity, 0, (capacity - (size_t)tree->cap_scan_capacity) * sizeof(th_cap_scan));
         tree->cap_scans = grown;
@@ -2123,7 +2125,9 @@ static TH_NOINLINE th_node *clone_formatting_counted(th_tree *tree, th_node *src
     uint64_t copied = tree->clone_attr_slots + (uint64_t)src->attr_count;
     uint64_t bound = TH_CLONE_ATTR_ALLOWANCE + TH_CLONE_ATTRS_PER_NODE * ((uint64_t)tree->node_seq + 1);
     uint64_t char_bound = TH_CLONE_CHAR_ALLOWANCE + TH_CLONE_CHARS_PER_NODE * ((uint64_t)tree->node_seq + 1);
-    int with_attrs = copied <= bound && copied <= UINT32_MAX && chars <= char_bound - tree->clone_attr_chars;
+    int with_attrs = copied <= bound &&
+                     copied <= UINT32_MAX /* GCOVR_EXCL_BR_LINE: needs billions of cloned attributes */ &&
+                     chars <= char_bound - tree->clone_attr_chars;
     if (with_attrs) {
         tree->clone_attr_slots = (uint32_t)copied;
         tree->clone_attr_chars += chars;
@@ -2945,8 +2949,8 @@ static int afe_hash_insert(th_tree *tree, uint64_t key) {
             for (Py_ssize_t index = start; index < tree->afe_len; index++) {
                 afe_keys(tree)[index] = 0;
             }
-            if (afe_hash_reseed(tree, start) < 0) {
-                return -1;
+            if (afe_hash_reseed(tree, start) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                          /* GCOVR_EXCL_LINE */
             }
             return 2;
         }
