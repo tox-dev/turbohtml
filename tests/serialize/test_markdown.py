@@ -2329,9 +2329,10 @@ def test_break_after_tag_with_trailing_space(space: str) -> None:
     assert "&lt;i&gt;word&lt;/i&gt;" in MarkdownIt("commonmark").render(markdown)
 
 
-def test_break_after_converter_tag_and_bom() -> None:
+@pytest.mark.parametrize("space", [pytest.param("\ufeff", id="bom"), pytest.param("\u2003", id="em")])
+def test_break_after_converter_tag_with_trailing_space(space: str) -> None:
     page = parse("<p><u>x</u><br>&lt;i&gt;</p>")
-    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: "<b>\ufeff"}))
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: f"<b>{space}"}))
     assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
 
 
