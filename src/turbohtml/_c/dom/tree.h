@@ -149,7 +149,6 @@ struct th_node {
     uint8_t c14n_default_ns : 2;
     /* On the sanitizer's private copy, an escaped wrapper whose contents need no further policy checks. */
     uint8_t deferred_escape : 1;
-    uint8_t option_copy : 1;
     uint8_t attr_probed : 1;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
        slots, values included, rather than copy them. A value is never written in place, and a deep copy into another
@@ -157,7 +156,8 @@ struct th_node {
     uint8_t attr_values_shared;
     /* Tree builder state: set once the element leaves the stack of open elements, which the streaming rewriter reads
        to follow a th_shadow. */
-    uint8_t left_stack;
+    uint8_t left_stack : 1;
+    uint8_t option_copy : 1;
     /* Character data: log2 of a capacity the buffer at text has, zero when none is known. insert_text, th_node_set_data
        and normalize write within it in place, so a node that shares its buffer with another, or whose text no longer
        starts at its buffer, must keep it zero. */
