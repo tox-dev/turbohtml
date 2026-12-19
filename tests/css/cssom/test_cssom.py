@@ -316,6 +316,19 @@ def test_computed_style_repeated_declarations_in_linear_time(work_steps: WorkSte
     work_steps.assert_linear(styles, (250, 1000))
 
 
+def test_computed_style_repeated_selector_at_eof() -> None:
+    assert _style("<div></div>", css="div{color:red}div{color:blue")["color"] == "blue"
+
+
+def test_computed_style_specificity_with_ancestor_direction() -> None:
+    document = parse(
+        "<style>:invalid-pseudo{color:red}.x,.x.y,div.x,div.x.y,.x.y,#target,.x{color:blue}"
+        "div.x.y,:dir(ltr) div{color:red}:dir(ltr) div{width:47px}</style><div class='x y' id='target' style></div>"
+    )
+    style = computed_style(document.select("div")[0])
+    assert (style["color"], style["width"]) == ("blue", "47px")
+
+
 def test_computed_style_reuses_only_matching_specificities() -> None:
     document = parse(
         "<style>p,#x{color:blue!important}p,#x{color:red}p.a{color:green!important}</style>"
@@ -1392,6 +1405,7 @@ def test_computed_style_rereads_empty_after_text_change() -> None:
     text, comment = paragraph.children
     assert isinstance(text, Text)
     assert isinstance(comment, Comment)
+    comment.data = "before"
     assert computed_style(paragraph)["color"] == "red"
     comment.data = "changed"
     text.data = " "
