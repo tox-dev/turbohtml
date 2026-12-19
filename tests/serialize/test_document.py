@@ -3448,6 +3448,30 @@ def test_encode_iso_2022_reports_the_first_shift_code(text: str) -> None:
     assert (refused.value.start, refused.value.end) == (4, 5)
 
 
+@pytest.mark.parametrize(
+    "codec",
+    [
+        pytest.param("shift_jis", id="shift-jis"),
+        pytest.param("euc-jp", id="euc-jp"),
+        pytest.param("shift_jis_2004", id="jis-2004"),
+        pytest.param("shift_jisx0213", id="jis-x0213"),
+    ],
+)
+@pytest.mark.parametrize("text", [pytest.param("¥‾", id="yen"), pytest.param("‾", id="overline")])
+def test_encode_rejects_ascii_aliases(codec: str, text: str) -> None:
+    with pytest.raises(UnicodeEncodeError) as refused:
+        parse_fragment(f"<p>{text}</p>").encode(codec, inner=True)
+    assert (refused.value.start, refused.value.end) == (3, 4)
+
+
+def test_etree_escapes_ascii_aliases() -> None:
+    assert tostring(fragment_fromstring("<p>¥‾</p>"), encoding="shift_jis", method="text") == b"&#165;&#8254;"
+
+
+def test_encode_preserves_yen_in_other_codecs() -> None:
+    assert parse_fragment("¥").encode("latin-1", inner=True) == b"\xa5"
+
+
 def test_encode_iso_2022_jp_round_trips_without_a_shift_code() -> None:
     doc: Final[Document] = parse("<p>日本語</p><p>tail</p>")
     assert parse(doc.encode("iso-2022-jp"), encoding="iso-2022-jp").serialize() == doc.serialize()
