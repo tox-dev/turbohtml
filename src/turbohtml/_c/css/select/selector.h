@@ -374,7 +374,6 @@ typedef struct sel_deep_memo {
     sel_deep_key *last; /* the slot of the key looked up last, valid until the table grows */
     size_t bytes;       /* bytes of pages and page directories allocated */
     size_t limit;       /* the most bytes of pages and directories a caller sets */
-    struct sel_deep_memo *budget;
     int failed;         /* past the limit or out of memory: the matcher walks directly */
     int subject_scope;  /* the driver binds :scope to the element it tests, copied into kept when it is allocated */
     sel_deep_run *runs; /* open addressing by key and parent, NULL until a walk keeps a record */
