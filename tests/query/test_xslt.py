@@ -10046,3 +10046,12 @@ def test_xslt_operation_limit_resets_between_runs() -> None:
     assert Transform(sheet, operation_limit=0)(parse_xml("<r><a/><a/></r>")) == "ok"
     with pytest.raises(ValueError, match="operation_limit must be non-negative"):
         Transform(sheet, operation_limit=-1)
+
+
+def test_default_namespace_lookup_does_not_rescan_sheet(work_steps: WorkSteps) -> None:
+    declarations = " ".join(f'xmlns:n{index}="urn:x"' for index in range(500))
+    body = '<xsl:template match="/"><xsl:for-each select="//a"><xsl:element name="b"/></xsl:for-each></xsl:template>'
+    convert = Transform(_sheet(body, method="xml", declare=declarations))
+    source = parse_xml(f"<r>{'<a/>' * 100}</r>")
+    assert convert(source) == "<b/>" * 100
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body, method="xml")), source), factor=2)

@@ -1150,6 +1150,7 @@ typedef struct engine {
     size_t out_bindings_len;
     th_node_map out_bindings_seen; /* large result element to the attributes recorded from it, plus one */
     th_node_map instructions;      /* stylesheet element to its enum xsl_instr, plus one, set once at compile time */
+    th_node_map defaults;
     int precedence;                /* import precedence being assigned as declarations are walked */
 
     /* Whether a non-empty default namespace is in scope at the output parent, which a no-namespace result element
@@ -2874,6 +2875,7 @@ static int name_is_prefixed(const Py_UCS4 *name, Py_ssize_t len) {
 
 static const th_node_attr *xmlns_decl(th_tree *tree, const th_node *element) {
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        TH_WORK_STEP();
         Py_ssize_t name_len = 0;
         const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
         if (name_len == 5 && memcmp(name, "xmlns", 5) == 0) {
@@ -2885,13 +2887,7 @@ static const th_node_attr *xmlns_decl(th_tree *tree, const th_node *element) {
 
 /* The nearest default namespace declaration on a stylesheet element or one of its ancestors, or NULL. */
 static const th_node_attr *sheet_default_decl(engine *eng, const th_node *element) {
-    for (const th_node *node = element; node != NULL; node = node->parent) {
-        const th_node_attr *decl = xmlns_decl(eng->sheet_tree, node);
-        if (decl != NULL) {
-            return decl;
-        }
-    }
-    return NULL;
+    return (const th_node_attr *)th_node_map_find(&eng->defaults, element);
 }
 
 /* Whether the nearest default namespace declaration on source node `node` or an ancestor is non-empty. A walk stops at
@@ -8398,6 +8394,7 @@ static void engine_clear(engine *eng) {
         PyMem_Free(eng->key_index.entries);
         PyMem_Free(eng->rule_names.entries);
         PyMem_Free(eng->instructions.entries);
+        PyMem_Free(eng->defaults.entries);
         PyMem_Free(eng->attrset_index.entries);
         PyMem_Free(eng->attrset_previous);
         PyMem_Free(eng->attrset_uses.items);
@@ -9187,6 +9184,14 @@ static int precompile_stylesheet(engine *eng, th_node *root) {
         }
 #endif
         enum xsl_instr kind = element_kind(eng, node);
+        const th_node_attr *decl = xmlns_decl(eng->sheet_tree, node);
+        if (decl == NULL && node != root) {
+            decl = sheet_default_decl(eng, node->parent);
+        }
+        if (decl != NULL &&
+            th_node_map_insert(&eng->defaults, node, (Py_ssize_t)decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                                        /* GCOVR_EXCL_LINE */
+        }
         if (th_node_map_insert(&eng->instructions, node, kind + 1) < 0) { /* GCOVR_EXCL_BR_LINE */
             return -1;                                                    /* GCOVR_EXCL_LINE */
         }
