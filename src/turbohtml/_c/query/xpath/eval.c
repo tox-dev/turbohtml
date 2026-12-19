@@ -1625,7 +1625,7 @@ void xp_index_free(xp_index *index) {
         return;
     }
     for (size_t slot = 0; slot < index->step_count; slot++) {
-        xp_steps *steps = index->steps == NULL ? NULL : index->steps[slot];
+        xp_steps *steps = index->steps == NULL ? NULL : index->steps[slot]; /* GCOVR_EXCL_BR_LINE: allocation failure */
         if (steps == NULL) {
             continue;
         }
@@ -4786,21 +4786,22 @@ static xp_index *index_build(struct th_node *root, size_t step_count) {
     }
     index->root = root;
     index->size = size;
-    if (step_count > SIZE_MAX / sizeof(*index->steps)) {
-        xp_index_free(index);
-        PyErr_NoMemory();
-        return NULL;
+    if (step_count > SIZE_MAX / sizeof(*index->steps)) { /* GCOVR_EXCL_BR_LINE: impossible-size program */
+        xp_index_free(index);                            /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                                /* GCOVR_EXCL_LINE */
+        return NULL;                                     /* GCOVR_EXCL_LINE */
     }
     index->steps = PyMem_Calloc(step_count, sizeof(*index->steps));
     index->step_count = step_count;
     index->nodes = PyMem_Malloc((size_t)size * sizeof(*index->nodes));
     index->end = PyMem_Malloc((size_t)size * sizeof(*index->end));
-    if (index->steps == NULL || index->nodes == NULL ||
-        index->end == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (index->steps == NULL || index->nodes == NULL || index->end == NULL) {
         xp_index_free(index); /* GCOVR_EXCL_LINE */
         PyErr_NoMemory();     /* GCOVR_EXCL_LINE */
         return NULL;          /* GCOVR_EXCL_LINE */
     }
+    /* GCOVR_EXCL_BR_STOP */
     Py_ssize_t number = 0;
     for (struct th_node *node = root; node != NULL; node = subtree_next(node, root)) {
         TH_WORK_STEP();
@@ -4834,19 +4835,6 @@ static int index_for(xp_ctx *ctx, struct th_node *root, size_t step_count, xp_in
         if (caches->index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;               /* GCOVR_EXCL_LINE */
         }
-    } else if (step_count > caches->index->step_count) {
-        if (step_count > SIZE_MAX / sizeof(*caches->index->steps)) {
-            PyErr_NoMemory();
-            return -1;
-        }
-        xp_steps **grown = PyMem_Realloc(caches->index->steps, step_count * sizeof(*grown));
-        if (grown == NULL) {
-            PyErr_NoMemory();
-            return -1;
-        }
-        memset(grown + caches->index->step_count, 0, (step_count - caches->index->step_count) * sizeof(*grown));
-        caches->index->steps = grown;
-        caches->index->step_count = step_count;
     }
     *out = caches->index;
     return 0;
