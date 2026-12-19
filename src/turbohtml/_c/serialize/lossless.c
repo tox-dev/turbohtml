@@ -127,9 +127,14 @@ static int lossless_formatting_blocks(th_tree *tree, th_node *node) {
     return loc == NULL || loc->end_dirty || !loc->has_end_tag;
 }
 
-/* Whether the source closed a foreign element with the "/>" of its own start tag. */
+/* Outside foreign content the parser ignores the slash except on the svg and math roots. */
 static int lossless_self_closed(const th_node *node, const th_src_loc *loc) {
-    return node->ns != TH_NS_HTML && loc->self_closing;
+    if (!loc->self_closing || node->first_child != NULL) {
+        return 0;
+    }
+    const th_node *parent = node->parent;
+    return node->atom == TH_TAG_SVG || node->atom == TH_TAG_MATH ||
+           (parent != NULL && parent->ns != TH_NS_HTML && !(parent->tag_flags & TH_TAG_SPECIAL));
 }
 
 /* Write an element's start tag: its verbatim source bytes when the parse recorded a
@@ -137,7 +142,9 @@ static int lossless_self_closed(const th_node *node, const th_src_loc *loc) {
    current attributes. A self-closed foreign element given children since is rebuilt
    too, as its "/>" would close it ahead of them. */
 static void lossless_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_src_loc *loc) {
-    if (loc != NULL && !loc->start_dirty && !(lossless_self_closed(node, loc) && node->first_child != NULL)) {
+    if (loc != NULL && !loc->start_dirty &&
+        (!loc->self_closing || (node->ns == TH_NS_HTML ? node->parent == NULL || node->parent->ns != TH_NS_MATHML
+                                                       : lossless_self_closed(node, loc)))) {
         sbuf_put_source(out, tree, loc->start_tag.start_offset, loc->start_tag.end_offset);
     } else {
         ser_open_tag(out, tree, node, &lossless_opts);
@@ -155,7 +162,7 @@ static void lossless_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_
 static int lossless_end_tag_implied(th_tree *tree, th_node *node, const th_src_loc *loc, const lossless_walk *walk,
                                     int trailing) {
     if (node->ns != TH_NS_HTML) {
-        return lossless_self_closed(node, loc) && !loc->start_dirty && node->first_child == NULL;
+        return lossless_self_closed(node, loc) && !loc->start_dirty;
     }
     return node->parent != NULL && ser_end_tag_omissible(tree, node, 0, walk->formatting, trailing, walk->quirks);
 }
