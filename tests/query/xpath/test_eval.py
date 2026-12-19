@@ -4572,6 +4572,24 @@ def test_xpath_positional_predicate(expression: str, expected: list[str]) -> Non
     assert root.xpath(expression) == expected
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean(//i[1]/@id/descendant-or-self::node())", True, id="attribute-self"),
+        pytest.param("boolean(//i[1]/@id/descendant-or-self::*)", False, id="attribute-no-descendants"),
+        pytest.param("boolean(//i[1]/@id/ancestor-or-self::node())", True, id="attribute-self-ancestor"),
+        pytest.param("boolean(//i[1]/@id/ancestor-or-self::*)", True, id="attribute-owner-ancestor"),
+        pytest.param("boolean(//i[1]/@id/ancestor::*)", True, id="attribute-ancestor"),
+        pytest.param("boolean(//i[1]/descendant-or-self::*)", True, id="element-self"),
+        pytest.param("boolean(//i[3]/preceding-sibling::i)", True, id="preceding-sibling"),
+        pytest.param("boolean(//i[3]/preceding-sibling::missing)", False, id="preceding-sibling-missing"),
+    ],
+)
+def test_xpath_first_step_existence(expression: str, *, expected: bool) -> None:
+    root: Final[Document] = parse('<main><i id="a"></i><i id="b"></i><i id="c"></i></main>')
+    assert root.xpath(expression) is expected
+
+
 @pytest.mark.parametrize("predicate", ["1", "last()", "0", "1.5"])
 @pytest.mark.parametrize("smart", [pytest.param(False, id="plain"), pytest.param(True, id="smart")])
 def test_xpath_positional_attribute_snapshot(predicate: str, *, smart: bool) -> None:
