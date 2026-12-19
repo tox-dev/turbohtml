@@ -1427,7 +1427,8 @@ def test_transform_namespace_copy_at_output_root_drops_attribute() -> None:
 
 def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
     source = (
-        f'<r xmlns:p="urn:a" p:name="outer"><n xmlns:p="urn:b">{"<n>" * 200}<i p:name="inner"/>{"</n>" * 200}</n></r>'
+        f'<r xmlns:p="urn:a" p:name="outer"><n xmlns:p="urn:b">{"<n>" * 200}<i p:name="inner"/>{"</n>" * 200}'
+        '</n><i p:name="outer"/></r>'
     )
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
