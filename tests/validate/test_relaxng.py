@@ -5647,3 +5647,18 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
+
+
+def test_rng_shared_name_choice(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], ValidationResult]:
+        names: Final[str] = "".join(f"<name>n{i}</name>" for i in range(count))
+        refs: Final[str] = '<ref name="e"/>' * count
+        schema: Final[RelaxNG] = RelaxNG(
+            grammar(
+                f'<start><element name="r"><zeroOrMore><choice>{refs}</choice></zeroOrMore></element></start>'
+                f'<define name="e"><element><choice>{names}</choice><empty/></element></define>'
+            )
+        )
+        return partial(schema.validate, parse_xml("<r><n0/><n1/></r>"))
+
+    work_steps.assert_linear(build, (100, 400))

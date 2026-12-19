@@ -1044,6 +1044,7 @@ static int nc_contains(const nameclass *nc, const qname *name) {
     case NC_CHOICE:
         /* rng_build_nameclass builds a left-leaning chain as long as the name list, so walk that spine */
         for (; nc->type == NC_CHOICE; nc = nc->a) {
+            TH_WORK_STEP();
             if (nc_contains(nc->b, name)) {
                 return 1;
             }
@@ -2110,7 +2111,12 @@ static RNG_FORCEINLINE pattern *rng_start_tag_open(th_schema *schema, pattern *p
         return schema->p_notallowed;
     }
     if (p->type == P_ELEMENT) {
-        return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        if (p->nc->type != NC_CHOICE) {
+            return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        }
+        if (schema->memo_budget > 0) {
+            schema->memo_budget = 0;
+        }
     }
     return rng_start_tag_open_walk(schema, p, name);
 }
