@@ -3054,8 +3054,9 @@ TH_NODE_API(static, PyObject *, node_encode, (PyObject * self, PyObject *args, P
     if (text == NULL) {
         return NULL;
     }
-    PyObject *encoded = declared_label != NULL ? declared_encode(declared_label, text, encoding)
-                                               : markup_encode(state_of(self), text, encoding, 0);
+    PyObject *encoded = declared_label != NULL
+                            ? declared_encode(state_of(self)->reverse_tables, declared_label, text, encoding)
+                            : markup_encode(state_of(self), text, encoding, 0);
     Py_DECREF(text);
     return encoded;
 }
