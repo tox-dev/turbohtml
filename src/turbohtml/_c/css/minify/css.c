@@ -120,7 +120,7 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
          tokens.items[tokens.len - 1].kind == CSS_COMMENT)) {
         css_buf spelled = {NULL, 0, 0, &oom};
         if (css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled)) {
-            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, 0, out_len);
+            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, pass, out_len);
         }
     }
     if (tokens.escaped) {
@@ -230,9 +230,9 @@ static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inl
         *out_len = 1;       /* GCOVR_EXCL_LINE */
         return NULL;        /* GCOVR_EXCL_LINE */
     }
-    if (pass > 0) {
-        *out_len = spelled->len;
-        return spelled->data;
+    if (pass >= 16) {            /* GCOVR_EXCL_BR_LINE: name spelling settles before the emergency pass limit */
+        *out_len = spelled->len; /* GCOVR_EXCL_LINE: unreachable with the current serializer */
+        return spelled->data;    /* GCOVR_EXCL_LINE: retain a cap if the serializer changes */
     }
     css_char *minified = css_minify_view(spelled->data, spelled->len, inline_mode, baseline, pass + 1, out_len);
     cbuf_free(spelled);
