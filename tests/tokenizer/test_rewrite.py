@@ -33,7 +33,10 @@ _Read = str | bool | None | tuple[tuple[str, str | None], ...]
 
 
 def test_deep_svg_pairing_does_not_crash() -> None:
-    code = "import sys; from turbohtml.rewrite import rewrite; print(rewrite(sys.stdin.read()))"
+    code = (
+        "import sys; from turbohtml.rewrite import rewrite; "
+        "print(rewrite(sys.stdin.read(), elements=[('img', lambda element: element.set_attribute('loading', 'lazy'))]))"
+    )
     source = "<p>" + "<q>" * 511 + "<svg><p>"
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
         [sys.executable, "-c", code], input=source, capture_output=True, text=True, check=False
