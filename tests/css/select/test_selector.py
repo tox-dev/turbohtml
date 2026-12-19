@@ -3112,3 +3112,26 @@ def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
 def test_query_closest_has_returns_shared_ancestor() -> None:
     document = parse("<div id=outer><p></p><p></p></div>")
     assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        pytest.param(":disabled", "input", id="disabled"),
+        pytest.param(":enabled", "missing", id="enabled"),
+        pytest.param(":read-only", "input", id="read-only"),
+        pytest.param(":read-write", "missing", id="read-write"),
+    ],
+)
+def test_query_closest_state_pseudo_has_legend_memo(selector: str, expected: str) -> None:
+    document = parse("<fieldset disabled><div><input></div></fieldset>")
+    assert list(Query(document.select("input")).closest(selector)) == document.select(expected)
+
+
+def test_query_closest_nth_child_reuses_positions(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"<div>{'<p><b></b></p>' * size}</div>").select("b")).closest, "p:nth-child(-n+3)"
+        ),
+        (250, 1000),
+    )
