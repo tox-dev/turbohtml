@@ -1737,8 +1737,8 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
     th_node *control = next_form_control(node, node);
     while (control != NULL) {
         if (collect_control(tree, node, control, pairs, &allowance) < 0) {
-            error = 1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
-            break;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
+            error = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
+            break;     /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         control = next_form_control(control, node);
     }
