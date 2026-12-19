@@ -2712,6 +2712,16 @@ static int sel_first_strong_dir(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
+/* Outside a stylesheet only :empty and :dir() observe text. Distinguish blank text from neutral text. */
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (!is_space(text[index])) {
+            return 1 + sel_first_strong_dir(text + index, len - index);
+        }
+    }
+    return 0;
+}
+
 /* Key a node's first strong direction in a sel_memo; no selector object shares either
    address. A memo bit holds two answers, so ltr and "none strong" add the none key, and
    write it before the rtl key every read starts from: a table that stops growing
