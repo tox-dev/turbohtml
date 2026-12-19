@@ -372,6 +372,27 @@ typedef struct {
     Py_ssize_t size;
 } multi_batch;
 
+/* A candidate, keyed by the handle of its tree when the set was grouped. */
+typedef struct {
+    uintptr_t owner;
+    Py_ssize_t index;
+} query_entry;
+
+/* Groups the entries by tree, each group in set order. Branch-free, as which pairs qsort compares depends on the
+   libc. */
+static int query_entry_order(const void *first, const void *second) {
+    const query_entry *left = first;
+    const query_entry *right = second;
+    return 2 * ((left->owner > right->owner) - (left->owner < right->owner)) +
+           ((left->index > right->index) - (left->index < right->index));
+}
+
+static uintptr_t query_owner_key(PyObject *item) {
+    PyObject *handle = node_owner_ref((NodeObject *)item);
+    Py_DECREF(handle);
+    return (uintptr_t)handle;
+}
+
 PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
     PyObject *nodes;
     PyObject *selector;
@@ -389,8 +410,9 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
     module_state *state = PyModule_GetState(module);
     Py_ssize_t matched_count = 0;
     int error = 0;
+    query_entry *order = NULL;
     for (Py_ssize_t first = 0; first < count;) {
-        PyObject *item = PyList_GET_ITEM(nodes, first);
+        PyObject *item = PyList_GET_ITEM(nodes, order == NULL ? first : order[first].index);
         if (!Py_IS_TYPE(item, (PyTypeObject *)state->element_type)) {
             PyErr_SetString(PyExc_TypeError, "filter candidates must be Element instances");
             error = 1;
@@ -414,7 +436,7 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
             sel_deep_query deep;
             compiled = sel_deep_enter(compiled, &deep);
             for (; index < count; index++) {
-                item = PyList_GET_ITEM(nodes, index);
+                item = PyList_GET_ITEM(nodes, order == NULL ? index : order[index].index);
                 if (!Py_IS_TYPE(item, (PyTypeObject *)state->element_type)) {
                     PyErr_SetString(PyExc_TypeError, "filter candidates must be Element instances");
                     error = 1;
@@ -427,7 +449,7 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
                 sel_ctx ctx = {compiled->tree,      candidate->node, compiled->quirks,   NULL, NULL, NULL, memo,
                                &sibling_memo.table, &positions,      &sibling_memo.table};
                 int matched = selector_matches_c(candidate->node, compiled, &ctx);
-                results[index] = (unsigned char)matched;
+                results[order == NULL ? index : order[index].index] = (unsigned char)matched;
                 matched_count += matched;
             }
             sel_memo_free(&sibling_memo.table);
@@ -443,7 +465,26 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
             break;
         }
         first = index;
+        if (first < count && order == NULL) {
+            order = PyMem_Malloc((size_t)count * sizeof(query_entry));
+            if (order == NULL) {         /* GCOVR_EXCL_BR_LINE: allocation failure */
+                PyMem_Free(results);     /* GCOVR_EXCL_LINE */
+                return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+            }
+            for (Py_ssize_t at = first; at < count; at++) {
+                item = PyList_GET_ITEM(nodes, at);
+                if (!Py_IS_TYPE(item, (PyTypeObject *)state->element_type)) {
+                    PyErr_SetString(PyExc_TypeError, "filter candidates must be Element instances");
+                    PyMem_Free(order);
+                    PyMem_Free(results);
+                    return NULL;
+                }
+                order[at] = (query_entry){query_owner_key(item), at};
+            }
+            qsort(order + first, (size_t)(count - first), sizeof(query_entry), query_entry_order);
+        }
     }
+    PyMem_Free(order);
     PyObject *out = NULL;
     if (!error && (out = PyList_New(matched_count)) != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         Py_ssize_t position = 0;
@@ -2741,35 +2782,14 @@ enum { CLOSEST_FOUND = 1, CLOSEST_NONE = 2 };
 static th_node closest_above_element = {.type = TH_NODE_ELEMENT};
 static th_node closest_above_other = {.type = TH_NODE_TEXT};
 
-/* A node of the set to climb from, keyed by the handle of its tree when the set was grouped. */
-typedef struct {
-    uintptr_t owner;
-    Py_ssize_t index;
-} closest_entry;
-
-/* Groups the entries by tree, each group in set order. Branch-free, as which pairs qsort compares depends on the
-   libc. */
-static int closest_entry_order(const void *first, const void *second) {
-    const closest_entry *left = first;
-    const closest_entry *right = second;
-    return 2 * ((left->owner > right->owner) - (left->owner < right->owner)) +
-           ((left->index > right->index) - (left->index < right->index));
-}
-
-static uintptr_t closest_owner_key(PyObject *item) {
-    PyObject *handle = node_owner_ref((NodeObject *)item);
-    Py_DECREF(handle);
-    return (uintptr_t)handle;
-}
-
 typedef struct {
     module_state *state;
     PyObject *nodes;
     PyObject *selector;
-    PyObject *out;        /* the matches of the first run, appended as found */
-    PyObject **found;     /* grouped runs: the match each node is the first of its run to reach, by index - first */
-    Py_ssize_t first;     /* where the grouped runs start */
-    closest_entry *retry; /* grouped runs: the nodes that moved to another tree before their run took them */
+    PyObject *out;      /* the matches of the first run, appended as found */
+    PyObject **found;   /* grouped runs: the match each node is the first of its run to reach, by index - first */
+    Py_ssize_t first;   /* where the grouped runs start */
+    query_entry *retry; /* grouped runs: the nodes that moved to another tree before their run took them */
     Py_ssize_t retries;
 } closest_call;
 
@@ -2778,7 +2798,7 @@ typedef struct {
    first node of another tree, or at one that is not a node). */
 enum { CLOSEST_CLIMB, CLOSEST_SKIP, CLOSEST_END };
 
-static CLOSEST_INLINE int closest_take(closest_call *call, PyObject *handle, const closest_entry *group,
+static CLOSEST_INLINE int closest_take(closest_call *call, PyObject *handle, const query_entry *group,
                                        Py_ssize_t position, Py_ssize_t *index, th_node **start) {
     *index = group != NULL ? group[position].index : position;
     PyObject *item = PyList_GET_ITEM(call->nodes, *index);
@@ -2799,7 +2819,7 @@ static CLOSEST_INLINE int closest_take(closest_call *call, PyObject *handle, con
 }
 
 /* Output node, the first match of its run, for the set node at index. Returns 0, or -1 with an exception set. */
-static CLOSEST_INLINE int closest_emit(closest_call *call, PyObject *handle, const closest_entry *group,
+static CLOSEST_INLINE int closest_emit(closest_call *call, PyObject *handle, const query_entry *group,
                                        Py_ssize_t index, th_node *node) {
     /* GCOVR_EXCL_BR_START: the wrapper and the append only fail on allocation failure */
     if (group == NULL) {
@@ -2821,7 +2841,7 @@ static CLOSEST_INLINE int closest_emit(closest_call *call, PyObject *handle, con
    map from their first node: from then on the run tests each node once, while a tree that nests no deeper than
    ordinary markup never touches the map on the way up. A match is in the map once it is output, so the same map
    tells which matches are new. */
-static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *compiled, const closest_entry *group,
+static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *compiled, const query_entry *group,
                          Py_ssize_t from, Py_ssize_t to, Py_ssize_t *stop) {
     const sel_simple *single = sel_single_simple(compiled);
     /* a builtin tag name on an HTML tree compares atoms, as select() does through the element index */
@@ -2915,7 +2935,7 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
    and a sibling memo of that kind. The matches output go to a map of their own: a start that matched against its own
    scope answers for no climb. */
 static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *compiled, sel_compiled *source,
-                          const closest_entry *group, Py_ssize_t from, Py_ssize_t to, Py_ssize_t *stop) {
+                          const query_entry *group, Py_ssize_t from, Py_ssize_t to, Py_ssize_t *stop) {
     const sel_simple *single = sel_single_simple(compiled);
     /* the stand-in of compiled keeps answers for one scope, so the climbs above a start that is not an element run on
        one of their own */
@@ -3026,7 +3046,7 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
 /* One run over the tree of leader, under its critical section with one compiled selector. Without a group its matches
    go to out; a group sets aside its nodes that moved to another tree and leaves its matches in found. Returns 0, or
    -1 with an exception set. */
-static int closest_run(closest_call *call, PyObject *leader, const closest_entry *group, Py_ssize_t from, Py_ssize_t to,
+static int closest_run(closest_call *call, PyObject *leader, const query_entry *group, Py_ssize_t from, Py_ssize_t to,
                        Py_ssize_t *stop) {
     PyObject *handle = node_owner_ref((NodeObject *)leader);
     int status = -1;
@@ -3058,7 +3078,7 @@ static int closest_grouped(closest_call *call) {
         }
     }
     Py_ssize_t pending = limit - call->first;
-    closest_entry *order = PyMem_Malloc(2 * (size_t)pending * sizeof(closest_entry));
+    query_entry *order = PyMem_Malloc(2 * (size_t)pending * sizeof(query_entry));
     call->found = PyMem_Calloc((size_t)pending, sizeof(PyObject *));
     /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
     if (order == NULL || call->found == NULL) {
@@ -3076,9 +3096,9 @@ static int closest_grouped(closest_call *call) {
     PyObject *seen = NULL;
     while (pending > 0) {
         for (Py_ssize_t entry = 0; entry < pending; entry++) {
-            order[entry].owner = closest_owner_key(PyList_GET_ITEM(call->nodes, order[entry].index));
+            order[entry].owner = query_owner_key(PyList_GET_ITEM(call->nodes, order[entry].index));
         }
-        qsort(order, (size_t)pending, sizeof(closest_entry), closest_entry_order);
+        qsort(order, (size_t)pending, sizeof(query_entry), query_entry_order);
         call->retries = 0;
         for (Py_ssize_t start = 0, end; start < pending; start = end) {
             end = start + 1;
@@ -3092,7 +3112,7 @@ static int closest_grouped(closest_call *call) {
             }
             /* GCOVR_EXCL_BR_STOP */
         }
-        memcpy(order, call->retry, (size_t)call->retries * sizeof(closest_entry));
+        memcpy(order, call->retry, (size_t)call->retries * sizeof(query_entry));
         pending = call->retries;
     }
     /* the first run can have output a match that a later node of its tree reaches again */

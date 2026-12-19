@@ -97,6 +97,17 @@ def test_find_scoped_positions_across_roots() -> None:
     assert [node.text for node in roots.find(":scope:nth-of-type(2) > a")] == ["2"]
 
 
+def test_filter_alternating_documents_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], Query]:
+        left = parse("<p>" * size).select("p")
+        right = parse("<p>" * size).select("p")
+        return partial(
+            Query(node for pair in zip(left, right, strict=True) for node in pair).filter, "p:nth-of-type(odd)"
+        )
+
+    work_steps.assert_linear(build, (500, 2000))
+
+
 def test_find_across_reversed_nested_roots_keeps_document_order() -> None:
     doc = parse(
         '<div id="outer"><p id="before"></p><section id="inner"><a id="link"></a></section><p id="after"></p></div>'
