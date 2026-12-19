@@ -1481,6 +1481,11 @@ def test_union_boolean_checks_operands(expression: str) -> None:
     assert parse_xml("<r><a/><b/></r>").xpath(expression) is True
 
 
+def test_union_boolean_rejects_scalar_operand() -> None:
+    with pytest.raises(TypeError, match="union of non-node-sets"):
+        parse_xml("<r><a/></r>").xpath("boolean(1 | /r/a)")
+
+
 # Namespace-prefixed name tests bound through the ``namespaces=`` keyword (issue #263).
 # A prefixed test like ``//svg:rect`` resolves its prefix against the supplied mapping, then
 # matches an element whose foreign-content namespace equals the bound URI and whose local name
@@ -3403,8 +3408,10 @@ def test_node_set_equality_with_hash_bucket_collision() -> None:
 
 
 def test_node_set_equality_finds_shared_value_after_first_member() -> None:
-    left = f"{''.join(f'<left>l{index}</left>' for index in range(15))}<left>shared</left>"
-    right = f"{''.join(f'<right>r{index}</right>' for index in range(15))}<right>shared</right>"
+    left = f"{''.join(f'<left>l{index}</left>' for index in range(7))}<left>shared</left>"
+    left += "".join(f"<left>l{index}</left>" for index in range(7, 15))
+    right = f"{''.join(f'<right>r{index}</right>' for index in range(7))}<right>shared</right>"
+    right += "".join(f"<right>r{index}</right>" for index in range(7, 15))
     assert parse_xml(f"<r>{left}{right}</r>").xpath("//left = //right") is True
 
 
@@ -4492,11 +4499,24 @@ def test_positional_prefix_value_read_keeps_axis_order(predicate: str, expected:
         pytest.param(f"preceding-sibling::*[position() < {'9' * 400}]", ["a", "b", "c"], id="infinite-bound"),
         pytest.param("preceding-sibling::*[position() < 3][@k]", ["c"], id="trailing-predicate"),
         pytest.param("ancestor-or-self::*[position() <= 2]", ["r", "d"], id="ancestor-or-self"),
+        pytest.param("preceding-sibling::*[position() >= 3]", ["a"], id="lower-bound"),
+        pytest.param("preceding-sibling::*[3 <= position()]", ["a"], id="reversed-lower-bound"),
     ],
 )
 def test_relative_axis_positional_prefix(expression: str, expected: list[str]) -> None:
     context = parse_xml('<r><a k="1"/><b/><c k="1"/><d/></r>').select("d")[0]
     assert tags(context.xpath(expression)) == expected
+
+
+def test_ancestor_positional_prefix_keeps_axis_order() -> None:
+    context = parse_xml("<r><a><b><c/></b></a></r>").select("c")[0]
+    assert tags(context.xpath("ancestor::*[position() <= 2]")) == ["a", "b"]
+    assert tags(context.xpath("ancestor-or-self::*[position() <= 2]")) == ["b", "c"]
+
+
+def test_following_sibling_positional_prefix_keeps_axis_order() -> None:
+    context = parse_xml("<r><a/><b/><c/><d/></r>").select("a")[0]
+    assert tags(context.xpath("following-sibling::*[position() <= 2]")) == ["b", "c"]
 
 
 @pytest.mark.parametrize(

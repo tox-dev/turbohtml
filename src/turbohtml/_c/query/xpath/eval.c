@@ -5984,9 +5984,11 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
                 *result = PyObject_RichCompareBool(text, other, Py_EQ);
                 Py_DECREF(other);
                 if (*result != 0) {
-                    if (*result < 0) { /* GCOVR_EXCL_BR_LINE: built-in string comparison cannot fail */
-                        rc = -1;       /* GCOVR_EXCL_LINE */
+                    /* GCOVR_EXCL_BR_START: exact Unicode comparison cannot fail */
+                    if (*result < 0) {
+                        rc = -1; /* GCOVR_EXCL_LINE */
                     }
+                    /* GCOVR_EXCL_BR_STOP */
                     break;
                 }
             }
