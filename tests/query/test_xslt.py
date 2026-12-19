@@ -10022,6 +10022,19 @@ def test_sort_shared_long_key_has_allowance() -> None:
         sheet(source)
 
 
+def test_sort_flat_keys_of_comparable_size_succeed() -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="r/item">'
+            '<xsl:sort select="@key"/><xsl:value-of select="position()"/>'
+            "</xsl:for-each></xsl:template>"
+        )
+    )
+    item = '<item key="kkkkkkkkkkkk"/>'
+    source = parse_xml(f"<r>{item * 1000}</r>")
+    assert sheet(source) == "".join(str(position) for position in range(1, 1001))
+
+
 def test_sort_mutated_attribute_keys_have_allowance() -> None:
     sheet = Transform(
         _sheet(
