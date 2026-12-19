@@ -5,7 +5,16 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import Html, Indent, parse, parse_xml
+from turbohtml import Html, Indent, parse, parse_fragment, parse_xml
+
+
+def test_unwrapped_and_inherited_copies_share_allowance() -> None:
+    description = parse_xml(f'<rss><description xmlns:p="urn:{"p" * 5000}"/></rss>').select_one("description")
+    assert description is not None
+    description.extend(parse_fragment(f'<a"b xmlns:q="urn:{"q" * 5000}">{"<p p:y>" * 300}').children)
+    with pytest.raises(ValueError, match="allowance"):
+        _ = description.inner_xml
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable
