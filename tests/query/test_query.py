@@ -627,6 +627,12 @@ def test_the_query_facade_still_composes() -> None:
     assert query.remove_class("a").attr("class") == "z"
 
 
+def test_has_sibling_chains_keep_query_work_linear(work_steps: WorkSteps) -> None:
+    document = parse("<ul>" + "<li>" * 600)
+    work_steps.assert_linear(lambda links: partial(document.select, "li:has(" + "~li" * links + "~x)"), (150, 600))
+
+
+
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
 @pytest.mark.parametrize(
     "size", [pytest.param(1, id="single"), pytest.param(2, id="pair"), pytest.param(100, id="wide")]
