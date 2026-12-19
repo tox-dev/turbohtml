@@ -1879,3 +1879,12 @@ def test_minify_preserves_foreign_code(tag: str, content: str) -> None:
     page = f"<svg><{tag}>{content}</{tag}></svg>"
     assert minify(page) == page
     assert parse_xml(page).serialize(Html(layout=Minify())) == page
+
+
+@pytest.mark.parametrize("count", [pytest.param(1, id="single"), pytest.param(2, id="duplicate")])
+def test_minify_preserves_shadow_templates(count: int) -> None:
+    page = f"<div>{'<template shadowrootmode=open><p>Menu</p></template>' * count}</div>"
+    host = parse(minify(page)).select("div")[0]
+    assert host.shadow_root is not None
+    assert host.shadow_root.serialize() == "<p>Menu</p>"
+    assert len(host.select("template")) == count - 1
