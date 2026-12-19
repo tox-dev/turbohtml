@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
-from turbohtml import Document, DocumentFragment, Element, Node, Text, etree, parse, parse_xml
+from turbohtml import Document, DocumentFragment, Element, Node, Range, Text, etree, parse, parse_xml
 from turbohtml.etree import document_fromstring, fragment_fromstring, fromstring, strip_elements, strip_tags, tostring
 
 if TYPE_CHECKING:
@@ -361,3 +361,33 @@ def test_element_tree_text_setter_writes_into_the_held_text_node() -> None:
     assert isinstance(held, Text)
     tree.text = "two"
     assert (held.data, held.parent) == ("two", tree.node)
+
+
+@pytest.mark.parametrize("method", ["drop_tree", "drop_tag"])
+def test_dropping_an_element_merges_tail_ranges(method: str) -> None:
+    tree = fromstring("<div>abc<br>x</div>")
+    first, _, tail = tree.node.children
+    boundary = Range(tail, 1)
+    getattr(tree[0], method)()
+    assert tree.text == "abcx"
+    assert (boundary.start_container, boundary.start_offset) == (first, 4)
+
+
+def test_repeated_drop_and_read_keeps_one_text_node() -> None:
+    tree = fromstring(f"<div>{'<br>x' * 200}</div>")
+    for index, child in enumerate(tree.findall("br"), 1):
+        child.drop_tree()
+        assert tree.text == "x" * index
+    assert len(tree.node.children) == 1
+
+
+def test_drop_tree_keeps_text_before_an_element() -> None:
+    tree = fromstring("<div>abc<br><span>def</span></div>")
+    tree[0].drop_tree()
+    assert (tree.text, tree[0].text) == ("abc", "def")
+
+
+def test_drop_tree_keeps_text_when_no_tail_follows() -> None:
+    tree = fromstring("<div>abc<br></div>")
+    tree[0].drop_tree()
+    assert tree.text == "abc"

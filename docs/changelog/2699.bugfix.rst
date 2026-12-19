@@ -1,0 +1,1 @@
+``drop_tree()`` and ``drop_tag()`` merge adjacent text as the parent text or preceding tail grows.
