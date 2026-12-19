@@ -4420,7 +4420,8 @@ text.extract()
 query = "matches(., '^Sale') and $article//section[.//table[.//tr[th[. = 'Price']]]]"
 print(text.xpath(query, article=article))
 """
-    argv = [sys.executable, "-I", "-c", code]
-    run = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv, runs our own snippet
+    run = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv, runs our own snippet
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip() == "True"
