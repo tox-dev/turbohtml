@@ -1556,6 +1556,13 @@ def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_ste
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
 
+def test_rdfa_limits_expanded_type_records() -> None:
+    names = " ".join(f"n{index}" for index in range(5000))
+    markup = f'<p><b vocab="https://example.org/" typeof="{names}">' + "<p>x" * 450
+    with pytest.raises(MemoryError, match="allowance"):
+        parse(markup).rdfa()
+
+
 def _long_itemref(size: int) -> str:
     tokens: Final[str] = " ".join(f"a{index}" for index in range(size))
     targets: Final[str] = "".join(f"<p id=a{index}>" for index in range(size))
