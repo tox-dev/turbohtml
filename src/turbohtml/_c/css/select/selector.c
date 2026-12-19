@@ -2515,17 +2515,10 @@ static th_node *sel_form_owner(th_node *node) {
 
 /* The first submit control under root in tree order, or NULL. */
 static th_node *sel_first_submit(th_node *root) {
-    for (th_node *child = root->first_child; child != NULL; child = child->next_sibling) {
+    for (th_node *child = root->first_child; child != NULL; child = preorder_next(child, root)) {
         TH_WORK_STEP();
-        if (child->type != TH_NODE_ELEMENT) {
-            continue;
-        }
-        if (sel_is_submit_control(child)) {
+        if (child->type == TH_NODE_ELEMENT && sel_is_submit_control(child)) {
             return child;
-        }
-        th_node *deeper = sel_first_submit(child);
-        if (deeper != NULL) {
-            return deeper;
         }
     }
     return NULL;
