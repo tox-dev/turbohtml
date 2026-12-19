@@ -158,6 +158,7 @@ struct th_node {
     /* Tree builder state: set once the element leaves the stack of open elements, which the streaming rewriter reads
        to follow a th_shadow. */
     uint8_t left_stack : 1;
+    uint8_t shadow_copied : 1; /* During shadow compaction prev_sibling points at the copy. */
     uint8_t option_copy : 1;
     /* Character data: log2 of a capacity the buffer at text has, zero when none is known. insert_text, th_node_set_data
        and normalize write within it in place, so a node that shares its buffer with another, or whose text no longer

@@ -6286,8 +6286,6 @@ struct th_shadow {
 
 /* Arena growth a shadow tree may reach before its first copy, and on top of three times what the last copy kept. */
 #define SHADOW_SLACK ((Py_ssize_t)256 * 1024)
-/* Set on an element of the tree being copied once it has its copy, which prev_sibling then points at. */
-#define SHADOW_COPIED 0x80
 
 static th_tree *shadow_tree(th_tokenizer *sm, int mirror) {
     th_tree *tree = tree_new_document(1, 0); /* the start tag positions pair the elements with the consumer's */
@@ -6368,7 +6366,7 @@ static th_node *shadow_copy(th_tree *dest, th_tree *src, th_node *node, th_node 
         node_pos(copy)[0] = node_pos(node)[0];
         node_pos(copy)[1] = node_pos(node)[1];
     }
-    node->left_stack |= SHADOW_COPIED;
+    node->shadow_copied = 1;
     node->prev_sibling = copy;
     if (parent != NULL) {
         node_append(parent, copy);
@@ -6391,7 +6389,7 @@ static th_node *shadow_copy(th_tree *dest, th_tree *src, th_node *node, th_node 
 
 /* The copy of node, made with its ancestors when it has none yet. */
 static th_node *shadow_copy_rooted(th_tree *dest, th_tree *src, th_node *node) {
-    if (node->left_stack & SHADOW_COPIED) {
+    if (node->shadow_copied) {
         return node->prev_sibling;
     }
     th_node *parent = NULL;
@@ -6405,7 +6403,7 @@ static th_node *shadow_copy_rooted(th_tree *dest, th_tree *src, th_node *node) {
 }
 
 static th_node *shadow_copy_detached(th_tree *dest, th_tree *src, th_node *node) {
-    if (node->left_stack & SHADOW_COPIED) {
+    if (node->shadow_copied) {
         return node->prev_sibling;
     }
     return shadow_copy(dest, src, node, NULL);
@@ -6421,7 +6419,7 @@ static int shadow_compact(th_shadow *shadow, th_node **refs, Py_ssize_t count, s
     if (dest == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    src->document->left_stack |= SHADOW_COPIED;
+    src->document->shadow_copied = 1;
     src->document->prev_sibling = dest->document;
     for (Py_ssize_t index = 0; index < src->open_len; index++) {
         TH_WORK_STEP();
@@ -6460,7 +6458,7 @@ static int shadow_compact(th_shadow *shadow, th_node **refs, Py_ssize_t count, s
     for (Py_ssize_t index = 0; index < count; index++) {
         th_node **ref = (th_node **)((char *)refs + (size_t)index * stride);
         if (*ref != NULL) {
-            *ref = (*ref)->left_stack & SHADOW_COPIED ? (*ref)->prev_sibling : &shadow->gone;
+            *ref = (*ref)->shadow_copied ? (*ref)->prev_sibling : &shadow->gone;
         }
     }
     if (dest->failed) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
