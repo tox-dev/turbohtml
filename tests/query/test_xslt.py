@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import os
 import re
 import string
@@ -43,6 +44,33 @@ def test_transform_value_of_reads_string_value() -> None:
         "<r><name>World</name></r>", '<xsl:template match="/">Hi <xsl:value-of select="//name"/></xsl:template>'
     )
     assert result == "Hi World"
+
+
+def test_stylesheet_expressions_share_namespace_uri() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    uri = "urn:" + "n" * 6000
+
+    def measure(prefix: str, declaration: str, source: str) -> tuple[int, str]:
+        body = (
+            '<xsl:template match="/">'
+            + "".join(f'<xsl:value-of select="//{prefix}item[position() = {index}]"/>' for index in range(1, 401))
+            + "</xsl:template>"
+        )
+        gc.collect()
+        tracing.start()
+        try:
+            compiled = Transform(_sheet(body, declare=declaration))
+            gc.collect()
+            result = compiled(parse_xml(source))
+            peak = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+        return peak, result
+
+    plain_peak, plain = measure("", "", "<r><item>x</item></r>")
+    prefixed_peak, prefixed = measure("p:", f'xmlns:p="{uri}"', f'<r xmlns:p="{uri}"><p:item>x</p:item></r>')
+    assert plain == prefixed == "x"
+    assert prefixed_peak < plain_peak * 2
 
 
 def _run(source: str, body: str, *, method: str = "text", prefix: str = "xsl", **params: str) -> str:
