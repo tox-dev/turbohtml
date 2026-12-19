@@ -1,0 +1,1 @@
+After an attribute edit, XPath resolves the first XML name test from its ancestor path.

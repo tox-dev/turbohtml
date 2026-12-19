@@ -4481,3 +4481,19 @@ def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
 
     assert len(node_list(build(2)())) == 1
     work_steps.assert_linear(build, (100, 400))
+
+
+def test_xml_name_tests_between_attribute_writes(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], int]:
+        links = parse_xml(f'<article xmlns:x="urn:x">{"<a/>" * size}</article>').select("a")
+
+        def update() -> int:
+            for link in links:
+                assert link.xpath("boolean(ancestor::article)") is True
+                link.attrs["rel"] = "nofollow"
+            return len(links)
+
+        return update
+
+    assert build(2)() == 2
+    work_steps.assert_linear(build, (100, 400))
