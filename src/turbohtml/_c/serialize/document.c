@@ -647,7 +647,7 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         out->failed = 1;
         return;
     }
-    spend->copied += cost;
+    Py_ssize_t start = out->len;
     ser_xml_run_decl stack_decls[SER_XML_RUN_DECLS];
     ser_xml_run_decl *decls =
         count <= SER_XML_RUN_DECLS ? stack_decls : PyMem_Malloc((size_t)count * sizeof(ser_xml_run_decl));
@@ -695,6 +695,16 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
     if (decls != stack_decls) {
         PyMem_Free(decls);
     }
+    cost = out->len - start;
+    if (!xml_ns_copy_funded(spend->copied, spend->flushed + start, cost, spend->base)) {
+        PyErr_Format(PyExc_ValueError,
+                     "the namespace declarations on elements left out for their names exceed the allowance of %zd "
+                     "characters plus %d per character of other output",
+                     spend->base, TH_XML_NS_PER_CHAR);
+        out->failed = 1;
+        return;
+    }
+    spend->copied += cost;
 }
 
 /* A raw-text element's text children go out literally; the first markup child hands the rest to the markup walk. */
