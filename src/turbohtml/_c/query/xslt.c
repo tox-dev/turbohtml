@@ -9266,9 +9266,11 @@ static int precompile_stylesheet(engine *eng, th_node *root) {
         if (decl == NULL && node != root) {
             decl = sheet_default_decl(eng, node->parent);
         }
-        if (decl != NULL &&
-            th_node_map_insert(&eng->defaults, node, (Py_ssize_t)decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                        /* GCOVR_EXCL_LINE */
+        if (decl != NULL) {
+            Py_ssize_t value = (Py_ssize_t)decl;
+            if (th_node_map_insert(&eng->defaults, node, value) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                return -1;                                             /* GCOVR_EXCL_LINE */
+            }
         }
         if (th_node_map_insert(&eng->instructions, node, kind + 1) < 0) { /* GCOVR_EXCL_BR_LINE */
             return -1;                                                    /* GCOVR_EXCL_LINE */
