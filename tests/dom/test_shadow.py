@@ -907,6 +907,22 @@ def test_assigned_nodes_of_every_slot_match_on_every_read() -> None:
     assert (scanned, cached) == (expected, [expected] * 2)
 
 
+@pytest.mark.parametrize(
+    ("slot_count", "child_count"),
+    [
+        pytest.param(2, 2, id="short-run"),
+        pytest.param(66, 66, id="slot-fill"),
+        pytest.param(65, 66, id="host-fill"),
+    ],
+)
+def test_flattened_children_with_colliding_slot_names(slot_count: int, child_count: int) -> None:
+    names = [chr(97 + 256 * index) for index in range(child_count)]
+    host = Element("div")
+    host.set_inner_html("".join(f'<b slot="{name}">{index}</b>' for index, name in reversed(list(enumerate(names)))))
+    host.attach_shadow().set_inner_html("".join(f'<slot name="{name}"></slot>' for name in names[:slot_count]))
+    assert [node.text for node in host.flattened_children] == [str(index) for index in range(slot_count)]
+
+
 def test_assigned_nodes_of_a_slot_outside_a_shadow_tree() -> None:
     slot: Final[Element] = Element("slot")
     # one read in every 64 takes the sampled path, which has to stop at a slot with no shadow root above it

@@ -100,9 +100,7 @@ static int runs_equal(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *r
 static inline th_node *find_named_slot(th_node *shadow, const Py_UCS4 *want, Py_ssize_t want_len, size_t *steps) {
     for (th_node *node = shadow->first_child; node != NULL; node = preorder_next(node, shadow)) {
         TH_WORK_STEP();
-        if (steps != NULL) {
-            (*steps)++;
-        }
+        (*steps)++;
         if (is_slot(node)) {
             const Py_UCS4 *name = NULL;
             Py_ssize_t name_len = 0;
@@ -121,9 +119,7 @@ static inline th_node *find_named_slot(th_node *shadow, const Py_UCS4 *want, Py_
 static inline void scan_slotables(th_node *slot, th_node *root, th_node *child, nodevec *vec, size_t *steps) {
     while (child != NULL && !is_slottable(child)) {
         TH_WORK_STEP();
-        if (steps != NULL) {
-            (*steps)++;
-        }
+        (*steps)++;
         child = child->next_sibling;
     }
     if (child == NULL) {
@@ -135,9 +131,7 @@ static inline void scan_slotables(th_node *slot, th_node *root, th_node *child, 
     int checked_slot = 0;
     for (; child != NULL; child = child->next_sibling) {
         TH_WORK_STEP();
-        if (steps != NULL) {
-            (*steps)++;
-        }
+        (*steps)++;
         if (!is_slottable(child)) {
             continue;
         }
@@ -767,8 +761,8 @@ static void collect_slotables_indexed(HandleObject *handle, th_node *slot, th_no
             return;
         }
         bucket = &index->buckets[slot_index_find_keyed(index, name, name_len)];
-        if (bucket->slot != slot) {
-            return;
+        if (bucket->slot != slot) { /* GCOVR_EXCL_BR_LINE: a keyed index contains every slot's own name */
+            return;                 /* GCOVR_EXCL_LINE */
         }
     }
     for (Py_ssize_t position = 0; position < bucket->assigned.len; position++) {
