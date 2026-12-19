@@ -4956,9 +4956,9 @@ static int number_index_extend(engine *eng, const th_node *target) {
     xslt_number_index *index = &eng->number_index;
     if (index->positions.count == 0) {
         index->next = eng->src_root;
-        if (eng->current_number_node != NULL && eng->current_number_node != target &&
-            number_index_extend(eng, eng->current_number_node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                                                /* GCOVR_EXCL_LINE */
+        if (eng->current_number_node != NULL && eng->current_number_node != target && /* GCOVR_EXCL_BR_LINE: alloc */
+            number_index_extend(eng, eng->current_number_node) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
         }
     }
     if (th_node_map_find(&index->positions, target) != 0) {
