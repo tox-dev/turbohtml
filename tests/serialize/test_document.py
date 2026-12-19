@@ -3025,6 +3025,30 @@ def test_encode_meta_charset_declares_the_whatwg_label(codec: str, text: str, la
     assert (doc.encoding, paragraph.text) == (label, text)
 
 
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="concurrent.interpreters requires Python 3.14")
+def test_meta_charset_tables_belong_to_each_interpreter() -> None:
+    script = textwrap.dedent("""
+        from concurrent import interpreters
+
+        first = interpreters.create()
+        second = interpreters.create()
+        labels = ("euc-jp", "euc-kr", "gb18030", "shift_jis", "koi8-r")
+        for interpreter, labels in ((first, ("windows-1251",)), (second, labels)):
+            interpreter.prepare_main(labels=labels)
+            interpreter.exec('''
+        from turbohtml import Html, parse
+        for label in labels:
+            print(parse("<p>x").encode(label, Html(meta_charset=True)).endswith(b"<p>x</p></body></html>"))
+        ''')
+        second.close()
+        first.close()
+    """)
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed code isolates interpreter shutdown
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert (result.returncode, result.stdout) == (0, "True\n" * 6), result.stderr
+
+
 def test_encode_meta_charset_declares_utf_8_for_the_bom_codec() -> None:
     out: Final[bytes] = parse("<p>x").encode("utf-8-sig", Html(meta_charset=True))
     assert out == b'\xef\xbb\xbf<html><head><meta charset="utf-8"></head><body><p>x</p></body></html>'

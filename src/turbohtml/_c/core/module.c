@@ -640,6 +640,10 @@ static int html_exec(PyObject *module) {
     if (observe_register(module, state) < 0) { /* GCOVR_EXCL_BR_LINE: module initialization allocation failure */
         return -1;                             /* GCOVR_EXCL_LINE: allocation failure */
     }
+    state->reverse_tables = PyDict_New();
+    if (state->reverse_tables == NULL) { /* GCOVR_EXCL_BR_LINE: module initialization allocation failure */
+        return -1;                       /* GCOVR_EXCL_LINE: allocation failure */
+    }
     state->codec_shift_cache = PyDict_New();
     if (state->codec_shift_cache == NULL) { /* GCOVR_EXCL_BR_LINE: module initialization allocation failure */
         return -1;                          /* GCOVR_EXCL_LINE: allocation failure */
@@ -737,6 +741,7 @@ static int html_traverse(PyObject *module, visitproc visit, void *arg) {
         Py_VISIT(state->formatters[index]); /* GCOVR_EXCL_BR_LINE: same */
     }
     Py_VISIT(state->codec_shift_cache); /* GCOVR_EXCL_BR_LINE: same */
+    Py_VISIT(state->reverse_tables);    /* GCOVR_EXCL_BR_LINE: same */
     return 0;
 }
 
@@ -830,6 +835,7 @@ static int html_clear(PyObject *module) {
         Py_CLEAR(state->formatters[index]);
     }
     Py_CLEAR(state->codec_shift_cache);
+    Py_CLEAR(state->reverse_tables);
     return 0;
 }
 
