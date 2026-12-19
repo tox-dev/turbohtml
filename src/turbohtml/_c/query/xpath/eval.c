@@ -5176,11 +5176,12 @@ static int steps_for(xp_index *index, walk_plan *plan, int32_t step_index, xp_st
         *out = index->steps[step_index];
         return 0;
     }
-    if ((size_t)index->size > (SIZE_MAX - sizeof(Py_ssize_t) - sizeof(xp_steps)) /
-                                  (2 * sizeof(Py_ssize_t))) { /* GCOVR_EXCL_BR_LINE: impossible-size tree */
-        PyErr_NoMemory();                                     /* GCOVR_EXCL_LINE */
-        return -1;                                            /* GCOVR_EXCL_LINE */
+    /* GCOVR_EXCL_BR_START: impossible-size tree */
+    if ((size_t)index->size > (SIZE_MAX - sizeof(Py_ssize_t) - sizeof(xp_steps)) / (2 * sizeof(Py_ssize_t))) {
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
     }
+    /* GCOVR_EXCL_BR_STOP */
     size_t bytes = (size_t)index->size * sizeof(Py_ssize_t) * 2 + sizeof(Py_ssize_t) + sizeof(xp_steps);
     if (memo_reserve(&(*plan->ctx->caches)->memo_bytes, bytes) < 0) {
         return -1;
@@ -6019,10 +6020,11 @@ static PyObject *comparison_string(struct th_tree *tree, xp_item item) {
 static int compare_unequal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result) {
     xp_result first;
     int borrowed_first;
-    if (item_as_string(tree, left->items[0], &first, &borrowed_first) <
-        0) {       /* GCOVR_EXCL_BR_LINE: allocation failure */
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (item_as_string(tree, left->items[0], &first, &borrowed_first) < 0) {
         return -1; /* GCOVR_EXCL_LINE: allocation failure */
     }
+    /* GCOVR_EXCL_BR_STOP */
     const xp_nodeset *sets[] = {right, left};
     int rc = 0;
     for (size_t side = 0; side < 2 && !*result; side++) {
