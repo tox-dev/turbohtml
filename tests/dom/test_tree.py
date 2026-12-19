@@ -2580,3 +2580,22 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
+
+
+@pytest.mark.parametrize(
+    ("method", "html"),
+    [
+        pytest.param(Document.rdfa, "<div typeof=a property=b>" * 401, id="rdfa"),
+        pytest.param(Document.microdata, f"<div itemscope>{'<div itemscope itemprop=b>' * 400}", id="microdata"),
+    ],
+)
+def test_nested_records_on_small_stack(
+    method: Callable[[Document], list[RdfaItem] | list[MicrodataItem]], html: str
+) -> None:
+    document = parse(html)
+    previous = threading.stack_size(128 * 1024)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool, pytest.raises(RecursionError, match="nested items"):
+            pool.submit(method, document).result()
+    finally:
+        threading.stack_size(previous)

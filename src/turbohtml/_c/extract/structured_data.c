@@ -14,10 +14,11 @@
    (<meta name="dc.*">) join Microdata and OpenGraph in the same result; microformats2 remains a documented later phase.
  */
 
-#include "core/ascii.h"
 #include "core/common.h"
+#include "core/ascii.h"
 #include "core/hash.h"
 #include "core/node_map.h"
+#include "core/stack.h"
 
 #include "core/vec.h"
 #include "core/work_steps.h"
@@ -1156,6 +1157,14 @@ static int claim_record(micro_ctx *ctx) {
     return 1;
 }
 
+static TH_NOINLINE int item_too_deep(Py_ssize_t depth) {
+#ifdef TH_STACK_FLOOR
+    return depth >= STRUCTURED_DATA_MAX_ITEM_DEPTH || TH_FRAME_ADDRESS() < th_stack_floor();
+#else
+    return depth >= STRUCTURED_DATA_MAX_ITEM_DEPTH;
+#endif
+}
+
 /* Build one MicrodataItem(type, id, properties), bounding the item graph rather than the DOM depth because itemref can
    connect shallow elements into a recursive graph, and the records of the call because itemref can reach one element
    along many paths of that graph. */
@@ -1164,7 +1173,7 @@ static PyObject *build_item(micro_ctx *ctx, th_node *element) {
         PyErr_SetString(PyExc_RecursionError, "microdata() found a cyclic nested item graph");
         return NULL;
     }
-    if (ctx->active_items.len >= STRUCTURED_DATA_MAX_ITEM_DEPTH) {
+    if (item_too_deep(ctx->active_items.len)) {
         PyErr_Format(PyExc_RecursionError, "microdata() supports at most %zd nested items",
                      STRUCTURED_DATA_MAX_ITEM_DEPTH);
         return NULL;
@@ -2081,7 +2090,7 @@ static PyObject *rdfa_value(th_tree *tree, module_state *state, th_node *element
 /* Build one RdfaItem(vocab, type, resource, properties), bounding recursive record construction while the DOM walk
    itself stays iterative. */
 static PyObject *build_rdfa_item(th_tree *tree, module_state *state, th_node *element, rdfa_ctx ctx) {
-    if (ctx.item_depth >= STRUCTURED_DATA_MAX_ITEM_DEPTH) {
+    if (item_too_deep(ctx.item_depth)) {
         PyErr_Format(PyExc_RecursionError, "rdfa() supports at most %zd nested items", STRUCTURED_DATA_MAX_ITEM_DEPTH);
         return NULL;
     }
