@@ -9,6 +9,7 @@
 #include "core/vec.h" /* th_grow_cap overflow-safe buffer growth */
 
 #include "css/select/selector.h"
+#include "tokenizer/xml_names.h"
 
 static uint64_t path_id_hash(const Py_UCS4 *value, Py_ssize_t len, int ci, int keyed);
 
@@ -4554,60 +4555,55 @@ static int resolve_adjacency(PyObject *position, enum th_adjacency *out) {
     return rc;
 }
 
-/* Whether an attribute name declares a namespace: xmlns, or xmlns:prefix. */
-static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
-    if (name_len < 5 || memcmp(name, "xmlns", 5) != 0) {
-        return 0;
-    }
-    return name_len == 5 || (name_len > 6 && name[5] == ':');
-}
-
-/* Add scope's own xmlns declarations to declarations unless a nearer scope already declared the name. Returns 0, or
-   -1 on allocation failure. */
-static int add_scope_declarations(th_tree *tree, th_node *scope, PyObject *declarations) {
-    for (Py_ssize_t index = 0; index < scope->attr_count; index++) {
-        Py_ssize_t name_len;
-        const char *name = th_attr_name(tree, scope->attrs[index].name_atom, &name_len);
-        if (!is_xmlns_name(name, name_len)) {
-            continue;
-        }
-        PyObject *key = PyUnicode_DecodeUTF8(name, name_len, "surrogatepass");
-        int seen = key == NULL ? -1 : PyDict_Contains(declarations, key); /* GCOVR_EXCL_BR_LINE: OOM only */
-        PyObject *value = seen == 0 ? attr_value_obj(&scope->attrs[index]) : NULL;
-        /* allocation failure cannot be forced from a test */
-        int failed =
-            seen < 0 ||                                                                     /* GCOVR_EXCL_BR_LINE */
-            (seen == 0 && (value == NULL || PyDict_SetItem(declarations, key, value) < 0)); /* GCOVR_EXCL_BR_LINE */
-        Py_XDECREF(key);
-        Py_XDECREF(value);
-        if (failed) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
+/* Collect possible prefixes in one pass, including those on the context tag used as the wrapper.
+   A colon in ordinary text can add a redundant declaration but cannot change a name's binding. */
+static int xml_fragment_prefixes(PyObject *names, PyObject *source) {
+    Py_ssize_t start = 0;
+    for (Py_ssize_t at = 0; at < PyUnicode_GET_LENGTH(source); at++) {
+        Py_UCS4 ch = PyUnicode_READ_CHAR(source, at);
+        if (ch == ':') {
+            if (at > start && is_name_start(PyUnicode_READ_CHAR(source, start))) {
+                PyObject *prefix = PyUnicode_Substring(source, start, at);
+                PyObject *name = prefix == NULL ? NULL : th_str_format("xmlns:%U", prefix); /* GCOVR_EXCL_BR_LINE */
+                Py_XDECREF(prefix);
+                if (name == NULL || PyDict_SetItem(names, name, Py_None) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                    Py_XDECREF(name);                                           /* GCOVR_EXCL_LINE: OOM */
+                    return -1;                                                  /* GCOVR_EXCL_LINE: OOM */
+                }
+                Py_DECREF(name);
+            }
+            start = at + 1;
+        } else if (!is_name_char(ch)) {
+            start = at + 1;
         }
     }
     return 0;
 }
 
-/* The xmlns declarations in scope at context, as {attribute name: value} with the nearest declaration winning,
-   read under the per-tree lock. NULL with an exception on allocation failure. */
-static PyObject *xml_declarations_in_scope(PyObject *self, th_node *context) {
-    PyObject *declarations = PyDict_New();
-    if (declarations == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    int failed = 0;
-    Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
-    for (th_node *scope = context; scope != NULL && scope->type == TH_NODE_ELEMENT; scope = scope->parent) {
-        if (add_scope_declarations(tree_of(self), scope, declarations) < 0) { /* GCOVR_EXCL_BR_LINE: OOM only */
-            failed = 1;                                                       /* GCOVR_EXCL_LINE: OOM path */
-            break;                                                            /* GCOVR_EXCL_LINE: OOM path */
+static int xml_resolve_declarations(th_tree *tree, th_node *context, PyObject *declarations) {
+    PyObject *key;
+    Py_ssize_t position = 0;
+    while (PyDict_Next(declarations, &position, &key, NULL)) {
+        Py_ssize_t len;
+        const char *name = PyUnicode_AsUTF8AndSize(key, &len);
+        if (name == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        for (th_node *scope = context; scope != NULL; scope = scope->parent) {
+            TH_WORK_STEP();
+            Py_ssize_t index = th_node_attr_find(tree, scope, name, len);
+            if (index >= 0) {
+                PyObject *value = attr_value_obj(&scope->attrs[index]);
+                if (value == NULL || PyDict_SetItem(declarations, key, value) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                    Py_XDECREF(value);                                               /* GCOVR_EXCL_LINE: OOM */
+                    return -1;                                                       /* GCOVR_EXCL_LINE: OOM */
+                }
+                Py_DECREF(value);
+                break;
+            }
         }
     }
-    Py_END_CRITICAL_SECTION();
-    if (failed) {                /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_DECREF(declarations); /* GCOVR_EXCL_LINE: allocation-failure path */
-        return NULL;             /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    return declarations;
+    return 0;
 }
 
 /* value escaped for a double-quoted XML attribute: the three characters it cannot hold become references. NULL with
@@ -4630,16 +4626,33 @@ static PyObject *escape_attribute_value(PyObject *value) {
    inside the context. *start_len receives the start tag's length, for shifting error columns. NULL with an exception
    on allocation failure. */
 static PyObject *xml_fragment_source(PyObject *self, th_node *context, PyObject *html, Py_ssize_t *start_len) {
-    PyObject *declarations = xml_declarations_in_scope(self, context);
-    if (declarations == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
     PyObject *tag = ucs4_to_str(context->text, context->text_len);
+    PyObject *declarations = Py_BuildValue("{sO}", "xmlns", Py_None);
+    /* GCOVR_EXCL_START: allocation failure */
+    if (tag == NULL || declarations == NULL || xml_fragment_prefixes(declarations, tag) < 0 ||
+        xml_fragment_prefixes(declarations, html) < 0) {
+        Py_XDECREF(declarations);
+        Py_XDECREF(tag);
+        return NULL;
+    }
+    /* GCOVR_EXCL_STOP */
+    int failed;
+    Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
+    failed = xml_resolve_declarations(tree_of(self), context, declarations);
+    Py_END_CRITICAL_SECTION();
+    if (failed < 0) {            /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(declarations); /* GCOVR_EXCL_LINE: OOM */
+        Py_DECREF(tag);          /* GCOVR_EXCL_LINE: OOM */
+        return NULL;             /* GCOVR_EXCL_LINE: OOM */
+    }
     PyObject *parts = Py_BuildValue("[sO]", "<", tag);
     PyObject *name;
     PyObject *value;
     Py_ssize_t position = 0;
     while (parts != NULL && PyDict_Next(declarations, &position, &name, &value)) { /* GCOVR_EXCL_BR_LINE: OOM */
+        if (value == Py_None) {
+            continue;
+        }
         PyObject *escaped = escape_attribute_value(value);
         if (escaped == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             Py_CLEAR(parts);   /* GCOVR_EXCL_LINE: allocation-failure path */
