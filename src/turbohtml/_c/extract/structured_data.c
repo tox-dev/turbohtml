@@ -753,9 +753,9 @@ static int sort_properties(const micro_prop_index *index, node_stack *results) {
 static int crawl_local_properties(micro_ctx *ctx, th_node *root, node_stack *results) {
     th_node *current = root->first_child;
     while (current != NULL) {
-        if (--ctx->local_walk_left < 0) {
-            PyErr_SetString(PyExc_RecursionError, "microdata() property walk exceeds allowance");
-            return -1;
+        if (--ctx->local_walk_left < 0) { /* GCOVR_EXCL_BR_LINE: each cached local root visits disjoint nodes */
+            PyErr_SetString(PyExc_RecursionError, "microdata() property walk exceeds allowance"); /* GCOVR_EXCL_LINE */
+            return -1;                                                                            /* GCOVR_EXCL_LINE */
         }
         if (current->type == TH_NODE_ELEMENT) {
             const th_node_attr *const itemprop = find_node_attr(current, TH_ATTR_ITEMPROP);
@@ -781,16 +781,18 @@ static int cached_local_properties(micro_ctx *ctx, th_node *root, node_stack *re
     Py_ssize_t first = th_node_map_find(&ctx->local_first, root);
     if (first == 0) {
         first = ctx->local_claims.len + 1;
+        /* GCOVR_EXCL_BR_START: local roots do not exhaust the budget; map inserts fail only on allocation */
         if (crawl_local_properties(ctx, root, &ctx->local_claims) < 0 ||
             th_node_map_insert(&ctx->local_first, root, first) < 0 ||
             th_node_map_insert(&ctx->local_past, root, ctx->local_claims.len + 1) < 0) {
-            return -1;
+            return -1; /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
     }
     Py_ssize_t past = th_node_map_find(&ctx->local_past, root);
     for (Py_ssize_t at = first - 1; at < past - 1; at++) {
-        if (node_stack_push(results, ctx->local_claims.items[at]) < 0) {
-            return -1;
+        if (node_stack_push(results, ctx->local_claims.items[at]) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+            return -1;                                                   /* GCOVR_EXCL_LINE */
         }
     }
     return 0;
@@ -853,13 +855,13 @@ static int resolve_named_runs(micro_ctx *ctx, const th_node_attr *itemref) {
     }
     if (ctx->named_cache_len == ctx->named_cache_cap) {
         size_t capacity, bytes;
-        if (!th_grow_cap((size_t)ctx->named_cache_len + 1, (size_t)ctx->named_cache_cap, 8,
-                         sizeof(micro_named_cache), &capacity, &bytes)) {
-            goto done;
+        if (!th_grow_cap((size_t)ctx->named_cache_len + 1, (size_t)ctx->named_cache_cap, 8, sizeof(micro_named_cache),
+                         &capacity, &bytes)) { /* GCOVR_EXCL_BR_LINE: size overflow */
+            goto done;                         /* GCOVR_EXCL_LINE */
         }
         micro_named_cache *grown = PyMem_Realloc(ctx->named_cache, bytes);
-        if (grown == NULL) {
-            goto done;
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation */
+            goto done;       /* GCOVR_EXCL_LINE */
         }
         ctx->named_cache = grown;
         ctx->named_cache_cap = (Py_ssize_t)capacity;
@@ -869,13 +871,13 @@ static int resolve_named_runs(micro_ctx *ctx, const th_node_attr *itemref) {
     }
     PyObject *key = PyLong_FromVoidPtr((void *)itemref->value);
     PyObject *position = PyLong_FromSsize_t(ctx->named_cache_len + 1);
-    int stored = ctx->named_by_value == NULL || key == NULL || position == NULL
+    int stored = ctx->named_by_value == NULL || key == NULL || position == NULL /* GCOVR_EXCL_BR_LINE: allocation */
                      ? -1
-                     : PyDict_SetItem(ctx->named_by_value, key, position);
+                     : PyDict_SetItem(ctx->named_by_value, key, position); /* GCOVR_EXCL_BR_LINE: allocation */
     Py_XDECREF(key);
     Py_XDECREF(position);
-    if (stored < 0) {
-        goto done;
+    if (stored < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+        goto done;    /* GCOVR_EXCL_LINE */
     }
     ctx->named_cache[ctx->named_cache_len++] = (micro_named_cache){runs, merged};
     ctx->named_runs = runs;
@@ -1069,8 +1071,8 @@ static int crawl_item_properties(micro_ctx *ctx, th_node *root, const th_node_at
         ctx->walk_budget = -1;
         results->len = 0;
     }
-    if (cached_local_properties(ctx, root, results) < 0) {
-        return -1;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (cached_local_properties(ctx, root, results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+        return -1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* a value buffer is allocated once with its length and not rewritten during the call, so its address alone
        names the value */
@@ -1078,13 +1080,13 @@ static int crawl_item_properties(micro_ctx *ctx, th_node *root, const th_node_at
         Py_ssize_t cached = 0;
         if (ctx->named_by_value != NULL) {
             PyObject *key = PyLong_FromVoidPtr((void *)itemref->value);
-            if (key == NULL) {
-                return -1;
+            if (key == NULL) { /* GCOVR_EXCL_BR_LINE: allocation */
+                return -1;     /* GCOVR_EXCL_LINE */
             }
             PyObject *position = PyDict_GetItemWithError(ctx->named_by_value, key);
             Py_DECREF(key);
-            if (position == NULL && PyErr_Occurred()) {
-                return -1;
+            if (position == NULL && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: integer lookup cannot raise */
+                return -1;                              /* GCOVR_EXCL_LINE */
             }
             if (position != NULL) {
                 cached = PyLong_AsSsize_t(position);
@@ -1094,8 +1096,8 @@ static int crawl_item_properties(micro_ctx *ctx, th_node *root, const th_node_at
             ctx->named_value = itemref->value;
             ctx->named_runs = ctx->named_cache[cached - 1].runs;
             ctx->named_count = ctx->named_cache[cached - 1].count;
-        } else if (resolve_named_runs(ctx, itemref) < 0) {
-            return -1;
+        } else if (resolve_named_runs(ctx, itemref) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+            return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
     if (ctx->named_count == 0) {
@@ -1171,7 +1173,7 @@ static int collect_properties(micro_ctx *ctx, th_node *element, PyObject *proper
     const Py_ssize_t itemref = th_node_attr_find(ctx->tree, element, "itemref", 7);
     if (itemref < 0 || element->attrs[itemref].value == NULL) {
         if (cached_local_properties(ctx, element, &results) < 0) {
-            goto done;                                       /* GCOVR_EXCL_LINE: allocation-failure path */
+            goto done; /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     } else {
         const int crawled = crawl_item_properties(ctx, element, &element->attrs[itemref], &results);
@@ -1998,8 +2000,8 @@ static int resolve_child_ctx(th_tree *tree, th_node *child, rdfa_ctx parent, rdf
         return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     int prefixes_rc = resolve_child_prefixes(tree, child, parent.prefixes, parent.base, undo);
-    if (prefixes_rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-        rdfa_ctx partial = {.vocab = vocab,
+    if (prefixes_rc < 0) {                                    /* GCOVR_EXCL_BR_LINE: allocation-failure path */
+        rdfa_ctx partial = {.vocab = vocab,                   /* GCOVR_EXCL_LINE */
                             .item_depth = parent.item_depth}; /* GCOVR_EXCL_LINE: allocation-failure path */
         release_child_ctx(&partial, *vocab_owned, NULL);      /* GCOVR_EXCL_LINE */
         return -1;                                            /* GCOVR_EXCL_LINE */
@@ -2064,8 +2066,8 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     if (bare_terms) {
         key = Py_BuildValue("(OKn)", ctx.vocab == NULL ? Py_None : ctx.vocab,
                             (unsigned long long)(uintptr_t)attr->value, attr->value_len);
-        if (key == NULL) {
-            return NULL;
+        if (key == NULL) { /* GCOVR_EXCL_BR_LINE: tuple allocation */
+            return NULL;   /* GCOVR_EXCL_LINE */
         }
         PyObject *cached = PyDict_GetItemWithError(ctx.type_cache, key);
         if (cached != NULL) {
@@ -2080,19 +2082,19 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
             Py_DECREF(key);
             return result;
         }
-        if (PyErr_Occurred()) {
-            Py_DECREF(key);
-            return NULL;
+        if (PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: cache keys have built-in hashes */
+            Py_DECREF(key);     /* GCOVR_EXCL_LINE */
+            return NULL;        /* GCOVR_EXCL_LINE */
         }
     }
     PyObject *tokens = split_token_list(attr->value, attr->value_len);
     if (tokens == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_XDECREF(key);
+        Py_XDECREF(key);  /* GCOVR_EXCL_LINE */
         return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     PyObject *result = PyList_New(0);
     if (result == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_XDECREF(key);
+        Py_XDECREF(key);   /* GCOVR_EXCL_LINE */
         Py_DECREF(tokens); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;       /* GCOVR_EXCL_LINE */
     }
@@ -2100,7 +2102,7 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     for (Py_ssize_t token = 0; token < count; token++) {
         PyObject *expanded = rdfa_expand_term(PyList_GET_ITEM(tokens, token), ctx.vocab, ctx.prefixes);
         if (expanded == NULL) { /* GCOVR_EXCL_BR_LINE: expansion fails only on unforceable allocation */
-            Py_XDECREF(key);
+            Py_XDECREF(key);    /* GCOVR_EXCL_LINE */
             Py_DECREF(tokens);  /* GCOVR_EXCL_LINE: allocation-failure path */
             Py_DECREF(result);  /* GCOVR_EXCL_LINE */
             return NULL;        /* GCOVR_EXCL_LINE */
@@ -2123,7 +2125,7 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
         int failed = PyList_Append(result, expanded) < 0;
         Py_DECREF(expanded);
         if (failed) {          /* GCOVR_EXCL_BR_LINE: append fails only on unforceable allocation */
-            Py_XDECREF(key);
+            Py_XDECREF(key);   /* GCOVR_EXCL_LINE */
             Py_DECREF(tokens); /* GCOVR_EXCL_LINE: allocation-failure path */
             Py_DECREF(result); /* GCOVR_EXCL_LINE */
             return NULL;       /* GCOVR_EXCL_LINE */
@@ -2132,12 +2134,13 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     Py_DECREF(tokens);
     if (key != NULL) {
         PyObject *cached = PyList_AsTuple(result);
-        int stored = cached == NULL ? -1 : PyDict_SetItem(ctx.type_cache, key, cached);
+        int stored =
+            cached == NULL ? -1 : PyDict_SetItem(ctx.type_cache, key, cached); /* GCOVR_EXCL_BR_LINE: allocation */
         Py_XDECREF(cached);
         Py_DECREF(key);
-        if (stored < 0) {
-            Py_DECREF(result);
-            return NULL;
+        if (stored < 0) {      /* GCOVR_EXCL_BR_LINE: tuple and dict allocation */
+            Py_DECREF(result); /* GCOVR_EXCL_LINE */
+            return NULL;       /* GCOVR_EXCL_LINE */
         }
     }
     return result;
@@ -2455,8 +2458,8 @@ static PyObject *gather_rdfa(PyObject *self, PyObject *base) {
     if (has_rdfa) {
         PyObject *prefixes = build_default_prefixes();
         PyObject *type_cache = PyDict_New();
-        failed = prefixes == NULL || type_cache == NULL;
-        if (!failed) {
+        failed = prefixes == NULL || type_cache == NULL; /* GCOVR_EXCL_BR_LINE: allocation */
+        if (!failed) {                                   /* GCOVR_EXCL_BR_LINE: allocation */
             Py_ssize_t record_left = 16777216;
             rdfa_ctx ctx = {NULL, prefixes, base, 0, type_cache, &record_left};
             failed = walk_rdfa(tree, state, root, ctx, items, RDFA_WALK_ITEMS) < 0;

@@ -441,8 +441,8 @@ static PyObject *grid_to_records(const table_grid *grid) {
     PyObject *seen = PyDict_New();
     int failed = seen == NULL;
     for (Py_ssize_t col = 0; col < width; col++) {
-        if (failed) {
-            break;
+        if (failed) { /* GCOVR_EXCL_BR_LINE: only allocation sets failed before this loop */
+            break;    /* GCOVR_EXCL_LINE */
         }
         headers[col] = cell_to_str(&grid->rows[0], col);
         if (headers[col] == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */

@@ -227,6 +227,26 @@ def test_microdata_json_bounds_shared_nested_items() -> None:
 
 
 @pytest.mark.parametrize(
+    ("type_size", "id_size", "name_size", "tail_size"),
+    [
+        pytest.param(0, 0, 0, (1 << 20) - 100, id="item"),
+        pytest.param(2, 0, 0, 0, id="type"),
+        pytest.param(0, 2, 0, 0, id="id"),
+        pytest.param(0, 0, 2, 0, id="property"),
+    ],
+)
+def test_microdata_json_bounds_each_record_field(type_size: int, id_size: int, name_size: int, tail_size: int) -> None:
+    block = "x" * (1 << 20)
+    child = MicrodataItem(
+        type=(block * type_size) or None,
+        id=(block * id_size) or None,
+        properties={(block * name_size) or "p": []},
+    )
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        MicrodataItem(type=None, id=None, properties={"p": [*([block] * 63), block[:tail_size], child]}).json()
+
+
+@pytest.mark.parametrize(
     ("html", "expected"),
     [
         pytest.param(
@@ -1595,6 +1615,33 @@ def test_rdfa_limits_expanded_type_records() -> None:
     assert len(document.select("[typeof]")) == 40
     with pytest.raises(MemoryError, match="allowance"):
         document.rdfa()
+
+
+def test_rdfa_reuses_type_expansions_for_reopened_formatting() -> None:
+    document = parse('<p><font typeof="Alpha Beta"><p>x')
+    assert len(document.find_all("font")) == 2
+    assert [item.type for item in document.rdfa()] == [["Alpha", "Beta"], ["Alpha", "Beta"]]
+
+
+def test_rdfa_bounds_cached_type_expansions() -> None:
+    vocab = f"https://example.org/{'x' * 200}/"
+    names = [f"n{index}" for index in range(500)]
+    cost = sum((len(vocab) + len(name)) * 4 + 8 for name in names)
+    full = (16_777_216 - 4_096) // cost
+    filler = "z" * ((16_777_216 - full * cost - 2_048 - 8) // 4 - len(vocab))
+    types = " ".join(names)
+    markup = (
+        f'<div vocab="{vocab}">'
+        f"{f'<div typeof={types!r}></div>' * (full - 1)}"
+        f'<div typeof="{filler}"></div><p><font typeof="{types}">'
+    )
+    before = parse(markup)
+    assert len(before.find_all("font")) == 1
+    assert len(before.rdfa()) == full + 1
+    after = parse(f"{markup}<p>x")
+    assert len(after.find_all("font")) == 2
+    with pytest.raises(MemoryError, match="RDFa records exceed allowance"):
+        after.rdfa()
 
 
 def test_microdata_resolves_itemref_in_a_copied_document() -> None:
