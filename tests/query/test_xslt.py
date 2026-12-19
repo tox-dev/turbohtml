@@ -10006,3 +10006,11 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+def test_transform_number_pattern_predicate_uses_element_context() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//item/@*">'
+        '<xsl:number level="any" count="group[name() != name(current())]/item/@*"/>, '
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run('<group><item a="1" b="2" c="3" d="4" e="5"/></group>', body) == "1, 1, 1, 1, 1, "

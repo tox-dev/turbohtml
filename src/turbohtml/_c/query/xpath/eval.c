@@ -6277,6 +6277,7 @@ static int walk_predicates(const xp_program *prog, xp_walk_level *at, xp_ctx *ct
     for (int32_t pred = at->step->first; pred >= 0; pred = prog->nodes[pred].next) {
         xp_ctx pctx = *ctx;
         pctx.node = node;
+        pctx.attr = -1;
         pctx.depth = ctx->depth + XP_HELD_DEPTH + XP_PREDICATE_DEPTH;
         xp_result value;
         int rc = eval_condition(prog, prog->nodes[pred].first, &pctx, &value);
