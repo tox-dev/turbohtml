@@ -1,0 +1,1 @@
+When sanitizing an element’s contents, the sanitizer now checks foreign elements in the context of the output fragment.

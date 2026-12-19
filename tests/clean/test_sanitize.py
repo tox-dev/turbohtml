@@ -137,6 +137,49 @@ def test_nested_escapes_move_text_once(work_steps: WorkSteps) -> None:
     assert sanitize_report(markup(64)) == (escape(markup(64)), [Removed("section", None)] * 64)
 
 
+@pytest.mark.parametrize("tag", [pytest.param("p", id="paragraph"), pytest.param("li", id="list-item")])
+def test_renamed_elements_balance(tag: str) -> None:
+    policy = Policy(tags=frozenset({tag}), transform_tags={"div": tag})
+    source = "<div><div>inner</div>outer</div>"
+    assert (
+        sanitize(source, policy)
+        == sanitize(parse_fragment(source), policy)
+        == (f"<{tag}>&lt;{tag}&gt;inner&lt;/{tag}&gt;outer</{tag}>")
+    )
+
+
+def test_table_parts_cannot_borrow_an_outer_table_across_a_cell() -> None:
+    policy = Policy(tags=frozenset({"p", "table", "tbody", "tr", "td"}))
+    source = "<table><tr><td><p><object><table><tr><td>inner</td></tr></table></object></p>after</td></tr></table>"
+    result = sanitize(source, policy)
+    assert parse_fragment(result).inner_html == result
+    assert result.count("<td>") == 1
+
+
+@pytest.mark.parametrize("point", [pytest.param("mi", id="identifier"), pytest.param("mtext", id="text")])
+def test_foreign_content_does_not_close_an_outer_anchor(point: str) -> None:
+    source = f"<math><mtext><a><x><span><math><{point}><a>inner</a></{point}></math></span></x></a></mtext></math>"
+    result = sanitize(source, Policy(tags=frozenset({"a", "math", "span", "mtext", point})))
+    assert result.count("<a>") == 1
+    assert parse_fragment(result).inner_html == result
+
+
+def test_xml_policy_allows_html_serialization_of_a_returned_node() -> None:
+    policy = Policy(tags=frozenset({"p", "style", "math", "mtext", "mglyph"}), xml=True)
+    source = "<math><mtext><p><object><p></p></object><mglyph><style>p{}</style></mglyph></p></mtext></math>"
+    result = sanitize_node(parse_fragment(source), policy).inner_html
+    assert parse_fragment(result).inner_html == result
+    assert "&lt;object&gt;" in result
+
+
+def test_sanitize_uses_the_output_context_for_foreign_children() -> None:
+    article = parse("<math><article><svg><mi><style><p>text</p>{}</style></mi></svg></article></math>").find("article")
+    assert article is not None
+    result = sanitize(article, Policy(tags=frozenset({"svg", "mi", "style"})))
+    assert "<style>" not in result
+    assert "text" in result
+
+
 def test_nested_escapes_keep_final_heading_balance() -> None:
     sections: Final[str] = f"{'<section>' * 33}y{'</section>' * 33}"
     policy: Final[Policy] = Policy(tags=frozenset({"h1", "h2"}), transform_tags={"div": "h1", "span": "h2"})

@@ -3287,6 +3287,7 @@ static int apply_transform(sanitizer *s, th_node *element, PyObject **tag) {
             return -1;              /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
+    s->balance_edited |= PyUnicode_Compare(*tag, target_name) != 0;
     Py_SETREF(*tag, target_name);
     return 1;
 }
@@ -4534,7 +4535,7 @@ static int balancer_formatting_reopens(const th_node *element) {
     }
     for (const th_node *ancestor = element->parent; ancestor != NULL; ancestor = ancestor->parent) {
         if (ancestor->ns != TH_NS_HTML) {
-            return 0;
+            continue;
         }
         uint16_t atom = ancestor->atom;
         if (atom == element->atom) {
@@ -4585,7 +4586,8 @@ static int balancer_table_part_orphaned(const th_node *element) {
         return 0;
     }
     for (const th_node *ancestor = element->parent; ancestor != NULL; ancestor = ancestor->parent) {
-        if (ancestor->ns != TH_NS_HTML) {
+        if (ancestor->ns != TH_NS_HTML || ancestor->atom == TH_TAG_TD || ancestor->atom == TH_TAG_TH ||
+            ancestor->atom == TH_TAG_CAPTION) {
             return 1;
         }
         if (table_part_fits(part, ancestor->atom)) {
@@ -4743,7 +4745,7 @@ static inline int balancer_structurally_unstable_in(const th_node *element, bala
    ancestor ends every scan but the form pointer's. */
 static uint32_t balancer_child_bits(const th_node *element, uint32_t outer) {
     if (element->ns != TH_NS_HTML) {
-        return outer & (CONTEXT_FORM | CONTEXT_DETACHED | CONTEXT_RECORD | CONTEXT_QUIET);
+        return outer & (CONTEXT_FORM | CONTEXT_LINK | CONTEXT_DETACHED | CONTEXT_RECORD | CONTEXT_QUIET);
     }
     uint16_t atom = element->atom;
     uint8_t flags = element->tag_flags;
@@ -4792,10 +4794,12 @@ static uint32_t balancer_child_bits(const th_node *element, uint32_t outer) {
         break;
     case TH_TAG_APPLET:
     case TH_TAG_MARQUEE:
+        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR);
+        break;
     case TH_TAG_TD:
     case TH_TAG_TH:
     case TH_TAG_CAPTION:
-        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR);
+        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR | CONTEXT_IN_ROW | CONTEXT_IN_ROW_GROUP | CONTEXT_IN_TABLE);
         break;
     case TH_TAG_TR:
         bits |= CONTEXT_IN_ROW | CONTEXT_TABLE_PARENT | CONTEXT_FOSTERS;
@@ -5732,6 +5736,23 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
         th_tree_free(s.tree);    /* GCOVR_EXCL_LINE: allocation-failure path */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
     }
+    /* an inner caller serializes the root's children and leaves the root out, the way the str form drops the div its
+       fragment parsed under, so a node root's own content model must not shape that string: the walk keeps every text
+       node on the premise that it is written escaped, and the inner HTML of a raw-text root (xmp, style, script, ...)
+       writes its text verbatim. That caller gets the children under a plain fragment instead. */
+    if (inner && !s.xml && !s.from_parse && root->type == TH_NODE_ELEMENT) {
+        th_node *fragment = th_tree_make_fragment(s.tree);
+        if (fragment == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            th_tree_free(s.tree);    /* GCOVR_EXCL_LINE: allocation-failure path */
+            return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        }
+        for (th_node *child = root->first_child, *next; child != NULL; child = next) {
+            next = child->next_sibling;
+            th_node_remove(child);
+            th_node_append_child(fragment, child);
+        }
+        root = fragment;
+    }
     s.star = PyUnicode_InternFromString("*");
     if (s.star == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         th_tree_free(s.tree); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -5784,23 +5805,6 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
         th_tree_free(s.tree);
         /* a callback or Python API call sets its own exception; a failed tree allocation sets none */
         return PyErr_Occurred() ? NULL : PyErr_NoMemory(); /* GCOVR_EXCL_BR_LINE: allocation failure */
-    }
-    /* an inner caller serializes the root's children and leaves the root out, the way the str form drops the div its
-       fragment parsed under, so a node root's own content model must not shape that string: the walk keeps every text
-       node on the premise that it is written escaped, and the inner HTML of a raw-text root (xmp, style, script, ...)
-       writes its text verbatim. That caller gets the children under a plain fragment instead. */
-    if (inner && !s.xml && !s.from_parse && root->type == TH_NODE_ELEMENT) {
-        th_node *fragment = th_tree_make_fragment(s.tree);
-        if (fragment == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            th_tree_free(s.tree);    /* GCOVR_EXCL_LINE: allocation-failure path */
-            return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-        }
-        for (th_node *child = root->first_child, *next; child != NULL; child = next) {
-            next = child->next_sibling;
-            th_node_remove(child);
-            th_node_append_child(fragment, child);
-        }
-        root = fragment;
     }
     if (retained_source == NULL) {
         return wrap_fresh_tree_node(PyModule_GetState(module), s.tree, root);
