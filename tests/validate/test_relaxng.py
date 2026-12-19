@@ -5647,3 +5647,15 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
+
+
+def test_rng_repeated_group_memory(peak_bytes: PeakBytes) -> None:
+    optional: Final[str] = '<optional><element name="a"><data type="string"/></element></optional>'
+    source: Final[str] = wrap(f'<oneOrMore><element name="g">{optional * 80}</element></oneOrMore>')
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import RelaxNG\n"
+        "schema = RelaxNG(sys.argv[1])\n"
+        "document = parse_xml('<doc>' + ('<g>' + '<a/>' * 10 + '</g>') * 40 + '</doc>')\n"
+        "tracemalloc.start()\nassert schema.is_valid(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (source,)) < 3_000_000
