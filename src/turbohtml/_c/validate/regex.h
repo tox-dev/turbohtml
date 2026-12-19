@@ -1097,7 +1097,7 @@ static int regex_cache_collect(th_schema *schema, th_node *root) {
 
 /* Compile each distinct pattern of the schema once. The walk lists the patterns in document order; sorting pointers to
    them brings equal texts together, and the first of each run is compiled, still in document order so the schema's
-   first invalid pattern is the one reported. The sorted pointers that remain are what regex_full_match searches. */
+   first invalid pattern is the one reported. The sorted pointers that remain are what the facet linker searches. */
 static int regex_cache_schema(th_schema *schema, th_node *node) {
     if (regex_cache_collect(schema, node) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
         return -1;                               /* GCOVR_EXCL_LINE */
@@ -1131,6 +1131,12 @@ static int regex_cache_schema(th_schema *schema, th_node *node) {
         TH_WORK_STEP();
         if (regex_cache_add(schema, &schema->regex_patterns[index]) < 0) {
             return -1;
+        }
+    }
+    for (facetset *set = schema->pending_patterns; set != NULL; set = set->pending) {
+        for (Py_ssize_t index = 0; index < set->pattern_count; index++) {
+            strspan *entry = &set->patterns[index];
+            entry->compiled = regex_cache_find(schema, entry->ptr, entry->len);
         }
     }
     return 0;
@@ -1241,7 +1247,7 @@ static const rpattern *regex_cache_find(const th_schema *schema, const Py_UCS4 *
     while (low < high) { /* GCOVR_EXCL_BR_LINE: the pattern is always present, so the loop exits by return */
         const size_t middle = low + (high - low) / 2;
         const rpattern *pattern = schema->regex_sorted[middle];
-        TH_WORK_STEP();
+        TH_WORK_STEPS_ADD(len + 1);
         const int order = rx_text_order(pattern->text, pattern->len, text, len);
         if (order == 0) {
             return pattern;
@@ -1261,9 +1267,8 @@ static int regex_exhausted(const th_schema *schema) {
     return schema->regex_scratch != NULL && schema->regex_scratch->budget < 0;
 }
 
-static int regex_full_match(th_schema *schema, const Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *value,
-                            Py_ssize_t len) {
-    const rpattern *pattern = regex_cache_find(schema, text, text_len);
+static int regex_full_match(th_schema *schema, const rpattern *pattern, const Py_UCS4 *value, Py_ssize_t len) {
+    TH_WORK_STEP();
     rscratch *scratch = rx_scratch(schema);
     if (scratch == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM; validate() raises the MemoryError */
         return 0;          /* GCOVR_EXCL_LINE: fail closed, the value does not match */

@@ -957,7 +957,8 @@ typedef struct th_schema {
     /* each schema element node's sqnames position, by its th_node seq; a parsed schema numbers its nodes uniquely */
     int32_t *sqname_by_seq;
     /* every pattern facet and RELAX NG pattern param in document order, and the distinct ones sorted by text for
-       regex_full_match to search */
+       compilation and lazy definitions to search */
+    struct facetset *pending_patterns;
     struct rpattern *regex_patterns, **regex_sorted;
     size_t regex_count, regex_cap, regex_distinct;
     size_t regex_states;            /* states in all compiled patterns, drawn from the one RX_MAX_STATES budget */
