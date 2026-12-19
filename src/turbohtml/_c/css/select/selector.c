@@ -2664,7 +2664,7 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
         return simple->nth_a;
     }
     int cached;
-    if (memo != NULL && sel_memo_get(memo, simple, declaration, &cached)) {
+    if (sel_memo_get(memo, simple, declaration, &cached)) {
         return cached;
     }
     Py_ssize_t cursor = 0;
@@ -2690,15 +2690,11 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
             end--;
         }
         if (sel_lang_range_matches(tag, tag_len, simple->value + start, end - start)) {
-            if (memo != NULL) {
-                sel_memo_store(memo, simple, declaration, declaration->seq, 1);
-            }
+            sel_memo_store(memo, simple, declaration, declaration->seq, 1);
             return 1;
         }
     }
-    if (memo != NULL) {
-        sel_memo_store(memo, simple, declaration, declaration->seq, 0);
-    }
+    sel_memo_store(memo, simple, declaration, declaration->seq, 0);
     return 0;
 }
 
@@ -2909,17 +2905,15 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
            detached subtree (a built, extracted or replaced element) has no parent and
            is no root */
         return node->parent != NULL && node->parent->type != TH_NODE_ELEMENT;
-    case PSEUDO_EMPTY:
-        if (ctx->value_memo != NULL) {
-            int cached;
-            if (sel_memo_get(ctx->value_memo, simple, node, &cached)) {
-                return cached;
-            }
-            int empty = sel_is_empty(node, ctx->tree);
-            sel_memo_store(ctx->value_memo, simple, node, node->seq, empty);
-            return empty;
+    case PSEUDO_EMPTY: {
+        int cached;
+        if (sel_memo_get(ctx->value_memo, simple, node, &cached)) {
+            return cached;
         }
-        return sel_is_empty(node, ctx->tree);
+        int empty = sel_is_empty(node, ctx->tree);
+        sel_memo_store(ctx->value_memo, simple, node, node->seq, empty);
+        return empty;
+    }
     case PSEUDO_FIRST_CHILD:
         return sel_no_sibling(node, 0, 0);
     case PSEUDO_LAST_CHILD:
