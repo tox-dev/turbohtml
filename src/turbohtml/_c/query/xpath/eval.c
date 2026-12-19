@@ -1385,6 +1385,9 @@ static int apply_document_step(xp_nodeset *out, const xn *step, const step_match
                     return -1;                                          /* GCOVR_EXCL_LINE */
                 }
             }
+            if (match->first && out->len > 0) {
+                return 0;
+            }
             reverse_items(out, from); /* into document order, which sort_unique keeps without sorting */
             if (left > 0 || seen->count > 0) {
                 if (drop_repeats(out, from, seen) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -4268,7 +4271,7 @@ static int walk_search(const walk_plan *plan, struct th_node *node, struct th_no
 /* The nodes the rest of the path selects from item, into out, which is empty on entry. */
 static int walk_rest_item(const walk_plan *plan, xp_item item, xp_nodeset *out) {
     const xn *step = &plan->prog->nodes[plan->rest];
-    if (item.attr == -1 && !step->positional &&
+    if (!step->positional &&
         (step->axis == AX_ANCESTOR || step->axis == AX_ANCESTOR_OR_SELF || step->axis == AX_PRECEDING ||
          step->axis == AX_FOLLOWING || step->axis == AX_PRECEDING_SIBLING || step->axis == AX_FOLLOWING_SIBLING)) {
         xp_ctx sub = *plan->ctx;

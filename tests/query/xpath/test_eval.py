@@ -4474,3 +4474,145 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean($nodes/ancestor::main)", True, id="ancestor"),
+        pytest.param("boolean($nodes/following::i)", True, id="following"),
+        pytest.param("boolean($nodes/preceding::i)", True, id="preceding"),
+        pytest.param("boolean($nodes/ancestor::missing)", False, id="ancestor-missing"),
+        pytest.param("boolean($nodes/following::missing)", False, id="following-missing"),
+        pytest.param("boolean($nodes/preceding::missing)", False, id="preceding-missing"),
+    ],
+)
+def test_xpath_multi_context_axis_existence(expression: str, *, expected: bool) -> None:
+    root = parse_xml("<main><i/><i/><i/></main>")
+    assert root.xpath(expression, nodes=root.select("i")) is expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean(//i[1]/@id/descendant-or-self::node())", True, id="attribute-self"),
+        pytest.param("boolean(//i[1]/@id/descendant-or-self::*)", False, id="attribute-no-descendants"),
+        pytest.param("boolean(//i[1]/@id/ancestor-or-self::node())", True, id="attribute-self-ancestor"),
+        pytest.param("boolean(//i[1]/@id/ancestor-or-self::*)", True, id="attribute-owner-ancestor"),
+        pytest.param("boolean(//i[1]/@id/ancestor::*)", True, id="attribute-ancestor"),
+        pytest.param("boolean(//i[1]/descendant-or-self::*)", True, id="element-self"),
+        pytest.param("boolean(//i[3]/preceding-sibling::i)", True, id="preceding-sibling"),
+        pytest.param("boolean(//i[3]/preceding-sibling::missing)", False, id="preceding-sibling-missing"),
+    ],
+)
+def test_xpath_first_step_existence(expression: str, *, expected: bool) -> None:
+    root: Final[Document] = parse('<main><i id="a"></i><i id="b"></i><i id="c"></i></main>')
+    assert root.xpath(expression) is expected
+
+
+def test_relative_axis_path_with_multiple_remainder_steps() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    assert context.xpath("boolean(preceding-sibling::a/following-sibling::b/ancestor::r)") is True
+
+
+@pytest.mark.parametrize("expression", ["boolean(/r/a | /r/b)", "boolean(/r/missing | /r/b)"])
+def test_union_boolean_checks_operands(expression: str) -> None:
+    assert parse_xml("<r><a/><b/></r>").xpath(expression) is True
+
+
+def test_relative_axis_positional_prefix_reports_nested_name_error() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="undefined namespace prefix"):
+        context.xpath("preceding-sibling::*[child::x:a][position() <= 3]")
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("preceding-sibling::*[position() <= 0]", [], id="zero-bound"),
+        pytest.param("preceding-sibling::*[3 >= position()]", ["a", "b", "c"], id="reversed-bound"),
+        pytest.param("preceding-sibling::*[position() >= 3]", ["a"], id="lower-bound"),
+        pytest.param("preceding-sibling::*[3 <= position()]", ["a"], id="reversed-lower-bound"),
+        pytest.param("preceding-sibling::*[3 > position()]", ["b", "c"], id="reversed-strict-bound"),
+        pytest.param("preceding-sibling::*[position() <= last()]", ["a", "b", "c"], id="computed-bound"),
+        pytest.param("preceding-sibling::*[position() <= 4503599627370498]", ["a", "b", "c"], id="large-bound"),
+        pytest.param(f"preceding-sibling::*[position() < {'9' * 400}]", ["a", "b", "c"], id="infinite-bound"),
+        pytest.param("preceding-sibling::*[position() < 3][@k]", ["c"], id="trailing-predicate"),
+        pytest.param("ancestor-or-self::*[position() <= 2]", ["r", "d"], id="ancestor-or-self"),
+    ],
+)
+def test_relative_axis_positional_prefix(expression: str, expected: list[str]) -> None:
+    context = parse_xml('<r><a k="1"/><b/><c k="1"/><d/></r>').select("d")[0]
+    assert tags(context.xpath(expression)) == expected
+
+
+@pytest.mark.parametrize(
+    ("axis", "expected"),
+    [
+        pytest.param("ancestor::a", True, id="ancestor"),
+        pytest.param("ancestor-or-self::node()", True, id="ancestor-or-self"),
+        pytest.param("descendant-or-self::node()", True, id="descendant-or-self"),
+        pytest.param("following::c", True, id="following-child"),
+        pytest.param("preceding::b", True, id="preceding"),
+        pytest.param("child::node()", False, id="child"),
+        pytest.param("following-sibling::node()", False, id="following-sibling"),
+    ],
+)
+def test_attribute_owned_axis_in_boolean_path(axis: str, *, expected: bool) -> None:
+    document = parse_xml('<r><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"boolean(/r/a/@x/{axis})") is expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        pytest.param("preceding-sibling::x:a[position() <= 3]", "undefined namespace prefix", id="step-name"),
+        pytest.param("preceding-sibling::*[$missing][position() <= 3]", "unbound", id="leading-predicate"),
+        pytest.param("preceding-sibling::*[position() <= 3][$missing]", "unbound", id="trailing-predicate"),
+    ],
+)
+def test_relative_axis_positional_prefix_reports_errors(expression: str, message: str) -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match=message):
+        context.xpath(expression)
+
+
+def test_relative_axis_remainder_reports_undefined_prefix() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="undefined namespace prefix"):
+        context.xpath("boolean(preceding-sibling::a/following-sibling::x:b)")
+
+
+def test_relative_axis_remainder_propagates_predicate_error() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="unbound"):
+        context.xpath("boolean(preceding-sibling::a/following-sibling::b[$missing])")
+
+
+def test_relative_axis_remainder_has_depth_limit() -> None:
+    context = parse_xml("<r><a/><b/></r>").select("b")[0]
+    expression = "/".join(["ancestor-or-self::node()"] * 70)
+    with pytest.raises(XPathDepthError, match="nested too deeply"):
+        context.xpath(f"boolean({expression})")
+
+
+def test_union_boolean_rejects_scalar_operand() -> None:
+    with pytest.raises(TypeError, match="union of non-node-sets"):
+        parse_xml("<r><a/></r>").xpath("boolean(1 | /r/a)")
+
+
+def test_ancestor_positional_prefix_keeps_axis_order() -> None:
+    context = parse_xml("<r><a><b><c/></b></a></r>").select("c")[0]
+    assert tags(context.xpath("ancestor::*[position() <= 2]")) == ["a", "b"]
+    assert tags(context.xpath("ancestor-or-self::*[position() <= 2]")) == ["b", "c"]
+
+
+def test_following_sibling_positional_prefix_keeps_axis_order() -> None:
+    context = parse_xml("<r><a/><b/><c/><d/></r>").select("a")[0]
+    assert tags(context.xpath("following-sibling::*[position() <= 2]")) == ["b", "c"]
+
+
+@pytest.mark.parametrize("axis", ["preceding", "following", "preceding-sibling", "following-sibling"])
+def test_relative_axis_path_rest_axis(axis: str) -> None:
+    context = parse_xml("<r><a/><b/><c/><d/></r>").select("d")[0]
+    assert context.xpath(f"boolean(preceding-sibling::c/{axis}::*)") is True
