@@ -172,6 +172,15 @@ def test_xml_policy_allows_html_serialization_of_a_returned_node() -> None:
     assert "&lt;object&gt;" in result
 
 
+@pytest.mark.parametrize("tag", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_sanitize_fragment_retains_foreign_context(tag: str) -> None:
+    policy = Policy(tags=frozenset({"style"}))
+    element = Element(tag)
+    source = "<style>p{color:red}</style>"
+    element.set_inner_html(source)
+    assert sanitize_node(parse_fragment(source, context=tag), policy).html == sanitize_node(element, policy).html
+
+
 def test_sanitize_uses_the_output_context_for_foreign_children() -> None:
     article = parse("<math><article><svg><mi><style><p>text</p>{}</style></mi></svg></article></math>").find("article")
     assert article is not None
@@ -5391,7 +5400,7 @@ def test_templates_attribute_value(value: str, expected: str) -> None:
 )
 def test_templates_in_attribute_names(marker: str) -> None:
     policy = Policy(attribute_prefixes=frozenset({"data-"}), strip_template_markers=True)
-    assert sanitize(f'<b data-{marker}="x" data-id="y">ok</b>', policy) == '<b data-id="y">ok</b>'
+    assert sanitize(f'<b data-{marker}="x" data-{{%="y">ok</b>', policy) == '<b data-{%="y">ok</b>'
 
 
 def test_templates_in_comments() -> None:

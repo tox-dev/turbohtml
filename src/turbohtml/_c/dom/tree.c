@@ -6084,6 +6084,10 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
        the fragment root standing in for the <html> element */
     if (ctx_atom == TH_TAG_HTML) {
         ensure_head_body(tree, tree->fragment_root);
+    } else if (ctx_ns == TH_NS_HTML && (ctx_atom == TH_TAG_SVG || ctx_atom == TH_TAG_MATH)) {
+        /* The synthetic html root is no longer needed for scope checks. Its serialized tag enters foreign content. */
+        root->atom = ctx_atom;
+        root->ns = ctx_atom == TH_TAG_SVG ? TH_NS_SVG : TH_NS_MATHML;
     }
 
     if (tree->failed) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
