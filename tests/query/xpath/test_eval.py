@@ -10,7 +10,7 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
-from time import process_time
+from time import perf_counter_ns, process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -3323,11 +3323,12 @@ def test_ordered_node_sets_parse_attribute_values() -> None:
 
 
 def test_reconstructed_link_attribute_comparison_cost() -> None:
-    def measure(href: str) -> float:
+    def measure(href: str) -> int:
         document = parse(f"{'<div>' * 120}<p><a href='{href}'>{'<p>x' * 2000}")
-        start = process_time()
-        assert document.xpath("//div[.//a/@href = '/login']") == []
-        return process_time() - start
+        start = perf_counter_ns()
+        for _ in range(200):
+            assert document.xpath("//div[.//a/@href = '/login']") == []
+        return perf_counter_ns() - start
 
     assert measure("x" * 16000) < measure("x") * 5
 
