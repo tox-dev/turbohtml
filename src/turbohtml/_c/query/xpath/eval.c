@@ -1672,9 +1672,9 @@ Py_ssize_t xp_gather_spent(xp_ctx *ctx) {
 
 int xp_gather_add(xp_ctx *ctx, Py_ssize_t length) {
     xp_caches *caches = caches_get(ctx->caches);
-    if (caches == NULL) {
-        PyErr_NoMemory();
-        return -1;
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
     }
     caches->gather_repeated += length;
     return 0;

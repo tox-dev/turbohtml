@@ -456,9 +456,9 @@ static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
         } /* GCOVR_EXCL_LINE */
         total += lens[index];
     }
-    if (rc == 0 && total > 0) {
+    if (rc == 0 && total > 0) { /* GCOVR_EXCL_BR_LINE: allocation failure while converting an argument */
         xr_cache *cache = xp_regex_cache(ctx);
-        rc = cache == NULL ? -1 : xr_charge_growth(cache, total, 1);
+        rc = cache == NULL ? -1 : xr_charge_growth(cache, total, 1); /* GCOVR_EXCL_BR_LINE: allocation failure */
     }
     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         Py_UCS4 *buf = PyMem_Malloc((size_t)total * sizeof(Py_UCS4));
@@ -1080,8 +1080,8 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
                          XP_GATHER_ALLOWANCE);
             return -1;
         }
-        if (xp_gather_add(ctx, each) < 0) {
-            return -1;
+        if (xp_gather_add(ctx, each) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                      /* GCOVR_EXCL_LINE */
         }
     }
     return 0;
@@ -2484,14 +2484,15 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             if (held_cache == NULL) {
                 held_cache = xp_regex_cache(ctx);
             }
-            if (held_cache == NULL || xr_charge_held(held_cache, footprint) < 0) {
+            if (held_cache == NULL || /* GCOVR_EXCL_BR_LINE: allocation failure */
+                xr_charge_held(held_cache, footprint) < 0) {
                 xp_result_free(&args[filled]);
                 xp_live_leave(ctx, &frame);
                 xp_gather_restore(ctx, gather_mark);
                 for (int cleanup_index = 0; cleanup_index < filled; cleanup_index++) {
                     xp_result_free(&args[cleanup_index]);
                 }
-                if (held_cache != NULL) {
+                if (held_cache != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     held_cache->held -= held;
                 }
                 if (argc > 3) {
