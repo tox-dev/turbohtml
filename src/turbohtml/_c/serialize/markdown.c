@@ -221,7 +221,7 @@ typedef struct {
    the converter runs. */
 typedef struct {
     PyObject *tag;
-    PyObject *converter; /* borrowed from the options' converter dict */
+    PyObject *converter; /* A nested converter can replace its entry before the outer call. */
     sbuf out;
     sbuf prefix;
     Py_ssize_t marker_base;
@@ -3688,7 +3688,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     frame->convert = saved;
     *saved = (md_converting){
         .tag = tag,
-        .converter = converter,
+        .converter = Py_NewRef(converter),
         .out = ctx->out,
         .prefix = ctx->prefix,
         .marker_base = ctx->marker_base,
@@ -3871,20 +3871,23 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     PyObject *converter = saved->converter;
     PyMem_Free(saved);
     th_node *node = frame->node;
-    if (content == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_DECREF(tag);    /* GCOVR_EXCL_LINE: allocation-failure path */
-        ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
-        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (content == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        Py_DECREF(converter); /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(tag);       /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;               /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     PyObject *element = ctx->opt->wrap_node(ctx->opt->wrap_node_ctx, node);
-    if (element == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_DECREF(tag);     /* GCOVR_EXCL_LINE: allocation-failure path */
-        Py_DECREF(content); /* GCOVR_EXCL_LINE: allocation-failure path */
-        ctx->failed = 1;    /* GCOVR_EXCL_LINE: allocation-failure path */
-        return;             /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (element == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        Py_DECREF(converter); /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(tag);       /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(content);   /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;               /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     int blank = PyUnicode_GET_LENGTH(content) == 0;
     PyObject *result = PyObject_CallFunctionObjArgs(converter, element, content, NULL);
+    Py_DECREF(converter);
     Py_DECREF(element);
     Py_DECREF(content);
     if (result == NULL) {
@@ -5685,7 +5688,8 @@ static void md_leave(md_ctx *ctx) {
    nesting depth. The next child is read only once the previous one is done, as a
    recursive walk would, so a converter that edits the tree sees the same walk. */
 static void md_run(md_ctx *ctx) {
-    while (ctx->frame_count > 0 && !ctx->tree->failed && !ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: OOM */
+    while (ctx->frame_count > 0 && !ctx->failed && !ctx->tree->failed &&
+           !ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: OOM */
         md_frame *frame = &ctx->frames[ctx->frame_count - 1];
         th_node *child = NULL;
         if (frame->walk == MD_WALK_TABLE) {
@@ -5817,7 +5821,24 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
         md_push(&ctx, node, MD_WALK_BLOCK, MD_LEAVE_NONE);
     }
     md_run(&ctx);
-    md_flush_references(&ctx);
+    while (ctx.frame_count > 0) {
+        md_frame *frame = &ctx.frames[--ctx.frame_count];
+        if (frame->leave == MD_LEAVE_CONVERT) {
+            Py_DECREF(frame->convert->converter);
+            Py_DECREF(frame->convert->tag);
+            PyMem_Free(frame->convert->out.data);
+            PyMem_Free(frame->convert->prefix.data);
+            PyMem_Free(frame->convert);
+        } else if (frame->leave == MD_LEAVE_CELL) {
+            PyMem_Free(frame->table->saved_out.data);
+            PyMem_Free(frame->table->saved_prefix.data);
+        } else if (frame->leave == MD_LEAVE_TABLE) {
+            md_leave_table(&ctx, frame->table);
+        }
+    }
+    if (!ctx.failed) {
+        md_flush_references(&ctx);
+    }
     if (ctx.frames != inline_frames) {
         PyMem_Free(ctx.frames);
     }
