@@ -499,3 +499,24 @@ def test_incremental_parser_round_trip_is_byte_identical(chunks: list[str]) -> N
     for chunk in chunks:
         parser.feed(chunk)
     assert parser.close().to_source() == "".join(chunks).replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("wrapper", ["noscript", "style", "textarea"])
+def test_source_rebuilds_tags_with_embedded_end_tags(wrapper: str) -> None:
+    document = parse(f'<p>Holiday</p><div><img alt="</{wrapper}><b>text</b>"></div>', source_locations=True)
+    document.select("div")[0].wrap(Element(wrapper))
+    expected = parse(document.serialize(), scripting=True).serialize()
+    assert parse(document.to_source(), scripting=True).serialize() == expected
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param('<svg><path title="</noscript><b>text</b>"/></svg>', id="foreign"),
+        pytest.param('<div>x</div title="</noscript><b>text</b>">', id="end-tag"),
+    ],
+)
+def test_source_rebuilds_moved_tags_inside_noscript(page: str) -> None:
+    document = parse(page, source_locations=True)
+    document.select("body")[0].children[0].wrap(Element("noscript"))
+    assert not parse(document.to_source(), scripting=True).select("b")
