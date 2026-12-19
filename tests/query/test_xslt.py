@@ -144,6 +144,14 @@ def test_transform_apply_templates_default_children() -> None:
     assert _run("<list><item>a</item><item>b</item></list>", body) == "[a][b]"
 
 
+def test_transform_apply_templates_from_attribute_has_no_children() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@x"/></xsl:template>'
+        '<xsl:template match="@*">[<xsl:apply-templates/>]</xsl:template>'
+    )
+    assert _run('<r><a x="value"/></r>', body) == "[]"
+
+
 def test_transform_apply_templates_select_expression() -> None:
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="//item"/></xsl:template>'

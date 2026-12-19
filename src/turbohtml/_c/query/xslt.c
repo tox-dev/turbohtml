@@ -5130,9 +5130,10 @@ static int number_index_extend(engine *eng, const th_node *target) {
     xslt_number_index *index = &eng->number_index;
     if (index->positions.count == 0) {
         index->next = eng->src_root;
-        if (eng->current_number_node != NULL && eng->current_number_node != target &&
-            number_index_extend(eng, eng->current_number_node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                                                /* GCOVR_EXCL_LINE */
+        if (eng->current_number_node != NULL && eng->current_number_node != target) {
+            if (number_index_extend(eng, eng->current_number_node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                                /* GCOVR_EXCL_LINE */
+            }
         }
     }
     if (th_node_map_find(&index->positions, target) != 0) {
@@ -5244,10 +5245,12 @@ static int declarations_atom(xslt_declarations *decls, th_tree *tree, const char
 static int decl_event_add(xslt_declarations *decls, uint32_t atom, Py_ssize_t position, const th_node_attr *declared) {
     if (decls->event_count == decls->event_capacity) {
         size_t capacity, bytes;
+        /* GCOVR_EXCL_BR_START: impossible-size declaration table */
         if (!th_grow_cap(decls->event_count + 1, decls->event_capacity, 16, sizeof(*decls->events), &capacity,
-                         &bytes)) { /* GCOVR_EXCL_BR_LINE: impossible-size declaration table */
-            return -1;              /* GCOVR_EXCL_LINE */
+                         &bytes)) {
+            return -1; /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
         xslt_decl_event *grown = PyMem_Realloc(decls->events, bytes);
         if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;       /* GCOVR_EXCL_LINE */
@@ -5299,10 +5302,11 @@ static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
         }
         if (frame_count == frame_capacity) {
             size_t capacity, bytes;
-            if (!th_grow_cap(frame_count + 1, frame_capacity, 16, sizeof(*frames), &capacity,
-                             &bytes)) { /* GCOVR_EXCL_BR_LINE: impossible-size tree */
-                goto done;              /* GCOVR_EXCL_LINE */
+            /* GCOVR_EXCL_BR_START: impossible-size tree */
+            if (!th_grow_cap(frame_count + 1, frame_capacity, 16, sizeof(*frames), &capacity, &bytes)) {
+                goto done; /* GCOVR_EXCL_LINE */
             }
+            /* GCOVR_EXCL_BR_STOP */
             xslt_decl_frame *grown = PyMem_Realloc(frames, bytes);
             if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 goto done;       /* GCOVR_EXCL_LINE */
@@ -5324,10 +5328,11 @@ static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
             uint32_t atom = node->attrs[index].name_atom;
             if (restore_count == restore_capacity) {
                 size_t capacity, bytes;
-                if (!th_grow_cap(restore_count + 1, restore_capacity, 16, sizeof(*restores), &capacity,
-                                 &bytes)) { /* GCOVR_EXCL_BR_LINE: impossible-size tree */
-                    goto done;              /* GCOVR_EXCL_LINE */
+                /* GCOVR_EXCL_BR_START: impossible-size tree */
+                if (!th_grow_cap(restore_count + 1, restore_capacity, 16, sizeof(*restores), &capacity, &bytes)) {
+                    goto done; /* GCOVR_EXCL_LINE */
                 }
+                /* GCOVR_EXCL_BR_STOP */
                 xslt_decl_restore *grown = PyMem_Realloc(restores, bytes);
                 if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     goto done;       /* GCOVR_EXCL_LINE */
@@ -6772,10 +6777,11 @@ static int bind_params(engine *eng, th_node *template_body, param_pass *passes, 
                 if (copy_result_value(&passes[index].value, &copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory");                    /* GCOVR_EXCL_LINE */
                 }
-                if (scope_push(eng, name, name_len, copy, passes[index].rtf, passes[index].rtf_tree, NULL) <
-                    0) {                               /* GCOVR_EXCL_BR_LINE: alloc */
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (scope_push(eng, name, name_len, copy, passes[index].rtf, passes[index].rtf_tree, NULL) < 0) {
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
+                /* GCOVR_EXCL_BR_STOP */
                 matched = 1;
                 break;
             }
@@ -7091,8 +7097,8 @@ static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_
                               Py_ssize_t value_len) {
     if (name_len > 6 && memcmp(name, "xmlns:", 6) == 0) {
         const th_node_attr *declared = NULL;
-        if (declarations_resolve(&eng->out_declarations, eng->out_tree, start, name + 6, name_len - 6, &declared) <
-            0) {       /* GCOVR_EXCL_BR_LINE: allocation failure */
+        int rc = declarations_resolve(&eng->out_declarations, eng->out_tree, start, name + 6, name_len - 6, &declared);
+        if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1; /* GCOVR_EXCL_LINE */
         }
         return declared != NULL && ns_binding_matches(declared, value, value_len);
@@ -8947,10 +8953,11 @@ static int bind_globals(engine *eng, PyObject *params) {
                 if (status < 0) {
                     return fail_py(eng);
                 }
-                if (scope_push(eng, global->name, global->name_len, value, NULL, NULL, NULL) <
-                    0) {                               /* GCOVR_EXCL_BR_LINE: alloc */
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (scope_push(eng, global->name, global->name_len, value, NULL, NULL, NULL) < 0) {
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
+                /* GCOVR_EXCL_BR_STOP */
                 continue;
             }
         }
@@ -8964,10 +8971,11 @@ static int bind_globals(engine *eng, PyObject *params) {
         if (rc < 0) {
             return -1;
         }
-        if (scope_push(eng, global->name, global->name_len, value, rtf, rtf_tree, rtf_tree) <
-            0) {                               /* GCOVR_EXCL_BR_LINE: alloc */
+        /* GCOVR_EXCL_BR_START: allocation failure */
+        if (scope_push(eng, global->name, global->name_len, value, rtf, rtf_tree, rtf_tree) < 0) {
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
     }
     return 0;
 }
