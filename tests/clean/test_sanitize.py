@@ -191,6 +191,11 @@ def test_forced_font_attribute_does_not_end_foreign_content(attribute: str) -> N
     assert parse_fragment(result).inner_html == result
 
 
+def test_foreign_font_without_presentation_attributes_stays_in_math() -> None:
+    source = "<math><font>x</font></math>"
+    assert sanitize(source, Policy(tags=frozenset({"math", "font"}))) == source
+
+
 def test_renamed_foreign_element_cannot_break_out() -> None:
     root = parse_fragment("<svg><g>x</g></svg>")
     root.select("g")[0].tag = "div"
@@ -229,7 +234,7 @@ def test_xml_input_respects_disabled_html_namespaces(source: str) -> None:
     [
         pytest.param('<svg xmlns="http://www.w3.org/2000/svg"/>', id="svg"),
         pytest.param('<math xmlns="http://www.w3.org/1998/Math/MathML"/>', id="math"),
-        pytest.param('<s:g xmlns:s="http://www.w3.org/2000/svg"/>', id="qualified"),
+        pytest.param('<s:g data-id="1" xmlns:t="urn:t" xmlns:s="http://www.w3.org/2000/svg"/>', id="qualified"),
     ],
 )
 def test_xml_output_respects_disabled_namespaces(source: str) -> None:
@@ -241,6 +246,14 @@ def test_xml_namespace_shadowing_does_not_apply_xlink_rules() -> None:
     policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
     source = '<svg xmlns:y="http://www.w3.org/1999/xlink"><a xmlns:y="urn:other" y:href="custom:id">x</a></svg>'
     assert 'y:href="custom:id"' in sanitize(source, policy)
+
+
+def test_xml_profile_disables_only_mathml() -> None:
+    policy = Policy(tags=frozenset({"div", "math"}), allow_mathml=False, xml=True)
+    source = (
+        '<div title="hello" xmlns="http://www.w3.org/2000/abc"><math xmlns="http://www.w3.org/1998/Math/MathML"/></div>'
+    )
+    assert sanitize(parse_xml(source), policy).startswith("<div>&lt;math")
 
 
 def test_xml_profile_keeps_only_svg_elements() -> None:
@@ -1157,6 +1170,8 @@ def test_style_double_quoted_css_string() -> None:
         pytest.param("color: image-set('x') 'javascript:x'", True, id="string-after-image-set"),
         pytest.param("color: image-set", True, id="image-set-name"),
         pytest.param("color: image-set x", True, id="image-set-not-function"),
+        pytest.param("color: var(--foreground-tone)", True, id="seventeen-character-name"),
+        pytest.param("color: var(--foreground-color)", True, id="longer-than-function-name"),
         pytest.param("color: url('javascript:alert(1)')", False, id="url-javascript-single-quote"),
         pytest.param("color: url( javascript:x )", False, id="url-javascript-spaced"),
         pytest.param("color: url/* c */(javascript:x)", False, id="url-comment-before-paren"),
@@ -4998,6 +5013,21 @@ def test_node_settle_scans_the_hoisted_range(build: Callable[[], Element], tags:
     once = sanitize_node(build(), Policy(tags=tags)).html
     assert once == expected
     assert parse_fragment(once).inner_html == once
+
+
+@pytest.mark.parametrize(
+    ("tag", "part"),
+    [
+        pytest.param("th", E.tbody(E.tr(E.th(E.section(E.td("x"))))), id="heading"),
+        pytest.param("td", E.tbody(E.tr(E.td(E.section(E.td("x"))))), id="cell"),
+        pytest.param("caption", E.caption(E.section(E.td("x"))), id="caption"),
+    ],
+)
+def test_escaped_wrapper_does_not_move_cell_to_outer_row(tag: str, part: Element) -> None:
+    tree = E.div(E.table(part))
+    result = sanitize_node(tree, Policy(tags=frozenset({"div", "table", "tbody", "tr", "td", tag}))).html
+    assert f"<{tag}>&lt;section&gt;&lt;td&gt;x&lt;/td&gt;&lt;/section&gt;</{tag}>" in result
+    assert parse_fragment(result).inner_html == result
 
 
 @pytest.mark.parametrize(
