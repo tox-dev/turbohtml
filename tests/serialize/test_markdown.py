@@ -314,6 +314,18 @@ def test_headings(html: str, expected: str) -> None:
     assert md(html) == expected
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<ul><li>Price<hr></li></ul>", id="tight-item"),
+        pytest.param("<p>Price</p><hr>", id="paragraph"),
+    ],
+)
+def test_rule_after_text_keeps_blank_line(html: str) -> None:
+    markdown = parse(html).to_markdown(Markdown(document=Markdown.Document(block_spacing="single")))
+    assert "<hr />" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
 def test_setext_heading_keeps_block_content() -> None:
     config: Final[Markdown] = Markdown(headings=Markdown.Headings(style="setext"))
     assert parse_fragment("<h1>a<p>b</p></h1>").to_markdown(config) == "a b\n==="
