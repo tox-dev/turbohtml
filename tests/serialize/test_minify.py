@@ -1851,3 +1851,18 @@ def test_minify_past_the_depth_cap_returns_markup_as_written(tail: str, depth: i
 
 def test_minify_below_the_depth_cap_still_minifies() -> None:
     assert minify(f"{'<div> ' * (_PARSER_DEPTH - 88)}x") != f"{'<div> ' * (_PARSER_DEPTH - 88)}x"
+
+
+def test_nested_form_does_not_close_paragraph() -> None:
+    page = (
+        "<form><math><mi><p></form><form></form><mglyph><style>"
+        "<!--</style><script>x()</script>--></style></mglyph></mi></math>"
+    )
+    document = parse(page, source_locations=True)
+    expected = parse(document.serialize()).serialize()
+    assert parse(document.to_source()).serialize() == expected
+    assert parse(minify(page, Minify(strip_comments=False))).serialize() == expected
+
+
+def test_form_closes_paragraph_outside_another_form() -> None:
+    assert minify("<p>x</p><form></form>") == "<p>x<form></form>"
