@@ -943,7 +943,14 @@ def test_iterator_removal_steps_stay_linear_in_nesting(
     work_steps.assert_linear(build, (300, 1_200))
 
 
-@pytest.mark.parametrize("tail", [pytest.param("<after/>", id="sibling"), pytest.param("", id="last")])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<after/>", id="sibling"),
+        pytest.param("", id="last"),
+        pytest.param("<w><after/></w><w/>", id="other-wrappers"),
+    ],
+)
 @pytest.mark.parametrize("back", [pytest.param(0, id="after"), pytest.param(1, id="before")])
 def test_iterator_tracks_strip_tags_like_individual_unwraps(tail: str, back: int) -> None:
     source = f"<r><w><w><w><a/><b/></w></w></w>{tail}</r>"
