@@ -50,7 +50,7 @@ static int xsd_is_particle(const th_schema *schema, th_node *node, const char *c
 }
 
 static const char *const XSD_MODEL_GROUPS[] = {"sequence", "choice", "all"};
-static const char *const XSD_PARTICLES[] = {"element", "sequence", "choice", "all", "group"};
+static const char *const XSD_PARTICLES[] = {"element", "sequence", "choice", "all", "group", "any"};
 
 /* Validation reads every property of a declaration (ref, name, type, use, minOccurs, ...) from the attributes of a
    schema element, again for each instance element that meets the declaration. A schema element may carry any number
@@ -3358,10 +3358,10 @@ static int xsd_scope_expansion(th_schema *schema, th_node *scope, int *const *me
             int ref_kind = -1;
             const char *ref_attr = "ref";
             if (!top->particles && !top->attributes) {
-                if (!xsd_is_particle(schema, child, XSD_PARTICLES, 5)) {
+                if (!xsd_is_particle(schema, child, XSD_PARTICLES, 6)) {
                     continue;
                 }
-                if (is_schema_el(schema, child, XSD_NS, "element")) {
+                if (is_schema_el(schema, child, XSD_NS, "element") || is_schema_el(schema, child, XSD_NS, "any")) {
                     top->total += top->own;
                     continue;
                 }
@@ -3372,7 +3372,8 @@ static int xsd_scope_expansion(th_schema *schema, th_node *scope, int *const *me
                     push = child;
                     push_scope = 0;
                 }
-            } else if (top->attributes && is_schema_el(schema, child, XSD_NS, "attribute")) {
+            } else if (top->attributes && (is_schema_el(schema, child, XSD_NS, "attribute") ||
+                                           is_schema_el(schema, child, XSD_NS, "anyAttribute"))) {
                 top->total += top->own;
                 continue;
             } else if (top->attributes && is_schema_el(schema, child, XSD_NS, "attributeGroup")) {
