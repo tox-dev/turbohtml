@@ -1,0 +1,1 @@
+Bound sanitizer work on reopened elements with shared attributes.
