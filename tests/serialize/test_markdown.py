@@ -6038,3 +6038,9 @@ def test_code_language_fallback_with_backtick_names_no_language() -> None:
 def test_code_language_backtick_keeps_fence(source: str) -> None:
     rendered: Final[Document] = parse(MarkdownIt("commonmark").render(parse(source).to_markdown()))
     assert [(node.tag, node.text) for node in rendered.select("b, code")] == [("code", "<b>one</b>\n")]
+
+
+def test_markdown_item_inside_unwrapped_template() -> None:
+    page = parse("<ol><template><li>one</li></template><li>two</li></ol>")
+    page.strip_tags("ol > :not(li)")
+    assert [item.to_markdown() for item in page.select("li")] == ["- one", "1. two"]
