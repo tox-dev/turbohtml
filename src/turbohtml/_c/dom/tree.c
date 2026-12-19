@@ -2404,7 +2404,7 @@ static th_node *copy_node_in_tree(th_tree *tree, th_node *source) {
 }
 
 /* Deep-copy src's children into dst without consuming one C stack frame per level. */
-static void deep_copy_children(th_tree *tree, const th_node *src, th_node *dst) {
+static int deep_copy_children(th_tree *tree, const th_node *src, th_node *dst) {
     tree->nest_bound = 0; /* the copy can sit deeper than the source the stack measured */
     const th_node *from = src;
     th_node *copy = dst;
@@ -2419,16 +2419,20 @@ static void deep_copy_children(th_tree *tree, const th_node *src, th_node *dst) 
                 copy = copy->parent;
             }
             if (from == src) {
-                return;
+                return 1;
             }
             from = from->next_sibling;
             parent = copy->parent;
         }
+        if ((uint64_t)tree->clone_nodes >= 4096 + 2 * ((uint64_t)tree->node_seq - tree->clone_nodes)) {
+            return 0;
+        }
         /* one copy site, so the copy inlines into the walk */
         copy = copy_node_in_tree(tree, (th_node *)from);
         if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return;         /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
+            return 0;       /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
         }
+        tree->clone_nodes++;
         node_append(parent, copy);
     }
 }
@@ -2509,7 +2513,17 @@ static void replace_target_children(th_tree *tree, th_select_cache *cache, th_no
         while (target->first_child != NULL) {
             node_remove(target->first_child);
         }
-        deep_copy_children(tree, option, target);
+        if (!deep_copy_children(tree, option, target)) {
+            while (target->first_child != NULL) {
+                node_remove(target->first_child);
+            }
+            for (Py_ssize_t remaining = index + 1; remaining < cache->target_count; remaining++) {
+                while (cache->targets[remaining]->first_child != NULL) {
+                    node_remove(cache->targets[remaining]->first_child);
+                }
+            }
+            break;
+        }
         if (tree->depth_near_cap) {
             cap_moved_subtree(tree, target);
         }
