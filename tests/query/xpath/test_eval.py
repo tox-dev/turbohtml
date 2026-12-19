@@ -4463,6 +4463,11 @@ def test_relative_axis_positional_prefix(expression: str, expected: list[str]) -
     assert tags(context.xpath(expression)) == expected
 
 
+def test_relative_axis_path_with_multiple_remainder_steps() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    assert context.xpath("boolean(preceding-sibling::a/following-sibling::b/ancestor::r)") is True
+
+
 def test_nested_predicates_pair_live_frames_in_linear_time(work_steps: WorkSteps) -> None:
     document: Final[Document] = parse("<li>" * 200)
 
