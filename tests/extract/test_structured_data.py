@@ -1625,7 +1625,9 @@ def test_the_public_json_matches_the_shaping() -> None:
         pytest.param("", False, id="empty"),
     ],
 )
-def test_only_a_node_object_survives_json_ld(block: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
+def test_only_a_node_object_survives_json_ld(
+    block: str, kept: bool
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     found = turbohtml.parse(f'<script type="application/ld+json">{block}</script>').json_ld()
     assert bool(found) is kept
 
