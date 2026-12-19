@@ -2427,6 +2427,13 @@ def test_default_query_mutation_uses_original_matches(operation: str, expected: 
     assert [node.attrs["id"] for node in document.select(":default")] == expected
 
 
+def test_default_query_on_deep_imported_form() -> None:
+    document = parse("<main></main>")
+    depth = 300_000
+    document.select("main")[0].append(_root(f"<form>{'<i>' * depth}{'</i>' * depth}<button/></form>"))
+    assert [node.tag for node in document.select(":default")] == ["button"]
+
+
 def test_default_query_rechecks_changed_type() -> None:
     document: Final[Document] = parse('<form><button id="a">a</button><button id="b">b</button></form>')
     first: Final[Element] = document.select(":default")[0]
