@@ -4480,6 +4480,25 @@ def test_relative_axis_path_with_multiple_remainder_steps() -> None:
     assert context.xpath("boolean(preceding-sibling::a/following-sibling::b/ancestor::r)") is True
 
 
+def test_relative_axis_remainder_reports_undefined_prefix() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="undefined namespace prefix"):
+        context.xpath("boolean(preceding-sibling::a/following-sibling::x:b)")
+
+
+def test_relative_axis_remainder_propagates_predicate_error() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="unbound"):
+        context.xpath("boolean(preceding-sibling::a/following-sibling::b[$missing])")
+
+
+def test_relative_axis_remainder_has_depth_limit() -> None:
+    context = parse_xml("<r><a/><b/></r>").select("b")[0]
+    expression = "/".join(["ancestor-or-self::node()"] * 70)
+    with pytest.raises(XPathDepthError, match="nested too deeply"):
+        context.xpath(f"boolean({expression})")
+
+
 def test_nested_predicates_pair_live_frames_in_linear_time(work_steps: WorkSteps) -> None:
     document: Final[Document] = parse("<li>" * 200)
 
