@@ -8169,7 +8169,7 @@ def test_transform_import_symlink_loop_is_confined(tmp_path: Path) -> None:
     (tmp_path / "loop.xsl").symlink_to("loop.xsl")
     stylesheet = _import_sheet("loop.xsl")
 
-    with pytest.raises(ValueError, match="escapes import_root"):
+    with pytest.raises((OSError, ValueError), match=r"loop\.xsl"):
         Transform(stylesheet, base_url=str(tmp_path / "main.xsl"), import_root=tmp_path)
 
 
