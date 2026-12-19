@@ -4288,6 +4288,73 @@ def test_nested_predicates_find_pinned_nodes_in_linear_time(work_steps: WorkStep
     work_steps.assert_within(build(1200, 10), build(1200, 0), factor=1.5)
 
 
+def test_nested_existence_path_shares_sibling_walks(work_steps: WorkSteps) -> None:
+    expression = "//div[.//h2/following-sibling::table]"
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse(f"{'<div>' * size}{'<h2></h2>' * (size * 10)}").xpath, expression)
+
+    assert build(100)() == []
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_self_step_from_attribute_keeps_attribute_context() -> None:
+    document = parse_xml('<r a="x"><child/></r>')
+    assert document.xpath("//@a[.//child]") == []
+
+
+def test_multistep_existence_path_shares_sibling_walks(work_steps: WorkSteps) -> None:
+    expression = css_to_xpath("p:has(~ p ~ h2)")
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse(f"<section>{'<p>' * size}<h2></h2></section>").xpath, expression)
+
+    assert len(build(100)()) == 99
+    work_steps.assert_linear(build, (500, 2000))
+
+
+def test_positional_value_read_stops_at_nearest_heading(work_steps: WorkSteps) -> None:
+    expression = "//p[preceding-sibling::*[self::h2 or self::h3][1] = 'Notes']"
+    section = f"<h2>Notes</h2>{'<p>' * 49}"
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse(section * size).xpath, expression)
+
+    document = parse(section * 20)
+    reference = "//p[preceding-sibling::*[self::h2 or self::h3][1][. = 'Notes']]"
+    assert document.xpath(expression) == document.xpath(reference)
+    work_steps.assert_linear(build, (30, 120))
+
+
+def test_positional_range_value_read_stops_at_bound(work_steps: WorkSteps) -> None:
+    expression = "//p[preceding-sibling::*[self::h2 or self::h3][position() <= 3] = 'Notes']"
+    section = f"<h2>Notes</h2>{'<p>' * 49}"
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse(section * size).xpath, expression)
+
+    document = parse(section * 20)
+    reference = "//p[preceding-sibling::*[self::h2 or self::h3][position() <= 3][. = 'Notes']]"
+    assert document.xpath(expression) == document.xpath(reference)
+    work_steps.assert_linear(build, (30, 120))
+
+
+@pytest.mark.parametrize(
+    ("predicate", "expected"),
+    [
+        pytest.param("position() <= 3", ["c", "d", "e"], id="inclusive"),
+        pytest.param("3 >= position()", ["c", "d", "e"], id="reversed-inclusive"),
+        pytest.param("position() < 2.5", ["d", "e"], id="fractional"),
+        pytest.param("2.5 > position()", ["d", "e"], id="reversed-fractional"),
+        pytest.param("position() <= 0", [], id="empty"),
+        pytest.param("position() <= 3][position() = 2", ["d"], id="trailing-predicate"),
+    ],
+)
+def test_positional_prefix_value_read_keeps_axis_order(predicate: str, expected: list[str]) -> None:
+    document = parse_xml("<r><a/><b/><c/><d/><e/><f/></r>")
+    assert tags(document.xpath(f"//f/preceding-sibling::*[{predicate}]")) == expected
+
+
 def test_nested_predicates_pair_live_frames_in_linear_time(work_steps: WorkSteps) -> None:
     document: Final[Document] = parse("<li>" * 200)
 
