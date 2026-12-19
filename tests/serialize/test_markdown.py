@@ -2019,6 +2019,18 @@ def test_task_list_respects_input_strip() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("html", "options"),
+    [
+        pytest.param("<span><div>x</div></span><pre>&lt;i&gt;</pre>", Markdown(strip=["div"]), id="strip"),
+        pytest.param("<span><div>x</div></span><pre>&lt;i&gt;</pre>", Markdown(convert=["pre"]), id="convert"),
+        pytest.param('<ul><li><input type="checkbox"><br><pre>&lt;i&gt;</pre></li></ul>', Markdown(), id="checkbox"),
+    ],
+)
+def test_code_fence_starts_on_a_fresh_line(html: str, options: Markdown) -> None:
+    assert "<pre><code>&lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(parse(html).to_markdown(options))
+
+
 def test_task_list_respects_item_strip() -> None:
     assert parse("<ul><li><input type=checkbox checked>done</li></ul>").to_markdown(Markdown(strip=["li"])) == "- done"
 
