@@ -3254,7 +3254,7 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
         }
         int rc = th_node_attr_set(eng->out_tree, out_parent, "xmlns:xml", 9, uri, len, 1);
         PyMem_Free(uri);
-        return rc < 0 ? fail(eng, "out of memory") : 0;
+        return rc < 0 ? fail(eng, "out of memory") : 0; /* GCOVR_EXCL_BR_LINE: allocation failure */
     }
     if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr = xp_item_attribute(eng->src_tree, item);
@@ -3993,7 +3993,7 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, utf8, utf8_len, value, value_len, 1);
-    if (rc >= 0) {
+    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         output_ns_cache_invalidate(eng, out_parent, utf8, utf8_len);
     }
     PyMem_Free(utf8);
@@ -4054,7 +4054,7 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, utf8, utf8_len, value, value_len, 1);
-    if (rc >= 0) {
+    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         output_ns_cache_invalidate(eng, out_parent, utf8, utf8_len);
     }
     PyMem_Free(utf8);
@@ -5249,7 +5249,7 @@ static int decl_event_cmp(const void *left, const void *right) {
     if (a->position != b->position) {
         return (a->position > b->position) - (a->position < b->position);
     }
-    return (a->order > b->order) - (a->order < b->order);
+    return (a->order > b->order) - (a->order < b->order); /* GCOVR_EXCL_LINE: unique attribute names per node */
 }
 
 static int declarations_resolve(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
