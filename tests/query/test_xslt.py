@@ -10077,3 +10077,38 @@ def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
         '<xsl:template match="@q:name">matched</xsl:template><xsl:template match="@*"/>'
     )
     assert Transform(_sheet(body, declare='xmlns:q="urn:b"'))(parse_xml(source)) == "matched"
+
+
+def test_transform_new_default_namespace_ignores_other_attributes() -> None:
+    body = (
+        '<xsl:template match="/"><out a="x" style="x">'
+        '<xsl:element name="child" namespace="urn:child"/></out></xsl:template>'
+    )
+    assert '<child xmlns="urn:child"/>' in _run("<r/>", body, method="xml")
+
+
+def test_transform_copy_default_namespace_after_many_attributes() -> None:
+    attributes = " ".join(f'a{index}="{index}"' for index in range(12))
+    body = f'<xsl:template match="/"><out {attributes}><xsl:copy-of select="/*"/></out></xsl:template>'
+    assert '<r xmlns="urn:source"/>' in _run('<r xmlns="urn:source"/>', body, method="xml")
+
+
+def test_copied_default_namespace_below_many_output_attributes() -> None:
+    attrs = " ".join(f'a{index}="v"' for index in range(32))
+    body = f'<xsl:template match="/"><out {attrs}><xsl:copy-of select="/*"/></out></xsl:template>'
+    result = _run('<r xmlns="urn:a"/>', body, method="xml")
+    assert result.endswith('<r xmlns="urn:a"/></out>')
+
+
+def test_nested_prefix_restoration_keeps_inner_and_outer_attribute_patterns() -> None:
+    nested = "".join(f'<n xmlns:p="urn:{index}">' for index in range(20))
+    source = (
+        f'<r xmlns:p="urn:a">{nested}{"<m>" * 200}<i p:name="inner"/>{"</m>" * 200}{"</n>" * 20}<i p:name="outer"/></r>'
+    )
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@q:name">inner</xsl:template>'
+        '<xsl:template match="@s:name">outer</xsl:template><xsl:template match="@*"/>'
+    )
+    sheet = _sheet(body, declare='xmlns:q="urn:19" xmlns:s="urn:a"')
+    assert Transform(sheet)(parse_xml(source)) == "innerouter"
