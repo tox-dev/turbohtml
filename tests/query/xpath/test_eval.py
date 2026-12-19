@@ -4717,6 +4717,22 @@ def test_xpath_multi_context_preceding_existence_returns() -> None:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean($nodes/ancestor::main)", True, id="ancestor"),
+        pytest.param("boolean($nodes/following::i)", True, id="following"),
+        pytest.param("boolean($nodes/preceding::i)", True, id="preceding"),
+        pytest.param("boolean($nodes/ancestor::missing)", False, id="ancestor-missing"),
+        pytest.param("boolean($nodes/following::missing)", False, id="following-missing"),
+        pytest.param("boolean($nodes/preceding::missing)", False, id="preceding-missing"),
+    ],
+)
+def test_xpath_multi_context_axis_existence(expression: str, *, expected: bool) -> None:
+    root = parse_xml("<main><i/><i/><i/></main>")
+    assert root.xpath(expression, nodes=root.select("i")) is expected
+
+
 @pytest.mark.parametrize("predicate", ["1", "last()", "0", "1.5"])
 @pytest.mark.parametrize("smart", [pytest.param(False, id="plain"), pytest.param(True, id="smart")])
 def test_xpath_positional_attribute_snapshot(predicate: str, *, smart: bool) -> None:
