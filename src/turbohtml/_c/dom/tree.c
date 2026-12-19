@@ -5628,6 +5628,7 @@ static void noscript_closed(th_tree *tree, th_insert *dc, th_noscript_track *tra
 /* drain_token with the noscript bookkeeping around it, taken only by a parse that records spans. */
 static TH_NOINLINE void drain_tracked(th_tree *tree, th_insert *dc, th_token *tok, th_noscript_track *track) {
     int opens = tok->kind == TH_START_TAG && tok->atom == TH_TAG_NOSCRIPT;
+    track->noscript_option |= track->open >= 0 && tok->kind == TH_START_TAG && tok->atom == TH_TAG_OPTION;
     int ends = tok->kind == TH_END_TAG && tok->atom == TH_TAG_NOSCRIPT;
     Py_ssize_t offset = tok->src_off; /* stamped on every tag token, read before drain_token reuses the token */
     Py_ssize_t open_before = tree->open_len;
@@ -5914,6 +5915,11 @@ th_tree *th_tree_parse_noscript(int kind, const void *data, Py_ssize_t length, t
     th_run_state run_state;
     run_state_init(&run_state, M_INITIAL);
     run_drain_with(tree, sm, &run_state, track);
+    if (track->noscript_option && tree->select_state != NULL) {
+        /* A selectedcontent copy can precede its source option, so even the prefix needs the original markup. */
+        track->spans[0].stable = 0;
+        track->spans[0].cut = 0;
+    }
     run_close(tree);
     track->open = -1; /* EOF closed it, which no raw-text reading matches: it stays unstable */
     for (Py_ssize_t index = 0; index < track->count; index++) {

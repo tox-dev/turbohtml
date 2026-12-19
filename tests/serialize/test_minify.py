@@ -1235,6 +1235,11 @@ _NOSCRIPT_DOCUMENTS: Final[list[pytest.ParameterSet]] = [
     pytest.param("<div><noscript><img src=/a.png></noscript></div><frameset><frame src=/b></frameset>", id="frameset"),
     pytest.param("<p>a  b</p><frameset><frame></frameset>", id="frameset-without-noscript"),
     pytest.param(
+        "<!DOCTYPE html><select><textarea></textarea><button><selectedcontent></selectedcontent></button>"
+        "<noscript><option selected><i>x</i></option></noscript></select>",
+        id="selected-option-in-noscript",
+    ),
+    pytest.param(
         "<!DOCTYPE html><body><div></div><noscript><i></noscript><frameset><frame></frameset>", id="explicit-body"
     ),
     pytest.param("<div><noscript><noscript>a</noscript>b</noscript>c</div><p>d</p>", id="nested"),
