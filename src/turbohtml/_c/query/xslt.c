@@ -3081,8 +3081,8 @@ static int copied_prefix_add(copied_prefixes *seen, uint32_t atom) {
     if (seen->count * 2 >= seen->capacity) {
         size_t capacity = seen->capacity ? seen->capacity * 2 : 16;
         uint32_t *slots = PyMem_Calloc(capacity, sizeof(*slots));
-        if (slots == NULL) {
-            return -1;
+        if (slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;       /* GCOVR_EXCL_LINE */
         }
         for (size_t index = 0; index < seen->capacity; index++) {
             uint32_t previous = seen->slots[index];
@@ -3170,8 +3170,8 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
             return -1; /* GCOVR_EXCL_LINE */
         }
         if (scope_nearest(eng, node->parent, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            PyMem_Free(seen.slots);
-            return -1; /* GCOVR_EXCL_LINE */
+            PyMem_Free(seen.slots);                        /* GCOVR_EXCL_LINE */
+            return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
     PyMem_Free(seen.slots);
