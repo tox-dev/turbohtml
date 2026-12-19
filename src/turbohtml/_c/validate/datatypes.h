@@ -1152,6 +1152,7 @@ typedef struct {
 
 /* `value` has passed lex_duration, which takes the components in any order and any number of times. */
 static dt_span dt_span_of(const Py_UCS4 *value, Py_ssize_t len) {
+    TH_WORK_STEPS_ADD(len);
     const int negative = value[0] == '-';
     dt_span span = {0, 0, NULL, 0, 0};
     int in_time = 0, nonzero = 0;
@@ -1240,21 +1241,57 @@ static int dt_decimal_bound(const Py_UCS4 *bound, Py_ssize_t bound_len, dt_decim
     return 1;
 }
 
+typedef struct {
+    const Py_UCS4 *ptr;
+    Py_ssize_t len;
+} strspan;
+
+enum { RANGE_MIN_INCLUSIVE, RANGE_MAX_INCLUSIVE, RANGE_MIN_EXCLUSIVE, RANGE_MAX_EXCLUSIVE, RANGE_COUNT };
+
+typedef struct {
+    strspan text;
+    int valid;
+    union {
+        dt_decimal digits;
+        dt_span span;
+        dt_moment moment;
+    };
+} facet_range;
+
+/* XSD can name a base declared later, so its range bounds wait for the resolved type. */
+static void facet_parse_bound(facet_range *range, int id) {
+    const Py_UCS4 *text = range->text.ptr;
+    Py_ssize_t len = range->text.len;
+    if (dt_is_decimal_family(id)) {
+        range->valid = dt_decimal_bound(text, len, &range->digits);
+    } else if (dt_is_ordered(id)) {
+        dt_trim_bound(&text, &len);
+        range->valid = dt_check_lexical(id, text, len);
+        if (range->valid) {
+            if (id == DT_DURATION) {
+                range->span = dt_span_of(text, len);
+            } else {
+                range->moment = dt_moment_of(id, text, len);
+            }
+        }
+    }
+}
+
 /* How a value of an ordered type stands to a range facet bound, checking both operands because a union member
    can accept a string that does not belong to the type from which the bound was inherited.
    -1 below, 0 equal, 1 above. 2 says that the type's order relation does not place the two -- a month against a
    count of days, a value with a timezone within fourteen hours of one without (XSD 1.0 part 2 sections 3.2.6.2 and
    3.2.7.4) -- or that the bound is no value of the type, and then no range facet holds. */
-static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 *bound, Py_ssize_t bound_len) {
-    dt_trim_bound(&bound, &bound_len);
-    if (!dt_check_lexical(id, value, len) || !dt_check_lexical(id, bound, bound_len)) {
+static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const facet_range *bound) {
+    if (!bound->valid || !dt_check_lexical(id, value, len)) {
         return 2;
     }
     if (id == DT_DURATION) {
-        const dt_span left = dt_span_of(value, len), right = dt_span_of(bound, bound_len);
-        return dt_span_cmp(&left, &right);
+        const dt_span left = dt_span_of(value, len);
+        return dt_span_cmp(&left, &bound->span);
     }
-    const dt_moment left = dt_moment_of(id, value, len), right = dt_moment_of(id, bound, bound_len);
+    const dt_moment left = dt_moment_of(id, value, len);
+    const dt_moment right = bound->moment;
     if (left.zoned == right.zoned) {
         return dt_moment_cmp(&left, 0, &right);
     }
@@ -1264,23 +1301,6 @@ static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 
     }
     return dt_moment_cmp(&left, -14 * 3600, &right) == 1 ? 1 : 2;
 }
-
-/* ---- facets ---- */
-
-typedef struct {
-    const Py_UCS4 *ptr;
-    Py_ssize_t len;
-} strspan;
-
-enum { RANGE_MIN_INCLUSIVE, RANGE_MAX_INCLUSIVE, RANGE_MIN_EXCLUSIVE, RANGE_MAX_EXCLUSIVE, RANGE_COUNT };
-
-/* A range facet's bound as the schema wrote it. A decimal or integer type compares against `digits`, read once when the
-   schema compiles; `valid` is 0 when the bound is not a decimal literal, and such a bound admits no value. */
-typedef struct {
-    strspan text;
-    int valid;
-    dt_decimal digits;
-} facet_range;
 
 typedef struct {
     Py_ssize_t length, min_length, max_length, total_digits, fraction_digits;
@@ -1337,7 +1357,7 @@ static int facet_range_text(arena *mem, facetset *facets, int slot, const Py_UCS
     }
     facet_range *range = &facets->ranges[slot];
     range->text = (strspan){value, value_len};
-    range->valid = dt_decimal_bound(value, value_len, &range->digits);
+    facet_parse_bound(range, facets->base_id);
     return 0;
 }
 
@@ -1519,7 +1539,7 @@ static int facet_bound_ok(int id, const facetset *facets, int slot, const Py_UCS
     if (dt_is_decimal_family(id)) {
         order = range->valid ? dt_decimal_compare(number, &range->digits) : 2;
     } else {
-        order = dt_order(id, value, len, range->text.ptr, range->text.len);
+        order = dt_order(id, value, len, range);
     }
     return order == side || (inclusive && order == 0);
 }
