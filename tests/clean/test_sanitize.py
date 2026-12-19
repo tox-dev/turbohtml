@@ -199,6 +199,56 @@ def test_renamed_foreign_element_cannot_break_out() -> None:
     assert parse_fragment(result).inner_html == result
 
 
+@pytest.mark.parametrize(
+    "prefix", [pytest.param("xlink", id="standard"), pytest.param("y", id="short"), pytest.param("xl", id="alias")]
+)
+def test_xml_xlink_href_uses_namespace_binding(prefix: str) -> None:
+    policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
+    source = f'<svg xmlns:{prefix}="http://www.w3.org/1999/xlink"><a {prefix}:href="javascript:x">x</a></svg>'
+    result = sanitize(source, policy)
+    assert "<a>x</a>" in result
+    assert "javascript:" not in result
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("<div><svg/><math/></div>", id="html-output"),
+        pytest.param('<div><svg xmlns="http://www.w3.org/2000/svg"/><math/></div>', id="html-with-namespace"),
+    ],
+)
+def test_xml_input_respects_disabled_html_namespaces(source: str) -> None:
+    policy = Policy(tags=frozenset({"div", "svg", "math"}), allow_svg=False, allow_mathml=False)
+    result = sanitize(parse_xml(source), policy)
+    assert parse_fragment(result).select("svg, math") == []
+    assert "<div>" in result
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<svg xmlns="http://www.w3.org/2000/svg"/>', id="svg"),
+        pytest.param('<math xmlns="http://www.w3.org/1998/Math/MathML"/>', id="math"),
+        pytest.param('<s:g xmlns:s="http://www.w3.org/2000/svg"/>', id="qualified"),
+    ],
+)
+def test_xml_output_respects_disabled_namespaces(source: str) -> None:
+    policy = Policy(tags=frozenset({"div", "svg", "math", "s:g"}), allow_svg=False, allow_mathml=False, xml=True)
+    assert sanitize(parse_xml(f"<div>{source}</div>"), policy).startswith("<div>&lt;")
+
+
+def test_xml_namespace_shadowing_does_not_apply_xlink_rules() -> None:
+    policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
+    source = '<svg xmlns:y="http://www.w3.org/1999/xlink"><a xmlns:y="urn:other" y:href="custom:id">x</a></svg>'
+    assert 'y:href="custom:id"' in sanitize(source, policy)
+
+
+def test_xml_profile_keeps_only_svg_elements() -> None:
+    policy = Policy(tags=frozenset({"div", "svg", "g"}), attributes={"*": frozenset({"*"})}, allow_html=False, xml=True)
+    source = '<svg xmlns="http://www.w3.org/2000/svg"><g id="x"/></svg>'
+    assert sanitize(parse_xml(source), policy) == source
+
+
 def test_sanitize_uses_the_output_context_for_foreign_children() -> None:
     article = parse("<math><article><svg><mi><style><p>text</p>{}</style></mi></svg></article></math>").find("article")
     assert article is not None
