@@ -805,7 +805,7 @@ static int xt_compound_conds(xt_ctx *ctx, const sel_compound *compound) {
    target's own conditions plus the chain further left. */
 static void xt_left_chain(xt_ctx *ctx, const sel_complex *complex, int index) {
     int open = index - 1;
-    while (index > 0) {
+    for (;;) {
         char combinator = complex->compounds[index].combinator;
         const sel_compound *target = &complex->compounds[index - 1];
         switch (combinator) {
