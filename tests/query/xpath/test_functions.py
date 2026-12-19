@@ -2737,6 +2737,11 @@ def test_regex_program_cache_reuses_earlier_pattern() -> None:
     assert anchor.xpath("concat(matches(@x, 'a'), matches(@x, 'b'), matches(@x, 'a'))") == "truefalsetrue"
 
 
+def test_regex_program_cache_handles_colliding_patterns() -> None:
+    expression = "concat({})".format(",".join(f"matches('a', '{index:02d}')" for index in range(65)))
+    assert parse_xml("<r/>").xpath(expression) == "false" * 65
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
