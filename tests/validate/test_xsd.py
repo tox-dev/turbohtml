@@ -306,6 +306,16 @@ def restricted(facets: str, base: str = "xs:string") -> str:
     )
 
 
+def test_duration_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps) -> None:
+    document = parse_xml("<v>P1Y</v>")
+
+    def build(padding: int) -> Callable[[], bool]:
+        schema = XMLSchema(restricted(f'<xs:minInclusive value="P{"0" * padding}9Y"/>', "xs:duration"))
+        return partial(schema.is_valid, document)
+
+    work_steps.assert_within(build(3200), build(0), factor=2)
+
+
 @pytest.mark.parametrize(
     ("base", "facet", "bound", "value", "ok"),
     [
