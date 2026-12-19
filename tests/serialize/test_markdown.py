@@ -674,8 +674,9 @@ def test_unicode_space_with_escaping_disabled(html: str, expected: str) -> None:
     ("html", "expected"),
     [
         pytest.param("<p>x&nbsp;</p>", "x", id="trailing"),
-        pytest.param("<p>&nbsp;x</p>", " x", id="leading"),
+        pytest.param("<p>&nbsp;x</p>", "x", id="leading"),
         pytest.param("<p>x&nbsp;y</p>", "x y", id="middle"),
+        pytest.param("<p>a<br>&nbsp;# b</p>", "a  \n\\# b", id="heading-after-break"),
     ],
 )
 def test_unicode_space_with_transliteration(html: str, expected: str) -> None:

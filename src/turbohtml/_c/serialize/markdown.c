@@ -1038,7 +1038,7 @@ typedef struct {
 } md_translit_entry;
 
 static const md_translit_entry MD_TRANSLIT[] = {
-    {0x00A0, " "},  {0x00A9, "(C)"}, {0x00AB, "\""}, {0x00AE, "(R)"}, {0x00B7, "*"},  {0x00BB, "\""}, {0x00C0, "A"},
+    {0x00A9, "(C)"}, {0x00AB, "\""}, {0x00AE, "(R)"}, {0x00B7, "*"},  {0x00BB, "\""}, {0x00C0, "A"},
     {0x00C1, "A"},  {0x00C2, "A"},   {0x00C3, "A"},  {0x00C4, "A"},   {0x00C5, "A"},  {0x00C6, "AE"}, {0x00C7, "C"},
     {0x00C8, "E"},  {0x00C9, "E"},   {0x00CA, "E"},  {0x00CB, "E"},   {0x00CC, "I"},  {0x00CD, "I"},  {0x00CE, "I"},
     {0x00CF, "I"},  {0x00D0, "D"},   {0x00D1, "N"},  {0x00D2, "O"},   {0x00D3, "O"},  {0x00D4, "O"},  {0x00D5, "O"},
@@ -1264,14 +1264,14 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
     while (index < len) {
         Py_UCS4 ch = text[index];
         uint8_t kind = ch < 0x80 ? MD_ASCII[ch] : 0;
-        if (kind & MD_CH_SPACE) {
+        if ((kind & MD_CH_SPACE) || (translit && ch == 0xA0)) {
             ctx->space_pending = 1;
             index++;
             continue;
         }
         if (ctx->space_pending && !ctx->drop_space && ctx->opt->wrap_width > 0 && ctx->no_wrap == 0) {
             Py_ssize_t word_end = index;
-            while (word_end < len && !is_space(text[word_end])) {
+            while (word_end < len && !is_space(text[word_end]) && !(translit && text[word_end] == 0xA0)) {
                 word_end++;
             }
             ctx->pending_word = (int)(word_end - index);
