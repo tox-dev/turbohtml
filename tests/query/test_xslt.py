@@ -1286,6 +1286,21 @@ def test_transform_namespace_axis_number_counts_namespace() -> None:
     assert _run("<a/>", body) == "1"
 
 
+def test_transform_namespace_axis_walks_deep_tree_linearly(work_steps: WorkSteps) -> None:
+    stylesheet = parse_xml(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+        '<xsl:output method="text"/>'
+        '<xsl:template match="*"><xsl:apply-templates select="namespace::*|@*|*"/></xsl:template>'
+        '<xsl:template match="@*|text()"/>'
+        "</xsl:stylesheet>"
+    )
+
+    def build(depth: int) -> Callable[[], str]:
+        return partial(transform, stylesheet, parse_xml(f"{'<a>' * depth}{'</a>' * depth}"))
+
+    work_steps.assert_linear(build, (10, 40))
+
+
 @pytest.mark.parametrize(
     ("match", "use", "wanted", "source", "expected"),
     [
