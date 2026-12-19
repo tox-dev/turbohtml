@@ -10020,3 +10020,29 @@ def test_copy_foreign_style(tag: str) -> None:
     page = turbohtml.parse(f"<{tag}><style>a &lt; b &lt;/style&gt;</style></{tag}>")
     body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
     assert "<style>a &lt; b &lt;/style&gt;</style>" in Transform(_sheet(body, method="html"))(page)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "phase"),
+    [
+        pytest.param("<xsl:text>x</xsl:text><xsl:text>y</xsl:text>", "applying the stylesheet", id="body"),
+        pytest.param('<xsl:call-template name="repeat"/>', "calling a template", id="call"),
+        pytest.param('<xsl:for-each select="*"/>', "iterating selected nodes", id="for-each"),
+        pytest.param("<xsl:apply-templates/>", "applying templates", id="apply"),
+    ],
+)
+def test_xslt_operation_limit(instruction: str, phase: str) -> None:
+    sheet = _sheet(f'<xsl:template match="/" name="repeat">{instruction}</xsl:template>')
+    with pytest.raises(ValueError, match=f"{phase} exceeded the operation limit of 2"):
+        Transform(sheet, operation_limit=2)(parse_xml("<r/>"))
+
+
+def test_xslt_operation_limit_resets_between_runs() -> None:
+    sheet = _sheet('<xsl:template match="/"><xsl:for-each select="//a"/>ok</xsl:template>')
+    convert = Transform(sheet, operation_limit=3)
+    with pytest.raises(ValueError, match="operation limit"):
+        convert(parse_xml("<r><a/><a/></r>"))
+    assert convert(parse_xml("<r/>")) == "ok"
+    assert Transform(sheet, operation_limit=0)(parse_xml("<r><a/><a/></r>")) == "ok"
+    with pytest.raises(ValueError, match="operation_limit must be non-negative"):
+        Transform(sheet, operation_limit=-1)
