@@ -4787,10 +4787,7 @@ static int number_hash_seed(uint64_t *seed) {
 }
 
 static uint64_t number_hash_text(uint64_t hash, const Py_UCS4 *text, Py_ssize_t len) {
-    for (Py_ssize_t index = 0; index < len; index++) {
-        hash = (hash ^ text[index]) * UINT64_C(1099511628211);
-    }
-    return hash;
+    return hash ^ ((uint64_t)th_name_hash(text, len * (Py_ssize_t)sizeof(Py_UCS4)) << 32);
 }
 
 static uint32_t number_hash_finish(uint64_t hash) {

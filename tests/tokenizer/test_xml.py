@@ -879,6 +879,15 @@ def test_xml_long_namespace_uri_is_read_in_linear_steps(markup: Callable[[int], 
     work_steps.assert_linear(lambda count: partial(parse_xml, markup(count)), (500, 2000))
 
 
+def test_many_expanded_names_with_long_uri_are_linear(work_steps: WorkSteps) -> None:
+    def parse_attributes(count: int) -> None:
+        uri = "u" * 10_000
+        attributes = " ".join(f'p:n{index}="x"' for index in range(count))
+        parse_xml(f'<r xmlns:p="{uri}" {attributes}/>')
+
+    work_steps.assert_linear(lambda count: partial(parse_attributes, count), (128, 512))
+
+
 @pytest.mark.parametrize(
     "other",
     [
