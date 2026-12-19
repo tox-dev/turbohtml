@@ -1,0 +1,1 @@
+Markdown link titles and destinations now escape brackets and backticks when a reader rejects the link.

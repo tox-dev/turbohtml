@@ -6170,3 +6170,8 @@ def test_code_follows_converted_list() -> None:
 def test_marked_code_is_literal() -> None:
     markdown = parse("<pre>  * &lt;i&gt;</pre>").to_markdown(Markdown(code=Markdown.Code(mark=True)))
     assert "<pre><code>  * &lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_link_title_and_destination_escape_inline_delimiters() -> None:
+    markdown = parse('<a href="/[a]`" title="`[b]">word</a>').to_markdown()
+    assert markdown == r'[word](/\[a\]\` "\`\[b\]")'
