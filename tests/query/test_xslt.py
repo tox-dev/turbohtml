@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import ModuleType
 
+    from traced_bytes import PeakBytes
     from typing_extensions import TypedDict
     from work_steps import WorkSteps
 
@@ -10006,3 +10007,25 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+@pytest.mark.parametrize("attributes", ['count="b"', 'level="any"'])
+def test_repeated_number_instructions_share_tables(peak_bytes: PeakBytes, attributes: str) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+numbers = f'<xsl:number {sys.argv[1]}/>' * 100
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    '<xsl:output method="text"/><xsl:template match="/">'
+    f'<xsl:for-each select="//b[position() &gt; 998]">{numbers}</xsl:for-each></xsl:template></xsl:stylesheet>'
+))
+source = parse_xml("<r>" + "<b/>" * 1000 + "</r>")
+tracemalloc.start()
+assert convert(source) == "999" * 100 + "1000" * 100
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, (attributes,)) < 1_500_000
