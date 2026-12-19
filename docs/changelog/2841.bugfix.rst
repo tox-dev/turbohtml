@@ -1,0 +1,1 @@
+XPath regular expression replacements now raise ``ValueError`` when repeated capture expansion exceeds the query work limit.
