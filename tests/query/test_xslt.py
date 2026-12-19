@@ -1268,6 +1268,19 @@ def test_transform_namespace_axis_copy_declares_prefix(copy: str) -> None:
     assert _run("<a/>", body, method="xml") == '<out xmlns:xml="http://www.w3.org/XML/1998/namespace"/>'
 
 
+def test_transform_namespace_axis_copy_at_root_is_dropped() -> None:
+    body = '<xsl:template match="/"><xsl:copy-of select="//a/namespace::*"/>done</xsl:template>'
+    assert _run("<a/>", body) == "done"
+
+
+def test_transform_namespace_axis_default_children_are_empty() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//a/namespace::*">'
+        "<xsl:apply-templates/></xsl:for-each>done</xsl:template>"
+    )
+    assert _run("<a/>", body) == "done"
+
+
 def test_transform_namespace_axis_number_counts_namespace() -> None:
     body = '<xsl:template match="/"><xsl:for-each select="//a/namespace::*"><xsl:number/></xsl:for-each></xsl:template>'
     assert _run("<a/>", body) == "1"

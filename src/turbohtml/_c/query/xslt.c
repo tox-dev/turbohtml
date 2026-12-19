@@ -3135,12 +3135,12 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
         }
         Py_ssize_t len;
         Py_UCS4 *uri = item_string(eng->src_tree, item, &len);
-        if (uri == NULL) {
-            return fail(eng, "out of memory");
+        if (uri == NULL) {                     /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
         int rc = th_node_attr_set(eng->out_tree, out_parent, "xmlns:xml", 9, uri, len, 1);
         PyMem_Free(uri);
-        return rc < 0 ? fail(eng, "out of memory") : 0;
+        return rc < 0 ? fail(eng, "out of memory") : 0; /* GCOVR_EXCL_BR_LINE: allocation failure */
     }
     if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr = xp_item_attribute(eng->src_tree, item);
@@ -6641,8 +6641,8 @@ static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_U
     if (attr == -2) {
         Py_ssize_t len;
         Py_UCS4 *uri = item_string(eng->src_tree, (xp_item){node, attr}, &len);
-        if (uri == NULL) {
-            return fail(eng, "out of memory");
+        if (uri == NULL) {                     /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
         int rc = emit_text(eng, out_parent, uri, len);
         PyMem_Free(uri);
