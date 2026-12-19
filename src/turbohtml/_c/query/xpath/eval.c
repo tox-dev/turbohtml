@@ -1232,7 +1232,7 @@ static TH_NOINLINE int eval_first_step(const xn *step, const step_match *match, 
         }
 #ifdef XP_OPERATION_LIMIT
         if (xp_charge(ctx, 1 + (size_t)following->len) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
-            return -3;                                      /* GCOVR_EXCL_LINE */
+            return -3;                                        /* GCOVR_EXCL_LINE */
         }
 #endif
     }
@@ -3439,7 +3439,7 @@ static int each_filter(xp_overlap *state, Py_ssize_t before) {
     int rc = overlap_charge(state, following->len - before);
 #ifdef XP_OPERATION_LIMIT
     if (rc == 0 && xp_charge(state->ctx, 1 + (size_t)(following->len - before)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-        rc = -3;                                                                      /* GCOVR_EXCL_LINE */
+        rc = -3;                                                                       /* GCOVR_EXCL_LINE */
     }
 #endif
     if (rc == 0) {
@@ -4163,7 +4163,7 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
     xp_nodeset_free(&found);
 #ifdef XP_OPERATION_LIMIT
     if (rc == 0 && xp_charge(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-        rc = -3;                                                               /* GCOVR_EXCL_LINE */
+        rc = -3;                                                                  /* GCOVR_EXCL_LINE */
     }
 #endif
     return rc;
@@ -4197,7 +4197,7 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
         }
 #ifdef XP_OPERATION_LIMIT
         if (xp_charge(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-            return -3;                                                        /* GCOVR_EXCL_LINE */
+            return -3;                                                     /* GCOVR_EXCL_LINE */
         }
 #endif
         return 0;
@@ -4223,7 +4223,7 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
         }
 #ifdef XP_OPERATION_LIMIT
         if (xp_charge(ctx, 1 + (size_t)(following->len - before)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-            return -3;                                                        /* GCOVR_EXCL_LINE */
+            return -3;                                                   /* GCOVR_EXCL_LINE */
         }
 #endif
         if (step->first >= 0) {
@@ -6025,7 +6025,7 @@ int eval_guarded(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *ou
     }
 #ifdef XP_OPERATION_LIMIT
     if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
-        return -3;                /* GCOVR_EXCL_LINE */
+        return -3;               /* GCOVR_EXCL_LINE */
     }
 #endif
     ctx->depth++;
@@ -6052,7 +6052,7 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
     }
 #ifdef XP_OPERATION_LIMIT
     if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
-        return -3;                /* GCOVR_EXCL_LINE */
+        return -3;               /* GCOVR_EXCL_LINE */
     }
 #endif
     ctx->depth += 1 + XP_HELD_DEPTH;
