@@ -1408,6 +1408,20 @@ def test_transform_namespace_axis_uses_namespace_value() -> None:
     assert _run("<a><a/></a>", body) == "http://www.w3.org/XML/1998/namespace" * 2
 
 
+def test_recursive_namespace_axis_template_stays_linear(work_steps: WorkSteps) -> None:
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="*"/></xsl:template>'
+        '<xsl:template match="*"><xsl:apply-templates select="namespace::*|@*|*"/></xsl:template>'
+    )
+    transform = Transform(_sheet(body))
+
+    def build(depth: int) -> Callable[[], str]:
+        return partial(transform, parse_xml("<a>" * depth + "</a>" * depth))
+
+    assert build(4)() == "http://www.w3.org/XML/1998/namespace" * 4
+    work_steps.assert_linear(build, (20, 40))
+
+
 @pytest.mark.parametrize(
     "copy",
     [
@@ -1445,13 +1459,14 @@ def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
 
 
 def test_nested_prefix_restoration_keeps_inner_and_outer_attribute_patterns() -> None:
-    source = '<r xmlns:p="urn:a"><n xmlns:p="urn:b"><n xmlns:p="urn:c" p:name="inner"/></n><i p:name="outer"/></r>'
+    nested = "".join(f'<n xmlns:p="urn:{index}">' for index in range(20))
+    source = f'<r xmlns:p="urn:a">{nested}<i p:name="inner"/>{"</n>" * 20}<i p:name="outer"/></r>'
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
         '<xsl:template match="@q:name">inner</xsl:template>'
         '<xsl:template match="@s:name">outer</xsl:template><xsl:template match="@*"/>'
     )
-    sheet = _sheet(body, declare='xmlns:q="urn:c" xmlns:s="urn:a"')
+    sheet = _sheet(body, declare='xmlns:q="urn:19" xmlns:s="urn:a"')
     assert Transform(sheet)(parse_xml(source)) == "innerouter"
 
 
