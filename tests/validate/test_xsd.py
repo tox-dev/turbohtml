@@ -5833,6 +5833,16 @@ def _identity_constraint(constraint: str) -> str:
             "complex type reference chain exceeds 100 hops",
             id="deep-type-extension-chain",
         ),
+        pytest.param(
+            _reference_ladder("group", 10).replace('<xs:element name="x" minOccurs="0"/>', "<xs:any/>" * 20),
+            _EXPANSION,
+            id="group-wildcard-expansion",
+        ),
+        pytest.param(
+            _reference_ladder("attributeGroup", 10).replace('<xs:attribute name="x"/>', "<xs:anyAttribute/>" * 20),
+            _EXPANSION,
+            id="attribute-group-wildcard-expansion",
+        ),
         pytest.param(_reference_ladder("group", 12), _EXPANSION, id="group-ladder"),
         pytest.param(_reference_ladder("attributeGroup", 12), _EXPANSION, id="attribute-group-ladder"),
         pytest.param(_reference_ladder("group", 8, refs=30), _EXPANSION, id="group-ladder-referred-to-many-times"),
