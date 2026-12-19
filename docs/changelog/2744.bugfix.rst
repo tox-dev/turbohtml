@@ -1,0 +1,2 @@
+In headings, :meth:`~turbohtml.Node.to_markdown` now uses a ``span`` for preserved whitespace inside a converter.
+This keeps escaped text after it from turning into HTML when the converter starts a new line.
