@@ -1036,7 +1036,7 @@ static int crawl_item_properties(micro_ctx *ctx, th_node *root, const th_node_at
         results->len = 0;
     }
     if (cached_local_properties(ctx, root, results) < 0) {
-        return -1;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
+        return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* a value buffer is allocated once with its length and not rewritten during the call, so its address alone
        names the value */
@@ -1118,7 +1118,7 @@ static int collect_properties(micro_ctx *ctx, th_node *element, PyObject *proper
     const Py_ssize_t itemref = th_node_attr_find(ctx->tree, element, "itemref", 7);
     if (itemref < 0 || element->attrs[itemref].value == NULL) {
         if (cached_local_properties(ctx, element, &results) < 0) {
-            goto done;                                       /* GCOVR_EXCL_LINE: allocation-failure path */
+            goto done; /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     } else {
         const int crawled = crawl_item_properties(ctx, element, &element->attrs[itemref], &results);

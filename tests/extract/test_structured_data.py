@@ -1556,6 +1556,12 @@ def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_ste
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
 
+def _long_itemref(size: int) -> str:
+    tokens: Final[str] = " ".join(f"a{index}" for index in range(size))
+    targets: Final[str] = "".join(f"<p id=a{index}>" for index in range(size))
+    return f"{targets}<div><p><i itemscope itemref='{tokens} {'a0 ' * (4 * size)}'>{'<p>x' * (4 * size)}"
+
+
 def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> None:
     def page(count: int) -> str:
         filler = "<object><p>" + "".join(f"<u n={index}>" for index in range(16)) + "<p>x" * count
@@ -1563,12 +1569,6 @@ def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> N
         return "<div id=x itemscope itemprop=a>" + filler + "</object></div>" + claimers + "<p>x" * (count // 20)
 
     work_steps.assert_linear(lambda count: partial(parse(page(count)).microdata), (200, 800))
-
-
-def _long_itemref(size: int) -> str:
-    tokens: Final[str] = " ".join(f"a{index}" for index in range(size))
-    targets: Final[str] = "".join(f"<p id=a{index}>" for index in range(size))
-    return f"{targets}<div><p><i itemscope itemref='{tokens} {'a0 ' * (4 * size)}'>{'<p>x' * (4 * size)}"
 
 
 def test_microdata_resolves_itemref_in_a_copied_document() -> None:
