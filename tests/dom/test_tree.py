@@ -509,13 +509,18 @@ def test_end_body_without_body_in_scope_is_ignored(source: str, equivalent: str)
     assert parse(source).serialize() == parse(equivalent).serialize()
 
 
-@pytest.mark.parametrize("tag", ["caption", "table", "tbody", "tfoot", "thead", "tr", "td", "th"])
-def test_table_family_start_tag_pops_select_in_table(tag: str) -> None:
-    # "in select in table": a table-family start tag pops the open select and reprocesses,
-    # so it never nests inside the select (the select is left empty as a sibling)
+@pytest.mark.parametrize("tag", ["caption", "tbody", "tfoot", "thead", "tr", "td", "th"])
+def test_table_section_start_tag_closes_cell(tag: str) -> None:
     select = parse(f"<table><tr><td><select><{tag}>").find("select")
     assert select is not None
     assert not select.inner_html
+
+
+def test_nested_table_keeps_select_open() -> None:
+    fragment = parse_fragment("<table><tr><td><select><table></table><i>x</i></select></td></tr></table>")
+    assert fragment.inner_html == (
+        "<table><tbody><tr><td><select><table></table><i>x</i></select></td></tr></tbody></table>"
+    )
 
 
 def test_non_table_start_tag_stays_in_select_in_table() -> None:
@@ -2618,3 +2623,82 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
+
+
+@pytest.mark.parametrize("tag", ["isindex", "command"])
+def test_end_tag_can_cross_obsolete_elements(tag: str) -> None:
+    assert parse_fragment(f"<span><{tag}><svg></span><title>x</title>").inner_html == (
+        f"<span><{tag}><svg></svg></{tag}></span><title>x</title>"
+    )
+
+
+@pytest.mark.parametrize("tag", ["param", "source", "track"])
+def test_media_tags_do_not_reopen_formatting(tag: str) -> None:
+    assert parse_fragment(f"<p><b></p><{tag}>x").inner_html == f"<p><b></b></p><{tag}><b>x</b>"
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        pytest.param("\n", '<a href="#">\n</a>', id="newline"),
+        pytest.param("x y", '<a href="#"> </a>', id="mixed"),
+        pytest.param("x", "", id="ignored"),
+    ],
+)
+def test_whitespace_after_frameset_html_reopens_formatting(suffix: str, expected: str) -> None:
+    assert parse(f'<a href="#"><frameset></frameset></html>{suffix}').html == (
+        f"<html><head></head><frameset></frameset>{expected}</html>"
+    )
+
+
+@pytest.mark.parametrize("depth", [1, 300])
+@pytest.mark.parametrize(("context", "point"), [("svg svg", "desc"), ("math math", "mtext")])
+def test_foreign_fragment_end_tag_closes_formatting(depth: int, context: str, point: str) -> None:
+    source = f"{'<g>' * depth}<{point}><p><i></p></{point}></i><{point}>y</{point}><style><img></style>"
+    fragment = parse_fragment(source, context)
+    assert fragment.inner_html == (
+        f"{'<g>' * depth}<{point}><p><i></i></p></{point}><{point}>y</{point}><style></style>{'</g>' * depth}<img>"
+    )
+
+
+@pytest.mark.parametrize("tag", ["hr", "option", "optgroup"])
+@pytest.mark.parametrize("depth", [0, 80])
+def test_select_fragment_respects_scope_boundaries(tag: str, depth: int) -> None:
+    markup = f"{'<span>' * depth}<svg><desc><li><{tag}></desc>t</li></desc></svg>"
+    select = parse(f"<select>{markup}").find("select")
+    assert select is not None
+    assert parse_fragment(markup, "select").html == select.html
+
+
+@pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])
+def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> None:
+    assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
+        '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
+    )
+
+
+@pytest.mark.parametrize(
+    "text", [pytest.param(" ", id="ascii"), pytest.param("Ω", id="wide"), pytest.param("𝄞", id="astral")]
+)
+def test_text_reopens_formatting_before_cdata(text: str) -> None:
+    fragment = parse_fragment(f'<math><mi><span><b>A</span>{text}<![CDATA[><a title="]]>">m</a>')
+    assert fragment.inner_html == (
+        f'<math><mi><span><b>A</b></span><b>{text}<!--[CDATA[--><a title="]]&gt;">m</a></b></mi></math>'
+    )
+
+
+def test_form_fragment_ignores_nested_form_until_end_tag() -> None:
+    assert parse_fragment("<form><input name=a></form><form></form>", "form").inner_html == (
+        '<input name="a"><form></form>'
+    )
+
+
+def test_fragment_edits_inside_form_ignore_nested_form() -> None:
+    host = parse("<form><div></div></form>").find("div")
+    assert host is not None
+    host.set_inner_html("<form><input></form>")
+    host.insert_adjacent_html("beforeend", "<form><button></button></form>")
+    assert host.inner_html == "<input><button></button>"
+    shadow = host.attach_shadow()
+    shadow.set_inner_html("<form><input></form>")
+    assert shadow.children[0].html == "<input>"

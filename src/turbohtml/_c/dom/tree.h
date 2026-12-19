@@ -601,12 +601,21 @@ th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, c
                                 Py_ssize_t context_len, int positions, int locations, int scripting,
                                 int declarative_shadow);
 
+static inline int th_context_in_form(const th_node *context) {
+    for (const th_node *node = context; node != NULL; node = node->parent) {
+        if (node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* As th_tree_parse_fragment, for a context element that is an HTML integration point: html_integration makes the
    fragment root one, the way insert_foreign marks a parsed annotation-xml. Pass th_annotation_xml_is_html of the
    context node. SVG and MathML text integration points need no flag, since the root takes their namespace and tag. */
 th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length, const char *context,
                                    Py_ssize_t context_len, int positions, int locations, int scripting,
-                                   int declarative_shadow, int html_integration);
+                                   int declarative_shadow, int html_integration, int in_form);
 
 /* Whether node is a MathML annotation-xml whose current encoding attribute makes it an HTML integration point, decided
    as insert_foreign decides a parsed start tag. */
@@ -661,9 +670,8 @@ int th_shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs, Py_
    its decoded text. Returns 0, or -1 on allocation failure. */
 int th_shadow_step(th_shadow *shadow, th_token *token);
 
-/* Whether the token th_shadow_step read last built a node. A start tag the tree builder ignores builds none, while a
-   void element it inserts and closes at once builds one that is no longer open. */
-int th_shadow_built(const th_shadow *shadow);
+/* End tags can change the active formatting list or clear the form pointer without closing an element. */
+int th_shadow_ignored(const th_shadow *shadow);
 
 /* Whether the token th_shadow_step read last detached the body, which a frameset does when it replaces one. */
 int th_shadow_discarded(const th_shadow *shadow);
