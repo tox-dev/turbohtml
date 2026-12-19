@@ -151,34 +151,29 @@ static int is_xsd_uri(const Py_UCS4 *uri, Py_ssize_t uri_len) {
     return u_eq_ascii(uri, uri_len, XSD_NS);
 }
 
-static int xsd_occurs_min(th_tree *tree, th_node *particle) {
-    Py_ssize_t len = 0;
-    const Py_UCS4 *value = xsd_attr(tree, particle, "minOccurs", &len);
-    if (value == NULL) {
-        return 1;
+/* -1 means unbounded. Larger counts than the matcher can represent saturate instead of wrapping. */
+static int xsd_read_occurs(th_tree *tree, th_node *particle, int maximum, int *result) {
+    const char *name = maximum ? "maxOccurs" : "minOccurs";
+    const th_node_attr *attr = attr_exact(tree, particle, name, (Py_ssize_t)strlen(name));
+    if (attr == NULL) {
+        *result = 1;
+        return 0;
     }
-    int total = 0;
-    for (Py_ssize_t index = 0; index < len; index++) {
-        total = total * 10 + (int)(value[index] - '0');
+    const Py_UCS4 *value = attr->value;
+    Py_ssize_t len = attr->value_len;
+    TH_WORK_STEPS_ADD(len);
+    dt_trim_bound(&value, &len);
+    if (maximum && u_eq_ascii(value, len, "unbounded")) {
+        *result = -1;
+        return 0;
     }
-    return total;
-}
-
-/* -1 means unbounded. */
-static int xsd_occurs_max(th_tree *tree, th_node *particle) {
-    Py_ssize_t len = 0;
-    const Py_UCS4 *value = xsd_attr(tree, particle, "maxOccurs", &len);
-    if (value == NULL) {
-        return 1;
-    }
-    if (u_eq_ascii(value, len, "unbounded")) {
+    if (!dt_check_lexical(DT_NON_NEGATIVE_INTEGER, value, len)) {
+        PyErr_Format(PyExc_ValueError, "invalid %s value", name);
         return -1;
     }
-    int total = 0;
-    for (Py_ssize_t index = 0; index < len; index++) {
-        total = total * 10 + (int)(value[index] - '0');
-    }
-    return total;
+    const Py_ssize_t count = facet_limit(value, len);
+    *result = count > INT_MAX ? INT_MAX : (int)count;
+    return 0;
 }
 
 /* The (uri, local) an element particle expects, plus the declaration carrying its type
@@ -278,6 +273,7 @@ typedef struct xnode {
        itself), and for an attribute its own use. want.decl stays NULL until then. */
     edecl want;
     uint64_t hash; /* named_hash of want.local, for an attribute */
+    int minimum, maximum;
     int use;
 } xnode;
 
@@ -673,8 +669,8 @@ static void xsd_match_unbounded(th_schema *schema, th_tree *inst, th_node *parti
 static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
                              posset *out) {
     posset_clear(out);
-    int min = xsd_occurs_min(schema->tree, particle);
-    int max = xsd_occurs_max(schema->tree, particle);
+    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
+    const int min = own->minimum, max = own->maximum;
     if (max < 0) {
         xsd_match_unbounded(schema, inst, particle, children, in, min, out);
     } else {
@@ -837,12 +833,13 @@ static TH_NOINLINE int xsd_record_all(th_schema *schema, th_node *all) {
     }
     count = 0;
     for (th_node *particle = all->first_child; particle != NULL; particle = particle->next_sibling) {
-        if (!is_schema_el(schema, particle, XSD_NS, "element") || xsd_occurs_max(schema->tree, particle) == 0) {
+        if (!is_schema_el(schema, particle, XSD_NS, "element") ||
+            xsd_xnode(schema, schema_node_qname(schema, particle))->maximum == 0) {
             continue;
         }
         xall_member *member = &group->members[count];
         xsd_element_name(schema, particle, &member->want);
-        member->required = xsd_occurs_min(schema->tree, particle) != 0;
+        member->required = xsd_xnode(schema, schema_node_qname(schema, particle))->minimum != 0;
         group->by_name[count++] = member;
     }
     qsort(group->by_name, count, sizeof(xall_member *), xsd_member_name_order);
@@ -1187,7 +1184,8 @@ static int xsd_record_child(th_schema *schema, size_t *slot, th_node *child, con
 static int xsd_check_all_occurs(th_schema *schema, th_node *particle) {
     th_node *model =
         is_schema_el(schema, particle, XSD_NS, "group") ? xsd_scan_group_model(schema, particle) : particle;
-    if (model == NULL || !is_schema_el(schema, model, XSD_NS, "all") || xsd_occurs_max(schema->tree, particle) == 1) {
+    if (model == NULL || !is_schema_el(schema, model, XSD_NS, "all") ||
+        xsd_xnode(schema, schema_node_qname(schema, particle))->maximum == 1) {
         return 0;
     }
     PyErr_SetString(PyExc_ValueError, "an xs:all group may occur only once: its maxOccurs must be 1");
@@ -1243,6 +1241,9 @@ static int xsd_cache_facets(th_schema *schema, th_node *root) {
             node = node->parent;
             const xnode *left = parent;
             parent = parent->up;
+            if (left->kind == XSD_ALL && xsd_record_all(schema, node) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                return -1;                                                   /* GCOVR_EXCL_LINE */
+            }
             if (left->kind == XSD_GROUP && xsd_check_group_model(schema, node) < 0) {
                 return -1;
             }
@@ -1262,6 +1263,12 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     own->kind = kind;
     own->children = XSD_NO_ENTRY;
     own->up = parent;
+    if (kind >= XSD_SEQUENCE && kind <= XSD_ANY) {
+        if (xsd_read_occurs(schema->tree, node, 0, &own->minimum) < 0 ||
+            xsd_read_occurs(schema->tree, node, 1, &own->maximum) < 0) {
+            return NULL;
+        }
+    }
     if (xsd) {
         if (xsd_check_names(schema, node, name, kind) < 0) {
             return NULL;
@@ -1274,8 +1281,8 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
             if (xsd_check_all_slot(schema, node) < 0 || xsd_check_all_occurs(schema, node) < 0) {
                 return NULL;
             }
-            if (xsd_record_all(schema, node) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-                return NULL;                        /* GCOVR_EXCL_LINE */
+            if (node->first_child == NULL && xsd_record_all(schema, node) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                return NULL;                                                     /* GCOVR_EXCL_LINE */
             }
         }
     }
@@ -2655,7 +2662,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *ctype,
     }
     if (all != NULL) {
         /* an optional xs:all, direct or through a group ref, is satisfied by empty content */
-        if (nchildren > 0 || xsd_occurs_min(schema->tree, content) != 0) {
+        if (nchildren > 0 || xsd_xnode(schema, schema_node_qname(schema, content))->minimum != 0) {
             frame->instance = instance;
             xsd_all_match(ctx, frame, all, children, nchildren);
         }
