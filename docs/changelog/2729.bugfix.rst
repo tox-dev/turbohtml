@@ -1,0 +1,1 @@
+Delay building a wide attribute index until the second lookup or the first write.
