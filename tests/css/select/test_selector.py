@@ -3067,3 +3067,16 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(Query(parse(f"{'<div>' * 28}{'<p></p>' * size}").select("p")).closest, "div:has(img)"),
+        (500, 2000),
+    )
+
+
+def test_query_closest_has_returns_shared_ancestor() -> None:
+    document = parse("<div id=outer><p></p><p></p></div>")
+    assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
+
