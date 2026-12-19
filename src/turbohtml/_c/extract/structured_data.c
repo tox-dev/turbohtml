@@ -2006,10 +2006,10 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     PyObject *tokens = split_token_list(attr->value, attr->value_len);
     if (tokens == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         Py_XDECREF(key);
-        return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        return NULL; /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     PyObject *result = PyList_New(0);
-    if (result == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+    if (result == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         Py_XDECREF(key);
         Py_DECREF(tokens); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;       /* GCOVR_EXCL_LINE */
@@ -2019,9 +2019,9 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
         PyObject *expanded = rdfa_expand_term(PyList_GET_ITEM(tokens, token), ctx.vocab, ctx.prefixes);
         if (expanded == NULL) { /* GCOVR_EXCL_BR_LINE: expansion fails only on unforceable allocation */
             Py_XDECREF(key);
-            Py_DECREF(tokens);  /* GCOVR_EXCL_LINE: allocation-failure path */
-            Py_DECREF(result);  /* GCOVR_EXCL_LINE */
-            return NULL;        /* GCOVR_EXCL_LINE */
+            Py_DECREF(tokens); /* GCOVR_EXCL_LINE: allocation-failure path */
+            Py_DECREF(result); /* GCOVR_EXCL_LINE */
+            return NULL;       /* GCOVR_EXCL_LINE */
         }
         if (expanded == Py_None) {
             Py_DECREF(expanded);
@@ -2040,7 +2040,7 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
         *ctx.record_left -= length * (Py_ssize_t)sizeof(Py_UCS4) + (Py_ssize_t)sizeof(PyObject *);
         int failed = PyList_Append(result, expanded) < 0;
         Py_DECREF(expanded);
-        if (failed) {          /* GCOVR_EXCL_BR_LINE: append fails only on unforceable allocation */
+        if (failed) { /* GCOVR_EXCL_BR_LINE: append fails only on unforceable allocation */
             Py_XDECREF(key);
             Py_DECREF(tokens); /* GCOVR_EXCL_LINE: allocation-failure path */
             Py_DECREF(result); /* GCOVR_EXCL_LINE */
