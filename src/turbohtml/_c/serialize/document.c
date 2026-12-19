@@ -2216,8 +2216,8 @@ static int chunk_has_room(const sbuf *out, const th_xml_ns_scope *scope) {
 Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts,
                                  const th_indent_opts *indent, th_ser_cursor *cursor, Py_ssize_t *out_len) {
     /* the earlier chunks still fund clone attributes, and the value sets they wrote stay written */
-    sbuf out = {.clone_credit = cursor->clone_credit, .clone_seen = cursor->clone_seen,
-                .clone_copied = cursor->clone_copied};
+    sbuf out = {
+        .clone_credit = cursor->clone_credit, .clone_seen = cursor->clone_seen, .clone_copied = cursor->clone_copied};
     th_serialize_opts context = *opts;
     th_xml_ns_scope scope;
     ser_xml_ns_scope_init(&scope, opts->inner ? root : root->parent);
