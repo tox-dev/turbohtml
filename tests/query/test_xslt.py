@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import ModuleType
 
+    from traced_bytes import PeakBytes
     from typing_extensions import TypedDict
     from work_steps import WorkSteps
 
@@ -10076,3 +10077,23 @@ def test_template_dispatch_skips_unrelated_modes(work_steps: WorkSteps) -> None:
     convert = Transform(_sheet(f"{body}{unused}"))
     assert convert(source) == "ok" * 500
     work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)
+
+
+def test_dispatch_cache_peak_across_modes(peak_bytes: PeakBytes) -> None:
+    script = """
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+calls = ''.join(f'<xsl:apply-templates select="//a" mode="m{i}"/>' for i in range(32))
+rules = ''.join(f'<xsl:template match="b" mode="m{i}"/>' * 16 for i in range(32))
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:template match="/">{calls}</xsl:template>{rules}</xsl:stylesheet>'
+))
+source = parse_xml("<r>" + "<a/>" * 1000 + "</r>")
+tracemalloc.start()
+convert(source)
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ()) < 1_500_000
