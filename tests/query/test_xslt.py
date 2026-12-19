@@ -10007,6 +10007,7 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
     )
     assert not transform(sheet, document)
 
+
 def test_transform_repeated_runs_keep_namespace_memos_separate() -> None:
     attributes = " ".join(f'a{index}="x"' for index in range(120))
     stylesheet = _sheet(
