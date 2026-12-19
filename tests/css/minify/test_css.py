@@ -1844,6 +1844,13 @@ def test_minify_css_leading_combinator_keeps_every_rule(seed: int) -> None:
     assert minify_css(canonical) == canonical
 
 
+def test_unfoldable_nested_calc_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], str]:
+        return partial(minify_css, f"a{{width:{'calc(' * depth}1{'*1' * (depth * 10)}*x{')' * depth}}}")
+
+    work_steps.assert_linear(build, (16, 64))
+
+
 def test_minify_css_same_selector_merge_is_bounded() -> None:
     # folding a whole same-selector run into one rule re-renders a body that grows per rule, O(rules^2) in time and
     # arena memory; the capped merge keeps the largest output rule the same size however many rules come in
