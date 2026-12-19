@@ -194,6 +194,16 @@ def test_nested_positional_overlap_shares_evaluation_limit() -> None:
         document.xpath("//p[count(following::p/following::p[position() = @k]) > 0]")
 
 
+def test_union_condition_stops_after_first_matching_operand(work_steps: WorkSteps) -> None:
+    document = parse("<p>" * 2000)
+    union = "//p[preceding-sibling::p | following-sibling::p]"
+    control = "//p[preceding-sibling::p or following-sibling::p]"
+    work_steps.assert_within(partial(document.xpath, union), partial(document.xpath, control), factor=3)
+    assert len(document.xpath(union)) == 2000
+    middle = parse("<p/><p/><p/>").select("p")[1]
+    assert middle.xpath("count(preceding-sibling::p | following-sibling::p)") == 2
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
