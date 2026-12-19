@@ -2701,3 +2701,22 @@ def test_computed_style_reuses_empty_result(work_steps: WorkSteps) -> None:
     before = parse(f"<style>{rules}</style><div>{comments}{nested}<p></div>").select_one("p")
     after = parse(f"<style>{rules}</style><div>{nested}<p>{comments}</div>").select_one("p")
     work_steps.assert_within(lambda: computed_style(before), lambda: computed_style(after), factor=3)
+
+
+def test_computed_style_sibling_has_chain_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], ComputedStyle]:
+        document = parse(f"<style>hr:has(~p~p~p~p~p~b){{color:red}}</style><hr>{'<p></p>' * size}")
+        return partial(computed_style, document.select_one("hr"))
+
+    work_steps.assert_linear(build, (50, 200))
+    assert build(100)()["color"] == "canvastext"
+
+
+def test_computed_style_nested_has_uses_deep_matcher(work_steps: WorkSteps) -> None:
+    def build(levels: int) -> Callable[[], ComputedStyle]:
+        rules = f"{':nth-child(n of ' * levels}p{')' * levels},x:has(~x:has(~x)){{color:red}}"
+        document = parse(f"<style>{rules}</style><div>{'<p></p>' * 100}</div>")
+        return partial(computed_style, document.select("p")[-1])
+
+    work_steps.assert_within(build(6), build(4), factor=5)
+    assert build(6)()["color"] == "red"
