@@ -467,6 +467,13 @@ def test_table_span_records_benchmark() -> None:
     assert parse(source).select("table")[0].records() == [{"header": "x" * 68_500}]
 
 
+def test_records_with_equal_long_headers() -> None:
+    header = "x" * 40_000
+    table = parse(f"<table><tr><th>{header}<th>{header}<tr><td>first<td>last</table>").find("table")
+    assert table is not None
+    assert table.records() == [{header: "last"}]
+
+
 @pytest.mark.parametrize(
     ("case", "columns", "size", "tables"),
     [pytest.param(0, 128, 69_000, 1, id="large-span"), pytest.param(1, 1, 16, 80, id="ordinary")],
