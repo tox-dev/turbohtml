@@ -733,6 +733,9 @@ static void sel_pseudo(sel_parser *parser, sel_simple *simple) {
                 return;
             }
             parser->depth++;
+            if (parser->depth > parser->max_depth) {
+                parser->max_depth = parser->depth;
+            }
             sel_parse_alts(parser, &simple->sub, &simple->sub_count, 1, 0, 0);
             parser->depth--;
             return;
@@ -757,6 +760,9 @@ static void sel_pseudo(sel_parser *parser, sel_simple *simple) {
             return;
         }
         parser->depth++;
+        if (parser->depth > parser->max_depth) {
+            parser->max_depth = parser->depth;
+        }
         sel_parse_alts(parser, &simple->sub, &simple->sub_count, 1, listy == PSEUDO_HAS, forgiving);
         parser->depth--;
     } else if (langdir != PSEUDO_NONE) {
@@ -1804,7 +1810,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->quirks = th_tree_quirks(tree);
     compiled->tree = tree;
     sel_parser parser = {
-        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0};
+        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0, 0};
     if (sel_parse_alts(&parser, &compiled->alts, &compiled->count, 0, 0, 0) < 0) {
         sel_raise(selector_error, selector_str, &parser);
         PyMem_Free(compiled->source);

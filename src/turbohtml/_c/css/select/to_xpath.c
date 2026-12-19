@@ -999,11 +999,17 @@ PyObject *turbohtml_css_to_xpath(PyObject *module, PyObject *args) {
     if (source == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    sel_parser parser = {source, 0, PyUnicode_GET_LENGTH(selector), NULL, 0, 0, 0, "unexpected token", 0, 0};
+    sel_parser parser = {source, 0, PyUnicode_GET_LENGTH(selector), NULL, 0, 0, 0, "unexpected token", 0, 0, 0};
     sel_complex *alts = NULL;
     int count = 0;
     if (sel_parse_alts(&parser, &alts, &count, 0, 0, 0) < 0) {
         sel_raise(((module_state *)PyModule_GetState(module))->selector_error, selector, &parser);
+        PyMem_Free(source);
+        return NULL;
+    }
+    /* Flat chains translate iteratively; nested selector lists still use the C stack. */
+    if (sel_stack_check(parser.max_depth) < 0) {
+        sel_free_alts(alts, count);
         PyMem_Free(source);
         return NULL;
     }
@@ -1136,7 +1142,7 @@ PyObject *turbohtml_css_specificity(PyObject *module, PyObject *args) {
     if (source == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    sel_parser parser = {source, 0, PyUnicode_GET_LENGTH(selector), NULL, 0, 0, 0, "unexpected token", 0, 0};
+    sel_parser parser = {source, 0, PyUnicode_GET_LENGTH(selector), NULL, 0, 0, 0, "unexpected token", 0, 0, 0};
     sel_complex *alts = NULL;
     int count = 0;
     if (sel_parse_alts(&parser, &alts, &count, 0, 0, 0) < 0) {
