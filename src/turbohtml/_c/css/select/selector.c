@@ -3408,12 +3408,17 @@ static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, i
     sel_memo_store(memo, key, node, node->seq, result);
 }
 
+/* Re-created formatting elements keep their shared sequence even after an edit gives each a distinct buffer. */
+static uint32_t sel_value_hash(const th_node *node, const Py_UCS4 *value) {
+    return th_node_values_seq(node) ^ (uint32_t)th_key_mix((uintptr_t)value);
+}
+
 int sel_value_memo_get(const sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int *out) {
-    return sel_memo_lookup(memo, key, value, th_node_values_seq(node), out);
+    return sel_memo_lookup(memo, key, value, sel_value_hash(node, value), out);
 }
 
 void sel_value_memo_put(sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int result) {
-    sel_memo_store(memo, key, value, th_node_values_seq(node), result);
+    sel_memo_store(memo, key, value, sel_value_hash(node, value), result);
 }
 
 void sel_memo_free(sel_memo *memo) {
