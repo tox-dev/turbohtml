@@ -3131,7 +3131,8 @@ enum sel_status {
    so the sibling runs of ordinary markup never pay for a hash probe. */
 #define SEL_SIBLING_MEMO_MIN_RUN 32
 
-static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compound, th_node *anchor) {
+static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compound, th_node *anchor,
+                                         sel_deep_memo *memo) {
     /* an explicit :scope in the leftmost compound already matched the anchor (the
        scope was rebound to it), so it pins the compound to the anchor: :has(:scope >
        p) equals :has(> p), and the leading combinator adds nothing (issue #431) */
@@ -3144,16 +3145,26 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
     case '+':
         return sel_prev_element(node) == anchor;
     case '~':
-        for (th_node *prev = sel_prev_element(node); prev != NULL; prev = sel_prev_element(prev)) {
+        for (th_node *prev = sel_prev_element(node); prev != NULL && (memo == NULL || !memo->over);
+             prev = sel_prev_element(prev)) {
             TH_WORK_STEP();
+            if (memo != NULL && memo->allowance-- == 0) {
+                memo->over = 1;
+                break;
+            }
             if (prev == anchor) {
                 return SEL_MATCHES;
             }
         }
         return SEL_FAILS_LOCALLY;
     default: /* descendant */
-        for (th_node *ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
+        for (th_node *ancestor = node->parent; ancestor != NULL && (memo == NULL || !memo->over);
+             ancestor = ancestor->parent) {
             TH_WORK_STEP();
+            if (memo != NULL && memo->allowance-- == 0) {
+                memo->over = 1;
+                break;
+            }
             if (ancestor == anchor) {
                 return SEL_MATCHES;
             }
@@ -3172,7 +3183,7 @@ static enum sel_status sel_match_left(th_node *node, const sel_complex *complex,
 static inline enum sel_status sel_match_from(th_node *node, const sel_complex *complex, int index, th_node *anchor,
                                              const sel_ctx *ctx) {
     if (index == 0) {
-        return anchor == NULL ? SEL_MATCHES : sel_match_anchor(node, &complex->compounds[0], anchor);
+        return anchor == NULL ? SEL_MATCHES : sel_match_anchor(node, &complex->compounds[0], anchor, NULL);
     }
     return sel_match_left(node, complex, index, anchor, ctx);
 }
@@ -3719,6 +3730,9 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
    selector reaches the anchor's descendants and, through a leading sibling
    combinator, its following siblings and their subtrees. */
 static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, const sel_ctx *ctx) {
+    if (ctx->value_memo != NULL && ctx->value_memo->work_limited && ctx->value_memo->failed) {
+        return 0;
+    }
     /* inside a :has() relative selector the scope element is the anchor, so a written
        :scope resolves to it rather than the outer query root (Selectors-4 §6.6.2, #431),
        and sibling answers memoized under the outer scope do not carry over */
@@ -3726,6 +3740,13 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
     scoped.scope = anchor;
     scoped.sibling_memo = NULL;
     for (int index = 0; index < count; index++) {
+        if (ctx->value_memo != NULL && ctx->value_memo->work_limited) {
+            if (ctx->value_memo->work_left == 0) {
+                ctx->value_memo->failed = 1;
+                return 0;
+            }
+            ctx->value_memo->work_left--;
+        }
         const sel_complex *rel = &alts[index];
         int subject = rel->count - 1;
         char lead_combinator = rel->compounds[0].combinator;
@@ -4419,7 +4440,7 @@ static int sel_deep_target(th_node *node, const sel_compound *target, uint16_t t
 static enum sel_status sel_deep_from(th_node *node, const sel_complex *complex, int index, th_node *anchor,
                                      const sel_ctx *ctx, sel_deep_memo *memo) {
     if (index == 0) {
-        return anchor == NULL ? SEL_MATCHES : sel_match_anchor(node, &complex->compounds[0], anchor);
+        return anchor == NULL ? SEL_MATCHES : sel_match_anchor(node, &complex->compounds[0], anchor, memo);
     }
     return sel_deep_left(node, complex, index, anchor, ctx, memo);
 }
@@ -5783,7 +5804,8 @@ TH_NOINLINE void sel_deep_memo_free(sel_deep_memo *memo) {
 
 TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *deep) {
     deep->memo = (sel_deep_memo){
-        .limit = SEL_DEEP_MEMO_LIMIT, .failed = th_tree_seq_wrapped(compiled->tree), .allowance = SIZE_MAX};
+        .limit = SEL_DEEP_MEMO_LIMIT, .failed = th_tree_seq_wrapped(compiled->tree),
+        .allowance = ((size_t)1 << 23) + (size_t)th_tree_node_count(compiled->tree) * 64};
     deep->simple = (sel_simple){.kind = ':',
                                 .pseudo = compiled->climbs == SEL_CLIMBS_LISTS ? PSEUDO_DEEP_LISTS : PSEUDO_DEEP,
                                 .sub = compiled->alts,
@@ -5847,7 +5869,12 @@ int selector_matches(th_node *node, const sel_compiled *compiled, th_node *scope
 TH_NOINLINE int selector_matches_deep(th_node *node, sel_compiled *compiled, th_node *scope) {
     sel_deep_query deep;
     const int matched = selector_matches(node, sel_deep_wrap(compiled, &deep), scope, NULL);
+    int over = deep.memo.over;
     sel_deep_leave(&deep);
+    if (over) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds walk allowance");
+        return -1;
+    }
     return matched;
 }
 

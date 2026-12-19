@@ -648,6 +648,18 @@ def test_scoped_sibling_filter_work_stays_linear(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda count: partial(Query(candidates(count)).filter, selector), (250, 1000))
 
 
+def test_query_memo_limits_many_has_alternatives() -> None:
+    selector = ":has(~x" + ",~x" * 5500 + ")"
+    with pytest.raises(ValueError, match="memo allowance"):
+        parse("<p>" * 5500).select(selector)
+
+
+def test_query_limits_scoped_has_sibling_walk() -> None:
+    selector = ":has(~:is(:scope~p~p).x~:is(:scope~p~p))"
+    with pytest.raises(ValueError, match="walk allowance"):
+        parse("<p>" * 8000).select(selector)
+
+
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
 @pytest.mark.parametrize(
     "size", [pytest.param(1, id="single"), pytest.param(2, id="pair"), pytest.param(100, id="wide")]
