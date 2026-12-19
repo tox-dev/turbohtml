@@ -4928,6 +4928,29 @@ def test_escaped_table_parts_keep_document_order(source: str, tags: frozenset[st
     assert (sanitize(source, policy), sanitize_node(parse_fragment(source), policy).inner_html) == (expected, expected)
 
 
+def test_table_parts_cannot_borrow_an_outer_table_across_a_cell() -> None:
+    policy = Policy(tags=frozenset({"p", "table", "tbody", "tr", "td"}))
+    source = "<table><tr><td><p><object><table><tr><td>inner</td></tr></table></object></p>after</td></tr></table>"
+    result = sanitize(source, policy)
+    assert parse_fragment(result).inner_html == result
+    assert result.count("<td>") == 1
+
+
+@pytest.mark.parametrize(
+    ("tag", "part"),
+    [
+        pytest.param("th", E.tbody(E.tr(E.th(E.section(E.td("x"))))), id="heading"),
+        pytest.param("td", E.tbody(E.tr(E.td(E.section(E.td("x"))))), id="cell"),
+        pytest.param("caption", E.caption(E.section(E.td("x"))), id="caption"),
+    ],
+)
+def test_escaped_wrapper_does_not_move_cell_to_outer_row(tag: str, part: Element) -> None:
+    tree = E.div(E.table(part))
+    result = sanitize_node(tree, Policy(tags=frozenset({"div", "table", "tbody", "tr", "td", tag}))).html
+    assert f"<{tag}>&lt;section&gt;&lt;td&gt;x&lt;/td&gt;&lt;/section&gt;</{tag}>" in result
+    assert parse_fragment(result).inner_html == result
+
+
 _TABLE_CONTENT_CASES: Final[list[pytest.ParameterSet]] = [
     pytest.param(
         lambda: E.div(E.table(E.tbody(E.td("a"), Comment("c"), E.td("b")))),
