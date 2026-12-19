@@ -12,7 +12,7 @@ from bench.operations import INPUTS
 import turbohtml
 from turbohtml import Element, Node, _html, parse  # ruff:ignore[import-private-name]  # the native entry takes any list
 from turbohtml.clean import linkify_node
-from turbohtml.query import Query, SelectorSyntaxError
+from turbohtml.query import Query, SelectorSyntaxError, select
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -74,6 +74,28 @@ def test_find_across_multiple_nodes_deduplicates() -> None:
     divs = Query(parse("<div id=outer><div id=inner><a>x</a></div></div>").select("div"))
     assert len(divs) == 2
     assert _tags(divs.find("a")) == ["a"]
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        pytest.param(lambda doc: doc.select_one("head"), id="select-one"),
+        pytest.param(lambda doc: select("head", doc, limit=1)[0], id="limited-select"),
+        pytest.param(lambda doc: doc.find_all("head", limit=1)[0], id="limited-find"),
+    ],
+)
+def test_limited_lookups_after_edits_scale_linearly(
+    lookup: Callable[[Document], Element | None], work_steps: WorkSteps
+) -> None:
+    def move(document: Document) -> None:
+        links = document.select("link")
+        for link in links:
+            head = lookup(document)
+            assert head is not None
+            head.append(link)
+        assert document.select("head link") == links
+
+    work_steps.assert_linear(lambda size: partial(move, parse("<p><link>" * size)), (250, 1000))
 
 
 def test_find_across_reversed_nested_roots_keeps_document_order() -> None:

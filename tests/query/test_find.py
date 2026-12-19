@@ -1642,3 +1642,9 @@ def _add_at_target(document: Document, markup: str) -> Callable[[str | None], bo
 def test_first_text_match_added_by_a_filter_past_the_nest() -> None:
     document: Final[Document] = parse_xml(_ADDED_DOC)
     assert _el(document.find(_add_at_target(document, "<b>x</b>"), text="x")).tag == "b"
+
+
+def test_limited_find_after_a_long_walk_keeps_document_order() -> None:
+    document = parse(f"{'<p></p>' * 100}<b>one</b><b>two</b><b>three</b>")
+    assert [item.text for item in document.find_all("b", limit=1)] == ["one"]
+    assert [item.text for item in document.find_all("b", limit=2)] == ["one", "two"]
