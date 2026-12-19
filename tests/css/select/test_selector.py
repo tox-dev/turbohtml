@@ -5,7 +5,7 @@ import random
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs a fixed argv in a child interpreter
 import sys
 from functools import partial
-from typing import TYPE_CHECKING, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 import pytest
 
@@ -3115,33 +3115,36 @@ def test_query_closest_has_returns_shared_ancestor() -> None:
 
 
 @pytest.mark.parametrize(
-    ("source", "depth", "clauses", "prefix"),
+    ("parse_document", "depth", "clauses", "prefix"),
     [
-        pytest.param("xml", 3000, 3000, "div", id="plain"),
-        pytest.param("html", 450, 20_000, "div:dir(ltr)", id="direction"),
+        pytest.param(
+            lambda depth: parse_xml(f"<r>{'<div>' * depth}{'</div>' * depth}</r>"), 3000, 3000, "div", id="plain"
+        ),
+        pytest.param(lambda depth: parse("<div dir=ltr>" * depth), 450, 20_000, "div:dir(ltr)", id="direction"),
     ],
 )
 def test_element_closest_bounds_repeated_has_checks(
-    source: Literal["html", "xml"], depth: int, clauses: int, prefix: str
+    parse_document: Callable[[int], Document], depth: int, clauses: int, prefix: str
 ) -> None:
-    document = (
-        parse("<div dir=ltr>" * depth)
-        if source == "html"
-        else parse_xml("<r>" + "<div>" * depth + "</div>" * depth + "</r>")
-    )
-    selector = prefix + ":has(> div)" * clauses + ":has(> absent)"
+    document = parse_document(depth)
+    selector = f"{prefix}{':has(> div)' * clauses}:has(> absent)"
     with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
         document.select("div")[-1].closest(selector)
 
 
-@pytest.mark.parametrize("method", ["matches", "select"])
-def test_selector_bounds_repeated_sibling_checks(method: Literal["matches", "select"]) -> None:
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda document, selector: document.select("div")[0].matches(selector), id="matches"),
+        pytest.param(lambda document, selector: document.select(selector), id="select"),
+    ],
+)
+def test_selector_bounds_repeated_sibling_checks(call: Callable[[Document, str], object]) -> None:
     count = 3000
-    document = parse_xml("<r><div/>" + "<span/>" * count + "</r>")
-    selector = "div" + ":has(~ span:last-child)" * count + ":has(~ absent)"
-    call = document.select("div")[0].matches if method == "matches" else document.select
+    document = parse_xml(f"<r><div/>{'<span/>' * count}</r>")
+    selector = f"div{':has(~ span:last-child)' * count}:has(~ absent)"
     with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
-        call(selector)
+        call(document, selector)
 
 
 @pytest.mark.parametrize(
