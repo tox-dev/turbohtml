@@ -10015,3 +10015,12 @@ def test_transform_number_pattern_predicate_uses_element_context() -> None:
         "</xsl:for-each></xsl:template>"
     )
     assert _run('<group><item a="1" b="2" c="3" d="4" e="5"/></group>', body) == "1, 1, 1, 1, 1, "
+
+
+def test_transform_number_pattern_ignores_numbered_attribute_index() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//item/@id">'
+        '<xsl:number count="group[name() != name(current())]/item/@id"/>'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run('<list><group><item id="i1"/></group></list>', body) == "1"
