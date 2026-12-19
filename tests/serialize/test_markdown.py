@@ -6262,9 +6262,9 @@ def test_code_fence_starts_on_a_fresh_line(html: str, options: Markdown) -> None
 @pytest.mark.parametrize(
     "markup",
     [
-        pytest.param("<ul><li>" * 9 + "x" + "</li></ul>" * 9, id="ul"),
-        pytest.param("<menu><li>" * 9 + "x" + "</li></menu>" * 9, id="menu"),
-        pytest.param("<blockquote>" * 18 + "x" + "</blockquote>" * 18, id="quote"),
+        pytest.param(f"{'<ul><li>' * 9}x{'</li></ul>' * 9}", id="ul"),
+        pytest.param(f"{'<menu><li>' * 9}x{'</li></menu>' * 9}", id="menu"),
+        pytest.param(f"{'<blockquote>' * 18}x{'</blockquote>' * 18}", id="quote"),
     ],
 )
 def test_deep_raw_container_ends_before_text(markup: str) -> None:
@@ -6273,6 +6273,19 @@ def test_deep_raw_container_ends_before_text(markup: str) -> None:
 
 
 def test_converter_suffix_after_raw_list() -> None:
-    nested = "<ol><li>" * 9 + "x" + "</li></ol>" * 9
+    nested = f"{'<ol><li>' * 9}x{'</li></ol>' * 9}"
     markdown = parse(f"<i>x{nested}</i>&lt;i&gt;").to_markdown(Markdown(converters={"i": wrap("_")}))
     assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<ol><li>Install<li style="margin-left:72px">Run<pre>&lt;i&gt;</pre></ol>', id="ordered"),
+        pytest.param('<p>Install</p><ul><li style="margin-left:144px">Run<pre>&lt;i&gt;</pre></ul>', id="first"),
+    ],
+)
+def test_google_doc_indentation_keeps_item_and_code(source: str) -> None:
+    rendered = MarkdownIt("commonmark").render(parse(source).to_markdown(Markdown.google_doc()))
+    assert "<li>Run" in rendered
+    assert "<pre><code>&lt;i&gt;\n</code></pre>" in rendered
