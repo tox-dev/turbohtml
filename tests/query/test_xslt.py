@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import ModuleType
 
+    from traced_bytes import PeakBytes
     from typing_extensions import TypedDict
     from work_steps import WorkSteps
 
@@ -10006,3 +10007,134 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+def test_number_any_on_detached_fragment_root() -> None:
+    fragment = parse_fragment("<ul><li>a<li>b</ul>")
+    fragment.extract()
+    body = '<xsl:template match="/"><xsl:for-each select="//li"><xsl:number level="any"/></xsl:for-each></xsl:template>'
+    assert Transform(_sheet(body))(fragment) == "12"
+
+
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_copy_foreign_style(tag: str) -> None:
+    page = turbohtml.parse(f"<{tag}><style>a &lt; b &lt;/style&gt;</style></{tag}>")
+    body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
+    assert "<style>a &lt; b &lt;/style&gt;</style>" in Transform(_sheet(body, method="html"))(page)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "phase"),
+    [
+        pytest.param("<xsl:text>x</xsl:text><xsl:text>y</xsl:text>", "applying the stylesheet", id="body"),
+        pytest.param('<xsl:call-template name="repeat"/>', "calling a template", id="call"),
+        pytest.param('<xsl:for-each select="*"/>', "iterating selected nodes", id="for-each"),
+        pytest.param("<xsl:apply-templates/>", "applying templates", id="apply"),
+    ],
+)
+def test_xslt_operation_limit(instruction: str, phase: str) -> None:
+    sheet = _sheet(f'<xsl:template match="/" name="repeat">{instruction}</xsl:template>')
+    with pytest.raises(ValueError, match=f"{phase} exceeded the operation limit of 2"):
+        Transform(sheet, operation_limit=2)(parse_xml("<r/>"))
+
+
+def test_xslt_operation_limit_resets_between_runs() -> None:
+    sheet = _sheet('<xsl:template match="/"><xsl:for-each select="//a"/>ok</xsl:template>')
+    convert = Transform(sheet, operation_limit=3)
+    with pytest.raises(ValueError, match="operation limit"):
+        convert(parse_xml("<r><a/><a/></r>"))
+    assert convert(parse_xml("<r/>")) == "ok"
+    assert Transform(sheet, operation_limit=0)(parse_xml("<r><a/><a/></r>")) == "ok"
+    with pytest.raises(ValueError, match="operation_limit must be non-negative"):
+        Transform(sheet, operation_limit=-1)
+
+
+def test_default_namespace_lookup_does_not_rescan_sheet(work_steps: WorkSteps) -> None:
+    declarations = " ".join(f'xmlns:n{index}="urn:x"' for index in range(500))
+    body = '<xsl:template match="/"><xsl:for-each select="//a"><xsl:element name="b"/></xsl:for-each></xsl:template>'
+    convert = Transform(_sheet(body, method="xml", declare=declarations))
+    source = parse_xml(f"<r>{'<a/>' * 100}</r>")
+    assert convert(source) == "<b/>" * 100
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body, method="xml")), source), factor=2)
+
+
+def test_variable_read_cost_is_independent_of_unused_globals(work_steps: WorkSteps) -> None:
+    unused = "".join(f'<xsl:variable name="v{index}"/>' for index in range(500))
+    body = (
+        '<xsl:variable name="u" select="1"/><xsl:template match="/">'
+        '<xsl:for-each select="//b"><xsl:value-of select="$u"/></xsl:for-each></xsl:template>'
+    )
+    convert = Transform(_sheet(f"{unused}{body}"))
+    source = parse_xml(f"<r>{'<b/>' * 1000}</r>")
+    assert convert(source) == "1" * 1000
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)
+
+
+def test_template_dispatch_skips_unrelated_modes(work_steps: WorkSteps) -> None:
+    unused = "".join(f'<xsl:template match="*" mode="m{index}">bad</xsl:template>' for index in range(600))
+    source = parse_xml(f"<r>{'<a/>' * 500}</r>")
+    body = '<xsl:template match="a">ok</xsl:template>'
+    convert = Transform(_sheet(f"{body}{unused}"))
+    assert convert(source) == "ok" * 500
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)
+
+
+def test_dispatch_cache_peak_across_modes(peak_bytes: PeakBytes) -> None:
+    script = """
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+calls = ''.join(f'<xsl:apply-templates select="//a" mode="m{i}"/>' for i in range(32))
+rules = ''.join(f'<xsl:template match="b" mode="m{i}"/>' * 16 for i in range(32))
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:template match="/">{calls}</xsl:template>{rules}</xsl:stylesheet>'
+))
+source = parse_xml("<r>" + "<a/>" * 1000 + "</r>")
+tracemalloc.start()
+convert(source)
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ()) < 1_500_000
+
+
+def test_wildcard_rules_do_not_store_a_match_set_per_rule(peak_bytes: PeakBytes) -> None:
+    script = """
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+rules = '<xsl:template match="*/*">x</xsl:template>' * 100
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:output method="text"/>{rules}</xsl:stylesheet>'
+))
+source = parse_xml("<r>" + "<b/>" * 1000 + "</r>")
+tracemalloc.start()
+assert convert(source) == "x" * 1000
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ()) < 1_500_000
+
+
+@pytest.mark.parametrize("attributes", ['count="b"', 'level="any"'])
+def test_repeated_number_instructions_share_tables(peak_bytes: PeakBytes, attributes: str) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+numbers = f'<xsl:number {sys.argv[1]}/>' * 100
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    '<xsl:output method="text"/><xsl:template match="/">'
+    f'<xsl:for-each select="//b[position() &gt; 998]">{numbers}</xsl:for-each></xsl:template></xsl:stylesheet>'
+))
+source = parse_xml("<r>" + "<b/>" * 1000 + "</r>")
+tracemalloc.start()
+assert convert(source) == "999" * 100 + "1000" * 100
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, (attributes,)) < 1_500_000

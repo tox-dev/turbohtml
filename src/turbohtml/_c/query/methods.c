@@ -1528,6 +1528,9 @@ static PyObject *xpath_text_parent(xpath_ext_ctx *ec, th_node *node) {
 }
 
 static PyObject *xpath_owned_node(xpath_ext_ctx *ec, th_node *node) {
+    if (node == NULL) {
+        return Py_NewRef(Py_None);
+    }
     PyObject *owner = xpath_retained_node(ec, node, 0);
     return owner != NULL ? Py_NewRef(owner) : node_wrap(ec->state, ec->handle, node);
 }
@@ -2119,7 +2122,7 @@ static PyObject *xpath_eval_object(PyObject *self, PyObject *arg, const xp_bindi
     xp_program *prog = cached_xpath_compile(handle_obj, arg, state->xpath_depth_error);
     if (prog != NULL) {
         compiled = 1;
-        int callbacks = extensions != NULL || xp_calls_python(prog);
+        int callbacks = xp_calls_python(prog, extensions != NULL);
         if (callbacks) {
             xp_retain(prog);
         }
@@ -2165,7 +2168,7 @@ static PyObject *xpath_run_program(module_state *state, PyObject *handle, th_nod
     HandleObject *handle_obj = (HandleObject *)handle;
     th_tree *tree = handle_obj->tree;
     xpath_ext_ctx ext_ctx = {.extensions = extensions, .handle = handle, .state = state, .tree = tree};
-    int callbacks = extensions != NULL || xp_calls_python(prog);
+    int callbacks = xp_calls_python(prog, extensions != NULL);
     xp_result result;
     status = callbacks
                  ? xp_eval_snapshot(prog, tree, origin, vars, NULL, extensions != NULL ? xpath_call_extension : NULL,

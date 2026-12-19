@@ -445,3 +445,25 @@ def test_element_tree_reads_every_position_in_linear_steps(work_steps: WorkSteps
         return lambda: [tree.index(tree[index]) for index in range(count)]
 
     work_steps.assert_linear(read_positions, (1_500, 6_000))
+
+
+@pytest.mark.parametrize("path", ["hr", "./hr", ".//hr", "*", "./*", ".//*", "hr[last()]"])
+def test_find_and_iterfind_match_findall(path: str) -> None:
+    root = fromstring("<div><hr><span><hr></span><hr></div>")
+    items = root.findall(path)
+    assert root.find(path) is items[0]
+    assert list(root.iterfind(path)) == items
+
+
+def test_find_and_remove_children_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], None]:
+        root = fromstring(f"<div>{'<hr>' * size}</div>")
+
+        def remove() -> None:
+            while (child := root.find("hr")) is not None:
+                root.remove(child)
+            assert len(root) == 0
+
+        return remove
+
+    work_steps.assert_linear(build, (100, 400))

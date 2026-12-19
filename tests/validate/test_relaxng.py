@@ -5656,3 +5656,99 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("datatype", "facet", "valid", "invalid"),
+    [
+        pytest.param("string", "length", "éx", "xyz", id="characters"),
+        pytest.param("NMTOKENS", "length", "abc def", "ab", id="items"),
+        pytest.param("decimal", "totalDigits", "1.2", "12.3", id="total"),
+        pytest.param("decimal", "fractionDigits", "1.23", "1.234", id="fraction"),
+    ],
+)
+def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, invalid: str) -> None:
+    schema = grammar(
+        f'<start><element name="r"><data type="{datatype}"><param name="{facet}">2</param></data></element></start>',
+        attrs=f'datatypeLibrary="{_DT}"',
+    )
+    assert check(schema, f"<r>{valid}</r>").valid
+    assert not check(schema, f"<r>{invalid}</r>").valid
+
+
+@pytest.mark.parametrize("guard", [pytest.param(4, id="adopt"), pytest.param(5, id="place")])
+def test_rng_routing_stack_limit(
+    guard: int, schema_stack_guard: Callable[[int | str], None]
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(guard)
+    values = "".join(f"<value>v{index}</value>" for index in range(100))
+    with pytest.raises(RecursionError, match="schema validation needs more C stack"):
+        check(wrap(f"<list><choice>{values}</choice><value>a</value><value>b</value></list>"), "<doc>v5 a b</doc>")
+
+
+def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> None:
+    shared = "u" * 8000
+    choices = f"<choice>{'<nsName/>' * 400}</choice>"
+    schema = wrap(
+        f'<interleave><element ns="{shared}x">{choices}<empty/></element>'
+        f'<element ns="{shared}y">{choices}<empty/></element></interleave>'
+    )
+
+    def compile_schema() -> None:
+        with pytest.raises(ValueError, match="too large to check interleave"):
+            RelaxNG(schema)
+
+    assert 0 < work_steps(compile_schema) < 100_000
+
+
+def test_rng_shared_name_choice(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], ValidationResult]:
+        names: Final[str] = "".join(f"<name>n{i}</name>" for i in range(count))
+        refs: Final[str] = '<ref name="e"/>' * count
+        schema: Final[RelaxNG] = RelaxNG(
+            grammar(
+                f'<start><element name="r"><zeroOrMore><choice>{refs}</choice></zeroOrMore></element></start>'
+                f'<define name="e"><element><choice>{names}</choice><empty/></element></define>'
+            )
+        )
+        return partial(schema.validate, parse_xml("<r><n0/><n1/></r>"))
+
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_rng_limits_shared_choice_expansion() -> None:
+    definitions: Final[str] = "".join(
+        f'<define name="d{i}"><choice><ref name="d{i - 1}"/><ref name="d{i - 1}"/></choice></define>'
+        for i in range(1, 49)
+    )
+    schema: Final[RelaxNG] = RelaxNG(
+        grammar(
+            '<start><element name="r"><optional><ref name="d48"/></optional></element></start>'
+            f'<define name="d0"><text/></define>{definitions}'
+        )
+    )
+    with pytest.raises(ValueError, match="too ambiguous"):
+        schema.is_valid(parse_xml("<r/>"))
+
+
+def test_rng_interleaves_wide_name_set() -> None:
+    names: Final[str] = "".join(f"<name>n{i}</name>" for i in range(10_000))
+    schema: Final[RelaxNG] = RelaxNG(
+        f'<element name="r" xmlns="{_RELAXNG_NS}"><interleave>'
+        f'<element><choice>{names}</choice><empty/></element><element name="z"><empty/></element>'
+        "</interleave></element>"
+    )
+    assert schema.is_valid(parse_xml("<r><n9999/><z/></r>"))
+    assert not schema.is_valid(parse_xml("<r><n10000/><z/></r>"))
+
+
+def test_rng_repeated_group_memory(peak_bytes: PeakBytes) -> None:
+    optional: Final[str] = '<optional><element name="a"><data type="string"/></element></optional>'
+    source: Final[str] = wrap(f'<oneOrMore><element name="g">{optional * 80}</element></oneOrMore>')
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import RelaxNG\n"
+        "schema = RelaxNG(sys.argv[1])\n"
+        "document = parse_xml('<doc>' + ('<g>' + '<a/>' * 10 + '</g>') * 40 + '</doc>')\n"
+        "tracemalloc.start()\nassert schema.is_valid(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (source,)) < 3_000_000

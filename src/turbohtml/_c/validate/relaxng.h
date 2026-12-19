@@ -642,6 +642,9 @@ static pattern *trie_of(th_schema *schema, pattern *p, Py_ssize_t *work) {
     if (p->type != P_CHOICE || p->leaves > 0) {
         return p;
     }
+    if (rng_event_spend(schema, 1)) {
+        return schema->p_notallowed;
+    }
     return trie_union(schema, trie_of(schema, p->p1, work), trie_of(schema, p->p2, work), work);
 }
 
@@ -1044,6 +1047,7 @@ static int nc_contains(const nameclass *nc, const qname *name) {
     case NC_CHOICE:
         /* rng_build_nameclass builds a left-leaning chain as long as the name list, so walk that spine */
         for (; nc->type == NC_CHOICE; nc = nc->a) {
+            TH_WORK_STEP();
             if (nc_contains(nc->b, name)) {
                 return 1;
             }
@@ -1781,21 +1785,24 @@ static int rng_covers_tail(th_schema *schema, pattern *rest, const pattern *tail
 }
 
 typedef struct rng_cover {
-    const pattern *content;
-    struct rng_cover *next;
+    const pattern **slots;
+    size_t mask;
 } rng_cover;
 
-static int rng_cover_has(const rng_cover *covers, const pattern *content) {
-    for (const rng_cover *cover = covers; cover != NULL; cover = cover->next) {
-        if (cover->content == content) {
-            return 1;
-        }
+static size_t rng_cover_slot(const rng_cover *covers, const pattern *content) {
+    size_t slot = (content->seq * UINT32_C(2654435761)) & covers->mask;
+    while (covers->slots[slot] != NULL && covers->slots[slot] != content) {
+        slot = (slot + 1) & covers->mask;
     }
-    return 0;
+    return slot;
+}
+
+static int rng_cover_has(const rng_cover *covers, const pattern *content) {
+    return content != NULL && covers->slots[rng_cover_slot(covers, content)] != NULL;
 }
 
 /* Records the content of each start-tag leaf of `p` that covers `tail`, once per content. */
-static void rng_gather_covers(th_schema *schema, pattern *p, const pattern *tail, rng_cover **covers,
+static void rng_gather_covers(th_schema *schema, pattern *p, const pattern *tail, rng_cover *covers,
                               Py_ssize_t *work) {
     if (p->type == P_CHOICE) {
         rng_gather_covers(schema, p->p1, tail, covers, work);
@@ -1803,16 +1810,9 @@ static void rng_gather_covers(th_schema *schema, pattern *p, const pattern *tail
         return;
     }
     ++*work;
-    if (p->type != P_AFTER || !rng_covers_tail(schema, p->p2, tail) || rng_cover_has(*covers, p->p1)) {
-        return;
+    if (p->type == P_AFTER && rng_covers_tail(schema, p->p2, tail)) {
+        covers->slots[rng_cover_slot(covers, p->p1)] = p->p1;
     }
-    rng_cover *cover = arena_alloc(&schema->mem, sizeof(*cover));
-    if (cover == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return;          /* GCOVR_EXCL_LINE: without the cover the right leaf stays, which is sound */
-    }
-    cover->content = p->p1;
-    cover->next = *covers;
-    *covers = cover;
 }
 
 /* `p` without its start-tag leaves whose content a cover holds; a leaf keeps its place in the choice otherwise. */
@@ -1838,16 +1838,25 @@ static pattern *rng_group_choice(th_schema *schema, pattern *left, pattern *tail
         return pat_choice(schema, left, rng_start_tag_open(schema, tail, name));
     }
     pattern *uniform = rng_uniform_of(schema, tail, 0);
-    rng_cover *covers = NULL;
+    size_t capacity = 4;
+    while (capacity / 2 < (size_t)trie_size(left)) {
+        capacity *= 2;
+    }
+    rng_cover covers = {PyMem_Calloc(capacity, sizeof(*covers.slots)), capacity - 1};
+    if (covers.slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return pat_choice(schema, left, rng_start_tag_open(schema, tail, name)); /* GCOVR_EXCL_LINE */
+    }
     Py_ssize_t work = 0;
     rng_gather_covers(schema, left, tail, &covers, &work);
     (void)rng_event_spend(schema, work);
-    if (uniform == RNG_UNIFORM_NONE || rng_cover_has(covers, uniform)) {
+    if (uniform == RNG_UNIFORM_NONE || rng_cover_has(&covers, uniform)) {
+        PyMem_Free(covers.slots);
         return left;
     }
     pattern *right = rng_start_tag_open(schema, tail, name);
     Py_ssize_t filter = 0;
-    right = rng_choice_without(schema, right, covers, &filter);
+    right = rng_choice_without(schema, right, &covers, &filter);
+    PyMem_Free(covers.slots);
     (void)rng_event_spend(schema, filter);
     return pat_choice(schema, left, right);
 }
@@ -1867,6 +1876,17 @@ static int rng_datatype_ok(th_schema *schema, int datatype_id, facetset *facets,
         return 0;
     }
     const Py_ssize_t units = dt_is_list(datatype_id) ? dt_list_count(norm, norm_len) : norm_len;
+    if (facets->has_length && units != facets->limits->length) {
+        return 0;
+    }
+    if (facets->has_total_digits || facets->has_fraction_digits) {
+        Py_ssize_t total, fraction;
+        count_digits(norm, norm_len, &total, &fraction);
+        if ((facets->has_total_digits && total > facets->limits->total_digits) ||
+            (facets->has_fraction_digits && fraction > facets->limits->fraction_digits)) {
+            return 0;
+        }
+    }
     if (facets->has_min_length && units < facets->limits->min_length) {
         return 0;
     }
@@ -2110,7 +2130,12 @@ static RNG_FORCEINLINE pattern *rng_start_tag_open(th_schema *schema, pattern *p
         return schema->p_notallowed;
     }
     if (p->type == P_ELEMENT) {
-        return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        if (p->nc->type != NC_CHOICE) {
+            return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        }
+        if (schema->memo_budget > 0) {
+            schema->memo_budget = 0;
+        }
     }
     return rng_start_tag_open_walk(schema, p, name);
 }
@@ -3225,6 +3250,9 @@ static route_span route_side(th_schema *schema, pattern *side, const rng_route *
    not tried again. A join of the compiled schema stays plain: the ranges would outlive this validation and race with
    the others that read the node. */
 static int route_place(th_schema *schema, pattern *p, const rng_route *hint) {
+    if (SCHEMA_STACK_LOW(schema, SCHEMA_STACK_RELAXNG_PLACE)) {
+        return 0;
+    }
     if (p->seq < schema->shared_patterns) {
         return 0;
     }
@@ -3260,6 +3288,9 @@ static int route_place(th_schema *schema, pattern *p, const rng_route *hint) {
    nodes derivatives build are walked: a routed node, an element or a reference holds schema patterns, already routed.
    */
 static void route_adopt(th_schema *schema, pattern *p) {
+    if (SCHEMA_STACK_LOW(schema, SCHEMA_STACK_RELAXNG_ADOPT)) {
+        return;
+    }
     if (p->type != P_AFTER && p->type != P_ONEMORE && !(((RNG_JOIN_TYPES >> p->type) & 1) && p->route == NULL)) {
         return;
     }
@@ -4001,9 +4032,9 @@ static RNG_FORCEINLINE int nodevec_push(nodevec *vec, th_node *node) {
 #define RNG_INTERLEAVE_WORK_LIMIT (1 << 25)
 #define RNG_INTERLEAVE_NODE_LIMIT (1 << 21)
 
-static int nc_overlap(const nameclass *left, const nameclass *right, Py_ssize_t *work);
+static int nc_overlap(th_schema *schema, const nameclass *left, const nameclass *right);
 static int nc_name_eq(const nameclass *left, const nameclass *right);
-static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *work);
+static int nc_holds(th_schema *schema, const nameclass *nc, const nameclass *probe);
 static nameclass *rng_pattern_nameclass(th_schema *schema, th_node *node, int is_attr);
 static int rng_names_node(th_schema *schema, th_node *node, nameset *out);
 static int rng_names_define(th_schema *schema, def_entry *entry, nameset *out);
@@ -4336,12 +4367,7 @@ static int ns_wild_holds_visit(th_schema *schema, const nsnode *node, void *cont
     if (rng_spend(schema, nc_size(node->name) + nc_size(probe->nc)) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int holds = nc_holds(node->name, probe->nc, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return holds;
+    return nc_holds(schema, node->name, probe->nc);
 }
 
 static int ns_exact_holds_visit(th_schema *schema, const nsnode *node, void *context) {
@@ -4349,12 +4375,7 @@ static int ns_exact_holds_visit(th_schema *schema, const nsnode *node, void *con
     if (rng_spend(schema, nc_size(probe->nc) + nc_size(node->name)) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int holds = nc_holds(probe->nc, node->name, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return holds;
+    return nc_holds(schema, probe->nc, node->name);
 }
 
 static int ns_wild_pair_visit(th_schema *schema, const nsnode *node, void *context) {
@@ -4363,12 +4384,7 @@ static int ns_wild_pair_visit(th_schema *schema, const nsnode *node, void *conte
     if (rng_spend(schema, size * size / 2) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int overlap = nc_overlap(probe->nc, node->name, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return overlap;
+    return nc_overlap(schema, probe->nc, node->name);
 }
 
 /* An exact name of the smaller side against the larger side: the same name, or a wildcard that holds it. */
@@ -4584,31 +4600,13 @@ static int nc_name_order(const void *left, const void *right) {
     return nc_text_order(first->local, first->local_len, second->local, second->local_len);
 }
 
-/* The treap over sorted, distinct names: names[index] with the subtrees at left[index] and right[index]. Each node is
-   made through ns_make, so the result is the canonical treap of the set. */
-static int rng_names_build(th_schema *schema, const nameclass **names, const Py_ssize_t *left, const Py_ssize_t *right,
-                           Py_ssize_t index, nsnode **out) {
-    if (index < 0) {
-        *out = NULL;
-        return 0;
-    }
-    nsnode *below = NULL, *above = NULL;
-    if (rng_names_build(schema, names, left, right, left[index], &below) < 0) { /* GCOVR_EXCL_BR_LINE: deeper build */
-        return -1;                                                              /* GCOVR_EXCL_LINE */
-    }
-    if (rng_names_build(schema, names, left, right, right[index], &above) < 0) { /* GCOVR_EXCL_BR_LINE: deeper build */
-        return -1;                                                               /* GCOVR_EXCL_LINE */
-    }
-    nsnode *node = ns_make(schema, names[index], below, above);
-    if (node == NULL) { /* GCOVR_EXCL_BR_LINE: budget or node cap, see ns_make */
-        return -1;      /* GCOVR_EXCL_LINE */
-    }
-    *out = node;
-    return 0;
-}
+typedef struct rng_name_frame {
+    const nameclass *name;
+    nsnode *left;
+} rng_name_frame;
 
 /* The set of sorted names: one sort and one pass over the names, not one union per name. */
-static int rng_names_sorted(th_schema *schema, const nameclass **names, Py_ssize_t total, Py_ssize_t *links,
+static int rng_names_sorted(th_schema *schema, const nameclass **names, Py_ssize_t total, rng_name_frame *stack,
                             nsnode **root) {
     Py_ssize_t bits = 1;
     for (Py_ssize_t rest = total; rest > 1; rest >>= 1) {
@@ -4627,39 +4625,40 @@ static int rng_names_sorted(th_schema *schema, const nameclass **names, Py_ssize
             names[count++] = names[index];
         }
     }
-    Py_ssize_t *left = links, *right = links + count, *stack = links + 2 * count;
     Py_ssize_t top = 0;
-    for (Py_ssize_t index = 0; index < count; index++) {
-        Py_ssize_t last = -1;
-        left[index] = -1;
-        right[index] = -1;
-        while (top > 0 && ns_node_priority(names[stack[top - 1]]) < ns_node_priority(names[index])) {
-            last = stack[--top];
+    for (Py_ssize_t index = 0; index <= count; index++) {
+        nsnode *subtree = NULL;
+        while (top > 0 && (index == count || ns_node_priority(stack[top - 1].name) < ns_node_priority(names[index]))) {
+            rng_name_frame entry = stack[--top];
+            subtree = ns_make(schema, entry.name, entry.left, subtree);
+            if (subtree == NULL) { /* GCOVR_EXCL_BR_LINE: budget or node cap, see ns_make */
+                return -1;         /* GCOVR_EXCL_LINE */
+            }
         }
-        left[index] = last;
-        if (top > 0) {
-            right[stack[top - 1]] = index;
+        if (index == count) {
+            *root = subtree;
+        } else {
+            stack[top++] = (rng_name_frame){names[index], subtree};
         }
-        stack[top++] = index;
     }
-    return rng_names_build(schema, names, left, right, stack[0], root);
+    return 0;
 }
 
 /* The exact names of a choice of plain names, as one set. */
 static int rng_names_from_choice(th_schema *schema, const nameclass *nc, nsnode **root) {
     Py_ssize_t total = nc_choice_count(nc);
     const nameclass **names = PyMem_Malloc((size_t)total * sizeof(*names));
-    Py_ssize_t *links = PyMem_Malloc(3 * (size_t)total * sizeof(*links));
-    if (names == NULL || links == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+    rng_name_frame *stack = PyMem_Malloc((size_t)total * sizeof(*stack));
+    if (names == NULL || stack == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(names);                /* GCOVR_EXCL_LINE */
-        PyMem_Free(links);                /* GCOVR_EXCL_LINE */
+        PyMem_Free(stack);                /* GCOVR_EXCL_LINE */
         PyErr_NoMemory();                 /* GCOVR_EXCL_LINE */
         return -1;                        /* GCOVR_EXCL_LINE */
     }
     nc_choice_collect(nc, names, 0);
-    int status = rng_names_sorted(schema, names, total, links, root);
+    int status = rng_names_sorted(schema, names, total, stack, root);
     PyMem_Free(names);
-    PyMem_Free(links);
+    PyMem_Free(stack);
     return status;
 }
 
@@ -5375,7 +5374,7 @@ static int nc_name_eq(const nameclass *left, const nameclass *right) {
 /* Whether `nc` holds the name leaf `probe` stands for: its own name for a <name>, a name nothing mentions in its
    namespace for an <nsName>, and a name in a namespace nothing mentions for an <anyName>. Loops down the left spine,
    which is as long as a <choice> has names. */
-static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *work) {
+static int nc_holds(th_schema *schema, const nameclass *nc, const nameclass *probe) {
     TH_WORK_STEP();
     for (;; nc = nc->a) {
         switch (nc->type) {
@@ -5385,46 +5384,46 @@ static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *wor
             if (probe->type != NC_NAME || nc->hash != probe->hash) {
                 return 0;
             }
-            *work += probe->local_len + probe->uri_len;
+            if (rng_spend(schema, probe->local_len + probe->uri_len) < 0) { /* GCOVR_EXCL_BR_LINE: exact name budget */
+                return -1;                                                  /* GCOVR_EXCL_LINE */
+            }
             return nc_name_eq(nc, probe);
         case NC_NS:
             if (probe->type == NC_ANY) {
                 return 0;
             }
-            if (nc->uri_len == probe->uri_len) {
-                *work += nc->uri_len;
+            if (nc->uri_len == probe->uri_len && rng_spend(schema, nc->uri_len) < 0) {
+                return -1;
             }
             return u_eq_u(nc->uri, nc->uri_len, probe->uri, probe->uri_len);
-        case NC_CHOICE:
-            if (nc_holds(nc->b, probe, work)) {
-                return 1;
+        default: { /* NC_CHOICE or NC_EXCEPT */
+            int holds = nc_holds(schema, nc->b, probe);
+            if (holds != 0) {
+                return holds < 0 ? -1 : nc->type == NC_CHOICE;
             }
             break;
-        default: /* NC_EXCEPT */
-            if (nc_holds(nc->b, probe, work)) {
-                return 0;
-            }
-            break;
+        }
         }
     }
 }
 
 /* Whether both classes hold the name some leaf under `part` stands for. */
-static int nc_overlap_at(const nameclass *part, const nameclass *left, const nameclass *right, Py_ssize_t *work) {
+static int nc_overlap_at(th_schema *schema, const nameclass *part, const nameclass *left, const nameclass *right) {
     for (; part->type == NC_CHOICE || part->type == NC_EXCEPT; part = part->a) {
-        if (nc_overlap_at(part->b, left, right, work)) {
-            return 1;
+        int overlap = nc_overlap_at(schema, part->b, left, right);
+        if (overlap != 0) {
+            return overlap;
         }
     }
-    return nc_holds(left, part, work) && nc_holds(right, part, work);
+    int holds = nc_holds(schema, left, part);
+    return holds > 0 ? nc_holds(schema, right, part) : holds;
 }
 
-/* Whether some name belongs to both classes. Membership only changes at a name or namespace that one of them mentions,
-   so testing one representative per leaf decides it, as jing's OverlapDetector does. The comparisons read names, and
-   their length is added to `work`. */
-static int nc_overlap(const nameclass *left, const nameclass *right, Py_ssize_t *work) {
+/* Membership only changes at a name or namespace that one of the classes mentions. */
+static int nc_overlap(th_schema *schema, const nameclass *left, const nameclass *right) {
     TH_WORK_STEP();
-    return nc_overlap_at(left, left, right, work) | nc_overlap_at(right, left, right, work);
+    int overlap = nc_overlap_at(schema, left, left, right);
+    return overlap != 0 ? overlap : nc_overlap_at(schema, right, left, right);
 }
 
 static void rng_validate_root(valctx *ctx, th_node *root) {

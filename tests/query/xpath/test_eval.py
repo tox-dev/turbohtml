@@ -632,8 +632,6 @@ def test_step_from_many_contexts_holds_each_node_once(depth: int, expression: st
 
 @pytest.mark.parametrize("axis", ["following", "preceding"])
 def test_step_from_unordered_contexts_holds_each_node_once(axis: str) -> None:
-    # an extension function hands the contexts over in reverse, so no walk passes the next one and each context gets a
-    # walk of its own; the nodes a walk repeats are dropped as it ends instead of held until the sort (8 MB here)
     tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
     document: Final[Document] = parse(f"<div>{'<b></b>' * 1000}</div>")
     tracing.start()
@@ -818,7 +816,6 @@ def element_list(result: XPathResult) -> list[Element]:
     "step", ["following::*[1]", "preceding-sibling::*[last()]", "ancestor::*[position() mod 2 = 1]", "descendant::i[1]"]
 )
 def test_positional_step_from_unordered_contexts(step: str) -> None:
-    # an extension function hands the contexts over in reverse with a repeat; the step sorts them before it walks
     document: Final[Document] = parse(_NESTED_HTML)
     result: Final[list[turbohtml.Node | str] | float | str] = document.xpath(
         f"unordered(//b)/{step}", extensions={(None, "unordered"): _unordered}
@@ -4407,3 +4404,107 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:
+    article = parse("<article>Sale<section><table><tr><th>Price</table></section></article>").select_one("article")
+    assert article is not None
+    text = article.children[0]
+    text.extract()
+    query = "matches(., '^Sale') and $article//section[.//table[.//tr[th[. = 'Price']]]]"
+    assert text.xpath(query, article=article) is True
+
+
+def test_path_deduplicates_extension_results_before_running_predicates() -> None:
+    document = parse("<ul><li>a<li>b</ul>")
+    parent = document.select_one("ul")
+    assert parent is not None
+    visits: list[Element] = []
+
+    def visit(context: SimpleNamespace) -> bool:
+        visits.append(context.context_node)
+        return True
+
+    extensions: XPathExtensions = {(None, "lists"): lambda _: [parent, parent], (None, "visit"): visit}
+    assert document.xpath("lists()/li[visit()]", extensions=extensions) == visits == document.select("li")
+
+
+def test_preceding_predicate_removes_a_later_context() -> None:
+    document = parse("<ul><li>a<li>b<li>c</ul>")
+    last = document.select("li")[-1]
+
+    def remove(_context: SimpleNamespace) -> bool:
+        last.extract()
+        return True
+
+    with pytest.raises(RuntimeError, match="tree changed during XPath preceding walk"):
+        document.xpath("//li/preceding::li[1][remove()]", extensions={(None, "remove"): remove})
+
+
+@pytest.mark.parametrize("operand", ["a", "*[matches('a','b')]"])
+def test_xpath_union_with_many_empty_operands(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        return partial(parse("<p>x" * size).xpath, f"//p{f'|{operand}' * size}")
+
+    assert len(node_list(build(3)())) == 3
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_unused_extensions_preserve_xpath_walk_memo(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 500)
+    extensions: XPathExtensions = {(None, "unused"): lambda _: False}
+    query = "//p[not(preceding::h2)]"
+    evaluate = partial(document.xpath, query, extensions=extensions)
+    assert evaluate() == document.select("p")
+    work_steps.assert_within(evaluate, partial(document.xpath, query), factor=2)
+
+
+@pytest.mark.parametrize("expression", ["boolean(.//a)", "boolean(descendant::a)"])
+def test_element_scoped_descendant_tests_visit_only_the_subtree(expression: str, work_steps: WorkSteps) -> None:
+    has_link = XPath(expression)
+
+    def build(size: int) -> Callable[[], list[XPathResult]]:
+        paragraphs = parse("<p><span>x</span>" * size).select("p")
+        return lambda: [has_link(paragraph) for paragraph in paragraphs]
+
+    assert build(2)() == [False, False]
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
+        return partial(document.xpath, "//node()/ancestor::chapter[1][matches(@lang, '^en')]")
+
+    assert len(node_list(build(2)())) == 1
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_xml_name_tests_between_attribute_writes(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], int]:
+        links = parse_xml(f'<article xmlns:x="urn:x">{"<a/>" * size}</article>').select("a")
+
+        def update() -> int:
+            for link in links:
+                assert link.xpath("boolean(ancestor::article)") is True
+                link.attrs["rel"] = "nofollow"
+            return len(links)
+
+        return update
+
+    assert build(2)() == 2
+    work_steps.assert_linear(build, (100, 400))
+
+
+@pytest.mark.parametrize(("axis", "tag"), [("preceding", "a"), ("following", "c")])
+def test_axis_on_contexts_in_separate_trees(axis: str, tag: str) -> None:
+    document = parse_xml("<r><a/><b/><c/><top><a/><b/><c/></top></r>")
+    detached = one(document, "//top")
+    detached.extract()
+    result = document.xpath(f"(//b | $other/b)/{axis}::*", other=detached)
+    assert set(element_list(result)) == {one(document, f"//{tag}"), one(detached, tag)}
+
+
+def test_xpath_attribute_snapshots_survive_further_steps() -> None:
+    document = parse_xml("<r id='x'><child/></r>")
+    assert document.xpath("//@id[matches(., 'x')]/../child") == [one(document, "//child")]

@@ -2229,6 +2229,33 @@ static void normalize_live_run(th_tree *tree, th_node *first) {
     }
 }
 
+/* Copying a growing suffix into a fresh buffer on every right-to-left drop would take quadratic space. */
+int th_node_merge_next_text(th_tree *tree, th_node *first) {
+    if (first == NULL || first->type != TH_NODE_TEXT) {
+        return 0;
+    }
+    th_node *next = first->next_sibling;
+    if (next == NULL || next->type != TH_NODE_TEXT || first->text_len < next->text_len) {
+        return 0;
+    }
+    Py_ssize_t length = first->text_len + next->text_len;
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (need_text(tree, first) == NULL || need_text(tree, next) == NULL) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    Py_UCS4 *merged = text_room(tree, first, length, first->text_len);
+    if (merged == NULL) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    memcpy(merged + first->text_len, next->text, (size_t)next->text_len * sizeof(Py_UCS4));
+    th_live_merged(tree, next, first, first->text_len);
+    first->text_len = length;
+    first->script_text_closes = 0;
+    th_node_remove_observed(tree, next);
+    return 0;
+}
+
 static int normalize_children(th_tree *tree, th_node *root, int iterators) {
     for (th_node *child = root->first_child; child != NULL;) {
         th_node *next = child->next_sibling;

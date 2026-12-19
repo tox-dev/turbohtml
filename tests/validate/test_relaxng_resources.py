@@ -613,3 +613,10 @@ def test_relaxng_resources_keep_source_until_text_is_copied(tmp_path: Path, file
         check=False,
     )
     assert (result.returncode, result.stdout.strip()) == (0, "[True, False, False]"), result.stderr
+
+
+def test_relaxng_resources_limit_repeated_unicode_base_joins(tmp_path: Path) -> None:
+    groups = "".join(f'<group xml:base="{index}">' for index in range(40))
+    schema = f'<group {_NS} xml:base="http://{"中" * 8000}/">{groups}{_EXTERNAL_REF}{"</group>" * 40}</group>'
+    with pytest.raises(ValueError, match="xml:base normalization limit exceeded"):
+        _compile(tmp_path, {"main.rng": schema})
