@@ -2794,7 +2794,19 @@ static void stack_remove_at(th_tree *tree, Py_ssize_t index) {
     tree->stack_version++;
 }
 
-static uint64_t afe_hash(const th_node *node) {
+static uint64_t afe_hash(const th_tree *tree, const th_node *node) {
+    if (tree->afe_hash_keyed) {
+        uint64_t hash = th_key_mix(node->atom);
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            const th_node_attr *attr = &node->attrs[index];
+            TH_WORK_STEPS_ADD(attr->value_len);
+            hash = th_key_mix(hash ^ attr->name_atom ^ (uint64_t)attr->value_len);
+            if (attr->value != NULL) {
+                hash = th_key_mix(hash ^ th_name_hash(attr->value, attr->value_len * (Py_ssize_t)sizeof(Py_UCS4)));
+            }
+        }
+        return hash | 1;
+    }
     uint64_t hash = UINT64_C(14695981039346656037) ^ node->atom;
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         const th_node_attr *attr = &node->attrs[index];
@@ -2853,7 +2865,7 @@ static int afe_hash_reseed(th_tree *tree, Py_ssize_t start) {
     uint64_t *keys = afe_keys(tree);
     for (Py_ssize_t index = start; index < tree->afe_len; index++) {
         if (keys[index] == 0) {
-            keys[index] = afe_hash(tree->afe[index]);
+            keys[index] = afe_hash(tree, tree->afe[index]);
         }
         if (afe_hash_insert(tree, keys[index]) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                                /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -2908,10 +2920,22 @@ static int afe_hash_insert(th_tree *tree, uint64_t key) {
         }
     }
     size_t slot = (size_t)key & (tree->afe_hash_capacity - 1);
+    size_t probes = 0;
     while (tree->afe_hashes[slot] != 0) {
         TH_WORK_STEP();
         if (tree->afe_hashes[slot] == key) {
             return 1;
+        }
+        if (++probes > TH_FAST_PROBE_LIMIT && !tree->afe_hash_keyed) {
+            tree->afe_hash_keyed = 1;
+            Py_ssize_t start = afe_segment_start(tree);
+            for (Py_ssize_t index = start; index < tree->afe_len; index++) {
+                afe_keys(tree)[index] = 0;
+            }
+            if (afe_hash_reseed(tree, start) < 0) {
+                return -1;
+            }
+            return 2;
         }
         slot = (slot + 1) & (tree->afe_hash_capacity - 1);
     }
@@ -2957,8 +2981,12 @@ static int afe_push(th_tree *tree, th_node *node) {
             }
             tree->afe_hash_valid = 1;
         }
-        key = afe_hash(node);
+        key = afe_hash(tree, node);
         seen = afe_hash_insert(tree, key);
+        if (seen == 2) {
+            key = afe_hash(tree, node);
+            seen = afe_hash_insert(tree, key);
+        }
         if (seen < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             return 0;   /* GCOVR_EXCL_LINE: allocation-failure path */
         }
@@ -3011,10 +3039,13 @@ static int afe_push(th_tree *tree, th_node *node) {
    it hashes apart from its source, and the slot (which a reseed reads) and the set in use (which must hold the key of
    every entry after the last marker) both take its own key. A failed insert has set tree->failed. */
 static TH_NOINLINE void afe_rekey(th_tree *tree, Py_ssize_t index) {
-    uint64_t key = afe_hash(tree->afe[index]);
+    uint64_t key = afe_hash(tree, tree->afe[index]);
     afe_keys(tree)[index] = key;
     if (tree->afe_hash_valid) {
-        (void)afe_hash_insert(tree, key);
+        if (afe_hash_insert(tree, key) == 2) {
+            afe_keys(tree)[index] = afe_hash(tree, tree->afe[index]);
+            (void)afe_hash_insert(tree, afe_keys(tree)[index]);
+        }
     }
 }
 

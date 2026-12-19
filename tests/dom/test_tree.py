@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import itertools
+import string
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -2032,6 +2034,24 @@ def test_depth_capped_formatting_parse_stays_linear(work_steps: WorkSteps) -> No
         return head + "<p>x" * ((length - len(head)) // 4)
 
     work_steps.assert_linear(lambda length: partial(parse, source(length)), (25_000, 100_000))
+
+
+def test_active_formatting_set_rekeys_colliding_ids(work_steps: WorkSteps) -> None:
+    def hash_id(value: str) -> int:
+        result = 14695981039346656037 ^ 10
+        for part in (48, len(value), *(ord(character) for character in value)):
+            result = ((result ^ part) * 1099511628211) & ((1 << 64) - 1)
+        return result | 1
+
+    candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
+    colliding = list(itertools.islice((value for value in candidates if hash_id(value) % 4096 < 32), 1_000))
+    control = [f"x{index:03x}" for index in range(1_000)]
+    suffix = "<object></object><b>" * 100
+    work_steps.assert_within(
+        partial(parse, "".join(f"<b id={value}>" for value in colliding) + suffix),
+        partial(parse, "".join(f"<b id={value}>" for value in control) + suffix),
+        factor=3,
+    )
 
 
 _DEPTH_CAP: Final[int] = 512
