@@ -4138,3 +4138,9 @@ def test_custom_names_opened_after_the_counts_are_built_grow_the_table() -> None
 def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     source = f"<b>{'</q>' * 100}</b></x-after>"
     assert rewrite(source, elements=[("p", _mark)]) == source
+
+
+@pytest.mark.parametrize("prefix", ["<svg></svg>", "<math></math>", "x", "&nbsp;", "<div></div>"])
+def test_edit_after_implied_body_preserves_template_textarea(prefix: str) -> None:
+    template = "<template><textarea></template><b>text</b></textarea></template>"
+    assert rewrite(f"{prefix}<a></a>{template}", elements=[("a", _remove)]) == f"{prefix}{template}"
