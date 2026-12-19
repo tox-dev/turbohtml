@@ -361,3 +361,20 @@ def test_element_tree_text_setter_writes_into_the_held_text_node() -> None:
     assert isinstance(held, Text)
     tree.text = "two"
     assert (held.data, held.parent) == ("two", tree.node)
+
+
+@pytest.mark.parametrize(
+    "unwrap",
+    [
+        pytest.param(lambda div: div.select("template")[0].unwrap(), id="element"),
+        pytest.param(lambda div: etree.ElementView(div.select("template")[0]).drop_tag(), id="view"),
+        pytest.param(lambda div: div.strip_tags("template"), id="node-strip"),
+        pytest.param(lambda div: strip_tags(etree.ElementView(div), "template"), id="view-strip"),
+    ],
+)
+def test_unwrap_template_moves_its_contents(unwrap: Callable[[Element], object]) -> None:
+    div = parse("<div><template><b>x</b><script>y</script></template></div>").select("div")[0]
+    unwrap(div)
+    assert len(div) == 2
+    strip_elements(etree.ElementView(div), "script")
+    assert div.inner_html == "<b>x</b>"
