@@ -2732,6 +2732,11 @@ def test_regex_program_cache_eviction_keeps_attribute_result(call: str, expected
     assert anchor.xpath(expression) == expected * 128
 
 
+def test_regex_program_cache_reuses_earlier_pattern() -> None:
+    anchor = parse_xml('<a x="a"/>').select("a")[0]
+    assert anchor.xpath("concat(matches(@x, 'a'), matches(@x, 'b'), matches(@x, 'a'))") == "truefalsetrue"
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
