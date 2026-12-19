@@ -3209,6 +3209,29 @@ def test_comparison_uses_attribute_values() -> None:
     assert document.xpath("//item/@left = //item/@right") is True
 
 
+def test_comparison_uses_empty_attribute_values() -> None:
+    document = parse_xml('<root><left value=""/><right value=""/></root>')
+    assert document.xpath("//left/@value = //right/@value") is True
+
+
+def test_comparison_uses_valueless_html_attributes() -> None:
+    document = parse(f"<div>{'<p disabled></p>' * 16}{'<span disabled></span>' * 16}</div>")
+    assert document.xpath("//p/@disabled = //span/@disabled") is True
+
+
+@pytest.mark.parametrize(
+    ("left", "expected"), [pytest.param("2", True, id="number"), pytest.param("", False, id="empty")]
+)
+def test_ordered_comparison_uses_attribute_numbers(left: str, *, expected: bool) -> None:
+    document = parse_xml(f'<root><left value="{left}"/><right value="3"/></root>')
+    assert document.xpath("//left/@value < //right/@value") is expected
+
+
+def test_ordered_comparison_uses_valueless_html_attribute() -> None:
+    document = parse('<p disabled></p><p value="3"></p>')
+    assert document.xpath("//p[1]/@disabled < //p[2]/@value") is False
+
+
 def test_reconstructed_link_attribute_comparison_cost() -> None:
     def measure(href: str) -> float:
         document = parse(f"{'<div>' * 120}<p><a href='{href}'>{'<p>x' * 2000}")

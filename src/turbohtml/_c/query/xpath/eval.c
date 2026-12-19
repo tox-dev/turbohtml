@@ -5459,13 +5459,14 @@ static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *se
             for (Py_ssize_t inner_index = 0; inner_index < right->len && !*result; inner_index++) {
                 xp_result sj;
                 int borrowed_right;
-                if (item_as_string(tree, right->items[inner_index], &sj, &borrowed_right) <
-                    0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    if (!borrowed_left) {
-                        xp_result_free(&si);
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (item_as_string(tree, right->items[inner_index], &sj, &borrowed_right) < 0) {
+                    if (!borrowed_left) {    /* GCOVR_EXCL_LINE */
+                        xp_result_free(&si); /* GCOVR_EXCL_LINE */
                     }
                     return -1; /* GCOVR_EXCL_LINE */
                 }
+                /* GCOVR_EXCL_BR_STOP */
                 *result = cmp_scalar(tree, op, &si, &sj);
                 if (!borrowed_right) {
                     xp_result_free(&sj);
@@ -5563,10 +5564,11 @@ static PyObject *comparison_string(struct th_tree *tree, xp_item item) {
 static int compare_unequal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result) {
     xp_result first;
     int borrowed_first;
-    if (item_as_string(tree, left->items[0], &first, &borrowed_first) <
-        0) {       /* GCOVR_EXCL_BR_LINE: allocation failure */
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (item_as_string(tree, left->items[0], &first, &borrowed_first) < 0) {
         return -1; /* GCOVR_EXCL_LINE: allocation failure */
     }
+    /* GCOVR_EXCL_BR_STOP */
     const xp_nodeset *sets[] = {right, left};
     int rc = 0;
     for (size_t side = 0; side < 2 && !*result; side++) {
