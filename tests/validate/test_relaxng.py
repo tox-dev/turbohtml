@@ -5649,16 +5649,20 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
 
 
-def test_rng_limits_shared_choice_expansion() -> None:
+def test_rng_limits_shared_choice_expansion(work_steps: WorkSteps) -> None:
     definitions: Final[str] = "".join(
         f'<define name="d{i}"><choice><ref name="d{i - 1}"/><ref name="d{i - 1}"/></choice></define>'
-        for i in range(1, 49)
+        for i in range(1, 19)
     )
     schema: Final[RelaxNG] = RelaxNG(
         grammar(
-            '<start><element name="r"><optional><ref name="d48"/></optional></element></start>'
+            '<start><element name="r"><optional><ref name="d18"/></optional></element></start>'
             f'<define name="d0"><text/></define>{definitions}'
         )
     )
-    with pytest.raises(ValueError, match="too ambiguous"):
-        schema.is_valid(parse_xml("<r/>"))
+
+    def reject() -> None:
+        with pytest.raises(ValueError, match="too ambiguous"):
+            schema.is_valid(parse_xml("<r/>"))
+
+    assert 0 < work_steps(reject) < 50_000
