@@ -22,6 +22,24 @@ def test_left_out_apex_inherited_xml_attribute_allowance(version: str) -> None:
         content.canonicalize(Canonical(version=version))
 
 
+def test_scoped_apex_inherits_xml_attribute() -> None:
+    parent = parse('<div xmlns:p="urn:p" xml:lang="en"><p:a>x</p:a></div>').select_one("div")
+    assert parent is not None
+    assert parent.children[0].canonicalize() == b'<p:a xmlns:p="urn:p" xml:lang="en">x</p:a>'
+
+
+def test_xml_apex_inherited_attribute_has_allowance() -> None:
+    document = parse_xml(f'<r xmlns:p="urn:p" xml:lang="{"a" * (70 * 1024)}"><p:x/></r>')
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        document.children[0].children[0].canonicalize()
+
+
+def test_scoped_escaped_namespace_copy_has_allowance() -> None:
+    source = f'<x@y xmlns:q="urn:{"&amp;" * 1000}">{"<p q:z=1>" * 2500}'
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        parse(source).canonicalize()
+
+
 def test_cloned_attributes_and_namespace_copies_share_allowance() -> None:
     source = f'<x@y xmlns:q="urn:{"u" * 800}"><p q:z><b class="{"c" * 800}">x{"<p>x" * 300}'
     with pytest.raises(ValueError, match="allowance"):

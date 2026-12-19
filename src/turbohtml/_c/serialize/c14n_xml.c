@@ -848,7 +848,7 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         sbuf_puts(out, "=\"");
         c14n_put_attr(out, attrs[index].value, attrs[index].value_len);
         sbuf_putc(out, '"');
-        if (attrs[index].position >= own && is_apex && !opts->exclusive) {
+        if (attrs[index].position >= own) {
             Py_ssize_t cost = out->len - start;
             if (!c14n_ns_copy_funded_at(out, scope->copied, cost, start)) {
                 out->failed = 1;
