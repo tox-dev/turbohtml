@@ -4407,3 +4407,22 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_preceding_predicate_removes_a_later_context() -> None:
+    document = parse("<ul><li>a<li>b<li>c</ul>")
+    last = document.select("li")[-1]
+
+    def remove(_context: SimpleNamespace) -> bool:
+        last.extract()
+        return True
+
+    with pytest.raises(RuntimeError, match="tree changed during XPath preceding walk"):
+        document.xpath("//li/preceding::li[1][remove()]", extensions={(None, "remove"): remove})
+
+
+def test_following_axis_stops_at_the_end_of_each_tree() -> None:
+    document = parse_xml("<r><b/><c/><top><b/></top></r>")
+    detached = one(document, "//top")
+    detached.extract()
+    assert document.xpath("(//b | $other/b)/following::*", other=detached) == [one(document, "//c")]
