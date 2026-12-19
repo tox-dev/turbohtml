@@ -873,10 +873,14 @@ Py_ssize_t th_node_attr_find_atom(th_tree *tree, th_node *node, uint32_t atom) {
     return node_attr_find_exact_indexed(tree, node, atom);
 }
 
-/* th_node_attr_find on an element with ATTR_INDEX_MIN or more attributes: node_attr_find_large, or -2 with no error set
-   when the index could not be allocated, so the reader falls back to scanning. */
+/* th_node_attr_find on an element with ATTR_INDEX_MIN or more attributes: defer the index until a second read
+   or the first write. Return -2 for a scan on the first read or when allocation fails. */
 ATTR_INDEX_FN Py_ssize_t node_attr_find_wide(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len,
                                              uint32_t atom) {
+    if (!node->attr_probed && !(node->attr_capacity_shift & TH_ATTR_INDEXED)) {
+        node->attr_probed = 1;
+        return -2;
+    }
     const Py_ssize_t found = node_attr_find_large(tree, node, name, name_len, atom);
     if (found < -1) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         /* GCOVR_EXCL_START: allocation-failure path */
