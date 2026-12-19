@@ -2112,9 +2112,9 @@ static void walk(F *folder, int32_t idx, int32_t depth) {
     if (idx < 0) {
         return;
     }
-    if (TH_FRAME_ADDRESS() < folder->prog->stack_floor) {
-        folder->prog->failed = 2;
-        return;
+    if (TH_FRAME_ADDRESS() < folder->prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: parser depth cap trips first here */
+        folder->prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                           /* GCOVR_EXCL_LINE */
     }
     note_depth(folder, depth);
     jm_node *node = &folder->prog->nodes[idx];

@@ -519,7 +519,7 @@ def test_minify_js_passthrough(source: str, expected: str) -> None:
     assert minify_js(source, on_error="passthrough") == expected
 
 
-@pytest.mark.parametrize("source", ["let n=1__0", "let n=1_", "let n=0x_1"])
+@pytest.mark.parametrize("source", ["let n=1__0", "let n=1_", "let n=0x_1", "let n=0x1_g"])
 def test_minify_js_rejects_invalid_numeric_separators(source: str) -> None:
     with pytest.raises(ValueError, match="at offset"):
         minify_js(source)

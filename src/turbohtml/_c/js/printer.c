@@ -818,10 +818,10 @@ static void print_bigint(St *st, const jm_node *node) {
 }
 
 static void print_expr(St *st, int32_t index) {
-    if (TH_FRAME_ADDRESS() < st->prog->stack_floor) {
-        st->failed = 1;
-        st->prog->failed = 2;
-        return;
+    if (TH_FRAME_ADDRESS() < st->prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: parser depth cap trips first here */
+        st->failed = 1;                               /* GCOVR_EXCL_LINE */
+        st->prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                       /* GCOVR_EXCL_LINE */
     }
     const jm_node *node = &st->prog->nodes[index];
     switch (node->kind) { /* GCOVR_EXCL_BR_LINE: exhaustive switch; default unreachable */

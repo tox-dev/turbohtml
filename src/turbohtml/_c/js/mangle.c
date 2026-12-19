@@ -2087,9 +2087,9 @@ static int32_t hoist_call(jm_program *prog, int32_t idx, int *changed) {
 }
 
 static void collapse_walk(jm_program *prog, int32_t idx, int *changed) {
-    if (TH_FRAME_ADDRESS() < prog->stack_floor) {
-        prog->failed = 2;
-        return;
+    if (TH_FRAME_ADDRESS() < prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: parser depth cap trips first here */
+        prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                   /* GCOVR_EXCL_LINE */
     }
     if (idx < 0) {
         return;
@@ -2547,7 +2547,8 @@ static void replace_reads(jm_program *prog, int32_t idx, jm_propagation *plans) 
                 prog->nodes[idx].flags &= ~(uint32_t)JN_F_SHORTHAND;
             }
         }
-        if (prog->nodes[idx].kind == JN_IDENT && prog->nodes[idx].sym >= 0 && prog->nodes[idx].sym < prog->sym_count) {
+        if (prog->nodes[idx].kind == JN_IDENT && prog->nodes[idx].sym >= 0 &&
+            prog->nodes[idx].sym < prog->sym_count /* GCOVR_EXCL_BR_LINE: resolved symbols index the symbol table */) {
             jm_propagation *plan = &plans[prog->nodes[idx].sym];
             if (plan->target >= 0 && idx != plan->target) {
                 jm_node_replace(prog, idx, plan->init);

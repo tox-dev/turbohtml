@@ -435,6 +435,11 @@ def test_fold_keeps_unreachable_that_hoists(source: str) -> None:
             id="number-weighs-printed-spelling",
         ),
         pytest.param(
+            "function f(a){const h=3_600_000;return[a/h,a*h]}",
+            "function f(a){const b=36e5;return[a/b,a*b]}",
+            id="number-with-separators-weighs-lexeme",
+        ),
+        pytest.param(
             "function f(a){const h=1.50;return[a/h,a*h,a-h,a+h]}",
             "function f(a){const b=1.5;return[a/b,a*b,a-b,a+b]}",
             id="number-printed-spelling-kept",
