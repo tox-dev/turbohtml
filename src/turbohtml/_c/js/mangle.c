@@ -1617,6 +1617,7 @@ static int fuse_unread_tail(jm_program *prog, int32_t stmt, int *open) {
             /* a var redeclaring a parameter leaves the parameter, to be named from what the tree now holds, which only
                a fresh analysis counts */
             *open = 1;
+            gone->decl_node = -1;
         } else {
             gone->decl_node = -2;
         }

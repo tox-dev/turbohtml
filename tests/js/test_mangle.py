@@ -555,6 +555,16 @@ def test_scope_analysis_of_many_bindings_stays_linear(build: Callable[[int], str
     work_steps.assert_linear(lambda n: partial(minify_js, build(n)), (1000, 4000))
 
 
+def test_redeclared_parameters_do_not_repeat_declaration_scan(work_steps: WorkSteps) -> None:
+    def script(count: int) -> str:
+        params = ",".join(f"p{i}" for i in range(count))
+        declarations = ",".join(f"p{i}=g(z{i})" for i in range(count))
+        chain = ",".join(f"c{i + 1}=c{i}" for i in range(count * 3 - 1))
+        return f"function f(g,{params}){{var {declarations}}}function h(c0){{var {chain};return c{count * 3 - 1}}}"
+
+    work_steps.assert_linear(lambda count: partial(minify_js, script(count)), (100, 400))
+
+
 @pytest.mark.skipif(_NODE is None, reason="node not available")
 @pytest.mark.parametrize(
     "options", [pytest.param(JSMinify(), id="fold"), pytest.param(JSMinify(fold=False), id="no-fold")]
