@@ -3355,6 +3355,12 @@ def test_comparison_uses_attribute_values() -> None:
     assert document.xpath("//item/@left = //item/@right") is True
 
 
+def test_empty_attribute_values_in_node_set_comparisons() -> None:
+    document = parse_xml(f"""<r>{'<a x=""/><b x="1"/>' * 16}</r>""")
+    assert document.xpath("//a/@x = //b/@x") is False
+    assert document.xpath("//a/@x < //b/@x") is False
+
+
 def test_node_set_equality_with_hash_bucket_collision() -> None:
     values = sorted((hash(f"v{index}") & 31, f"v{index}") for index in range(33))
     left, right = next(
