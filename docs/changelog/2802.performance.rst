@@ -1,0 +1,2 @@
+JavaScript minification bounds memory for names used across deeply nested scopes. It can use longer names when many
+bindings would otherwise need to share short names.

@@ -1239,6 +1239,7 @@ static void assign_slots(M *mangler, int32_t global) {
         heads[scope] = -1;
     }
     int32_t entries = 0;
+    int reuse = 1;
     for (int32_t at = 0; at < pairs * 2; at += 2) {
         starts[mangler->crossings[at] + 1]++;
     }
@@ -1254,6 +1255,12 @@ static void assign_slots(M *mangler, int32_t global) {
         for (int32_t index = first; index < last && renamable(&prog->syms[sym]) && home != global; index++) {
             for (int32_t scope = order[index]; scope != home && marked[scope] != sym;
                  scope = prog->scopes[scope].parent) {
+                TH_WORK_STEP();
+                /* If names cross too many scopes, distinct slots avoid capture without storing each crossing. */
+                if ((size_t)entries >= 4 * (syms + (size_t)pairs + (size_t)scopes)) {
+                    reuse = 0;
+                    goto assign;
+                }
                 if (entries == links_cap) {
                     size_t cap;
                     size_t bytes;
@@ -1276,6 +1283,7 @@ static void assign_slots(M *mangler, int32_t global) {
         }
         first = last;
     }
+assign:
     for (int32_t scope = 0; scope < scopes; scope++) {
         int32_t stamp = scope + 1;
         int32_t count = 0;
@@ -1294,7 +1302,7 @@ static void assign_slots(M *mangler, int32_t global) {
             taken[prog->syms[links[(size_t)entry * 2]].slot] = stamp;
         }
         order_by_uses(prog, listed, count, starts, members + syms);
-        int32_t slot = 0;
+        int32_t slot = reuse ? 0 : mangler->slot_count;
         for (int32_t index = 0; index < count; index++) {
             while (taken[slot] == stamp) {
                 slot++;

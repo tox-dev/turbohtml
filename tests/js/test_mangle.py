@@ -546,6 +546,15 @@ def _closure_reads(count: int) -> str:
     return f"function f(g){{let a=[{',' * count}],b=g(),{constants};return ()=>[{','.join(names)}]}}"
 
 
+def _nested_hoisted_names(count: int) -> str:
+    names = ",".join(f"n{index}" for index in range(count))
+    return f"function f(){{{'for(;;)' * count}var[{names}]=x}}"
+
+
+def test_nested_hoisted_names_use_linear_space(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda n: partial(minify_js, _nested_hoisted_names(n)), (120, 480))
+
+
 def _arguments_reads(count: int) -> str:
     return f"function f(){{var {_locals(count)};return[{'arguments,' * count}arguments]}}"
 
