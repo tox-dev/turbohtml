@@ -455,17 +455,30 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
                                           Py_ssize_t *out_len) {
     css_char scaled[40];
     Py_ssize_t mantissa = 0;
+    if (len == 0) {
+        return 0;
+    }
+    if (pool->data[off] == '-') {
+        mantissa++;
+    }
+    Py_ssize_t digits = mantissa;
     while (mantissa < len && pool->data[off + mantissa] != 'e') {
-        if (pool->data[off + mantissa] == '.') {
+        if (pool->data[off + mantissa] < '0' || pool->data[off + mantissa] > '9') {
             return 0;
         }
         mantissa++;
     }
+    if (mantissa == digits || mantissa > 16) {
+        return 0;
+    }
     long exponent = 0;
-    if (mantissa + 1 < len && pool->data[off + mantissa + 1] == '-') {
+    if (mantissa < len && mantissa + 1 == len) {
         return 0;
     }
     for (Py_ssize_t index = mantissa + 1; index < len && exponent < 16; index++) {
+        if (pool->data[off + index] < '0' || pool->data[off + index] > '9') {
+            return 0;
+        }
         exponent = exponent * 10 + (pool->data[off + index] - '0');
     }
     /* past 15 digits a count need not be a double, so the division would start from a rounded value */
@@ -474,6 +487,9 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
     }
     char suffix[8];
     int suffix_len = snprintf(suffix, sizeof(suffix), "e%ld", exponent - 3);
+    if (suffix_len < 0 || suffix_len >= (int)sizeof(suffix)) {
+        return 0;
+    }
     memcpy(scaled, pool->data + off, (size_t)mantissa * sizeof(css_char));
     memcpy(scaled + mantissa, suffix, (size_t)suffix_len);
     Py_ssize_t seconds_off;
