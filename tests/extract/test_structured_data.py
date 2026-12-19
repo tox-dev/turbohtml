@@ -218,6 +218,14 @@ def test_microdata_function_base_url_omitted_is_verbatim() -> None:
     assert items == [MicrodataItem(type=None, id=None, properties={"u": ["/l"]})]
 
 
+def test_microdata_json_bounds_shared_nested_items() -> None:
+    item = MicrodataItem(type=None, id=None, properties={"value": ["x" * 20_000]})
+    for _ in range(12):
+        item = MicrodataItem(type=None, id=None, properties={"left": [item], "right": [item]})
+    with pytest.raises(ValueError, match="allowance"):
+        item.json()
+
+
 @pytest.mark.parametrize(
     ("html", "expected"),
     [
