@@ -2597,3 +2597,17 @@ def test_end_tag_can_cross_obsolete_elements(tag: str) -> None:
 @pytest.mark.parametrize("tag", ["param", "source", "track"])
 def test_media_tags_do_not_reopen_formatting(tag: str) -> None:
     assert parse_fragment(f"<p><b></p><{tag}>x").inner_html == f"<p><b></b></p><{tag}><b>x</b>"
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        pytest.param("\n", '<a href="#">\n</a>', id="newline"),
+        pytest.param("x y", '<a href="#"> </a>', id="mixed"),
+        pytest.param("x", "", id="ignored"),
+    ],
+)
+def test_whitespace_after_frameset_html_reopens_formatting(suffix: str, expected: str) -> None:
+    assert parse(f'<a href="#"><frameset></frameset></html>{suffix}').html == (
+        f"<html><head></head><frameset></frameset>{expected}</html>"
+    )
