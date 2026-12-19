@@ -486,6 +486,11 @@ void th_node_remove_silent(th_tree *tree, th_node *child);
 void th_node_append_child(th_node *parent, th_node *child);
 void th_node_insert_before(th_node *parent, th_node *child, th_node *ref);
 
+static inline th_node *th_unwrap_child(th_node *node) {
+    th_node *child = node->first_child;
+    return child->type == TH_NODE_CONTENT && child->first_child != NULL ? child->first_child : child;
+}
+
 /* The same three edits, but each queues a childList mutation record for the tree's
    MutationObservers (dom/observe.c). The binding layer routes user-driven structural
    edits through these so observation covers the public Node/Element mutation API. */
@@ -1296,6 +1301,7 @@ typedef struct {
     PyObject *converters;                                       /* borrowed dict {tag name: callable}; NULL disables */
     PyObject *(*wrap_node)(void *wrap_node_ctx, th_node *node); /* build an Element for a node; new ref or NULL */
     void *wrap_node_ctx;                                        /* opaque, handed to wrap_node */
+    const uint64_t *mutation_version;
 } md_opts;
 
 /* The no-argument baseline configuration (opinionated GitHub-Flavored Markdown). */

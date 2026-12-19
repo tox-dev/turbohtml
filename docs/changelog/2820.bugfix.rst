@@ -1,0 +1,1 @@
+Conformance checks now scan nested headings and sections in linear time.

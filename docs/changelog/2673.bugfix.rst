@@ -1,0 +1,1 @@
+Markdown table cells now keep the children of tags whose names CommonMark cannot read.

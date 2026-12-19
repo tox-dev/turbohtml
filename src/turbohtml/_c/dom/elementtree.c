@@ -2162,9 +2162,11 @@ static void view_strip_edit(th_tree *tree, const strip_targets *targets, int unw
         if (unwrap) {
             th_node *parent = node->parent;
             while (node->first_child != NULL) {
-                th_node *child = node->first_child;
+                th_node *child = th_unwrap_child(node);
                 th_node_remove_observed(tree, child);
-                th_node_insert_before_observed(tree, parent, child, node);
+                if (child->type != TH_NODE_CONTENT) {
+                    th_node_insert_before_observed(tree, parent, child, node);
+                }
             }
             th_node_remove_observed(tree, node);
             continue;

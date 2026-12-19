@@ -3328,9 +3328,11 @@ static void unwrap_matches(th_tree *tree, const node_snapshot *snapshot, int ite
         th_node *node = snapshot->items[at];
         th_node *parent = node->parent;
         while (node->first_child != NULL) {
-            th_node *child = node->first_child;
+            th_node *child = th_unwrap_child(node);
             query_unlink(tree, child, iterators);
-            th_node_insert_before_live(tree, parent, child, node);
+            if (child->type != TH_NODE_CONTENT) {
+                th_node_insert_before_live(tree, parent, child, node);
+            }
         }
         query_unlink(tree, node, iterators);
     }

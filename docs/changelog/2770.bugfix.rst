@@ -1,0 +1,1 @@
+Main-content extraction counts text in nested preformatted blocks once per scoring pass.

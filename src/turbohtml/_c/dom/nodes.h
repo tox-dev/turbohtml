@@ -101,6 +101,8 @@ typedef struct {
     path_id_map *path_ids;     /* css_path id-occurrence map; NULL until first css_path */
     void *path_positions;
     void *md_ordinals;          /* to_markdown's cache for list items (serialize/markdown.c); NULL until one needs it */
+    PyObject *article_meta;
+    uint64_t article_attr_version;
     void *path_child_positions; /* xpath_path "*[n]" indices; NULL until a tag name needs one */
     node_hash_overrides *hash_overrides;
     uint64_t hash_salt; /* unique to this handle; see handle_node_hash */
