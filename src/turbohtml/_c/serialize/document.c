@@ -1405,7 +1405,7 @@ static int pretty_layout(sbuf *out, th_tree *tree, th_node *node, const th_inden
             return PRETTY_INLINE;
         }
         for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
-            if (child->type == TH_NODE_TEXT) {
+            if (child->type == TH_NODE_TEXT || child->type == TH_NODE_CDATA) {
                 return PRETTY_INLINE;
             }
         }
@@ -1420,7 +1420,7 @@ static int pretty_layout(sbuf *out, th_tree *tree, th_node *node, const th_inden
 
 static pretty_tag_layout pretty_child_tag(sbuf *out, th_tree *tree, const th_node *child,
                                           const th_indent_opts *indent) {
-    if (child->type == TH_NODE_TEXT) {
+    if (child->type == TH_NODE_TEXT || child->type == TH_NODE_CDATA) {
         return PRETTY_TAG_INLINE;
     }
     const th_node *parent = child->parent;
@@ -1441,7 +1441,7 @@ static pretty_tag_layout pretty_child_tag(sbuf *out, th_tree *tree, const th_nod
     if (parent->type == TH_NODE_ELEMENT && (atom == TH_TAG_HTML || atom == TH_TAG_HEAD)) {
         return PRETTY_TAG_BLOCK;
     }
-    return child->type == TH_NODE_CDATA ? PRETTY_TAG_INLINE : tag;
+    return tag;
 }
 
 static th_pretty_run *pretty_level(sbuf *out, th_pretty_runs *runs, size_t depth) {
@@ -1500,7 +1500,7 @@ static inline int pretty_is_block(sbuf *out, th_tree *tree, th_node *child, cons
     if (opts->policy != NULL) {
         return pretty_configured_is_block(out, tree, child, opts, depth);
     }
-    if (child->type == TH_NODE_TEXT) {
+    if (child->type == TH_NODE_TEXT || child->type == TH_NODE_CDATA) {
         return 0;
     }
     const th_node *parent = child->parent;
