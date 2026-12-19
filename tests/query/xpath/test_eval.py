@@ -188,6 +188,12 @@ def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
     assert len(build(20)()) == 20
 
 
+def test_nested_positional_overlap_shares_evaluation_limit() -> None:
+    document = parse("<p>" * 1000)
+    with pytest.raises(ValueError, match="10,000,000 nodes"):
+        document.xpath("//p[count(following::p/following::p[position() = @k]) > 0]")
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
