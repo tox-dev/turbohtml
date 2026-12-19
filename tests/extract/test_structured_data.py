@@ -1556,6 +1556,15 @@ def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_ste
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
 
+def test_microdata_caches_alternating_itemref_values(work_steps: WorkSteps) -> None:
+    def page(size: int) -> str:
+        first = "<i itemscope itemref='" + "a " * (size // 4) + "'>"
+        head = "<br id=a><p>" + first + "<i itemscope itemref=a>"
+        return head + "<p>x" * ((size - len(head)) // 4)
+
+    work_steps.assert_linear(lambda size: partial(parse(page(size)).microdata), (10_000, 40_000))
+
+
 def _long_itemref(size: int) -> str:
     tokens: Final[str] = " ".join(f"a{index}" for index in range(size))
     targets: Final[str] = "".join(f"<p id=a{index}>" for index in range(size))
