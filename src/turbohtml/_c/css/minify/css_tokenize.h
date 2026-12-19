@@ -597,8 +597,8 @@ static int css_is_url_name(const css_char *source, Py_ssize_t start, Py_ssize_t 
         }
         uint32_t value = source[index++];
         if (value == '\\') {
-            if (index == end) {
-                return 0;
+            if (index == end) { /* GCOVR_EXCL_BR_LINE: a trailing escape cannot precede a function opener */
+                return 0;       /* GCOVR_EXCL_LINE: tokenizer keeps the escaped character in the name */
             }
             value = source[index++];
             if (css_is_hex(value)) {

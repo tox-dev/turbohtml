@@ -455,8 +455,8 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
                                           Py_ssize_t *out_len) {
     css_char scaled[40];
     Py_ssize_t mantissa = 0;
-    if (len == 0) {
-        return 0;
+    if (len == 0) { /* GCOVR_EXCL_BR_LINE: a dimension has a number */
+        return 0;    /* GCOVR_EXCL_LINE: the formatted number is nonempty */
     }
     if (pool->data[off] == '-') {
         mantissa++;
@@ -472,8 +472,8 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
         return 0;
     }
     long exponent = 0;
-    if (mantissa < len && mantissa + 1 == len) {
-        return 0;
+    if (mantissa < len && mantissa + 1 == len) { /* GCOVR_EXCL_BR_LINE: number tokens never end in e */
+        return 0;                              /* GCOVR_EXCL_LINE: tokenizer invariant */
     }
     for (Py_ssize_t index = mantissa + 1; index < len && exponent < 16; index++) {
         if (pool->data[off + index] < '0' || pool->data[off + index] > '9') {
@@ -487,8 +487,8 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
     }
     char suffix[8];
     int suffix_len = snprintf(suffix, sizeof(suffix), "e%ld", exponent - 3);
-    if (suffix_len < 0 || suffix_len >= (int)sizeof(suffix)) {
-        return 0;
+    if (suffix_len < 0 || suffix_len >= (int)sizeof(suffix)) { /* GCOVR_EXCL_BR_LINE: exponent is capped at 16 */
+        return 0; /* GCOVR_EXCL_LINE: e and a two-digit exponent fit in eight bytes */
     }
     memcpy(scaled, pool->data + off, (size_t)mantissa * sizeof(css_char));
     memcpy(scaled + mantissa, suffix, (size_t)suffix_len);

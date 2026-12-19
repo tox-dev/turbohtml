@@ -2184,8 +2184,8 @@ static sel_nth_memo *sel_nth_slot(sel_nth_memo *table, const sel_simple *simple)
     if (table->slots == NULL || table->count * 4 >= table->capacity * 3) {
         size_t capacity = table->slots == NULL ? 64 : table->capacity * 2;
         sel_nth_memo *slots = PyMem_Calloc(capacity, sizeof(sel_nth_memo));
-        if (slots == NULL) {
-            return table;
+        if (slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return table;    /* GCOVR_EXCL_LINE: allocation failure */
         }
         for (size_t index = 0; index < table->capacity && table->slots != NULL; index++) {
             sel_nth_memo *old = &table->slots[index];

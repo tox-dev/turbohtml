@@ -3545,6 +3545,7 @@ def test_minify_css_comment_after_dropped_universal() -> None:
         pytest.param(f"{'1' * 131}e+99", id="plus"),
         pytest.param(f"{'1' * 131}E99", id="uppercase"),
         pytest.param(f"{'1' * 131}e99999999999999999999", id="long-exponent"),
+        pytest.param("1e99999999999999999999", id="short-mantissa-long-exponent"),
     ],
 )
 def test_minify_css_millisecond_count_with_unconvertible_exponent(number: str) -> None:
@@ -3562,11 +3563,16 @@ def test_minify_css_escaped_url_names_do_not_recurse() -> None:
     assert minify_css(source) == f"a{{b:{'url(/*)' * 20000}}}"
 
 
+def test_minify_css_unclosed_filter_calc_keeps_trailing_bang_comment() -> None:
+    assert minify_css("a{filter:calc(1px + 2px/*!x*/") == "a{filter:3px)}/*!x*/"
+
+
 @pytest.mark.parametrize(
     "name",
     [
         pytest.param(r"u\rl", id="simple-escape"),
         pytest.param(r"u\72 l", id="hex-escape"),
+        pytest.param("u\\72\r\nl", id="hex-escape-crlf"),
     ],
 )
 def test_minify_css_escaped_url_name(name: str) -> None:

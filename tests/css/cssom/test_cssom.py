@@ -2685,6 +2685,13 @@ def test_computed_style_bounds_nth_child_count_maps() -> None:
     assert peak < 80 * 1024 * 1024
 
 
+def test_computed_style_bounds_nth_child_sibling_walks() -> None:
+    rules = "p:nth-child(n of .z){color:red}" * 8000
+    document = parse(f"<style>{rules}</style>{'<p class=z></p>' * 10000}")
+    with pytest.raises(ValueError, match="nth-child style rules exceed the work allowance"):
+        computed_style(document.select("p")[-1])
+
+
 def test_computed_style_reuses_lang_range_result(work_steps: WorkSteps) -> None:
     rules = f":lang({','.join(['*-z'] * 400)}){{}}"
     lang = f"<div lang=en{'-b1' * 500}>"
