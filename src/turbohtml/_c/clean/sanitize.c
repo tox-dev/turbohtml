@@ -3416,6 +3416,8 @@ static TH_WALK_INLINE int sanitize_element(sanitizer *s, th_node *element, int p
     } else if (allowed) {
         if (sanitize_attributes(s, element, tag, custom) < 0) {
             status = -1;
+        } else if (!is_html && !s->xml && th_foreign_breakout(s->tree, element, atom)) {
+            status = dispose_disallowed(s, element, tag, table_wrapper, action);
         } else {
             *action = SANITIZE_KEEP_CHILDREN;
         }

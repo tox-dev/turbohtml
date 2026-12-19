@@ -1380,6 +1380,12 @@ int th_builder_reads_attr(uint8_t ns, uint16_t tag, const char *name, Py_ssize_t
     return 0;
 }
 
+int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom) {
+    return is_foreign_breakout(atom) || (atom == TH_TAG_FONT && (th_node_attr_find(tree, element, "color", 5) >= 0 ||
+                                                                 th_node_attr_find(tree, element, "face", 4) >= 0 ||
+                                                                 th_node_attr_find(tree, element, "size", 4) >= 0));
+}
+
 /* Record a <meta> element's encoding declarations in the order the tree-construction rule tries them: its charset
    value, then -- for an http-equiv="content-type" element -- its content value, whose charset= token still needs
    extracting. A value that names no encoding falls through to the next declaration rather than ending the search,
