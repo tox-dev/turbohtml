@@ -197,16 +197,12 @@ PyObject *turbohtml_register_xpath_depth_error(PyObject *module, PyObject *type)
     Py_RETURN_NONE;
 }
 
-#define QUERY_MEMO_LIMIT ((size_t)1 << 21)
-#define QUERY_WORK_ALLOWANCE(tree) (((size_t)1 << 23) + (size_t)th_tree_node_count(tree) * 64)
-
 static int append_selected(PyObject *out, module_state *state, PyObject *handle, th_node *origin,
                            sel_compiled *compiled, Py_ssize_t limit, const sel_simple *single) {
     int error = 0;
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {0};
     sel_position_memo position_memo = {0};
     HandleObject *handle_obj = (HandleObject *)handle;
     sel_ctx ctx = {compiled->tree,
@@ -250,10 +246,6 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
     }
     if (memo.table.slots != NULL) {
         sel_memo_free(&memo.table);
-    }
-    if (memo.table.failed) {
-        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
-        error = 1;
     }
     sel_position_memo_free(&position_memo);
     if (error) { /* GCOVR_EXCL_START: append_wrapped failed to allocate */
@@ -422,8 +414,7 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
             moved = 1;
         } else {
             /* each candidate is its own :scope, so the sibling memo serves only a selector without one */
-            sel_sibling_memo sibling_memo = {
-                .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
+            sel_sibling_memo sibling_memo = {0};
             sel_sibling_memo *memo = selector_uses_scope(compiled) ? NULL : &sibling_memo;
             sel_position_memo positions = {0}; /* a sibling position does not depend on the scope */
             sel_deep_query deep;
@@ -446,10 +437,6 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
                 matched_count += matched;
             }
             sel_memo_free(&sibling_memo.table);
-            if (sibling_memo.table.failed) {
-                PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
-                error = 1;
-            }
             sel_position_memo_free(&positions);
             if (sel_deep_leave(&deep)) {
                 PyErr_SetString(PyExc_ValueError, "selector query exceeds walk allowance");
@@ -927,8 +914,7 @@ retry:;
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
     sel_position_memo position_memo = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(tree_of(self)),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {0};
     Py_BEGIN_CRITICAL_SECTION(handle); /* per-tree lock around the walk */
     HandleObject *handle_obj = (HandleObject *)handle;
     sel_compiled *compiled = cached_compile(state_of(self)->selector_error, handle_obj, arg);
@@ -983,10 +969,6 @@ retry:;
     }
     sel_memo_free(&memo.table);
     sel_position_memo_free(&position_memo);
-    if (memo.table.failed) {
-        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
-        error = 1;
-    }
     if (error) {
         return NULL;
     }
@@ -2871,8 +2853,7 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
         tag = single->tag_atom;
     }
     th_node_map known = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {0};
     /* the selector compares no node with the scope */
     sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
                    &memo.table};
@@ -2949,10 +2930,6 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     *stop = position;
     sel_memo_free(&memo.table);
     PyMem_Free(known.entries);
-    if (memo.table.failed) {
-        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
-        error = 1;
-    }
     return -error;
 }
 
@@ -2969,14 +2946,12 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     sel_compiled *const compiled_other = sel_deep_enter(source, &deep_other);
     const sel_simple *single_other = sel_single_simple(compiled_other);
     th_node_map known = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {0};
     /* the climbs of both kinds and the starts read the same values, whose answers hold under any scope */
     sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
                      &memo.table};
     th_node_map known_other = {0};
-    sel_sibling_memo memo_other = {.table = {.limit = QUERY_MEMO_LIMIT,
-                                             .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
+    sel_sibling_memo memo_other = {0};
     sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL, NULL, NULL, &memo_other, NULL,
                            NULL,           &memo.table};
     sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, NULL, NULL, NULL, NULL, NULL, &memo.table};
@@ -3063,10 +3038,6 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     *stop = position;
     sel_memo_free(&memo.table);
     sel_memo_free(&memo_other.table);
-    if (memo.table.failed || memo_other.table.failed) {
-        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
-        error = 1;
-    }
     if (sel_deep_leave(&deep_other)) {
         PyErr_SetString(PyExc_ValueError, "selector query exceeds walk allowance");
         error = 1;
@@ -3271,8 +3242,7 @@ retry:;
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
     sel_position_memo position_memo = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(tree_of(self)),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {0};
     Py_BEGIN_CRITICAL_SECTION(handle); /* per-tree lock: match and edit must see one stable tree */
     sel_compiled *compiled = cached_compile(state_of(self)->selector_error, (HandleObject *)handle, arg);
     if (compiled == NULL) {
@@ -3314,10 +3284,6 @@ retry:;
         }
         if (sel_deep_leave(&deep)) {
             PyErr_SetString(PyExc_ValueError, "selector query exceeds walk allowance");
-            error = 1;
-        }
-        if (memo.table.failed) {
-            PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
             error = 1;
         }
         if (!error) {
@@ -3408,8 +3374,7 @@ static int snapshot_matches(sel_compiled *compiled, th_node *origin, node_snapsh
     const sel_simple *single = sel_single_simple(compiled);
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
-    sel_sibling_memo memo = {.table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree),
-                                       .work_limited = 1}};
+    sel_sibling_memo memo = {0};
     sel_position_memo position_memo = {0};
     sel_ctx ctx = {compiled->tree,
                    origin,
@@ -3438,10 +3403,6 @@ static int snapshot_matches(sel_compiled *compiled, th_node *origin, node_snapsh
     sel_position_memo_free(&position_memo);
     if (sel_deep_leave(&deep)) {
         PyErr_SetString(PyExc_ValueError, "selector query exceeds walk allowance");
-        result = -1;
-    }
-    if (memo.table.failed) {
-        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
         result = -1;
     }
     return result;

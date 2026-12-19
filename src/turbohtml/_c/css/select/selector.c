@@ -3112,12 +3112,13 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
     case '+':
         return sel_prev_element(node) == anchor;
     case '~':
-        for (th_node *prev = sel_prev_element(node); prev != NULL && (memo == NULL || !memo->over);
+        for (th_node *prev = sel_prev_element(node);
+             prev != NULL && (memo == NULL || !memo->over); /* GCOVR_EXCL_BR_LINE: compound budget stops first */
              prev = sel_prev_element(prev)) {
             TH_WORK_STEP();
-            if (memo != NULL && memo->allowance-- == 0) {
-                memo->over = 1;
-                break;
+            if (memo != NULL && memo->allowance-- == 0) { /* GCOVR_EXCL_BR_LINE: compound budget stops first */
+                memo->over = 1;                          /* GCOVR_EXCL_LINE: compound budget stops first */
+                break;                                   /* GCOVR_EXCL_LINE: compound budget stops first */
             }
             if (prev == anchor) {
                 return SEL_MATCHES;
@@ -3125,12 +3126,13 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
         }
         return SEL_FAILS_LOCALLY;
     default: /* descendant */
-        for (th_node *ancestor = node->parent; ancestor != NULL && (memo == NULL || !memo->over);
+        for (th_node *ancestor = node->parent;
+             ancestor != NULL && (memo == NULL || !memo->over); /* GCOVR_EXCL_BR_LINE: compound budget stops first */
              ancestor = ancestor->parent) {
             TH_WORK_STEP();
-            if (memo != NULL && memo->allowance-- == 0) {
-                memo->over = 1;
-                break;
+            if (memo != NULL && memo->allowance-- == 0) { /* GCOVR_EXCL_BR_LINE: compound budget stops first */
+                memo->over = 1;                          /* GCOVR_EXCL_LINE: compound budget stops first */
+                break;                                   /* GCOVR_EXCL_LINE: compound budget stops first */
             }
             if (ancestor == anchor) {
                 return SEL_MATCHES;
@@ -3697,9 +3699,6 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
    selector reaches the anchor's descendants and, through a leading sibling
    combinator, its following siblings and their subtrees. */
 static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, const sel_ctx *ctx) {
-    if (ctx->value_memo != NULL && ctx->value_memo->work_limited && ctx->value_memo->failed) {
-        return 0;
-    }
     /* inside a :has() relative selector the scope element is the anchor, so a written
        :scope resolves to it rather than the outer query root (Selectors-4 §6.6.2, #431),
        and sibling answers memoized under the outer scope do not carry over */
@@ -3707,13 +3706,6 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
     scoped.scope = anchor;
     scoped.sibling_memo = NULL;
     for (int index = 0; index < count; index++) {
-        if (ctx->value_memo != NULL && ctx->value_memo->work_limited) {
-            if (ctx->value_memo->work_left == 0) {
-                ctx->value_memo->failed = 1;
-                return 0;
-            }
-            ctx->value_memo->work_left--;
-        }
         const sel_complex *rel = &alts[index];
         int subject = rel->count - 1;
         char lead_combinator = rel->compounds[0].combinator;

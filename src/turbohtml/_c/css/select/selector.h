@@ -200,8 +200,6 @@ typedef struct {
     size_t count;
     int failed;   /* growth failed or hit limit: fall back to the direct walk */
     size_t limit; /* the largest capacity the table may grow to; 0 for no bound */
-    size_t work_left;
-    int work_limited;
 } sel_memo;
 
 typedef struct {
