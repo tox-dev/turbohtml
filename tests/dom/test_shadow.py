@@ -31,17 +31,48 @@ if TYPE_CHECKING:
     from work_steps import WorkSteps
 
 
-def test_deep_declarative_shadow_root_does_not_crash() -> None:
-    code = "import sys; from turbohtml import parse; print(len(parse(sys.stdin.read()).find_all('div')))"
+@pytest.mark.parametrize("count", [507, 2000])
+def test_deep_declarative_shadow_root_does_not_crash(count: int) -> None:
+    code = (
+        "import sys; from turbohtml import parse; "
+        "elements = parse(sys.stdin.read()).find_all('div'); "
+        "print(len(elements), elements[-1].shadow_root.html)"
+    )
     result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed interpreter and code
         [sys.executable, "-c", code],
-        input=f"{'<div>' * 507}<template shadowrootmode=open>x",
+        input=f"{'<div>' * count}<template shadowrootmode=open>x",
         text=True,
         capture_output=True,
         check=True,
         shell=False,
     )
-    assert result.stdout.strip() == "507"
+    assert result.stdout.strip() == f"{count} x"
+
+
+def test_shallow_declarative_shadow_root_after_depth_cap() -> None:
+    host = parse(
+        f"{'<div>' * 600}{'</div>' * 600}<section id=h><template shadowrootmode=open>x</template></section>"
+    ).find(id="h")
+    assert host is not None
+    assert host.shadow_root is not None
+    assert host.shadow_root.html == "x"
+
+
+@pytest.mark.parametrize("count", [170, 100_000])
+def test_nested_declarative_shadow_roots_serialize(count: int) -> None:
+    document = parse(f"{'<div><template shadowrootmode=open>' * count}x")
+    host = document.find("div")
+    assert host is not None
+    for _ in range(count - 1):
+        root = host.shadow_root
+        assert root is not None
+        assert root.html == "<div></div>"
+        host = root.find("div")
+        assert host is not None
+    root = host.shadow_root
+    assert root is not None
+    assert root.html == "x"
+    assert document.html == "<html><head></head><body><div></div></body></html>"
 
 
 @pytest.fixture
