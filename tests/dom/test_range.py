@@ -1664,3 +1664,21 @@ def test_live_boundary_follows_reverse_insertions_in_linear_steps(work_steps: Wo
 
     work_steps.assert_linear(build, (300, 1200))
     assert build(10)() == 20
+
+
+def test_live_split_moves_range_ending_on_parent() -> None:
+    text = Text("ab")
+    parent = Element("p", children=[text])
+    span = Range(text, 0)
+    span.set_end(parent, 1)
+    Range(text, 1).insert_node(Element("br"))
+    assert (span.start_container, span.end_container, span.end_offset) == (text, parent, 3)
+
+
+def test_range_moves_child_after_external_edit() -> None:
+    parent = Element("p", children=[Element("i")])
+    boundary = Range(parent)
+    last = Element("b")
+    parent.append(last)
+    boundary.insert_node(last)
+    assert (parent[0], boundary.end_offset) == (last, 1)
