@@ -4138,3 +4138,8 @@ def test_custom_names_opened_after_the_counts_are_built_grow_the_table() -> None
 def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     source = f"<b>{'</q>' * 100}</b></x-after>"
     assert rewrite(source, elements=[("p", _mark)]) == source
+
+
+def test_svg_annotation_xml_keeps_math_in_svg() -> None:
+    source = "<svg><annotation-xml><math><desc><noscript><img></noscript>"
+    assert rewrite(source, elements=[("noscript", _unwrap)]) == "<svg><annotation-xml><math><desc>&lt;img&gt;"
