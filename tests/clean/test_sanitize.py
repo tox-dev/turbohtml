@@ -2341,6 +2341,14 @@ def test_style_element_inside_foreign_select_root_is_not_kept(root: str, expecte
     assert sanitize_node(node, _FOREIGN_SELECT_STYLE_POLICY).inner_html == expected
 
 
+def test_sanitize_uses_the_output_context_for_foreign_children() -> None:
+    article = parse("<math><article><svg><mi><style><p>text</p>{}</style></mi></svg></article></math>").find("article")
+    assert article is not None
+    result = sanitize(article, Policy(tags=frozenset({"svg", "mi", "style"})))
+    assert "<style>" not in result
+    assert "text" in result
+
+
 def test_style_element_inside_foreign_select_is_not_kept() -> None:
     assert sanitize(_FOREIGN_SELECT_STYLE, _FOREIGN_SELECT_STYLE_POLICY) == (
         "<svg><select><foreignObject>&lt;style&gt;p{color:red}&lt;/style&gt;</foreignObject></select></svg>"
