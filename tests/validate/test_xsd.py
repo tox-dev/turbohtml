@@ -1999,6 +1999,23 @@ def test_child_declarations_outlive_a_sibling_subtree() -> None:
     ]
 
 
+def test_repeated_attribute_names_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], bool]:
+        schema = XMLSchema(_type_schema(_WIDE_ATTRIBUTES + '<xs:attribute name="x"/>' * count))
+        return partial(schema.is_valid, parse_xml(f"<r {_EMPTY_ATTRIBUTES}/>"))
+
+    work_steps.assert_linear(build, (500, 4000))
+
+
+def test_attribute_index_keeps_both_namespaces_for_one_name() -> None:
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:t"><xs:element name="r"><xs:complexType>{_WIDE_ATTRIBUTES}'
+        '<xs:attribute name="x"/><xs:attribute name="x" form="qualified"/>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t" {_EMPTY_ATTRIBUTES} x="1" t:x="2"/>').valid
+
+
 def test_attribute_name_index_is_rebuilt_for_each_element() -> None:
     # <b> reuses the buffers <a> indexed its 200 declarations in, and must not find a0 there
     narrow: Final[str] = "".join(f'<xs:attribute name="b{index}"/>' for index in range(32))
