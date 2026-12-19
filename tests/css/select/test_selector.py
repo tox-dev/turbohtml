@@ -3095,4 +3095,3 @@ def test_has_descendant_chain_reuses_subtree_results(selector: str, work_steps: 
 def test_has_descendant_chain_matches_ancestors(selector: str) -> None:
     document = parse("<div id=outer><div id=inner><figure><p></p></figure></div></div>")
     assert [node.attrs["id"] for node in document.select(selector)] == ["outer", "inner"]
-

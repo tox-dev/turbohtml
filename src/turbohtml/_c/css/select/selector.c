@@ -1190,8 +1190,8 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
         const sel_complex *complex = &alts[alt];
         int walked_from = 0; /* the compounds left of this one are tested along a walk */
         for (int index = 0; index < complex->count; index++) {
-            if (relative && index > 0 && (complex->compounds[index].combinator == ' ' ||
-                                          complex->compounds[index].combinator == '>')) {
+            if (relative && index > 0 &&
+                (complex->compounds[index].combinator == ' ' || complex->compounds[index].combinator == '>')) {
                 return 2;
             }
             if (complex->compounds[index].combinator == ' ' && (index > 0 || relative)) {
