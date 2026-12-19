@@ -552,7 +552,7 @@ static int css_url_keeps_function(const css_char *text, Py_ssize_t start, Py_ssi
     }
     for (Py_ssize_t index = start; index < end; index++) {
         css_char character = text[index];
-        if (css_is_ws(character) || character == '(') {
+        if ((character > 0 && character <= ' ') || character == 0x7F || character == '(') {
             return 1;
         }
     }
