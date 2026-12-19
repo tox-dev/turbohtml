@@ -757,8 +757,8 @@ def test_article_metadata_tracks_document_edits() -> None:
 
 
 def test_article_metadata_shared_by_siblings(work_steps: WorkSteps) -> None:
-    def articles(n: int) -> Callable[[], list[Article]]:
-        posts = parse("<article><p>hi</article>" * n).select("article")
+    def articles(count: int) -> Callable[[], list[Article]]:
+        posts = parse("<article><p>hi</article>" * count).select("article")
         return lambda: [post.article() for post in posts]
 
     work_steps.assert_linear(articles, (100, 400))
