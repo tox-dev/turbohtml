@@ -6139,3 +6139,11 @@ def test_converter_fences_indented_code(html: str) -> None:
     markdown = parse(html).to_markdown(options)
     assert "```" in markdown
     assert "<pre><code>&lt;b&gt;\n</code></pre>" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize("row", [pytest.param("|-|-", id="pipe"), pytest.param(":-|:-", id="colon")])
+def test_prose_does_not_open_a_table(row: str) -> None:
+    html = f"<ul><li><blockquote><code>a|b</code></blockquote><blockquote>{row}</blockquote></li></ul>"
+    markdown = parse_fragment(html).to_markdown()
+    assert markdown.endswith(f"\\{row}")
+    assert "<code>a|b</code>" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)

@@ -1096,8 +1096,9 @@ static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
             return;
         }
     }
-    int line_start_marker =
-        !ctx->line_has_content && (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=') && ctx->escape_prose;
+    int line_start_marker = !ctx->line_has_content &&
+                            (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=' || ch == '|' || ch == ':') &&
+                            ctx->escape_prose;
     if (escape || line_start_marker || (ctx->in_cell && ch == '|')) {
         sbuf_putc(&ctx->out, '\\');
     }
