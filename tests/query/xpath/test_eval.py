@@ -4414,6 +4414,16 @@ def test_nested_parent_predicates_reuse_verdicts() -> None:
     assert parse("<p>" * 20).xpath(expression) == []
 
 
+def test_attribute_predicate_verdicts_keep_distinct_ordinals() -> None:
+    root = Element("r", {f"p{index}": "target" if index == 1024 else "other" for index in range(1025)})
+    assert root.xpath("@*[.='target']") == ["target"]
+
+
+def test_predicate_verdicts_keep_distinct_expressions() -> None:
+    root = parse_xml('<r><a x="yes"/></r>')
+    assert root.xpath(f"//a[@x][@z{' or false()' * 510}]") == []
+
+
 def test_nested_positional_predicates_reach_operation_limit() -> None:
     expression = f"//p{'[../p' * 8}[position()=0]{']' * 8}"
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
