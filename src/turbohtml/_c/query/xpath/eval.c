@@ -1972,14 +1972,9 @@ static Py_ssize_t node_depth(struct th_node *node, Py_ssize_t *budget) {
     return depth;
 }
 
-/* The order of two children of one parent: from their positions once the evaluation has numbered that parent's
-   children, else walking forward from left until right or the end of the list. The budget the caller shares across a
-   whole sort is what keeps a long list from paying that walk for every pair. */
-static int sibling_order(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
-    Py_ssize_t left_position = known_position(caches, left);
-    if (left_position != 0) {
-        return left_position < known_position(caches, right) ? -1 : 1;
-    }
+/* The order of two children of one parent. The budget the caller shares across a whole sort keeps a long list from
+   paying the sibling walk for every pair. */
+static int sibling_order(struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
     Py_ssize_t steps = *budget;
     struct th_node *ahead = left->next_sibling;
     while (ahead != right && ahead != NULL && steps > 0) {
@@ -2057,7 +2052,7 @@ static int node_before(xp_caches **caches, struct th_node *left, struct th_node 
     if (walk_right->next_sibling == walk_left) {
         return 1;
     }
-    return sibling_order(caches, walk_left, walk_right, budget);
+    return sibling_order(walk_left, walk_right, budget);
 }
 
 /* Out of line, so the sort's own calls of node_before inline as they did. */
