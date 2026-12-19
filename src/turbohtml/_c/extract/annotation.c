@@ -90,7 +90,16 @@ PyObject *turbohtml_annotation_surface(PyObject *Py_UNUSED(module), PyObject *ar
         annotation_free_spans(items, count); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    Py_ssize_t text_len = PyUnicode_GET_LENGTH(text);
+    Py_ssize_t allowance = text_len > (PY_SSIZE_T_MAX - 1048576) / 16 ? PY_SSIZE_T_MAX : text_len * 16 + 1048576;
+    Py_ssize_t total = 0;
     for (Py_ssize_t index = 0; index < count; index++) {
+        Py_ssize_t length = items[index].end - items[index].start;
+        if (length > allowance - total) {
+            PyErr_SetString(PyExc_MemoryError, "annotation surfaces exceed text allowance");
+            goto error;
+        }
+        total += length;
         PyObject *label = items[index].label;
         PyObject *surface = PyUnicode_Substring(text, items[index].start, items[index].end);
         if (surface == NULL) { /* GCOVR_EXCL_BR_LINE: bounds are validated, so only an alloc failure makes this NULL */
