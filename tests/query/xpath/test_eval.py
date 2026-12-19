@@ -151,7 +151,7 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     assert tags(document.xpath("//b[/p]")) == ["b"]
 
 
-@pytest.mark.parametrize("count", [100, 150, 200])
+@pytest.mark.parametrize("count", [100, 150, 200, 300, 400])
 def test_fragment_predicates_index_each_tree(count: int) -> None:
     fragment = fragment_fromstring("<b></b>" * count, create_parent=True)
     assert fragment.xpath("concat(count(//b[//b]), ' ', count(//b))") == f"{count} {count}"
