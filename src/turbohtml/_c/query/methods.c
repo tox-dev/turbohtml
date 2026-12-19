@@ -197,9 +197,6 @@ PyObject *turbohtml_register_xpath_depth_error(PyObject *module, PyObject *type)
     Py_RETURN_NONE;
 }
 
-#define QUERY_MEMO_LIMIT ((size_t)1 << 21)
-#define QUERY_WORK_ALLOWANCE(tree) (((size_t)1 << 23) + (size_t)th_tree_node_count(tree) * 64)
-
 static int append_selected(PyObject *out, module_state *state, PyObject *handle, th_node *origin,
                            sel_compiled *compiled, Py_ssize_t limit, const sel_simple *single) {
     int error = 0;

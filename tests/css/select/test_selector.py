@@ -3134,6 +3134,16 @@ def test_element_closest_bounds_repeated_has_checks(
         document.select("div")[-1].closest(selector)
 
 
+@pytest.mark.parametrize("method", ["matches", "select"])
+def test_selector_bounds_repeated_sibling_checks(method: Literal["matches", "select"]) -> None:
+    count = 3000
+    document = parse_xml("<r><div/>" + "<span/>" * count + "</r>")
+    selector = "div" + ":has(~ span:last-child)" * count + ":has(~ absent)"
+    call = document.select("div")[0].matches if method == "matches" else document.select
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        call(selector)
+
+
 @pytest.mark.parametrize(
     ("selector", "expected"),
     [
