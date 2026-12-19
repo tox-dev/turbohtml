@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
+from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -154,6 +155,19 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
 def test_fragment_predicates_index_each_tree(count: int) -> None:
     fragment = etree.fragment_fromstring("<b></b>" * count, create_parent=True)
     assert fragment.xpath("concat(count(//b[//b]), ' ', count(//b))") == f"{count} {count}"
+
+
+def test_many_indexed_xpath_steps_do_not_scan_prior_steps() -> None:
+    document = parse("<p>" * 500)
+    split = "//p[" + " or ".join(["descendant::q"] * 100) + "]"
+    joined = "//p[" + " or ".join(["descendant::q"] * 2000) + "]"
+    start = process_time()
+    for _ in range(20):
+        assert document.xpath(split) == []
+    split_time = process_time() - start
+    start = process_time()
+    assert document.xpath(joined) == []
+    assert process_time() - start < split_time * 5
 
 
 @pytest.mark.parametrize(
