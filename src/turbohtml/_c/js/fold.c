@@ -996,6 +996,9 @@ static TH_NOINLINE int fold_boolean_branch(F *folder, int32_t idx, int32_t depth
    only rewrites that keep test's single evaluation and order are applied. */
 static void fold_conditional(F *folder, int32_t idx, int32_t depth) {
     jm_program *prog = folder->prog;
+    if (folder->deepest >= prog->rewrite_limit) {
+        return;
+    }
     int32_t test = prog->nodes[idx].a;
     int32_t cons = prog->nodes[idx].b;
     int32_t alt = prog->nodes[idx].c;
@@ -1318,6 +1321,9 @@ static void fold_guard_jump(F *folder, int32_t first, int jump_kind) {
         }
         if (!movable) {
             continue;
+        }
+        if (folder->deepest >= prog->rewrite_limit) { /* GCOVR_EXCL_BR_LINE: the parser caps the input tree */
+            return;                                   /* GCOVR_EXCL_LINE */
         }
         int32_t block = jm_node_new(prog, JN_BLOCK);
         if (block < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
@@ -2111,9 +2117,9 @@ static void walk(F *folder, int32_t idx, int32_t depth) {
     if (idx < 0) {
         return;
     }
-    if (TH_FRAME_ADDRESS() < folder->prog->stack_floor) {
-        folder->prog->failed = 2;
-        return;
+    if (TH_FRAME_ADDRESS() < folder->prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: final stack safety net */
+        folder->prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                           /* GCOVR_EXCL_LINE */
     }
     note_depth(folder, depth);
     jm_node *node = &folder->prog->nodes[idx];
@@ -2301,6 +2307,9 @@ static void walk(F *folder, int32_t idx, int32_t depth) {
             if (guard >= 0 && folder->prog->nodes[guard].kind == JN_IF && folder->prog->nodes[guard].c < 0) {
                 int32_t then = branch_stmt(folder, folder->prog->nodes[guard].b);
                 if (then >= 0 && folder->prog->nodes[then].kind == JN_BREAK && folder->prog->nodes[then].str == NULL) {
+                    if (folder->deepest >= folder->prog->rewrite_limit) { /* GCOVR_EXCL_BR_LINE: input cap */
+                        return;                                           /* GCOVR_EXCL_LINE */
+                    }
                     int32_t negated = negate_for_test(folder, folder->prog->nodes[guard].a);
                     if (negated >= 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path keeps the if */
                         node = &folder->prog->nodes[idx];

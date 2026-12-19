@@ -566,10 +566,10 @@ static TH_FORCEINLINE void walk(M *mangler, int32_t idx, int32_t scope, int bind
     if (idx < 0) {
         return;
     }
-    if (TH_FRAME_ADDRESS() < mangler->prog->stack_floor) {
-        mangler->failed = 1;
-        mangler->prog->failed = 2;
-        return;
+    if (TH_FRAME_ADDRESS() < mangler->prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: final stack safety net */
+        mangler->failed = 1;                               /* GCOVR_EXCL_LINE */
+        mangler->prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                            /* GCOVR_EXCL_LINE */
     }
     if (++mangler->depth > mangler->deepest) {
         mangler->deepest = mangler->depth;
@@ -2067,9 +2067,9 @@ static int32_t hoist_call(jm_program *prog, int32_t idx, int *changed) {
 }
 
 static void collapse_walk(jm_program *prog, int32_t idx, int *changed) {
-    if (TH_FRAME_ADDRESS() < prog->stack_floor) {
-        prog->failed = 2;
-        return;
+    if (TH_FRAME_ADDRESS() < prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: final stack safety net */
+        prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                   /* GCOVR_EXCL_LINE */
     }
     if (idx < 0) {
         return;

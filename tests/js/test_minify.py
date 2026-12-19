@@ -529,15 +529,14 @@ threading.stack_size(512 * 1024)
 source = "x=" + "new `${" * 280 + "1" + "}`(1)++?1:y=>{}=3,1" * 280
 with ThreadPoolExecutor(max_workers=1) as pool:
     try:
-        print(len(pool.submit(minify_js, source).result()))
+        print(len(pool.submit(minify_js, source).result()) < len(source))
     except ValueError as error:
-        print(error)
+        print(str(error).startswith("nested too deeply"))
 """
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed interpreter and code
         [sys.executable, "-c", code], capture_output=True, text=True, check=False
     )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().isdigit() or "nested too deeply" in result.stdout
+    assert (result.returncode, result.stdout.strip()) == (0, "True"), result.stderr
 
 
 def test_minify_js_nested_conditional_rewrites_raise_value_error() -> None:
@@ -551,15 +550,32 @@ source += ("}?" + "t=" * assignments + "1:" + "t=" * assignments + "2") * count
 source += ";function z(){function a0(){}"
 source += "".join(f"function a{i}(){{a{i - 1}()}}" for i in range(1, 12)) + "}"
 try:
-    print(len(minify_js(source)))
+    print(len(minify_js(source)) < len(source))
 except ValueError as error:
-    print(error)
+    print(str(error).startswith("nested too deeply"))
 """
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed interpreter and code
         [sys.executable, "-c", code], capture_output=True, text=True, check=False
     )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().isdigit() or "nested too deeply" in result.stdout
+    assert (result.returncode, result.stdout.strip()) == (0, "True"), result.stderr
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(f"a{'.b' * 998}=1", id="assignment"),
+        pytest.param(f"a{'.b' * 998},1", id="sequence"),
+        pytest.param(f"new a{'.b' * 998}()", id="constructor"),
+    ],
+)
+def test_minify_js_counts_wrappers_after_deep_operands(source: str) -> None:
+    with pytest.raises(ValueError, match="nested too deeply"):
+        minify_js(source)
+
+
+def test_minify_js_rejects_unclosed_constructor_arguments() -> None:
+    with pytest.raises(ValueError, match=r"expected \) at offset 6"):
+        minify_js("new a(")
 
 
 def test_minify_js_rejects_unknown_on_error() -> None:
