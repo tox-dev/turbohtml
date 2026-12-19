@@ -2991,6 +2991,12 @@ def start(target, size):
             "call = lambda: document.select(selector)\n",
             id="summed-over-nesting",
         ),
+        pytest.param(
+            'selector = "p:not(:scope+p~b):has(~" * 68 + "p:has(~p:has(~b" + ")" * 70\n'
+            'document = parse("<p>" * 200)\n'
+            "call = lambda: document.select(selector)\n",
+            id="nested-has-sibling-sweep",
+        ),
     ],
 )
 def test_long_selector_chain_raises_recursion_error_on_a_small_stack(setup: str) -> None:
