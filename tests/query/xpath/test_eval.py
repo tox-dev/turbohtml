@@ -4473,3 +4473,63 @@ def test_xpath_first_step_existence(expression: str, *, expected: bool) -> None:
 def test_attribute_owned_axis_in_boolean_path(axis: str, *, expected: bool) -> None:
     document = parse_xml('<r><b/><a x="x"><c/></a><b/></r>')
     assert document.xpath(f"boolean(/r/a/@x/{axis})") is expected
+
+
+@pytest.mark.parametrize("axis", ["following", "preceding", "following-sibling", "preceding-sibling"])
+def test_multi_context_existence_shares_unmatched_axes(axis: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        document = parse_xml(f"<r>{'<i/>' * size}</r>")
+        return partial(document.xpath, f"boolean($nodes/{axis}::table)", nodes=document.select("i"))
+
+    assert build(200)() is False
+    work_steps.assert_linear(build, (200, 800))
+
+
+def test_multi_context_existence_stops_after_first_match(work_steps: WorkSteps) -> None:
+    document = parse_xml(f"<r><i/><table/>{'<i/>' * 800}</r>")
+    nodes = document.select("i")
+    linked = partial(document.xpath, "boolean($nodes/following-sibling::table)", nodes=nodes)
+    document_wide = partial(document.xpath, "boolean($nodes/following::table)", nodes=nodes)
+    assert linked() is True
+    assert document_wide() is True
+    work_steps.assert_within(linked, document_wide, factor=1.5)
+
+
+def test_relative_axis_path_with_multiple_remainder_steps() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    assert context.xpath("boolean(preceding-sibling::a/following-sibling::b/ancestor::r)") is True
+
+
+@pytest.mark.parametrize("expression", ["boolean(/r/a | /r/b)", "boolean(/r/missing | /r/b)"])
+def test_union_boolean_checks_operands(expression: str) -> None:
+    assert parse_xml("<r><a/><b/></r>").xpath(expression) is True
+
+
+def test_relative_axis_remainder_reports_undefined_prefix() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="undefined namespace prefix"):
+        context.xpath("boolean(preceding-sibling::a/following-sibling::x:b)")
+
+
+def test_relative_axis_remainder_propagates_predicate_error() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="unbound"):
+        context.xpath("boolean(preceding-sibling::a/following-sibling::b[$missing])")
+
+
+def test_relative_axis_remainder_has_depth_limit() -> None:
+    context = parse_xml("<r><a/><b/></r>").select("b")[0]
+    expression = "/".join(["ancestor-or-self::node()"] * 70)
+    with pytest.raises(XPathDepthError, match="nested too deeply"):
+        context.xpath(f"boolean({expression})")
+
+
+def test_union_boolean_rejects_scalar_operand() -> None:
+    with pytest.raises(TypeError, match="union of non-node-sets"):
+        parse_xml("<r><a/></r>").xpath("boolean(1 | /r/a)")
+
+
+@pytest.mark.parametrize("axis", ["preceding", "following", "preceding-sibling", "following-sibling"])
+def test_relative_axis_path_rest_axis(axis: str) -> None:
+    context = parse_xml("<r><a/><b/><c/><d/></r>").select("d")[0]
+    assert context.xpath(f"boolean(preceding-sibling::c/{axis}::*)") is True

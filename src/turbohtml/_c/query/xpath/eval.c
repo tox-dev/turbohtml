@@ -4141,7 +4141,7 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
     /* Mark covered contexts during the subtree walk: checking ancestry per context is quadratic on deep trees. */
     int skip_nested = overlap && (step->axis == AX_DESCENDANT || step->axis == AX_DESCENDANT_OR_SELF);
     Py_ssize_t covered = 0;
-    if (match->first && !skip_nested) { /* nested contexts keep the one walk that covers them all */
+    if (match->first && !overlap) { /* nested contexts keep the one walk that covers them all */
         return eval_first_step(step, match, ctx, current, following);
     }
     if (overlap && (step->axis == AX_FOLLOWING || step->axis == AX_PRECEDING)) {
@@ -4190,6 +4190,9 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
             if (rc < 0) {
                 return rc;
             }
+        }
+        if (match->first && following->len > 0) {
+            break;
         }
     }
     return 0;
