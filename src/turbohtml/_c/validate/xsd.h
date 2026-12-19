@@ -590,6 +590,20 @@ static th_node **xsd_wild_claims(th_schema *schema, size_t count) {
     return schema->wild_claims;
 }
 
+/* Positions also in the preceding round have already contributed their successors to the result. */
+static void posset_remove_overlap(posset *current, const posset *previous) {
+    Py_ssize_t kept = 0;
+    for (Py_ssize_t i = 0; i < current->count; i++) {
+        const Py_ssize_t pos = current->items[i];
+        if (previous->member[pos]) {
+            current->member[pos] = 0;
+        } else {
+            current->items[kept++] = pos;
+        }
+    }
+    current->count = kept;
+}
+
 static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
                              posset *out) {
     posset_clear(out);
@@ -622,6 +636,9 @@ static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle
             next = spare;
             if (count + 1 == min) {
                 posset_copy(out, &cur);
+                if (min != max) {
+                    posset_remove_overlap(&cur, &next);
+                }
             }
         } else {
             posset_clear(&cur);
