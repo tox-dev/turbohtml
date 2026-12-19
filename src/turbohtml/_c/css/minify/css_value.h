@@ -479,7 +479,7 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
         return 0;                              /* GCOVR_EXCL_LINE: tokenizer invariant */
     }
     for (Py_ssize_t index = mantissa + 1; index < len && exponent < 16; index++) {
-        if (pool->data[off + index] < '0' || pool->data[off + index] > '9') {
+        if (pool->data[off + index] < '0') {
             return 0;
         }
         exponent = exponent * 10 + (pool->data[off + index] - '0');

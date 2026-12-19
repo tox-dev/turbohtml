@@ -3546,6 +3546,7 @@ def test_minify_css_comment_after_dropped_universal() -> None:
         pytest.param(f"{'1' * 131}E99", id="uppercase"),
         pytest.param(f"{'1' * 131}e99999999999999999999", id="long-exponent"),
         pytest.param("1e99999999999999999999", id="short-mantissa-long-exponent"),
+        pytest.param("1e-9", id="negative-exponent"),
     ],
 )
 def test_minify_css_millisecond_count_with_unconvertible_exponent(number: str) -> None:
