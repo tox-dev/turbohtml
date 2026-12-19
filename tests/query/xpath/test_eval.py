@@ -4407,3 +4407,12 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:
+    article = parse("<article>Sale<section><table><tr><th>Price</table></section></article>").select_one("article")
+    assert article is not None
+    text = article.children[0]
+    text.extract()
+    query = "matches(., '^Sale') and $article//section[.//table[.//tr[th[. = 'Price']]]]"
+    assert text.xpath(query, article=article) is True
