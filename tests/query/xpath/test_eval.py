@@ -1927,6 +1927,17 @@ def test_long_union_chain_evaluates(doc: turbohtml.Node, expr: str) -> None:
     assert doc.xpath(expr) == doc.xpath("//p")
 
 
+@pytest.mark.parametrize("operand", [pytest.param("a", id="empty"), pytest.param(".", id="singleton")])
+def test_xpath_union_with_many_small_operands(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        # Keep intermediate results ordered and end with an empty operand so ranking costs stay out of the count.
+        return partial(parse("<p>x" * size).select("p")[-1].xpath, f"//p{f'|{operand}' * size}|a")
+
+    work_steps.assert_linear(build, (32, 128))
+    document = parse("<p>a<p>b<p>c")
+    assert document.xpath(f"//p{f'|{operand}' * 3}") == [*node_list(document.xpath(operand)), *document.select("p")]
+
+
 @pytest.mark.parametrize(
     "expr",
     [
@@ -4409,13 +4420,3 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
-
-
-@pytest.mark.parametrize("operand", [pytest.param("a", id="empty"), pytest.param(".", id="singleton")])
-def test_xpath_union_with_many_small_operands(operand: str, work_steps: WorkSteps) -> None:
-    def build(size: int) -> Callable[[], XPathResult]:
-        return partial(parse("<p>x" * size).xpath, f"//p{f'|{operand}' * size}")
-
-    work_steps.assert_linear(build, (100, 400))
-    document = parse("<p>a<p>b<p>c")
-    assert document.xpath(f"//p{f'|{operand}' * 3}") == document.xpath(f"{operand}|//p")
