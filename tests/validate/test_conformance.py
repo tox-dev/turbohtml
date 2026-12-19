@@ -23,9 +23,20 @@ def test_conformance_clean_document_is_valid() -> None:
 
 
 def test_conformance_checks_reopened_formatting_once() -> None:
-    report = check_html(body("<p><font align id=x>" + "<p>x" * 100))
+    obsolete = (
+        "align bgcolor background bordercolor cellpadding cellspacing valign hspace vspace nowrap clear compact noshade"
+    )
+    fonts = "".join(f"<font {obsolete} role=x id=a n={index}>" for index in range(16))
+    report = check_html("<p>" + fonts + "<p>1" * 2_000)
     assert report.valid is False
-    assert len(report.messages) < 10
+    assert len(report.messages) < 400
+
+
+def test_duplicate_id_message_quotes_at_most_eighty_characters() -> None:
+    report = check_html('<p id="' + "x" * 1_000 + '"></p><p id="' + "x" * 1_000 + '"></p>')
+    message = next(message for message in report.messages if message.code == "duplicate-id")
+    assert "x" * 80 in message.message
+    assert "x" * 81 not in message.message
 
 
 def test_conformance_report_is_truthy_when_valid() -> None:
