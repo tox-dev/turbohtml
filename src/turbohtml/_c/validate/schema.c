@@ -1199,8 +1199,9 @@ static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py
                       int qualified) {
     if (vec->len == vec->cap) {
         size_t cap, bytes;
-        if (!th_grow_cap((size_t)vec->len + 1, (size_t)vec->cap, TH_INITIAL_CAPACITY(8), sizeof(named_node), &cap,
-                         &bytes)) {    /* GCOVR_EXCL_BR_LINE: size overflow */
+        const int fits = th_grow_cap((size_t)vec->len + 1, (size_t)vec->cap, TH_INITIAL_CAPACITY(8), sizeof(named_node),
+                                     &cap, &bytes);
+        if (!fits) {                   /* GCOVR_EXCL_BR_LINE: size overflow */
             schema->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
             return -1;                 /* GCOVR_EXCL_LINE */
         }

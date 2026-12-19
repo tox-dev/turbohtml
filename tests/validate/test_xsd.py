@@ -6454,11 +6454,15 @@ def test_union_charges_member_checks(facet_schema: Callable[[str], XMLSchema], m
         facet_schema(f'{declarations}<xs:simpleType name="u"><xs:union memberTypes="{names}"/></xs:simpleType>')
 
 
-def test_nested_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
+@pytest.mark.parametrize(
+    ("minimum", "document"),
+    [pytest.param("0", "<r/>", id="nullable"), pytest.param("1", f"<r>{'<x/>' * 20}</r>", id="required")],
+)
+def test_nested_repeats_scale_linearly(work_steps: WorkSteps, minimum: str, document: str) -> None:
     def build(depth: int) -> Callable[[], bool]:
         opening = '<xs:sequence maxOccurs="unbounded">'
-        model = f'{opening * depth}<xs:element name="x" minOccurs="0"/>{"</xs:sequence>" * depth}'
-        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml("<r/>"))
+        model = f'{opening * depth}<xs:element name="x" minOccurs="{minimum}"/>{"</xs:sequence>" * depth}'
+        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml(document))
 
     work_steps.assert_linear(build, (5, 15))
     assert build(20)()
