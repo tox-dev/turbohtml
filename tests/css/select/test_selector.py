@@ -3070,6 +3070,6 @@ def _long_values_nested(groups: int) -> Document:
 
 
 def test_matches_bounds_repeated_scoped_sibling_walks() -> None:
-    node = parse_xml(f"<r>{'<li/>' * 5000}</r>").select("li")[0]
+    node = parse_xml(f"<r>{'<li/>' * 50000}</r>").select("li")[0]
     with pytest.raises(ValueError, match="selector query exceeds walk allowance"):
-        node.matches(f"li{':has(~ li:nth-child(4999 of :scope ~ li))' * 1200}")
+        node.matches(f"li{':has(~ li:nth-child(49999 of :scope ~ li))' * 1200}")
