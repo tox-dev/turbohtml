@@ -439,11 +439,13 @@ static PyObject *grid_to_records(const table_grid *grid) {
         return NULL;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     PyObject *seen = PyDict_New();
-    int failed = seen == NULL;
+    if (seen == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        PyMem_Free(headers); /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(result);   /* GCOVR_EXCL_LINE: allocation-failure path */
+        return NULL;         /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    int failed = 0;
     for (Py_ssize_t col = 0; col < width; col++) {
-        if (failed) {
-            break;
-        }
         headers[col] = cell_to_str(&grid->rows[0], col);
         if (headers[col] == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             failed = 1;             /* GCOVR_EXCL_LINE: allocation-failure path */
