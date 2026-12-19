@@ -5794,18 +5794,17 @@ static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
         return 0;
     }
     case XN_VAR: {
-        const xp_binding *binding = ctx->vars == NULL ? NULL : ctx->vars->items;
-        const xp_binding *end = ctx->vars == NULL ? NULL : binding + ctx->vars->len;
-        while (binding != end && (binding->name_len != expr->str_len ||
-                                  memcmp(binding->name, expr->str, (size_t)expr->str_len * sizeof(Py_UCS4)) != 0)) {
-            binding++;
+        for (Py_ssize_t index = ctx->vars == NULL ? 0 : ctx->vars->len; index > 0; index--) {
+            TH_WORK_STEP();
+            const xp_binding *binding = &ctx->vars->items[index - 1];
+            if (binding->name_len == expr->str_len &&
+                memcmp(binding->name, expr->str, (size_t)expr->str_len * sizeof(Py_UCS4)) == 0) {
+                ctx->root->mixed |= binding->value.kind == XP_NODESET;
+                return copy_result(ctx, &binding->value, out);
+            }
         }
-        if (binding == end) {
-            *ctx->feature = "a reference to an unbound variable";
-            return -3;
-        }
-        ctx->root->mixed |= binding->value.kind == XP_NODESET; /* the caller's nodes, under any root */
-        return copy_result(ctx, &binding->value, out);
+        *ctx->feature = "a reference to an unbound variable";
+        return -3;
     }
     case XN_PATH: {
         xp_nodeset ns = {0};

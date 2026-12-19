@@ -10055,3 +10055,15 @@ def test_default_namespace_lookup_does_not_rescan_sheet(work_steps: WorkSteps) -
     source = parse_xml(f"<r>{'<a/>' * 100}</r>")
     assert convert(source) == "<b/>" * 100
     work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body, method="xml")), source), factor=2)
+
+
+def test_variable_read_cost_is_independent_of_unused_globals(work_steps: WorkSteps) -> None:
+    unused = "".join(f'<xsl:variable name="v{index}"/>' for index in range(500))
+    body = (
+        '<xsl:variable name="u" select="1"/><xsl:template match="/">'
+        '<xsl:for-each select="//b"><xsl:value-of select="$u"/></xsl:for-each></xsl:template>'
+    )
+    convert = Transform(_sheet(f"{unused}{body}"))
+    source = parse_xml(f"<r>{'<b/>' * 1000}</r>")
+    assert convert(source) == "1" * 1000
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)

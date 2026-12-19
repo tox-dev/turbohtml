@@ -117,6 +117,7 @@ typedef struct {
     const Py_UCS4 *name;
     Py_ssize_t name_len;
     xp_result value;
+    struct th_node *rtf; /* XSLT result tree fragment owned by the output tree */
 } xp_binding;
 
 typedef struct {
