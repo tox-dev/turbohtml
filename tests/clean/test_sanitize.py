@@ -137,6 +137,38 @@ def test_nested_escapes_move_text_once(work_steps: WorkSteps) -> None:
     assert sanitize_report(markup(64)) == (escape(markup(64)), [Removed("section", None)] * 64)
 
 
+@pytest.mark.parametrize(
+    "prefix", [pytest.param("xlink", id="standard"), pytest.param("y", id="short"), pytest.param("xl", id="alias")]
+)
+def test_xml_xlink_href_uses_namespace_binding(prefix: str) -> None:
+    policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
+    source = f'<svg xmlns:{prefix}="http://www.w3.org/1999/xlink"><a {prefix}:href="javascript:x">x</a></svg>'
+    result = sanitize(source, policy)
+    assert "<a>x</a>" in result
+    assert "javascript:" not in result
+
+
+@pytest.mark.parametrize(
+    ("binding", "expected"),
+    [
+        pytest.param("", "<a>x</a>", id="unbound"),
+        pytest.param(' xmlns:y="urn:test"', '<a xmlns:y="urn:test" y:href="custom:id">x</a>', id="other"),
+    ],
+)
+def test_xml_href_requires_a_bound_prefix(binding: str, expected: str) -> None:
+    policy = Policy(tags=frozenset({"a"}), attributes={"*": frozenset({"*"})}, xml=True)
+    assert sanitize(f'<a{binding} y:href="custom:id">x</a>', policy) == expected
+
+
+def test_xml_namespace_shadowing_does_not_apply_xlink_rules() -> None:
+    policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
+    source = (
+        '<svg xmlns:y="http://www.w3.org/1999/xlink"><a id="short" data-id="1" xmlns:t="urn:t" '
+        'xmlns:y="http://www.w3.org/1999/other" y:href="custom:id">x</a></svg>'
+    )
+    assert 'y:href="custom:id"' in sanitize(source, policy)
+
+
 def test_nested_escapes_keep_final_heading_balance() -> None:
     sections: Final[str] = f"{'<section>' * 33}y{'</section>' * 33}"
     policy: Final[Policy] = Policy(tags=frozenset({"h1", "h2"}), transform_tags={"div": "h1", "span": "h2"})

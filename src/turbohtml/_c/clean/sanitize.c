@@ -333,6 +333,34 @@ static PyObject *xml_view_str(PyObject *text) {
     return result;
 }
 
+static const th_node_attr *namespace_binding(sanitizer *s, const th_node *element, const char *prefix,
+                                             Py_ssize_t prefix_len) {
+    for (const th_node *node = element; node != NULL; node = node->parent) {
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            const th_node_attr *attr = &node->attrs[index];
+            Py_ssize_t len;
+            const char *name = th_attr_name(s->tree, attr->name_atom, &len);
+            if (len == prefix_len + 6 && memcmp(name, "xmlns:", 6) == 0 &&
+                memcmp(name + 6, prefix, (size_t)prefix_len) == 0) {
+                return attr;
+            }
+        }
+    }
+    return NULL;
+}
+
+static int namespace_matches(const th_node_attr *binding, const char *uri) {
+    if (binding == NULL || binding->value_len != (Py_ssize_t)strlen(uri)) {
+        return 0;
+    }
+    for (Py_ssize_t index = 0; index < binding->value_len; index++) {
+        if (binding->value[index] != (Py_UCS4)uri[index]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int is_url_attr(const char *name, Py_ssize_t len) {
     switch (len) {
     case 3:
@@ -2237,13 +2265,17 @@ static enum attribute_safety_result apply_attribute_safety_at(sanitizer *s, th_n
         drop = !keep;
     }
     int url_disallowed = 0;
-    int bearing = drop ? 0 : url_bearing(s, element, tag, custom, name, name_len);
+    int xlink = s->xml && name_len > 5 && memcmp(name + name_len - 5, ":href", 5) == 0 &&
+                namespace_matches(namespace_binding(s, element, name, name_len - 5), "http://www.w3.org/1999/xlink");
+    const char *url_name = xlink ? "href" : name;
+    Py_ssize_t url_len = xlink ? 4 : name_len;
+    int bearing = drop ? 0 : url_bearing(s, element, tag, custom, url_name, url_len);
     if (bearing < 0) {
         return ATTRIBUTE_SAFETY_ERROR;
     }
     if (bearing) {
         int bleach = s->bleach_url_policy && !isolate; /* GCOVR_EXCL_BR_LINE: migration does not rewrite attributes */
-        int keep = url_value_allowed(s, element, attr, name, name_len, bleach);
+        int keep = url_value_allowed(s, element, attr, url_name, url_len, bleach);
         if (keep < 0) {                    /* GCOVR_EXCL_BR_LINE: url_value_allowed only fails on allocation failure */
             return ATTRIBUTE_SAFETY_ERROR; /* GCOVR_EXCL_LINE: allocation-failure path */
         }
