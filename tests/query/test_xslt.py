@@ -1251,6 +1251,17 @@ def test_transform_number_attribute_context(number: str, expected: str) -> None:
     assert _run('<doc lang="en" dir="ltr"/>', body) == expected
 
 
+@pytest.mark.parametrize("root", ["volume", "xml:volume"])
+def test_transform_number_from_starts_index_before_current_node(root: str) -> None:
+    source = f"<{root}><chapter><figure/><figure/></chapter><appendix><figure/></appendix></{root}>"
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//appendix/figure">'
+        '<xsl:number level="any" from="book/appendix"/>'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run(source, body) == "3"
+
+
 @pytest.mark.parametrize(
     ("match", "use", "wanted", "source", "expected"),
     [
