@@ -4083,9 +4083,9 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
         return -1;                                                  /* GCOVR_EXCL_LINE */
     }
     xp_caches *caches = caches_get(ctx->caches);
-    if (caches == NULL) {
-        PyErr_NoMemory();
-        return -1;
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
     }
     xp_overlap state = {.prog = prog,
                         .step = step,
