@@ -2423,8 +2423,8 @@ static int sel_is_disabled(th_node *node, sel_memo *memo) {
     if (node->atom == TH_TAG_OPTGROUP || node->atom == TH_TAG_FIELDSET) {
         return 0; /* an optgroup/fieldset is disabled only by its own attribute */
     }
-    if (memo == NULL) {
-        memo = &sel_single_test_memo;
+    if (memo == NULL) {               /* GCOVR_EXCL_BR_LINE: current matcher drivers pass a legend table */
+        memo = &sel_single_test_memo; /* GCOVR_EXCL_LINE: retain a fallback for later drivers */
     }
     return sel_fieldset_disables(node, memo);
 }
