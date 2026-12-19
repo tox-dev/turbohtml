@@ -1,0 +1,1 @@
+XPath predicates now reuse overlapping axis walks and bound positional value reads.
