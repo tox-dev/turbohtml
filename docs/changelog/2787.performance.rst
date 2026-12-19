@@ -1,0 +1,1 @@
+Avoid retrying child positions when repeated XSD particles can match empty content.

@@ -6455,3 +6455,28 @@ def test_union_charges_member_checks(facet_schema: Callable[[str], XMLSchema], m
     names = " ".join([members] * count)
     with pytest.raises(ValueError, match="more than 1000 union member checks"):
         facet_schema(f'{declarations}<xs:simpleType name="u"><xs:union memberTypes="{names}"/></xs:simpleType>')
+
+
+def test_nested_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], bool]:
+        opening = '<xs:sequence maxOccurs="unbounded">'
+        model = f'{opening * depth}<xs:element name="x" minOccurs="0"/>{"</xs:sequence>" * depth}'
+        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml("<r/>"))
+
+    work_steps.assert_linear(build, (5, 15))
+    assert build(20)()
+
+
+def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence minOccurs="1000" maxOccurs="1000"><xs:element name="x" minOccurs="0"/></xs:sequence>'
+        )
+    )
+
+    def build(count: int) -> Callable[[], bool]:
+        return partial(schema.is_valid, parse_xml(f"<r>{'<x/>' * count}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+    assert build(1000)()
+    assert not build(1001)()
