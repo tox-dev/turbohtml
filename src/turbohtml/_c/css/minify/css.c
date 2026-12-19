@@ -53,10 +53,10 @@ typedef ptrdiff_t Py_ssize_t;
 
 static int css_spell_eof(const css_token *last, const css_char *view, Py_ssize_t length, css_buf *spelled);
 static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssize_t length, css_buf *spelled);
-static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline,
-                                    int pass, Py_ssize_t *out_len);
-static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
-                                 int pass, Py_ssize_t *out_len);
+static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline, int pass,
+                                    Py_ssize_t *out_len);
+static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline, int pass,
+                                 Py_ssize_t *out_len);
 static int css_spells_style_end(const css_char *text, Py_ssize_t len);
 
 /* The allocator-agnostic core: minify a code-point view into a freshly allocated buffer (free with css_free). The
@@ -95,8 +95,8 @@ static void css_lead_bangs(token_vec *tokens, css_buf *out) {
     }
 }
 
-static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
-                                 int pass, Py_ssize_t *out_len) {
+static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline, int pass,
+                                 Py_ssize_t *out_len) {
     /* one flag for the whole call: every buffer and vector below points at it, so a failed allocation anywhere,
        including one whose buffer the caller then drops, fails the call */
     int oom = 0;
@@ -222,8 +222,8 @@ static int css_spell_eof(const css_token *last, const css_char *view, Py_ssize_t
     return 1;
 }
 
-static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline,
-                                    int pass, Py_ssize_t *out_len) {
+static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline, int pass,
+                                    Py_ssize_t *out_len) {
     css_token_vec_free(tokens);
     if (*spelled->oom) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         cbuf_free(spelled); /* GCOVR_EXCL_LINE */

@@ -3552,7 +3552,6 @@ def test_minify_css_escaped_url_name(name: str) -> None:
     assert minify_css(f"a{{b:{name}(foo)}}") == "a{b:url(foo)}"
 
 
-
 # A rewrite that a calc() or color fold enables applies in the same call: the color fold reads the folded arguments,
 # the shorthand handlers see a folded hex, number or dimension as such, and a comment (no token, CSS Syntax 3 §4.3.2)
 # does not hide a legacy pseudo-element.
