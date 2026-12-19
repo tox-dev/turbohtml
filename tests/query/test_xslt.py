@@ -7846,6 +7846,7 @@ def prefix_transform() -> Callable[[str, str], Transform]:
         pytest.param("1.1", "1", "1.2.3", id="explicit-period"),
         pytest.param("(A-1)", "(A)", "(A-2-3)", id="explicit-hyphen"),
         pytest.param("1:1/1", "1", "1:2/3", id="two-separators"),
+        pytest.param(f"{'1.' * 32}1", "1", "1.2.3", id="more-than-32-tokens"),
     ],
 )
 def test_number_separator(
@@ -8131,6 +8132,14 @@ def test_transform_compile_rejects_invalid_import(tmp_path: Path) -> None:
     stylesheet = _stylesheet('<xsl:import href="imported.xsl"/>')
 
     with pytest.raises(ValueError, match="value-of select"):
+        Transform(stylesheet, base_url=str(tmp_path / "main.xsl"), import_root=tmp_path)
+
+
+def test_transform_import_symlink_loop_is_confined(tmp_path: Path) -> None:
+    (tmp_path / "loop.xsl").symlink_to("loop.xsl")
+    stylesheet = _stylesheet('<xsl:import href="loop.xsl"/>')
+
+    with pytest.raises(ValueError, match="escapes import_root"):
         Transform(stylesheet, base_url=str(tmp_path / "main.xsl"), import_root=tmp_path)
 
 

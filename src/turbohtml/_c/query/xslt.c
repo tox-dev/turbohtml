@@ -4626,10 +4626,29 @@ static int format_one_number(xb *out, const Py_UCS4 *token, Py_ssize_t token_len
    single decimal token. */
 static int format_multi(xb *out, const Py_UCS4 *format, Py_ssize_t format_len, const long *values, Py_ssize_t nvalues,
                         const Py_UCS4 *gsep, Py_ssize_t gsep_len, long gsize) {
-    Py_ssize_t tok_start[32];
-    Py_ssize_t tok_len[32];
-    Py_ssize_t sep_start[33];
-    Py_ssize_t sep_len[33];
+    Py_ssize_t tok_start_stack[32], tok_len_stack[32], sep_start_stack[33], sep_len_stack[33];
+    Py_ssize_t *tok_start = tok_start_stack, *tok_len = tok_len_stack;
+    Py_ssize_t *sep_start = sep_start_stack, *sep_len = sep_len_stack;
+    Py_ssize_t count = 0;
+    for (Py_ssize_t index = 0; index < format_len; index++) {
+        if (alnum_cp(format[index]) && (index == 0 || !alnum_cp(format[index - 1]))) {
+            count++;
+        }
+    }
+    Py_ssize_t *storage = NULL;
+    if (count > 32) {
+        if ((size_t)count + 1 > SIZE_MAX / (4 * sizeof(*storage))) { /* GCOVR_EXCL_BR_LINE: impossible-size picture */
+            return -1;                                               /* GCOVR_EXCL_LINE */
+        }
+        storage = PyMem_Malloc(((size_t)count + 1) * 4 * sizeof(*storage));
+        if (storage == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;         /* GCOVR_EXCL_LINE */
+        }
+        tok_start = storage;
+        tok_len = storage + count;
+        sep_start = storage + 2 * count;
+        sep_len = storage + 3 * count + 1;
+    }
     Py_ssize_t pos = 0;
     Py_ssize_t run = pos;
     while (pos < format_len && !alnum_cp(format[pos])) {
@@ -4639,10 +4658,6 @@ static int format_multi(xb *out, const Py_UCS4 *format, Py_ssize_t format_len, c
     sep_len[0] = pos - run;
     Py_ssize_t ntok = 0;
     while (pos < format_len) {
-        /* A format with more tokens than the fixed arrays hold cannot arise from a real picture. */
-        if (ntok == 32) { /* GCOVR_EXCL_BR_LINE: overflow guard for the token arrays */
-            break;        /* GCOVR_EXCL_LINE */
-        }
         Py_ssize_t token = pos;
         while (pos < format_len && alnum_cp(format[pos])) {
             pos++;
@@ -4658,30 +4673,34 @@ static int format_multi(xb *out, const Py_UCS4 *format, Py_ssize_t format_len, c
         ntok++;
     }
     static const Py_UCS4 one = '1';
+    int rc = -1;
     if (sep_len[0] != 0 && xb_add(out, format + sep_start[0], sep_len[0]) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return -1;                                                               /* GCOVR_EXCL_LINE */
+        goto done;                                                               /* GCOVR_EXCL_LINE */
     }
     for (Py_ssize_t index = 0; index < nvalues; index++) {
         Py_ssize_t pick = index < ntok ? index : ntok - 1;
         if (index > 0) {
             int sep = ntok > 1 ? xb_add(out, format + sep_start[pick], sep_len[pick]) : xb_add_char(out, '.');
             if (sep < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
-                return -1; /* GCOVR_EXCL_LINE */
+                goto done; /* GCOVR_EXCL_LINE */
             }
         }
         const Py_UCS4 *tok = ntok > 0 ? format + tok_start[pick] : &one;
         Py_ssize_t tok_length = ntok > 0 ? tok_len[pick] : 1;
         int emitted = format_one_number(out, tok, tok_length, values[index], gsep, gsep_len, gsize);
         if (emitted < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
-            return -1;     /* GCOVR_EXCL_LINE */
+            goto done;     /* GCOVR_EXCL_LINE */
         }
     }
     /* The trailing separator is the one after the last token; an all-punctuation format (no
        token) is entirely the prefix and has no suffix. */
     if (ntok > 0 && xb_add(out, format + sep_start[ntok], sep_len[ntok]) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return -1;                                                              /* GCOVR_EXCL_LINE */
+        goto done;                                                              /* GCOVR_EXCL_LINE */
     }
-    return 0;
+    rc = 0;
+done:
+    PyMem_Free(storage);
+    return rc;
 }
 
 /* Parse the grouping-size attribute as a base-10 integer; a value that is not a well-formed
@@ -9725,10 +9744,10 @@ static PyObject *load_stylesheet_import(PyObject *module, th_resource_policy *po
         return NULL;        /* GCOVR_EXCL_LINE */
     }
     PyObject *path = th_resource_resolve(joined);
-    if (path == NULL) {     /* GCOVR_EXCL_BR_LINE: Path.resolve fails here only on allocation */
-        Py_DECREF(joined);  /* GCOVR_EXCL_LINE */
-        Py_DECREF(current); /* GCOVR_EXCL_LINE */
-        return NULL;        /* GCOVR_EXCL_LINE */
+    if (path == NULL) {
+        Py_DECREF(joined);
+        Py_DECREF(current);
+        return NULL;
     }
     int confined = th_resource_check_root(policy, path, joined);
     Py_DECREF(joined);
