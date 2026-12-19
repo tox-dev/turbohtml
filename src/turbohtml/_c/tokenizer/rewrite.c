@@ -2480,6 +2480,9 @@ static TH_NOINLINE uint8_t rw_foreign_start(rw_ctx *ctx, th_token *token, uint16
     if (now == before || now->atom != atom) {
         *self_terminating = token->self_closing_acknowledged || th_tag_is_void(atom);
         *ignored = !th_shadow_built(ctx->shadow);
+        if (atom == TH_TAG_FONT && token->self_closing_acknowledged) {
+            return now->ns;
+        }
         return TH_NS_HTML;
     }
     *self_terminating = 0;

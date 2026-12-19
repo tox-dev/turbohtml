@@ -4149,3 +4149,11 @@ def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
 def test_svg_annotation_xml_keeps_math_in_svg() -> None:
     source = "<svg><annotation-xml><math><desc><noscript><img></noscript>"
     assert rewrite(source, elements=[("noscript", _unwrap)]) == "<svg><annotation-xml><math><desc>&lt;img&gt;"
+
+
+@pytest.mark.parametrize("attr", ["color", "face", "size"])
+def test_self_closing_svg_font_edit_preserves_cdata_as_text(attr: str) -> None:
+    page = "<svg><desc><b></b><svg><font/><![CDATA[><script>x</script>]]>"
+    result = rewrite(page, elements=[("font", _set_attr(attr, "red"))])
+    assert f'<font {attr}="red"/>' in result
+    assert "&lt;script&gt;x&lt;/script&gt;" in result
