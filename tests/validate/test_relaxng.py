@@ -5665,3 +5665,13 @@ def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, inv
     )
     assert check(schema, f"<r>{valid}</r>").valid
     assert not check(schema, f"<r>{invalid}</r>").valid
+
+
+@pytest.mark.parametrize("guard", [pytest.param(4, id="adopt"), pytest.param(5, id="place")])
+def test_rng_routing_stack_limit(
+    guard: int, schema_stack_guard: Callable[[int | str], None]
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(guard)
+    values = "".join(f"<value>v{index}</value>" for index in range(100))
+    with pytest.raises(RecursionError, match="schema validation needs more C stack"):
+        check(wrap(f"<list><choice>{values}</choice><value>a</value><value>b</value></list>"), "<doc>v5 a b</doc>")
