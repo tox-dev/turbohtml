@@ -3611,6 +3611,26 @@ def test_block_converter_multiline_keeps_prefix() -> None:
     assert out == "- one\n\n  line1\n  line2"
 
 
+def test_nested_converter_can_replace_itself() -> None:
+    def replace(converters: dict[str, Converter], _element: Element, content: str) -> str:
+        converters["u"] = wrap("_")
+        return f"**{content}**"
+
+    converters: dict[str, Converter] = {}
+    converters["u"] = partial(replace, converters)
+    assert parse("<u>a<u>b</u></u><u>c</u>").to_markdown(Markdown(converters=converters)) == "**a**b****_c_"
+
+
+def test_nested_converter_failure_stops_outer_converter() -> None:
+    def fail(_element: Element, _content: str) -> str:
+        msg = "nested converter failed"
+        raise ValueError(msg)
+
+    options = Markdown(converters={"u": fail, "div": lambda _element, _text: pytest.fail("outer converter ran")})
+    with pytest.raises(ValueError, match="nested converter failed"):
+        parse("<div><p><table><tr><td><b><u>x</u></b></td></tr></table></div>").to_markdown(options)
+
+
 def test_empty_converter_result_emits_nothing() -> None:
     out = parse("<section><div>x</div></section>").to_markdown(Markdown(converters={"div": lambda _e, _t: ""}))
     assert not out
