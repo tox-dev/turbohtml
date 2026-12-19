@@ -438,14 +438,27 @@ static PyObject *grid_to_records(const table_grid *grid) {
         PyErr_NoMemory();  /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    int failed = 0;
+    PyObject *seen = PyDict_New();
+    int failed = seen == NULL;
     for (Py_ssize_t col = 0; col < width; col++) {
+        if (failed) {
+            break;
+        }
         headers[col] = cell_to_str(&grid->rows[0], col);
         if (headers[col] == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             failed = 1;             /* GCOVR_EXCL_LINE: allocation-failure path */
             break;                  /* GCOVR_EXCL_LINE: allocation-failure path */
         }
+        PyObject *canonical = PyDict_SetDefault(seen, headers[col], headers[col]);
+        if (canonical == NULL) { /* GCOVR_EXCL_BR_LINE: dict insertion fails only on allocation */
+            failed = 1;          /* GCOVR_EXCL_LINE: allocation-failure path */
+            break;               /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        Py_INCREF(canonical);
+        Py_DECREF(headers[col]);
+        headers[col] = canonical;
     }
+    Py_XDECREF(seen);
     if (!failed) { /* GCOVR_EXCL_BR_LINE: failed is set only on an allocation failure building the header */
         for (Py_ssize_t row = 1; row < grid->row_count; row++) {
             PyObject *record = PyDict_New();
