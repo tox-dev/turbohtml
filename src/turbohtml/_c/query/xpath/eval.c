@@ -5747,7 +5747,9 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
     }
     xp_result left;
     int rc = eval_expr(prog, leftmost, ctx, &left);
-    xp_live_frame frame = {.append = rc == 0 && left.kind == XP_NODESET ? &left.nodes : NULL};
+    xp_nodeset pending = {0};
+    int collect = ctx->live != NULL && count > 1;
+    xp_live_frame frame = {.results = &left, .result_count = 1, .append = &pending};
     xp_live_enter(ctx, &frame);
     for (size_t index = 0; rc == 0 && index < count; index++) {
         xp_result right;
@@ -5763,15 +5765,15 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        /* Callbacks pin only the new suffix, so keep earlier items in place until the final merge. */
-        if (ctx->live != NULL && index + 1 < count) {
+        /* Keep the first operand separate so out-of-order additions do not force a sort of the whole result. */
+        if (collect) {
             for (Py_ssize_t item = 0; item < right.nodes.len; item++) {
                 TH_WORK_STEP();
                 xp_item next = right.nodes.items[item];
-                if (ns_push(&left.nodes, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                    xp_result_free(&left);                            /* GCOVR_EXCL_LINE */
-                    rc = -1;                                          /* GCOVR_EXCL_LINE */
-                    break;                                            /* GCOVR_EXCL_LINE */
+                if (ns_push(&pending, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    xp_result_free(&left);                         /* GCOVR_EXCL_LINE */
+                    rc = -1;                                       /* GCOVR_EXCL_LINE */
+                    break;                                         /* GCOVR_EXCL_LINE */
                 }
             }
             xp_result_free(&right);
@@ -5786,6 +5788,13 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
     }
     xp_live_leave(ctx, &frame);
     PyMem_Free(operands);
+    if (collect && rc == 0) {
+        rc = nodeset_union(ctx->caches, &left.nodes, &pending);
+        if (rc < 0) {              /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_result_free(&left); /* GCOVR_EXCL_LINE */
+        }
+    }
+    xp_nodeset_free(&pending);
     if (rc == 0) {
         *out = left;
     }

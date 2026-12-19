@@ -3864,6 +3864,7 @@ def test_xpath_callback_result_finalizer_adopts_node() -> None:
     "expression",
     [
         pytest.param("text() | adopt() | empty()", id="flat"),
+        pytest.param("(text() | adopt())[1] | empty()", id="nested-union"),
         pytest.param(f"text() | empty() | {'self::node()[' * 8}adopt(){']' * 8}", id="nested"),
         pytest.param(f"text() | {'self::node()[' * 8}adopt(){']' * 8} | empty()", id="after-nested"),
     ],
@@ -4422,5 +4423,10 @@ def test_union_callbacks_keep_earlier_nodes_pinned(operand: str, work_steps: Wor
             extensions=extensions,
         )
 
-    assert len(node_list(build(3)())) == 4
+    assert tags(build(3)()) == ["html", "p", "p", "p"]
     work_steps.assert_linear(build, (100, 400))
+
+
+def test_union_rejects_scalar_after_callback() -> None:
+    with pytest.raises(TypeError, match="a union of non-node-sets"):
+        parse("<p>x").xpath("//p | *[matches('a','a')] | false()")
