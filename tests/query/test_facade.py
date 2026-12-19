@@ -12,6 +12,8 @@ from turbohtml.query import Query
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from work_steps import WorkSteps
+
 
 @pytest.mark.parametrize(
     ("order", "expected"),
@@ -30,6 +32,14 @@ def test_parent_order_across_child_counts(order: tuple[int, ...], expected: list
     )
     nodes: Final[list[Element]] = document.select("i")
     assert [node.attrs["id"] for node in Query(nodes[index] for index in order).parent()] == expected
+
+
+@pytest.mark.parametrize("operation", ["parent", "siblings"])
+def test_query_across_documents_scales_linearly(operation: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], Query]:
+        return getattr(Query(parse("").select("body")[0] for _ in range(size)), operation)
+
+    work_steps.assert_linear(build, (500, 4000))
 
 
 def test_parent_after_sibling_changes() -> None:
