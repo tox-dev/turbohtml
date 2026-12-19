@@ -3101,3 +3101,10 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+def test_select_one_reports_invalid_selector_after_long_walk() -> None:
+    document = parse("<p>" * 100)
+    assert document.select_one("aside") is None
+    with pytest.raises(SelectorSyntaxError):
+        document.select_one("[")

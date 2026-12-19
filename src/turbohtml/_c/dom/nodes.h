@@ -845,20 +845,6 @@ static inline void handle_note_walk(HandleObject *handle, th_node *origin, Py_ss
     handle->index_wanted |= walked > 64 && handle_index_usable(handle, origin);
 }
 
-/* Whether an eligible query (a known subject tag, rooted at the document) can read
-   the whole-tree atom index, building it on the first such query and reusing it
-   after. Returns 0 when the query is ineligible, the origin is a subtree, or a
-   build fails (out of memory); the caller then falls back to a pre-order walk. */
-static inline int handle_use_index(HandleObject *handle, th_node *origin, int eligible) {
-    if (!eligible || !handle_index_usable(handle, origin)) {
-        return 0;
-    }
-    if (handle->index_built) {
-        return 1;
-    }
-    return handle_build_index(handle) ==
-           0; /* GCOVR_EXCL_BR_LINE: an index build only fails on unforceable allocation */
-}
 
 static inline PyObject *node_wrap_indexed(module_state *state, PyObject *handle, uint16_t tag, Py_ssize_t limit) {
     HandleObject *owner = (HandleObject *)handle;
