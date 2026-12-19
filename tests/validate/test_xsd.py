@@ -6480,3 +6480,15 @@ def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(build, (250, 1000))
     assert build(1000)()
     assert not build(1001)()
+
+
+def test_wildcard_namespace_list_matches_last_uri_and_local_names() -> None:
+    names = " ".join(f"urn:{i}" for i in range(1000))
+    model = (
+        f'<xs:sequence><xs:any namespace="{names} ##targetNamespace" processContents="skip"/></xs:sequence>'
+        f'<xs:anyAttribute namespace="{names} ##local" processContents="skip"/>'
+    )
+    schema = XMLSchema(_repeated_schema(model))
+    assert schema.is_valid(parse_xml('<r xmlns:n="urn:999" n:a="1"><n:x/></r>'))
+    assert schema.is_valid(parse_xml('<r a="1"><x/></r>'))
+    assert not schema.is_valid(parse_xml('<r xmlns:n="urn:1000" n:a="1"><x/></r>'))

@@ -262,6 +262,11 @@ typedef struct xchild_entry {
     size_t attr_count, attr_cap;
 } xchild_entry;
 
+typedef struct {
+    named_vec names;
+    int local, target, other;
+} xwild;
+
 /* A schema element as xsd_cache_facets classified it on its visit, so its children read the kind instead of asking
    again. */
 typedef struct xnode {
@@ -275,6 +280,7 @@ typedef struct xnode {
     uint64_t hash; /* named_hash of want.local, for an attribute */
     int minimum, maximum;
     th_node *reference;
+    xwild *wild;
     int use;
 } xnode;
 
@@ -512,51 +518,57 @@ static int xsd_process_contents(th_schema *schema, th_node *wild) {
     return value != NULL && u_eq_ascii(value, len, "lax") ? WILD_LAX : WILD_STRICT;
 }
 
-static int xsd_namespace_equal(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *right, Py_ssize_t right_len) {
-    return left_len == right_len && (left_len == 0 || memcmp(left, right, (size_t)left_len * sizeof(Py_UCS4)) == 0);
-}
-
-static int xsd_token_admits(const th_schema *schema, const Py_UCS4 *token, Py_ssize_t len, const Py_UCS4 *uri,
-                            Py_ssize_t uri_len) {
-    const int in_target = xsd_namespace_equal(uri, uri_len, schema->target_ns, schema->target_ns_len);
-    if (u_eq_ascii(token, len, "##any")) {
-        return 1;
-    }
-    if (u_eq_ascii(token, len, "##other")) {
-        return uri_len > 0 && !in_target;
-    }
-    if (u_eq_ascii(token, len, "##local")) {
-        return uri_len == 0;
-    }
-    if (u_eq_ascii(token, len, "##targetNamespace")) {
-        return in_target;
-    }
-    return xsd_namespace_equal(uri, uri_len, token, len);
-}
-
-/* Whether a wildcard's namespace attribute admits a name in `uri`; the absent namespace has a length of 0. */
-static int xsd_wild_admits(const th_schema *schema, th_node *wild, const Py_UCS4 *uri, Py_ssize_t uri_len) {
+static int xsd_compile_wild(th_schema *schema, th_node *wild, xnode *own) {
+    own->wild = NULL;
     Py_ssize_t spec_len = 0;
     const Py_UCS4 *spec = xsd_attr(schema->tree, wild, "namespace", &spec_len);
     if (spec == NULL) {
-        return 1;
+        return 0;
     }
+    xwild *rule = arena_alloc(&schema->mem, sizeof(xwild));
+    if (rule == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    *rule = (xwild){0};
     Py_ssize_t at = 0;
     for (;;) {
         while (at < spec_len && is_xml_space(spec[at])) {
             at++;
         }
         if (at == spec_len) {
-            return 0;
+            own->wild = rule;
+            return named_index(schema, &rule->names);
         }
-        const Py_ssize_t start = at;
+        const Py_UCS4 *token = spec + at;
         while (at < spec_len && !is_xml_space(spec[at])) {
             at++;
         }
-        if (xsd_token_admits(schema, spec + start, at - start, uri, uri_len)) {
-            return 1;
+        const Py_ssize_t len = spec + at - token;
+        if (u_eq_ascii(token, len, "##any")) {
+            return 0;
+        }
+        if (u_eq_ascii(token, len, "##other")) {
+            rule->other = 1;
+        } else if (u_eq_ascii(token, len, "##local")) {
+            rule->local = 1;
+        } else if (u_eq_ascii(token, len, "##targetNamespace")) {
+            rule->target = 1;
+        } else if (named_push(schema, &rule->names, token, len, wild, 0) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+            return -1;                                                          /* GCOVR_EXCL_LINE */
         }
     }
+}
+
+static int xsd_wild_admits(const th_schema *schema, th_node *wild, const Py_UCS4 *uri, Py_ssize_t uri_len) {
+    const xwild *rule = xsd_xnode(schema, schema_node_qname(schema, wild))->wild;
+    if (rule == NULL) {
+        return 1;
+    }
+    if (uri_len == 0) {
+        return rule->local || (rule->target && schema->target_ns_len == 0);
+    }
+    const int target = u_eq_u(uri, uri_len, schema->target_ns, schema->target_ns_len);
+    return (target ? rule->target : rule->other) || named_find(&rule->names, uri, uri_len) != NULL;
 }
 
 /* The claims of one complex element's children: the wildcard that consumed each child in the match. */
@@ -1209,6 +1221,11 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     own->kind = kind;
     own->children = XSD_NO_ENTRY;
     own->up = parent;
+    if (kind == XSD_ANY || kind == XSD_ANY_ATTRIBUTE) {
+        if (xsd_compile_wild(schema, node, own) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+            return NULL;                               /* GCOVR_EXCL_LINE */
+        }
+    }
     if (kind >= XSD_SEQUENCE && kind <= XSD_ANY) {
         if (xsd_read_occurs(schema->tree, node, 0, &own->minimum) < 0 ||
             xsd_read_occurs(schema->tree, node, 1, &own->maximum) < 0) {
