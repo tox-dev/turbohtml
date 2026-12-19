@@ -381,8 +381,8 @@ TH_NODE_API(static, int, view_drop, (PyObject * self, int unwrap), (self, unwrap
     th_node *last = unwrap ? owner->node->last_child : NULL;
     status = view_discard(unwrap ? node_unwrap(self, NULL) : node_extract(self, NULL));
     /* GCOVR_EXCL_BR_START: allocation failure */
-    if (status == 0 && (th_node_merge_next_text(tree_of(self), last) < 0 ||
-                        th_node_merge_next_text(tree_of(self), previous) < 0)) {
+    if (status == 0 &&
+        (th_node_merge_next_text(tree_of(self), last) < 0 || th_node_merge_next_text(tree_of(self), previous) < 0)) {
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         status = -1;      /* GCOVR_EXCL_LINE */
     }

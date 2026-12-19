@@ -1151,7 +1151,7 @@ typedef struct engine {
     th_node_map out_bindings_seen; /* large result element to the attributes recorded from it, plus one */
     th_node_map instructions;      /* stylesheet element to its enum xsl_instr, plus one, set once at compile time */
     th_node_map defaults;
-    int precedence;                /* import precedence being assigned as declarations are walked */
+    int precedence; /* import precedence being assigned as declarations are walked */
 
     /* Whether a non-empty default namespace is in scope at the output parent, which a no-namespace result element
        must undeclare. */
