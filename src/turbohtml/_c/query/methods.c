@@ -94,7 +94,10 @@ static int selector_use_index(HandleObject *handle, th_node *origin, sel_compile
             compiled->left_atom = selector_left_atom(compiled);
         }
     }
-    return handle_use_index(handle, origin, compiled->subject_atom != UINT16_MAX);
+    if (compiled->subject_atom == UINT16_MAX) {
+        return 0;
+    }
+    return handle->index_built || handle_build_index(handle) == 0; /* GCOVR_EXCL_BR_LINE: allocation failure */
 }
 
 static Py_ssize_t indexed_candidates_end(const HandleObject *handle, const sel_compiled *compiled) {

@@ -1812,3 +1812,44 @@ def test_iter_elements_rejects_non_iterable_tags() -> None:
 def test_iter_elements_rejects_extra_arguments() -> None:
     with pytest.raises(TypeError):
         cast("Callable[..., object]", Element("main").iter_elements)(None, None, None)
+
+
+@pytest.mark.parametrize(
+    "access",
+    [
+        pytest.param(lambda node: list(reversed(node)), id="reverse"),
+        pytest.param(lambda node: [node[i] for i in range(len(node))], id="forward"),
+    ],
+)
+def test_child_index_loops_scale_linearly(access: Callable[[Element], list[Node]], work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], list[Node]]:
+        root = parse_xml(f"<r>{'<a/>x' * size}</r>").root
+        assert root is not None
+        return lambda: access(root)
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_trimming_last_children_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], int]:
+        root = parse_xml(f"<r><p/>{'<!-- --> ' * size}</r>").root
+        assert root is not None
+
+        def trim() -> int:
+            while len(root) and not isinstance(root[-1], Element):
+                root[-1].extract()
+            return len(root)
+
+        return trim
+
+    work_steps.assert_linear(build, (250, 1000))
+    assert build(20)() == 1
+
+
+def test_child_count_tracks_links_and_unlinks(body: Element) -> None:
+    body.append(Element("a"))
+    body[-1].insert_before(Text("b"))
+    assert len(body) == len(body.children)
+    body[-2].extract()
+    assert list(reversed(body)) == list(reversed(body.children))
+    assert len(body) == len(body.children)

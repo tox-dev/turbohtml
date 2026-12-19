@@ -123,10 +123,11 @@ typedef struct {
         th_node *parent;
         th_node *child;
         Py_ssize_t index;
-    } sibling_cursors[4];
+    } sibling_cursors[4], live_cursors[4];
     uint64_t sibling_cursor_version;
     uint64_t sibling_cursor_unlinks;
     unsigned sibling_cursor_next;
+    unsigned live_cursor_next;
     node_binding_slot *bindings;
     node_binding_slot inline_bindings[16];
     uint16_t binding_capacity;
@@ -846,20 +847,6 @@ static inline void handle_note_walk(HandleObject *handle, th_node *origin, Py_ss
     handle->index_wanted |= walked > 64 && handle_index_usable(handle, origin);
 }
 
-/* Whether an eligible query (a known subject tag, rooted at the document) can read
-   the whole-tree atom index, building it on the first such query and reusing it
-   after. Returns 0 when the query is ineligible, the origin is a subtree, or a
-   build fails (out of memory); the caller then falls back to a pre-order walk. */
-static inline int handle_use_index(HandleObject *handle, th_node *origin, int eligible) {
-    if (!eligible || !handle_index_usable(handle, origin)) {
-        return 0;
-    }
-    if (handle->index_built) {
-        return 1;
-    }
-    return handle_build_index(handle) ==
-           0; /* GCOVR_EXCL_BR_LINE: an index build only fails on unforceable allocation */
-}
 
 static inline PyObject *node_wrap_indexed(module_state *state, PyObject *handle, uint16_t tag, Py_ssize_t limit) {
     HandleObject *owner = (HandleObject *)handle;
@@ -1014,6 +1001,7 @@ int import_foreign_node(PyObject *dest_handle, PyObject **slot);
 /* Prepare child_obj to become a child of dest_parent in anchor's tree, returning the th_node to link: a node of the
    same tree moves in place and one of another tree is imported. NULL with a TypeError on a non-node or a Document.
    Defined in element.c; document.c reuses it to link a rebuilt pickle child. */
+th_node *th_child_at(HandleObject *handle, th_node *parent, Py_ssize_t index);
 th_node *adopt_child(NodeObject *anchor, th_node *dest_parent, PyObject *child_obj);
 
 /* Append child (a node, or a DocumentFragment whose children move in) as the last child of self: append() on an

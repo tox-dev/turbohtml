@@ -3101,3 +3101,28 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+def test_select_one_reports_invalid_selector_after_long_walk() -> None:
+    document = parse("<p>" * 100)
+    assert document.select_one("aside") is None
+    with pytest.raises(SelectorSyntaxError):
+        document.select_one("[")
+
+
+def test_css_path_skips_long_id_and_limits_names_after_anchor() -> None:
+    name = "a" * 1024
+    document = parse(f'<div id="{name}"><p id="{name}x"></p></div>')
+    paragraph = document.select("p")[0]
+    assert paragraph.css_path() == f"#{name} > *:nth-child(1)"
+    assert document.select(paragraph.css_path()) == [paragraph]
+
+
+def test_long_xml_names_use_positional_steps() -> None:
+    name = "a" * 1025
+    document = parse_xml(f"<{name}><b/>x<{name}/></{name}>")
+    element = document.select("*")[-1]
+    assert element.css_path() == ":root:nth-child(1) > *:nth-child(2)"
+    assert element.xpath_path() == "/*[1]/*[2]"
+    assert document.select(element.css_path()) == [element]
+    assert document.xpath(element.xpath_path()) == [element]
