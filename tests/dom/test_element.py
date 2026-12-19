@@ -2967,6 +2967,41 @@ def test_radio_group_assignments_stay_linear(group_size: int, work_steps: WorkSt
     work_steps.assert_linear(select_all, (1000, 4000))
 
 
+def test_radio_group_changes_ignore_unrelated_forms(work_steps: WorkSteps) -> None:
+    def select_first(size: int) -> Callable[[], None]:
+        forms = "<form><input type=radio name=q><input type=radio name=q></form>" * size
+        first, second = parse(forms).select("input")[:2]
+
+        def check() -> None:
+            for _ in range(32):
+                first.checked = True
+                second.checked = True
+            assert (first.checked, second.checked) == (False, True)
+
+        return check
+
+    work_steps.assert_within(select_first(256), select_first(1), factor=2)
+
+
+@pytest.mark.parametrize("padding", [pytest.param("", id="small"), pytest.param("<br>" * 32, id="large")])
+def test_radio_group_skips_unnamed_sibling(padding: str) -> None:
+    radios = parse(
+        f"<form><input type=radio name=q checked> {padding}<input type=radio checked><input type=radio name=q></form>"
+    ).select("input")
+    radios[-1].checked = True
+    assert [radio.checked for radio in radios] == [False, True, True]
+
+
+def test_radio_group_outside_the_document_index() -> None:
+    document = parse("<section><input type=radio name=q checked><input type=radio name=q></section>")
+    section = document.select("section")[0]
+    first, second = section.select("input")
+    section.extract()
+    assert document.select("input") == []
+    second.checked = True
+    assert (first.checked, second.checked) == (False, True)
+
+
 def test_radio_group_rebuilds_after_edits(radio_scope_document: Document) -> None:
     first, second, outside = radio_scope_document.select("input")
     second.checked = True
@@ -3874,13 +3909,15 @@ def test_radio_group_ignores_foreign_form_ancestor(selected: int) -> None:
     assert [radio.checked for radio in radios] == [index == selected for index in range(2)]
 
 
-def test_radio_group_includes_radio_root() -> None:
+@pytest.mark.parametrize("selected", [pytest.param(0, id="root"), pytest.param(1, id="child")])
+def test_radio_group_includes_radio_root(selected: int) -> None:
     root: Final[Element] = Element("input", {"type": "radio", "name": "x", "checked": ""})
-    root.append(Element("input", {"type": "radio", "name": "x"}))
+    root.append(Element("input", {"type": "radio", "name": "x", "checked": ""}))
     child: Final[Node] = root.children[0]
     assert isinstance(child, Element)
-    child.checked = True
-    assert (root.checked, child.checked) == (False, True)
+    radios = (root, child)
+    radios[selected].checked = True
+    assert [radio.checked for radio in radios] == [index == selected for index in range(2)]
 
 
 @pytest.mark.parametrize(
