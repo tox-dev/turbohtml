@@ -7455,6 +7455,25 @@ def test_number_pattern_reading_current_node_through_id() -> None:
     assert Transform(_sheet(body))(parse_xml(source)) == "1,2,2,1,"
 
 
+def test_number_pattern_with_key_keeps_match_set(work_steps: WorkSteps) -> None:
+    group = "item[generate-id() = generate-id(key('by-category', @category)[1])]"
+
+    def stylesheet(number: str) -> Transform:
+        body = (
+            '<xsl:key name="by-category" match="item" use="@category"/>'
+            f'<xsl:template match="/"><xsl:for-each select="//{group}">{number},</xsl:for-each></xsl:template>'
+        )
+        return Transform(_sheet(body))
+
+    numbered = stylesheet(f'<xsl:number level="any" count="{group}"/>')
+    control = stylesheet('<xsl:value-of select="position()"/>')
+    source = parse_xml(
+        "<r>" + '<item category="x"/>' * 200 + "".join(f'<item category="{i}"/>' for i in range(100)) + "</r>"
+    )
+    work_steps.assert_within(partial(numbered, source), partial(control, source), factor=20)
+    assert numbered(source) == control(source) == ",".join(str(i) for i in range(1, 102)) + ","
+
+
 @pytest.mark.parametrize(
     ("attributes", "level", "expected"),
     [
