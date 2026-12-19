@@ -4998,6 +4998,21 @@ def test_comment_hoisted_into_a_table_stays_in_the_table() -> None:
     assert once == "<table><!--c--><tr><td>x</td></tr></table>"
 
 
+@pytest.mark.parametrize(
+    "clean",
+    [
+        pytest.param(sanitize_node, id="node"),
+        pytest.param(lambda node, policy: sanitize_report_node(node, policy)[0], id="report"),
+    ],
+)
+def test_xml_policy_allows_html_serialization_of_a_returned_node(clean: Callable[[Node, Policy], Node]) -> None:
+    policy = Policy(tags=frozenset({"p", "style", "math", "mtext", "mglyph"}), xml=True)
+    source = "<math><mtext><p><object><p></p></object><mglyph><style>p{}</style></mglyph></p></mtext></math>"
+    result = clean(parse_fragment(source), policy).inner_html
+    assert parse_fragment(result).inner_html == result
+    assert "&lt;object&gt;" in result
+
+
 def test_xml_output_keeps_a_nesting_only_html_reparsing_changes() -> None:
     # XML output round-trips through parse_xml, which has no heading rule, so the hoisted heading stays nested
     assert sanitize("<h1><b><h2>x", Policy(tags=frozenset({"h1", "h2"}), xml=True)) == "<h1>&lt;b&gt;<h2>x</h2></h1>"
