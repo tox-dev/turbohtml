@@ -649,6 +649,18 @@ def test_selectedcontent_rebuilds_omitted_copy(write: Callable[[str], str]) -> N
 
 
 def test_short_selectedcontent_copies_keep_attributes() -> None:
-    option = '<span title="A&amp;Bé">x</span><span id="b">y</span>'
+    option = '<span title="A&amp;Bé\t\n">x</span><span id="b">y</span>'
     page = f"<select><button>{'<selectedcontent></selectedcontent>' * 2}</button><option>{option}</option></select>"
     assert parse(page).serialize().count(option) == 3
+
+
+def test_selectedcontent_edited_after_copy_keeps_new_children() -> None:
+    document = parse("<select><selectedcontent></selectedcontent><option><b>Hi</b></option></select>")
+    document.select("selectedcontent")[0].append(parse("<p>added</p>").select("p")[0])
+    assert "<selectedcontent><b>Hi</b><p>added</p></selectedcontent>" in document.serialize()
+
+
+def test_selectedcontent_budget_includes_escaped_whitespace() -> None:
+    option = f'<span title="{"&amp;" * 58}&#9;&#10;">x</span><span id="b">y</span>'
+    page = f"<select><button>{'<selectedcontent></selectedcontent>' * 2}</button><option>{option}</option></select>"
+    assert parse(page).serialize().count('id="b"') == 2
