@@ -847,7 +847,6 @@ static inline void handle_note_walk(HandleObject *handle, th_node *origin, Py_ss
     handle->index_wanted |= walked > 64 && handle_index_usable(handle, origin);
 }
 
-
 static inline PyObject *node_wrap_indexed(module_state *state, PyObject *handle, uint16_t tag, Py_ssize_t limit) {
     HandleObject *owner = (HandleObject *)handle;
     Py_ssize_t count = owner->index_offsets[tag + 1] - owner->index_offsets[tag];
