@@ -2074,6 +2074,15 @@ static PyObject *xpath_result_to_py(module_state *state, PyObject *handle, th_tr
     return out;
 }
 
+/* parser.c uses Python function callbacks only on these interpreter builds. */
+#if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
+#define XPATH_PYTHON_CALLS(prog) xp_calls_python(prog)
+#define XPATH_EXTENSION_CALLBACK(extensions) ((extensions) != NULL ? xpath_call_extension : NULL)
+#else
+#define XPATH_PYTHON_CALLS(prog) 0
+#define XPATH_EXTENSION_CALLBACK(extensions) xpath_call_extension
+#endif
+
 static PyObject *xpath_eval_object(PyObject *self, PyObject *arg, const xp_bindings *vars,
                                    const xp_namespaces *namespaces, int smart_strings, PyObject *extensions) {
     if (!PyUnicode_Check(arg)) {
@@ -2095,13 +2104,13 @@ static PyObject *xpath_eval_object(PyObject *self, PyObject *arg, const xp_bindi
     xp_program *prog = cached_xpath_compile(handle_obj, arg, state->xpath_depth_error);
     if (prog != NULL) {
         compiled = 1;
-        int callbacks = extensions != NULL || xp_calls_python(prog);
+        int callbacks = extensions != NULL || XPATH_PYTHON_CALLS(prog);
         if (callbacks) {
             xp_retain(prog);
         }
         xp_result result;
         status = callbacks ? xp_eval_snapshot(prog, tree, origin, vars, namespaces,
-                                              extensions != NULL ? xpath_call_extension : NULL, &ext_ctx,
+                                              XPATH_EXTENSION_CALLBACK(extensions), &ext_ctx,
                                               xpath_before_python, &result, &feature)
                            : xp_eval_object(prog, tree, origin, vars, namespaces, &result, &feature);
         if (status == 0) {
@@ -2141,11 +2150,11 @@ static PyObject *xpath_run_program(module_state *state, PyObject *handle, th_nod
     HandleObject *handle_obj = (HandleObject *)handle;
     th_tree *tree = handle_obj->tree;
     xpath_ext_ctx ext_ctx = {.extensions = extensions, .handle = handle, .state = state, .tree = tree};
-    int callbacks = extensions != NULL || xp_calls_python(prog);
+    int callbacks = extensions != NULL || XPATH_PYTHON_CALLS(prog);
     xp_result result;
     status = callbacks
-                 ? xp_eval_snapshot(prog, tree, origin, vars, NULL, extensions != NULL ? xpath_call_extension : NULL,
-                                    &ext_ctx, xpath_before_python, &result, &feature)
+                 ? xp_eval_snapshot(prog, tree, origin, vars, NULL, XPATH_EXTENSION_CALLBACK(extensions), &ext_ctx,
+                                    xpath_before_python, &result, &feature)
                  : xp_eval_object(prog, tree, origin, vars, NULL, &result, &feature);
     if (status == 0) {
         out = xpath_result_to_py(state, handle, tree, smart_strings, &result, callbacks ? &ext_ctx : NULL);
@@ -3008,7 +3017,6 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
                    selector_uses_has_memo(compiled) ? &memo.table : NULL, &nth_memo, NULL, NULL, &memo.table, &position_memo,
                    &memo.table};
     th_node_map emitted = {0};
-    int memo_after = 0;
     th_node *last = NULL; /* the previous climb's answer, already output */
     int error = 0;
     Py_ssize_t position = from;
@@ -3029,7 +3037,6 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
         const sel_simple *test = single;
         th_node *memo_from = NULL;
         Py_ssize_t answer = 0;
-        int walked = 0;
         if (start->type != TH_NODE_ELEMENT) {
             map = &known_other;
             ctx = &above_other;
@@ -3041,27 +3048,21 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
                 goto settle;
             }
             node = start->parent;
-            walked = 1;
         }
-        for (; node != NULL; node = node->parent, walked++) {
+        for (; node != NULL; node = node->parent) {
             TH_WORK_STEP();
-            if (walked >= memo_after) {
-                if (memo_from == NULL) {
-                    memo_from = node;
-                }
-                if ((answer = th_node_map_find(map, node)) != 0) {
-                    break;
-                }
+            if (memo_from == NULL) {
+                memo_from = node;
+            }
+            if ((answer = th_node_map_find(map, node)) != 0) {
+                break;
             }
             if (node->type == TH_NODE_ELEMENT &&
                 (test != NULL ? sel_match_simple(node, test, ctx) : selector_matches_c(node, matcher, ctx))) {
                 break;
             }
         }
-        if (memo_from != NULL) {
-            memo_after = 0;
-        }
-    settle:;
+    settle:; /* GCOVR_EXCL_LINE: a label emits no instruction */
         int fresh = 0;
         int failed = 0;
         if (answer == 0) {

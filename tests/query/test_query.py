@@ -677,10 +677,42 @@ def test_query_closest_limits_many_has_alternatives() -> None:
         Query(document.find_all("p")).closest(f":has(~x{',~x' * 5500})")
 
 
+def test_query_scoped_closest_limits_many_has_alternatives() -> None:
+    document = parse("<p>" * 5500)
+    with pytest.raises(ValueError, match="memo allowance"):
+        Query(document.find_all("p")).closest(f":scope:has(~x{',~x' * 5500})")
+
+
 def test_query_limits_scoped_has_sibling_walk() -> None:
     selector = ":has(~:is(:scope~p~p).x~:is(:scope~p~p))"
     with pytest.raises(ValueError, match="walk allowance"):
         parse("<p>" * 8000).select(selector)
+
+
+@pytest.mark.parametrize("method", ["select_one", "remove", "prune"])
+def test_node_queries_limit_scoped_has_sibling_walk(method: str) -> None:
+    document = parse("<p>" * 8000)
+    with pytest.raises(ValueError, match="walk allowance"):
+        getattr(document, method)(":has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+
+
+def test_query_filter_limits_scoped_has_sibling_walk() -> None:
+    document = parse("<p>" * 8000)
+    with pytest.raises(ValueError, match="walk allowance"):
+        Query(document.find_all("p")).filter(":has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+
+
+def test_query_find_limits_scoped_has_sibling_walk() -> None:
+    document = parse("<p>" * 8000)
+    with pytest.raises(ValueError, match="walk allowance"):
+        Query([document]).find(":has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+
+
+@pytest.mark.parametrize("scope", ["", ":scope"])
+def test_query_closest_limits_scoped_has_sibling_walk(scope: str) -> None:
+    document = parse("<p>" * 8000)
+    with pytest.raises(ValueError, match="walk allowance"):
+        Query(document.find_all("p")).closest(f"{scope}:has(~:is(:scope~p~p).x~:is(:scope~p~p))")
 
 
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])

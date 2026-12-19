@@ -91,10 +91,10 @@ PyObject *turbohtml_annotation_surface(PyObject *Py_UNUSED(module), PyObject *ar
         return NULL;                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     Py_ssize_t text_len = PyUnicode_GET_LENGTH(text);
-    Py_ssize_t allowance =
-        text_len > (PY_SSIZE_T_MAX - 1048576) / 16 /* GCOVR_EXCL_BR_LINE: text cannot be this large */
-            ? PY_SSIZE_T_MAX
-            : text_len * 16 + 1048576;
+    Py_ssize_t allowance = PY_SSIZE_T_MAX;
+    if (text_len <= (PY_SSIZE_T_MAX - 1048576) / 16) { /* GCOVR_EXCL_BR_LINE: text cannot be this large */
+        allowance = text_len * 16 + 1048576;
+    }
     Py_ssize_t total = 0;
     for (Py_ssize_t index = 0; index < count; index++) {
         Py_ssize_t length = items[index].end - items[index].start;
