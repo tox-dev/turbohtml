@@ -1705,6 +1705,19 @@ def test_every_url_attribute_is_scheme_checked(attr: str) -> None:
     assert sanitize(f'<x {attr}="javascript:alert(1)">t</x>', policy) == "<x>t</x>"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param("https://a/ /x", "<a>x</a>", id="relative"),
+        pytest.param("https://a/\thttp://b/", "<a>x</a>", id="scheme"),
+        pytest.param("https://a/ https://b/", '<a ping="https://a/ https://b/">x</a>', id="both-allowed"),
+    ],
+)
+def test_ping_checks_each_url(value: str, expected: str) -> None:
+    policy = Policy(attributes={"a": frozenset({"ping"})}, url_schemes=frozenset({"https"}), allow_relative_urls=False)
+    assert sanitize(f'<a ping="{value}">x</a>', policy) == expected
+
+
 @pytest.mark.parametrize("attr", ["srcset", "imagesrcset"])
 @pytest.mark.parametrize(
     ("value", "kept"),
