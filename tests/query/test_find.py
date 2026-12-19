@@ -1647,7 +1647,7 @@ def test_first_text_match_added_by_a_filter_past_the_nest() -> None:
 @pytest.mark.parametrize(
     "search",
     [
-        pytest.param(lambda root: root.find(text=re.compile(r"\d+")), id="regex"),
+        pytest.param(lambda root: root.find(text=_TEST_TEXT_NESTED_SNAPSHOT_PATTERN), id="regex"),
         pytest.param(lambda root: root.find_all(text=["missing"]), id="list"),
         pytest.param(lambda root: root.find(text=lambda value: value == "missing"), id="callable"),
     ],
@@ -1656,4 +1656,4 @@ def test_text_filter_limits_repeated_searches(search: Callable[[Document], objec
     document = parse_xml(f"{'<e>' * 1026}{'x' * 8192}{'</e>' * 1026}")
     with pytest.raises(ValueError, match="nested text filter"):
         search(document)
-    assert document.find(text=re.compile(r"missing")) is None
+    assert document.find(text=_TEST_TEXT_LITERAL_REGEX_FIND_RETURNS_FIRST_PATTERN_2) is None
