@@ -3937,7 +3937,9 @@ def test_xpath_callback_sparse_attribute_union() -> None:
     assert source.xpath("@* | mutate() | @*", extensions={(None, "mutate"): mutate}) == ["0", "16", "32"]
 
 
-@pytest.mark.parametrize("expression", ["@second | empty() | @first", "@first | empty() | @second"])
+@pytest.mark.parametrize(
+    "expression", ["@second | empty() | @first", "@first | empty() | @second", "empty() | empty() | @*"]
+)
 def test_xpath_callback_attribute_union_order(expression: str) -> None:
     source: Final[Element] = Element("section", {"first": "one", "second": "two"})
 
@@ -4407,3 +4409,13 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+@pytest.mark.parametrize("operand", [pytest.param("a", id="empty"), pytest.param(".", id="singleton")])
+def test_xpath_union_with_many_small_operands(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        return partial(parse("<p>x" * size).xpath, f"//p{f'|{operand}' * size}")
+
+    work_steps.assert_linear(build, (100, 400))
+    document = parse("<p>a<p>b<p>c")
+    assert document.xpath(f"//p{f'|{operand}' * 3}") == document.xpath(f"{operand}|//p")

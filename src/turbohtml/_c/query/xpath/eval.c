@@ -5636,17 +5636,18 @@ static TH_NOINLINE int union_order(xp_caches **caches, const xp_nodeset *target,
     return ranked_order(&(*ranked)[left], &(*ranked)[target->len + right]);
 }
 
-static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *source) {
-    /* Extension functions can return unordered nodes and duplicates. */
-    if (target->snapshots || source->snapshots) {
+static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *source, int defer) {
+    /* Keep intermediate results in operand order until the final merge. */
+    if (defer || target->snapshots || source->snapshots) {
         for (Py_ssize_t index = 0; index < source->len; index++) {
+            TH_WORK_STEP();
             int rc = ns_push(target, source->items[index].node, source->items[index].attr);
             if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1; /* GCOVR_EXCL_LINE */
             }
         }
         xp_nodeset_free(source);
-        return sort_unique(caches, target);
+        return defer ? 0 : sort_unique(caches, target);
     }
     if (sort_unique(caches, target) < 0 || sort_unique(caches, source) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;                                                            /* GCOVR_EXCL_LINE */
@@ -5767,11 +5768,11 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        if (nodeset_union(ctx->caches, &left.nodes, &right.nodes) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            xp_result_free(&left);                                       /* GCOVR_EXCL_LINE */
-            xp_result_free(&right);                                      /* GCOVR_EXCL_LINE: allocation failure */
-            rc = -1;                                                     /* GCOVR_EXCL_LINE */
-            break;                                                       /* GCOVR_EXCL_LINE */
+        rc = nodeset_union(ctx->caches, &left.nodes, &right.nodes, index + 1 < count);
+        if (rc < 0) {               /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_result_free(&left);  /* GCOVR_EXCL_LINE */
+            xp_result_free(&right); /* GCOVR_EXCL_LINE: allocation failure */
+            break;                  /* GCOVR_EXCL_LINE */
         }
     }
     PyMem_Free(operands);
