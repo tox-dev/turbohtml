@@ -499,3 +499,41 @@ def test_incremental_parser_round_trip_is_byte_identical(chunks: list[str]) -> N
     for chunk in chunks:
         parser.feed(chunk)
     assert parser.close().to_source() == "".join(chunks).replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_source_closes_style_after_foreign_wrapper_removed(wrapper: str) -> None:
+    page = f"<{wrapper}><style/></{wrapper}><p title='</style><b>title text</b>'>Hello</p>"
+    document = parse(page, source_locations=True)
+    document.strip_tags(wrapper)
+    assert parse(document.to_source()).serialize() == parse(document.serialize()).serialize()
+
+
+def test_source_closes_foster_parented_mglyph() -> None:
+    document = parse("<math><mtext><table><mglyph/></table></mtext></math>", source_locations=True)
+    assert "<mglyph></mglyph>" in document.to_source()
+    assert parse(document.to_source()).serialize() == parse(document.serialize()).serialize()
+
+
+@pytest.mark.parametrize("page", ["<svg/>", "<math/>", "<div/>", "<br/>"])
+def test_source_keeps_slash_in_html_context(page: str) -> None:
+    assert page in parse(page, source_locations=True).to_source()
+
+
+@pytest.mark.parametrize(
+    ("page", "tag", "expected"),
+    [
+        pytest.param("<svg><path/></svg>", "path", "<path></path>", id="svg"),
+        pytest.param("<div/>", "div", "<div/></div>", id="html"),
+    ],
+)
+def test_source_detached_self_closing_tag(page: str, tag: str, expected: str) -> None:
+    element = parse(page, source_locations=True).select(tag)[0]
+    element.extract()
+    assert element.to_source() == expected
+
+
+def test_source_closes_foreign_child_moved_to_integration_point() -> None:
+    document = parse("<svg><foreignObject></foreignObject><style/></svg>", source_locations=True)
+    document.select("foreignObject")[0].append(document.select("style")[0])
+    assert "<style></style>" in document.to_source()
