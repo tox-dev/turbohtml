@@ -10065,3 +10065,15 @@ def test_transform_source_prefix_lookup_scales_with_prefixes_and_depth(work_step
 
     assert build(100)() == "x" * 100
     work_steps.assert_linear(build, (100, 400))
+
+
+def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
+    source = (
+        f'<r xmlns:p="urn:a" p:name="outer"><n xmlns:p="urn:b">{"<n>" * 200}<i p:name="inner"/>{"</n>" * 200}'
+        '</n><i p:name="outer"/></r>'
+    )
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@q:name">matched</xsl:template><xsl:template match="@*"/>'
+    )
+    assert Transform(_sheet(body, declare='xmlns:q="urn:b"'))(parse_xml(source)) == "matched"

@@ -5160,8 +5160,9 @@ static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
             while (restore_count > frames[frame_count - 1].restore_start) {
                 xslt_decl_restore restore = restores[--restore_count];
                 active[restore.atom] = restore.previous;
-                if (decl_event_add(decls, restore.atom, position, restore.previous) < 0) {
-                    goto done;
+                if (decl_event_add(decls, restore.atom, position + 1, restore.previous) < 0) { /* GCOVR_EXCL_BR_LINE */
+                    goto done;                                                                 /* GCOVR_EXCL_LINE */
+
                 }
             }
             frame_count--;
