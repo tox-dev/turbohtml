@@ -35,7 +35,7 @@ def test_deep_declarative_shadow_root_does_not_crash() -> None:
     code = "import sys; from turbohtml import parse; print(len(parse(sys.stdin.read()).find_all('div')))"
     result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed interpreter and code
         [sys.executable, "-c", code],
-        input="<div>" * 507 + "<template shadowrootmode=open>x",
+        input=f"{'<div>' * 507}<template shadowrootmode=open>x",
         text=True,
         capture_output=True,
         check=True,
