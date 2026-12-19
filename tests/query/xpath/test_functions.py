@@ -128,6 +128,7 @@ def doc() -> turbohtml.Node:
         pytest.param("substring('abcdef', 0 div 0)", "", id="substring-nan-start"),
         pytest.param("substring('abcdef', 2, 0 div 0)", "", id="substring-nan-length"),
         pytest.param("substring('abcdef', -1 div 0, 1 div 0)", "", id="substring-infinite-arithmetic"),
+        pytest.param("substring(., @missing)", "", id="substring-missing-attribute"),
         pytest.param("substring('', 1, 1)", "", id="substring-of-empty"),
         pytest.param("substring-before('a/b/c', '/')", "a", id="substring-before"),
         pytest.param("substring-after('a/b/c', '/')", "b/c", id="substring-after"),
