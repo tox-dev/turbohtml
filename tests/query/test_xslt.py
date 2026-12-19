@@ -1425,6 +1425,13 @@ def test_transform_namespace_copy_at_output_root_drops_attribute() -> None:
     assert _run("<a/>", body) == "done"
 
 
+def test_copied_default_namespace_below_many_output_attributes() -> None:
+    attrs = " ".join(f'a{index}="v"' for index in range(32))
+    body = f'<xsl:template match="/"><out {attrs}><xsl:copy-of select="/*"/></out></xsl:template>'
+    result = _run('<r xmlns="urn:a"/>', body, method="xml")
+    assert result.endswith('<r xmlns="urn:a"/></out>')
+
+
 def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
     source = (
         f'<r xmlns:p="urn:a" p:name="outer"><n xmlns:p="urn:b">{"<n>" * 200}<i p:name="inner"/>{"</n>" * 200}'
