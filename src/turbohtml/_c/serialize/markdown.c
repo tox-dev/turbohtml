@@ -4112,8 +4112,12 @@ static void md_render_item(md_ctx *ctx, th_node *child, md_list_state *state) {
         Py_ssize_t value_len;
         if (style != NULL && md_css_prop(style, style_len, "margin-left", &value, &value_len)) {
             int nest = md_css_px(value, value_len) / ctx->opt->google_list_indent;
-            if (nest > TH_MAX_INDENT_LEVELS / 2) {
-                nest = TH_MAX_INDENT_LEVELS / 2; /* each margin step is a list level */
+            /* Four spaces start code. Only an unordered marker can reliably open a nested list
+               under the previous item, since an ordered marker above 1 cannot interrupt prose. */
+            Py_ssize_t limit = state->item_seen && !state->ordered ? state->sub_indent / 2 : 1;
+            limit = Py_MIN(limit, TH_MAX_INDENT_LEVELS / 2);
+            if (nest > limit) {
+                nest = (int)limit;
             }
             for (int level = 0; level < nest; level++) {
                 sbuf_puts(&ctx->out, "  ");
