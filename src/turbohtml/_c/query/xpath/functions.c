@@ -1239,26 +1239,39 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     int flags;
     int global;
     Py_ssize_t pattern_len;
-    Py_ssize_t input_len;
+    Py_ssize_t input_len = 0;
     const Py_UCS4 *pattern;
     Py_UCS4 *owned_pattern;
     int failed = string_arg(ctx->tree, &args[1], &pattern, &pattern_len, &owned_pattern);
-    Py_UCS4 *input = to_string(ctx->tree, &args[0], &input_len);
+    const Py_UCS4 *input = NULL;
+    const Py_UCS4 *shared = NULL;
+    Py_UCS4 *owned_input = NULL;
+    if (args[0].kind == XP_NODESET && args[0].nodes.len > 0 && xp_is_attribute(args[0].nodes.items[0].attr)) {
+        const th_node_attr *attr = xp_item_attribute(ctx->tree, args[0].nodes.items[0]);
+        input = attr->value;
+        input_len = attr->value_len;
+        shared = input;
+    } else if (string_arg(ctx->tree, &args[0], &input, &input_len, &owned_input) < 0) {
+        failed = -1;
+    }
     xr_cache *cache = NULL;
     /* GCOVR_EXCL_BR_START: alloc */
-    if (failed < 0 || input == NULL || regex_flags(ctx->tree, argc >= 3 ? &args[2] : NULL, &flags, &global) < 0 ||
+    if (failed < 0 || (input == NULL && input_len > 0) ||
+        regex_flags(ctx->tree, argc >= 3 ? &args[2] : NULL, &flags, &global) < 0 ||
         (cache = xp_regex_cache(ctx)) == NULL) {
         PyMem_Free(owned_pattern); /* GCOVR_EXCL_LINE */
-        PyMem_Free(input);         /* GCOVR_EXCL_LINE */
+        PyMem_Free(owned_input);   /* GCOVR_EXCL_LINE */
         return -1;                 /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
+    xr_cache_validate_verdicts(cache, th_tree_attr_version(ctx->tree), th_tree_unlinks());
     xr_error error;
     /* An empty computed string can have a null buffer; the regex cache compares pattern buffers with memcmp. */
     const Py_UCS4 empty_pattern = 0;
-    int found = xr_test(cache, pattern_len ? pattern : &empty_pattern, pattern_len, flags, input, input_len, &error);
+    int found = xr_test(cache, pattern_len ? pattern : &empty_pattern, pattern_len, flags,
+                        input_len ? input : &empty_pattern, input_len, shared, &error);
     PyMem_Free(owned_pattern);
-    PyMem_Free(input);
+    PyMem_Free(owned_input);
     if (found < 0) {
         return regex_error(ctx, &error);
     }
@@ -1272,29 +1285,41 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
     int flags;
     int global;
     Py_ssize_t pattern_len;
-    Py_ssize_t input_len;
+    Py_ssize_t input_len = 0;
     Py_ssize_t replacement_len;
     xp_result *flags_arg = exslt ? &args[2] : (argc >= 4 ? &args[3] : NULL);
     Py_UCS4 *pattern = to_string(ctx->tree, &args[1], &pattern_len);
-    Py_UCS4 *input = to_string(ctx->tree, &args[0], &input_len);
+    const Py_UCS4 *input = NULL;
+    const Py_UCS4 *shared = NULL;
+    Py_UCS4 *owned_input = NULL;
+    if (args[0].kind == XP_NODESET && args[0].nodes.len > 0 && xp_is_attribute(args[0].nodes.items[0].attr)) {
+        const th_node_attr *attr = xp_item_attribute(ctx->tree, args[0].nodes.items[0]);
+        input = attr->value;
+        input_len = attr->value_len;
+        shared = input;
+    } else if (string_arg(ctx->tree, &args[0], &input, &input_len, &owned_input) < 0) {
+        input_len = -1;
+    }
     Py_UCS4 *replacement = to_string(ctx->tree, &args[exslt ? 3 : 2], &replacement_len);
     xr_cache *cache = NULL;
     /* GCOVR_EXCL_BR_START: alloc */
-    if (pattern == NULL || input == NULL || replacement == NULL ||
+    if (pattern == NULL || input_len < 0 || (input == NULL && input_len > 0) || replacement == NULL ||
         regex_flags(ctx->tree, flags_arg, &flags, &global) < 0 || (cache = xp_regex_cache(ctx)) == NULL) {
         PyMem_Free(pattern);     /* GCOVR_EXCL_LINE */
-        PyMem_Free(input);       /* GCOVR_EXCL_LINE */
+        PyMem_Free(owned_input); /* GCOVR_EXCL_LINE */
         PyMem_Free(replacement); /* GCOVR_EXCL_LINE */
         return -1;               /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
+    xr_cache_validate_verdicts(cache, th_tree_attr_version(ctx->tree), th_tree_unlinks());
     xr_error error;
     Py_UCS4 *result;
     Py_ssize_t result_len;
-    int rc = xr_replace(cache, pattern, pattern_len, flags, input, input_len, replacement, replacement_len, !exslt,
-                        exslt && !global, &result, &result_len, &error);
+    const Py_UCS4 empty_input = 0;
+    int rc = xr_replace(cache, pattern, pattern_len, flags, input_len ? input : &empty_input, input_len, shared,
+                        replacement, replacement_len, !exslt, exslt && !global, &result, &result_len, &error);
     PyMem_Free(pattern);
-    PyMem_Free(input);
+    PyMem_Free(owned_input);
     PyMem_Free(replacement);
     if (rc < 0) {
         return regex_error(ctx, &error);
@@ -2703,6 +2728,9 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
     } else if (ctx->extension != NULL) {
         ctx->root->mixed = 1; /* the result can lie in any subtree, and Python can move this tree's own nodes */
         if ((rc = xp_before_python(ctx)) == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            if (*ctx->caches != NULL) {
+                xr_cache_forget_verdicts(xp_regex_cache(ctx));
+            }
             rc = ctx->extension(ctx->extension_ctx, (xp_item){ctx->node, ctx->attr}, fn->str, fn->str_len, args, argc,
                                 out);
         }
