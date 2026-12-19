@@ -2449,6 +2449,11 @@ static size_t dispatch_slot(const xslt_dispatch_entry *entries, size_t capacity,
 }
 
 static int dispatch_grow(engine *eng) {
+    if (eng->dispatch_count >= th_tree_node_count(eng->src_tree)) {
+        memset(eng->dispatch, 0, eng->dispatch_capacity * sizeof(*eng->dispatch));
+        eng->dispatch_count = 0;
+        return 0;
+    }
     size_t capacity;
     size_t bytes;
     /* GCOVR_EXCL_BR_START: alloc */
