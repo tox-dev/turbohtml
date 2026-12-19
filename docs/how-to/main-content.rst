@@ -169,7 +169,8 @@ the surface forms an NLP or information-extraction pipeline consumes:
     {'heading': ['Q3'], 'metric': ['12%']}
 
 :func:`turbohtml.annotation_tags` weaves the spans back into the text as inline ``<label>...</label>`` markup. The
-innermost span always closes first, so properly nested spans stay well-formed:
+innermost span always closes first, so properly nested spans stay well-formed. The function escapes ``&``, ``<`` and ``>`` in
+text and raises :exc:`ValueError` if a label is not an XML name.
 
 .. testcode::
 
