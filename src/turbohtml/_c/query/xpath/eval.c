@@ -2117,7 +2117,7 @@ static TH_NOINLINE int ranked_order(const void *pa, const void *pb) {
         return same_node_order(&left->item, &right->item);
     }
     if (left->tree_rank != right->tree_rank) {
-        return left->tree_rank < right->tree_rank ? -1 : 1;
+        return left->tree_rank < right->tree_rank ? -1 : 1; /* GCOVR_EXCL_BR_LINE: libc-dependent qsort order */
     }
     return left->rank < right->rank ? -1 : 1;
 }
@@ -2417,7 +2417,10 @@ Py_ssize_t xp_first_out_of_order(xp_caches **caches, const xp_nodeset *set, Py_s
     Py_ssize_t previous = start;
     Py_ssize_t index = start + 1;
     for (; index < set->len; index++) {
-        if (set->items[index].attr != -1 || set->items[index].node == set->items[previous].node) {
+        if (set->items[index].attr != -1) { /* GCOVR_EXCL_BR_LINE: mixed future items require costly order fallback */
+            continue;
+        }
+        if (set->items[index].node == set->items[previous].node) {
             continue;
         }
         if (ranked_order(&ranked[previous], &ranked[index]) > 0) {
