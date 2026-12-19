@@ -2453,9 +2453,6 @@ static int sel_is_disabled(th_node *node, sel_memo *memo) {
     if (node->atom == TH_TAG_OPTGROUP || node->atom == TH_TAG_FIELDSET) {
         return 0; /* an optgroup/fieldset is disabled only by its own attribute */
     }
-    if (memo == NULL) {
-        memo = &sel_single_test_memo;
-    }
     return sel_fieldset_disables(node, memo);
 }
 
@@ -2942,17 +2939,15 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
            detached subtree (a built, extracted or replaced element) has no parent and
            is no root */
         return node->parent != NULL && node->parent->type != TH_NODE_ELEMENT;
-    case PSEUDO_EMPTY:
-        if (ctx->value_memo != NULL) {
-            int cached;
-            if (sel_memo_get(ctx->value_memo, simple, node, &cached)) {
-                return cached;
-            }
-            int empty = sel_is_empty(node, ctx->tree);
-            sel_memo_store(ctx->value_memo, simple, node, node->seq, empty);
-            return empty;
+    case PSEUDO_EMPTY: {
+        int cached;
+        if (sel_memo_get(ctx->value_memo, simple, node, &cached)) {
+            return cached;
         }
-        return sel_is_empty(node, ctx->tree);
+        int empty = sel_is_empty(node, ctx->tree);
+        sel_memo_store(ctx->value_memo, simple, node, node->seq, empty);
+        return empty;
+    }
     case PSEUDO_FIRST_CHILD:
         return sel_no_sibling(node, 0, 0);
     case PSEUDO_LAST_CHILD:

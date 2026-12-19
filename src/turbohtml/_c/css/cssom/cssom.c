@@ -2227,7 +2227,7 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                 const sel_complex *alternative = &compiled->alts[alt];
                 const size_t descendant = css_descendant_index(cache, alternative);
                 int matched;
-                if (descendant != 0 && cache->active_descendants != NULL) {
+                if (descendant != 0) {
                     if ((cache->active_descendants[(descendant - 1) >> 3] & (1u << ((descendant - 1) & 7))) == 0) {
                         continue;
                     }

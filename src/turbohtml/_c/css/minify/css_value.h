@@ -468,7 +468,10 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
         }
         mantissa++;
     }
-    if (mantissa == digits || mantissa > 16) {
+    if (mantissa == digits) { /* GCOVR_EXCL_BR_LINE: a dimension has at least one digit */
+        return 0;            /* GCOVR_EXCL_LINE: tokenizer invariant */
+    }
+    if (mantissa > 16) {
         return 0;
     }
     long exponent = 0;
