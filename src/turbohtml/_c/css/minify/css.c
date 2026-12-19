@@ -53,17 +53,26 @@ typedef ptrdiff_t Py_ssize_t;
 
 static int css_spell_eof(const css_token *last, const css_char *view, Py_ssize_t length, css_buf *spelled);
 static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssize_t length, css_buf *spelled);
-static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline, int pass,
-                                    Py_ssize_t *out_len);
-static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline, int pass,
+static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
                                  Py_ssize_t *out_len);
 static int css_spells_style_end(const css_char *text, Py_ssize_t len);
+
+static css_char *css_copy_view(const css_char *view, Py_ssize_t length, Py_ssize_t *out_len) {
+    css_char *copy = css_malloc((size_t)length * sizeof(css_char));
+    if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        *out_len = 1;   /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
+        return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    memcpy(copy, view, (size_t)length * sizeof(css_char));
+    *out_len = length;
+    return copy;
+}
 
 /* The allocator-agnostic core: minify a code-point view into a freshly allocated buffer (free with css_free). The
    harness and the CPython binding both call this; it touches no CPython runtime. */
 css_char *th_minify_css_bytes(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
                               Py_ssize_t *out_len) {
-    css_char *minified = css_minify_view(view, length, inline_mode, baseline, 0, out_len);
+    css_char *minified = css_minify_view(view, length, inline_mode, baseline, out_len);
     /* The HTML tokenizer reads the minified result, and a `</style` in it ends the element. The input is no
        substitute: it can spell the sequence where it closes no element, and minifying can join a sequence from
        pieces the input keeps apart. A failed call reports a length shorter than the sequence, so a NULL result is
@@ -73,14 +82,7 @@ css_char *th_minify_css_bytes(const css_char *view, Py_ssize_t length, int inlin
     }
     css_free(minified);
     /* a result that spells `</style` came from a non-empty input, so the size is never zero */
-    minified = css_malloc((size_t)length * sizeof(css_char));
-    if (minified == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        *out_len = 1;       /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
-        return NULL;        /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    memcpy(minified, view, (size_t)length * sizeof(css_char));
-    *out_len = length;
-    return minified;
+    return css_copy_view(view, length, out_len);
 }
 
 /* A style="" value has no rule list to write its bang comments after, so the ones its declarations did not write where
@@ -95,40 +97,61 @@ static void css_lead_bangs(token_vec *tokens, css_buf *out) {
     }
 }
 
-static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline, int pass,
+static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
                                  Py_ssize_t *out_len) {
     /* one flag for the whole call: every buffer and vector below points at it, so a failed allocation anywhere,
        including one whose buffer the caller then drops, fails the call */
     int oom = 0;
+    const css_char *original = view;
+    Py_ssize_t original_len = length;
+    css_char *owned_view = NULL;
     token_vec tokens = {.oom = &oom};
-    /* presize from the input: tokens average a few code points each and the output never exceeds the input, so one
-       allocation up front avoids the geometric realloc churn (and its repeated copies) on a large stylesheet */
-    Py_ssize_t token_guess = length / 4 < 64 ? 64 : length / 4;
-    /* GCOVR_EXCL_START: needs a 32-bit build and a stylesheet of hundreds of megabytes */
-    tokens.items =
-        (size_t)token_guess > SIZE_MAX / sizeof(css_token) ? NULL : css_malloc((size_t)token_guess * sizeof(css_token));
-    /* GCOVR_EXCL_STOP */
-    if (tokens.items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        *out_len = 1;           /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
-        return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    tokens.cap = token_guess;
-    css_tokenize(view, length, &tokens);
-    if (tokens.len > 0 &&
-        (view[length - 1] == '\\' || tokens.items[tokens.len - 1].kind == CSS_STR ||
-         tokens.items[tokens.len - 1].kind == CSS_URL || tokens.items[tokens.len - 1].kind == CSS_BAD ||
-         tokens.items[tokens.len - 1].kind == CSS_COMMENT)) {
-        css_buf spelled = {NULL, 0, 0, &oom};
-        if (css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled)) {
-            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, pass, out_len);
+    for (int pass = 0; pass < 2; pass++) { /* GCOVR_EXCL_BR_LINE: both passes exit through break or return */
+        tokens = (token_vec){.oom = &oom};
+        /* presize from the input: tokens average a few code points each and the output never exceeds the input, so one
+           allocation up front avoids the geometric realloc churn (and its repeated copies) on a large stylesheet */
+        Py_ssize_t token_guess = length / 4 < 64 ? 64 : length / 4;
+        /* GCOVR_EXCL_START: needs a 32-bit build and a stylesheet of hundreds of megabytes */
+        tokens.items = (size_t)token_guess > SIZE_MAX / sizeof(css_token)
+                           ? NULL
+                           : css_malloc((size_t)token_guess * sizeof(css_token));
+        /* GCOVR_EXCL_STOP */
+        if (tokens.items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            css_free(owned_view);   /* GCOVR_EXCL_LINE: allocation-failure path */
+            *out_len = 1;           /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
+            return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-    }
-    if (tokens.escaped) {
+        tokens.cap = token_guess;
+        css_tokenize(view, length, &tokens);
         css_buf spelled = {NULL, 0, 0, &oom};
-        if (css_spell_names(&tokens, view, length, &spelled)) {
-            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, pass, out_len);
+        int changed = tokens.len > 0 &&
+                      (view[length - 1] == '\\' || tokens.items[tokens.len - 1].kind == CSS_STR ||
+                       tokens.items[tokens.len - 1].kind == CSS_URL || tokens.items[tokens.len - 1].kind == CSS_BAD ||
+                       tokens.items[tokens.len - 1].kind == CSS_COMMENT) &&
+                      css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled);
+        if (!changed && tokens.escaped) {
+            changed = css_spell_names(&tokens, view, length, &spelled);
         }
-        cbuf_free(&spelled);
+        if (!changed) {
+            cbuf_free(&spelled);
+            break;
+        }
+        css_token_vec_free(&tokens);
+        if (oom) {                /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            cbuf_free(&spelled);  /* GCOVR_EXCL_LINE: allocation-failure path */
+            css_free(owned_view); /* GCOVR_EXCL_LINE: allocation-failure path */
+            *out_len = 1;         /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
+            return NULL;          /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        if (pass == 1) {
+            cbuf_free(&spelled);
+            css_free(owned_view);
+            return css_copy_view(original, original_len, out_len);
+        }
+        css_free(owned_view);
+        owned_view = spelled.data;
+        view = owned_view;
+        length = spelled.len;
     }
     css_buf pool = {NULL, 0, 0, &oom};
     css_buf out = {NULL, 0, 0, &oom};
@@ -157,6 +180,7 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
     cbuf_free(&cur.media_next);
     css_token_vec_free(&tokens);
     cbuf_free(&pool);
+    css_free(owned_view);
     if (oom) {           /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         cbuf_free(&out); /* GCOVR_EXCL_LINE: allocation-failure path */
         *out_len = 1;    /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
@@ -220,23 +244,6 @@ static int css_spell_eof(const css_token *last, const css_char *view, Py_ssize_t
         cbuf_puts(spelled, "*/");
     }
     return 1;
-}
-
-static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline, int pass,
-                                    Py_ssize_t *out_len) {
-    css_token_vec_free(tokens);
-    if (*spelled->oom) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        cbuf_free(spelled); /* GCOVR_EXCL_LINE */
-        *out_len = 1;       /* GCOVR_EXCL_LINE */
-        return NULL;        /* GCOVR_EXCL_LINE */
-    }
-    if (pass >= 16) {            /* GCOVR_EXCL_BR_LINE: name spelling settles before the emergency pass limit */
-        *out_len = spelled->len; /* GCOVR_EXCL_LINE: unreachable with the current serializer */
-        return spelled->data;    /* GCOVR_EXCL_LINE: retain a cap if the serializer changes */
-    }
-    css_char *minified = css_minify_view(spelled->data, spelled->len, inline_mode, baseline, pass + 1, out_len);
-    cbuf_free(spelled);
-    return minified;
 }
 
 static void css_put_code_point(css_buf *out, uint32_t code_point) {
