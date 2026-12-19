@@ -555,6 +555,15 @@ def test_scope_analysis_of_many_bindings_stays_linear(build: Callable[[int], str
     work_steps.assert_linear(lambda n: partial(minify_js, build(n)), (1000, 4000))
 
 
+def test_nested_hoisted_names_use_linear_space(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda n: partial(minify_js, _nested_hoisted_names(n)), (120, 480))
+
+
+def _nested_hoisted_names(count: int) -> str:
+    names = ",".join(f"n{index}" for index in range(count))
+    return f"function f(){{{'for(;;)' * count}var[{names}]=x}}"
+
+
 @pytest.mark.skipif(_NODE is None, reason="node not available")
 @pytest.mark.parametrize(
     "options", [pytest.param(JSMinify(), id="fold"), pytest.param(JSMinify(fold=False), id="no-fold")]
