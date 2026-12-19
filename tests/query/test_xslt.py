@@ -10006,3 +10006,33 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+def test_sort_shared_long_key_has_allowance() -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            '<xsl:sort select="../@key"/><xsl:value-of select="position()"/>'
+            "</xsl:for-each></xsl:template></xsl:stylesheet>"
+        )
+    )
+    source = parse_xml(f'<r key="{"k" * 12000}">{"<item/>" * 1000}</r>')
+    with pytest.raises(ValueError, match="sort keys exceed the allowance"):
+        sheet(source)
+
+
+def test_key_table_long_derived_values_have_allowance() -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:key name="k" match="item" use="concat(../@shared,@n)"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k','none'))\"/>"
+            "</xsl:template></xsl:stylesheet>"
+        )
+    )
+    items = "".join(f'<item n="{index}"/>' for index in range(1000))
+    source = parse_xml(f'<r shared="{"v" * 12000}">{items}</r>')
+    with pytest.raises(ValueError, match="key values exceed the allowance"):
+        sheet(source)
+
+

@@ -394,6 +394,8 @@ typedef struct {
     strmap_slot *slots;
     size_t cap;
     size_t count;
+    Py_ssize_t *held_chars;
+    Py_ssize_t max_chars;
     /* A str_hash map takes the inline paths while count < fast, one below half of cap. fast is 0 while the map is
        empty and once it moved to th_name_hash, so the one comparison the inline paths already made against the load
        limit also sends those maps out of line, and a map on str_hash pays nothing for the keyed mode. */
@@ -472,6 +474,10 @@ static size_t strmap_keyed_slot(const strmap *map, const Py_UCS4 *str, Py_ssize_
 }
 
 static TH_NOINLINE nodevec *strmap_seat(strmap *map, size_t probe, const Py_UCS4 *str, Py_ssize_t str_len) {
+    if (map->held_chars != NULL && str_len > map->max_chars - *map->held_chars) {
+        PyErr_SetString(PyExc_ValueError, "xslt: key values exceed the allowance");
+        return NULL;
+    }
     Py_UCS4 *owned = ucs4_dup(str, str_len);
     if (owned == NULL) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
         return NULL;     /* GCOVR_EXCL_LINE */
@@ -480,6 +486,9 @@ static TH_NOINLINE nodevec *strmap_seat(strmap *map, size_t probe, const Py_UCS4
     map->slots[probe].str_len = str_len;
     map->slots[probe].used = 1;
     map->count++;
+    if (map->held_chars != NULL) {
+        *map->held_chars += str_len;
+    }
     return &map->slots[probe].nodes;
 }
 
@@ -1080,6 +1089,8 @@ typedef struct engine {
     th_tree *out_tree;
     th_tree *merged_tree; /* holds copies of the principal + imported stylesheets when importing */
     th_node *src_root;
+    Py_ssize_t source_length;
+    Py_ssize_t held_key_chars;
     xp_id_cache src_ids; /* id() over the source, which a run leaves alone: indexed once per run, not walked per node */
     xp_lang_memo *src_langs; /* lang()'s answers over the source, kept across the run's evaluations */
 
@@ -2240,6 +2251,8 @@ static TH_NOINLINE int fill_key_items(engine *eng, xslt_key *key, xp_result *mat
    pattern selects, evaluate the use expression and index the node under each
    resulting string value. */
 static int fill_key(engine *eng, xslt_key *key) {
+    key->table.held_chars = &eng->held_key_chars;
+    key->table.max_chars = 10 * 1024 * 1024 + eng->source_length;
     xp_result matched;
     const char *feature = NULL;
     xslt_pattern_scope scope = {.eng = eng, .instruction = key->instruction};
@@ -4233,6 +4246,7 @@ static int sort_nodeset(engine *eng, xp_nodeset *set, sort_spec *specs, int nspe
     if (items == NULL) {                   /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
+    Py_ssize_t sort_chars = 0;
     for (Py_ssize_t index = 0; index < set->len; index++) {
         for (int spec = 0; spec < nspecs; spec++) {
             sort_item *slot = &items[index * nspecs + spec];
@@ -4257,6 +4271,15 @@ static int sort_nodeset(engine *eng, xp_nodeset *set, sort_spec *specs, int nspe
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
                 slot->key_len = text_len;
+                if (text_len > 10 * 1024 * 1024 + eng->source_length - eng->held_key_chars - sort_chars) {
+                    for (Py_ssize_t done = 0; done <= index * nspecs + spec; done++) {
+                        PyMem_Free(items[done].key);
+                    }
+                    PyMem_Free(items);
+                    PyErr_SetString(PyExc_ValueError, "xslt: sort keys exceed the allowance");
+                    return fail_py(eng);
+                }
+                sort_chars += text_len;
                 slot->number = parse_number(slot->key, slot->key_len);
                 if (nspecs == 1 && specs[spec].numeric) {
                     slot->index = index;
@@ -4304,6 +4327,15 @@ static int sort_nodeset(engine *eng, xp_nodeset *set, sort_spec *specs, int nspe
                 PyMem_Free(items);                 /* GCOVR_EXCL_LINE */
                 return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
             }
+            if (slot->key_len > 10 * 1024 * 1024 + eng->source_length - eng->held_key_chars - sort_chars) {
+                for (Py_ssize_t done = 0; done <= index * nspecs + spec; done++) {
+                    PyMem_Free(items[done].key);
+                }
+                PyMem_Free(items);
+                PyErr_SetString(PyExc_ValueError, "xslt: sort keys exceed the allowance");
+                return fail_py(eng);
+            }
+            sort_chars += slot->key_len;
             slot->number = parse_number(slot->key, slot->key_len);
             if (nspecs == 1 && specs[spec].numeric) {
                 slot->index = index;
@@ -8446,6 +8478,8 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     *eng = *model;
     eng->owns_model = 0;
     eng->src_tree = src_tree;
+    eng->source_length = th_tree_input_length(src_tree);
+    eng->held_key_chars = 0;
     eng->src_root = th_tree_document(src_tree);
     eng->src_ids = (xp_id_cache){0};
     eng->src_langs = NULL;
