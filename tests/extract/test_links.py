@@ -944,6 +944,11 @@ def test_meta_refresh_url_without_keyword_is_resolved() -> None:
     assert out == '<meta http-equiv="refresh" content="0;https://example.com/dir/next.html">'
 
 
+def test_meta_refresh_resolved_host_keeps_its_encoded_quote() -> None:
+    html = '<meta http-equiv="refresh" content="0;url=\'http://a.example%27.b.example/\'">'
+    assert _resolved(html) == html
+
+
 def test_resolve_on_a_whole_document_returns_none() -> None:
     doc = parse('<html><body><a href="a.html">x</a></body></html>')
     assert doc.resolve_links(_RESOLVE_BASE) is None
@@ -1890,6 +1895,11 @@ def test_meta_refresh_rewrite_replaces_the_target_a_browser_follows() -> None:
         '<meta http-equiv="refresh" content="0;url=/out">'
     )
     assert seen == ["/one?url=/two", "/one", "/three /four"]
+
+
+def test_meta_refresh_rewrite_protects_separators() -> None:
+    html = '<meta http-equiv="refresh" content="0;url=&quot;next&quot;">'
+    assert _rewritten(html, lambda _url: '/a"b; c') == html.replace("next", "/a%22b%3B%20c")
 
 
 def test_an_exception_during_a_meta_refresh_rewrite_stops_the_walk() -> None:
