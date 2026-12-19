@@ -1829,6 +1829,7 @@ static void drop_index(HandleObject *handle) {
         handle->index_nodes = NULL;
     }
     handle->index_built = 0;
+    handle->index_wanted = 0;
     if (handle->path_ids != NULL) {
         path_id_map_free(handle->path_ids);
         handle->path_ids = NULL;
