@@ -5647,3 +5647,21 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("datatype", "facet", "valid", "invalid"),
+    [
+        pytest.param("string", "length", "éx", "xyz", id="characters"),
+        pytest.param("NMTOKENS", "length", "abc def", "ab", id="items"),
+        pytest.param("decimal", "totalDigits", "1.2", "12.3", id="total"),
+        pytest.param("decimal", "fractionDigits", "1.23", "1.234", id="fraction"),
+    ],
+)
+def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, invalid: str) -> None:
+    schema = grammar(
+        f'<start><element name="r"><data type="{datatype}"><param name="{facet}">2</param></data></element></start>',
+        attrs=f'datatypeLibrary="{_DT}"',
+    )
+    assert check(schema, f"<r>{valid}</r>").valid
+    assert not check(schema, f"<r>{invalid}</r>").valid
