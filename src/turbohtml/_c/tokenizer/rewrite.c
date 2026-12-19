@@ -2358,12 +2358,12 @@ static int rw_note_offset(rw_ctx *ctx, const th_token *token) {
         size_t capacity;
         size_t bytes;
         if (!th_grow_cap((size_t)ctx->offset_count + 1, (size_t)ctx->offset_capacity, 16, sizeof(rw_offset), &capacity,
-                         &bytes)) {
-            return -1;
+                         &bytes)) { /* GCOVR_EXCL_BR_LINE: offset count cannot reach allocation overflow */
+            return -1;              /* GCOVR_EXCL_LINE */
         }
         rw_offset *grown = PyMem_Realloc(ctx->offsets, bytes);
-        if (grown == NULL) {
-            return -1;
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;       /* GCOVR_EXCL_LINE */
         }
         ctx->offsets = grown;
         ctx->offset_capacity = (Py_ssize_t)capacity;
@@ -2665,10 +2665,10 @@ static TH_NOINLINE void rw_mirror_opened(rw_ctx *ctx, rw_open *open, rw_handle *
    before it for one, stays. Then start the mirror over on what is left. */
 static TH_NOINLINE void rw_drop_body(rw_ctx *ctx, Py_ssize_t written) {
     rw_out *out = &ctx->out;
-    if (ctx->body_at < 0 || ctx->body_at > written || written > out->len) {
-        PyErr_SetString(PyExc_RuntimeError, "invalid body output offset");
-        ctx->error = 1;
-        return;
+    if (ctx->body_at < 0 || ctx->body_at > written || written > out->len) { /* GCOVR_EXCL_BR_LINE: internal invariant */
+        PyErr_SetString(PyExc_RuntimeError, "invalid body output offset");  /* GCOVR_EXCL_LINE */
+        ctx->error = 1;                                                     /* GCOVR_EXCL_LINE */
+        return;                                                             /* GCOVR_EXCL_LINE */
     }
     memmove(out->data + ctx->body_at, out->data + written, (size_t)(out->len - written) * sizeof(Py_UCS4));
     out->len -= written - ctx->body_at;
@@ -3589,10 +3589,10 @@ PyObject *turbohtml_rewrite(PyObject *module, PyObject *args) {
         if (step != TH_STEP_TOKEN) {
             break;
         }
-        if (rw_note_offset(&ctx, token) < 0) {
-            ctx.error = 1;
-            PyErr_NoMemory();
-            break;
+        if (rw_note_offset(&ctx, token) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            ctx.error = 1;                     /* GCOVR_EXCL_LINE */
+            PyErr_NoMemory();                  /* GCOVR_EXCL_LINE */
+            break;                             /* GCOVR_EXCL_LINE */
         }
         if (ctx.track == 1) {
             rw_start_following(&ctx, token);
