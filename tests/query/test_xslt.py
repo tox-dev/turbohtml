@@ -68,6 +68,25 @@ def _sheet(body: str, *, method: str = "text", declare: str = "", prefix: str = 
     return turbohtml.parse_xml(text)
 
 
+def test_transform_long_name_test_resolves_once(work_steps: WorkSteps) -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 2_000}</r>')
+
+    def stylesheet(uri: str) -> Transform:
+        return Transform(
+            parse_xml(
+                f'<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" '
+                f'xmlns:p="{uri}"><xsl:template match="/"><xsl:value-of select="count(//*[p:x])"/>'
+                "</xsl:template></xsl:stylesheet>"
+            )
+        )
+
+    short = stylesheet("u")
+    long = stylesheet("u" * 8_000)
+    assert short(source).strip().endswith("0")
+    assert long(source).strip().endswith("0")
+    work_steps.assert_within(partial(long, source), partial(short, source), factor=5)
+
+
 def test_transform_pattern_with_a_prefixed_positional_predicate_agrees_with_the_plain_walk() -> None:
     source = '<r xmlns:q="urn:q"><q:b><a><q:b><a/></q:b></a></q:b><a/></r>'
     declare = 'xmlns:q="urn:q"'

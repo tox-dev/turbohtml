@@ -1590,6 +1590,19 @@ def _deep_default_namespace(depth: int) -> Callable[[], object]:
     return partial(document.xpath, "//a:x", namespaces={"a": "urn:a"})
 
 
+def test_long_xml_name_test_resolves_once(work_steps: WorkSteps) -> None:
+    document = parse_xml(f'<r xmlns:z="z">{"<a/>" * 500}</r>')
+    long_expression = f"count(//*[../*[{'m' * 8_000}]])"
+    short_expression = "count(//*[../*[missing]])"
+    assert document.xpath(short_expression) == 0
+    assert document.xpath(long_expression) == 0
+    work_steps.assert_within(
+        partial(document.xpath, long_expression),
+        partial(document.xpath, short_expression),
+        factor=5,
+    )
+
+
 def test_xml_name_test_resolves_many_prefixes() -> None:
     count = 40
     declarations = " ".join(f'xmlns:p{index}="urn:{index}"' for index in range(count))

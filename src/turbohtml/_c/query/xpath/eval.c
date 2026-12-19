@@ -499,6 +499,7 @@ static uint32_t ns_intern(struct xp_ns_index *index, const char *bytes, Py_ssize
 
 /* The id of a code point name, interned as its UTF-8 bytes; 0 out of memory. */
 static uint32_t ns_intern_ucs4(struct xp_ns_index *index, const Py_UCS4 *text, Py_ssize_t len) {
+    TH_WORK_STEPS_ADD(len);
     char *bytes = ns_scratch(index, (size_t)len * 4 + 1);
     if (bytes == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return 0;        /* GCOVR_EXCL_LINE */
@@ -1656,6 +1657,13 @@ struct xp_caches {
     walk_map walks;
     xp_index *index;
     int counted_descendants;
+    const xp_program *step_program;
+    struct th_tree *step_tree;
+    const xp_namespaces *step_namespaces;
+    uint64_t step_attr_version;
+    uint64_t step_unlinks;
+    step_match *step_matches;
+    uint8_t *step_known;
 };
 
 static xp_caches *caches_get(xp_caches **caches) {
@@ -2814,7 +2822,7 @@ static TH_NOINLINE uint32_t resolve_xml_attr_atom(struct th_tree *tree, const Py
 /* Resolve a step's name test once: the local part after any prefix, its interned atoms,
    and the namespace the prefix binds. Returns 0, or -3 (with *feature set) for an
    unbound prefix. */
-static int build_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
+static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     memset(match, 0, sizeof(*match));
     match->attr_atom = UINT32_MAX;
     match->local = step->str;
@@ -2873,6 +2881,49 @@ static int build_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     return 0;
 }
 
+static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step, step_match *match) {
+    if (step->test != NT_NAME || ctx->name_test != NULL) {
+        return resolve_step_match(ctx, step, match);
+    }
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    if (caches->step_program != prog) {
+        PyMem_Free(caches->step_matches);
+        PyMem_Free(caches->step_known);
+        caches->step_matches = PyMem_Calloc((size_t)prog->count, sizeof(step_match));
+        caches->step_known = PyMem_Calloc((size_t)prog->count, sizeof(uint8_t));
+        if (caches->step_matches == NULL || caches->step_known == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();                                             /* GCOVR_EXCL_LINE */
+            return -1;                                                    /* GCOVR_EXCL_LINE */
+        }
+        caches->step_program = prog;
+        caches->step_tree = NULL;
+    }
+    uint64_t unlinks = th_tree_unlinks();
+    uint64_t attr_version = th_tree_attr_version(ctx->tree);
+    if (caches->step_tree != ctx->tree || caches->step_namespaces != ctx->namespaces ||
+        caches->step_unlinks != unlinks || caches->step_attr_version != attr_version) {
+        memset(caches->step_known, 0, (size_t)prog->count);
+        caches->step_tree = ctx->tree;
+        caches->step_namespaces = ctx->namespaces;
+        caches->step_unlinks = unlinks;
+        caches->step_attr_version = attr_version;
+    }
+    size_t index = (size_t)(step - prog->nodes);
+    if (!caches->step_known[index]) {
+        int rc = resolve_step_match(ctx, step, &caches->step_matches[index]);
+        if (rc < 0) {
+            return rc;
+        }
+        caches->step_known[index] = 1;
+    }
+    *match = caches->step_matches[index];
+    return 0;
+}
+
 static int eval_path_step(const xp_program *prog, const xn *step, const step_match *match, xp_ctx *ctx,
                           xp_nodeset *current, xp_nodeset *following);
 static int eval_path_step_inner(const xp_program *prog, const xn *step, const step_match *match, xp_ctx *ctx,
@@ -2922,7 +2973,7 @@ static int eval_steps(const xp_program *prog, int32_t first, int based, xp_ctx *
     for (int32_t si = first; si >= 0; si = prog->nodes[si].next) {
         const xn *step = &prog->nodes[si];
         step_match match;
-        int resolved = build_step_match(ctx, step, &match);
+        int resolved = build_step_match(prog, ctx, step, &match);
         if (resolved < 0) {
             xp_nodeset_free(current);
             xp_nodeset_free(following);
@@ -4722,7 +4773,7 @@ static int path_route(const xp_program *prog, int32_t path_idx, const xp_ctx *ct
 static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, walk_plan *plan, struct th_node **start) {
     const xn *root = &prog->nodes[path_idx];
     const xn *step = &prog->nodes[root->first];
-    int rc = build_step_match(ctx, step, &plan->match);
+    int rc = build_step_match(prog, ctx, step, &plan->match);
     if (rc < 0) {
         return rc;
     }
@@ -6032,6 +6083,8 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     PyMem_Free(caches->walks.entries);
     xp_lang_memo_free(caches->langs);
     xp_index_free(caches->index);
+    PyMem_Free(caches->step_matches);
+    PyMem_Free(caches->step_known);
     PyMem_Free(caches);
 }
 
@@ -6401,7 +6454,7 @@ int xp_pattern_walk_start(const xp_program *prog, struct th_tree *tree, struct t
         xp_walk_level *at = &walk->levels[level];
         at->step = &prog->nodes[index];
         at->positional = xp_step_reads_position(prog, index);
-        int rc = build_step_match(&ctx, at->step, &at->match);
+        int rc = build_step_match(prog, &ctx, at->step, &at->match);
         if (rc < 0) {
             xp_pattern_walk_free(walk);
             return rc;
