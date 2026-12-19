@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import copy
+from functools import partial
 from typing import TYPE_CHECKING, Final
 
 import pytest
 
 from turbohtml import Document, Element, Range, parse, parse_xml
-from turbohtml.clean import sanitize_node
+from turbohtml.clean import sanitize_node, sanitize_report
 from turbohtml.transform import Transform
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
+
+    from work_steps import WorkSteps
 
     from turbohtml import DocumentFragment, Node
 
@@ -22,6 +25,21 @@ _SHEET: Final[str] = (
     '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
     '<xsl:template match="/"><xsl:value-of select="count(//a)"/></xsl:template></xsl:stylesheet>'
 )
+
+
+def test_sanitize_report_bounds_reopened_attribute_records() -> None:
+    attributes = " ".join(f'data-{index}="x"' for index in range(18))
+    source = (f"<b {attributes}>" * 16) + "<p>1" * 2_000
+    output, removed = sanitize_report(source)
+    assert output.count("1") == 2_000
+    assert len(removed) < 3_000
+
+
+def test_sanitizing_reopened_attributes_stays_linear(work_steps: WorkSteps) -> None:
+    attributes = " ".join(f'data-{index}="x"' for index in range(18))
+    work_steps.assert_linear(
+        lambda count: partial(sanitize_report, (f"<b {attributes}>" * 16) + "<p>1" * count), (500, 2_000)
+    )
 
 
 def _found(root: Node, tag: str) -> Element:
