@@ -4500,7 +4500,7 @@ static int balancer_formatting_reopens(const th_node *element) {
     }
     for (const th_node *ancestor = element->parent; ancestor != NULL; ancestor = ancestor->parent) {
         if (ancestor->ns != TH_NS_HTML) {
-            return 0;
+            continue;
         }
         uint16_t atom = ancestor->atom;
         if (atom == element->atom) {
@@ -4706,10 +4706,10 @@ static inline int balancer_structurally_unstable_in(const th_node *element, bala
 
 /* The context bits a child of `element` sits in, given `outer`, the bits `element` itself sits in. Each bit follows its
    scan's own order: an ancestor the scan matches sets it before one that stops the scan clears it, and a foreign
-   ancestor ends every scan but the form pointer's. */
+   ancestor preserves the form pointer and active links. */
 static uint32_t balancer_child_bits(const th_node *element, uint32_t outer) {
     if (element->ns != TH_NS_HTML) {
-        return outer & (CONTEXT_FORM | CONTEXT_DETACHED | CONTEXT_RECORD | CONTEXT_QUIET);
+        return outer & (CONTEXT_FORM | CONTEXT_LINK | CONTEXT_DETACHED | CONTEXT_RECORD | CONTEXT_QUIET);
     }
     uint16_t atom = element->atom;
     uint8_t flags = element->tag_flags;

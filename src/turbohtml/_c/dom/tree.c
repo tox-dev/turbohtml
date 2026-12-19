@@ -4635,6 +4635,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         if (atom == TH_TAG_A) {
             th_node *existing = afe_find_atom(tree, TH_TAG_A);
             if (existing != NULL) {
+                tree->reparse_hazard = 1;
                 adoption_agency(tree, TH_TAG_A);
                 Py_ssize_t ai = afe_index_of(tree, existing);
                 if (ai >= 0) {
