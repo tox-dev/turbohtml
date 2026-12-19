@@ -392,8 +392,8 @@ static int edecl_push_wild(th_schema *schema, edecl_vec *vec, const edecl *item)
     if (vec->count == vec->cap) {
         Py_ssize_t next = vec->cap ? vec->cap * 2 : TH_INITIAL_CAPACITY(8);
         edecl *grown = arena_alloc(&schema->mem, (size_t)next * sizeof(edecl));
-        if (grown == NULL) {
-            return -1;
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;       /* GCOVR_EXCL_LINE */
         }
         if (vec->count > 0) {
             memcpy(grown, vec->items, (size_t)vec->count * sizeof(edecl));

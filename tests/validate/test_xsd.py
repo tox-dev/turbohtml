@@ -2806,6 +2806,19 @@ def test_attribute_group_before_lax_wildcard() -> None:
     assert check(schema, '<r extra="1"/>').valid
 
 
+def test_many_attribute_group_wildcards() -> None:
+    groups = "".join(
+        f'<xs:attributeGroup name="g{index}"><xs:anyAttribute processContents="lax"/></xs:attributeGroup>'
+        for index in range(9)
+    )
+    refs = "".join(f'<xs:attributeGroup ref="g{index}"/>' for index in range(9))
+    schema = (
+        f'<xs:schema {_XS}>{groups}<xs:element name="r"><xs:complexType>{refs}'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r extra="1"/>').valid
+
+
 @pytest.mark.parametrize("namespaces", [pytest.param(False, id="attributes"), pytest.param(True, id="namespaces")])
 @pytest.mark.parametrize("count", [pytest.param(0, id="none"), pytest.param(3, id="few"), pytest.param(40, id="many")])
 def test_declaration_is_read_among_ignored_attributes(count: int, *, namespaces: bool) -> None:
