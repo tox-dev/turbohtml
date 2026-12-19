@@ -507,3 +507,14 @@ def test_source_closes_foster_parented_plaintext_before_table() -> None:
     document.select("a")[0].attrs["rel"] = "nofollow"
     expected = parse(document.serialize(), scripting=True).serialize()
     assert parse(document.to_source(), scripting=True).serialize() == expected
+
+
+def test_source_keeps_paragraph_end_after_doctype_removal() -> None:
+    document = parse("<!DOCTYPE html><p>one<table></table>two", source_locations=True)
+    document.children[0].decompose()
+    assert parse(document.to_source()).serialize() == document.serialize()
+
+
+def test_source_keeps_paragraph_end_in_subtree_without_doctype() -> None:
+    document = parse("<!DOCTYPE html><div><p>one<table></table>two</div>", source_locations=True)
+    assert document.select("div")[0].to_source() == "<div><p>one</p><table></table>two</div>"

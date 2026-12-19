@@ -108,6 +108,7 @@ static void lossless_put_rawtext(sbuf *out, th_tree *tree, th_node *node) {
 enum { LOSSLESS_AFTER_PLAINTEXT = 1, LOSSLESS_IN_RAWTEXT = 2 };
 typedef struct {
     int formatting;
+    int quirks;
     th_node *root;
     int state;
     th_node *rawtext;
@@ -156,8 +157,7 @@ static int lossless_end_tag_implied(th_tree *tree, th_node *node, const th_src_l
     if (node->ns != TH_NS_HTML) {
         return lossless_self_closed(node, loc) && !loc->start_dirty && node->first_child == NULL;
     }
-    return node->parent != NULL &&
-           ser_end_tag_omissible(tree, node, 0, walk->formatting, trailing, th_tree_quirks(tree));
+    return node->parent != NULL && ser_end_tag_omissible(tree, node, 0, walk->formatting, trailing, walk->quirks);
 }
 
 /* Write an element's end tag: its verbatim source bytes when the source closed it,
@@ -318,7 +318,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
 Py_UCS4 *th_node_serialize_source(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
     sbuf out = {NULL, 0, 0, 0, 0, NULL};
     sbuf_presize_for_root(&out, tree, node);
-    lossless_walk walk = {.root = node};
+    lossless_walk walk = {.root = node, .quirks = node->type != TH_NODE_DOCUMENT || ser_reparses_quirks(tree, node)};
     /* a subtree gets the end tags the whole document's walk writes for it, so the count starts above the root */
     for (th_node *up = node->parent; up != NULL; up = up->parent) {
         walk.formatting += lossless_formatting_blocks(tree, up);
