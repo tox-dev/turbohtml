@@ -3549,6 +3549,14 @@ def test_inner_break_is_forgotten_with_its_buffer() -> None:
     assert paragraph.to_markdown(Markdown(converters={"i": lambda _e, content: content})) == "abc *x*y"
 
 
+@pytest.mark.parametrize("row", [pytest.param("|-|-", id="pipe"), pytest.param(":-|:-", id="colon")])
+def test_prose_does_not_open_a_table(row: str) -> None:
+    html = f"<ul><li><blockquote><code>a|b</code></blockquote><blockquote>{row}</blockquote></li></ul>"
+    markdown = parse_fragment(html).to_markdown()
+    assert markdown.endswith(f"\\{row}")
+    assert "<code>a|b</code>" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
 def test_cell_after_converted_break_keeps_its_text() -> None:
     out = parse("<p><i>abc<br>x</i></p><table><tr><td><b>abcd</b></td></tr></table>").to_markdown(
         Markdown(converters={"i": lambda _e, content: content})
