@@ -4659,6 +4659,11 @@ def test_transliterate(html: str, expected: str) -> None:
     assert _mode_markdown(html, Markdown(document=Markdown.Document(transliterate=True))) == expected
 
 
+def test_marked_code_is_literal() -> None:
+    markdown = parse("<pre>  * &lt;i&gt;</pre>").to_markdown(Markdown(code=Markdown.Code(mark=True)))
+    assert "<pre><code>  * &lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(markdown)
+
+
 def test_transliterate_leaves_code_verbatim() -> None:
     assert (
         _mode_markdown("<p><code>café</code></p>", Markdown(document=Markdown.Document(transliterate=True))) == "`café`"
@@ -4852,7 +4857,7 @@ def test_inline_markers(html: str, opts: Markdown, expected: str) -> None:
         pytest.param(
             "<pre><code>x=1</code></pre>",
             Markdown(code=Markdown.Code(mark=True)),
-            "[code]\nx=1\n[/code]",
+            "[code]\n```\nx=1\n```\n[/code]",
             id="code-mark",
         ),
         pytest.param(
