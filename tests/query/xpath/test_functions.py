@@ -2881,6 +2881,7 @@ def test_alternation_capture_priority(pattern: str, expected: str) -> None:
     [
         pytest.param(("a", "b", "a", "b"), ("i", "i", "i", "i"), ["0", "2"], id="changing-pattern"),
         pytest.param(("a", "a", "a", "a"), ("i", "", "i", ""), ["0", "2"], id="changing-flags"),
+        pytest.param((":", "a", ":"), ("", "i", ""), ["1"], id="colliding-pattern-flags"),
         pytest.param(("a", "aa", "aaa", "a"), ("i", "i", "i", "i"), ["0", "3"], id="changing-length"),
     ],
 )
