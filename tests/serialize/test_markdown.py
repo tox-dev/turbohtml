@@ -3631,7 +3631,7 @@ def test_converter_on_root_element() -> None:
     assert out == "S[hi **there**]"
 
 
-def test_converter_moving_the_rendered_node_to_another_tree_finishes_on_the_old_one() -> None:
+def test_converter_moving_the_rendered_node_to_another_tree() -> None:
     fragment = parse_fragment('<p>see <a href="/a">one</a> and <a href="/b">two</a></p>')
     host = Element("div")
 
@@ -3639,7 +3639,8 @@ def test_converter_moving_the_rendered_node_to_another_tree_finishes_on_the_old_
         host.append(fragment)  # fragment is the only wrapper of its tree, so the move leaves the render its last owner
         return f"[{content}]({anchor.attrs['href']})"
 
-    assert fragment.to_markdown(Markdown(converters={"a": link})) == "see [one](/a) and [two](/b)"
+    with pytest.raises(RuntimeError, match="to_markdown converter modified the tree"):
+        fragment.to_markdown(Markdown(converters={"a": link}))
     assert fragment.parent == host
 
 
@@ -6064,3 +6065,26 @@ def test_nested_converter_failure_stops_outer_converter() -> None:
     options = Markdown(converters={"u": fail, "div": lambda _element, _text: pytest.fail("outer converter ran")})
     with pytest.raises(ValueError, match="nested converter failed"):
         parse("<div><p><table><tr><td><b><u>x</u></b></td></tr></table></div>").to_markdown(options)
+
+
+@pytest.mark.parametrize("pad", [pytest.param(False, id="plain"), pytest.param(True, id="padded")])
+def test_converter_cannot_add_table_cells(*, pad: bool) -> None:
+    def append_cell(element: Element, content: str) -> str:
+        row = element.closest("tr")
+        assert row is not None
+        row.append(Element("td", children=[Text(content)]))
+        return ""
+
+    options = Markdown(tables=Markdown.Tables(pad=pad), converters={"small": append_cell})
+    with pytest.raises(RuntimeError, match="to_markdown converter modified the tree"):
+        parse("<table><tr><td>a<td>b<small>note</small></table>").to_markdown(options)
+
+
+def test_converter_can_change_an_attribute() -> None:
+    def identify(element: Element, content: str) -> str:
+        element.attrs["id"] = "note"
+        return content
+
+    page = parse("<p><small>note</small></p>")
+    assert page.to_markdown(Markdown(converters={"small": identify})) == "note"
+    assert page.select("#note")[0].text == "note"

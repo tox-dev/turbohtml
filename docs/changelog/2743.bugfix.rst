@@ -1,0 +1,1 @@
+Markdown converters that change the tree structure now raise :exc:`RuntimeError` instead of risking a crash.

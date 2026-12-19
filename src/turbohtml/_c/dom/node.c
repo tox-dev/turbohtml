@@ -1273,6 +1273,7 @@ static PyObject *node_markdown_render(PyObject *self, PyObject *spec) {
        its own once the converters are unpacked, so the walk and the elements it wraps stay on the tree it started in */
     PyObject *handle = Py_NewRef(((NodeObject *)self)->handle);
     wrap_ctx.handle = handle;
+    opt.mutation_version = &((HandleObject *)handle)->mutation_version;
     Py_ssize_t out_len;
     Py_UCS4 *data;
     Py_BEGIN_CRITICAL_SECTION(handle);
