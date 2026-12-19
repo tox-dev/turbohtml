@@ -10097,3 +10097,22 @@ convert(source)
 print(tracemalloc.get_traced_memory()[1])
 """
     assert peak_bytes(script, ()) < 1_500_000
+
+
+def test_wildcard_rules_do_not_store_a_match_set_per_rule(peak_bytes: PeakBytes) -> None:
+    script = """
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+rules = '<xsl:template match="*/*">x</xsl:template>' * 100
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:output method="text"/>{rules}</xsl:stylesheet>'
+))
+source = parse_xml("<r>" + "<b/>" * 1000 + "</r>")
+tracemalloc.start()
+assert convert(source) == "x" * 1000
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ()) < 1_500_000
