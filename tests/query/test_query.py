@@ -727,6 +727,12 @@ def test_query_closest_from_text_limits_scoped_has_sibling_walk() -> None:
         Query(nodes).closest(":is(:scope, :has(~:is(:scope~p~p).x~:is(:scope~p~p)))")
 
 
+def test_element_closest_limits_scoped_has_sibling_walk() -> None:
+    document = turbohtml.parse_xml(f"<r>{'<li/>' * 5000}</r>")
+    with pytest.raises(ValueError, match="walk allowance"):
+        document.select("li")[0].closest(f"li{':has(~ li:nth-child(4999 of :scope ~ li))' * 1200}")
+
+
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
 @pytest.mark.parametrize(
     "size", [pytest.param(1, id="single"), pytest.param(2, id="pair"), pytest.param(100, id="wide")]
