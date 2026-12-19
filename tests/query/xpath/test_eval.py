@@ -4416,3 +4416,17 @@ def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:
     text.extract()
     query = "matches(., '^Sale') and $article//section[.//table[.//tr[th[. = 'Price']]]]"
     assert text.xpath(query, article=article) is True
+
+
+def test_path_deduplicates_extension_results_before_running_predicates() -> None:
+    document = parse("<ul><li>a<li>b</ul>")
+    parent = document.select_one("ul")
+    assert parent is not None
+    visits: list[Element] = []
+
+    def visit(context: SimpleNamespace) -> bool:
+        visits.append(context.context_node)
+        return True
+
+    extensions: XPathExtensions = {(None, "lists"): lambda _: [parent, parent], (None, "visit"): visit}
+    assert document.xpath("lists()/li[visit()]", extensions=extensions) == visits == document.select("li")

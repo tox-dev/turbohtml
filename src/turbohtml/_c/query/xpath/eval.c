@@ -300,7 +300,6 @@ typedef struct {
     Py_ssize_t qualified_len;
     int strict_no_ns;
     int first;    /* the step only has to find a node: eval_first_step */
-    int unsorted; /* the contexts come from a path's filter base, in whatever order it gave them */
     /* one walk from one node with no predicate: a reverse axis hands its nodes back in document order, so the path
        needs no sort; any other step keeps the proximity order the sort or the predicates expect */
     int document_order;
@@ -2877,8 +2876,8 @@ static int eval_path_step(const xp_program *prog, const xn *step, const step_mat
                           xp_nodeset *current, xp_nodeset *following);
 static int eval_path_step_inner(const xp_program *prog, const xn *step, const step_match *match, xp_ctx *ctx,
                                 xp_nodeset *current, xp_nodeset *following, xp_nodeset *accepted, xp_seen *seen);
-static int eval_steps(const xp_program *prog, int32_t first, int based, xp_ctx *ctx, xp_nodeset *contexts,
-                      xp_nodeset *current, xp_nodeset *following, int exists);
+static int eval_steps(const xp_program *prog, int32_t first, xp_ctx *ctx, xp_nodeset *contexts, xp_nodeset *current,
+                      xp_nodeset *following, int exists);
 
 static int eval_path_inner(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out, xp_nodeset *current,
                            xp_nodeset *following, int exists) {
@@ -2897,6 +2896,10 @@ static int eval_path_inner(const xp_program *prog, int32_t path_idx, xp_ctx *ctx
             *ctx->feature = "a path step on a non-node-set";
             return -4;
         }
+        if (sort_unique(ctx->caches, &base.nodes) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_result_free(&base);                       /* GCOVR_EXCL_LINE */
+            return -1;                                   /* GCOVR_EXCL_LINE */
+        }
         *current = base.nodes; /* take ownership */
     } else {
         start = (xp_item){root->absolute ? tree_root(ctx) : ctx->node, root->absolute ? -1 : ctx->attr};
@@ -2909,7 +2912,7 @@ static int eval_path_inner(const xp_program *prog, int32_t path_idx, xp_ctx *ctx
             contexts = &initial;
         }
     }
-    int rc = eval_steps(prog, root->first, root->second >= 0, ctx, contexts, current, following, exists);
+    int rc = eval_steps(prog, root->first, ctx, contexts, current, following, exists);
     if (rc < 0) {
         return rc;
     }
@@ -2917,8 +2920,8 @@ static int eval_path_inner(const xp_program *prog, int32_t path_idx, xp_ctx *ctx
     return 0;
 }
 
-static int eval_steps(const xp_program *prog, int32_t first, int based, xp_ctx *ctx, xp_nodeset *contexts,
-                      xp_nodeset *current, xp_nodeset *following, int exists) {
+static int eval_steps(const xp_program *prog, int32_t first, xp_ctx *ctx, xp_nodeset *contexts, xp_nodeset *current,
+                      xp_nodeset *following, int exists) {
     for (int32_t si = first; si >= 0; si = prog->nodes[si].next) {
         const xn *step = &prog->nodes[si];
         step_match match;
@@ -2943,7 +2946,6 @@ static int eval_steps(const xp_program *prog, int32_t first, int based, xp_ctx *
            apply_step hands a reverse axis back in document order for it. */
         int single_walk = contexts->len == 1 && contexts->items[0].attr == -1 && step->first < 0;
         match.document_order = single_walk;
-        match.unsorted = si == first && based;
         int stepped = eval_path_step(prog, step, &match, ctx, contexts, following);
         if (stepped < 0) {
             xp_nodeset_free(current);
@@ -4077,10 +4079,6 @@ static int overlap_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodes
 static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn *step, const step_match *match,
                                                xp_ctx *ctx, xp_nodeset *current, xp_nodeset *following,
                                                xp_nodeset *accepted, xp_seen *seen) {
-    /* the walks follow the contexts in document order, which only a path's first step can lack */
-    if (match->unsorted && sort_unique(ctx->caches, current) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                                  /* GCOVR_EXCL_LINE */
-    }
     xp_overlap state = {.prog = prog,
                         .step = step,
                         .match = match,
@@ -4268,7 +4266,7 @@ static int walk_rest_item(const walk_plan *plan, xp_item item, xp_nodeset *out) 
     sub.depth += XP_PREDICATE_DEPTH;
     xp_nodeset initial = {.items = &item, .len = 1};
     xp_nodeset following = {0};
-    return eval_steps(plan->prog, plan->rest, 0, &sub, &initial, out, &following, 1);
+    return eval_steps(plan->prog, plan->rest, &sub, &initial, out, &following, 1);
 }
 
 /* The nodes the rest of the path selects from node, into out, which is empty on entry. */
