@@ -1608,10 +1608,10 @@ static int consume_start_tag(xml_parser *parser) {
                 const xml_nsdecl *other_ns = &parser->ns[previous->declaration];
                 const Py_ssize_t other_local_len = previous->end - (previous->colon + 1);
                 /* GCOVR_EXCL_BR_START: names that differ under one salted 64-bit hash cannot be forced from a test */
-                if (decl_ns->uri_len == other_ns->uri_len &&
-                    memcmp(decl_ns->uri, other_ns->uri, (size_t)decl_ns->uri_len * sizeof(Py_UCS4)) == 0 &&
-                    local_len == other_local_len &&
-                    local_names_equal(parser, local_start, previous->colon + 1, local_len)) {
+                if (local_len == other_local_len &&
+                    local_names_equal(parser, local_start, previous->colon + 1, local_len) &&
+                    decl_ns->uri_len == other_ns->uri_len &&
+                    memcmp(decl_ns->uri, other_ns->uri, (size_t)decl_ns->uri_len * sizeof(Py_UCS4)) == 0) {
                     /* GCOVR_EXCL_BR_STOP */
                     record(parser, "xml-duplicate-attribute", span->start);
                     return -1;
