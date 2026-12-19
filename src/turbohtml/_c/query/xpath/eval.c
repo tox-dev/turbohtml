@@ -5506,12 +5506,13 @@ static int item_as_string(struct th_tree *tree, xp_item item, xp_result *out) {
     return 0;
 }
 
-static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result);
+static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_nodeset *right, int *result);
 static int compare_unequal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result);
 static int compare_ordered_sets(struct th_tree *tree, int op, const xp_nodeset *left, const xp_nodeset *right,
                                 int *result);
 
-static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *second, int *result) {
+static int compare(xp_ctx *ctx, int op, xp_result *first, xp_result *second, int *result) {
+    struct th_tree *tree = ctx->tree;
     int a_ns = first->kind == XP_NODESET;
     int b_ns = second->kind == XP_NODESET;
     if (!a_ns && !b_ns) {
@@ -5528,7 +5529,7 @@ static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *se
     *result = 0;
     if (a_ns && b_ns) {
         if (op == XN_EQ && left->len >= 16 && right->len >= 16) {
-            return compare_equal_sets(tree, left, right, result);
+            return compare_equal_sets(ctx, left, right, result);
         }
         if (op == XN_NE && left->len > 0 && right->len > 0) {
             return compare_unequal_sets(tree, left, right, result);
@@ -5569,19 +5570,36 @@ static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *se
 
 static PyObject *comparison_string(struct th_tree *tree, xp_item item);
 
-static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result) {
+typedef struct {
+    Py_hash_t hash;
+    Py_ssize_t next;
+} xp_hash_member;
+
+static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_nodeset *right, int *result) {
+    struct th_tree *tree = ctx->tree;
     if (left->items[0].node == right->items[0].node && left->items[0].attr == right->items[0].attr) {
         *result = 1;
         return 0;
+    }
+    if (xp_charge_repeated_set(ctx, left) < 0 || xp_charge_repeated_set(ctx, right) < 0) {
+        return -1;
     }
     PyObject *first = comparison_string(tree, left->items[0]);
     if (first == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE: allocation failure */
     }
-    PyObject *seen = PySet_New(NULL);
-    if (seen == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
-        Py_DECREF(first); /* GCOVR_EXCL_LINE: allocation failure */
-        return -1;        /* GCOVR_EXCL_LINE: allocation failure */
+    size_t capacity = 32;
+    while (capacity < (size_t)right->len * 2) {
+        capacity *= 2;
+    }
+    Py_ssize_t *buckets = PyMem_Calloc(capacity, sizeof(*buckets));
+    xp_hash_member *members = PyMem_Calloc((size_t)right->len, sizeof(*members));
+    if (buckets == NULL || members == NULL) {
+        PyMem_Free(buckets);
+        PyMem_Free(members);
+        Py_DECREF(first);
+        PyErr_NoMemory();
+        return -1;
     }
     int rc = 0;
     for (Py_ssize_t index = 0; index < right->len; index++) {
@@ -5595,11 +5613,15 @@ static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, cons
             Py_DECREF(text);
             break;
         }
-        rc = PySet_Add(seen, text);
+        Py_hash_t hash = PyObject_Hash(text);
         Py_DECREF(text);
-        if (rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            break;    /* GCOVR_EXCL_LINE: allocation failure */
+        if (hash == -1 && PyErr_Occurred()) {
+            rc = -1;
+            break;
         }
+        size_t slot = (size_t)hash & (capacity - 1);
+        members[index] = (xp_hash_member){hash, buckets[slot]};
+        buckets[slot] = index + 1;
     }
     Py_DECREF(first);
     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -5609,11 +5631,39 @@ static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, cons
                 rc = -1;        /* GCOVR_EXCL_LINE: allocation failure */
                 break;          /* GCOVR_EXCL_LINE: allocation failure */
             }
-            *result = PySet_Contains(seen, text);
+            Py_hash_t hash = PyObject_Hash(text);
+            if (hash == -1 && PyErr_Occurred()) {
+                Py_DECREF(text);
+                rc = -1;
+                break;
+            }
+            for (Py_ssize_t candidate = buckets[(size_t)hash & (capacity - 1)]; candidate != 0;
+                 candidate = members[candidate - 1].next) {
+                if (members[candidate - 1].hash != hash) {
+                    continue;
+                }
+                PyObject *other = comparison_string(tree, right->items[candidate - 1]);
+                if (other == NULL) {
+                    rc = -1;
+                    break;
+                }
+                *result = PyObject_RichCompareBool(text, other, Py_EQ);
+                Py_DECREF(other);
+                if (*result != 0) {
+                    if (*result < 0) {
+                        rc = -1;
+                    }
+                    break;
+                }
+            }
             Py_DECREF(text);
+            if (rc < 0) {
+                break;
+            }
         }
     }
-    Py_DECREF(seen);
+    PyMem_Free(buckets);
+    PyMem_Free(members);
     return rc;
 }
 
@@ -6044,7 +6094,7 @@ static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
             xp_live_enter(ctx, &comparison);
             rc = xp_before_python(ctx);
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                rc = compare(ctx->tree, expr->kind, &left, &right, &cmp);
+                rc = compare(ctx, expr->kind, &left, &right, &cmp);
             }
             xp_live_leave(ctx, &comparison);
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -6088,6 +6138,7 @@ int eval_guarded(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *ou
     }
 #endif
     ctx->depth++;
+    Py_ssize_t gather_mark = xp_gather_spent(ctx);
     int rc;
     if (ctx->live == NULL) {
         rc = eval_expr_inner(prog, idx, ctx, out, exists);
@@ -6098,6 +6149,7 @@ int eval_guarded(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *ou
         xp_live_leave(ctx, &frame);
     }
     ctx->depth--;
+    xp_gather_restore(ctx, gather_mark);
     return rc;
 }
 
@@ -6115,6 +6167,7 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
     }
 #endif
     ctx->depth += 1 + XP_HELD_DEPTH;
+    Py_ssize_t gather_mark = xp_gather_spent(ctx);
     int rc;
     if (ctx->live == NULL) {
         rc = eval_expr_inner(prog, idx, ctx, out, exists);
@@ -6125,6 +6178,7 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
         xp_live_leave(ctx, &frame);
     }
     ctx->depth -= 1 + XP_HELD_DEPTH;
+    xp_gather_restore(ctx, gather_mark);
     return rc;
 }
 

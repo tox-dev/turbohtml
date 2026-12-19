@@ -204,6 +204,21 @@ def test_union_condition_stops_after_first_matching_operand(work_steps: WorkStep
     assert middle.xpath("count(preceding-sibling::p | following-sibling::p)") == 2
 
 
+@pytest.mark.parametrize("expression", ["//keyword = //body//*", "//body//* = //keyword"])
+def test_node_set_equality_does_not_retain_nested_text_copies(expression: str) -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    source = "<root>" + "<keyword>X</keyword>" * 16 + "<body>" * 300 + "Y" * 100000 + "</body>" * 300 + "</root>"
+    document = parse_xml(source)
+    tracing.start()
+    try:
+        with pytest.raises(ValueError, match="repeat more than"):
+            document.xpath(expression)
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert peak < 50 << 20
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
