@@ -718,6 +718,8 @@ def test_has_skips_non_element_following_sibling() -> None:
         # is skipped and the direct walk runs even on a deep tree
         pytest.param("div:has(:scope)", "none", id="scope-argument-skips-memo"),
         pytest.param("div:has(:is(:scope))", "none", id="nested-scope-skips-memo"),
+        pytest.param("div:has(> :is(:scope ~ a))", "none", id="nested-sibling-scope"),
+        pytest.param("div:has(> :is(:is(:scope > div)))", "all-but-last", id="nested-child-scope"),
         pytest.param("div:has(a:scope)", "none", id="typed-scope-skips-memo"),
     ],
 )
@@ -744,6 +746,11 @@ def test_has_memo_deep_sibling_chains() -> None:
     chain = f"{'<div>' * 40}<a>x</a>{'</div>' * 40}"
     doc = parse(f"<body>{chain}{chain}</body>")
     assert len(doc.select("div:has(a)")) == 80
+
+
+def test_has_nested_scope_analysis_scales_linearly(work_steps: WorkSteps) -> None:
+    document = parse("<p><a></a></p>")
+    work_steps.assert_linear(lambda size: partial(document.select, f":scope :has(> :is({'a ' * size}))"), (20, 80))
 
 
 # a hash that ignores the key chains one node's memo entries into a single probe run, so a selector list with many
