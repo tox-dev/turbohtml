@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
+from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -17,7 +18,7 @@ from weakref import finalize, ref
 import pytest
 
 import turbohtml
-from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, parse, parse_fragment, parse_xml
+from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, etree, parse, parse_fragment, parse_xml
 from turbohtml.convert import css_to_xpath
 from turbohtml.query import XPathDepthError
 
@@ -148,6 +149,16 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     document: Final[turbohtml.Node | str | float | None] = fragment.xpath_one("..")
     assert isinstance(document, Document)
     assert tags(document.xpath("//b[/p]")) == ["b"]
+
+
+def test_union_condition_stops_after_first_matching_operand(work_steps: WorkSteps) -> None:
+    document = parse("<p>" * 2000)
+    union = "//p[preceding-sibling::p | following-sibling::p]"
+    control = "//p[preceding-sibling::p or following-sibling::p]"
+    work_steps.assert_within(partial(document.xpath, union), partial(document.xpath, control), factor=3)
+    assert len(document.xpath(union)) == 2000
+    middle = parse("<p/><p/><p/>").select("p")[1]
+    assert middle.xpath("count(preceding-sibling::p | following-sibling::p)") == 2
 
 
 @pytest.mark.parametrize(
