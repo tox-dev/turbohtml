@@ -660,7 +660,20 @@ static inline int node_order_at(th_node *left, Py_ssize_t left_depth, th_node *r
     if (order != 0) {
         return order;
     }
-    return node_index(left) < node_index(right) ? -1 : 1;
+    /* Nearby roots need only the distance between them, even at the end of a long child list. */
+    th_node *before = left;
+    th_node *after = left;
+    for (;;) {
+        TH_WORK_STEP();
+        before = before->prev_sibling;
+        after = after->next_sibling;
+        if (before == NULL || after == right) {
+            return -1;
+        }
+        if (after == NULL || before == right) {
+            return 1;
+        }
+    }
 }
 
 /* Walk back in document order from current past origin's ancestors, which keeps the preceding axis disjoint from the
