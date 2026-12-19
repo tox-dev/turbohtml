@@ -4672,8 +4672,8 @@ static int32_t walk_selector(const xp_program *prog, const xn *step) {
    code can run during its evaluation, which could move nodes. The caller has checked that the path has a first step. */
 static int walk_gate(const xp_program *prog, int32_t path_idx, const xp_ctx *ctx) {
     const xn *root = &prog->nodes[path_idx];
-    return root->second < 0 && !prog->has_python_calls && ctx->before_python == NULL && ctx->extension == NULL &&
-           ctx->name_test == NULL;
+    return root->second < 0 && !prog->has_python_calls && ctx->before_python == NULL && /* GCOVR_EXCL_BR_LINE: 3.14 */
+           ctx->extension == NULL && ctx->name_test == NULL;
 }
 
 #define XP_ROUTE_NONE 0

@@ -161,6 +161,55 @@ def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
 
 
 @pytest.mark.parametrize(
+    ("axis", "expected"),
+    [
+        pytest.param("ancestor::a", True, id="ancestor"),
+        pytest.param("ancestor-or-self::node()", True, id="ancestor-or-self"),
+        pytest.param("ancestor-or-self::*", True, id="ancestor-or-self-owner"),
+        pytest.param("descendant-or-self::node()", True, id="descendant-or-self"),
+        pytest.param("descendant-or-self::*", False, id="descendant-or-self-empty"),
+        pytest.param("following::c", True, id="following"),
+        pytest.param("preceding::b", True, id="preceding"),
+        pytest.param("preceding::missing", False, id="preceding-empty"),
+        pytest.param("child::node()", False, id="child"),
+        pytest.param("following-sibling::node()", False, id="following-sibling"),
+    ],
+)
+def test_regex_predicate_preserves_attribute_axes(axis: str, *, expected: bool) -> None:
+    document = parse_xml('<r><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"boolean(/r/a[re:test(@x, 'x')]/@x/{axis})") is expected
+
+
+@pytest.mark.parametrize(
+    ("axis", "expected"),
+    [
+        pytest.param("descendant::c", True, id="descendant"),
+        pytest.param("descendant-or-self::*", True, id="descendant-or-self"),
+        pytest.param("preceding-sibling::b", True, id="preceding-sibling"),
+        pytest.param("preceding-sibling::missing", False, id="preceding-sibling-empty"),
+        pytest.param("preceding::b", True, id="preceding"),
+        pytest.param("preceding::missing", False, id="preceding-empty"),
+    ],
+)
+def test_regex_predicate_preserves_element_axes(axis: str, *, expected: bool) -> None:
+    document = parse_xml('<r><b/><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"boolean(/r/a[re:test(@x, 'x')]/{axis})") is expected
+
+
+def test_regex_predicate_releases_nested_callback_frames() -> None:
+    calls: list[int] = []
+
+    def callback(_context: SimpleNamespace) -> bool:
+        calls.append(1)
+        return True
+
+    expression = f"{'self::node()[' * 12}concat(//li, ext()) != '' and matches('x', 'x') and ext(){']' * 12}"
+    document = parse_xml("<r><li>a</li></r>")
+    assert document.xpath(f"boolean(/r[{expression}])", extensions={(None, "ext"): callback}) is True
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
     ("expression", "expected"),
     [
         pytest.param("//a[@id = /r/@main]/@id", ["2"], id="document"),

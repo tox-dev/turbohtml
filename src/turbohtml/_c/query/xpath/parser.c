@@ -941,17 +941,15 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
     }
     optimize_descendant_steps(prog);
     mark_positional_steps(prog);
-    static const char *const PYTHON_FUNCS[] = {
 #if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
-        "lower-case", "upper-case", "set:distinct",
-#endif
-        NULL};
+    static const char *const PYTHON_FUNCS[] = {"lower-case", "upper-case", "set:distinct", NULL};
     for (int32_t index = 0; index < prog->count; index++) {
         if (prog->nodes[index].kind == XN_FUNC && func_name_in(&prog->nodes[index], PYTHON_FUNCS)) {
             prog->has_python_calls = 1;
             break;
         }
     }
+#endif
     return prog;
 }
 

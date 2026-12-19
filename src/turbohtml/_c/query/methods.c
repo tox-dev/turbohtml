@@ -2065,12 +2065,12 @@ static PyObject *xpath_eval_object(PyObject *self, PyObject *arg, const xp_bindi
     xp_program *prog = cached_xpath_compile(handle_obj, arg, state->xpath_depth_error);
     if (prog != NULL) {
         compiled = 1;
-        int callbacks = extensions != NULL || xp_calls_python(prog);
+        int callbacks = extensions != NULL || xp_calls_python(prog); /* GCOVR_EXCL_BR_LINE: native builtins on 3.14 */
         if (callbacks) {
             xp_retain(prog);
         }
         xp_result result;
-        status = callbacks ? xp_eval_snapshot(prog, tree, origin, vars, namespaces,
+        status = callbacks ? xp_eval_snapshot(prog, tree, origin, vars, namespaces, /* GCOVR_EXCL_BR_LINE: 3.14 */
                                               extensions != NULL ? xpath_call_extension : NULL, &ext_ctx,
                                               xpath_before_python, &result, &feature)
                            : xp_eval_object(prog, tree, origin, vars, namespaces, &result, &feature);
@@ -2111,12 +2111,12 @@ static PyObject *xpath_run_program(module_state *state, PyObject *handle, th_nod
     HandleObject *handle_obj = (HandleObject *)handle;
     th_tree *tree = handle_obj->tree;
     xpath_ext_ctx ext_ctx = {.extensions = extensions, .handle = handle, .state = state, .tree = tree};
-    int callbacks = extensions != NULL || xp_calls_python(prog);
+    int callbacks = extensions != NULL || xp_calls_python(prog); /* GCOVR_EXCL_BR_LINE: native builtins on 3.14 */
     xp_result result;
-    status = callbacks
-                 ? xp_eval_snapshot(prog, tree, origin, vars, NULL, extensions != NULL ? xpath_call_extension : NULL,
-                                    &ext_ctx, xpath_before_python, &result, &feature)
-                 : xp_eval_object(prog, tree, origin, vars, NULL, &result, &feature);
+    status = callbacks ? xp_eval_snapshot(prog, tree, origin, vars, NULL, /* GCOVR_EXCL_BR_LINE: 3.14 */
+                                          extensions != NULL ? xpath_call_extension : NULL, &ext_ctx,
+                                          xpath_before_python, &result, &feature)
+                       : xp_eval_object(prog, tree, origin, vars, NULL, &result, &feature);
     if (status == 0) {
         out = xpath_result_to_py(state, handle, tree, smart_strings, &result, callbacks ? &ext_ctx : NULL);
     }
