@@ -3814,9 +3814,8 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
             if (sibling->type != TH_NODE_ELEMENT) {
                 continue;
             }
-            if ((sel_match_compound(sibling, &rel->compounds[subject], &scoped) &&
-                 sel_match_from(sibling, rel, subject, anchor, &scoped) == SEL_MATCHES) ||
-                sel_has_subtree(sibling, rel, subject, anchor, &scoped, levels)) {
+            if (sel_match_compound(sibling, &rel->compounds[subject], &scoped) &&
+                sel_match_from(sibling, rel, subject, anchor, &scoped) == SEL_MATCHES) {
                 return 1;
             }
         }

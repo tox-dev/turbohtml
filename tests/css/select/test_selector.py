@@ -3125,6 +3125,18 @@ def test_has_bounded_siblings_skip_nested_subtrees(work_steps: WorkSteps) -> Non
     assert parse("<main><div><span class=x></span></div></main>").select(selector) == []
 
 
+def test_has_sibling_fallback_skips_nested_subtrees(work_steps: WorkSteps) -> None:
+    selector = "div:has(~ span.x + span.y)"
+
+    def matches(size: int) -> Callable[[], bool]:
+        children = f"<span>{'<i/>' * size}</span>"
+        document = parse_xml(f'<r><div/>{children * size}<span class="x"/><span class="y"/></r>')
+        return partial(document.select("div")[0].matches, selector)
+
+    work_steps.assert_linear(matches, (50, 150))
+    assert parse_xml('<r><div/><span class="x"/><span class="y"/></r>').select("div")[0].matches(selector)
+
+
 def test_matches_bounds_repeated_has_subtree_walks() -> None:
     node = parse(f"<div>{'<span></span>' * 10000}</div>").select_one("div")
     assert isinstance(node, Element)
@@ -3142,6 +3154,12 @@ def test_matches_bounds_repeated_scoped_sibling_walks() -> None:
     node = parse_xml(f"<r>{'<li/>' * 5000}</r>").select("li")[0]
     with pytest.raises(ValueError, match="selector query exceeds walk allowance"):
         node.matches(f"li{':has(~ li:nth-child(4999 of :scope ~ li))' * 1200}")
+
+
+def test_matches_bounds_repeated_has_sibling_fallback_walks() -> None:
+    node = parse_xml(f'<r><div/>gap{"<span/>" * 9998}<span class="x"/><span class="y"/></r>').select("div")[0]
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"div{':has(~ span.x + span.y)' * 1000}")
 
 
 def test_select_bounds_repeated_has_descendant_walks() -> None:
