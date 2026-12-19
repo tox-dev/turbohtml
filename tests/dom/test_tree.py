@@ -2037,6 +2037,11 @@ def test_deeply_nested_parse_keeps_every_element() -> None:
     assert len(doc.find_all("div")) == _PATHOLOGICAL  # capped elements survive as siblings
 
 
+def test_depth_cap_keeps_fostered_paragraphs_before_table() -> None:
+    document = parse(f"{'<div>' * 509}<table><b><div>{'<p>x' * 100}")
+    assert (len(document.find_all("p")), document.text) == (100, "x" * 100)
+
+
 def test_depth_capped_formatting_parse_stays_linear(work_steps: WorkSteps) -> None:
     formatting = f"<p>{''.join(f'<b {name}>' for name in 'abcdefghijklmnop')}"
 
@@ -2057,12 +2062,14 @@ def test_active_formatting_set_rekeys_colliding_ids(work_steps: WorkSteps) -> No
     candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
     colliding = list(itertools.islice((value for value in candidates if hash_id(value) % 4096 < 32), 1_000))
     control = [f"x{index:03x}" for index in range(1_000)]
-    suffix = "<object></object><b>" * 100
+    suffix = f"<object></object><b disabled>{'<object></object><b>' * 100}"
+    source = f"{''.join(f'<b id={value}>' for value in colliding)}{suffix}"
     work_steps.assert_within(
-        partial(parse, "".join(f"<b id={value}>" for value in colliding) + suffix),
-        partial(parse, "".join(f"<b id={value}>" for value in control) + suffix),
+        partial(parse, source),
+        partial(parse, f"{''.join(f'<b id={value}>' for value in control)}{suffix}"),
         factor=3,
     )
+    assert sum("disabled" in element.attrs for element in parse(source).find_all("b")) == 1
 
 
 _DEPTH_CAP: Final[int] = 512

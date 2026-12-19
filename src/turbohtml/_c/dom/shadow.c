@@ -571,9 +571,11 @@ static inline int slot_cache_ready(HandleObject *handle) {
 
 /* Count all slot work so repeated reads cannot avoid the cache trigger. */
 static void slot_note_scan(HandleObject *handle, size_t steps) {
-    handle->slot_scans = steps > UINT32_MAX - handle->slot_scans /* GCOVR_EXCL_BR_LINE: billions of slot scans */
-                             ? UINT32_MAX
-                             : handle->slot_scans + (uint32_t)steps;
+    if (steps > UINT32_MAX - handle->slot_scans) { /* GCOVR_EXCL_BR_LINE: billions of slot scans */
+        handle->slot_scans = UINT32_MAX;           /* GCOVR_EXCL_LINE */
+    } else {
+        handle->slot_scans += (uint32_t)steps;
+    }
 }
 
 /* The slot table of the shadow tree under root, created on the root's first read through the cache, or NULL on
