@@ -1595,7 +1595,6 @@ typedef struct xp_steps xp_steps;
 typedef struct xp_index xp_index;
 
 struct xp_steps {
-    int32_t step;
     int chains; /* XP_CHAIN_* bits of the chains built so far */
     Py_ssize_t count;
     Py_ssize_t *good;   /* the document-order numbers of the step's good nodes, ascending */
@@ -1603,7 +1602,6 @@ struct xp_steps {
     xp_chain ancestor;  /* parent: the nearest good proper ancestor */
     xp_chain next;      /* parent: the nearest good following sibling */
     xp_chain prev;      /* parent: the nearest good preceding sibling */
-    xp_steps *link;
 };
 
 struct xp_index {
@@ -1612,7 +1610,8 @@ struct xp_index {
     struct th_node **nodes; /* in document order */
     Py_ssize_t *end;        /* the last number of each node's subtree */
     addr_map numbers;       /* the document-order number of each node, plus one */
-    xp_steps *steps;
+    xp_steps **steps;
+    size_t step_count;
 };
 
 static void xp_chain_free(xp_chain *chain) {
@@ -1625,17 +1624,19 @@ void xp_index_free(xp_index *index) {
     if (index == NULL) {
         return;
     }
-    xp_steps *steps = index->steps;
-    while (steps != NULL) {
-        xp_steps *following = steps->link;
+    for (size_t slot = 0; slot < index->step_count; slot++) {
+        xp_steps *steps = index->steps == NULL ? NULL : index->steps[slot];
+        if (steps == NULL) {
+            continue;
+        }
         xp_chain_free(&steps->ancestor);
         xp_chain_free(&steps->next);
         xp_chain_free(&steps->prev);
         PyMem_Free(steps->good);
         PyMem_Free(steps->before);
         PyMem_Free(steps);
-        steps = following;
     }
+    PyMem_Free(index->steps);
     PyMem_Free(index->nodes);
     PyMem_Free(index->end);
     PyMem_Free(index->numbers.entries);
@@ -4772,7 +4773,7 @@ static struct th_node *subtree_next(struct th_node *node, const struct th_node *
     return node == root ? NULL : node->next_sibling;
 }
 
-static xp_index *index_build(struct th_node *root) {
+static xp_index *index_build(struct th_node *root, size_t step_count) {
     Py_ssize_t size = 0;
     for (struct th_node *node = root; node != NULL; node = subtree_next(node, root)) {
         TH_WORK_STEP();
@@ -4785,9 +4786,16 @@ static xp_index *index_build(struct th_node *root) {
     }
     index->root = root;
     index->size = size;
+    if (step_count > SIZE_MAX / sizeof(*index->steps)) {
+        xp_index_free(index);
+        PyErr_NoMemory();
+        return NULL;
+    }
+    index->steps = PyMem_Calloc(step_count, sizeof(*index->steps));
+    index->step_count = step_count;
     index->nodes = PyMem_Malloc((size_t)size * sizeof(*index->nodes));
     index->end = PyMem_Malloc((size_t)size * sizeof(*index->end));
-    if (index->nodes == NULL || index->end == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+    if (index->steps == NULL || index->nodes == NULL || index->end == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         xp_index_free(index);                         /* GCOVR_EXCL_LINE */
         PyErr_NoMemory();                             /* GCOVR_EXCL_LINE */
         return NULL;                                  /* GCOVR_EXCL_LINE */
@@ -4813,19 +4821,32 @@ static xp_index *index_build(struct th_node *root) {
     return index;
 }
 
-/* The index of the evaluation's tree, built on first use. A variable cannot bring in a node of another tree (the
-   context and its variables share one tree), so every walk of the evaluation reads the same tree. */
-static int index_for(xp_ctx *ctx, struct th_node *root, xp_index **out) {
+/* The index of the evaluation's tree, built on first use. */
+static int index_for(xp_ctx *ctx, struct th_node *root, size_t step_count, xp_index **out) {
     xp_caches *caches = caches_get(ctx->caches);
     if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
     if (caches->index == NULL) {
-        caches->index = index_build(root);
+        caches->index = index_build(root, step_count);
         if (caches->index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;               /* GCOVR_EXCL_LINE */
         }
+    } else if (step_count > caches->index->step_count) {
+        if (step_count > SIZE_MAX / sizeof(*caches->index->steps)) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        xp_steps **grown = PyMem_Realloc(caches->index->steps, step_count * sizeof(*grown));
+        if (grown == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        memset(grown + caches->index->step_count, 0,
+               (step_count - caches->index->step_count) * sizeof(*grown));
+        caches->index->steps = grown;
+        caches->index->step_count = step_count;
     }
     *out = caches->index;
     return 0;
@@ -4834,20 +4855,16 @@ static int index_for(xp_ctx *ctx, struct th_node *root, xp_index **out) {
 /* The good nodes of a step: those that pass its node test and the predicates ahead of its positional predicate. Built
    on first use for each step of each tree. */
 static int steps_for(xp_index *index, walk_plan *plan, int32_t step_index, xp_steps **out) {
-    for (xp_steps *steps = index->steps; steps != NULL; steps = steps->link) {
-        if (steps->step == step_index) {
-            *out = steps;
-            return 0;
-        }
+    if (index->steps[step_index] != NULL) {
+        *out = index->steps[step_index];
+        return 0;
     }
     xp_steps *steps = PyMem_Calloc(1, sizeof(xp_steps));
     if (steps == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    steps->step = step_index;
-    steps->link = index->steps;
-    index->steps = steps;
+    index->steps[step_index] = steps;
     steps->good = PyMem_Malloc((size_t)index->size * sizeof(*steps->good));
     steps->before = PyMem_Malloc(((size_t)index->size + 1) * sizeof(*steps->before));
     if (steps->good == NULL || steps->before == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -5081,7 +5098,7 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
         return rc;
     }
     xp_index *index = NULL;
-    rc = index_for(ctx, tree_root(ctx), &index);
+    rc = index_for(ctx, tree_root(ctx), (size_t)prog->count, &index);
     if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
         return rc; /* GCOVR_EXCL_LINE */
     }
