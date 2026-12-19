@@ -280,7 +280,6 @@ static inline int xp_before_python(xp_ctx *ctx) {
     if (ctx->before_python == NULL) {
         return 0;
     }
-    xp_order_forget(*ctx->caches);
     return ctx->before_python(ctx->extension_ctx, ctx->live->current);
 }
 
