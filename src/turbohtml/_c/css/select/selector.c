@@ -1180,6 +1180,8 @@ static int sel_is_legend_pseudo(int pseudo) {
            pseudo == PSEUDO_READ_WRITE;
 }
 
+static int sel_alts_write_scope(const sel_complex *alts, int count);
+
 /* How far matching alts walks ancestors (sel_compiled.climbs). A walk comes from a descendant combinator between two
    compounds or leading a relative selector (the argument of :has()), and from a :lang() or :dir(), which reads what an
    ancestor declares. A compound left of a descendant combinator between two compounds is tested at each ancestor that
@@ -1190,9 +1192,7 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
         const sel_complex *complex = &alts[alt];
         int walked_from = 0; /* the compounds left of this one are tested along a walk */
         for (int index = 0; index < complex->count; index++) {
-            if ((relative && index > 0 &&
-                 (complex->compounds[index].combinator == ' ' || complex->compounds[index].combinator == '>')) ||
-                (!relative && complex->compounds[index].combinator == '~')) {
+            if (!relative && complex->compounds[index].combinator == '~' && sel_alts_write_scope(complex, 1)) {
                 return 2;
             }
             if (complex->compounds[index].combinator == ' ' && (index > 0 || relative)) {
