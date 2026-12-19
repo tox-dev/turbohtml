@@ -4419,6 +4419,6 @@ text.extract()
 query = "matches(., '^Sale') and $article//section[.//table[.//tr[th[. = 'Price']]]]"
 print(text.xpath(query, article=article))
 """
-    run = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60)  # noqa: S603
+    run = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60)  # ruff: ignore[subprocess-without-shell-equals-true]
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip() == "True"
