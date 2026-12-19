@@ -343,8 +343,9 @@ static const Py_UCS4 xp_xml_uri[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w'
 #define NS_UNSET UINT32_MAX            /* a slot the index has not filled */
 
 typedef struct {
-    uint32_t ns;         /* interned namespace id, NS_NONE or NS_UNBOUND */
-    uint32_t local;      /* interned local name id, NS_UNSET while unfilled */
+    uint32_t ns; /* interned namespace id, NS_NONE or NS_UNBOUND */
+    uint32_t local;
+    uint64_t generation;
     uint32_t attrs;      /* base of this element's attribute pairs */
     uint32_t attr_count; /* how many attribute pairs follow base */
 } ns_slot;
@@ -365,13 +366,14 @@ typedef struct {
     uint32_t hash;
 } ns_string;
 
-/* The namespace index of one tree, owned by the tree and freed with it. slots are by node creation sequence; an element
-   the index has not visited keeps NS_UNSET there, so a node added since the last fill is filled on first use. The
-   strings table interns UTF-8 names and URIs to ids that stay valid for the tree's lifetime. */
+/* The slots use a generation so an edit invalidates all names without visiting every node. Interned names and URIs
+   stay valid for the lifetime of the tree. */
 struct xp_ns_index {
     struct th_tree *tree;
     uint64_t attr_version;
     uint64_t unlinks;
+    uint64_t generation;
+    int probed;
     ns_slot *slots;
     size_t slot_capacity;
     ns_pair *pairs;
@@ -650,7 +652,7 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
             return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
-    if (node->seq < index->slot_capacity && index->slots[node->seq].local != NS_UNSET) {
+    if (node->seq < index->slot_capacity && index->slots[node->seq].generation == index->generation) {
         return 0;
     }
     if (ns_reserve_slots(index, (size_t)node->seq + 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -704,6 +706,7 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
     }
     slot->ns = ns;
     slot->local = local_id;
+    slot->generation = index->generation;
     slot->attrs = base;
     slot->attr_count = (uint32_t)count;
     return 0;
@@ -742,31 +745,41 @@ static int ns_walk(struct xp_ns_index *index, struct th_tree *tree, struct th_no
     }
 }
 
-static int ns_fill(struct xp_ns_index *index, struct th_tree *tree, struct th_node *top) {
-    index->default_atom = th_attr_lookup(tree, "xmlns", 5);
+/* An isolated name test after an edit only needs the declarations on its ancestor path. A second miss pays for
+   the whole tree so a traversal never climbs the same long chain per element. */
+static TH_NOINLINE int ns_ensure(struct xp_ns_index *index, struct th_node *node) {
+    index->default_atom = th_attr_lookup(index->tree, "xmlns", 5);
     index->mark_count = 0;
     index->undo_count = 0;
-    int status = ns_walk(index, tree, top);
+    int status = 0;
+    if (index->probed) {
+        while (node->parent != NULL) {
+            node = node->parent;
+        }
+        status = ns_walk(index, index->tree, node);
+    } else {
+        xp_nodeset path = {0};
+        for (; node != NULL; node = node->parent) {
+            TH_WORK_STEP();
+            if (node->type == TH_NODE_ELEMENT && ns_append(&path, node, -1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                PyMem_Free(path.items);                                            /* GCOVR_EXCL_LINE */
+                return -1;                                                         /* GCOVR_EXCL_LINE */
+            }
+        }
+        while (path.len > 0 && status == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            status = ns_enter(index, index->tree, path.items[--path.len].node);
+        }
+        PyMem_Free(path.items);
+        index->probed = 1;
+    }
     ns_undo_to(index, 0);
     index->mark_count = 0;
     return status;
 }
 
-/* A node the index has not filled: fill the whole tree below its top, which every later node under that top reuses. */
-static TH_NOINLINE int ns_ensure(struct xp_ns_index *index, struct th_node *node) {
-    struct th_node *top = node;
-    while (top->parent != NULL) {
-        top = top->parent;
-    }
-    if (ns_fill(index, index->tree, top) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                              /* GCOVR_EXCL_LINE */
-    }
-    return 0;
-}
-
 static XP_STEP_INLINE int ns_element_matches(const step_match *match, struct th_node *node) {
     struct xp_ns_index *index = match->ns_index;
-    if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET) {
+    if (node->seq >= index->slot_capacity || index->slots[node->seq].generation != index->generation) {
         if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                    /* GCOVR_EXCL_LINE */
         }
@@ -779,10 +792,10 @@ static int ns_attribute_matches(const step_match *match, struct th_node *node, P
     struct xp_ns_index *index = match->ns_index;
     th_node_attr *attrs;
     Py_ssize_t count = th_node_attributes(node, &attrs);
-    if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET ||
+    if (node->seq >= index->slot_capacity || index->slots[node->seq].generation != index->generation ||
         index->slots[node->seq].attr_count != (uint32_t)count) {
         if (node->seq < index->slot_capacity) {
-            index->slots[node->seq].local = NS_UNSET;
+            index->slots[node->seq].generation = 0;
         }
         if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                    /* GCOVR_EXCL_LINE */
@@ -803,6 +816,7 @@ struct xp_ns_index *xp_ns_index_for(struct th_tree *tree) {
             return NULL;     /* GCOVR_EXCL_LINE */
         }
         index->tree = tree;
+        index->generation = 1;
         tree->ns_index = index;
         index->xml_id = ns_intern(index, XP_XML_URI_UTF8, (Py_ssize_t)sizeof(XP_XML_URI_UTF8) - 1);
         if (index->xml_id == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -812,9 +826,8 @@ struct xp_ns_index *xp_ns_index_for(struct th_tree *tree) {
     uint64_t attr_version = th_tree_attr_version(tree);
     uint64_t unlinks = th_tree_unlinks();
     if (index->attr_version != attr_version || index->unlinks != unlinks) {
-        for (size_t at = 0; at < index->slot_capacity; at++) {
-            index->slots[at].local = NS_UNSET;
-        }
+        index->generation++;
+        index->probed = 0;
         index->pair_count = 0;
         index->attr_version = attr_version;
         index->unlinks = unlinks;
