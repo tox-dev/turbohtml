@@ -10006,3 +10006,10 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_copy_foreign_style(tag: str) -> None:
+    page = turbohtml.parse(f"<{tag}><style>a &lt; b &lt;/style&gt;</style></{tag}>")
+    body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
+    assert "<style>a &lt; b &lt;/style&gt;</style>" in Transform(_sheet(body, method="html"))(page)
