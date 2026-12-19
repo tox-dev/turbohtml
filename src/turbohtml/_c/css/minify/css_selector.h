@@ -188,9 +188,14 @@ static void css_minify_selector(token_vec *vec, Py_ssize_t start, Py_ssize_t end
             pending_ws = 0;
             continue;
         }
-        if (token->kind == CSS_DELIM && attr_depth > 0 &&
-            (token->delim == '=' || token->delim == '~' || token->delim == '^' || token->delim == '$' ||
-             token->delim == '*' || token->delim == '|')) {
+        if ((pending_ws || comment_gap) && ((token->delim == '*' && out->data[out->len - 1] == '/') ||
+                                            (token->delim == '/' && out->data[out->len - 1] == '*'))) {
+            cbuf_putc(out, ' ');
+            pending_ws = 0;
+            comment_gap = 0;
+        } else if (token->kind == CSS_DELIM && attr_depth > 0 &&
+                   (token->delim == '=' || token->delim == '~' || token->delim == '^' || token->delim == '$' ||
+                    token->delim == '*' || token->delim == '|')) {
             css_rtrim_above(out, base);
             cbuf_putc(out, token->delim);
             pending_ws = 0;
