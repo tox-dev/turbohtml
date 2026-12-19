@@ -1176,7 +1176,7 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
     if (reuse && scan->before != NULL) {
         reuse = scan->before->parent == anchor->parent &&
                 (scan->before->prev_sibling == NULL || scan->before->prev_sibling->seq > anchor->seq);
-    } else if (reuse && anchor->parent->last_child != NULL) {
+    } else if (reuse) {
         reuse = anchor->parent->last_child->seq > anchor->seq;
     }
     *before = reuse ? scan->before : anchor->next_sibling;

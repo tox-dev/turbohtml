@@ -1870,7 +1870,7 @@ struct th_copied_value {
     uint64_t source;     /* the memo's source identity when the copy was made */
     const Py_UCS4 *from; /* an attribute value in the source arena */
     Py_ssize_t length;
-    Py_UCS4 *to;         /* its copy in the destination arena */
+    Py_UCS4 *to; /* its copy in the destination arena */
 };
 
 static struct th_copied_value *copied_value_slot(const th_copy_memo *memo, uint64_t source, const Py_UCS4 *from,
@@ -1878,7 +1878,12 @@ static struct th_copied_value *copied_value_slot(const th_copy_memo *memo, uint6
     uint64_t key = (uint64_t)(uintptr_t)from ^ (source * UINT64_C(0xC2B2AE3D27D4EB4F)) ^ (uint64_t)length;
     size_t slot = (size_t)(((key * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & (memo->capacity - 1));
     struct th_copied_value *entry = &memo->entries[slot];
-    while (entry->from != NULL && !(entry->source == source && entry->from == from && entry->length == length)) {
+    while (entry->from != NULL) {
+        if (entry->source == source && entry->from == from) {
+            if (entry->length == length) { /* GCOVR_EXCL_BR_LINE: a shared immutable value keeps its length */
+                break;
+            }
+        }
         slot = (slot + 1) & (memo->capacity - 1);
         entry = &memo->entries[slot];
     }
