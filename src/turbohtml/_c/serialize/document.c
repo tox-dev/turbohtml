@@ -1740,6 +1740,7 @@ int th_node_doctype_ids(th_node *node, const Py_UCS4 **public_id, Py_ssize_t *pu
 
 static void collect_text(sbuf *out, th_tree *tree, th_node *root) {
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
+        TH_WORK_STEP();
         if (node->type == TH_NODE_TEXT) {
             sbuf_put_ucs4(out, need_text(tree, node), node->text_len);
         }
