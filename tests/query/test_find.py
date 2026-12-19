@@ -1642,3 +1642,18 @@ def _add_at_target(document: Document, markup: str) -> Callable[[str | None], bo
 def test_first_text_match_added_by_a_filter_past_the_nest() -> None:
     document: Final[Document] = parse_xml(_ADDED_DOC)
     assert _el(document.find(_add_at_target(document, "<b>x</b>"), text="x")).tag == "b"
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        pytest.param(lambda root: root.find(text=_TEST_TEXT_NESTED_SNAPSHOT_PATTERN), id="regex"),
+        pytest.param(lambda root: root.find_all(text=["missing"]), id="list"),
+        pytest.param(lambda root: root.find(text=lambda value: value == "missing"), id="callable"),
+    ],
+)
+def test_text_filter_limits_repeated_searches(search: Callable[[Document], object]) -> None:
+    document = parse_xml(f"{'<e>' * 1026}{'x' * 8192}{'</e>' * 1026}")
+    with pytest.raises(ValueError, match="nested text filter"):
+        search(document)
+    assert document.find(text=_TEST_TEXT_LITERAL_REGEX_FIND_RETURNS_FIRST_PATTERN_2) is None
