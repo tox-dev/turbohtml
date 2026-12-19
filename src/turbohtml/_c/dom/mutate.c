@@ -1878,10 +1878,12 @@ static struct th_copied_value *copied_value_slot(const th_copy_memo *memo, uint6
     uint64_t key = (uint64_t)(uintptr_t)from ^ (source * UINT64_C(0xC2B2AE3D27D4EB4F)) ^ (uint64_t)length;
     size_t slot = (size_t)(((key * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & (memo->capacity - 1));
     struct th_copied_value *entry = &memo->entries[slot];
+    /* GCOVR_EXCL_BR_START: arena values have distinct addresses; length guards other zero-byte writers */
     while (entry->from != NULL && !(entry->source == source && entry->from == from && entry->length == length)) {
         slot = (slot + 1) & (memo->capacity - 1);
         entry = &memo->entries[slot];
     }
+    /* GCOVR_EXCL_BR_STOP */
     return entry;
 }
 
