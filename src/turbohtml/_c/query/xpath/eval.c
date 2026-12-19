@@ -5989,8 +5989,8 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
                 }
             }
             Py_DECREF(text);
-            if (rc < 0) {
-                break;
+            if (rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                break;    /* GCOVR_EXCL_LINE */
             }
         }
     }
