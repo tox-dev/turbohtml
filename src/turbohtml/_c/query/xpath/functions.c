@@ -1252,7 +1252,7 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
         input_len = attr->value_len;
         shared = input;
     } else if (string_arg(ctx->tree, &args[0], &input, &input_len, &owned_input) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        failed = -1;                                                               /* GCOVR_EXCL_LINE: alloc */
+        failed = -1;                                                                    /* GCOVR_EXCL_LINE: alloc */
     }
     xr_cache *cache = NULL;
     /* GCOVR_EXCL_BR_START: alloc */
@@ -1298,7 +1298,7 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
         input_len = attr->value_len;
         shared = input;
     } else if (string_arg(ctx->tree, &args[0], &input, &input_len, &owned_input) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        input_len = -1;                                                             /* GCOVR_EXCL_LINE: alloc */
+        input_len = -1;                                                                 /* GCOVR_EXCL_LINE: alloc */
     }
     Py_UCS4 *replacement = to_string(ctx->tree, &args[exslt ? 3 : 2], &replacement_len);
     xr_cache *cache = NULL;
