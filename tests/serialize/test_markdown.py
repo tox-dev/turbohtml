@@ -6088,3 +6088,19 @@ def test_converter_can_change_an_attribute() -> None:
     page = parse("<p><small>note</small></p>")
     assert page.to_markdown(Markdown(converters={"small": identify})) == "note"
     assert page.select("#note")[0].text == "note"
+
+
+@pytest.mark.parametrize(
+    ("language", "fallback", "expected"),
+    [
+        pytest.param("|x", "", "", id="leading-pipe"),
+        pytest.param("c|cpp", "", "", id="embedded-pipe"),
+        pytest.param("", "a|b", "", id="fallback"),
+        pytest.param("C++_2.0-#", "", "C++_2.0-#", id="language-punctuation"),
+    ],
+)
+def test_code_language_keeps_fence_out_of_tables(language: str, fallback: str, expected: str) -> None:
+    page = parse(f'<pre><code class="language-{language}">-|-\n&lt;b&gt;</code></pre>')
+    markdown = page.to_markdown(Markdown(code=Markdown.Code(language=fallback)))
+    assert markdown == f"```{expected}\n-|-\n<b>\n```"
+    assert MarkdownIt("gfm-like", {"linkify": False}).render(markdown).startswith("<pre><code")
