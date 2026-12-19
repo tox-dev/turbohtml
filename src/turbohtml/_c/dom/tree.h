@@ -163,8 +163,8 @@ struct th_node {
     /* Element: how the XML writers can spell its name (TH_XML_NAME_*, serialize/internal.h), worked out by the first
        canonicalization that needs it. A rename resets it. */
     uint8_t xml_name_class;
-    /* Valid while attr_values_shared: the seq of the element whose values the sharing started from, the same for
-       every element sharing them, so the selector memo hashes a shared value alike from each (th_node_values_seq). */
+    /* With attr_values_shared, the seq of the element whose values the sharing started from. For an attribute-free
+       formatting clone, the source seq plus one; zero identifies other attribute-free implied nodes. */
     uint32_t values_seq;
     th_node *parent;
     th_node *first_child;
