@@ -178,6 +178,13 @@ def test_xpath_index_memory_limit() -> None:
         document.xpath(expression)
 
 
+def test_positional_xpath_index_memory_limit() -> None:
+    document = parse("<p>" * 5000)
+    expression = f"//p[{' or '.join(['preceding-sibling::q[1]'] * 1000)}]"
+    with pytest.raises(ValueError, match="index memory limit"):
+        document.xpath(expression)
+
+
 def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
     expression = "//li[re:test(., '\\d')][preceding-sibling::li[@class='sold']]"
 
@@ -3352,7 +3359,7 @@ def test_node_set_equality_with_hash_bucket_collision() -> None:
 
 def test_node_set_equality_finds_shared_value_after_first_member() -> None:
     left = f"{''.join(f'<left>l{index}</left>' for index in range(15))}<left>shared</left>"
-    right = f"<right>shared</right>{''.join(f'<right>r{index}</right>' for index in range(15))}"
+    right = f"{''.join(f'<right>r{index}</right>' for index in range(15))}<right>shared</right>"
     assert parse_xml(f"<r>{left}{right}</r>").xpath("//left = //right") is True
 
 
