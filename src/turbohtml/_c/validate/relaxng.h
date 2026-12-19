@@ -308,9 +308,18 @@ static RNG_NOINLINE Py_ssize_t rng_choice_limit(th_schema *schema) {
    residual holds many nodes that each stay under the choice limit, or merges a wide choice once per place. The nested
    optional places that stay under the choice limit spend up to five units per alternative. */
 #define RNG_EVENT_WORK_PER_LEAF 8
+#define RNG_EVENT_FLOOR (RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF)
+#define RNG_VALIDATION_CREDIT (4 * RNG_EVENT_FLOOR)
+#define RNG_VALIDATION_RESERVE 16
+
+static RNG_FORCEINLINE void rng_begin_work(th_schema *schema) {
+    schema->event_work = 0;
+    schema->validation_work -= RNG_VALIDATION_CREDIT;
+}
 
 static RNG_NOINLINE int rng_event_over(th_schema *schema) {
-    if (schema->event_work <= rng_choice_limit(schema) * RNG_EVENT_WORK_PER_LEAF) {
+    int64_t limit = (int64_t)rng_choice_limit(schema) * RNG_EVENT_WORK_PER_LEAF;
+    if (schema->event_work <= limit && schema->validation_work <= limit * RNG_VALIDATION_RESERVE) {
         return 0;
     }
     schema->choice_limit = -1;
@@ -321,7 +330,10 @@ static RNG_NOINLINE int rng_event_over(th_schema *schema) {
    like a merge past it. Under the floor the limit cannot be reached, so the common event never computes it. */
 static RNG_FORCEINLINE int rng_event_spend(th_schema *schema, Py_ssize_t units) {
     schema->event_work += units;
-    return schema->event_work > (Py_ssize_t)RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF && rng_event_over(schema);
+    schema->validation_work += units;
+    return (schema->event_work > RNG_EVENT_FLOOR ||
+            schema->validation_work > RNG_EVENT_FLOOR * RNG_VALIDATION_RESERVE) &&
+           rng_event_over(schema);
 }
 
 typedef struct memo_key {
@@ -369,7 +381,7 @@ static void memo_begin_event(th_schema *schema, pattern *root) {
         rng_routing_event(schema, root);
     }
     schema->memo_budget = schema->memo_free;
-    schema->event_work = 0;
+    rng_begin_work(schema);
 }
 
 /* Every derivative call takes one step off the budget, so only the first call past the free steps sees -1. The memo
@@ -2037,7 +2049,7 @@ static RNG_NOINLINE pattern *rng_list_deriv(th_schema *schema, pattern *p, const
         if (index > start) {
             memo_reset(schema->memo);
             schema->memo_budget = steps;
-            schema->event_work = 0;
+            rng_begin_work(schema);
             derived = rng_text_deriv(schema, derived, value + start, index - start);
             spent += steps - schema->memo_budget;
             work += schema->event_work;
