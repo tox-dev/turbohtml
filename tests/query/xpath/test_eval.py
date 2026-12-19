@@ -3339,7 +3339,9 @@ def test_node_set_equality_with_hash_bucket_collision() -> None:
     left, right = next(
         (left, right) for (bucket, left), (next_bucket, right) in pairwise(values) if bucket == next_bucket
     )
-    document = parse_xml(f"<r><left>absent</left><left>{left}</left><right>{right}</right></r>")
+    left_fill = "".join(f"<left>l{index}</left>" for index in range(15))
+    right_fill = "".join(f"<right>r{index}</right>" for index in range(15))
+    document = parse_xml(f"<r>{left_fill}<left>{left}</left><right>{right}</right>{right_fill}</r>")
     assert document.xpath("//left = //right") is False
 
 
