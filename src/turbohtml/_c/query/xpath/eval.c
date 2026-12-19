@@ -5747,15 +5747,11 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
     }
     xp_result left;
     int rc = eval_expr(prog, leftmost, ctx, &left);
+    xp_live_frame frame = {.append = rc == 0 && left.kind == XP_NODESET ? &left.nodes : NULL};
+    xp_live_enter(ctx, &frame);
     for (size_t index = 0; rc == 0 && index < count; index++) {
         xp_result right;
-        xp_live_frame frame;
-        if (ctx->live != NULL) {
-            frame = (xp_live_frame){.results = &left, .result_count = 1};
-            xp_live_enter(ctx, &frame);
-        }
         rc = eval_expr(prog, operands[index], ctx, &right);
-        xp_live_leave(ctx, &frame);
         if (rc < 0) {
             xp_result_free(&left);
             break;
@@ -5767,6 +5763,20 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
+        /* Callbacks pin only the new suffix, so keep earlier items in place until the final merge. */
+        if (ctx->live != NULL && index + 1 < count) {
+            for (Py_ssize_t item = 0; item < right.nodes.len; item++) {
+                TH_WORK_STEP();
+                xp_item next = right.nodes.items[item];
+                if (ns_push(&left.nodes, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    xp_result_free(&left);                            /* GCOVR_EXCL_LINE */
+                    rc = -1;                                          /* GCOVR_EXCL_LINE */
+                    break;                                            /* GCOVR_EXCL_LINE */
+                }
+            }
+            xp_result_free(&right);
+            continue;
+        }
         if (nodeset_union(ctx->caches, &left.nodes, &right.nodes) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             xp_result_free(&left);                                       /* GCOVR_EXCL_LINE */
             xp_result_free(&right);                                      /* GCOVR_EXCL_LINE: allocation failure */
@@ -5774,6 +5784,7 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             break;                                                       /* GCOVR_EXCL_LINE */
         }
     }
+    xp_live_leave(ctx, &frame);
     PyMem_Free(operands);
     if (rc == 0) {
         *out = left;

@@ -4407,3 +4407,20 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+@pytest.mark.parametrize(
+    "operand",
+    [pytest.param("*[matches('a','a')]", id="regex"), pytest.param("*[present()]", id="extension")],
+)
+def test_union_callbacks_keep_earlier_nodes_pinned(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        extensions: XPathExtensions = {(None, "present"): lambda _context: True}
+        return partial(
+            parse("<p>x" * size).xpath,
+            f"//p{f'|{operand}' * size}",
+            extensions=extensions,
+        )
+
+    assert len(node_list(build(3)())) == 4
+    work_steps.assert_linear(build, (100, 400))
