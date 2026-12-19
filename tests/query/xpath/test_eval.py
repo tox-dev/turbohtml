@@ -632,8 +632,6 @@ def test_step_from_many_contexts_holds_each_node_once(depth: int, expression: st
 
 @pytest.mark.parametrize("axis", ["following", "preceding"])
 def test_step_from_unordered_contexts_holds_each_node_once(axis: str) -> None:
-    # an extension function hands the contexts over in reverse, so no walk passes the next one and each context gets a
-    # walk of its own; the nodes a walk repeats are dropped as it ends instead of held until the sort (8 MB here)
     tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
     document: Final[Document] = parse(f"<div>{'<b></b>' * 1000}</div>")
     tracing.start()
@@ -818,7 +816,6 @@ def element_list(result: XPathResult) -> list[Element]:
     "step", ["following::*[1]", "preceding-sibling::*[last()]", "ancestor::*[position() mod 2 = 1]", "descendant::i[1]"]
 )
 def test_positional_step_from_unordered_contexts(step: str) -> None:
-    # an extension function hands the contexts over in reverse with a repeat; the step sorts them before it walks
     document: Final[Document] = parse(_NESTED_HTML)
     result: Final[list[turbohtml.Node | str] | float | str] = document.xpath(
         f"unordered(//b)/{step}", extensions={(None, "unordered"): _unordered}
@@ -4407,3 +4404,12 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_unused_extensions_preserve_xpath_walk_memo(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 500)
+    extensions: XPathExtensions = {(None, "unused"): lambda _: False}
+    query = "//p[not(preceding::h2)]"
+    evaluate = partial(document.xpath, query, extensions=extensions)
+    assert evaluate() == document.select("p")
+    work_steps.assert_within(evaluate, partial(document.xpath, query), factor=2)
