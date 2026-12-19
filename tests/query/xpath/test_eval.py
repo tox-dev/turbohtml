@@ -170,6 +170,13 @@ def test_many_indexed_xpath_steps_do_not_scan_prior_steps() -> None:
     assert process_time() - start < split_time * 5
 
 
+def test_xpath_index_memory_limit() -> None:
+    document = parse("<p>" * 5000)
+    expression = "//p[" + " or ".join(["preceding::q"] * 1000) + "]"
+    with pytest.raises(ValueError, match="index memory limit"):
+        document.xpath(expression)
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
