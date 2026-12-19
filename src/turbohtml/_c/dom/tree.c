@@ -1694,26 +1694,9 @@ static int atom_breaks_frameset(uint16_t atom) {
 static int input_is_hidden(const th_token *token) {
     for (Py_ssize_t index = 0; index < token->attr_count; index++) {
         const th_attr *attr = &token->attrs[index];
-        if (attr->name.len != 4 || attr->name.kind != PyUnicode_1BYTE_KIND || memcmp(attr->name.data, "type", 4) != 0 ||
-            !attr->has_value) {
-            continue;
+        if (buf_iequals_ascii(&attr->name, "type", 4)) {
+            return attr->has_value && buf_iequals_ascii(&attr->value, "hidden", 6);
         }
-        const th_buf *value = &attr->value;
-        if (value->len != 6 || value->kind != PyUnicode_1BYTE_KIND) {
-            return 0;
-        }
-        static const char hidden[6] = {'h', 'i', 'd', 'd', 'e', 'n'};
-        const unsigned char *bytes = value->data;
-        for (int pos = 0; pos < 6; pos++) {
-            unsigned char character = bytes[pos];
-            if (character >= 'A' && character <= 'Z') {
-                character = (unsigned char)(character + 32);
-            }
-            if (character != (unsigned char)hidden[pos]) {
-                return 0;
-            }
-        }
-        return 1;
     }
     return 0;
 }

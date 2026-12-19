@@ -483,6 +483,17 @@ def test_frameset_follows_template_frameset_ok(html: str, expected: str) -> None
 
 
 @pytest.mark.parametrize(
+    "title", [pytest.param("EUR", id="ascii"), pytest.param("€", id="bmp"), pytest.param("𐀀", id="supplementary")]
+)
+@pytest.mark.parametrize(
+    "attribute", [pytest.param('type="hidden"', id="lower"), pytest.param("TYPE=HIDDEN", id="upper")]
+)
+def test_hidden_input_keeps_frameset_ok(title: str, attribute: str) -> None:
+    document = parse(f"<!DOCTYPE html><title>{title}</title><input {attribute}><frameset></frameset>")
+    assert document.select_one("frameset") is not None
+
+
+@pytest.mark.parametrize(
     ("source", "equivalent"),
     [
         pytest.param("<table><caption></body>a</caption>v", "<table><caption>a</caption>v", id="caption-ignores-body"),
