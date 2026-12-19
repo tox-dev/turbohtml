@@ -104,6 +104,7 @@ PyObject *turbohtml_query_siblings(PyObject *module, PyObject *args) {
     module_state *state = PyModule_GetState(module);
     int status = 0;
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
+        TH_WORK_STEP();
         PyObject *owner = PyList_GET_ITEM(nodes, index);
         th_node *node = facade_node(module, owner);
         if (node == NULL) {

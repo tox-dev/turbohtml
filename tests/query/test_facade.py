@@ -34,6 +34,13 @@ def test_parent_order_across_child_counts(order: tuple[int, ...], expected: list
     assert [node.attrs["id"] for node in Query(nodes[index] for index in order).parent()] == expected
 
 
+@pytest.mark.parametrize(("operation", "tag"), [("parent", "html"), ("siblings", "head")])
+def test_query_across_documents_preserves_order(operation: str, tag: str) -> None:
+    documents = [parse("") for _ in range(3)]
+    bodies = Query(document.select("body")[0] for document in documents)
+    assert list(getattr(bodies, operation)()) == [document.select(tag)[0] for document in documents]
+
+
 @pytest.mark.parametrize("operation", ["parent", "siblings"])
 def test_query_across_documents_scales_linearly(operation: str, work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], Query]:
