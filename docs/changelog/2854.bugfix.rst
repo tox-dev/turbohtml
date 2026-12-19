@@ -1,0 +1,1 @@
+Limit repeated copies of long attributes from reopened HTML formatting elements so readers cannot exhaust worker memory.
