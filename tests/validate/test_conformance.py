@@ -314,6 +314,12 @@ def test_conformance_missing_lang(markup: str, *, flagged: bool) -> None:
     assert ("missing-lang" in codes(markup)) is flagged
 
 
+def test_conformance_title_with_a_non_text_child_is_empty() -> None:
+    document = parse('<html lang="en"><title></title></html>')
+    document.select("title")[0].append(Element("span"))
+    assert [message.code for message in check(document).messages] == ["missing-title"]
+
+
 def test_conformance_document_without_html_reports_only_missing_title() -> None:
     document = parse("<title>x</title>")
     html = document.find("html")
