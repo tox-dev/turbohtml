@@ -13,6 +13,7 @@ from turbohtml.extract import MicrodataItem, OpenGraph, microdata, opengraph
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from types import ModuleType
 
     from work_steps import WorkSteps
 
@@ -1582,6 +1583,21 @@ def test_rdfa_cloned_properties_match_explicit_properties() -> None:
     opened = f"<div typeof=Outer><p><b {attributes}>{'<p>x' * 32}</div>"
     closed = f"<div typeof=Outer><p></p>{f'<b {attributes}></b>' * 33}</div>"
     assert parse(opened).rdfa() == parse(closed).rdfa()
+
+
+def test_rdfa_cloned_properties_share_expanded_values() -> None:
+    tracing: ModuleType = pytest.importorskip("tracemalloc")
+    attributes = f'property="{"name" * 100}" content="{"Ada" * 3_000}"'
+    document = parse(f"<div typeof=Outer><p><b {attributes}>{'<p>x' * 300}</div>")
+    tracing.start()
+    try:
+        items = document.rdfa()
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert len(items[0].properties) == 1
+    assert len(next(iter(items[0].properties.values()))) == 301
+    assert peak < 1_000_000, peak
 
 
 def test_rdfa_property_cache_tracks_prefix_scope() -> None:
