@@ -1,0 +1,1 @@
+RELAX NG compiles wide name choices without exhausting the C stack when names share a priority.

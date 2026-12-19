@@ -5720,3 +5720,14 @@ def test_rng_limits_shared_choice_expansion() -> None:
     )
     with pytest.raises(ValueError, match="too ambiguous"):
         schema.is_valid(parse_xml("<r/>"))
+
+
+def test_rng_interleaves_wide_name_set() -> None:
+    names: Final[str] = "".join(f"<name>n{i}</name>" for i in range(10_000))
+    schema: Final[RelaxNG] = RelaxNG(
+        f'<element name="r" xmlns="{_RELAXNG_NS}"><interleave>'
+        f'<element><choice>{names}</choice><empty/></element><element name="z"><empty/></element>'
+        "</interleave></element>"
+    )
+    assert schema.is_valid(parse_xml("<r><n9999/><z/></r>"))
+    assert not schema.is_valid(parse_xml("<r><n10000/><z/></r>"))
