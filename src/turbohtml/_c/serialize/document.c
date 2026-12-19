@@ -1061,7 +1061,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             sbuf_put_comment_start(out, node->text, node->text_len);
             sbuf_put_xml_comment(out, node->text, node->text_len);
         } else {
-            sbuf_put_comment(out, node->text, node->text_len);
+            sbuf_put_comment(out, node);
         }
         sbuf_puts(out, "-->");
         break;
@@ -1096,7 +1096,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             sbuf_put_xml_pi_data(out, node->text + data_start, node->text_len - data_start);
             sbuf_puts(out, "?>");
         } else {
-            sbuf_put_html_pi(out, node->text, node->text_len);
+            sbuf_put_html_pi(out, node);
         }
         break;
     case TH_NODE_CONTENT:
