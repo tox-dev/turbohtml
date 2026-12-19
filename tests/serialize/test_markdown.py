@@ -4854,7 +4854,7 @@ def test_inline_markers(html: str, opts: Markdown, expected: str) -> None:
         pytest.param(
             "<pre><code>x=1</code></pre>",
             Markdown(code=Markdown.Code(mark=True)),
-            "[code]\nx=1\n[/code]",
+            "[code]\n```\nx=1\n```\n[/code]",
             id="code-mark",
         ),
         pytest.param(
@@ -6165,3 +6165,8 @@ def test_code_follows_converted_list() -> None:
     page = parse("<blockquote><ul><li>item</li></ul></blockquote><pre>&lt;b&gt;</pre>")
     options = Markdown(code=Markdown.Code(block_style="indented"), converters={"blockquote": lambda _e, text: text})
     assert page.to_markdown(options) == "- item\n\n```\n<b>\n```"
+
+
+def test_marked_code_is_literal() -> None:
+    markdown = parse("<pre>  * &lt;i&gt;</pre>").to_markdown(Markdown(code=Markdown.Code(mark=True)))
+    assert "<pre><code>  * &lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(markdown)

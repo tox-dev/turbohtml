@@ -130,7 +130,7 @@ class Markdown:  # simplint: ignore[too-many-attributes]  # each field is a publ
             or with a blank first line) is fenced.
         :param language: default fence language when the element declares none; a language containing a backtick is not
             written.
-        :param mark: wrap inline code in ``[code]``/``[/code]`` markers.
+        :param mark: wrap fenced code blocks in ``[code]``/``[/code]`` markers.
         """
 
         block_style: Literal["fenced", "indented"] = "fenced"
