@@ -982,6 +982,7 @@ typedef struct th_schema {
     struct edecl *edecl_items;
     Py_ssize_t edecl_cap;
     named_vec attr_names;
+    named_vec identities;
     struct xfacet_entry *facet_entries;
     size_t facet_count, facet_cap;
     /* every xs:all group's members indexed by name, sorted by the group's node pointer */
@@ -1195,8 +1196,13 @@ static int schema_build_qname_cache(th_schema *schema) {
 static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py_ssize_t len, th_node *node,
                       int qualified) {
     if (vec->len == vec->cap) {
-        Py_ssize_t cap = vec->cap ? vec->cap * 2 : TH_INITIAL_CAPACITY(8);
-        named_node *items = arena_alloc(&schema->mem, (size_t)cap * sizeof(named_node));
+        size_t cap, bytes;
+        if (!th_grow_cap((size_t)vec->len + 1, (size_t)vec->cap, TH_INITIAL_CAPACITY(8), sizeof(named_node), &cap,
+                         &bytes)) {    /* GCOVR_EXCL_BR_LINE: size overflow */
+            schema->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
+            return -1;                 /* GCOVR_EXCL_LINE */
+        }
+        named_node *items = arena_alloc(&schema->mem, bytes);
         if (items == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;       /* GCOVR_EXCL_LINE */
         }
@@ -1204,7 +1210,7 @@ static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py
             memcpy(items, vec->items, (size_t)vec->len * sizeof(named_node));
         }
         vec->items = items;
-        vec->cap = cap;
+        vec->cap = (Py_ssize_t)cap;
     }
     vec->items[vec->len].name = name;
     vec->items[vec->len].len = len;

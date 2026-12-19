@@ -71,7 +71,6 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:base64Binary", "aGVsbG8=", id="base64Binary"),
         pytest.param("xs:anySimpleType", "éè", id="anySimpleType-unicode"),
         pytest.param("xs:ID", "abc", id="ID"),
-        pytest.param("xs:IDREF", "_x-1.y", id="IDREF"),
         pytest.param("xs:ENTITY", "a.b", id="ENTITY"),
         pytest.param("xs:NOTATION", "xs:foo", id="NOTATION"),
         pytest.param("xs:gYear", "-0044Z", id="gYear-bce-tz"),
@@ -4939,7 +4938,7 @@ _PRESERVED_NMTOKENS: Final[str] = (
         pytest.param("", "xs:NMTOKENS", "  x\n 1  ", True, id="nmtokens-collapses"),
         pytest.param("", "xs:NMTOKENS", "", False, id="nmtokens-needs-an-item"),
         pytest.param("", "xs:NMTOKENS", "x 1!", False, id="nmtokens-item-rejects"),
-        pytest.param("", "xs:IDREFS", "a b", True, id="idrefs"),
+        pytest.param("", "xs:IDREFS", "a b", False, id="idrefs-missing-ids"),
         pytest.param("", "xs:IDREFS", "a 1b", False, id="idrefs-item-is-an-ncname"),
         pytest.param("", "xs:ENTITIES", "a:b", False, id="entities-item-is-an-ncname"),
         pytest.param("", "xs:ENTITIES", " ", False, id="entities-needs-an-item"),
@@ -6265,8 +6264,6 @@ def test_xsd_compile_rejects_unresolved_type_and_nameless_global(declarations: s
         pytest.param("anyType", "plain", id="anyType"),
         pytest.param("NOTATION", "xs:known", id="notation-name"),
         pytest.param("ID", "known", id="id"),
-        pytest.param("IDREF", "known", id="idref"),
-        pytest.param("IDREFS", "known other", id="idrefs"),
         pytest.param("ENTITY", "known", id="entity"),
         pytest.param("ENTITIES", "known other", id="entities"),
         pytest.param("NMTOKENS", "known other", id="nmtokens"),
@@ -6492,3 +6489,52 @@ def test_wildcard_namespace_list_matches_last_uri_and_local_names() -> None:
     assert schema.is_valid(parse_xml('<r xmlns:n="urn:999" n:a="1"><n:x/></r>'))
     assert schema.is_valid(parse_xml('<r a="1"><x/></r>'))
     assert not schema.is_valid(parse_xml('<r xmlns:n="urn:1000" n:a="1"><x/></r>'))
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", '<xs:complexType><xs:simpleContent><xs:extension base="xs:token"/></xs:simpleContent></xs:complexType>'],
+)
+def test_fixed_element_value(content: str) -> None:
+    schema = XMLSchema(f'<xs:schema {_XS}><xs:element name="r" fixed="EUR">{content}</xs:element></xs:schema>')
+    assert schema.is_valid(parse_xml("<r/>"))
+    assert schema.is_valid(parse_xml("<r>EUR</r>"))
+    result = schema.validate(parse_xml("<r>JPY</r>"))
+    assert [(error.type, error.message) for error in result.errors] == [
+        ("structure", "element must equal its fixed value")
+    ]
+
+
+def test_fixed_element_uses_whitespace_rule() -> None:
+    schema = XMLSchema(f'<xs:schema {_XS}><xs:element name="r" type="xs:int" fixed=" 7 "/></xs:schema>')
+    assert schema.is_valid(parse_xml("<r> 7</r>"))
+    assert not schema.is_valid(parse_xml("<r>8</r>"))
+    assert not schema.is_valid(parse_xml("<r>x</r>"))
+
+
+def test_document_ids_and_forward_references() -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence><xs:element name="item" maxOccurs="unbounded"><xs:complexType>'
+            '<xs:attribute name="id" type="xs:ID"/><xs:attribute name="ref" type="xs:IDREF"/>'
+            '</xs:complexType></xs:element><xs:element name="refs" type="xs:IDREFS"/></xs:sequence>'
+        )
+    )
+    items = "".join(f'<item id="n{i}"/>' for i in range(12))
+    assert schema.is_valid(parse_xml(f'<r><item ref="n11"/>{items}<refs> n1  n2 </refs></r>'))
+    bad = parse_xml(f'<r><item ref="missing"/>{items}<item id=" n2 "/><refs>n1 other</refs></r>')
+    assert not schema.is_valid(bad)
+    assert [(error.path, error.message) for error in schema.validate(bad).errors] == [
+        ("/r/item", "IDREF 'missing' names no ID"),
+        ("/r/item", "duplicate ID 'n2'"),
+        ("/r/refs", "IDREF 'other' names no ID"),
+    ]
+    assert not schema.is_valid(parse_xml("<r><item/><refs>n2</refs></r>"))
+
+
+def test_failed_union_member_does_not_record_ids() -> None:
+    schema = _variety(
+        '<xs:union><xs:simpleType><xs:list itemType="xs:IDREF"/></xs:simpleType>'
+        '<xs:simpleType><xs:restriction base="xs:string"/></xs:simpleType></xs:union>'
+    )
+    assert schema.is_valid(parse_xml("<v>missing 1</v>"))
