@@ -388,6 +388,23 @@ static int edecl_push(th_schema *schema, edecl_vec *vec, const edecl *item) {
     return 0;
 }
 
+static int edecl_push_wild(th_schema *schema, edecl_vec *vec, const edecl *item) {
+    if (vec->count == vec->cap) {
+        Py_ssize_t next = vec->cap ? vec->cap * 2 : TH_INITIAL_CAPACITY(8);
+        edecl *grown = arena_alloc(&schema->mem, (size_t)next * sizeof(edecl));
+        if (grown == NULL) {
+            return -1;
+        }
+        if (vec->count > 0) {
+            memcpy(grown, vec->items, (size_t)vec->count * sizeof(edecl));
+        }
+        vec->items = grown;
+        vec->cap = next;
+    }
+    vec->items[vec->count++] = *item;
+    return 0;
+}
+
 /* Gather every element declaration reachable in a particle so a child can find its
    type by name (unique-particle-attribution makes the name→decl mapping unambiguous). */
 static void xsd_collect_edecls(th_schema *schema, th_node *particle, edecl_vec *vec) {
@@ -2282,7 +2299,7 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
             const xnode *use = children->attrs[index].own;
             xsd_validate_attr_decl(ctx, instance, use, attrs);
             if (use->want.local != NULL) {
-                declared->items[declared->count++] = use->want;
+                edecl_push(schema, declared, &use->want);
             }
         } else if (kind == XSD_ATTRIBUTE_GROUP) {
             Py_ssize_t ref_len = 0;
@@ -2297,7 +2314,7 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
             }
         } else if (kind == XSD_ANY_ATTRIBUTE) {
             edecl item = {NULL, 0, NULL, 0, child};
-            edecl_push(schema, wilds, &item);
+            edecl_push_wild(schema, wilds, &item);
         } else if (child == content) {
             th_node *derivation = xsd_child(schema, child, XSD_EXTENSION);
             if (derivation == NULL) {
@@ -2367,7 +2384,7 @@ static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, e
         ctx->failed = 1;                              /* GCOVR_EXCL_LINE: allocation failure */
         return;                                       /* GCOVR_EXCL_LINE: allocation failure */
     }
-    edecl_vec wilds = edecl_list(ctx->schema);
+    edecl_vec wilds = {0};
     xsd_collect_attrs(ctx, instance, scope, declared, &attrs, &wilds);
     named_vec names = {0};
     if (declared->count >= 32 && instance->attr_count >= 32) {
