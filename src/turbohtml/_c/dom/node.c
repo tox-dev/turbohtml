@@ -1792,11 +1792,10 @@ static PyGetSetDef node_getset[] = {
 };
 
 TH_NODE_API(static, Py_ssize_t, node_length, (PyObject * self), (self), (PyObject * self), (NodeObject *)self, NULL) {
-    Py_ssize_t count = 0;
+    Py_ssize_t count;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
-    for (th_node *child = ((NodeObject *)self)->node->first_child; child != NULL; child = child->next_sibling) {
-        count++;
-    }
+    TH_WORK_STEP();
+    count = ((NodeObject *)self)->node->child_count;
     Py_END_CRITICAL_SECTION();
     return count;
 }
@@ -1821,9 +1820,10 @@ TH_NODE_API(static, PyObject *, node_item, (PyObject * self, Py_ssize_t index), 
     }
     th_node *child;
     Py_BEGIN_CRITICAL_SECTION(node->handle);
-    child = node->node->first_child;
-    for (Py_ssize_t step = 0; step < index && child != NULL; step++) {
-        child = child->next_sibling;
+    if (index == (Py_ssize_t)node->node->child_count - 1) {
+        child = node->node->last_child;
+    } else {
+        child = th_child_at((HandleObject *)node->handle, node->node, index);
     }
     Py_END_CRITICAL_SECTION();
     if (child == NULL) {
