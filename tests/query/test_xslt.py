@@ -10006,3 +10006,15 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+def test_variable_read_cost_is_independent_of_unused_globals(work_steps: WorkSteps) -> None:
+    unused = "".join(f'<xsl:variable name="v{index}"/>' for index in range(500))
+    body = (
+        '<xsl:variable name="u" select="1"/><xsl:template match="/">'
+        '<xsl:for-each select="//b"><xsl:value-of select="$u"/></xsl:for-each></xsl:template>'
+    )
+    convert = Transform(_sheet(f"{unused}{body}"))
+    source = parse_xml(f"<r>{'<b/>' * 1000}</r>")
+    assert convert(source) == "1" * 1000
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)
