@@ -1976,9 +1976,40 @@ static size_t xr_hash(const Py_UCS4 *pattern, Py_ssize_t len) {
 }
 
 void xr_cache_clear(xr_cache *cache) {
+    xr_cache_forget_verdicts(cache);
     for (int index = 0; index < XR_CACHE_SLOTS; index++) {
         if (cache->programs[index] != NULL) {
             xr_program_free(cache->programs[index]);
+        }
+    }
+}
+
+void xr_cache_forget_verdicts(xr_cache *cache) {
+    memset(cache->verdicts, 0, sizeof(cache->verdicts));
+    for (size_t index = 0; index < XR_CACHE_SLOTS; index++) {
+        PyMem_Free(cache->replacements[index].replacement);
+        PyMem_Free(cache->replacements[index].output);
+    }
+    memset(cache->replacements, 0, sizeof(cache->replacements));
+}
+
+void xr_cache_validate_verdicts(xr_cache *cache, uint64_t attr_version, uint64_t unlinks) {
+    if (cache->attr_version != attr_version || cache->unlinks != unlinks) {
+        xr_cache_forget_verdicts(cache);
+        cache->attr_version = attr_version;
+        cache->unlinks = unlinks;
+    }
+}
+
+static void xr_forget_program(xr_cache *cache, xr_program *program) {
+    for (size_t index = 0; index < XR_CACHE_SLOTS; index++) {
+        if (cache->verdicts[index].program == program) {
+            cache->verdicts[index].program = NULL;
+        }
+        if (cache->replacements[index].program == program) {
+            PyMem_Free(cache->replacements[index].replacement);
+            PyMem_Free(cache->replacements[index].output);
+            cache->replacements[index] = (xr_replace_verdict){0};
         }
     }
 }
@@ -2018,20 +2049,17 @@ static void xr_cache_release(xr_cache *cache) {
         return;
     }
     cache->programs[xr_cache_slot(program->pattern, program->pattern_len, program->flags)] = NULL;
+    xr_forget_program(cache, program);
     xr_program_free(program);
 }
 
-/* The compiled program for pattern, from the evaluation's cache when it holds one, and the budget topped up for a
-   search over text_len characters. */
-static xr_program *xr_cache_get(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t len, int flags, Py_ssize_t text_len,
-                                xr_error *error) {
+/* The compiled program for pattern, from the evaluation's cache when it holds one. */
+static xr_program *xr_cache_get(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t len, int flags, xr_error *error) {
     error->pattern_error = 0;
     if (cache->allowance == 0) {
         cache->allowance = XR_BUDGET_BASE;
         cache->budget = XR_BUDGET_BASE;
     }
-    cache->allowance += text_len * XR_BUDGET_PER_CHAR;
-    cache->budget += text_len * XR_BUDGET_PER_CHAR;
     xr_program *program = cache->recent;
     if (program != NULL && program->flags == flags && program->pattern_len == len &&
         memcmp(program->pattern, pattern, (size_t)len * sizeof(Py_UCS4)) == 0) {
@@ -2053,6 +2081,7 @@ static xr_program *xr_cache_get(xr_cache *cache, const Py_UCS4 *pattern, Py_ssiz
             } else {
                 cache->rest -= xr_program_bytes(*slot);
             }
+            xr_forget_program(cache, *slot);
             xr_program_free(*slot);
         }
         *slot = program;
@@ -2065,9 +2094,26 @@ static xr_program *xr_cache_get(xr_cache *cache, const Py_UCS4 *pattern, Py_ssiz
 }
 
 int xr_test(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, int flags, const Py_UCS4 *text,
-            Py_ssize_t text_len, xr_error *error) {
-    xr_program *program = xr_cache_get(cache, pattern, pattern_len, flags, text_len, error);
-    return program == NULL ? -1 : xr_search(program, cache, text, text_len, 0, 0, NULL);
+            Py_ssize_t text_len, const Py_UCS4 *shared, xr_error *error) {
+    xr_program *program = xr_cache_get(cache, pattern, pattern_len, flags, error);
+    if (program == NULL) {
+        return -1;
+    }
+    xr_test_verdict *verdict = NULL;
+    if (shared != NULL) {
+        size_t slot = (((uintptr_t)shared >> 4) ^ ((uintptr_t)program >> 4)) & (XR_CACHE_SLOTS - 1);
+        verdict = &cache->verdicts[slot];
+        if (verdict->program == program && verdict->source == shared && verdict->length == text_len) {
+            return verdict->found;
+        }
+    }
+    cache->allowance += text_len * XR_BUDGET_PER_CHAR;
+    cache->budget += text_len * XR_BUDGET_PER_CHAR;
+    int found = xr_search(program, cache, text, text_len, 0, 0, NULL);
+    if (found >= 0 && verdict != NULL) {
+        *verdict = (xr_test_verdict){program, shared, text_len, found};
+    }
+    return found;
 }
 
 typedef struct {
@@ -2375,12 +2421,40 @@ static int xr_expand(xr_cache *cache, xr_buffer *buffer, const xr_template *temp
 }
 
 int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, int flags, const Py_UCS4 *text,
-               Py_ssize_t text_len, const Py_UCS4 *replacement, Py_ssize_t replacement_len, int xpath_syntax,
-               int first_only, Py_UCS4 **out, Py_ssize_t *out_len, xr_error *error) {
-    xr_program *program = xr_cache_get(cache, pattern, pattern_len, flags, text_len, error);
+               Py_ssize_t text_len, const Py_UCS4 *shared, const Py_UCS4 *replacement, Py_ssize_t replacement_len,
+               int xpath_syntax, int first_only, Py_UCS4 **out, Py_ssize_t *out_len, xr_error *error) {
+    xr_program *program = xr_cache_get(cache, pattern, pattern_len, flags, error);
     if (program == NULL) {
         return -1;
     }
+    xr_replace_verdict *verdict = NULL;
+    if (shared != NULL) {
+        size_t slot = (((uintptr_t)shared >> 4) ^ ((uintptr_t)program >> 4) ^ xr_hash(replacement, replacement_len)) &
+                      (XR_CACHE_SLOTS - 1);
+        verdict = &cache->replacements[slot];
+        if (verdict->program == program && verdict->source == shared && verdict->source_len == text_len &&
+            verdict->replacement_len == replacement_len && verdict->xpath_syntax == xpath_syntax &&
+            verdict->first_only == first_only &&
+            memcmp(verdict->replacement, replacement, (size_t)replacement_len * sizeof(Py_UCS4)) == 0) {
+            if (verdict->output_len > text_len && verdict->output_len - text_len > XR_MAX_GROWTH - cache->grown) {
+                return xr_overgrown();
+            }
+            Py_UCS4 *copy = PyMem_Malloc((size_t)(verdict->output_len > 0 ? verdict->output_len : 1) * sizeof(Py_UCS4));
+            if (copy == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
+                PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+                return -1;        /* GCOVR_EXCL_LINE */
+            }
+            memcpy(copy, verdict->output, (size_t)verdict->output_len * sizeof(Py_UCS4));
+            if (verdict->output_len > text_len) {
+                cache->grown += verdict->output_len - text_len;
+            }
+            *out = copy;
+            *out_len = verdict->output_len;
+            return 0;
+        }
+    }
+    cache->allowance += text_len * XR_BUDGET_PER_CHAR;
+    cache->budget += text_len * XR_BUDGET_PER_CHAR;
     Py_ssize_t *spans = PyMem_Malloc((size_t)(2 * (program->groups + 1)) * sizeof(Py_ssize_t));
     if (spans == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -2427,6 +2501,21 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
     }
     if (buffer.len > text_len) {
         cache->grown += buffer.len - text_len;
+    }
+    if (verdict != NULL && replacement_len <= 1024 && buffer.len <= 16384) {
+        Py_UCS4 *replacement_copy = PyMem_Malloc((size_t)(replacement_len > 0 ? replacement_len : 1) * sizeof(Py_UCS4));
+        Py_UCS4 *output_copy = PyMem_Malloc((size_t)(buffer.len > 0 ? buffer.len : 1) * sizeof(Py_UCS4));
+        if (replacement_copy != NULL && output_copy != NULL) {
+            memcpy(replacement_copy, replacement, (size_t)replacement_len * sizeof(Py_UCS4));
+            memcpy(output_copy, buffer.text, (size_t)buffer.len * sizeof(Py_UCS4));
+            PyMem_Free(verdict->replacement);
+            PyMem_Free(verdict->output);
+            *verdict = (xr_replace_verdict){program,      shared,     text_len,    replacement_copy, replacement_len,
+                                            xpath_syntax, first_only, output_copy, buffer.len};
+        } else {
+            PyMem_Free(replacement_copy);
+            PyMem_Free(output_copy);
+        }
     }
     *out = buffer.text;
     *out_len = buffer.len;

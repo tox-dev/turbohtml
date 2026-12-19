@@ -8,6 +8,7 @@ import string
 import struct
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
 import sys
+import time
 from contextlib import contextmanager
 from functools import partial
 from string import ascii_lowercase, ascii_uppercase
@@ -2659,6 +2660,58 @@ def test_regex_matching_budget_is_shared_by_the_evaluation(mocker: MockerFixture
         assert parse_xml(f"<r>{paragraph}</r>").xpath(expression) == 0
         with pytest.raises(ValueError, match=expected):
             parse_xml(f"<r>{paragraph * 2}</r>").xpath(expression)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param(r"//a[re:test(@href, '[a-z]{1,40}\.pdf')]", id="test"),
+        pytest.param(r"//a[replace(@href, '[a-z]{1,40}\.pdf', '') = 'unreachable']", id="replace"),
+    ],
+)
+def test_regex_reuses_shared_attribute_value(expression: str) -> None:
+    opening = f'<p><a href="{"x" * 12_000}">x'
+    closed = parse(f"{opening}</a>{'<p>y' * 3_000}")
+    reopened = parse(f"{opening}{'<p>y' * 3_000}")
+    assert closed.xpath(expression) == []
+    started = time.process_time()
+    assert reopened.xpath(expression) == []
+    assert time.process_time() - started < 1
+
+
+def test_regex_shared_attribute_work_stays_bounded(work_steps: WorkSteps) -> None:
+    opening = f'<p><a href="{"x" * 12_000}">x'
+    closed = parse(f"{opening}</a>{'<p>y' * 3_000}")
+    reopened = parse(f"{opening}{'<p>y' * 3_000}")
+    expression = r"//a[re:test(@href, '[a-z]{1,40}\.pdf')]"
+    work_steps.assert_within(partial(reopened.xpath, expression), partial(closed.xpath, expression), factor=5)
+
+
+def test_regex_distinct_attribute_values_keep_their_budget() -> None:
+    link = f'<a href="{"a" * 4_000}"/>'
+    expression = "count(//a[replace(@href, 'a(?:a|x)*c|a', '') != ''])"
+    assert parse_xml(f"<r>{link}</r>").xpath(expression) == 0
+    with pytest.raises(ValueError, match="regular expression needs more than 10800000 matching steps"):
+        parse_xml(f"<r>{link}{link}</r>").xpath(expression)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param(
+            "concat(string(re:test(@href, 'x')), change(), string(re:test(@href, 'x')))", "truefalse", id="test"
+        ),
+        pytest.param("concat(replace(@href, 'x', 'z'), change(), replace(@href, 'x', 'z'))", "zy", id="replace"),
+    ],
+)
+def test_regex_forgets_attribute_verdict_after_edit(expression: str, expected: str) -> None:
+    anchor = parse_xml('<a href="x"/>').select("a")[0]
+
+    def change(_context: SimpleNamespace) -> str:
+        anchor.attrs["href"] = "y"
+        return ""
+
+    assert anchor.xpath(expression, extensions={(None, "change"): change}) == expected
 
 
 _NEAR_CAP: Final[str] = "(?:(?:a?){500}){640}"  # 640,000 of the 655,360 instructions one program may have
