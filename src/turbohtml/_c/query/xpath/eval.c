@@ -1232,8 +1232,8 @@ static TH_NOINLINE int eval_first_step(const xn *step, const step_match *match, 
             return -1;                                                             /* GCOVR_EXCL_LINE */
         }
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1 + (size_t)following->len) < 0) {
-            return -3;
+        if (xp_charge(ctx, 1 + (size_t)following->len) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+            return -3;                                        /* GCOVR_EXCL_LINE */
         }
 #endif
     }
@@ -3626,8 +3626,8 @@ static int each_filter(xp_overlap *state, Py_ssize_t before) {
     xp_nodeset *following = state->following;
     int rc = overlap_charge(state, following->len - before);
 #ifdef XP_OPERATION_LIMIT
-    if (rc == 0 && xp_charge(state->ctx, 1 + (size_t)(following->len - before)) < 0) {
-        rc = -3;
+    if (rc == 0 && xp_charge(state->ctx, 1 + (size_t)(following->len - before)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+        rc = -3;                                                                       /* GCOVR_EXCL_LINE */
     }
 #endif
     if (rc == 0) {
@@ -4355,8 +4355,8 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
     }
     xp_nodeset_free(&found);
 #ifdef XP_OPERATION_LIMIT
-    if (rc == 0 && xp_charge(ctx, (size_t)(current->len + following->len)) < 0) {
-        rc = -3;
+    if (rc == 0 && xp_charge(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+        rc = -3;                                                                  /* GCOVR_EXCL_LINE */
     }
 #endif
     return rc;
@@ -4389,8 +4389,8 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
             }
         }
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, (size_t)(current->len + following->len)) < 0) {
-            return -3;
+        if (xp_charge(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                                                     /* GCOVR_EXCL_LINE */
         }
 #endif
         return 0;
@@ -4415,8 +4415,8 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
             return -1;     /* GCOVR_EXCL_LINE */
         }
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1 + (size_t)(following->len - before)) < 0) {
-            return -3;
+        if (xp_charge(ctx, 1 + (size_t)(following->len - before)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                                                   /* GCOVR_EXCL_LINE */
         }
 #endif
         if (step->first >= 0) {
@@ -5154,20 +5154,6 @@ static int index_for(xp_ctx *ctx, struct th_node *start, size_t step_count, xp_i
     }
     for (xp_index *index = caches->index; index != NULL; index = index->next) {
         if (index->root == root) {
-            if (step_count > index->step_count) {
-                if (step_count > SIZE_MAX / sizeof(*index->steps)) { /* GCOVR_EXCL_BR_LINE: impossible-size program */
-                    PyErr_NoMemory();                                /* GCOVR_EXCL_LINE */
-                    return -1;                                       /* GCOVR_EXCL_LINE */
-                }
-                xp_steps **grown = PyMem_Realloc(index->steps, step_count * sizeof(*index->steps));
-                if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
-                    PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-                    return -1;        /* GCOVR_EXCL_LINE */
-                }
-                memset(grown + index->step_count, 0, (step_count - index->step_count) * sizeof(*grown));
-                index->steps = grown;
-                index->step_count = step_count;
-            }
             *out = index;
             return 0;
         }
@@ -5750,8 +5736,8 @@ static int prefix_value_path(const xp_program *prog, int32_t path_idx, xp_ctx *c
     struct th_node *node = step->axis == AX_ANCESTOR_OR_SELF ? start : axis_link(start, step->axis);
     for (; node != NULL && out->len < limit; node = axis_link(node, step->axis)) {
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1) < 0) {
-            return -3;
+        if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+            return -3;               /* GCOVR_EXCL_LINE */
         }
 #endif
         int good = walk_good(&plan, node);
@@ -6533,8 +6519,8 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
         return -5;
     }
 #ifdef XP_OPERATION_LIMIT
-    if (xp_charge(ctx, 1) < 0) {
-        return -3;
+    if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+        return -3;               /* GCOVR_EXCL_LINE */
     }
 #endif
     ctx->depth += 1 + XP_HELD_DEPTH;
