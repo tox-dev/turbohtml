@@ -3383,7 +3383,7 @@ static void sel_memo_grow(sel_memo *memo) {
     size_t new_cap = memo->slots == NULL ? 64 : (memo->mask + 1) * 2;
     if (memo->limit != 0 && new_cap > memo->limit) {
         sel_memo_free(memo);
-        memo->failed = 1;
+        memo->failed = SEL_MEMO_LIMIT_REACHED;
         return;
     }
     sel_memo_slot *slots = PyMem_Calloc(new_cap, sizeof(sel_memo_slot));

@@ -198,9 +198,11 @@ typedef struct {
     sel_memo_slot *slots;
     size_t mask; /* capacity - 1 (capacity a power of two); 0 while slots == NULL */
     size_t count;
-    int failed;   /* growth failed or hit limit: fall back to the direct walk */
+    int failed;   /* growth stopped; the owner may fall back or reject the call */
     size_t limit; /* the largest capacity the table may grow to; 0 for no bound */
 } sel_memo;
+
+enum { SEL_MEMO_LIMIT_REACHED = 2 };
 
 typedef struct {
     sel_memo table;
