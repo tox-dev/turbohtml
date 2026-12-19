@@ -158,7 +158,7 @@ typedef struct {
 /* One memoized bit: key names the question (a :has() argument, or the compound a general
    sibling combinator looks for) and node is the element it was answered for, or for a class
    or attribute test on a long value, the value buffer. seq, the element's seq or
-   th_node_values_seq for a value, picks the home slot and lets the table rehash without
+   sel_value_hash for a value, picks the home slot and lets the table rehash without
    reading node. key == NULL marks an empty slot. */
 typedef struct {
     const void *key;

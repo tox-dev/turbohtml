@@ -1404,10 +1404,12 @@ static int facet_add(th_schema *schema, facetset *facets, const Py_UCS4 *name, P
         return strspan_push(mem, &facets->enums, &facets->enum_count, &facets->enum_cap, value, value_len);
     }
     if (u_eq_ascii(name, name_len, "pattern")) {
+        /* GCOVR_EXCL_BR_START: arena allocation failure */
         if (strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len) <
-            0) {       /* GCOVR_EXCL_BR_LINE: OOM */
+            0) {
             return -1; /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
         if (schema->regex_sorted != NULL) {
             /* RELAX NG definitions can be realized after compilation. */
             facets->patterns[facets->pattern_count - 1].compiled = regex_cache_find(schema, value, value_len);
