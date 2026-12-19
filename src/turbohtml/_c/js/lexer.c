@@ -202,7 +202,7 @@ static void jm_skip_trivia(jm_lexer *lx) {
 
 /* Finish a value-bearing token: record its lexeme span and kind. */
 static void jm_emit(jm_lexer *lx, jm_tok kind) {
-    lx->kind = kind;
+    lx->kind = lx->error ? JT_ERROR : kind;
     lx->text = lx->src + lx->start;
     lx->text_len = lx->pos - lx->start;
 }
@@ -247,6 +247,11 @@ static Py_ssize_t jm_scan_digits(jm_lexer *lx, int hex) {
             digits++;
             lx->pos++;
         } else if (ch == '_') {
+            if (digits == 0 || lx->pos + 1 >= lx->len ||
+                !(hex ? is_ascii_hexdigit(lx->src[lx->pos + 1]) : is_ascii_digit(lx->src[lx->pos + 1]))) {
+                lx->error = 1;
+                break;
+            }
             lx->pos++;
         } else {
             break;
