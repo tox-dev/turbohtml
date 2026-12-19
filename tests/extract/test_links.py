@@ -783,6 +783,12 @@ def test_style_element_text_is_scanned_as_css() -> None:
     ]
 
 
+def test_svg_style_single_text_url() -> None:
+    root = parse_fragment("<svg><style>p{fill:url(icon)}</style></svg>")
+    root.resolve_links(_RESOLVE_BASE)
+    assert [link.url for link in root.links()] == ["https://example.com/dir/icon"]
+
+
 def test_svg_style_url_spans_a_comment() -> None:
     root = parse_fragment('<svg><style>@import "a<!---->/x.css";</style></svg>')
     assert [link.url for link in root.links()] == ["a/x.css"]
