@@ -29,6 +29,18 @@ _RELAXNG_NS: Final[str] = "http://relaxng.org/ns/structure/1.0"
 _DT: Final[str] = "http://www.w3.org/2001/XMLSchema-datatypes"
 
 
+def test_routed_data_pattern_with_facets() -> None:
+    attributes = "".join(f'<optional><attribute name="a{index}"/></optional>' for index in range(24))
+    schema = (
+        f'<element name="drawing" xmlns="{_RELAXNG_NS}" datatypeLibrary="{_DT}">'
+        f'{attributes}<optional><element name="title"><text/></element></optional>'
+        '<element name="dashes"><list><zeroOrMore><data type="decimal"/>'
+        '<optional><data type="NMTOKEN"><param name="minLength">1</param>'
+        '<param name="maxLength">3</param></data></optional></zeroOrMore></list></element></element>'
+    )
+    assert RelaxNG(schema).is_valid(parse_xml("<drawing><dashes>1 px</dashes></drawing>"))
+
+
 @pytest.mark.parametrize(
     ("body", "xml", "ok"),
     [
@@ -71,7 +83,7 @@ _DT: Final[str] = "http://www.w3.org/2001/XMLSchema-datatypes"
         pytest.param("<notAllowed/>", "<doc/>", False, id="notAllowed"),
     ],
 )
-def test_pattern(body: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_pattern(body: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     assert check(wrap(body), xml).valid is ok
 
 
@@ -141,7 +153,7 @@ def test_value_pattern() -> None:
         pytest.param("<value>ab</value>", "a", False, id="collapse-shorter"),
     ],
 )
-def test_value_whitespace(value: str, text: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_value_whitespace(value: str, text: str, ok: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     assert check(wrap(f'<element name="s">{value}</element>'), f"<doc><s>{text}</s></doc>").valid is ok
 
 
@@ -163,7 +175,7 @@ def test_data_with_xsd_library() -> None:
         pytest.param("gDay", "---32", False, id="gDay-day"),
     ],
 )
-def test_data_xsd_scalar_builtins(datatype: str, text: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_data_xsd_scalar_builtins(datatype: str, text: str, ok: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     schema = grammar(
         f'<start><element name="n"><data type="{datatype}"/></element></start>', attrs=f'datatypeLibrary="{_DT}"'
     )
@@ -291,7 +303,7 @@ _NESTED_REF: Final[str] = (
         pytest.param(_NESTED_REF, "<doc>x z</doc>", False, id="ref-outside-choice"),
     ],
 )
-def test_nested_list(body: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_nested_list(body: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     assert check(grammar(body), xml).valid is ok
 
 
@@ -368,7 +380,7 @@ def test_combine_interleave() -> None:
         ),
     ],
 )
-def test_name_classes(nameclass: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_name_classes(nameclass: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     schema = wrap(f"<oneOrMore><element>{nameclass}<text/></element></oneOrMore>")
     assert check(schema, xml).valid is ok
 
