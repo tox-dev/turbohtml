@@ -2353,9 +2353,6 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
                 while (root->parent != NULL) {
                     root = root->parent;
                 }
-                if (addr_map_find(&owner->rank_roots, root) != 0) {
-                    continue;
-                }
                 Py_ssize_t root_index = owner->ranked_root_count + 1;
                 Py_ssize_t rank = 0;
                 owner->ranked_root_count = root_index;
