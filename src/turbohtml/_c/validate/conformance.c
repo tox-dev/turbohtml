@@ -556,7 +556,7 @@ static void check_duplicate_id(confctx *ctx, th_node *node, PyObject *ids) {
     if (seen) {
         PyObject *short_id = PyUnicode_Substring(key, 0, Py_MIN(id->value_len, 80));
         if (short_id == NULL) { /* GCOVR_EXCL_BR_LINE: substring allocation failure */
-            ctx->failed = 1;   /* GCOVR_EXCL_LINE */
+            ctx->failed = 1;    /* GCOVR_EXCL_LINE */
         } else {
             report(ctx, node, "duplicate-id", SEVERITY_ERROR, "id %U is used more than once", short_id);
             Py_DECREF(short_id);
@@ -600,7 +600,7 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
             source_seq = node->values_seq - 1;
         }
         int first = th_clone_seen_add(&checked, source_seq);
-        if (first < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        if (first < 0) {     /* GCOVR_EXCL_BR_LINE: allocation failure */
             ctx->failed = 1; /* GCOVR_EXCL_LINE */
             break;           /* GCOVR_EXCL_LINE */
         }

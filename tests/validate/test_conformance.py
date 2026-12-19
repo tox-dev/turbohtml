@@ -27,7 +27,7 @@ def test_conformance_checks_reopened_formatting_once() -> None:
         "align bgcolor background bordercolor cellpadding cellspacing valign hspace vspace nowrap clear compact noshade"
     )
     fonts = "".join(f"<font {obsolete} role=x id=a n={index}>" for index in range(16))
-    report = check_html("<p>" + fonts + "<p>1" * 2_000)
+    report = check_html(f"<p>{fonts}{'<p>1' * 2_000}")
     assert report.valid is False
     assert sum(message.code == "obsolete-element" for message in report.messages) == 16
     assert len(report.messages) < 400
@@ -44,7 +44,7 @@ def test_conformance_checks_attributes_added_to_reopened_formatting() -> None:
 
 
 def test_duplicate_id_message_quotes_at_most_eighty_characters() -> None:
-    report = check_html('<p id="' + "x" * 1_000 + '"></p><p id="' + "x" * 1_000 + '"></p>')
+    report = check_html(f'<p id="{"x" * 1_000}"></p><p id="{"x" * 1_000}"></p>')
     message = next(message for message in report.messages if message.code == "duplicate-id")
     assert "x" * 80 in message.message
     assert "x" * 81 not in message.message
