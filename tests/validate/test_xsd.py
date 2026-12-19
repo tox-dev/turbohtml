@@ -6304,3 +6304,29 @@ def test_xsd_type_prefixes_below_many_attributes_validate_linearly(work_steps: W
         return partial(schema.validate, parse_xml(f"<r>{item * count}</r>"))
 
     work_steps.assert_linear(build, (70, 280))
+
+
+def test_wildcard_namespace_list_matches_last_uri_and_local_names() -> None:
+    names = " ".join(f"urn:{i}" for i in range(1000))
+    model = (
+        f'<xs:sequence><xs:any namespace="{names} ##targetNamespace" processContents="skip"/></xs:sequence>'
+        f'<xs:anyAttribute namespace="{names} ##local" processContents="skip"/>'
+    )
+    schema = XMLSchema(_repeated_schema(model))
+    assert schema.is_valid(parse_xml('<r xmlns:n="urn:999" n:a="1"><n:x/></r>'))
+    assert schema.is_valid(parse_xml('<r a="1"><x/></r>'))
+    assert not schema.is_valid(parse_xml('<r xmlns:n="urn:1000" n:a="1"><x/></r>'))
+
+
+def test_wildcard_validation_does_not_rescan_namespaces(work_steps: WorkSteps) -> None:
+    document = parse_xml(f"<r>{'<x/>' * 100}</r>")
+
+    def build(count: int) -> Callable[[], bool]:
+        uris = " ".join(f"urn:{i}" for i in range(count))
+        model = (
+            f'<xs:sequence><xs:any namespace="{uris} ##local" processContents="skip" maxOccurs="100"/></xs:sequence>'
+        )
+        return partial(XMLSchema(_repeated_schema(model)).is_valid, document)
+
+    work_steps.assert_within(build(2000), build(1), factor=2)
+    assert build(2000)()
