@@ -1271,6 +1271,17 @@ def test_transform_number_pattern_predicate_uses_element_context() -> None:
     assert _run('<group><item a="1" b="2" c="3" d="4" e="5"/></group>', body) == "1, 1, 1, 1, 1, "
 
 
+def test_transform_repeated_runs_keep_namespace_memos_separate() -> None:
+    attributes = " ".join(f'a{index}="x"' for index in range(120))
+    stylesheet = _sheet(
+        '<xsl:template match="/"><xsl:value-of select="count(/p:r)"/></xsl:template>',
+        declare=f'xmlns:p="urn:p" {attributes}',
+    )
+    convert = Transform(stylesheet)
+    source = parse_xml('<p:r xmlns:p="urn:p"/>')
+    assert [convert(source) for _ in range(3)] == ["1", "1", "1"]
+
+
 @pytest.mark.parametrize(
     ("match", "use", "wanted", "source", "expected"),
     [
