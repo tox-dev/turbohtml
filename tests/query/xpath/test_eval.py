@@ -3412,7 +3412,9 @@ def test_node_set_equality_finds_shared_value_after_first_member() -> None:
     left += "".join(f"<left>l{index}</left>" for index in range(7, 15))
     right = f"{''.join(f'<right>r{index}</right>' for index in range(7))}<right>shared</right>"
     right += "".join(f"<right>r{index}</right>" for index in range(7, 15))
-    assert parse_xml(f"<r>{left}{right}</r>").xpath("//left = //right") is True
+    document = parse_xml(f"<r>{left}{right}</r>")
+    assert document.xpath("//left = //right") is True
+    assert document.xpath("$left = $right", left=document.xpath("//left"), right=document.xpath("//right")) is True
 
 
 def test_ordered_node_sets_parse_attribute_values() -> None:
@@ -4501,6 +4503,9 @@ def test_positional_prefix_value_read_keeps_axis_order(predicate: str, expected:
         pytest.param("ancestor-or-self::*[position() <= 2]", ["r", "d"], id="ancestor-or-self"),
         pytest.param("preceding-sibling::*[position() >= 3]", ["a"], id="lower-bound"),
         pytest.param("preceding-sibling::*[3 <= position()]", ["a"], id="reversed-lower-bound"),
+        pytest.param("preceding-sibling::*[3 > position()]", ["b", "c"], id="reversed-strict-bound"),
+        pytest.param("preceding-sibling::*[position() <= last()]", ["a", "b", "c"], id="computed-bound"),
+        pytest.param("preceding-sibling::*[position() <= 4503599627370498]", ["a", "b", "c"], id="large-bound"),
     ],
 )
 def test_relative_axis_positional_prefix(expression: str, expected: list[str]) -> None:
@@ -4542,6 +4547,12 @@ def test_relative_axis_positional_prefix_reports_nested_name_error() -> None:
 def test_relative_axis_path_with_multiple_remainder_steps() -> None:
     context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
     assert context.xpath("boolean(preceding-sibling::a/following-sibling::b/ancestor::r)") is True
+
+
+@pytest.mark.parametrize("axis", ["preceding", "following", "preceding-sibling", "following-sibling"])
+def test_relative_axis_path_rest_axis(axis: str) -> None:
+    context = parse_xml("<r><a/><b/><c/><d/></r>").select("d")[0]
+    assert context.xpath(f"boolean(preceding-sibling::c/{axis}::*)") is True
 
 
 def test_relative_axis_remainder_reports_undefined_prefix() -> None:
