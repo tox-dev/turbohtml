@@ -2316,7 +2316,8 @@ static void md_emit_url(md_ctx *ctx, const char *base, const Py_UCS4 *url, Py_ss
             continue;
         }
         int bracket = ch == '<' || (angle ? ch == '>' : unbalanced && (ch == '(' || ch == ')'));
-        if (bracket || ch == '\\' || (ch == '&' && md_starts_reference(url, index, len))) {
+        if (bracket || ch == '`' || ch == '[' || ch == ']' || ch == '\\' ||
+            (ch == '&' && md_starts_reference(url, index, len))) {
             sbuf_putc(&ctx->out, '\\');
         }
         md_put_literal(ctx, ch);
@@ -2363,7 +2364,8 @@ static void md_emit_title(md_ctx *ctx, const Py_UCS4 *title, Py_ssize_t len) {
             sbuf_puts(&ctx->out, "&#32;");
             continue;
         }
-        if (title[index] == '"' || title[index] == '\\' ||
+        if (title[index] == '`' || title[index] == '[' || title[index] == ']' || title[index] == '"' ||
+            title[index] == '\\' ||
             ((title[index] == '<' || title[index] == '&') && md_escape_by_context(title, index, len))) {
             sbuf_putc(&ctx->out, '\\');
         }
