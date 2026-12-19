@@ -205,7 +205,7 @@ static void serialize_node(sbuf *out, th_tree *tree, th_node *root, int depth0) 
 }
 
 Py_UCS4 *th_tree_serialize(th_tree *tree, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     /* a fragment serializes the context root's children; a document serializes
        the document node's children */
     th_node *top = tree->fragment_root != NULL ? tree->fragment_root : tree->document;
@@ -1747,7 +1747,7 @@ static void collect_text(sbuf *out, th_tree *tree, th_node *root) {
 }
 
 Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_TEXT) {
         sbuf_put_ucs4(&out, need_text(tree, node), node->text_len);
     } else {
@@ -1757,7 +1757,7 @@ Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
 }
 
 Py_UCS4 *th_node_child_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         if (child->type == TH_NODE_TEXT) {
             sbuf_put_ucs4(&out, need_text(tree, child), child->text_len);
@@ -1850,7 +1850,7 @@ Py_UCS4 th_chars_width_bits_long(const void *data, int kind, Py_ssize_t length) 
 
 /* The text of a subtree with several Text nodes, from `first` on: a UCS-4 snapshot whose OR picks the output width. */
 static PyObject *snapshot_text_string(th_tree *tree, th_node *root, th_node *first) {
-    sbuf snapshot = {NULL, 0, 0, 0, 0, NULL};
+    sbuf snapshot = {0};
     Py_UCS4 bits = 0;
     for (th_node *node = first; node != NULL; node = preorder_next(node, root)) {
         if (node->type != TH_NODE_TEXT || node->text_len == 0) {
@@ -2040,7 +2040,7 @@ static void serialize_default_html(sbuf *out, th_tree *tree, th_node *root) {
 }
 
 Py_UCS4 *th_node_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     sbuf_presize_for_root(&out, tree, node);
     serialize_default_html(&out, tree, node);
     return sbuf_finish(&out, out_len);
@@ -2049,7 +2049,7 @@ Py_UCS4 *th_node_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
 /* The html accessor defaults with the CommonMark attribute-name filter, for the HTML Markdown embeds raw. */
 Py_UCS4 *th_node_markdown_html(th_tree *tree, th_node *node, th_markdown_html context, Py_ssize_t *clone_budget,
                                Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, (int)context, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     serialize_compact(&out, tree, node, &opts);
@@ -2058,7 +2058,7 @@ Py_UCS4 *th_node_markdown_html(th_tree *tree, th_node *node, th_markdown_html co
 
 Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_html context, Py_ssize_t *clone_budget,
                                    Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, (int)context, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     ser_open_tag(&out, tree, node, &opts);
@@ -2068,7 +2068,7 @@ Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_htm
 
 Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell_wrap *wrap, Py_ssize_t *clone_budget,
                                      Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, TH_MARKDOWN_HTML_CELL, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     th_node *current = node;
@@ -2079,7 +2079,7 @@ Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell
 }
 
 Py_UCS4 *th_node_inner_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) {
         return sbuf_finish(&out, out_len);
     }
@@ -2101,7 +2101,7 @@ static const th_serialize_opts ser_xml_opts = {TH_FMT_WHATWG, 0,    0,    NULL, 
 /* The children of node as XML. A non-NULL spend has each child of an XML tree carry the namespace declarations it
    inherits, charged to that account; NULL leaves them out. */
 static Py_UCS4 *inner_xml(th_tree *tree, th_node *node, th_xml_ns_spend *spend, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     th_serialize_opts opts = ser_xml_opts;
     th_xml_xlink_walk xlink = {NULL, NULL};
     th_xml_ns_scope scope;
@@ -2165,7 +2165,7 @@ static void serialize_layout(sbuf *out, th_tree *tree, th_node *node, const th_s
 
 Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const th_indent_opts *indent,
                            Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     sbuf_presize_for_markup(&out, tree, node, opts->formatter);
     if (opts->xml) {
         th_serialize_opts context = *opts;
@@ -2206,7 +2206,7 @@ static int chunk_has_room(const sbuf *out, const th_xml_ns_scope *scope) {
 Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts,
                                  const th_indent_opts *indent, th_ser_cursor *cursor, Py_ssize_t *out_len) {
     /* the earlier chunks still fund clone attributes, and the value sets they wrote stay written */
-    sbuf out = {NULL, 0, 0, 0, cursor->clone_credit, cursor->clone_seen};
+    sbuf out = {.clone_credit = cursor->clone_credit, .clone_seen = cursor->clone_seen};
     th_serialize_opts context = *opts;
     th_xml_ns_scope scope;
     ser_xml_ns_scope_init(&scope, opts->inner ? root : root->parent);

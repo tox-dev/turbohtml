@@ -150,6 +150,7 @@ static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
 
 /* The scope of a tree that declares a prefix (c14n_scoped.h), NULL for one that declares none. */
 typedef struct c14n_ns c14n_ns;
+static Py_ssize_t c14n_ns_copied(const c14n_ns *scope);
 
 typedef struct {
     Py_ssize_t xlink, xml;
@@ -372,8 +373,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
         }
         count++;
     }
+    Py_ssize_t own = count;
     if (is_apex && !opts->exclusive) {
-        Py_ssize_t own = count;
         for (const th_node *anc = node->parent; anc != NULL; anc = anc->parent) {
             if (anc->type != TH_NODE_ELEMENT) {
                 continue;
@@ -464,11 +465,21 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     }
     for (Py_ssize_t index = 0; index < count; index++) {
         TH_WORK_STEPS_ADD(attrs[index].name_len + attrs[index].value_len);
+        Py_ssize_t start = out->len;
         sbuf_putc(out, ' ');
         sbuf_put_utf8(out, attrs[index].name, attrs[index].name_len);
         sbuf_puts(out, "=\"");
         c14n_put_attr(out, attrs[index].value, attrs[index].value_len);
         sbuf_putc(out, '"');
+        if (attrs[index].position >= own) {
+            Py_ssize_t cost = out->len - start;
+            if (!c14n_ns_copy_funded_at(out, scope == NULL ? 0 : c14n_ns_copied(scope), cost, start)) {
+                out->failed = 1;
+                break;
+            }
+            out->inherited_copied += cost;
+            out->clone_credit -= 2 * cost;
+        }
     }
     ser_clone_settle(out, clone_start);
     if (attrs != stack_attrs) {
@@ -695,7 +706,7 @@ Py_UCS4 *th_node_canonicalize(th_tree *tree, th_node *node, const th_c14n_opts *
     if (tree->has_prefix_decl) {
         return c14n_scoped_canonicalize(tree, node, opts, out_len);
     }
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {
         sbuf_presize_for_c14n(&out, tree);
         c14n_document(&out, tree, node, opts);

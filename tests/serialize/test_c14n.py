@@ -3,7 +3,7 @@ from __future__ import annotations
 import pickle  # ruff:ignore[suspicious-pickle-import]  # round-tripping this test's own bytes
 from functools import partial
 from io import BytesIO
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 from xml.etree import (  # ruff:ignore[suspicious-xml-etree-import]  # parsing turbohtml's own output, not untrusted input
     ElementTree as ET,
 )
@@ -2774,3 +2774,33 @@ def test_xml_c14n_namespaced_documents_keep_their_canonical_form(
     source: str, expected: bytes, *, exclusive: bool
 ) -> None:
     assert parse_xml(source).canonicalize(Canonical(exclusive=exclusive)) == expected
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_left_out_apex_inherited_xml_attribute_allowance(version: Literal["1.0", "1.1"]) -> None:
+    content = parse(f'<x"y id=content xml:lang="{"a" * 1000}">{"<p>" * 300}').select_one("#content")
+    assert content is not None
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        content.canonicalize(Canonical(version=version))
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_writable_apex_keeps_inherited_xml_attribute_once(version: Literal["1.0", "1.1"]) -> None:
+    language = "a" * 1000
+    content = parse(f'<x-y id=content xml:lang="{language}">{"<p>" * 300}</x-y>').select_one("#content")
+    assert content is not None
+    assert content.canonicalize(Canonical(version=version)) == (
+        f'<x-y id="content" xml:lang="{language}">{"<p></p>" * 300}</x-y>'.encode()
+    )
+
+
+def test_scoped_apex_inherits_xml_attribute() -> None:
+    parent = parse('<div xmlns:p="urn:p" xml:lang="en"><p:a>x</p:a></div>').select_one("div")
+    assert parent is not None
+    assert parent.children[0].canonicalize() == b'<p:a xmlns:p="urn:p" xml:lang="en">x</p:a>'
+
+
+def test_xml_apex_inherited_attribute_has_allowance() -> None:
+    document = parse_xml(f'<r xmlns:p="urn:p" xml:lang="{"a" * (70 * 1024)}"><p:x/></r>')
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        document.children[0].children[0].canonicalize()

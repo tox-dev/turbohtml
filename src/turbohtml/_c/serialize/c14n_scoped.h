@@ -78,6 +78,10 @@ struct c14n_ns {
     Py_ssize_t copied; /* code points of declarations written on an element that does not carry them */
 };
 
+static Py_ssize_t c14n_ns_copied(const c14n_ns *scope) {
+    return scope->copied;
+}
+
 static int c14n_ns_name_cmp(const char *left, Py_ssize_t left_len, const char *right, Py_ssize_t right_len) {
     Py_ssize_t common = left_len < right_len ? left_len : right_len;
     int order = memcmp(left, right, (size_t)common);
@@ -703,7 +707,7 @@ static void c14n_scoped_document(sbuf *out, th_tree *tree, th_node *doc, const t
 }
 
 static Py_UCS4 *c14n_scoped_canonicalize(th_tree *tree, th_node *node, const th_c14n_opts *opts, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {
         sbuf_presize_for_c14n(&out, tree);
         c14n_scoped_document(&out, tree, node, opts);
