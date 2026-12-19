@@ -1273,7 +1273,6 @@ def test_transform_namespace_axis_number_counts_namespace() -> None:
     assert _run("<a/>", body) == "1"
 
 
-(🐛 fix(xslt): handle namespace axis items)
 @pytest.mark.parametrize(
     ("match", "use", "wanted", "source", "expected"),
     [
