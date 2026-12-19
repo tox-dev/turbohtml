@@ -3254,6 +3254,13 @@ def test_fold_asks_a_not_chain_for_its_truthiness_once_per_level(chain: str, wor
     work_steps.assert_linear(lambda n: partial(minify_js, f"x={chain * n}a"), (100, 400))
 
 
+def test_guard_jumps_before_a_binding_stay_linear(work_steps: WorkSteps) -> None:
+    def script(count: int) -> str:
+        return "for(;;){" + "if(a)continue;" * count + "l:;" * (3 * count) + "class q{}}"
+
+    work_steps.assert_linear(lambda count: partial(minify_js, script(count)), (100, 400))
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
