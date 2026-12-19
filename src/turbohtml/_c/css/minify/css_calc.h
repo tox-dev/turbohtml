@@ -705,7 +705,6 @@ static void css_minify_func_args(css_buf *pool, token_vec *vec, Py_ssize_t start
             if (before == start || vec->items[before - 1].kind != CSS_WS || after == end ||
                 vec->items[after].kind != CSS_WS) {
                 const css_char *source = vec->items[start - 1].text + 1;
-                /* Synthetic end-tag whitespace precedes a slash, so it cannot end this argument range. */
                 out->len = 0;
                 cbuf_put_run(out, source, css_raw_end(vec, start, end) - source);
                 *raw_fallback = 1;

@@ -1172,6 +1172,9 @@ static const css_char *css_filter_closed_span(token_vec *vec, Py_ssize_t end, Py
     if (close_index < end) {
         return vec->items[close_index].text + vec->items[close_index].text_len;
     }
+    while (end > 1 && css_is_synthetic(&vec->items[end - 1])) {
+        end--;
+    }
     const css_token *last = &vec->items[end - 1];
     return last->text + last->text_len + last->unit_len + 1;
 }
