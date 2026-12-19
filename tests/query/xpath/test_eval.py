@@ -1469,6 +1469,11 @@ def test_predicate_survives_union_root(union_doc: turbohtml.Node) -> None:
     assert len(node_list(union_doc.xpath("//a[@x='1'] | //b[@y='2']"))) == 2
 
 
+@pytest.mark.parametrize("expression", ["boolean(/r/a | /r/b)", "boolean(/r/missing | /r/b)"])
+def test_union_boolean_checks_operands(expression: str) -> None:
+    assert parse_xml("<r><a/><b/></r>").xpath(expression) is True
+
+
 # Namespace-prefixed name tests bound through the ``namespaces=`` keyword (issue #263).
 # A prefixed test like ``//svg:rect`` resolves its prefix against the supplied mapping, then
 # matches an element whose foreign-content namespace equals the bound URI and whose local name
@@ -4499,6 +4504,12 @@ def test_relative_axis_positional_prefix_reports_errors(expression: str, message
     context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
     with pytest.raises(ValueError, match=message):
         context.xpath(expression)
+
+
+def test_relative_axis_positional_prefix_reports_nested_name_error() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    with pytest.raises(ValueError, match="undefined namespace prefix"):
+        context.xpath("preceding-sibling::*[child::x:a][position() <= 3]")
 
 
 def test_relative_axis_path_with_multiple_remainder_steps() -> None:
