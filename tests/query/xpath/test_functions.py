@@ -2699,18 +2699,19 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
 @pytest.mark.parametrize(
     ("markup", "argument", "count"),
     [
-        ("<p>" * 4000, "//*", 1100),
-        ("<p>" + "x" * 100000, "string(/)", 200),
+        pytest.param("<p>" * 4000, "//*", 1100, id="nodes"),
+        pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="string"),
     ],
 )
 def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: str, count: int) -> None:
-    expression = "concat(" + ",".join([argument] * count) + ")"
+    expression = f"concat({','.join([argument] * count)})"
     with pytest.raises(ValueError, match="64 MiB"):
         turbohtml.parse(markup).xpath(expression)
 
 
 def test_xpath_concat_many_short_arguments() -> None:
-    expression = "concat(" + ",".join(["'x'"] * 15000) + ")"
+    argument = "'x'"
+    expression = f"concat({','.join([argument] * 15000)})"
     assert len(turbohtml.parse("").xpath(expression)) == 15000
 
 
