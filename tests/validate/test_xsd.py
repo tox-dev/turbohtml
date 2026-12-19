@@ -6304,3 +6304,32 @@ def test_xsd_type_prefixes_below_many_attributes_validate_linearly(work_steps: W
         return partial(schema.validate, parse_xml(f"<r>{item * count}</r>"))
 
     work_steps.assert_linear(build, (70, 280))
+
+
+@pytest.mark.parametrize(
+    ("minimum", "document"),
+    [pytest.param("0", "<r/>", id="nullable"), pytest.param("1", f"<r>{'<x/>' * 20}</r>", id="required")],
+)
+def test_nested_repeats_scale_linearly(work_steps: WorkSteps, minimum: str, document: str) -> None:
+    def build(depth: int) -> Callable[[], bool]:
+        opening = '<xs:sequence maxOccurs="unbounded">'
+        model = f'{opening * depth}<xs:element name="x" minOccurs="{minimum}"/>{"</xs:sequence>" * depth}'
+        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml(document))
+
+    work_steps.assert_linear(build, (5, 15))
+    assert build(20)()
+
+
+def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence minOccurs="1000" maxOccurs="1000"><xs:element name="x" minOccurs="0"/></xs:sequence>'
+        )
+    )
+
+    def build(count: int) -> Callable[[], bool]:
+        return partial(schema.is_valid, parse_xml(f"<r>{'<x/>' * count}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+    assert build(1000)()
+    assert not build(1001)()

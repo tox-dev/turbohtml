@@ -1,0 +1,1 @@
+Avoid retrying child positions when XSD particles repeat or nest.
