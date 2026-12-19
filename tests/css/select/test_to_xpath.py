@@ -901,3 +901,7 @@ def test_xpath_selects_the_same_nodes_on_a_default_namespace_feed(selector: str)
         '<entry id="b"><title id="t2">y</title></entry><x xmlns=""><entry id="c"/></x></feed>'
     )
     assert _ids(feed.xpath(css_to_xpath(selector))) == _ids(feed.select(selector))
+
+
+def test_css_to_xpath_long_chain_inside_is() -> None:
+    assert len(css_to_xpath(f":is({'>'.join(['a'] * 75000)})")) > 75000
