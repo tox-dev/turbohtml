@@ -367,7 +367,7 @@ static int32_t xr_unsupported(const char *construct, const char *remedy) {
 
 static int32_t xr_node_new(xr_parser *parser, int kind) {
     if (xr_compile_charge(parser->budget, parser->allowance) < 0) { /* GCOVR_EXCL_BR_LINE: 10m parsed nodes */
-        return -1;                                                /* GCOVR_EXCL_LINE */
+        return -1;                                                  /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_START: allocation failure */
     if (xr_grow((void **)&parser->nodes, &parser->node_cap, parser->node_count + 1, sizeof(xr_node)) < 0) {
