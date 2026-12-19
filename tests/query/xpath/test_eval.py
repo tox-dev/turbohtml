@@ -4585,3 +4585,14 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_nested_parent_predicates_reuse_verdicts() -> None:
+    expression = f"//p{'[../p' * 8}[@x]{']' * 8}"
+    assert parse("<p>" * 20).xpath(expression) == []
+
+
+def test_nested_positional_predicates_reach_operation_limit() -> None:
+    expression = f"//p{'[../p' * 8}[position()=0]{']' * 8}"
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        parse("<p>" * 20).xpath(expression)

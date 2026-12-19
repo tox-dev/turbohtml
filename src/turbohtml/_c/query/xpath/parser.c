@@ -818,14 +818,18 @@ int xp_step_reads_position(const xp_program *prog, int32_t step_index) {
    only: those then filter the shared walks before or after the positions are worked out. */
 static void mark_positional_steps(xp_program *prog) {
     for (int32_t index = 0; index < prog->count; index++) {
+        if (prog->nodes[index].kind == XN_PRED) {
+            prog->nodes[index].positional = (uint8_t)predicate_is_positional(prog, prog->nodes[index].first);
+        }
+    }
+    for (int32_t index = 0; index < prog->count; index++) {
         if (prog->nodes[index].kind != XN_STEP) {
             continue;
         }
         int phase = 0; /* 0 ahead of the positional predicates, 1 among them, 2 past them */
         int offsets = 1;
         for (int32_t pred = prog->nodes[index].first; pred >= 0; pred = prog->nodes[pred].next) {
-            int positional = predicate_is_positional(prog, prog->nodes[pred].first);
-            prog->nodes[pred].positional = (uint8_t)positional;
+            int positional = prog->nodes[pred].positional;
             if (positional) {
                 offsets = offsets && phase < 2 && offset_formula(prog, prog->nodes[pred].first, 0);
                 phase = 1;
