@@ -579,6 +579,18 @@ static void md_write_blank_prefix(md_ctx *ctx) {
    that of a table or list passed through raw. */
 enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
 
+static Py_ssize_t md_line_end(const md_ctx *ctx) {
+    Py_ssize_t end = ctx->out.len;
+    while (end > 0) {
+        Py_UCS4 ch = ctx->out.data[end - 1];
+        if (ch == '\n' || (!Py_UNICODE_ISSPACE(ch) && ch != 0xFEFF)) {
+            break;
+        }
+        end--;
+    }
+    return end;
+}
+
 /* Whether the line written so far opens an HTML block that only a blank line ends
    (CommonMark 4.6): the one-line HTML of a table or list passed through raw (start
    condition 6), or a single tag with nothing else on its line, as a `<br>` or a raw
@@ -593,7 +605,7 @@ enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
 static int md_line_opens_html(md_ctx *ctx) {
     static const char lead[] = " >-*+.)0123456789";
     const Py_UCS4 *data = ctx->out.data;
-    Py_ssize_t end = ctx->out.len;
+    Py_ssize_t end = md_line_end(ctx);
     if (end == 0 || data[end - 1] != '>') {
         return MD_HTML_LINE_NONE; /* a raw block and a lone tag both end on their `>`, so the scan back is skipped */
     }
@@ -707,7 +719,7 @@ static int md_opener_ends_output(md_ctx *ctx) {
         return 0;
     }
     const md_marker *marker = &ctx->markers[index - 1];
-    return marker->open_at + marker->open_len == ctx->out.len;
+    return marker->open_at + marker->open_len == md_line_end(ctx);
 }
 
 static void md_write_break(md_ctx *ctx) {

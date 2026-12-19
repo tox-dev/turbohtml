@@ -6105,3 +6105,17 @@ def test_code_language_keeps_fence_out_of_tables(language: str, fallback: str, e
     markdown = page.to_markdown(Markdown(code=Markdown.Code(language=fallback)))
     assert markdown == f"```{expected}\n-|-\n<b>\n```"
     assert MarkdownIt("gfm-like", {"linkify": False}).render(markdown).startswith("<pre><code")
+
+
+@pytest.mark.parametrize(
+    "space",
+    [
+        pytest.param("\v", id="vertical-tab"),
+        pytest.param("\xa0", id="nbsp"),
+        pytest.param("\u2003", id="em"),
+        pytest.param("\ufeff", id="bom"),
+    ],
+)
+def test_break_after_tag_with_trailing_space(space: str) -> None:
+    markdown = parse(f"<p><b>{space}<br>&lt;i&gt;word&lt;/i&gt;.</b>x</p>").to_markdown()
+    assert "&lt;i&gt;word&lt;/i&gt;" in MarkdownIt("commonmark").render(markdown)
