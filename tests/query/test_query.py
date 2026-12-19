@@ -627,6 +627,19 @@ def test_the_query_facade_still_composes() -> None:
     assert query.remove_class("a").attr("class") == "z"
 
 
+
+
+def test_scoped_sibling_filter_work_stays_linear(work_steps: WorkSteps) -> None:
+    selector = ":is(h1, h2, h3, h4, h5, h6) ~ :scope"
+
+    def candidates(count: int) -> list[Element]:
+        return parse("<h1></h1>" + "<p></p>" * count).select("p")
+
+    assert len(Query(candidates(20)).filter(selector)) == 20
+    work_steps.assert_linear(lambda count: partial(Query(candidates(count)).filter, selector), (250, 1000))
+
+
+
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
 @pytest.mark.parametrize(
     "size", [pytest.param(1, id="single"), pytest.param(2, id="pair"), pytest.param(100, id="wide")]
