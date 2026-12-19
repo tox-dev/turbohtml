@@ -1188,6 +1188,29 @@ def test_existing_anchor_untouched_without_flag() -> None:
     assert linkify(html, Linkify(callbacks=[nofollow])) == html
 
 
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        pytest.param("<table><tr><td>{}</td></tr></table>", id="cell"),
+        pytest.param("<object>{}</object>", id="object"),
+        pytest.param("<marquee>{}</marquee>", id="marquee"),
+        pytest.param("<svg>{}</svg>", id="svg"),
+        pytest.param("<math>{}</math>", id="math"),
+    ],
+)
+def test_existing_nested_anchors_are_processed_inside_out(wrapper: str) -> None:
+    seen: list[str] = []
+
+    def veto(link: LinkCandidate) -> None:
+        seen.append(link.url)
+
+    nested = wrapper.format('<a href="/inner">example.com</a>')
+    result = linkify(f'<a href="/outer">{nested}</a>', Linkify(callbacks=[veto], process_existing=True))
+    assert seen == ["/inner", "/outer"]
+    assert "<a " not in result
+    assert "example.com" in result
+
+
 def test_process_existing_runs_callbacks_over_anchor() -> None:
     html = '<a href="http://x.com">x</a>'
     assert linkify(html, Linkify(process_existing=True)) == '<a href="http://x.com" rel="nofollow">x</a>'

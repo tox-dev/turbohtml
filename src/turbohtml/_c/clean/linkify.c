@@ -1336,17 +1336,6 @@ static int inside_anchor(const th_node *node) {
     return 0;
 }
 
-/* subtree_after() without its entry test: the walk only ever leaves a node strictly below root. */
-static inline th_node *after_descendant(th_node *node, const th_node *root) {
-    while (node->next_sibling == NULL) {
-        node = node->parent;
-        if (node == root) {
-            return NULL;
-        }
-    }
-    return node->next_sibling;
-}
-
 TH_NODE_API(static, PyObject *, collect_targets, (PyObject * owner, int process_existing, PyObject *skip_tags),
             (owner, process_existing, skip_tags), (PyObject * owner, int process_existing, PyObject *skip_tags),
             (NodeObject *)owner, NULL) {
@@ -1362,28 +1351,43 @@ TH_NODE_API(static, PyObject *, collect_targets, (PyObject * owner, int process_
     th_tree *tree = ((HandleObject *)handle)->tree;
     th_node *root = ((NodeObject *)owner)->node;
     th_node *node = inside_anchor(root) ? NULL : root->first_child;
+    Py_ssize_t anchors = 0;
     while (node != NULL) {
-        if (node->type == TH_NODE_TEXT) {
+        uint16_t atom = node->atom;
+        if (node->type == TH_NODE_TEXT && anchors == 0) {
             if (append_target(targets, owner, node) < 0) { /* GCOVR_EXCL_BR_LINE: wrapper/list allocation */
                 error = 1;                                 /* GCOVR_EXCL_LINE */
                 break;                                     /* GCOVR_EXCL_LINE */
             }
-            node = after_descendant(node, root);
+        }
+        if (atom == TH_TAG_A) {
+            anchors++;
+        }
+        if (node->first_child != NULL &&
+            (atom == TH_TAG_A ? process_existing
+                              : atom != TH_TAG_SCRIPT && atom != TH_TAG_STYLE && !holds_text_only(tree, node) &&
+                                    !tag_in_tuple(node, skip_tags))) {
+            node = node->first_child;
             continue;
         }
-        if (node->type == TH_NODE_ELEMENT &&
-            (node->atom == TH_TAG_A || node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_STYLE ||
-             holds_text_only(tree, node) || tag_in_tuple(node, skip_tags))) {
-            if (process_existing && node->atom == TH_TAG_A) {
-                if (append_target(targets, owner, node) < 0) { /* GCOVR_EXCL_BR_LINE: wrapper/list allocation */
-                    error = 1;                                 /* GCOVR_EXCL_LINE */
-                    break;                                     /* GCOVR_EXCL_LINE */
+        /* Finish nested anchors first so a veto cannot detach a pending callback's target. */
+        while (node != root) {
+            if (node->atom == TH_TAG_A) {
+                anchors--;
+                if (process_existing && append_target(targets, owner, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+                    error = 1;                                                     /* GCOVR_EXCL_LINE */
+                    break;                                                         /* GCOVR_EXCL_LINE */
                 }
             }
-            node = after_descendant(node, root);
-            continue;
+            if (node->next_sibling != NULL) {
+                break;
+            }
+            node = node->parent;
         }
-        node = node->first_child != NULL ? node->first_child : after_descendant(node, root);
+        if (error) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            break;   /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        node = node == root ? NULL : node->next_sibling;
     }
     Py_END_CRITICAL_SECTION();
     if (error) {            /* GCOVR_EXCL_BR_LINE: target wrapper/list allocation cannot be forced from a test */
