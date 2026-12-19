@@ -2939,9 +2939,25 @@ static int codec_sweep_writes_shift(PyObject *info) {
     return shifting == 0 ? run_writes_shift(info, run, count) : shifting;
 }
 
+enum { CODEC_PLAIN, CODEC_SHIFT, CODEC_JIS_ROMAN };
+
+/* JIS X 0201 maps the yen sign and overline to bytes that HTML readers decode as backslash and tilde. */
+static int codec_maps_jis_roman(PyObject *info) {
+    PyObject *pair = PyObject_CallFunction(PyTuple_GET_ITEM(info, 0), "ss", "\xc2\xa5\xe2\x80\xbe", "strict");
+    PyObject *data = pair == NULL ? NULL : PySequence_GetItem(pair, 0);
+    Py_XDECREF(pair);
+    if (data == NULL) {
+        PyErr_Clear(); /* The codec cannot encode the sample. */
+        return 0;
+    }
+    int maps = PyBytes_Check(data) && PyBytes_GET_SIZE(data) == 2 && memcmp(PyBytes_AS_STRING(data), "\\~", 2) == 0;
+    Py_DECREF(data);
+    return maps;
+}
+
 /* The entry holds info, so its address, the cache key, cannot be taken by another codec while the entry stands. */
-static int codec_remember(module_state *state, PyObject *key, PyObject *info, int shifting) {
-    PyObject *entry = Py_BuildValue("(OO)", info, shifting ? Py_True : Py_False);
+static int codec_remember(module_state *state, PyObject *key, PyObject *info, int mode) {
+    PyObject *entry = Py_BuildValue("(Oi)", info, mode);
     if (entry == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
@@ -2953,14 +2969,14 @@ static int codec_remember(module_state *state, PyObject *key, PyObject *info, in
     return stored;
 }
 
-/* Whether the codec writes U+000E, U+000F or U+001B as bytes that switch a decoder's state: 1 or 0, or -1 with an
+/* The markup restrictions for this codec, or -1 with an
    exception set. A codec writes its switch bytes only for characters in its repertoire, which nothing exposes, so the
    three CJK samples are tried first (every ISO-2022 codec switches for them) and then the whole BMP outside ASCII is
    encoded through the incremental encoder, final flush included. The answer is cached per codec object, keyed by its
    identity: CodecInfo compares as a tuple of its four functions and streams, so two codecs can compare equal while
    their incremental encoders differ. codecs.lookup returns the same object until the codec is unregistered. hz and
    UTF-7 spell their switches as "~{" and "+" and write no raw shift byte. */
-static int codec_emits_shift_bytes(module_state *state, const char *encoding) {
+static int markup_codec_mode(module_state *state, const char *encoding) {
     PyObject *info = codec_lookup(encoding);
     if (info == NULL) {
         return -1;
@@ -2970,23 +2986,26 @@ static int codec_emits_shift_bytes(module_state *state, const char *encoding) {
         Py_DECREF(info); /* GCOVR_EXCL_LINE: allocation-failure path */
         return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    int shifting = -1;
+    int mode = -1;
     Py_BEGIN_CRITICAL_SECTION(state->codec_shift_cache);
     PyObject *entry = PyDict_GetItem(state->codec_shift_cache, key);
-    shifting = entry == NULL ? -1 : PyTuple_GET_ITEM(entry, 1) == Py_True;
+    mode = entry == NULL ? -1 : (int)PyLong_AsLong(PyTuple_GET_ITEM(entry, 1));
     Py_END_CRITICAL_SECTION();
-    if (shifting < 0) {
+    if (mode < 0) {
         /* the sweep calls into codec code, so it runs outside the critical section */
-        shifting = codec_sweep_writes_shift(info);
+        mode = codec_sweep_writes_shift(info);
+        if (mode == CODEC_PLAIN && codec_maps_jis_roman(info)) {
+            mode = CODEC_JIS_ROMAN;
+        }
         /* GCOVR_EXCL_START: the sweep and the store fail only on allocation */
-        if (shifting >= 0 && codec_remember(state, key, info, shifting) < 0) {
-            shifting = -1;
+        if (mode >= 0 && codec_remember(state, key, info, mode) < 0) {
+            mode = -1;
         }
         /* GCOVR_EXCL_STOP */
     }
     Py_DECREF(key);
     Py_DECREF(info);
-    return shifting;
+    return mode;
 }
 
 /* The first U+000E, U+000F or U+001B in text, or -1: each sweep stops where the one before it matched. */
@@ -3009,27 +3028,36 @@ static Py_ssize_t shift_code_find(PyObject *text) {
    (https://encoding.spec.whatwg.org/#iso-2022-jp-encoder), so under those codecs they are characters the encoding
    cannot represent: a strict encode raises UnicodeEncodeError, and charrefs writes them the way "xmlcharrefreplace"
    writes every other such character. The codec probe is cached per codec, so the scan of the text runs only for
-   codecs that switch. */
+   codecs with shift bytes or JIS Roman mappings. */
 PyObject *markup_encode(module_state *state, PyObject *text, const char *encoding, int charrefs) {
     const char *errors = charrefs ? "xmlcharrefreplace" : NULL;
-    int stateful = codec_emits_shift_bytes(state, encoding);
-    if (stateful < 0) {
+    int mode = markup_codec_mode(state, encoding);
+    if (mode < 0) {
         return NULL;
     }
+    int stateful = mode == CODEC_SHIFT;
     Py_ssize_t shift = stateful ? shift_code_find(text) : -1;
+    if (mode == CODEC_JIS_ROMAN) {
+        Py_ssize_t len = PyUnicode_GET_LENGTH(text);
+        Py_ssize_t yen = PyUnicode_FindChar(text, 0xA5, 0, len, 1);
+        Py_ssize_t overline = PyUnicode_FindChar(text, 0x203E, 0, yen < 0 ? len : yen, 1);
+        shift = overline < 0 ? yen : overline;
+    }
     if (shift < 0) {
         return PyUnicode_AsEncodedString(text, encoding, errors);
     }
     if (!charrefs) {
         PyObject *error = PyObject_CallFunction(PyExc_UnicodeEncodeError, "sOnns", encoding, text, shift, shift + 1,
-                                                "a shift code would change the decoder's state");
+                                                stateful ? "a shift code would change the decoder's state"
+                                                         : "character would decode as ASCII");
         if (error != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             PyErr_SetObject(PyExc_UnicodeEncodeError, error);
             Py_DECREF(error);
         }
         return NULL;
     }
-    PyObject *table = Py_BuildValue("{i:s,i:s,i:s}", 0x0E, "&#14;", 0x0F, "&#15;", 0x1B, "&#27;");
+    PyObject *table = stateful ? Py_BuildValue("{i:s,i:s,i:s}", 0x0E, "&#14;", 0x0F, "&#15;", 0x1B, "&#27;")
+                               : Py_BuildValue("{i:s,i:s}", 0xA5, "&#165;", 0x203E, "&#8254;");
     /* GCOVR_EXCL_BR_START: the untested arms require allocation failure */
     PyObject *inert = table == NULL ? NULL : PyObject_CallMethod(text, "translate", "O", table);
     Py_XDECREF(table);
