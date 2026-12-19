@@ -4407,3 +4407,18 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_xpath_detached_text_with_many_live_frames_does_not_crash() -> None:
+    # A detached Text has no parent; the pin index used to hash that NULL parent and segfault.
+    code = """
+import turbohtml
+article = turbohtml.parse("<article>Sale<section><table><tr><th>Price</table></section></article>").select_one("article")
+text = article.children[0]
+text.extract()
+query = "matches(., '^Sale') and $article//section[.//table[.//tr[th[. = 'Price']]]]"
+print(text.xpath(query, article=article))
+"""
+    run = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "True"
