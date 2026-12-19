@@ -4457,3 +4457,18 @@ def test_union_boolean_rejects_scalar_operand() -> None:
 def test_relative_axis_path_rest_axis(axis: str) -> None:
     context = parse_xml("<r><a/><b/><c/><d/></r>").select("d")[0]
     assert context.xpath(f"boolean(preceding-sibling::c/{axis}::*)") is True
+
+
+def test_relative_axis_path_rest_missing_match() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    assert context.xpath("boolean(preceding-sibling::a/following-sibling::missing)") is False
+
+
+def test_multistep_path_starting_with_self() -> None:
+    document = parse_xml("<r><a><x/><y/></a></r>")
+    assert document.xpath("boolean(/r/a[.//x/following-sibling::y])") is True
+
+
+def test_multistep_path_from_attribute_keeps_its_context() -> None:
+    document = parse_xml('<r a="x"><child/></r>')
+    assert document.xpath("//@a[.//child]") == []
