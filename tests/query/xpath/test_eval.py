@@ -2856,6 +2856,15 @@ def test_document_order_grows_linearly(
     work_steps.assert_linear(lambda size: partial(build(size).xpath, expression), (1000, 4000))
 
 
+def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -> None:
+    tables = ("<table>" + '<tr class="x">' * 10 + "</table>") * 300
+    deep = parse("<div>" * 450 + tables)
+    flat = parse("<br/>" * 450 + tables)
+    expression = "//tr[@class = (//tr)[1]/@class]"
+    assert len(node_list(deep.xpath(expression))) == len(node_list(flat.xpath(expression))) == 3000
+    work_steps.assert_within(partial(deep.xpath, expression), partial(flat.xpath, expression), factor=3)
+
+
 @pytest.mark.parametrize(
     ("build", "expression"),
     [
