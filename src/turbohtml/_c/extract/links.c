@@ -33,6 +33,7 @@ typedef int (*scanner_fn)(const Py_UCS4 *value, Py_ssize_t len, link_emit emit, 
 /* An unquoted url() token goes by the parenthesis that opens it, which like the quote of a string is a code point the
    token cannot hold unescaped. */
 #define CSS_BARE_URL ((Py_UCS4)'(')
+#define REFRESH_URL ((Py_UCS4)0x100)
 #define CSS_NO_CODE_POINT ((Py_UCS4) - 1) /* what css_escape_end decodes a backslash that escapes nothing to */
 
 /* A CSS/identifier byte, used to reject url(/@import matches that are only the tail of a longer identifier (e.g.
@@ -379,7 +380,7 @@ static int scan_meta_refresh(const Py_UCS4 *value, Py_ssize_t len, link_emit emi
     if (!refresh_read(value, len, &span) || span.target_end == span.target_start) {
         return 0;
     }
-    return emit(ctx, span.target_start, span.target_end, 0);
+    return emit(ctx, span.target_start, span.target_end, REFRESH_URL | span.quote);
 }
 
 typedef struct {
@@ -480,6 +481,9 @@ static PyObject *ucs4_slice(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t e
 
 /* Whether a CSS span spells its URL with an escape, so that its text is not the URL itself. */
 static int span_is_escaped(const Py_UCS4 *value, const link_span *span) {
+    if (span->css & REFRESH_URL) {
+        return 0;
+    }
     for (Py_ssize_t index = span->start; span->css && index < span->end; index++) {
         if (value[index] == '\\') {
             return 1;
@@ -539,7 +543,16 @@ static Py_ssize_t spell_url(PyObject *url, Py_UCS4 css, Py_UCS4 *out) {
         Py_UCS4 codepoint = PyUnicode_READ_CHAR(url, at);
         Py_UCS4 spelled[4];
         int count = 0;
-        if (codepoint < 0x20 || codepoint == 0x7F || (bare && codepoint == ' ')) {
+        if (css & REFRESH_URL) {
+            static const char digits[] = "0123456789ABCDEF";
+            if (codepoint == (css & ~REFRESH_URL) || codepoint == ';' || is_space(codepoint)) {
+                spelled[count++] = '%';
+                spelled[count++] = (Py_UCS4)digits[codepoint >> 4];
+                spelled[count++] = (Py_UCS4)digits[codepoint & 15];
+            } else {
+                spelled[count++] = codepoint;
+            }
+        } else if (codepoint < 0x20 || codepoint == 0x7F || (bare && codepoint == ' ')) {
             spelled[count++] = '\\';
             if (codepoint >= 0x10) {
                 spelled[count++] = (Py_UCS4)hex[codepoint >> 4];
