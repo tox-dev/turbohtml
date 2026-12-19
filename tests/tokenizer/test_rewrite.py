@@ -4138,3 +4138,11 @@ def test_custom_names_opened_after_the_counts_are_built_grow_the_table() -> None
 def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     source = f"<b>{'</q>' * 100}</b></x-after>"
     assert rewrite(source, elements=[("p", _mark)]) == source
+
+
+@pytest.mark.parametrize("attr", ["color", "face", "size"])
+def test_self_closing_svg_font_edit_preserves_cdata_as_text(attr: str) -> None:
+    page = "<svg><desc><b></b><svg><font/><![CDATA[><script>x</script>]]>"
+    result = rewrite(page, elements=[("font", _set_attr(attr, "red"))])
+    assert f'<font {attr}="red"/>' in result
+    assert "&lt;script&gt;x&lt;/script&gt;" in result
