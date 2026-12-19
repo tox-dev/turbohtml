@@ -1644,7 +1644,7 @@ void xp_index_free(xp_index *index) {
         return;
     }
     for (size_t slot = 0; slot < index->step_count; slot++) {
-        xp_steps *steps = index->steps == NULL ? NULL : index->steps[slot];
+        xp_steps *steps = index->steps == NULL ? NULL : index->steps[slot]; /* GCOVR_EXCL_BR_LINE: allocation failure */
         if (steps == NULL) {
             continue;
         }
@@ -1706,7 +1706,7 @@ struct xp_caches {
 static xp_caches *caches_get(xp_caches **caches) {
     if (*caches == NULL) {
         *caches = PyMem_Calloc(1, sizeof(xp_caches));
-        if (*caches != NULL) {
+        if (*caches != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             (*caches)->walks.memo_bytes = &(*caches)->memo_bytes;
         }
     }
@@ -2340,7 +2340,7 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
     PyMem_Free(heads);
     PyMem_Free(skeleton.items);
     PyMem_Free(skeleton.index.entries);
-    if (rc == 0) {
+    if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         xp_caches *owner = caches_get(caches);
         if (owner != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             owner->rank_unlinks = th_tree_unlinks();
@@ -2361,7 +2361,7 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
                 owner->ranked_root_count = root_index;
                 for (node = root; node != NULL; node = preorder_next(node, root)) {
                     TH_WORK_STEP();
-                    if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||
+                    if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||          /* GCOVR_EXCL_BR_LINE: alloc */
                         rank_map_insert(&owner->rank_roots, node, root_index) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                         xp_order_forget(owner);                                      /* GCOVR_EXCL_LINE */
                         break;                                                       /* GCOVR_EXCL_LINE */
@@ -5114,12 +5114,13 @@ static xp_index *index_build(struct th_node *root, size_t step_count) {
     index->step_count = step_count;
     index->nodes = PyMem_Malloc((size_t)size * sizeof(*index->nodes));
     index->end = PyMem_Malloc((size_t)size * sizeof(*index->end));
-    if (index->steps == NULL || index->nodes == NULL ||
-        index->end == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (index->steps == NULL || index->nodes == NULL || index->end == NULL) {
         xp_index_free(index); /* GCOVR_EXCL_LINE */
         PyErr_NoMemory();     /* GCOVR_EXCL_LINE */
         return NULL;          /* GCOVR_EXCL_LINE */
     }
+    /* GCOVR_EXCL_BR_STOP */
     Py_ssize_t number = 0;
     for (struct th_node *node = root; node != NULL; node = subtree_next(node, root)) {
         TH_WORK_STEP();
@@ -5864,13 +5865,14 @@ static int compare(xp_ctx *ctx, int op, xp_result *first, xp_result *second, int
             for (Py_ssize_t inner_index = 0; inner_index < right->len && !*result; inner_index++) {
                 xp_result sj;
                 int borrowed_right;
-                if (item_as_string(tree, right->items[inner_index], &sj, &borrowed_right) <
-                    0) {                     /* GCOVR_EXCL_BR_LINE: alloc */
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (item_as_string(tree, right->items[inner_index], &sj, &borrowed_right) < 0) {
                     if (!borrowed_left) {    /* GCOVR_EXCL_LINE */
                         xp_result_free(&si); /* GCOVR_EXCL_LINE */
                     } /* GCOVR_EXCL_LINE */
                     return -1; /* GCOVR_EXCL_LINE */
                 }
+                /* GCOVR_EXCL_BR_STOP */
                 *result = cmp_scalar(tree, op, &si, &sj);
                 if (!borrowed_right) {
                     xp_result_free(&sj);
