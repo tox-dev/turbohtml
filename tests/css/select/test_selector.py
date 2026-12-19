@@ -3067,3 +3067,32 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div:has(figure p)", id="descendant"),
+        pytest.param("div:has(:is(figure p))", id="nested-is"),
+        pytest.param("div:has(figure > p)", id="child"),
+    ],
+)
+def test_has_descendant_chain_reuses_subtree_results(selector: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(parse(f"{'<div>' * size}<figure><p></p></figure>{'</div>' * size}").select, selector),
+        (100, 400),
+    )
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div:has(figure p)", id="descendant"),
+        pytest.param("div:has(:is(figure p))", id="nested-is"),
+        pytest.param("div:has(figure > p)", id="child"),
+    ],
+)
+def test_has_descendant_chain_matches_ancestors(selector: str) -> None:
+    document = parse("<div id=outer><div id=inner><figure><p></p></figure></div></div>")
+    assert [node.attrs["id"] for node in document.select(selector)] == ["outer", "inner"]
+
