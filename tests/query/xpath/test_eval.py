@@ -19,6 +19,7 @@ import pytest
 import turbohtml
 from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, parse, parse_fragment, parse_xml
 from turbohtml.convert import css_to_xpath
+from turbohtml.etree import fragment_fromstring
 from turbohtml.query import XPathDepthError
 
 if TYPE_CHECKING:
@@ -157,7 +158,9 @@ def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
         return partial(parse(f'<li class="sold">0</li>{"<li>1</li>" * count}').xpath, expression)
 
     work_steps.assert_linear(build, (500, 2000))
-    assert len(build(20)()) == 20
+    result = build(20)()
+    assert isinstance(result, list)
+    assert len(result) == 20
 
 
 @pytest.mark.parametrize(
@@ -268,7 +271,7 @@ def test_absolute_path_follows_a_context_node_moved_mid_evaluation() -> None:
     ],
 )
 def test_absolute_path_in_a_predicate_over_a_deep_tree_stays_linear(expression: str, work_steps: WorkSteps) -> None:
-    def build(size: int) -> Callable[[], object]:
+    def build(size: int) -> Callable[[], XPathResult]:
         document: Final[Document] = parse_xml("<e>" * size + "</e>" * size)
         return lambda: document.xpath(expression, extensions={(None, "unused"): lambda _context: True})
 
@@ -2891,6 +2894,72 @@ def test_union_after_a_callback_reorders_the_tree() -> None:
         "$v[reverse() and false()] | $w", extensions={(None, "reverse"): reverse}, v=first, w=second
     )
     assert result == before[::-1]
+
+
+def test_union_after_a_callback_links_a_node_among_numbered_siblings() -> None:
+    document: Final[turbohtml.Node] = _siblings(600)
+    children: Final[list[Element]] = element_list(document.xpath("/r/c"))
+    added: Final[Element] = Element("n")
+    calls: Final[list[None]] = []
+
+    def link(_context: SimpleNamespace) -> bool:
+        if calls:
+            children[300].insert_after(added)
+        calls.append(None)
+        return True
+
+    result: Final[list[turbohtml.Node | str] | float | str] = document.xpath(
+        "$v[count(. | $v) = 2 and link()] | /r/n", extensions={(None, "link"): link}, v=[children[-1], children[1]]
+    )
+    assert result == [children[1], added, children[-1]]
+
+
+def test_union_after_callback_unlinks_another_tree() -> None:
+    document = _siblings(100)
+    children = element_list(document.xpath("/r/c"))
+    other = parse_xml("<r><x/></r>")
+    calls: list[None] = []
+
+    def unlink(_context: SimpleNamespace) -> bool:
+        if not calls:
+            other.select("x")[0].extract()
+        calls.append(None)
+        return True
+
+    assert document.xpath(
+        "$v[count(. | $v) = 2 and unlink()]", extensions={(None, "unlink"): unlink}, v=[children[-1], children[1]]
+    ) == [children[1], children[-1]]
+
+
+def test_regex_index_rejects_start_outside_cached_tree() -> None:
+    fragment = fragment_fromstring("<b></b>" * 400, create_parent=True)
+    with pytest.raises(ValueError, match="indexed path starts outside the evaluation tree"):
+        fragment.xpath("concat(count(//b[//b]), ' ', count(//b), string(matches('', 'x')))")
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        pytest.param("allowed() and count(. | $pinned) = count($pinned)", id="call-first"),
+        pytest.param("count(. | $pinned) = count($pinned) and allowed()", id="call-last"),
+        pytest.param("matches(., '^$') and . = $pinned", id="regex-and-comparison"),
+    ],
+)
+def test_document_order_beside_a_python_call_grows_linearly(predicate: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        document: Final[turbohtml.Node] = _siblings(size)
+        children: Final[list[Element]] = element_list(document.xpath("/r/c"))
+
+        def evaluate() -> XPathResult:
+            return document.xpath(
+                f"//c[{predicate}]",
+                extensions={(None, "allowed"): lambda _context: "yes"},
+                pinned=[children[1], children[-1]],
+            )
+
+        return evaluate
+
+    work_steps.assert_linear(build, (1000, 4000))
 
 
 # A sort or merge walks at most a budget proportional to its set before it ranks the set once, and a step from nested

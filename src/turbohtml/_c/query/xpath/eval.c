@@ -1644,12 +1644,15 @@ void xp_index_free(xp_index *index) {
 
 /* The positions map holds the sibling positions the evaluation has numbered, keyed by child. A parent's children are
    numbered together the first time two of them need ordering, so a set that keeps meeting one long sibling list walks
-   it once per evaluation. The roots map holds the root a deep climb reached for each node it passed (climb_memoized),
-   as of `unlinks`. langs is the evaluation's lang() memo when its caller passes none (xp_lang_memoized). index holds
-   the positional indexes of the evaluation's trees (index_select). */
+   it once per evaluation. The roots map holds the root a deep climb reached for each node it passed
+   (climb_memoized), as of `unlinks`. langs is the evaluation's lang() memo when its caller passes none
+   (xp_lang_memoized). index holds the positional indexes of the evaluation's trees (index_select). */
 struct xp_caches {
     xr_cache regex;
     addr_map positions;
+    const struct th_tree *watched;
+    uint64_t watched_edits;
+    uint64_t watched_unlinks;
     addr_map roots;
     uint64_t unlinks;
     xp_lang_memo *langs;
@@ -1684,15 +1687,33 @@ static void growth_restore(xp_caches **caches, Py_ssize_t spent) {
     }
 }
 
-TH_NOINLINE void xp_order_forget(xp_caches *caches) {
-    if (caches != NULL && caches->positions.entries != NULL) {
+static void positions_refresh(xp_caches *caches, const struct th_tree *tree) {
+    uint64_t edits = th_tree_id_version(tree);
+    uint64_t unlinks = th_tree_unlinks();
+    if (caches->watched != tree || caches->watched_edits != edits || caches->watched_unlinks != unlinks) {
         PyMem_Free(caches->positions.entries);
         caches->positions = (addr_map){0};
+        caches->watched = tree;
+        caches->watched_edits = edits;
+        caches->watched_unlinks = unlinks;
+    }
+}
+
+/* Positions numbered before the first callback have no tree version, so discard them once. */
+TH_NOINLINE void xp_order_watch(xp_caches *caches, const struct th_tree *tree) {
+    if (caches != NULL) {
+        positions_refresh(caches, tree);
     }
 }
 
 static Py_ssize_t known_position(xp_caches *const *caches, struct th_node *node) {
-    return *caches == NULL ? 0 : addr_map_find(&(*caches)->positions, node);
+    if (*caches == NULL) {
+        return 0;
+    }
+    if ((*caches)->watched != NULL) {
+        positions_refresh(*caches, (*caches)->watched);
+    }
+    return addr_map_find(&(*caches)->positions, node);
 }
 
 /* Ancestors a root climb passes before it consults the root memo, so the memo stays off the path of ordinary depths. */
@@ -1905,7 +1926,8 @@ static Py_ssize_t node_depth(struct th_node *node, Py_ssize_t *budget) {
 static int sibling_order(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
     Py_ssize_t left_position = known_position(caches, left);
     if (left_position != 0) {
-        return left_position < known_position(caches, right) ? -1 : 1;
+        /* A second refresh could drop the right position after another thread unlinks a node. */
+        return left_position < addr_map_find(&(*caches)->positions, right) ? -1 : 1;
     }
     Py_ssize_t steps = *budget;
     struct th_node *ahead = left->next_sibling;
@@ -5085,13 +5107,17 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
     if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
         return rc; /* GCOVR_EXCL_LINE */
     }
+    Py_ssize_t self = index_number(index, start);
+    if (self < 0) {
+        PyErr_SetString(PyExc_ValueError, "xpath: indexed path starts outside the evaluation tree");
+        return -1;
+    }
     xp_steps *steps = NULL;
     rc = steps_for(index, plan, (int32_t)(plan->base >> 3), &steps);
     if (rc < 0) {
         return rc;
     }
     const xn *step = plan->step;
-    Py_ssize_t self = index_number(index, start);
     Py_ssize_t number = -1;
     Py_ssize_t total = 0;
     picked->node = NULL;

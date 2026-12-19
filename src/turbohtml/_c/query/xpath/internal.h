@@ -208,8 +208,8 @@ typedef struct {
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
 typedef struct xp_caches xp_caches;
 
-/* Drop the sibling positions once Python runs, since Python can move nodes. */
-void xp_order_forget(xp_caches *caches);
+/* Watch the tree before a callback can move nodes. */
+void xp_order_watch(xp_caches *caches, const struct th_tree *tree);
 
 /* The root `/` and id() start from, found once per top-level evaluation instead of climbed to from every predicate's
    context node. Outside a parsed fragment (see tree_root) every node an axis reaches has the root of the node the
@@ -280,7 +280,7 @@ static inline int xp_before_python(xp_ctx *ctx) {
     if (ctx->before_python == NULL) {
         return 0;
     }
-    xp_order_forget(*ctx->caches);
+    xp_order_watch(*ctx->caches, ctx->tree);
     return ctx->before_python(ctx->extension_ctx, ctx->live->current);
 }
 
