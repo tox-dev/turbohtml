@@ -46,33 +46,6 @@ def test_transform_value_of_reads_string_value() -> None:
     assert result == "Hi World"
 
 
-def test_stylesheet_expressions_share_namespace_uri() -> None:
-    tracing = pytest.importorskip("tracemalloc")
-    uri = "urn:" + "n" * 6000
-
-    def measure(prefix: str, declaration: str, source: str) -> tuple[int, str]:
-        body = (
-            '<xsl:template match="/">'
-            + "".join(f'<xsl:value-of select="//{prefix}item[position() = {index}]"/>' for index in range(1, 401))
-            + "</xsl:template>"
-        )
-        gc.collect()
-        tracing.start()
-        try:
-            compiled = Transform(_sheet(body, declare=declaration))
-            gc.collect()
-            result = compiled(parse_xml(source))
-            peak = tracing.get_traced_memory()[1]
-        finally:
-            tracing.stop()
-        return peak, result
-
-    plain_peak, plain = measure("", "", "<r><item>x</item></r>")
-    prefixed_peak, prefixed = measure("p:", f'xmlns:p="{uri}"', f'<r xmlns:p="{uri}"><p:item>x</p:item></r>')
-    assert plain == prefixed == "x"
-    assert prefixed_peak < plain_peak * 2
-
-
 def _run(source: str, body: str, *, method: str = "text", prefix: str = "xsl", **params: str) -> str:
     # Parse a source document and body stylesheet and return the transform result.
     return Transform(_sheet(body, method=method, prefix=prefix))(turbohtml.parse_xml(source), **params)
@@ -94,6 +67,33 @@ def _sheet(body: str, *, method: str = "text", declare: str = "", prefix: str = 
         f"{output}{body}</{prefix}:stylesheet>"
     )
     return turbohtml.parse_xml(text)
+
+
+def test_stylesheet_expressions_share_namespace_uri() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    uri = f"urn:{'n' * 6000}"
+
+    def measure(prefix: str, declaration: str, source: str) -> tuple[int, str]:
+        body = (
+            '<xsl:template match="/">'
+            f"""{"".join(f'<xsl:value-of select="//{prefix}item[position() = {i}]"/>' for i in range(1, 401))}"""
+            "</xsl:template>"
+        )
+        gc.collect()
+        tracing.start()
+        try:
+            compiled = Transform(_sheet(body, declare=declaration))
+            gc.collect()
+            result = compiled(parse_xml(source))
+            peak = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+        return peak, result
+
+    plain_peak, plain = measure("", "", "<r><item>x</item></r>")
+    prefixed_peak, prefixed = measure("p:", f'xmlns:p="{uri}"', f'<r xmlns:p="{uri}"><p:item>x</p:item></r>')
+    assert plain == prefixed == "x"
+    assert prefixed_peak < plain_peak * 2
 
 
 def test_transform_long_name_test_resolves_once(work_steps: WorkSteps) -> None:
@@ -206,9 +206,9 @@ def test_transform_test_of_a_path_grows_linearly(work_steps: WorkSteps) -> None:
 
 
 def test_transform_reuses_node_order_across_templates(work_steps: WorkSteps) -> None:
-    table = "<table>" + '<tr class="x"/>' * 10 + "</table>"
-    deep = parse_xml("<r>" + ("<div>" * 4 + table) * 100 + "</div>" * 400 + "</r>")
-    flat = parse_xml("<r>" + "<br/>" * 400 + table * 100 + "</r>")
+    table = f"""<table>{'<tr class="x"/>' * 10}</table>"""
+    deep = parse_xml(f"<r>{''.join(['<div>' * 4, table] * 100)}{'</div>' * 400}</r>")
+    flat = parse_xml(f"<r>{'<br/>' * 400}{table * 100}</r>")
     stylesheet = Transform(
         _sheet(
             '<xsl:template match="/"><xsl:for-each select="//tr">'
@@ -325,9 +325,14 @@ def test_transform_copy_of_restores_shadowed_fragments() -> None:
     assert _collapse(_run("<r><n/><n/></r>", body, method="xml")) == "<out><local/><local/><global/></out>"
 
 
+def _collapse(text: str) -> str:
+    # Drop whitespace between tags so content compares without a serializer's layout.
+    return _COLLAPSE_PATTERN.sub("><", text.strip())
+
+
 def test_content_bound_variable_releases_fragments() -> None:
     tracing = pytest.importorskip("tracemalloc")
-    source = parse_xml("<doc>" + "<s>" * 500 + "x" * 8000 + "</s>" * 500 + "<p>target</p></doc>")
+    source = parse_xml(f"<doc>{'<s>' * 500}{'x' * 8000}{'</s>' * 500}<p>target</p></doc>")
 
     def measure(binding: str) -> tuple[int, str]:
         body = (
@@ -382,11 +387,6 @@ def test_content_bound_parameter_copies_fragment_in_loop(passed: str, expected: 
         '<xsl:copy-of select="$piece"/></xsl:template>'
     )
     assert _collapse(_run("<r><i>1</i><i>2</i></r>", body, method="xml")) == expected
-
-
-def _collapse(text: str) -> str:
-    # Drop whitespace between tags so content compares without a serializer's layout.
-    return _COLLAPSE_PATTERN.sub("><", text.strip())
 
 
 def test_transform_variable_scope_recovers_after_error() -> None:
@@ -7641,10 +7641,11 @@ def test_number_pattern_with_key_keeps_match_set(work_steps: WorkSteps) -> None:
     numbered = stylesheet(f'<xsl:number level="any" count="{group}"/>')
     control = stylesheet('<xsl:value-of select="position()"/>')
     source = parse_xml(
-        "<r>" + '<item category="x"/>' * 200 + "".join(f'<item category="{i}"/>' for i in range(100)) + "</r>"
+        f"""<r>{'<item category="x"/>' * 200}"""
+        f"""{"".join(f'<item category="{i}"/>' for i in range(100))}</r>"""
     )
     work_steps.assert_within(partial(numbered, source), partial(control, source), factor=20)
-    assert numbered(source) == control(source) == ",".join(str(i) for i in range(1, 102)) + ","
+    assert numbered(source) == control(source) == f"{','.join(str(i) for i in range(1, 102))},"
 
 
 @pytest.mark.parametrize(

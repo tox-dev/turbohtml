@@ -159,8 +159,8 @@ def test_fragment_predicates_index_each_tree(count: int) -> None:
 
 def test_many_indexed_xpath_steps_do_not_scan_prior_steps() -> None:
     document = parse("<p>" * 500)
-    split = "//p[" + " or ".join(["descendant::q"] * 100) + "]"
-    joined = "//p[" + " or ".join(["descendant::q"] * 2000) + "]"
+    split = f"//p[{' or '.join(['descendant::q'] * 100)}]"
+    joined = f"//p[{' or '.join(['descendant::q'] * 2000)}]"
     start = process_time()
     for _ in range(20):
         assert document.xpath(split) == []
@@ -172,7 +172,7 @@ def test_many_indexed_xpath_steps_do_not_scan_prior_steps() -> None:
 
 def test_xpath_index_memory_limit() -> None:
     document = parse("<p>" * 5000)
-    expression = "//p[" + " or ".join(["preceding::q"] * 1000) + "]"
+    expression = f"//p[{' or '.join(['preceding::q'] * 1000)}]"
     with pytest.raises(ValueError, match="index memory limit"):
         document.xpath(expression)
 
@@ -181,8 +181,7 @@ def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
     expression = "//li[re:test(., '\\d')][preceding-sibling::li[@class='sold']]"
 
     def build(count: int) -> Callable[[], XPathResult]:
-        document = parse('<li class="sold">0</li>' + "<li>1</li>" * count)
-        return partial(document.xpath, expression)
+        return partial(parse(f'<li class="sold">0</li>{"<li>1</li>" * count}').xpath, expression)
 
     work_steps.assert_linear(build, (500, 2000))
     assert len(build(20)()) == 20
@@ -190,7 +189,7 @@ def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
 
 def test_extension_table_keeps_sibling_positions(work_steps: WorkSteps) -> None:
     def build(count: int) -> Callable[[], XPathResult]:
-        document = parse("<ul><li class=featured>1" + "<li>1" * (count - 2) + "<li class=featured>1")
+        document = parse(f"<ul><li class=featured>1{'<li>1' * (count - 2)}<li class=featured>1")
         featured = document.xpath("//li[@class='featured']")
         return partial(document.xpath, "//li[. = $featured]", featured=featured, extensions={})
 
@@ -217,8 +216,7 @@ def test_union_condition_stops_after_first_matching_operand(work_steps: WorkStep
 @pytest.mark.parametrize("expression", ["//keyword = //body//*", "//body//* = //keyword"])
 def test_node_set_equality_does_not_retain_nested_text_copies(expression: str) -> None:
     tracing = pytest.importorskip("tracemalloc")
-    source = "<root>" + "<keyword>X</keyword>" * 16 + "<body>" * 300 + "Y" * 100000 + "</body>" * 300 + "</root>"
-    document = parse_xml(source)
+    document = parse_xml(f"<root>{'<keyword>X</keyword>' * 16}{'<body>' * 300}{'Y' * 100000}{'</body>' * 300}</root>")
     tracing.start()
     try:
         with pytest.raises(ValueError, match="repeat more than"):
@@ -2949,7 +2947,7 @@ def test_document_order_grows_linearly(
 
 
 def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -> None:
-    tables = ("<table>" + '<tr class="x">' * 10 + "</table>") * 300
+    tables = f"""<table>{'<tr class="x">' * 10}</table>""" * 300
     deep = parse("<div>" * 450 + tables)
     flat = parse("<br/>" * 450 + tables)
     expression = "//tr[@class = (//tr)[1]/@class]"
@@ -3311,7 +3309,7 @@ def test_comparison_uses_attribute_values() -> None:
 
 def test_reconstructed_link_attribute_comparison_cost() -> None:
     def measure(href: str) -> float:
-        document = parse("<div>" * 120 + f"<p><a href='{href}'>" + "<p>x" * 2000)
+        document = parse(f"{'<div>' * 120}<p><a href='{href}'>{'<p>x' * 2000}")
         start = process_time()
         assert document.xpath("//div[.//a/@href = '/login']") == []
         return process_time() - start
