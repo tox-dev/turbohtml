@@ -628,8 +628,8 @@ def test_the_query_facade_still_composes() -> None:
 
 
 def test_has_sibling_chains_keep_query_work_linear(work_steps: WorkSteps) -> None:
-    document = parse("<ul>" + "<li>" * 600)
-    work_steps.assert_linear(lambda links: partial(document.select, "li:has(" + "~li" * links + "~x)"), (150, 600))
+    document = parse(f"<ul>{'<li>' * 600}")
+    work_steps.assert_linear(lambda links: partial(document.select, f"li:has({'~li' * links}~x)"), (150, 600))
 
 
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
