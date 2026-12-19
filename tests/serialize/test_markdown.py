@@ -6183,3 +6183,24 @@ def test_atx_heading_does_not_wrap_inside_link(title: str) -> None:
     markdown = page.to_markdown(Markdown(wrapping=Markdown.Wrapping(width=8)))
     assert markdown.splitlines()[1:] == ["", "one two", "three"]
     assert "<code>&lt;i&gt;</code></h2>" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        pytest.param("x:value", id="short"),
+        pytest.param(f"{'a' * 33}:value", id="long"),
+        pytest.param("1x:value", id="digit"),
+        pytest.param("abc_def:value", id="underscore"),
+        pytest.param("http://a|b", id="pipe"),
+        pytest.param("http://a`b", id="backtick"),
+    ],
+)
+def test_ordinary_link_when_autolink_cannot_hold_url(href: str) -> None:
+    markdown = parse(f'<a href="{href}">{href}</a>').to_markdown()
+    assert markdown.startswith("[")
+    assert markdown.endswith(")")
+
+
+def test_autolink_accepts_scheme_punctuation() -> None:
+    assert parse('<a href="a1+.-:x">a1+.-:x</a>').to_markdown() == "<a1+.-:x>"
