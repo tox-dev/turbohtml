@@ -409,7 +409,7 @@ static int push_open(xml_parser *parser, th_node *element) {
 /* Copy a namespace URI or an attribute value into the arena. src is the NULL scratch buffer only when len is 0, as an
    empty value that never grew it. */
 static Py_UCS4 *arena_copy(th_tree *tree, const Py_UCS4 *src, Py_ssize_t len) {
-    Py_UCS4 *out = arena_alloc(tree, len * (Py_ssize_t)sizeof(Py_UCS4));
+    Py_UCS4 *out = arena_alloc(tree, (len ? len : 1) * (Py_ssize_t)sizeof(Py_UCS4));
     if (out == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
