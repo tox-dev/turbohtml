@@ -2671,3 +2671,13 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     assert [computed_style(node)["color"] for node in nodes] == [
         "red" if any(node.matches(rule) for rule in rules) else "blue" for node in nodes
     ]
+
+
+def test_computed_style_nth_of_s_reuses_each_rule_position(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], list[str]]:
+        document = parse(f"<style>{':nth-child(n of p){color:red}' * 30}</style>{'<p></p>' * size}")
+        return lambda: [computed_style(node)["color"] for node in document.select("p")]
+
+    work_steps.assert_linear(build, (100, 400))
+    assert build(4)() == ["red"] * 4
+
