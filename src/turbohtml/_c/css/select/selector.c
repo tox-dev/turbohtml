@@ -4039,6 +4039,8 @@ static sel_deep_kept *sel_deep_kept_of(sel_deep_memo *memo) {
         if (memo->kept != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             memo->kept->lists.limit = memo->limit;
             memo->kept->scoped.limit = memo->limit;
+            memo->kept->lists.budget = memo->budget != NULL ? memo->budget : memo;
+            memo->kept->scoped.budget = memo->budget != NULL ? memo->budget : memo;
             memo->kept->subject_scope = memo->subject_scope;
         }
     }
@@ -4239,6 +4241,14 @@ static int sel_deep_count(th_node *node, int direction, const sel_simple *simple
         TH_WORK_STEP();
         if (sibling->type != TH_NODE_ELEMENT) {
             continue;
+        }
+        sel_deep_memo *budget = memo->budget != NULL ? memo->budget : memo;
+        if (!sel_deep_reserve(budget, 3 * sizeof(th_node_map_entry))) {
+            budget->failed = 1;
+            budget->over = 1;
+            memo->failed = 1;
+            kept->subject_scope = subject_scope;
+            return 0;
         }
         if (th_node_map_insert(&counts->map, sibling, index) < 0) {     /* GCOVR_EXCL_BR_LINE */
             index = sel_nth_of_index(node, direction < 0, simple, ctx); /* GCOVR_EXCL_LINE */
