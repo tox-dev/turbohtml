@@ -423,8 +423,10 @@ static int substring(struct th_tree *tree, xp_result *args, int argc, xp_result 
     }
     double start = xp_round(to_number(tree, &args[1]));
     double last = argc >= 3 ? start + xp_round(to_number(tree, &args[2])) : (double)slen + 1;
-    Py_ssize_t lo = start < 1 ? 0 : (start > (double)slen + 1 ? slen : (Py_ssize_t)start - 1);
-    Py_ssize_t hi = last < 1 ? 0 : (last > (double)slen + 1 ? slen : (Py_ssize_t)last - 1);
+    Py_ssize_t lo = isnan(start) || start < 1 ? 0 : (start > (double)slen + 1 ? slen : (Py_ssize_t)start - 1);
+    Py_ssize_t hi = isnan(start) || isnan(last) || last < 1
+                        ? 0
+                        : (last > (double)slen + 1 ? slen : (Py_ssize_t)last - 1);
     if (hi < lo) {
         hi = lo;
     }
