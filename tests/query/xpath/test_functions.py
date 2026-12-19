@@ -2713,6 +2713,12 @@ def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> No
     assert peak < 500 << 20
 
 
+def test_regex_compilation_uses_evaluation_step_budget() -> None:
+    pattern = "(?:a" + "(?:)" * 2000 + "){600000}"
+    with pytest.raises(ValueError, match="matching steps"):
+        turbohtml.parse("<p>a</p>").xpath("//p[matches(., $search)]", search=pattern)
+
+
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
     assert parse_xml("<r/>").xpath("matches($text, 'a')", text="a" * 22_000_000) is True
 
