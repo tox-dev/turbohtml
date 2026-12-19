@@ -4539,10 +4539,11 @@ static void md_render_root_item(md_ctx *ctx, th_node *node) {
     th_node *list = node->parent;
     /* an item is never a wrapper, even around an item the parser foster-parented into it: the list renders and counts
        that item and looks for none inside, so climbing through it would name a list whose scan cannot reach node.
-       The parent holds node, so it is a wrapper without a scan. */
+       An HTML parent element holds node, so it is a wrapper without a scan. */
     while (list != NULL && list->atom != TH_TAG_UL && list->atom != TH_TAG_OL && list->atom != TH_TAG_MENU &&
            list->atom != TH_TAG_LI &&
-           (list == node->parent ? list->ns == TH_NS_HTML : md_is_item_wrapper_cached(ctx, list))) {
+           (list == node->parent ? list->type == TH_NODE_ELEMENT && list->ns == TH_NS_HTML
+                                 : md_is_item_wrapper_cached(ctx, list))) {
         list = list->parent;
     }
     int in_list = list != NULL && list->ns == TH_NS_HTML &&

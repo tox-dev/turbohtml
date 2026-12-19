@@ -1651,6 +1651,12 @@ def test_detached_list_item() -> None:
     assert Element("li", children=[Text("x")]).to_markdown() == "- x"
 
 
+def test_markdown_item_inside_unwrapped_template() -> None:
+    page = parse("<ol><template><li>one</li></template><li>two</li></ol>")
+    page.strip_tags("ol > :not(li)")
+    assert [item.to_markdown() for item in page.select("li")] == ["- one", "1. two"]
+
+
 def test_list_item_below_foreign_parent() -> None:
     parent = parse_fragment("<svg></svg>").select_one("svg")
     assert parent is not None
