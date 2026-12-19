@@ -157,6 +157,14 @@ def test_fragment_predicates_index_each_tree(count: int) -> None:
     assert fragment.xpath("concat(count(//b[//b]), ' ', count(//b))") == f"{count} {count}"
 
 
+def test_indexed_predicate_spans_detached_trees() -> None:
+    document = parse_xml("<r><d/><d/><d/><x><d/><d/><d/></x></r>")
+    detached = document.select("x")[0]
+    detached.extract()
+    roots = [document.select("r")[0], detached]
+    assert document.xpath("$roots[boolean(descendant::d)]", roots=roots) == roots
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
