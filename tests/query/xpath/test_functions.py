@@ -2687,6 +2687,89 @@ def test_regex_forgets_attribute_verdict_after_edit(expression: str, expected: s
     assert anchor.xpath(expression, extensions={(None, "change"): change}) == expected
 
 
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        pytest.param("string(re:test(@x, 'p{index}'))", "false", id="test"),
+        pytest.param("replace(@x, 'p{index}', 'z')", "value", id="replace"),
+    ],
+)
+def test_regex_program_cache_eviction_keeps_attribute_result(call: str, expected: str) -> None:
+    anchor = parse_xml('<a x="value"/>').select("a")[0]
+    expression = f"concat({','.join(call.format(index=index) for index in range(128))})"
+    assert anchor.xpath(expression) == expected * 128
+
+
+def test_regex_program_cache_reuses_earlier_pattern() -> None:
+    anchor = parse_xml('<a x="a"/>').select("a")[0]
+    assert anchor.xpath("concat(matches(@x, 'a'), matches(@x, 'b'), matches(@x, 'a'))") == "truefalsetrue"
+
+
+def test_regex_program_cache_handles_colliding_patterns() -> None:
+    expression = "concat({})".format(",".join(f"matches('a', '{index:02d}')" for index in range(65)))
+    assert parse_xml("<r/>").xpath(expression) == "false" * 65
+
+
+def test_regex_program_cache_handles_colliding_flags() -> None:
+    assert parse_xml("<r/>").xpath("concat(matches('A', 'a', 'i'), matches('A', 'z'))") == "truefalse"
+
+
+@pytest.mark.parametrize(
+    ("call", "values"),
+    [
+        pytest.param("matches(@a{index}, '1')", ("false", "true"), id="test"),
+        pytest.param("replace(@a{index}, '1', 'x')", ("0", "x"), id="replace"),
+    ],
+)
+def test_regex_result_cache_handles_colliding_attributes(call: str, values: tuple[str, str]) -> None:
+    markup = "<r {} />".format(" ".join(f'a{index}="{index % 2}"' for index in range(65)))
+    expression = "concat({})".format(", ".join(call.format(index=index) for index in range(65)))
+    assert parse_xml(markup).select("r")[0].xpath(expression) == "".join(values[index % 2] for index in range(65))
+
+
+def test_regex_calls_accept_empty_attribute_sets() -> None:
+    anchor = parse_xml("<r/>")
+    assert anchor.xpath("matches(//@absent, 'a')") is False
+    assert not anchor.xpath("replace(//@absent, 'a', 'b')")
+
+
+def test_regex_replacement_skips_large_cache_values() -> None:
+    anchor = parse_xml('<r x="a"/>').select("r")[0]
+    replacement = "z" * 16385
+    assert anchor.xpath(
+        "concat(replace(@x, 'a', $replacement), replace(@x, 'a', $replacement))", replacement=replacement
+    ) == (replacement * 2)
+
+
+def test_regex_replacement_skips_large_output_cache_values() -> None:
+    value = "a" * 16385
+    anchor = parse_xml(f'<r x="{value}"/>').select("r")[0]
+    assert anchor.xpath("concat(replace(@x, 'a', 'a'), replace(@x, 'a', 'a'))") == value * 2
+
+
+def test_regex_replacement_caches_empty_output() -> None:
+    anchor = parse_xml('<r x="a"/>').select("r")[0]
+    assert not anchor.xpath("concat(replace(@x, 'a', ''), replace(@x, 'a', ''))")
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("concat(replace(@x, 'a', 'zz'), replace(@x, 'a', 'zz'))", "zzzzzzzz", id="growth"),
+        pytest.param("concat(replace(@x, 'a', 'z'), re:replace(@x, 'a', '', 'z'))", "zzza", id="syntax"),
+        pytest.param("concat(re:replace(@x, 'a', 'g', 'z'), re:replace(@x, 'a', '', 'z'))", "zzza", id="first-only"),
+        pytest.param(
+            "concat(replace(@x, 'a', 'ah'), replace(@x, 'a', 'ba'), replace(@x, 'a', 'ah'))",
+            "ahahbabaahah",
+            id="replacement-hash-collision",
+        ),
+        pytest.param("concat(replace(@x, 'a', 'a'), replace(@x, 'a', 'cv'))", "aacvcv", id="replacement-length"),
+    ],
+)
+def test_regex_replacement_cache_keeps_call_semantics(expression: str, expected: str) -> None:
+    assert parse_xml('<a x="aa"/>').select("a")[0].xpath(expression) == expected
+
+
 _NEAR_CAP: Final[str] = "(?:(?:a?){500}){640}"  # 640,000 of the 655,360 instructions one program may have
 _MANY_GROUPS: Final[str] = "(a?)" * 260  # about 8 MiB of capture slots once a replace runs it
 _TAILS: Final[str] = string.ascii_letters  # each ends a pattern in a cache slot of its own
@@ -2954,6 +3037,13 @@ _GROWTH_REFUSED: Final[re.Pattern[str]] = re.compile(
         " evaluation; shorten the replacement, separator or padding, or replace fewer matches or join fewer items"
     )
 )
+
+
+def test_cached_regex_replacement_counts_each_growth() -> None:
+    expression = " and ".join(["starts-with(replace(@x, 'a', $replacement), 'b')"] * 1100)
+    anchor = parse_xml('<a x="a"/>').select("a")[0]
+    with pytest.raises(ValueError, match=_GROWTH_REFUSED):
+        anchor.xpath(expression, replacement="b" * 16000)
 
 
 @pytest.mark.parametrize(
