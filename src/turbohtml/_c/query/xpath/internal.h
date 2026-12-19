@@ -84,6 +84,7 @@ typedef struct {
 struct xp_program {
     size_t references;
     int has_python_calls;
+    int has_extensions;
     int has_variables;
     xn *nodes;
     int32_t count;
@@ -365,6 +366,7 @@ static inline int eval_condition(const xp_program *prog, int32_t idx, xp_ctx *ct
 }
 /* eval_guarded for a function argument or a path base, charged XP_HELD_DEPTH for the frame beneath it. */
 int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists);
+int xp_builtin(const xn *fn);
 int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out);
 int xp_pattern_is_static(const xp_program *prog);
 int xp_pattern_reads_call(const xp_program *prog);

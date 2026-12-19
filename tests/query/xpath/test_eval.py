@@ -4447,7 +4447,16 @@ def test_preceding_predicate_removes_a_later_context() -> None:
 @pytest.mark.parametrize("operand", ["a", "*[matches('a','b')]"])
 def test_xpath_union_with_many_empty_operands(operand: str, work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], XPathResult]:
-        return partial(parse("<p>x" * size).xpath, "//p" + f"|{operand}" * size)
+        return partial(parse("<p>x" * size).xpath, f"//p{f'|{operand}' * size}")
 
     assert len(node_list(build(3)())) == 3
     work_steps.assert_linear(build, (100, 400))
+
+
+def test_unused_extensions_preserve_xpath_walk_memo(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 500)
+    extensions: XPathExtensions = {(None, "unused"): lambda _: False}
+    query = "//p[not(preceding::h2)]"
+    evaluate = partial(document.xpath, query, extensions=extensions)
+    assert evaluate() == document.select("p")
+    work_steps.assert_within(evaluate, partial(document.xpath, query), factor=2)
