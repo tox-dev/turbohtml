@@ -735,6 +735,8 @@ static void walk_function(M *mangler, int32_t idx, int32_t parent) {
     undo_to(mangler, mark);
 }
 
+static int inert_init(const jm_program *prog, int32_t idx, int height);
+
 /* Walk node idx in scope. bind selects how an identifier is counted: 0 a read reference, 1 a
    declaration target (already declared, only resolved here), 2 an assignment/update/for-in write
    target. The read/write split lets the inline and dead-binding passes tell a value's reads from its
@@ -915,7 +917,8 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
         }
         walk(mangler, node->d, scope, 0);
         return;
-    case JN_VAR:
+    case JN_VAR: {
+        int opens = idx == mangler->prog->scopes[scope].first_stmt;
         for (int32_t declarator = node->a, previous = -1; declarator >= 0;
              previous = declarator, declarator = mangler->prog->nodes[declarator].next) {
             /* a destructuring declaration assigns each name it binds, as an assignment target does; without the write
@@ -933,9 +936,14 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
                     mangler->prog->syms[target].decl_node = idx;
                     mangler->prog->syms[target].declr_node = declarator;
                     mangler->prog->syms[target].declr_prev = previous;
+                    mangler->prog->syms[target].opens_function = (uint8_t)opens;
                     /* Preserve traversal order when compression moves expression nodes. */
                     mangler->prog->syms[target].read_before_init = mangler->prog->syms[target].refs != 0;
                 }
+            }
+            /* A previous initializer could call a closure before the next binding is initialized. */
+            if (opens && mangler->prog->nodes[declarator].next >= 0) {
+                opens = inert_init(mangler->prog, mangler->prog->nodes[declarator].b, 8);
             }
         }
         if (mangler->catch_depth > 0 && node->decl == 0) {
@@ -944,6 +952,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             }
         }
         return;
+    }
     case JN_MEMBER_EXPR:
         walk(mangler, node->a, scope, 0);
         if (node->flags & JN_F_COMPUTED) {
@@ -2283,6 +2292,7 @@ static int expand_shorthand_ref(jm_program *prog, int32_t sym) {
    array, an object with plain keys or a template without substitutions built of such values. height levels bound the
    descent. */
 static int inert_init(const jm_program *prog, int32_t idx, int height) {
+    TH_WORK_STEP();
     if (idx < 0) {
         return 1;
     }
@@ -2332,20 +2342,6 @@ static int inert_init(const jm_program *prog, int32_t idx, int height) {
     }
 }
 
-/* Whether nothing before the declarator declr runs code of the program, when its statement opens its function's
-   body: only the initializers of the declarators left of it run, so no closure that reads it can be called first. */
-static int opens_function(const jm_program *prog, int32_t sym, int32_t stmt, int32_t declr) {
-    if (stmt != prog->scopes[prog->syms[sym].scope].first_stmt) {
-        return 0;
-    }
-    for (int32_t before = prog->nodes[stmt].a; before != declr; before = prog->nodes[before].next) {
-        if (!inert_init(prog, prog->nodes[before].b, 8)) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 /* Whether the binding's declaration dominates its one read with a value that survives the move:
    a value let/const must have no read before initialization. Cross-scope reads require the first
    initializer in the function, before a caller could run. A regex may ride only into the very next
@@ -2357,7 +2353,7 @@ static int read_sees_initialized(jm_program *prog, int32_t sym, int32_t stmt, in
     TH_WORK_STEP();
     if (prog->syms[sym].decl >= 1 && is_value_literal(prog, init)) {
         return prog->syms[sym].min_ref >= declr &&
-               (prog->syms[sym].ref_scope == prog->syms[sym].scope || opens_function(prog, sym, stmt, declr));
+               (prog->syms[sym].ref_scope == prog->syms[sym].scope || prog->syms[sym].opens_function);
     }
     if (prog->nodes[init].kind == JN_REGEX && prog->syms[sym].ref_scope == prog->syms[sym].scope &&
         prog->nodes[stmt].next >= 0 && single_shot_stmt(prog, prog->nodes[stmt].next) &&
@@ -2366,7 +2362,7 @@ static int read_sees_initialized(jm_program *prog, int32_t sym, int32_t stmt, in
     }
     if (prog->syms[sym].decl != 0 || !is_value_literal(prog, init) ||
         stmt != prog->scopes[prog->syms[sym].scope].first_stmt ||
-        (prog->syms[sym].ref_scope != prog->syms[sym].scope && !opens_function(prog, sym, stmt, declr))) {
+        (prog->syms[sym].ref_scope != prog->syms[sym].scope && !prog->syms[sym].opens_function)) {
         return 0;
     }
     return !prog->syms[sym].read_before_init;
@@ -2554,7 +2550,7 @@ static int propagate_value_literals(jm_program *prog, int32_t global) {
         }
         if (prog->syms[sym].min_ref < declr ||
             (prog->syms[sym].decl == 0 && stmt != prog->scopes[prog->syms[sym].scope].first_stmt) ||
-            (prog->syms[sym].ref_scope != prog->syms[sym].scope && !opens_function(prog, sym, stmt, declr))) {
+            (prog->syms[sym].ref_scope != prog->syms[sym].scope && !prog->syms[sym].opens_function)) {
             continue;
         }
         if (plans == NULL) {

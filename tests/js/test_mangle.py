@@ -540,6 +540,12 @@ def _catch_var_redeclarations(count: int) -> str:
     return f"function f(){{var {_locals(count)};try{{h()}}catch(c){{var c=1{',c=2' * count}}}}}"
 
 
+def _closure_reads(count: int) -> str:
+    names = [f"v{index}" for index in range(count)]
+    constants = ",".join(f"{name}=1" for name in names)
+    return f"function f(g){{let a=[{',' * count}],b=g(),{constants};return ()=>[{','.join(names)}]}}"
+
+
 def _arguments_reads(count: int) -> str:
     return f"function f(){{var {_locals(count)};return[{'arguments,' * count}arguments]}}"
 
@@ -549,6 +555,7 @@ def _arguments_reads(count: int) -> str:
     [
         pytest.param(_catch_var_redeclarations, id="catch-var-redeclarations"),
         pytest.param(_arguments_reads, id="arguments-reads"),
+        pytest.param(_closure_reads, id="closure-reads"),
     ],
 )
 def test_scope_analysis_of_many_bindings_stays_linear(build: Callable[[int], str], work_steps: WorkSteps) -> None:
