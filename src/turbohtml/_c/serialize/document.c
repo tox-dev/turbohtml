@@ -532,7 +532,7 @@ int th_clone_seen_add(struct th_clone_seen **seen_slot, uint32_t values_seq) {
    dropping attributes such as a script type after writing the start of the copy. */
 int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target) {
     const struct th_clone_seen *seen = out->clone_seen;
-    if (seen == NULL || out->failed) {
+    if (seen == NULL || out->failed) { /* GCOVR_EXCL_BR_LINE: only an allocation failure sets failed */
         return 0;
     }
     Py_ssize_t remaining = TH_CLONE_ALLOWANCE + out->clone_credit + out->len;
@@ -1613,10 +1613,10 @@ static th_node *pretty_emit_run(sbuf *out, th_tree *tree, th_node *start, const 
             }
             Py_ssize_t begin = 0;
             Py_ssize_t end = node->text_len;
-            while (node == start && begin < end && is_space(text[begin])) {
+            while (begin < end && node == start && is_space(text[begin])) {
                 begin++;
             }
-            while (node == visible && end > begin && is_space(text[end - 1])) {
+            while (end > begin && node == visible && is_space(text[end - 1])) {
                 end--;
             }
             if (opts->xml) {

@@ -3619,3 +3619,8 @@ def test_serialize_iter_stops_after_text_edit() -> None:
     text.data = " " * len(text.data)
     with pytest.raises(RuntimeError, match=_ITER_CHANGED):
         next(stream)
+
+
+def test_indent_trims_inline_run_with_empty_text_and_cdata() -> None:
+    node = Element("div", children=[Text(" a"), Text(""), CData("b"), Text("c ")])
+    assert node.serialize(Html(layout=Indent())) == "<div>a<![CDATA[b]]>c</div>"

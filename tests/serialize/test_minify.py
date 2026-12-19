@@ -1912,3 +1912,13 @@ def test_minify_preserves_shadow_templates(count: int) -> None:
 def test_minify_retains_source_for_detached_noscript(page: str) -> None:
     assert minify(page) == page
     assert parse(minify(page), scripting=True).serialize() == parse(page, scripting=True).serialize()
+
+
+def test_template_allows_form_to_close_paragraph() -> None:
+    assert "<p>x<form>" in minify("<form><template><p>x</p><form></form></template></form>")
+
+
+def test_minify_preserves_paragraph_before_form_beyond_parse_depth() -> None:
+    document = parse("<div>" * _PARSER_DEPTH)
+    document.select("div")[-1].append(Element("section", children=[Element("p"), Element("form")]))
+    assert "</p><form>" in document.serialize(Html(layout=Minify()))

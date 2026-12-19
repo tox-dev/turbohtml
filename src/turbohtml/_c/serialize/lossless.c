@@ -138,15 +138,14 @@ static int lossless_self_closed(const th_node *node, const th_src_loc *loc) {
            (parent != NULL && parent->ns != TH_NS_HTML && !(parent->tag_flags & TH_TAG_SPECIAL));
 }
 
-static int lossless_text_parent(const th_node *node, int scripting) {
+static int lossless_text_parent(const th_node *node) {
     return node->ns == TH_NS_HTML &&
-           ((node->atom == TH_TAG_NOSCRIPT && !scripting) || (node->tag_flags & TH_TAG_RCDATA));
+           (node->atom == TH_TAG_SCRIPT || (node->tag_flags & (TH_TAG_RAWTEXT | TH_TAG_RCDATA)));
 }
 
 /* A literal end tag inside an attribute closes a raw-text ancestor before the attribute ends. */
 static int lossless_tag_safe(th_tree *tree, const lossless_walk *walk, th_src_span span) {
-    return (!walk->text_depth && !(walk->state & LOSSLESS_IN_RAWTEXT)) ||
-           !source_has_markup(tree, span.start_offset + 1, span.end_offset);
+    return !walk->text_depth || !source_has_markup(tree, span.start_offset + 1, span.end_offset);
 }
 
 /* Write an element's start tag: its verbatim source bytes when the parse recorded a
@@ -268,14 +267,14 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         }
         if (ser_writes_rawtext(tree, node)) {
             descend = lossless_put_rawtext_element(out, tree, node, loc, walk);
-            break;
-        }
-        if (node->first_child != NULL && !(node->option_copy && ser_option_refused(out, tree, node))) {
+        } else if (node->first_child != NULL && !(node->option_copy && ser_option_refused(out, tree, node))) {
             walk->formatting += lossless_formatting_blocks(tree, node);
-            walk->text_depth += lossless_text_parent(node, tree->scripting);
             descend = node->first_child;
         } else {
             lossless_close_tag(out, tree, node, loc, walk, 0);
+        }
+        if (descend != NULL) {
+            walk->text_depth += lossless_text_parent(node);
         }
         break;
     }
@@ -330,7 +329,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         node = node->parent;
         if (node->type == TH_NODE_ELEMENT) {
             walk->formatting -= lossless_formatting_blocks(tree, node);
-            walk->text_depth -= lossless_text_parent(node, tree->scripting);
+            walk->text_depth -= lossless_text_parent(node);
             lossless_close_tag(out, tree, node, th_node_source_location(tree, node), walk, trailing);
         }
     }

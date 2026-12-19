@@ -210,6 +210,7 @@ def test_rawtext_children_reparse_as_text() -> None:
     "page",
     [
         pytest.param("<!DOCTYPE html><math><mtext><table><mglyph><style><p><img src=x></style>", id="mglyph"),
+        pytest.param("<!DOCTYPE html><math><mi><table><malignmark><style><img src=x></style>", id="malignmark"),
         pytest.param(
             "<!DOCTYPE html><form><div></form><svg><form><foreignObject><form></form><style><img src=x></style>",
             id="nested-form",
@@ -240,3 +241,37 @@ def test_xml_comment_cannot_close_html_text_parent(tag: str, child: str) -> None
 def test_xml_comment_in_ordinary_element_keeps_end_tag_text() -> None:
     page = "<custom-tag><!--</custom-tag>--></custom-tag>"
     assert parse_xml(page).serialize() == page
+
+
+def test_standalone_comment_serializes_without_a_text_parent() -> None:
+    assert Comment("</title>").serialize() == "<!--</title>-->"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param("<mglyph><style>a<b</style></mglyph>", id="html"),
+        pytest.param(
+            '<math><annotation-xml encoding="text/html"><mglyph><style>a<b</style></mglyph></annotation-xml></math>',
+            id="annotation",
+        ),
+        pytest.param("<math><mglyph><mtext><style>a<b</style></mtext></mglyph></math>", id="math"),
+        pytest.param(
+            "<svg><form><form><foreignObject><style>a<b</style></foreignObject></form></form></svg>", id="svg"
+        ),
+    ],
+)
+def test_unrelated_plaintext_keeps_raw_text_literal(page: str) -> None:
+    assert "<style>a<b</style>" in parse(f"{page}<plaintext>x").serialize()
+
+
+def test_detached_mglyph_keeps_raw_text_literal() -> None:
+    glyph = parse("<math><mtext><table><mglyph><style>a<b</style>").select("mglyph")[0]
+    glyph.extract()
+    assert glyph.serialize() == "<mglyph><style>a<b</style></mglyph>"
+
+
+def test_deeply_moved_style_keeps_raw_text_literal() -> None:
+    document = parse(f"<math><mtext><table><mglyph><style>a<b</style></table></mtext></math>{'<div>' * 512}")
+    document.select("div")[-1].append(document.select("style")[0])
+    assert "<style>a<b</style>" in document.serialize()

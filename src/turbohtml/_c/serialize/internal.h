@@ -670,7 +670,7 @@ static inline int ser_writes_rawtext(const th_tree *tree, const th_node *node) {
     for (int depth = 0; up != NULL && depth < TH_MAX_TREE_DEPTH; depth++, up = up->parent) {
         TH_WORK_STEP();
         if ((up->atom == TH_TAG_MGLYPH || up->atom == TH_TAG_MALIGNMARK) && up->ns == TH_NS_HTML &&
-            up->parent != NULL && up->parent->ns == TH_NS_MATHML && (up->parent->tag_flags & TH_TAG_SPECIAL)) {
+            up->parent != NULL && up->parent->ns == TH_NS_MATHML && up->parent->atom != TH_TAG_ANNOTATION_XML) {
             return 0;
         }
         if (up->atom == TH_TAG_FORM) {
