@@ -3901,7 +3901,7 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, utf8, utf8_len, value, value_len, 1);
-    if (rc >= 0) {
+    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         output_ns_cache_invalidate(eng, out_parent, utf8, utf8_len);
     }
     PyMem_Free(utf8);
@@ -3962,7 +3962,7 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, utf8, utf8_len, value, value_len, 1);
-    if (rc >= 0) {
+    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         output_ns_cache_invalidate(eng, out_parent, utf8, utf8_len);
     }
     PyMem_Free(utf8);
