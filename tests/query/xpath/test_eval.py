@@ -4442,3 +4442,12 @@ def test_preceding_predicate_removes_a_later_context() -> None:
 
     with pytest.raises(RuntimeError, match="tree changed during XPath preceding walk"):
         document.xpath("//li/preceding::li[1][remove()]", extensions={(None, "remove"): remove})
+
+
+@pytest.mark.parametrize("operand", ["a", "*[matches('a','b')]"])
+def test_xpath_union_with_many_empty_operands(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        return partial(parse("<p>x" * size).xpath, "//p" + f"|{operand}" * size)
+
+    assert len(node_list(build(3)())) == 3
+    work_steps.assert_linear(build, (100, 400))

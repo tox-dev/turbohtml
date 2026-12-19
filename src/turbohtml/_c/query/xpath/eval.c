@@ -2226,15 +2226,14 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
     return rc;
 }
 
-/* The items of both sets, target's first, ranked together; NULL on allocation failure. */
-static TH_NOINLINE ranked_item *rank_sets(xp_caches **caches, const xp_nodeset *target, const xp_nodeset *source) {
-    Py_ssize_t len = target->len + source->len;
+static TH_NOINLINE ranked_item *rank_set(xp_caches **caches, const xp_nodeset *target) {
+    Py_ssize_t len = target->len;
     ranked_item *ranked = PyMem_Malloc((size_t)len * sizeof(*ranked));
     if (ranked == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     for (Py_ssize_t index = 0; index < len; index++) {
-        ranked[index].item = index < target->len ? target->items[index] : source->items[index - target->len];
+        ranked[index].item = target->items[index];
     }
     if (rank_items(caches, ranked, len) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyMem_Free(ranked);                    /* GCOVR_EXCL_LINE */
@@ -2245,8 +2244,7 @@ static TH_NOINLINE ranked_item *rank_sets(xp_caches **caches, const xp_nodeset *
 
 /* Put ns in document order from ranks when the bounded walks found it out of order or could not settle its order. */
 static int sort_ranked(xp_caches **caches, xp_nodeset *ns, int unsorted) {
-    const xp_nodeset none = {0};
-    ranked_item *ranked = rank_sets(caches, ns, &none);
+    ranked_item *ranked = rank_set(caches, ns);
     if (ranked == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;        /* GCOVR_EXCL_LINE */
     }
@@ -2264,8 +2262,7 @@ static int sort_ranked(xp_caches **caches, xp_nodeset *ns, int unsorted) {
 }
 
 Py_ssize_t xp_first_out_of_order(xp_caches **caches, const xp_nodeset *set, Py_ssize_t start) {
-    const xp_nodeset none = {0};
-    ranked_item *ranked = rank_sets(caches, set, &none);
+    ranked_item *ranked = rank_set(caches, set);
     if (ranked == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
@@ -5620,73 +5617,6 @@ static int comparison_fold(double *value, double number, int minimum) {
     return 1;
 }
 
-/* Where target's item at left falls against source's item at right, as item_order answers, from ranks once the walks
-   run out of budget or the items lie in separate trees; 3 on allocation failure. Out of line, as item_cmp was: inlined
-   into the union that eval_expr_inner inlines, it grew that function until LTO spilled one more register on every
-   evaluation. */
-static TH_NOINLINE int union_order(xp_caches **caches, const xp_nodeset *target, const xp_nodeset *source,
-                                   Py_ssize_t left, Py_ssize_t right, Py_ssize_t *budget, ranked_item **ranked) {
-    if (*ranked == NULL) {
-        int precedes = item_order(caches, &target->items[left], &source->items[right], budget);
-        if (precedes != XP_ORDER_UNKNOWN) {
-            return precedes;
-        }
-        *ranked = rank_sets(caches, target, source);
-        if (*ranked == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return 3;          /* GCOVR_EXCL_LINE */
-        }
-    }
-    return ranked_order(&(*ranked)[left], &(*ranked)[target->len + right]);
-}
-
-static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *source) {
-    /* Extension functions can return unordered nodes and duplicates. */
-    if (target->snapshots || source->snapshots) {
-        for (Py_ssize_t index = 0; index < source->len; index++) {
-            int rc = ns_push(target, source->items[index].node, source->items[index].attr);
-            if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1; /* GCOVR_EXCL_LINE */
-            }
-        }
-        xp_nodeset_free(source);
-        return sort_unique(caches, target);
-    }
-    if (sort_unique(caches, target) < 0 || sort_unique(caches, source) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return -1;                                                            /* GCOVR_EXCL_LINE */
-    }
-    xp_nodeset merged = {0};
-    ranked_item *ranked = NULL;
-    Py_ssize_t budget = xp_order_budget(target->len + source->len);
-    Py_ssize_t left = 0;
-    Py_ssize_t right = 0;
-    while (left < target->len || right < source->len) {
-        const xp_item *item;
-        if (left == target->len) {
-            item = &source->items[right++];
-        } else if (right == source->len) {
-            item = &target->items[left++];
-        } else {
-            int precedes = union_order(caches, target, source, left, right, &budget, &ranked);
-            if (precedes == 3) {          /* GCOVR_EXCL_BR_LINE: allocation failure */
-                xp_nodeset_free(&merged); /* GCOVR_EXCL_LINE */
-                return -1;                /* GCOVR_EXCL_LINE */
-            }
-            item = precedes <= 0 ? &target->items[left++] : &source->items[right];
-            right += precedes >= 0;
-        }
-        if (ns_append(&merged, item->node, item->attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            PyMem_Free(ranked);                               /* GCOVR_EXCL_LINE: allocation failure */
-            xp_nodeset_free(&merged);                         /* GCOVR_EXCL_LINE: allocation failure */
-            return -1;                                        /* GCOVR_EXCL_LINE: allocation failure */
-        }
-    }
-    PyMem_Free(ranked);
-    xp_nodeset_free(target);
-    xp_nodeset_free(source);
-    *target = merged;
-    return 0;
-}
-
 /* Deep-copy a bound variable's value so the reference owns its result. A node-set
    binding (an Element or an iterable of Elements from the caller) is copied and
    normalized to document order without duplicates, the canonical node-set form the
@@ -5750,15 +5680,11 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
     }
     xp_result left;
     int rc = eval_expr(prog, leftmost, ctx, &left);
+    xp_live_frame frame = {.append = rc == 0 && left.kind == XP_NODESET ? &left.nodes : NULL};
+    xp_live_enter(ctx, &frame);
     for (size_t index = 0; rc == 0 && index < count; index++) {
         xp_result right;
-        xp_live_frame frame;
-        if (ctx->live != NULL) {
-            frame = (xp_live_frame){.results = &left, .result_count = 1};
-            xp_live_enter(ctx, &frame);
-        }
         rc = eval_expr(prog, operands[index], ctx, &right);
-        xp_live_leave(ctx, &frame);
         if (rc < 0) {
             xp_result_free(&left);
             break;
@@ -5770,15 +5696,24 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        if (nodeset_union(ctx->caches, &left.nodes, &right.nodes) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            xp_result_free(&left);                                       /* GCOVR_EXCL_LINE */
-            xp_result_free(&right);                                      /* GCOVR_EXCL_LINE: allocation failure */
-            rc = -1;                                                     /* GCOVR_EXCL_LINE */
-            break;                                                       /* GCOVR_EXCL_LINE */
+        for (Py_ssize_t item = 0; item < right.nodes.len; item++) {
+            TH_WORK_STEP();
+            xp_item next = right.nodes.items[item];
+            if (ns_push(&left.nodes, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                xp_result_free(&left);                            /* GCOVR_EXCL_LINE */
+                rc = -1;                                          /* GCOVR_EXCL_LINE */
+                break;                                            /* GCOVR_EXCL_LINE */
+            }
         }
+        xp_result_free(&right);
     }
+    xp_live_leave(ctx, &frame);
     PyMem_Free(operands);
     if (rc == 0) {
+        if (sort_unique(ctx->caches, &left.nodes) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_result_free(&left);                       /* GCOVR_EXCL_LINE */
+            return -1;                                   /* GCOVR_EXCL_LINE */
+        }
         *out = left;
     }
     return rc;

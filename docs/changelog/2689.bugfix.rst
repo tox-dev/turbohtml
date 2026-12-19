@@ -1,0 +1,1 @@
+XPath unions no longer merge the accumulated nodes after each operand.
