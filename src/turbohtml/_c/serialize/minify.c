@@ -1065,7 +1065,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             if (!(st->inner && node == root) && ser_leading_newline_at(tree, node, opts->strip_comments)) {
                 sbuf_putc(out, '\n');
             }
-            if (is_rawtext_element(node, tree->scripting)) {
+            if (ser_writes_rawtext(tree, node)) {
                 Py_ssize_t content = out->len;
                 /* the JS and CSS minifiers parse text alone, so a markup child keeps the content verbatim */
                 if (rawtext_markup_child(node) != NULL) {

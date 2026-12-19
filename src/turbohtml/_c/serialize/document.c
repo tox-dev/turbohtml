@@ -944,7 +944,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
                 return NULL;
             }
             ser_inject_head_meta(out, tree, node, opts);
-            if (is_rawtext_element(node, tree->scripting)) {
+            if (ser_writes_rawtext(tree, node)) {
                 ser_put_rawtext(out, tree, node, opts);
                 return NULL;
             }
@@ -1000,7 +1000,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
                 sbuf_putc(out, '\n');
             }
         }
-        if (is_rawtext_element(node, tree->scripting)) {
+        if (ser_writes_rawtext(tree, node)) {
             if (opts->markdown != TH_MARKDOWN_HTML_INLINE) {
                 Py_ssize_t content = out->len;
                 ser_put_rawtext(out, tree, node, opts);
@@ -1166,13 +1166,12 @@ SER_NOINLINE void ser_put_rawtext_markup(sbuf *out, th_tree *tree, th_node *elem
     content.in_rawtext = 1;
     th_node *node = from;
     while (node != NULL) {
-        if ((node->type == TH_NODE_TEXT || node->type == TH_NODE_CDATA) &&
-            is_rawtext_element(node->parent, tree->scripting)) {
+        if ((node->type == TH_NODE_TEXT || node->type == TH_NODE_CDATA) && ser_writes_rawtext(tree, node->parent)) {
             sbuf_put_rawtext_node(out, tree, node);
             node = ser_markup_next(out, node, element);
         } else if (node->type == TH_NODE_COMMENT && strip_comments) {
             node = ser_markup_next(out, node, element);
-        } else if (node->type == TH_NODE_ELEMENT && is_rawtext_element(node, tree->scripting) &&
+        } else if (node->type == TH_NODE_ELEMENT && ser_writes_rawtext(tree, node) &&
                    rawtext_markup_child(node) != NULL) {
             ser_open_tag(out, tree, node, &content);
             sbuf_putc(out, '>');
@@ -1624,8 +1623,7 @@ static th_node *serialize_pretty_step(sbuf *out, th_tree *tree, th_node *node, t
         }
         return pretty_first_item(tree, node->first_child);
     } else if (node->type != TH_NODE_ELEMENT || (node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) ||
-               is_rawtext_element(node, tree->scripting) ||
-               pretty_layout(out, tree, node, opts->policy) == PRETTY_INLINE ||
+               ser_writes_rawtext(tree, node) || pretty_layout(out, tree, node, opts->policy) == PRETTY_INLINE ||
                (opts->out->xml && ser_xml_left_out(out, tree, node, opts->out))) {
         /* a leaf, a raw-text or whitespace-significant element, inline content, or an element
            XML leaves out: written verbatim, and treated as a leaf by the walk */
@@ -2084,7 +2082,7 @@ Py_UCS4 *th_node_inner_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
         return sbuf_finish(&out, out_len);
     }
     /* a clonable shadow root sets the bit that marks a raw-text element */
-    if (node->type == TH_NODE_ELEMENT && is_rawtext_element(node, tree->scripting)) {
+    if (node->type == TH_NODE_ELEMENT && ser_writes_rawtext(tree, node)) {
         ser_put_rawtext(&out, tree, node, &ser_default_opts);
     } else {
         for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
@@ -2137,7 +2135,7 @@ Py_UCS4 *th_node_inner_xml_local(th_tree *tree, th_node *node, Py_ssize_t *out_l
 
 static int inner_preserves_text(th_tree *tree, th_node *root, const th_serialize_opts *opts) {
     return opts->inner && !opts->xml && root->type == TH_NODE_ELEMENT && root->ns == TH_NS_HTML &&
-           (is_rawtext_element(root, tree->scripting) || root->atom == TH_TAG_PRE || root->atom == TH_TAG_TEXTAREA ||
+           (ser_writes_rawtext(tree, root) || root->atom == TH_TAG_PRE || root->atom == TH_TAG_TEXTAREA ||
             root->atom == TH_TAG_LISTING);
 }
 

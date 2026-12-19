@@ -6,7 +6,7 @@ from typing import Final
 import pytest
 
 from turbohtml import CData, Comment, Document, Element, Html, Indent, Minify, ShadowRoot, Text, parse, parse_fragment
-from turbohtml.clean import CSSMinify, JSMinify
+from turbohtml.clean import CSSMinify, JSMinify, linkify, minify
 
 _RAW_TEXT_TAGS: Final[tuple[str, ...]] = ("script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext")
 
@@ -191,3 +191,53 @@ def test_rawtext_children_reparse_as_text() -> None:
     script: Final[Element | None] = parse_fragment(_mixed("script").html).find("script")
     assert script is not None
     assert [(type(child), child.text) for child in script.children] == [(Text, "a<<b>i&lt;</b><!--c-->")]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param("<!DOCTYPE html><math><mtext><table><mglyph><style><p><img src=x></style>", id="mglyph"),
+        pytest.param("<!DOCTYPE html><math><mi><table><malignmark><style><img src=x></style>", id="malignmark"),
+        pytest.param(
+            "<!DOCTYPE html><form><div></form><svg><form><foreignObject><form></form><style><img src=x></style>",
+            id="nested-form",
+        ),
+    ],
+)
+def test_rawtext_reparsed_in_foreign_content_stays_text(page: str) -> None:
+    document = parse(page, source_locations=True)
+    assert "&lt;img" in document.serialize()
+    assert not parse(document.serialize(Html(layout=Minify()))).select("img")
+    assert not parse(document.to_source()).select("img")
+    assert not parse(linkify(page)).select("img")
+    assert minify(page) == page
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param("<mglyph><style>a<b</style></mglyph>", id="html"),
+        pytest.param(
+            '<math><annotation-xml encoding="text/html"><mglyph><style>a<b</style></mglyph></annotation-xml></math>',
+            id="annotation",
+        ),
+        pytest.param("<math><mglyph><mtext><style>a<b</style></mtext></mglyph></math>", id="math"),
+        pytest.param(
+            "<svg><form><form><foreignObject><style>a<b</style></foreignObject></form></form></svg>", id="svg"
+        ),
+    ],
+)
+def test_unrelated_plaintext_keeps_raw_text_literal(page: str) -> None:
+    assert "<style>a<b</style>" in parse(f"{page}<plaintext>x").serialize()
+
+
+def test_detached_mglyph_keeps_raw_text_literal() -> None:
+    glyph = parse("<math><mtext><table><mglyph><style>a<b</style>").select("mglyph")[0]
+    glyph.extract()
+    assert glyph.serialize() == "<mglyph><style>a<b</style></mglyph>"
+
+
+def test_deeply_moved_style_keeps_raw_text_literal() -> None:
+    document = parse(f"<math><mtext><table><mglyph><style>a<b</style></table></mtext></math>{'<div>' * 512}")
+    document.select("div")[-1].append(document.select("style")[0])
+    assert "<style>a<b</style>" in document.serialize()
