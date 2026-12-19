@@ -1851,6 +1851,19 @@ def test_unfoldable_nested_calc_scales_linearly(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(build, (16, 64))
 
 
+def test_minify_css_avoids_reparsing_nested_merge_target() -> None:
+    inner = "".join(f"r{index}{{p{index}:v}}" for index in range(50))
+    first = f"a{{@media x{{{inner}}}}}"
+    later = "a{--long-property:example}"
+    assert minify_css(first + later * 100) == first + later
+
+
+def test_minify_css_search_stops_at_long_selector() -> None:
+    selector = "x" * 12000
+    source = f"a{{--x:0}}{selector}{{--z:0}}a{{--y:0}}"
+    assert minify_css(source) == source
+
+
 def test_minify_css_same_selector_merge_is_bounded() -> None:
     # folding a whole same-selector run into one rule re-renders a body that grows per rule, O(rules^2) in time and
     # arena memory; the capped merge keeps the largest output rule the same size however many rules come in
