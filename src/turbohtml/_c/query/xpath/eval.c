@@ -5703,7 +5703,6 @@ int xp_count_walk(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssiz
 /* Whether the first step of a path is on an axis path_route can answer. Checked first, so an existence test on any
    other axis, the attribute axis most of all, costs one comparison. */
 static int route_axis(const xp_program *prog, int32_t path_idx) {
-    const xn *root = &prog->nodes[path_idx];
     int32_t first = routed_step(prog, path_idx);
     if (first < 0) {
         return 0;
