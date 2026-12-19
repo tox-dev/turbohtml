@@ -1262,6 +1262,15 @@ def test_transform_number_from_starts_index_before_current_node(root: str) -> No
     assert _run(source, body) == "3"
 
 
+def test_transform_number_pattern_predicate_uses_element_context() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//item/@*">'
+        '<xsl:number level="any" count="group[name() != name(current())]/item/@*"/>, '
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run('<group><item a="1" b="2" c="3" d="4" e="5"/></group>', body) == "1, 1, 1, 1, 1, "
+
+
 @pytest.mark.parametrize(
     ("match", "use", "wanted", "source", "expected"),
     [
