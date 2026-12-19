@@ -2516,15 +2516,15 @@ static th_node *sel_form_owner(th_node *node) {
     return NULL;
 }
 
-/* The first submit control under root in tree order, or NULL. */
-static th_node *sel_first_submit(th_node *root) {
-    for (th_node *child = root->first_child; child != NULL; child = preorder_next(child, root)) {
+/* The caller already found a submit control under root. Only earlier controls can displace it. */
+static th_node *sel_first_submit(th_node *root, th_node *submit) {
+    for (th_node *child = root->first_child; child != submit; child = preorder_next(child, root)) {
         TH_WORK_STEP();
         if (child->type == TH_NODE_ELEMENT && sel_is_submit_control(child)) {
             return child;
         }
     }
-    return NULL;
+    return submit;
 }
 
 /* :default: a default-checked checkbox/radio, a default-selected option, or a
@@ -2548,11 +2548,11 @@ static int sel_is_default(th_node *node, sel_default_memo *memo) {
             return 1;
         }
         if (memo == NULL) {
-            return sel_first_submit(form) == node;
+            return sel_first_submit(form, node) == node;
         }
         if (memo->form != form) {
             memo->form = form;
-            memo->first = sel_first_submit(form);
+            memo->first = sel_first_submit(form, node);
         }
         return memo->first == node;
     }
@@ -3393,7 +3393,7 @@ static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, i
 
 /* Re-created formatting elements keep their shared sequence even after an edit gives each a distinct buffer. */
 static uint32_t sel_value_hash(const th_node *node, const Py_UCS4 *value) {
-    return th_node_values_seq(node) ^ (uint32_t)th_key_mix((uintptr_t)value);
+    return node->attr_values_shared ? node->values_seq ^ (uint32_t)th_key_mix((uintptr_t)value) : node->seq;
 }
 
 int sel_value_memo_get(const sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int *out) {
