@@ -2671,3 +2671,27 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     assert [computed_style(node)["color"] for node in nodes] == [
         "red" if any(node.matches(rule) for rule in rules) else "blue" for node in nodes
     ]
+
+
+def test_computed_style_descendant_rule_reuses_ancestor_results(work_steps: WorkSteps) -> None:
+    def build(combinator: str) -> Callable[[], list[str]]:
+        document = parse(f"<style>{f'x{combinator}p{{color:red}}' * 500}</style>{'<div>' * 100}{'<p></p>' * 300}")
+        return lambda: [computed_style(node)["color"] for node in document.select("p")]
+
+    work_steps.assert_within(build(" "), build(">"), factor=3)
+    assert build(" ")() == ["canvastext"] * 300
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div p", id="type"),
+        pytest.param("#outer p", id="id"),
+        pytest.param(".foo p", id="class"),
+        pytest.param("[data-x] p", id="attribute"),
+    ],
+)
+def test_computed_style_descendant_rule_matches_simple_ancestor(selector: str) -> None:
+    document = parse(f"<style>{selector}{{color:red}}</style><div id=outer class=foo data-x><p></p></div>")
+    assert computed_style(document.select_one("p"))["color"] == "red"
+

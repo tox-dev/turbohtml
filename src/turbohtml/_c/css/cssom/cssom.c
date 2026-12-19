@@ -1501,8 +1501,14 @@ typedef struct {
     Py_ssize_t slot;  /* where entries holds it */
     int deep;         /* the path once reached CSS_CHECKPOINT_STRIDE levels below it */
     int on_path;
+    unsigned char *descendants;
     css_value values[NUM_PROPS];
 } css_computed_entry;
+
+typedef struct {
+    const sel_complex *alt;
+    size_t index;
+} css_descendant_key;
 
 /* A style attribute parsed once per cache. Computed values borrow slices of clean, and parsing it again would decode
    the escaped names that the first parse decoded in place a second time. */
@@ -1599,7 +1605,85 @@ typedef struct {
     sel_memo value_memo;
     /* the answers of the ancestor walks on a tree that may nest deep (sel_deep_query), capped at CSS_DEEP_MEMO_LIMIT */
     sel_deep_memo deep_memo;
+    const sel_complex **descendant_alts;
+    css_descendant_key *descendant_keys;
+    size_t descendant_count;
+    size_t descendant_mask;
+    const unsigned char *active_descendants;
 } css_computed_cache;
+
+static int css_descendant_eligible(const sel_complex *alt) {
+    if (alt->count != 2 || alt->compounds[1].combinator != ' ' || alt->compounds[0].count != 1) {
+        return 0;
+    }
+    const sel_simple *simple = &alt->compounds[0].simples[0];
+    return simple->kind == 'e' || simple->kind == '#' || simple->kind == '.' ||
+           (simple->kind == '[' && simple->op == OP_EXISTS);
+}
+
+static size_t css_descendant_index(const css_computed_cache *cache, const sel_complex *alt) {
+    if (cache->descendant_keys == NULL) {
+        return 0;
+    }
+    size_t at = ((uintptr_t)alt >> 4) & cache->descendant_mask;
+    while (cache->descendant_keys[at].alt != NULL) {
+        if (cache->descendant_keys[at].alt == alt) {
+            return cache->descendant_keys[at].index;
+        }
+        at = (at + 1) & cache->descendant_mask;
+    }
+    return 0;
+}
+
+static int css_prepare_descendants(css_computed_cache *cache, const css_sheet *sheets, Py_ssize_t sheet_count) {
+    for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
+        for (Py_ssize_t rule = 0; rule < sheets[sheet].rule_count; rule++) {
+            const sel_compiled *compiled = sheets[sheet].compiled[rule];
+            if (compiled == NULL) {
+                continue;
+            }
+            for (int alt = 0; alt < compiled->count; alt++) {
+                cache->descendant_count += css_descendant_eligible(&compiled->alts[alt]);
+            }
+        }
+    }
+    if (cache->descendant_count == 0) {
+        return 0;
+    }
+    cache->descendant_alts = PyMem_Malloc(cache->descendant_count * sizeof(sel_complex *));
+    size_t capacity = 64;
+    while (capacity < cache->descendant_count * 2) {
+        capacity *= 2;
+    }
+    cache->descendant_keys = PyMem_Calloc(capacity, sizeof(css_descendant_key));
+    if (cache->descendant_alts == NULL || cache->descendant_keys == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    cache->descendant_mask = capacity - 1;
+    size_t index = 0;
+    for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
+        for (Py_ssize_t rule = 0; rule < sheets[sheet].rule_count; rule++) {
+            const sel_compiled *compiled = sheets[sheet].compiled[rule];
+            if (compiled == NULL) {
+                continue;
+            }
+            for (int alt = 0; alt < compiled->count; alt++) {
+                const sel_complex *candidate = &compiled->alts[alt];
+                if (!css_descendant_eligible(candidate)) {
+                    continue;
+                }
+                cache->descendant_alts[index] = candidate;
+                size_t at = ((uintptr_t)candidate >> 4) & cache->descendant_mask;
+                while (cache->descendant_keys[at].alt != NULL) {
+                    at = (at + 1) & cache->descendant_mask;
+                }
+                cache->descendant_keys[at] = (css_descendant_key){candidate, ++index};
+            }
+        }
+    }
+    return 0;
+}
 
 static css_computed_cache *css_computed_new(uint64_t version) {
     css_computed_cache *cache = PyMem_Calloc(1, sizeof(*cache));
@@ -1643,6 +1727,7 @@ static void css_path_drop(css_computed_cache *cache, Py_ssize_t from, Py_ssize_t
         }
         cache->entries[entry->slot] = NULL;
         cache->live--;
+        PyMem_Free(entry->descendants);
         PyMem_Free(entry);
     }
     memmove(cache->path + from, cache->path + to, (size_t)(cache->path_len - to) * sizeof(css_computed_entry *));
@@ -1789,10 +1874,15 @@ static void css_free_computed(HandleObject *handle) {
         sel_deep_memo_free(&cache->deep_memo);
         sel_position_memo_free(&cache->position_memo);
         for (Py_ssize_t slot = 0; slot < cache->entry_count; slot++) {
+            if (cache->entries[slot] != NULL) {
+                PyMem_Free(cache->entries[slot]->descendants);
+            }
             PyMem_Free(cache->entries[slot]);
         }
         PyMem_Free(cache->entries);
         PyMem_Free(cache->entry_index.entries);
+        PyMem_Free(cache->descendant_alts);
+        PyMem_Free(cache->descendant_keys);
         PyMem_Free(cache->path);
         PyMem_Free(cache->pending);
         for (Py_ssize_t index = 0; index < cache->inline_count; index++) {
@@ -2132,9 +2222,21 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
             int best_b = 0;
             int best_c = 0;
             for (int alt = 0; alt < compiled->count; alt++) {
-                if (!((deep && compiled->climbs) || (compiled->alts[alt].walks & SEL_ALT_SIBLINGS)
-                          ? sel_deep_matches_alt(element, &compiled->alts[alt], &ctx, &cache->deep_memo)
-                          : selector_matches_alt(element, &compiled->alts[alt], &ctx))) {
+                const sel_complex *alternative = &compiled->alts[alt];
+                const size_t descendant = css_descendant_index(cache, alternative);
+                int matched;
+                if (descendant != 0 && cache->active_descendants != NULL) {
+                    if ((cache->active_descendants[(descendant - 1) >> 3] & (1u << ((descendant - 1) & 7))) == 0) {
+                        continue;
+                    }
+                    const sel_complex right = {.compounds = &alternative->compounds[1], .count = 1};
+                    matched = selector_matches_alt(element, &right, &ctx);
+                } else {
+                    matched = (deep && compiled->climbs) || (alternative->walks & SEL_ALT_SIBLINGS)
+                                  ? sel_deep_matches_alt(element, alternative, &ctx, &cache->deep_memo)
+                                  : selector_matches_alt(element, alternative, &ctx);
+                }
+                if (!matched) {
                     continue;
                 }
                 int spec_a = specificities[alt].ids;
@@ -2202,13 +2304,39 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
     }
     const css_computed_entry *const parent = cache->path_len > 0 ? cache->path[cache->path_len - 1] : NULL;
     *entry = (css_computed_entry){.node = element, .depth = parent != NULL ? parent->depth + 1 : 0};
+    if (cache->descendant_count != 0) {
+        const size_t bytes = (cache->descendant_count + 7) / 8;
+        entry->descendants = PyMem_Calloc(bytes, 1);
+        if (entry->descendants == NULL) {
+            PyMem_Free(entry);
+            return -1;
+        }
+        if (parent != NULL) {
+            memcpy(entry->descendants, parent->descendants, bytes);
+            sel_ctx ctx = {
+                .tree = tree, .scope = parent->node, .quirks = th_tree_quirks(tree), .value_memo = &cache->value_memo};
+            for (size_t index = 0; index < cache->descendant_count; index++) {
+                if (entry->descendants[index >> 3] & (1u << (index & 7))) {
+                    continue;
+                }
+                const sel_complex left = {.compounds = cache->descendant_alts[index]->compounds, .count = 1};
+                if (selector_matches_alt(parent->node, &left, &ctx)) {
+                    entry->descendants[index >> 3] |= (unsigned char)(1u << (index & 7));
+                }
+            }
+        }
+    }
+    cache->active_descendants = entry->descendants;
     const int resolved = css_cascade_element(element, sheets, sheet_count, tree, th_tree_quirks(tree),
                                              parent != NULL ? parent->values : no_parent, entry->values, cache);
-    if (resolved < 0) {    /* GCOVR_EXCL_BR_LINE: allocation failure */
+    cache->active_descendants = NULL;
+    if (resolved < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(entry->descendants);
         PyMem_Free(entry); /* GCOVR_EXCL_LINE: allocation failure */
         return -1;         /* GCOVR_EXCL_LINE: allocation failure */
     }
     if (cache->deep_memo.over) {
+        PyMem_Free(entry->descendants);
         PyMem_Free(entry);
         PyErr_Format(PyExc_ValueError,
                      "the :has() walks of the page's style rules exceed the allowance of %zu compound tests plus %d "
@@ -2243,6 +2371,10 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
             return -1;       /* GCOVR_EXCL_LINE: allocation failure */
         }
         handle->css_computed = cache;
+        if (css_prepare_descendants(cache, sheets, sheet_count) < 0) {
+            css_free_computed(handle);
+            return -1;
+        }
         size_t rules = 0;
         size_t selector_chars = 0;
         for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
