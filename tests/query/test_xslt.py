@@ -10006,3 +10006,12 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+def test_template_dispatch_skips_unrelated_modes(work_steps: WorkSteps) -> None:
+    unused = "".join(f'<xsl:template match="a" mode="m{index}">bad</xsl:template>' for index in range(600))
+    source = parse_xml(f"<r>{'<a/>' * 500}</r>")
+    body = '<xsl:template match="a">ok</xsl:template>'
+    convert = Transform(_sheet(f"{body}{unused}"))
+    assert convert(source) == "ok" * 500
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)

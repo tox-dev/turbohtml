@@ -754,6 +754,15 @@ typedef struct {
 } xslt_rule;
 
 typedef struct {
+    const Py_UCS4 *name;
+    Py_ssize_t len;
+    xslt_name_index names;
+    Py_ssize_t wild;
+    Py_ssize_t root;
+    int dispatch;
+} xslt_mode;
+
+typedef struct {
     Py_UCS4 *name;
     Py_ssize_t name_len;
     th_node *body;
@@ -1104,11 +1113,8 @@ typedef struct engine {
     xslt_name_index named_index;
     xslt_name_index key_index;
     xslt_name_index attrset_index;
-    xslt_name_index
-        rule_names;       /* element-named rules by local name; an entry's first is the earliest rule's position + 1 */
-    Py_ssize_t rule_wild; /* the first rule of the chain of rules any node may match, or -1 */
-    Py_ssize_t rule_root; /* the first rule of the chain of rules whose pattern is "/", or -1 */
-    int rule_dispatch;    /* whether best_rule caches its answers, see build_rule_index */
+    xslt_mode *modes;
+    Py_ssize_t mode_count;
     Py_ssize_t *attrset_previous; /* with attrset_index, per set one past the earlier definition of its name, else 0 */
     xslt_slots attrset_uses;
     xslt_space *spaces;
@@ -2473,13 +2479,44 @@ static int dispatch_grow(engine *eng) {
     return 0;
 }
 
+static int mode_order(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *right, Py_ssize_t right_len) {
+    if (left == NULL || right == NULL) {
+        return (left != NULL) - (right != NULL);
+    }
+    return left_len == right_len ? memcmp(left, right, (size_t)left_len * sizeof(Py_UCS4))
+                                 : (left_len < right_len ? -1 : 1);
+}
+
+static const xslt_mode *find_mode(const engine *eng, const Py_UCS4 *mode, Py_ssize_t len) {
+    Py_ssize_t lo = 0;
+    Py_ssize_t hi = eng->mode_count;
+    while (lo < hi) {
+        Py_ssize_t mid = lo + (hi - lo) / 2;
+        const xslt_mode *entry = &eng->modes[mid];
+        int order = mode_order(mode, len, entry->name, entry->len);
+        if (order == 0) {
+            return entry;
+        }
+        if (order < 0) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return NULL;
+}
+
 /* The best-matching rule for (node, attr) in the given mode, or NULL for none. The
    rule array is pre-sorted by descending (priority, position), so the
    first match wins the section 5.5 conflict resolution. The chains visit only the
    rules that can match node, in that same order, so a rule no node reaches is never built. */
 static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const Py_UCS4 *mode, Py_ssize_t mode_len) {
     size_t slot = 0;
-    const int cache = eng->rule_dispatch;
+    const xslt_mode *group = find_mode(eng, mode, mode_len);
+    if (group == NULL) {
+        return NULL;
+    }
+    const int cache = group->dispatch;
     if (cache) {
         if (eng->dispatch_count == eng->dispatch_capacity / 2) {
             /* GCOVR_EXCL_BR_START: alloc */
@@ -2496,27 +2533,21 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
         }
     }
     Py_ssize_t named = -1;
-    if (eng->rule_names.capacity != 0 && attr < 0 && node->type == TH_NODE_ELEMENT) {
+    if (group->names.capacity != 0 && attr < 0 && node->type == TH_NODE_ELEMENT) {
         Py_ssize_t local_len;
         Py_ssize_t prefix_len;
         const Py_UCS4 *local = qname_local(node, &local_len, &prefix_len);
-        named = name_index_find(&eng->rule_names, local, local_len) - 1;
+        named = name_index_find(&group->names, local, local_len) - 1;
     }
-    Py_ssize_t wild = eng->rule_wild;
-    Py_ssize_t root = node == eng->src_root ? eng->rule_root : -1;
+    Py_ssize_t wild = group->wild;
+    Py_ssize_t root = node == eng->src_root ? group->root : -1;
     xslt_rule *winner = NULL;
     while (named >= 0 || wild >= 0 || root >= 0) {
         xslt_rule *rule;
         if (root >= 0 && (wild < 0 || root < wild)) {
             /* only the root reaches this chain, and a "/" pattern matches the root alone, so it needs no match set */
-            rule = &eng->rules[root];
-            root = rule->next;
-            if ((rule->mode == NULL) == (mode == NULL) &&
-                (mode == NULL || str_eq(rule->mode, rule->mode_len, mode, mode_len))) {
-                winner = rule;
-                break;
-            }
-            continue;
+            winner = &eng->rules[root];
+            break;
         }
         if (wild < 0 || (named >= 0 && named < wild)) {
             rule = &eng->rules[named];
@@ -2525,14 +2556,7 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
             rule = &eng->rules[wild];
             wild = rule->next;
         }
-        int rule_default = rule->mode == NULL;
-        int want_default = mode == NULL;
-        if (rule_default != want_default) {
-            continue;
-        }
-        if (!want_default && !str_eq(rule->mode, rule->mode_len, mode, mode_len)) {
-            continue;
-        }
+        TH_WORK_STEP();
         if (!rule->built && build_rule(eng, rule) < 0) {
             if (!PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: match-set allocation failure */
                 PyErr_NoMemory();    /* GCOVR_EXCL_LINE */
@@ -6647,7 +6671,8 @@ static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_U
         }
         int rc = 0;
         /* Only a wildcard-chain rule can match a text node, so without one a text child takes its built-in rule. */
-        const int text_builtin = eng->rule_wild < 0;
+        const xslt_mode *group = find_mode(eng, mode, mode_len);
+        const int text_builtin = group == NULL || group->wild < 0;
         for (th_node *child = node->first_child; child != NULL && rc == 0; child = child->next_sibling) {
             child_pos++;
             rc = text_builtin && child->type == TH_NODE_TEXT
@@ -8121,6 +8146,10 @@ static int stylesheet_has_dynamic_namespace(const engine *eng, th_node *root) {
 static int rule_order(const void *left_ptr, const void *right_ptr) {
     const xslt_rule *left = left_ptr;
     const xslt_rule *right = right_ptr;
+    int order = mode_order(left->mode, left->mode_len, right->mode, right->mode_len);
+    if (order != 0) {
+        return order;
+    }
     /* Conflict resolution (section 5.5): higher import precedence wins, then higher priority,
        then later document position. Precedence and position are small ints, so their signed
        difference orders them branchlessly (higher precedence, then later position, sorts first) --
@@ -8394,7 +8423,10 @@ static void engine_clear(engine *eng) {
     if (eng->owns_model) {
         PyMem_Free(eng->named_index.entries);
         PyMem_Free(eng->key_index.entries);
-        PyMem_Free(eng->rule_names.entries);
+        for (Py_ssize_t index = 0; index < eng->mode_count; index++) {
+            PyMem_Free(eng->modes[index].names.entries);
+        }
+        PyMem_Free(eng->modes);
         PyMem_Free(eng->instructions.entries);
         PyMem_Free(eng->attrset_index.entries);
         PyMem_Free(eng->attrset_previous);
@@ -8964,15 +8996,15 @@ static void rule_element_key(xslt_rule *rule) {
 
 /* Chain the rules best_rule consults: an element-named rule joins the chain of its name, and every other rule joins
    the wildcard chain. Each chain keeps the sorted order, so the first matching rule along it is the winner. */
-static int build_rule_index(engine *eng) {
+static int index_mode(engine *eng, xslt_mode *group, Py_ssize_t first, Py_ssize_t end) {
     Py_ssize_t named = 0;
-    for (Py_ssize_t index = 0; index < eng->nrules; index++) {
+    for (Py_ssize_t index = first; index < end; index++) {
         xslt_rule *rule = &eng->rules[index];
         rule_element_key(rule);
         named += rule->key != NULL;
     }
     /* GCOVR_EXCL_BR_START: allocation failure */
-    if (name_index_reserve(&eng->rule_names, named) < 0) {
+    if (name_index_reserve(&group->names, named) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -8980,50 +9012,72 @@ static int build_rule_index(engine *eng) {
     Py_ssize_t root = -1;
     Py_ssize_t wild_len = 0;
     Py_ssize_t root_len = 0;
-    for (Py_ssize_t index = eng->nrules - 1; index >= 0; index--) {
+    for (Py_ssize_t index = end - 1; index >= first; index--) {
         xslt_rule *rule = &eng->rules[index];
         const xn *pattern = &rule->prog->nodes[rule->prog->root];
         if (pattern->kind == XN_PATH && pattern->first < 0) {
             rule->next = root;
             root = index;
             root_len++;
-        } else if (eng->rule_names.capacity == 0 || rule->key == NULL) {
+        } else if (group->names.capacity == 0 || rule->key == NULL) {
             rule->next = wild;
             wild = index;
             wild_len++;
         }
     }
-    eng->rule_wild = wild;
-    eng->rule_root = root;
-    if (eng->rule_names.capacity != 0) {
+    group->wild = wild;
+    group->root = root;
+    if (group->names.capacity != 0) {
         do {
-            for (Py_ssize_t index = eng->nrules - 1; index >= 0 && !eng->rule_names.walked_far; index--) {
+            for (Py_ssize_t index = end - 1; index >= first && !group->names.walked_far; index--) {
                 xslt_rule *rule = &eng->rules[index];
                 if (rule->key != NULL) {
-                    rule->next = name_index_add(&eng->rule_names, rule->key, rule->key_len, index) - 1;
+                    rule->next = name_index_add(&group->names, rule->key, rule->key_len, index) - 1;
                 }
             }
-        } while (name_index_rekey(&eng->rule_names));
+        } while (name_index_rekey(&group->names));
     }
     /* A lookup in the dispatch cache costs about what testing a few rules does, and on a single pass over the source
        every lookup misses, so the cache pays only where a node can walk a long chain. Each chain lists its rules in
        ascending order, so one descending sweep finds every named chain's length from the rule after it. */
     Py_ssize_t longest = 0;
-    if (eng->rule_names.capacity != 0) {
-        Py_ssize_t *lengths = PyMem_Calloc((size_t)eng->nrules, sizeof(Py_ssize_t));
+    if (group->names.capacity != 0) {
+        Py_ssize_t *lengths = PyMem_Calloc((size_t)(end - first), sizeof(Py_ssize_t));
         if (lengths == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;         /* GCOVR_EXCL_LINE */
         }
-        for (Py_ssize_t index = eng->nrules - 1; index >= 0; index--) {
+        for (Py_ssize_t index = end - 1; index >= first; index--) {
             const xslt_rule *rule = &eng->rules[index];
             if (rule->key != NULL) {
-                lengths[index] = 1 + (rule->next < 0 ? 0 : lengths[rule->next]);
-                longest = lengths[index] > longest ? lengths[index] : longest;
+                lengths[index - first] = 1 + (rule->next < 0 ? 0 : lengths[rule->next - first]);
+                longest = lengths[index - first] > longest ? lengths[index - first] : longest;
             }
         }
         PyMem_Free(lengths);
     }
-    eng->rule_dispatch = eng->nrules >= 16 && wild_len + root_len + longest >= 4;
+    group->dispatch = end - first >= 16 && wild_len + root_len + longest >= 4;
+    return 0;
+}
+
+static int build_rule_index(engine *eng) {
+    eng->modes = PyMem_Calloc((size_t)eng->nrules, sizeof(*eng->modes));
+    if (eng->modes == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;            /* GCOVR_EXCL_LINE */
+    }
+    for (Py_ssize_t first = 0; first < eng->nrules;) {
+        xslt_mode *group = &eng->modes[eng->mode_count++];
+        group->name = eng->rules[first].mode;
+        group->len = eng->rules[first].mode_len;
+        Py_ssize_t end = first + 1;
+        while (end < eng->nrules &&
+               mode_order(group->name, group->len, eng->rules[end].mode, eng->rules[end].mode_len) == 0) {
+            end++;
+        }
+        if (index_mode(eng, group, first, end) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                /* GCOVR_EXCL_LINE */
+        }
+        first = end;
+    }
     return 0;
 }
 
