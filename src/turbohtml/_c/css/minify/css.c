@@ -230,7 +230,7 @@ static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inl
         *out_len = 1;       /* GCOVR_EXCL_LINE */
         return NULL;        /* GCOVR_EXCL_LINE */
     }
-    if (pass > 0) {
+    if (pass >= 16) {
         *out_len = spelled->len;
         return spelled->data;
     }
