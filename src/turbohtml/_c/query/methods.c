@@ -1474,6 +1474,9 @@ static PyObject *xpath_text_parent(xpath_ext_ctx *ec, th_node *node) {
 }
 
 static PyObject *xpath_owned_node(xpath_ext_ctx *ec, th_node *node) {
+    if (node == NULL) {
+        return Py_NewRef(Py_None);
+    }
     PyObject *owner = xpath_retained_node(ec, node, 0);
     return owner != NULL ? Py_NewRef(owner) : node_wrap(ec->state, ec->handle, node);
 }
