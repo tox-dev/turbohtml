@@ -836,9 +836,8 @@ static Py_ssize_t url_find_char(const Py_UCS4 *value, Py_ssize_t start, Py_ssize
 static int url_path_has_dot_candidate(const Py_UCS4 *value, Py_ssize_t from, Py_ssize_t end) {
     Py_ssize_t at = from;
     while ((at = url_find_char(value, at, end, '/')) >= 0) {
-        if (at + 1 < end && (value[at + 1] == '.' || value[at + 1] == '%') &&
-            url_path_has_dot_segment(value, from, end)) {
-            return 1;
+        if (at + 1 < end && (value[at + 1] == '.' || value[at + 1] == '%')) {
+            return url_path_has_dot_segment(value, from, end);
         }
         at++;
     }

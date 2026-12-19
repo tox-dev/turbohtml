@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import html
 import string
-from typing import Final
+from functools import partial
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
 from turbohtml import Element, parse, parse_fragment
+
+if TYPE_CHECKING:
+    from work_steps import WorkSteps
 
 
 @pytest.mark.parametrize(
@@ -1368,3 +1372,12 @@ def test_resolve_links_keeps_a_special_host_as_written(href: str, expected: str)
     fragment: Final[Element] = parse_fragment(f'<a href="{href}"></a>')
     fragment.resolve_links("https://example.com/dir/page.html")
     assert fragment.serialize() == f'<div><a href="{expected}"></a></div>'
+
+
+def test_resolve_links_dot_candidate_scan_stays_linear(work_steps: WorkSteps) -> None:
+    def resolve(count: int) -> None:
+        fragment = parse_fragment('<a href="https://example.com' + "/%" * count + '">x</a>')
+        fragment.resolve_links("https://site.example/")
+        assert fragment.links()[0].url == "https://example.com" + "/%" * count
+
+    work_steps.assert_linear(lambda count: partial(resolve, count), (1_000, 4_000))
