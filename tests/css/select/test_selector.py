@@ -3114,6 +3114,13 @@ def test_query_closest_has_returns_shared_ancestor() -> None:
     assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
 
 
+def test_matches_bounds_repeated_has_subtree_walks() -> None:
+    node = parse(f"<div>{'<span></span>' * 10000}</div>").select_one("div")
+    assert isinstance(node, Element)
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"div{':has(span:last-child)' * 1000}")
+
+
 @pytest.mark.parametrize(
     ("parse_document", "depth", "clauses", "prefix"),
     [
