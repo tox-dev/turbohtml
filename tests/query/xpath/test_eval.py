@@ -153,8 +153,8 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
 
 def test_many_indexed_xpath_steps_do_not_scan_prior_steps() -> None:
     document = parse("<p>" * 500)
-    split = "//p[" + " or ".join(["descendant::q"] * 100) + "]"
-    joined = "//p[" + " or ".join(["descendant::q"] * 2000) + "]"
+    split = f"//p[{' or '.join(['descendant::q'] * 100)}]"
+    joined = f"//p[{' or '.join(['descendant::q'] * 2000)}]"
     start = process_time()
     for _ in range(20):
         assert document.xpath(split) == []
