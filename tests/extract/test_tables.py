@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import statistics
+import time
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -472,6 +474,27 @@ def test_records_with_equal_long_headers() -> None:
     table = parse(f"<table><tr><th>{header}<th>{header}<tr><td>first<td>last</table>").find("table")
     assert table is not None
     assert table.records() == [{header: "last"}]
+
+
+def test_records_with_equal_long_headers_do_not_rescan_each_row() -> None:
+    header = "x" * 100_000
+    rows = "<tr><td>first<td>last" * 20_000
+    equal = parse(f"<table><tr><th>{header}<th>{header}{rows}</table>").find("table")
+    distinct = parse(f"<table><tr><th>{header}<th>{header[:-1]}y{rows}</table>").find("table")
+    assert equal is not None
+    assert distinct is not None
+
+    def elapsed(table: Element) -> int:
+        start = time.process_time_ns()
+        records = table.records()
+        duration = time.process_time_ns() - start
+        assert len(records) == 20_000
+        assert records[0][header] == ("last" if table is equal else "first")
+        return duration
+
+    control = statistics.median(elapsed(distinct) for _ in range(3))
+    repeated = statistics.median(elapsed(equal) for _ in range(3))
+    assert repeated <= control * 2.5
 
 
 @pytest.mark.parametrize(
