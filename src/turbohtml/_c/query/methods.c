@@ -2657,20 +2657,10 @@ TH_NODE_API(, PyObject *, node_css_closest, (PyObject * self, PyObject *arg), (s
 }
 
 /* The nearest inclusive ancestor of scope that matches a :dir() selector, under one context for the whole walk so
-   the ancestors below a dir=auto element share its answers. The context binds a legend table on its first dir=auto
-   read, unless a :disabled-family pseudo-class reads one from the start. */
+   the ancestors below a dir=auto element share its answers. */
 static TH_NOINLINE th_node *closest_sharing_dir(th_node *scope, const sel_compiled *compiled) {
     sel_memo legend_memo = {0};
-    sel_ctx ctx = {compiled->tree,
-                   scope,
-                   compiled->quirks,
-                   NULL,
-                   NULL,
-                   NULL,
-                   NULL,
-                   compiled->reads_legend ? &legend_memo : NULL,
-                   NULL,
-                   &legend_memo};
+    sel_ctx ctx = {compiled->tree, scope, compiled->quirks, NULL, NULL, NULL, NULL, &legend_memo, NULL, &legend_memo};
     th_node *found = NULL;
     for (th_node *node = scope; node != NULL; node = node->parent) {
         if (node->type == TH_NODE_ELEMENT && selector_matches_c(node, compiled, &ctx)) {
@@ -2837,7 +2827,7 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     th_node_map known = {0};
     sel_sibling_memo memo = {0};
     /* the selector compares no node with the scope */
-    sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
+    sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, &memo.table, NULL,
                    &memo.table};
     int memo_after = CLOSEST_MEMO_MIN_RUN; /* steps a climb takes before it asks the map */
     th_node *last = NULL;                  /* the previous climb's answer, already in the map */
@@ -2930,13 +2920,14 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     th_node_map known = {0};
     sel_sibling_memo memo = {0};
     /* the climbs of both kinds and the starts read the same values, whose answers hold under any scope */
-    sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
-                     &memo.table};
+    sel_ctx above = {
+        compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, &memo.table, NULL,
+        &memo.table};
     th_node_map known_other = {0};
     sel_sibling_memo memo_other = {0};
-    sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL, NULL, NULL, &memo_other, NULL,
-                           NULL,           &memo.table};
-    sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, NULL, NULL, NULL, NULL, NULL, &memo.table};
+    sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL, NULL,
+                           NULL,           &memo_other,          &memo.table,      NULL, &memo.table};
+    sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, NULL, NULL, NULL, &memo.table, NULL, &memo.table};
     th_node_map emitted = {0};
     int memo_after = CLOSEST_MEMO_MIN_RUN;
     th_node *last = NULL; /* the previous climb's answer, already output */
