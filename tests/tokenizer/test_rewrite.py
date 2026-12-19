@@ -18,7 +18,6 @@ from turbohtml import Comment, Namespace, SelectorSyntaxError, Text, _html, pars
 from turbohtml import Element as ParsedElement
 from turbohtml.rewrite import Element, rewrite
 
-
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Iterator, Mapping
 
