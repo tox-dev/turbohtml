@@ -205,6 +205,20 @@ def test_transform_test_of_a_path_grows_linearly(work_steps: WorkSteps) -> None:
     work_steps.assert_within(partial(expensive, source), partial(reference, source), factor=20)
 
 
+def test_transform_reuses_node_order_across_templates(work_steps: WorkSteps) -> None:
+    table = "<table>" + '<tr class="x"/>' * 10 + "</table>"
+    deep = parse_xml("<r>" + ("<div>" * 4 + table) * 100 + "</div>" * 400 + "</r>")
+    flat = parse_xml("<r>" + "<br/>" * 400 + table * 100 + "</r>")
+    stylesheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//tr">'
+            '<xsl:value-of select="(//tr | //table/tr)[1]/@class"/></xsl:for-each></xsl:template>'
+        )
+    )
+    assert stylesheet(deep) == stylesheet(flat) == "x" * 1000
+    work_steps.assert_within(partial(stylesheet, deep), partial(stylesheet, flat), factor=3)
+
+
 def test_transform_test_and_select_of_one_expression_keep_their_own_results() -> None:
     # both attributes compile to one cached program, and only the test may stop at the first node
     body = (
