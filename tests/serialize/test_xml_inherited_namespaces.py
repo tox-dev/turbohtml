@@ -16,6 +16,11 @@ def test_unwrapped_and_inherited_copies_share_allowance() -> None:
         _ = description.inner_xml
 
 
+def test_large_ordinary_xml_output_keeps_all_content() -> None:
+    source = f"<r>{'x' * 1_000_000}</r>"
+    assert parse_xml(source).serialize(Html(xml=True)) == source
+
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
