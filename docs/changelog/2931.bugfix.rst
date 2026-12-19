@@ -1,0 +1,1 @@
+CSS style calculation now reuses sibling positions across repeated ``:nth-child(of S)`` rules.
