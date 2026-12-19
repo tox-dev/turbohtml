@@ -1854,6 +1854,20 @@ static int inline_into_next(jm_program *prog, int32_t stmt, int *open) {
         }
     }
     int32_t list_scope = prog->syms[prog->nodes[prog->nodes[scan.first].a].sym].ref_scope;
+    /* An adjacent alias has no intervening evaluation. Move the chain in one pass so the next statement is
+       collapsed once, even when its first read names the last alias. */
+    for (;;) {
+        int32_t init = prog->nodes[scan.first].b;
+        if (prog->nodes[init].kind != JN_IDENT || prog->nodes[init].sym < 0) {
+            break;
+        }
+        const jm_sym *alias = &prog->syms[prog->nodes[init].sym];
+        if (alias->decl_node != stmt || alias->ref_node != init || prog->nodes[alias->declr_node].next != scan.first ||
+            !inline_candidate(prog, alias->declr_node)) {
+            break;
+        }
+        scan.first = alias->declr_node;
+    }
     for (int32_t declr = scan.first; declr >= 0; declr = prog->nodes[declr].next) {
         jm_sym *sym = &prog->syms[prog->nodes[prog->nodes[declr].a].sym];
         int32_t init = prog->nodes[declr].b;
@@ -2077,6 +2091,7 @@ static void collapse_walk(jm_program *prog, int32_t idx, int *changed) {
     if (idx < 0) {
         return;
     }
+    TH_WORK_STEP();
     jm_node *node = &prog->nodes[idx];
     switch (node->kind) {
     case JN_IDENT:

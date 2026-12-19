@@ -540,19 +540,24 @@ def _catch_var_redeclarations(count: int) -> str:
     return f"function f(){{var {_locals(count)};try{{h()}}catch(c){{var c=1{',c=2' * count}}}}}"
 
 
+def _alias_chain(count: int) -> str:
+    aliases = ",".join(f"a{index}=a{index - 1}" for index in range(1, count + 1))
+    return f"function f(a0){{let {aliases};throw[a{count}{',x' * count}]}}"
+
+
 def _closure_reads(count: int) -> str:
     names = [f"v{index}" for index in range(count)]
     constants = ",".join(f"{name}=1" for name in names)
     return f"function f(g){{let a=[{',' * count}],b=g(),{constants};return ()=>[{','.join(names)}]}}"
 
 
+def test_nested_hoisted_names_use_linear_space(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda n: partial(minify_js, _nested_hoisted_names(n)), (120, 480))
+
+
 def _nested_hoisted_names(count: int) -> str:
     names = ",".join(f"n{index}" for index in range(count))
     return f"function f(){{{'for(;;)' * count}var[{names}]=x}}"
-
-
-def test_nested_hoisted_names_use_linear_space(work_steps: WorkSteps) -> None:
-    work_steps.assert_linear(lambda n: partial(minify_js, _nested_hoisted_names(n)), (120, 480))
 
 
 def _arguments_reads(count: int) -> str:
@@ -565,6 +570,7 @@ def _arguments_reads(count: int) -> str:
         pytest.param(_catch_var_redeclarations, id="catch-var-redeclarations"),
         pytest.param(_arguments_reads, id="arguments-reads"),
         pytest.param(_closure_reads, id="closure-reads"),
+        pytest.param(_alias_chain, id="alias-chain"),
     ],
 )
 def test_scope_analysis_of_many_bindings_stays_linear(build: Callable[[int], str], work_steps: WorkSteps) -> None:
