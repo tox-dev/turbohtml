@@ -2692,6 +2692,21 @@ def test_computed_style_bounds_nth_child_sibling_walks() -> None:
         computed_style(document.select("p")[-1])
 
 
+@pytest.mark.parametrize(
+    ("rule_count", "order"),
+    [
+        pytest.param(7771, (-2, -1), id="later-candidate"),
+        pytest.param(7769, (-1, -2), id="earlier-candidate"),
+    ],
+)
+def test_computed_style_bounds_nth_child_memoized_sibling_walks(rule_count: int, order: tuple[int, int]) -> None:
+    rules = "p:nth-child(n of .z){color:red}" * rule_count
+    nodes = parse(f"<style>{rules}</style>{'<p class=z></p>' * 9999}<!--x--><p class=z></p>").select("p")
+    assert computed_style(nodes[order[0]])["color"] == "red"
+    with pytest.raises(ValueError, match="nth-child style rules exceed the work allowance"):
+        computed_style(nodes[order[1]])
+
+
 def test_computed_style_reuses_lang_range_result(work_steps: WorkSteps) -> None:
     rules = f":lang({','.join(['*-z'] * 400)}){{}}"
     lang = f"<div lang=en{'-b1' * 500}>"
