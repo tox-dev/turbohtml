@@ -2696,6 +2696,24 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     assert peak < limit << 20
 
 
+@pytest.mark.parametrize(
+    ("markup", "argument", "count"),
+    [
+        ("<p>" * 4000, "//*", 1100),
+        ("<p>" + "x" * 100000, "string(/)", 200),
+    ],
+)
+def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: str, count: int) -> None:
+    expression = "concat(" + ",".join([argument] * count) + ")"
+    with pytest.raises(ValueError, match="64 MiB"):
+        turbohtml.parse(markup).xpath(expression)
+
+
+def test_xpath_concat_many_short_arguments() -> None:
+    expression = "concat(" + ",".join(["'x'"] * 15000) + ")"
+    assert len(turbohtml.parse("").xpath(expression)) == 15000
+
+
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
     assert parse_xml("<r/>").xpath("matches($text, 'a')", text="a" * 22_000_000) is True
 
@@ -2950,16 +2968,16 @@ def test_growth_past_the_allowance_raises(markup: str, expression: str) -> None:
             16_700_000.0,
             id="exslt-regex",
         ),
-        pytest.param(
-            "",
-            f"string-length(concat({', '.join([_PADDING] * 169)}))",
-            16_731_000.0,
-            id="padding",
-        ),
     ],
 )
 def test_growth_within_the_allowance(markup: str, expression: str, expected: float) -> None:
     assert parse_xml(f"<r>{markup}</r>").xpath(expression) == expected
+
+
+def test_concat_counts_copied_padding_against_growth_allowance() -> None:
+    expression = f"string-length(concat({', '.join([_PADDING] * 169)}))"
+    with pytest.raises(ValueError, match="64 MiB"):
+        parse_xml("<r/>").xpath(expression)
 
 
 @pytest.mark.parametrize(

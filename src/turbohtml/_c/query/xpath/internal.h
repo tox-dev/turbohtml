@@ -286,6 +286,9 @@ static inline int xp_before_python(xp_ctx *ctx) {
 
 /* The evaluation's regex cache slot, or NULL with MemoryError set. */
 struct xr_cache *xp_regex_cache(xp_ctx *ctx);
+Py_ssize_t xp_gather_spent(xp_ctx *ctx);
+int xp_gather_add(xp_ctx *ctx, Py_ssize_t length);
+void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent);
 
 #ifdef TH_OPERATION_LIMIT
 /* Fuzz builds pass -DTH_OPERATION_LIMIT so a super-linear expression stops with a ValueError instead of a timeout that

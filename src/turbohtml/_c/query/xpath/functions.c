@@ -439,7 +439,7 @@ static int substring(struct th_tree *tree, xp_result *args, int argc, xp_result 
 
 /* concat(s, s, s*): the string-values of every argument joined. Variadic (two or more
    arguments), so the per-argument strings are held in a heap array sized to the call. */
-static int concat(struct th_tree *tree, xp_result *args, int argc, xp_result *out) {
+static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     Py_UCS4 **parts = PyMem_Calloc((size_t)argc, sizeof(Py_UCS4 *));
     Py_ssize_t *lens = PyMem_Calloc((size_t)argc, sizeof(Py_ssize_t));
     if (parts == NULL || lens == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -450,11 +450,15 @@ static int concat(struct th_tree *tree, xp_result *args, int argc, xp_result *ou
     int rc = 0;
     Py_ssize_t total = 0;
     for (int index = 0; index < argc; index++) {
-        parts[index] = to_string(tree, &args[index], &lens[index]);
+        parts[index] = to_string(ctx->tree, &args[index], &lens[index]);
         if (parts[index] == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
             rc = -1;                /* GCOVR_EXCL_LINE */
         } /* GCOVR_EXCL_LINE */
         total += lens[index];
+    }
+    if (rc == 0 && total > 0) {
+        xr_cache *cache = xp_regex_cache(ctx);
+        rc = cache == NULL ? -1 : xr_charge_growth(cache, total, 1);
     }
     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         Py_UCS4 *buf = PyMem_Malloc((size_t)total * sizeof(Py_UCS4));
@@ -949,7 +953,6 @@ typedef struct {
     Py_ssize_t reach;       /* how far past top's subtree to look for the next member before comparing positions */
     Py_ssize_t settled;     /* once the set is ranked, the index of its first member out of place; 0 before */
     int unordered;          /* a member came before the one ahead of it, so the walk cannot tell what the rest repeat */
-    Py_ssize_t repeated;    /* characters the members inside one another have repeated so far */
     Py_ssize_t next;        /* the index of the first member the walk has not read */
     const xp_nodeset *kept; /* the members whose text the caller kept, when it keeps only some */
     Py_ssize_t kept_at;     /* how many of the kept members the walk has read */
@@ -1070,14 +1073,16 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
             }
             PyMem_Free(text);
         }
-        if (each > XP_GATHER_ALLOWANCE - seen->repeated) {
+        if (each > XP_GATHER_ALLOWANCE - xp_gather_spent(ctx)) {
             PyErr_Format(PyExc_ValueError,
                          "xpath: node-set members inside one another repeat more than %zd characters (10 MiB) of text; "
                          "select nodes that do not contain one another",
                          XP_GATHER_ALLOWANCE);
             return -1;
         }
-        seen->repeated += each;
+        if (xp_gather_add(ctx, each) < 0) {
+            return -1;
+        }
     }
     return 0;
 }
@@ -2451,12 +2456,19 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         xp_live_enter(ctx, &frame);
     }
     int filled = 0;
+    Py_ssize_t gather_mark = xp_gather_spent(ctx);
+    xr_cache *held_cache = NULL;
+    Py_ssize_t held = 0;
     int condition = func_is(fn, "not") || func_is(fn, "boolean"); /* the argument is only read by to_boolean() */
     for (int32_t arg_node = fn->first; arg_node >= 0; arg_node = prog->nodes[arg_node].next) {
         int arg_rc = condition ? eval_held(prog, arg_node, ctx, &args[filled], 1)
                                : eval_held(prog, arg_node, ctx, &args[filled], 0);
         if (arg_rc < 0) {
             xp_live_leave(ctx, &frame);
+            xp_gather_restore(ctx, gather_mark);
+            if (held_cache != NULL) {
+                held_cache->held -= held;
+            }
             for (int cleanup_index = 0; cleanup_index < filled; cleanup_index++) {
                 xp_result_free(&args[cleanup_index]);
             }
@@ -2464,6 +2476,30 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
                 PyMem_Free(args);
             }
             return arg_rc;
+        }
+        Py_ssize_t footprint = args[filled].kind == XP_NODESET
+                                   ? args[filled].nodes.len * (Py_ssize_t)(sizeof(xp_item) / sizeof(Py_UCS4))
+                                   : (args[filled].kind == XP_STRING ? args[filled].string_len : 0);
+        if (filled > 0 && footprint > 0) {
+            if (held_cache == NULL) {
+                held_cache = xp_regex_cache(ctx);
+            }
+            if (held_cache == NULL || xr_charge_held(held_cache, footprint) < 0) {
+                xp_result_free(&args[filled]);
+                xp_live_leave(ctx, &frame);
+                xp_gather_restore(ctx, gather_mark);
+                for (int cleanup_index = 0; cleanup_index < filled; cleanup_index++) {
+                    xp_result_free(&args[cleanup_index]);
+                }
+                if (held_cache != NULL) {
+                    held_cache->held -= held;
+                }
+                if (argc > 3) {
+                    PyMem_Free(args);
+                }
+                return -1;
+            }
+            held += footprint;
         }
         filled++;
         if (ctx->live != NULL) {
@@ -2623,7 +2659,7 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
     } else if (func_is(fn, "date:leap-year")) {
         rc = date_leap_year(ctx->tree, &args[0], out);
     } else if (func_is(fn, "concat")) {
-        rc = concat(ctx->tree, args, argc, out);
+        rc = concat(ctx, args, argc, out);
     } else if (func_is(fn, "starts-with") || func_is(fn, "contains")) {
         Py_ssize_t hl;
         Py_ssize_t nl;
@@ -2713,6 +2749,10 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         rc = raise_unknown_function(fn);
     }
     xp_live_leave(ctx, &frame);
+    xp_gather_restore(ctx, gather_mark);
+    if (held_cache != NULL) {
+        held_cache->held -= held;
+    }
     for (int cleanup_index = 0; cleanup_index < argc; cleanup_index++) {
         xp_result_free(&args[cleanup_index]);
     }
