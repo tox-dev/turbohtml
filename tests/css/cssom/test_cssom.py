@@ -2671,3 +2671,22 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     assert [computed_style(node)["color"] for node in nodes] == [
         "red" if any(node.matches(rule) for rule in rules) else "blue" for node in nodes
     ]
+
+
+def test_computed_style_reuses_lang_range_result(work_steps: WorkSteps) -> None:
+    rules = f":lang({','.join(['*-z'] * 400)}){{}}"
+    lang = f"<div lang=en{'-b1' * 500}>"
+    nested = "<div>" * 100
+    inside = parse(f"<style>{rules}</style>{lang}{nested}<p>").select_one("p")
+    outside = parse(f"<style>{rules}</style>{nested}{lang}<p>").select_one("p")
+    work_steps.assert_within(lambda: computed_style(inside), lambda: computed_style(outside), factor=3)
+
+
+def test_computed_style_reuses_empty_result(work_steps: WorkSteps) -> None:
+    rules = ":empty *{}" * 200
+    comments = "<!>" * 1000
+    nested = "<div>" * 100
+    before = parse(f"<style>{rules}</style><div>{comments}{nested}<p></div>").select_one("p")
+    after = parse(f"<style>{rules}</style><div>{nested}<p>{comments}</div>").select_one("p")
+    work_steps.assert_within(lambda: computed_style(before), lambda: computed_style(after), factor=3)
+

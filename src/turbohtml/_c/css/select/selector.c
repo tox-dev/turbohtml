@@ -2294,6 +2294,7 @@ static int sel_nth_matches(int a, int b, int index) {
    whitespace-only elements; Level 4 changed that, so `<p> </p>` now matches. */
 static int sel_is_empty(const th_node *node, th_tree *tree) {
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
+        TH_WORK_STEP();
         if (child->type == TH_NODE_ELEMENT) {
             return 0;
         }
@@ -2642,23 +2643,33 @@ static SEL_LANG_ATTR_INLINE const th_node_attr *sel_lang_attr(th_tree *tree, th_
 /* :lang(): the element's language is the one the nearest self-or-ancestor element
    declares; it matches when any comma-separated range in the argument matches. With
    none, or an empty one, the language is not tagged and only a quoted empty range matches. */
-static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple) {
+static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
+static void sel_memo_store(sel_memo *memo, const void *key, const void *node, uint32_t seq, int result);
+
+static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple, sel_memo *memo) {
     const Py_UCS4 *tag = NULL;
     Py_ssize_t tag_len = 0;
+    th_node *declaration = NULL;
     for (th_node *ancestor = node; ancestor != NULL && ancestor->type == TH_NODE_ELEMENT; ancestor = ancestor->parent) {
         TH_WORK_STEP();
         const th_node_attr *attr = sel_lang_attr(tree, ancestor, simple->attr_atom);
         if (attr != NULL) {
             tag = attr->value;
             tag_len = attr->value_len;
+            declaration = ancestor;
             break;
         }
     }
     if (tag_len == 0) {
         return simple->nth_a;
     }
+    int cached;
+    if (memo != NULL && sel_memo_get(memo, simple, declaration, &cached)) {
+        return cached;
+    }
     Py_ssize_t cursor = 0;
     while (cursor < simple->value_len) {
+        TH_WORK_STEP();
         Py_ssize_t start = cursor;
         while (cursor < simple->value_len && simple->value[cursor] != ',') {
             cursor++;
@@ -2679,8 +2690,14 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
             end--;
         }
         if (sel_lang_range_matches(tag, tag_len, simple->value + start, end - start)) {
+            if (memo != NULL) {
+                sel_memo_store(memo, simple, declaration, declaration->seq, 1);
+            }
             return 1;
         }
+    }
+    if (memo != NULL) {
+        sel_memo_store(memo, simple, declaration, declaration->seq, 0);
     }
     return 0;
 }
@@ -2893,6 +2910,15 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
            is no root */
         return node->parent != NULL && node->parent->type != TH_NODE_ELEMENT;
     case PSEUDO_EMPTY:
+        if (ctx->value_memo != NULL) {
+            int cached;
+            if (sel_memo_get(ctx->value_memo, simple, node, &cached)) {
+                return cached;
+            }
+            int empty = sel_is_empty(node, ctx->tree);
+            sel_memo_store(ctx->value_memo, simple, node, node->seq, empty);
+            return empty;
+        }
         return sel_is_empty(node, ctx->tree);
     case PSEUDO_FIRST_CHILD:
         return sel_no_sibling(node, 0, 0);
@@ -2949,7 +2975,7 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
     case PSEUDO_DEFAULT:
         return sel_is_default(node, ctx->default_memo);
     case PSEUDO_LANG:
-        return sel_matches_lang(ctx->tree, node, simple);
+        return sel_matches_lang(ctx->tree, node, simple, ctx->value_memo);
     case PSEUDO_DIR:
         return sel_direction(node, ctx) == simple->nth_a;
     /* :link/:any-link: an a or area carrying an href (HTML "the :link/:any-link") */
