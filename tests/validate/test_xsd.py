@@ -4907,7 +4907,7 @@ _NESTED_TOO_DEEP: Final[str] = "simple type nests xs:list and xs:union definitio
         pytest.param(_union_chain(101, reverse=True), _NESTED_TOO_DEEP, id="chain-of-101-measured-from-its-end"),
         pytest.param(
             _union_ladder(9),
-            "simple type tries a value against more than 1000 union member types",
+            "simple type tries a value against more than 1000 union member checks",
             id="ladder-of-1024",
         ),
     ],
@@ -6441,3 +6441,17 @@ def test_xsd_type_prefixes_below_many_attributes_validate_linearly(work_steps: W
         return partial(schema.validate, parse_xml(f"<r>{item * count}</r>"))
 
     work_steps.assert_linear(build, (70, 280))
+
+
+@pytest.mark.parametrize(("members", "count"), [("base", 501), ("derived", 251), ("items", 501), ("wrapped", 501)])
+def test_union_charges_member_checks(facet_schema: Callable[[str], XMLSchema], members: str, count: int) -> None:
+    facets = '<xs:enumeration value="a"/><xs:pattern value="a"/>'
+    declarations = (
+        f'<xs:simpleType name="base"><xs:restriction base="xs:string">{facets}</xs:restriction></xs:simpleType>'
+        f'<xs:simpleType name="derived"><xs:restriction base="base">{facets}</xs:restriction></xs:simpleType>'
+        '<xs:simpleType name="items"><xs:list itemType="xs:string"/></xs:simpleType>'
+        '<xs:simpleType name="wrapped"><xs:union memberTypes="xs:string"/></xs:simpleType>'
+    )
+    names = " ".join([members] * count)
+    with pytest.raises(ValueError, match="more than 1000 union member checks"):
+        facet_schema(f'{declarations}<xs:simpleType name="u"><xs:union memberTypes="{names}"/></xs:simpleType>')
