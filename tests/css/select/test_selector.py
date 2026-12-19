@@ -3079,4 +3079,3 @@ def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
 def test_query_closest_has_returns_shared_ancestor() -> None:
     document = parse("<div id=outer><p></p><p></p></div>")
     assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
-
