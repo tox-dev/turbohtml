@@ -7940,6 +7940,13 @@ def test_copy_of_repeated_namespaces_has_allowance() -> None:
         sheet(source)
 
 
+def test_copy_of_few_namespaces_preserves_declarations() -> None:
+    body = '<xsl:template match="/"><out><xsl:copy-of select="/r/item"/></out></xsl:template>'
+    assert _run('<r xmlns:p="urn:p"><item/><item/></r>', body, method="xml") == (
+        '<out><item xmlns:p="urn:p"/><item xmlns:p="urn:p"/></out>'
+    )
+
+
 def test_transform_cdata_conversion_reaches_deep_descendants() -> None:
     source = parse_xml(_nested_xml("<leaf>bottom</leaf>"))
     stylesheet = parse_xml(
