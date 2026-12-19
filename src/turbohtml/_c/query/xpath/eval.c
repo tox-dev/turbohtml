@@ -2342,7 +2342,7 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
     PyMem_Free(skeleton.index.entries);
     if (rc == 0) {
         xp_caches *owner = caches_get(caches);
-        if (owner != NULL) {
+        if (owner != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             owner->rank_unlinks = th_tree_unlinks();
             for (Py_ssize_t index = 0; index < len; index++) {
                 struct th_node *node = items[index].item.node;
@@ -2362,13 +2362,13 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
                 for (node = root; node != NULL; node = preorder_next(node, root)) {
                     TH_WORK_STEP();
                     if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||
-                        rank_map_insert(&owner->rank_roots, node, root_index) < 0) {
-                        xp_order_forget(owner);
-                        break;
+                        rank_map_insert(&owner->rank_roots, node, root_index) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                        xp_order_forget(owner);                                      /* GCOVR_EXCL_LINE */
+                        break;                                                       /* GCOVR_EXCL_LINE */
                     }
                 }
-                if (node != NULL) {
-                    break;
+                if (node != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    break;          /* GCOVR_EXCL_LINE */
                 }
             }
         }
@@ -2878,8 +2878,8 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
             if (!prog->nodes[pr].positional && !prog->has_python_calls && ctx->extension == NULL &&
                 ctx->before_python == NULL && ctx->name_test == NULL) {
                 verdict = predicate_verdict(ctx, expr, set->items[index]);
-                if (verdict == NULL) {
-                    return -1;
+                if (verdict == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;         /* GCOVR_EXCL_LINE */
                 }
             }
             int keep;

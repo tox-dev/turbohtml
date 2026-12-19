@@ -1425,6 +1425,17 @@ def test_transform_namespace_copy_at_output_root_drops_attribute() -> None:
     assert _run("<a/>", body) == "done"
 
 
+def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
+    source = (
+        f'<r xmlns:p="urn:a" p:name="outer"><n xmlns:p="urn:b">{"<n>" * 200}<i p:name="inner"/>{"</n>" * 200}</n></r>'
+    )
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@q:name">matched</xsl:template><xsl:template match="@*"/>'
+    )
+    assert Transform(_sheet(body, declare='xmlns:q="urn:b"'))(parse_xml(source)) == "matched"
+
+
 def test_transform_namespace_axis_number_counts_namespace() -> None:
     body = '<xsl:template match="/"><xsl:for-each select="//a/namespace::*"><xsl:number/></xsl:for-each></xsl:template>'
     assert _run("<a/>", body) == "1"

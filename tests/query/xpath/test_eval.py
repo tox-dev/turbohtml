@@ -2955,6 +2955,15 @@ def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -
     work_steps.assert_within(partial(deep.xpath, expression), partial(flat.xpath, expression), factor=3)
 
 
+def test_repeated_union_ranks_the_same_nodes_within_one_evaluation() -> None:
+    document = parse_xml(f"<r>{'<c/>' * 100}</r>")
+    children = document.xpath("//c")
+    assert (
+        document.xpath("count($odd | $even) + count($odd | $even)", odd=children[::2][::-1], even=children[1::2][::-1])
+        == 200
+    )
+
+
 @pytest.mark.parametrize(
     ("build", "expression"),
     [
