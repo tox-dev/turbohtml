@@ -528,10 +528,38 @@ int th_clone_seen_add(struct th_clone_seen **seen_slot, uint32_t values_seq) {
     return 1;
 }
 
-/* Whether a clone whose attributes cost cost characters writes all of them, charged as ser_clone_settle charges them.
-   The first clone an output meets for a value set writes them free: the tree holds that set once, so the cost stays
-   linear in the tree's own memory. A later clone of the same set fits while the allowance and the output fund it, less
-   the clone attributes already written, which count once as output and once as spent. */
+/* A parser rebuilds selectedcontent from its option. Leave an over-budget copy empty to avoid
+   dropping attributes such as a script type after writing the start of the copy. */
+int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target) {
+    const struct th_clone_seen *seen = out->clone_seen;
+    if (seen == NULL || out->failed) { /* GCOVR_EXCL_BR_LINE: only an allocation failure sets failed */
+        return 0;
+    }
+    Py_ssize_t remaining = TH_CLONE_ALLOWANCE + out->clone_credit + out->len;
+    for (th_node *node = target->first_child; node != NULL; node = preorder_next(node, target)) {
+        TH_WORK_STEP();
+        if (node->type != TH_NODE_ELEMENT || !(node->tag_flags & TH_ELEM_IMPLIED) || !node->attr_count) {
+            continue;
+        }
+        Py_ssize_t cost = ser_clone_attrs_cost(tree, node);
+        uint64_t key = (uint64_t)th_node_values_seq(node) + 1;
+        if (cost > remaining && seen->slots[th_clone_seen_slot(seen->slots, seen->cap, key)] == key) {
+            return 1;
+        }
+        remaining -= cost + 4 * node->attr_count;
+        /* Bound earlier attributes after escaping. Stop scanning as soon as no later repeat can fit. */
+        for (Py_ssize_t index = 0; index < node->attr_count && remaining > 0; index++) {
+            const th_node_attr *attr = &node->attrs[index];
+            for (Py_ssize_t pos = 0; pos < attr->value_len && remaining > 0; pos++) {
+                Py_UCS4 ch = attr->value[pos];
+                if (sbuf_named_special(ch) || ch == '\n' || ch == '\t') {
+                    remaining -= ch < 128 ? 5 : (Py_ssize_t)strlen(th_entity_name(ch)) + 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
 
 void th_clone_seen_free(struct th_clone_seen *seen) {
     if (seen != NULL) {
@@ -966,6 +994,11 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             break;
         }
         ser_open_tag(out, tree, node, opts);
+        if (node->option_copy && ser_option_refused(out, tree, node)) {
+            sbuf_putc(out, '>');
+            ser_close_tag(out, node);
+            break;
+        }
         if (opts->xml) {
             /* XML syntax: every empty element self-closes, no void/raw-text special
                casing, so a childless element ends the tag and a parent descends. A
@@ -1624,7 +1657,7 @@ static th_node *serialize_pretty_step(sbuf *out, th_tree *tree, th_node *node, t
         }
         return pretty_first_item(tree, node->first_child);
     } else if (node->type != TH_NODE_ELEMENT || (node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) ||
-               is_rawtext_element(node, tree->scripting) ||
+               node->option_copy || is_rawtext_element(node, tree->scripting) ||
                pretty_layout(out, tree, node, opts->policy) == PRETTY_INLINE ||
                (opts->out->xml && ser_xml_left_out(out, tree, node, opts->out))) {
         /* a leaf, a raw-text or whitespace-significant element, inline content, or an element

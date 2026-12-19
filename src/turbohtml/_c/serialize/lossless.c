@@ -239,7 +239,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
             descend = lossless_put_rawtext_element(out, tree, node, loc, walk);
             break;
         }
-        if (node->first_child != NULL) {
+        if (node->first_child != NULL && !(node->option_copy && ser_option_refused(out, tree, node))) {
             walk->formatting += lossless_formatting_blocks(tree, node);
             descend = node->first_child;
         } else {

@@ -1716,6 +1716,8 @@ static inline Py_ssize_t ser_clone_attrs_cost(th_tree *tree, const th_node *node
     return cost;
 }
 
+int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target);
+
 /* Whether the XML output leaves an attribute out: a name XML cannot hold, a namespace binding that would not reparse,
    or a name whose prefix nothing binds. */
 static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const char *name, Py_ssize_t name_len,

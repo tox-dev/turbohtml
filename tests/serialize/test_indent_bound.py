@@ -9,7 +9,7 @@ import pytest
 from markdown_it import MarkdownIt
 
 from turbohtml import Canonical, Html, Indent, Markdown, Minify, PlainText, parse, parse_xml
-from turbohtml.clean import OnDisallowed, Policy, minify, sanitize
+from turbohtml.clean import OnDisallowed, Policy, linkify, minify, sanitize
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -623,3 +623,50 @@ def _pretty_inferred_siblings(size: int) -> Callable[[], str]:
         parse(f"<main>{'<x-card><p>x</p></x-card>' * size}</main>").serialize,
         Html(layout=Indent(default_block=True)),
     )
+
+
+@pytest.mark.parametrize("write", _DOCUMENT_WRITERS.values(), ids=_DOCUMENT_WRITERS.keys())
+def test_refused_selectedcontent_copy_never_loses_script_type(write: Callable[[Document], str]) -> None:
+    page = (
+        "<select><button><selectedcontent></selectedcontent><selectedcontent></selectedcontent></button>"
+        f'<option><script type="text/plain" data-padding="{"A" * 500}">data</script></option></select>'
+    )
+    output = write(parse(page))
+    assert output.count("text/plain") == 2
+    assert "<script>" not in output
+
+
+@pytest.mark.parametrize("write", [pytest.param(minify, id="minify"), pytest.param(linkify, id="linkify")])
+def test_selectedcontent_rebuilds_omitted_copy(write: Callable[[str], str]) -> None:
+    page = (
+        "<select><button><selectedcontent></selectedcontent><selectedcontent></selectedcontent></button>"
+        f'<option><span title="A&amp;Bé">x</span><script type="text/plain" data-padding="{"A" * 200}">data</script>'
+        "</option></select>"
+    )
+    output = write(page)
+    assert "<script>" not in output
+    assert parse(output).serialize() == parse(page).serialize()
+
+
+def test_short_selectedcontent_copies_keep_attributes() -> None:
+    option = '<span title="A&amp;Bé\t\n">x</span><span id="b">y</span>'
+    page = f"<select><button>{'<selectedcontent></selectedcontent>' * 2}</button><option>{option}</option></select>"
+    assert parse(page).serialize().count(option) == 3
+
+
+def test_pretty_print_selectedcontent_as_root() -> None:
+    document = parse("<select><selectedcontent></selectedcontent><option><span title=x>yes</span></option></select>")
+    selected = document.select("selectedcontent")[0]
+    assert selected.serialize(Html(layout=Indent())) == '<selectedcontent><span title="x">yes</span></selectedcontent>'
+
+
+def test_selectedcontent_edited_after_copy_keeps_new_children() -> None:
+    document = parse("<select><selectedcontent></selectedcontent><option><b>Hi</b></option></select>")
+    document.select("selectedcontent")[0].append(parse("<p>added</p>").select("p")[0])
+    assert "<selectedcontent><b>Hi</b><p>added</p></selectedcontent>" in document.serialize()
+
+
+def test_selectedcontent_budget_includes_escaped_whitespace() -> None:
+    option = f'<span title="{"&amp;" * 58}&#9;&#10;">x</span><span id="b">y</span>'
+    page = f"<select><button>{'<selectedcontent></selectedcontent>' * 2}</button><option>{option}</option></select>"
+    assert parse(page).serialize().count('id="b"') == 2
