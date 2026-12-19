@@ -796,6 +796,18 @@ def test_slot_reads_across_a_shadow_tree_stay_linear(read: Callable[[Element], o
     work_steps.assert_linear(read_each_paragraph, (500, 2000))
 
 
+def test_nested_fallback_slots_do_not_rebuild_index_per_paragraph(work_steps: WorkSteps) -> None:
+    def read_each_paragraph(count: int) -> Callable[[], object]:
+        host = Element("div")
+        host.append(Element("span", {"slot": "unused"}))
+        root = host.attach_shadow()
+        root.set_inner_html("<p><slot><slot></slot></slot></p>" * count)
+        paragraphs = root.select("p")
+        return lambda: [paragraph.flattened_children for paragraph in paragraphs]
+
+    work_steps.assert_linear(read_each_paragraph, (200, 800))
+
+
 def test_slot_names_that_collide_stay_linear(work_steps: WorkSteps) -> None:
     def read_every_child(count: int) -> Callable[[], object]:
         names: Final[list[str]] = _colliding_names(count)
