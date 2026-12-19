@@ -1584,10 +1584,13 @@ def test_microdata_caches_alternating_itemref_values(work_steps: WorkSteps) -> N
 
 
 def test_rdfa_limits_expanded_type_records() -> None:
-    names = " ".join(f"n{index}" for index in range(5000))
-    markup = f'<p><b vocab="https://example.org/" typeof="{names}">' + "<p>x" * 450
+    vocab = "https://example.org/" + "x" * 200 + "/"
+    names = " ".join(f"n{index}" for index in range(500))
+    markup = "".join(f'<div vocab="{vocab}" typeof="{names} n{index}"></div>' for index in range(40))
+    document = parse(markup)
+    assert len(document.select("[typeof]")) == 40
     with pytest.raises(MemoryError, match="allowance"):
-        parse(markup).rdfa()
+        document.rdfa()
 
 
 def _long_itemref(size: int) -> str:
@@ -1658,7 +1661,7 @@ def test_the_public_json_matches_the_shaping() -> None:
         pytest.param("", False, id="empty"),
     ],
 )
-def test_only_a_node_object_survives_json_ld(block: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_only_a_node_object_survives_json_ld(block: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     found = turbohtml.parse(f'<script type="application/ld+json">{block}</script>').json_ld()
     assert bool(found) is kept
 
