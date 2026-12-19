@@ -499,3 +499,14 @@ def test_incremental_parser_round_trip_is_byte_identical(chunks: list[str]) -> N
     for chunk in chunks:
         parser.feed(chunk)
     assert parser.close().to_source() == "".join(chunks).replace("\r\n", "\n")
+
+
+def test_source_keeps_paragraph_end_after_doctype_removal() -> None:
+    document = parse("<!DOCTYPE html><p>one<table></table>two", source_locations=True)
+    document.children[0].decompose()
+    assert parse(document.to_source()).serialize() == document.serialize()
+
+
+def test_source_keeps_paragraph_end_in_subtree_without_doctype() -> None:
+    document = parse("<!DOCTYPE html><div><p>one<table></table>two</div>", source_locations=True)
+    assert document.select("div")[0].to_source() == "<div><p>one</p><table></table>two</div>"
