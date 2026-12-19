@@ -1386,6 +1386,9 @@ static int apply_document_step(xp_nodeset *out, const xn *step, const step_match
                     return -1;                                          /* GCOVR_EXCL_LINE */
                 }
             }
+            if (match->first && out->len > 0) {
+                return 0;
+            }
             reverse_items(out, from); /* into document order, which sort_unique keeps without sorting */
             if (left > 0 || seen->count > 0) {
                 if (drop_repeats(out, from, seen) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */

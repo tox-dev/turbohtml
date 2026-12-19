@@ -4710,6 +4710,18 @@ def test_xpath_first_step_existence(expression: str, *, expected: bool) -> None:
     assert root.xpath(expression) is expected
 
 
+def test_xpath_multi_context_preceding_existence_returns() -> None:
+    code = (
+        "import turbohtml\n"
+        "root = turbohtml.parse_xml('<main><i/><i/><i/></main>')\n"
+        "assert root.xpath('boolean($nodes/preceding::i)', nodes=root.select('i')) is True\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv, no shell
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=15, check=False
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("predicate", ["1", "last()", "0", "1.5"])
 @pytest.mark.parametrize("smart", [pytest.param(False, id="plain"), pytest.param(True, id="smart")])
 def test_xpath_positional_attribute_snapshot(predicate: str, *, smart: bool) -> None:
