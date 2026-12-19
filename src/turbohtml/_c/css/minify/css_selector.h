@@ -213,8 +213,8 @@ static void css_minify_selector(token_vec *vec, Py_ssize_t start, Py_ssize_t end
             }
         } else if (comment_gap && out->len > base &&
                    (css_would_merge_after(vec->escapes, out->data, out->len, last_is_ident, token->text,
-                                                         token->text_len) ||
-                                   css_selector_spells_comment_delim(vec, index, end, out))) {
+                                          token->text_len) ||
+                    css_selector_spells_comment_delim(vec, index, end, out))) {
             /* whitespace here would be a descendant combinator, so only an empty comment keeps the tokens apart */
             cbuf_puts(out, "/**/");
         }
