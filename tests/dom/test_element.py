@@ -2949,6 +2949,51 @@ def radio_scope_document() -> Document:
     )
 
 
+@pytest.mark.parametrize("group_size", [2, 4000])
+def test_radio_group_assignments_stay_linear(group_size: int, work_steps: WorkSteps) -> None:
+    def select_all(size: int) -> Callable[[], None]:
+        fields = "".join(f"<input type=radio name=q{index // group_size} form=f>" for index in range(size))
+        radios = parse(f"<form id=f></form>{fields}").select("input")
+
+        def check() -> None:
+            for radio in radios:
+                radio.checked = True
+            assert [index for index, radio in enumerate(radios) if radio.checked] == list(
+                range(min(size, group_size) - 1, size, group_size)
+            )
+
+        return check
+
+    work_steps.assert_linear(select_all, (1000, 4000))
+
+
+def test_radio_group_rebuilds_after_edits(radio_scope_document: Document) -> None:
+    first, second, outside = radio_scope_document.select("input")
+    second.checked = True
+    first.attrs["name"] = "other"
+    first.checked = True
+    assert second.checked is True
+    second.attrs["name"] = "other"
+    second.checked = True
+    assert first.checked is False
+    first.attrs["type"] = "checkbox"
+    first.checked = True
+    second.checked = True
+    assert first.checked is True
+    form = radio_scope_document.select("form")[0]
+    form.attrs["id"] = "f"
+    outside.attrs["name"] = "other"
+    outside.attrs["form"] = "f"
+    outside.checked = True
+    assert second.checked is False
+    form.attrs["id"] = "renamed"
+    second.checked = True
+    assert outside.checked is True
+    form.append(Element("input", {"type": "radio", "name": "other", "checked": ""}))
+    second.checked = True
+    assert [node.checked for node in form.select("input")] == [True, True, False]
+
+
 def test_radio_group_index_keeps_unedited_scope(radio_scope_document: Document) -> None:
     form: Final[Element] = radio_scope_document.select("form")[0]
     _first, selected, outside = radio_scope_document.select("input")
