@@ -1240,13 +1240,14 @@ static int dt_decimal_bound(const Py_UCS4 *bound, Py_ssize_t bound_len, dt_decim
     return 1;
 }
 
-/* How `value`, which has passed dt_check_lexical for the dt_is_ordered type `id`, stands to a range facet's bound:
+/* How a value of an ordered type stands to a range facet bound, checking both operands because a union member
+   can accept a string that does not belong to the type from which the bound was inherited.
    -1 below, 0 equal, 1 above. 2 says that the type's order relation does not place the two -- a month against a
    count of days, a value with a timezone within fourteen hours of one without (XSD 1.0 part 2 sections 3.2.6.2 and
    3.2.7.4) -- or that the bound is no value of the type, and then no range facet holds. */
 static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 *bound, Py_ssize_t bound_len) {
     dt_trim_bound(&bound, &bound_len);
-    if (!dt_check_lexical(id, bound, bound_len)) {
+    if (!dt_check_lexical(id, value, len) || !dt_check_lexical(id, bound, bound_len)) {
         return 2;
     }
     if (id == DT_DURATION) {
