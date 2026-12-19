@@ -13,6 +13,7 @@ typedef struct {
     PyObject *urljoin;
     PyObject *active; /* resolved paths of the documents being loaded, outermost first, for the 4.6/4.7 loop check */
     PyObject *bases;  /* node address to (parent base URI, base URI), for each xml:base rng_base_uri has joined */
+    Py_ssize_t unicode_base_chars;
 } rng_loader;
 
 typedef struct {
@@ -56,6 +57,7 @@ static int rng_collect_references(th_schema *schema, th_node *root, rng_nodes *o
    as the schema (a long query, or empty path segments that urljoin keeps) makes the references quadratic in the schema.
    File URIs are far shorter. */
 #define RNG_BASE_URI_LIMIT 8192
+#define RNG_UNICODE_BASE_LIMIT (1 << 18)
 
 /* `parent_uri` with the xml:base of `node` applied, or NULL with an exception set. Consumes the reference to
    parent_uri. loader->bases keeps each join beside the parent URI it was made onto, so the references below one
@@ -72,6 +74,16 @@ static PyObject *rng_join_base(rng_loader *loader, th_node *node, const th_node_
     if (known != NULL && PyTuple_GET_ITEM(known, 0) == parent_uri) {
         joined = Py_NewRef(PyTuple_GET_ITEM(known, 1));
     } else if (!PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: an int key lookup cannot raise */
+        /* urljoin normalizes the authority of every non-ASCII base again, even when only the path changes. */
+        if (!PyUnicode_IS_ASCII(parent_uri)) {
+            loader->unicode_base_chars += PyUnicode_GET_LENGTH(parent_uri);
+            if (loader->unicode_base_chars > RNG_UNICODE_BASE_LIMIT) {
+                Py_DECREF(key);
+                Py_DECREF(parent_uri);
+                PyErr_SetString(PyExc_ValueError, "RELAX NG xml:base normalization limit exceeded");
+                return NULL;
+            }
+        }
         PyObject *value = rng_str(base->value, base->value_len);
         if (value != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             joined = PyObject_CallFunctionObjArgs(loader->urljoin, parent_uri, value, NULL);
