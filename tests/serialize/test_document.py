@@ -3547,3 +3547,19 @@ def _render(options: Html | PlainText | Canonical) -> str | bytes:
 def test_render_options_reject_subclass_extra_fields(options: Html | PlainText | Canonical) -> None:
     with pytest.raises(AttributeError, match="has no attribute 'extra'"):
         _render(options)
+
+
+def test_serialize_iter_stops_after_text_edit() -> None:
+    document = parse(f"<p>{'x' * 9000}</p>trailing")
+    text = document.select("body")[0].children[-1]
+    assert isinstance(text, Text)
+    stream = document.serialize_iter(Html(layout=Indent(2)))
+    next(stream)
+    text.data = " " * len(text.data)
+    with pytest.raises(RuntimeError, match=_ITER_CHANGED):
+        next(stream)
+
+
+def test_indent_trims_inline_run_with_empty_text_and_cdata() -> None:
+    node = Element("div", children=[Text(" a"), Text(""), CData("b"), Text("c ")])
+    assert node.serialize(Html(layout=Indent())) == "<div>a<![CDATA[b]]>c</div>"

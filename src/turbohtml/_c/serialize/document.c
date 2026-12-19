@@ -1561,10 +1561,10 @@ static th_node *pretty_emit_run(sbuf *out, th_tree *tree, th_node *start, const 
             }
             Py_ssize_t begin = 0;
             Py_ssize_t end = node->text_len;
-            while (node == start && is_space(text[begin])) {
+            while (begin < end && node == start && is_space(text[begin])) {
                 begin++;
             }
-            while (node == visible && is_space(text[end - 1])) {
+            while (end > begin && node == visible && is_space(text[end - 1])) {
                 end--;
             }
             if (opts->xml) {
