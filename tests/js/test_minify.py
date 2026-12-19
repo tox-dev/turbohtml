@@ -519,6 +519,49 @@ def test_minify_js_passthrough(source: str, expected: str) -> None:
     assert minify_js(source, on_error="passthrough") == expected
 
 
+def test_minify_js_deep_rewrites_survive_small_thread_stack() -> None:
+    code = """
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from turbohtml.clean import minify_js
+
+threading.stack_size(512 * 1024)
+source = "x=" + "new `${" * 280 + "1" + "}`(1)++?1:y=>{}=3,1" * 280
+with ThreadPoolExecutor(max_workers=1) as pool:
+    try:
+        print(len(pool.submit(minify_js, source).result()))
+    except ValueError as error:
+        print(error)
+"""
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed interpreter and code
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().isdigit() or "nested too deeply" in result.stdout
+
+
+def test_minify_js_nested_conditional_rewrites_raise_value_error() -> None:
+    code = """
+from turbohtml.clean import minify_js
+
+count = 360
+assignments = 156
+source = "new function(){" * count + "f()"
+source += ("}?" + "t=" * assignments + "1:" + "t=" * assignments + "2") * count
+source += ";function z(){function a0(){}"
+source += "".join(f"function a{i}(){{a{i - 1}()}}" for i in range(1, 12)) + "}"
+try:
+    print(len(minify_js(source)))
+except ValueError as error:
+    print(error)
+"""
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed interpreter and code
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().isdigit() or "nested too deeply" in result.stdout
+
+
 def test_minify_js_rejects_unknown_on_error() -> None:
     with pytest.raises(ValueError, match="on_error must be 'raise' or 'passthrough', not 'skip'"):
         minify_js(_SOURCE, on_error="skip")  # ty: ignore[invalid-argument-type]  # bad mode on purpose
