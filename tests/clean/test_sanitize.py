@@ -137,6 +137,47 @@ def test_nested_escapes_move_text_once(work_steps: WorkSteps) -> None:
     assert sanitize_report(markup(64)) == (escape(markup(64)), [Removed("section", None)] * 64)
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("<div><svg/><math/></div>", id="html-output"),
+        pytest.param('<div><svg xmlns="http://www.w3.org/2000/svg"/><math/></div>', id="html-with-namespace"),
+    ],
+)
+def test_xml_input_respects_disabled_html_namespaces(source: str) -> None:
+    policy = Policy(tags=frozenset({"div", "svg", "math"}), allow_svg=False, allow_mathml=False)
+    result = sanitize(parse_xml(source), policy)
+    assert parse_fragment(result).select("svg, math") == []
+    assert "<div>" in result
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<svg xmlns="http://www.w3.org/2000/svg"/>', id="svg"),
+        pytest.param('<math xmlns="http://www.w3.org/1998/Math/MathML"/>', id="math"),
+        pytest.param('<s:g id="s" data-id="1" xmlns:t="urn:t" xmlns:s="http://www.w3.org/2000/svg"/>', id="qualified"),
+    ],
+)
+def test_xml_output_respects_disabled_namespaces(source: str) -> None:
+    policy = Policy(tags=frozenset({"div", "svg", "math", "s:g"}), allow_svg=False, allow_mathml=False, xml=True)
+    assert sanitize(parse_xml(f"<div>{source}</div>"), policy).startswith("<div>&lt;")
+
+
+def test_xml_profile_disables_only_mathml() -> None:
+    policy = Policy(tags=frozenset({"div", "math"}), allow_mathml=False, xml=True)
+    source = (
+        '<div title="hello" xmlns="http://www.w3.org/2000/abc"><math xmlns="http://www.w3.org/1998/Math/MathML"/></div>'
+    )
+    assert sanitize(parse_xml(source), policy).startswith("<div>&lt;math")
+
+
+def test_xml_profile_keeps_only_svg_elements() -> None:
+    policy = Policy(tags=frozenset({"div", "svg", "g"}), attributes={"*": frozenset({"*"})}, allow_html=False, xml=True)
+    source = '<svg xmlns="http://www.w3.org/2000/svg"><g id="x"/></svg>'
+    assert sanitize(parse_xml(source), policy) == source
+
+
 def test_nested_escapes_keep_final_heading_balance() -> None:
     sections: Final[str] = f"{'<section>' * 33}y{'</section>' * 33}"
     policy: Final[Policy] = Policy(tags=frozenset({"h1", "h2"}), transform_tags={"div": "h1", "span": "h2"})

@@ -333,6 +333,38 @@ static PyObject *xml_view_str(PyObject *text) {
     return result;
 }
 
+static const th_node_attr *namespace_binding(sanitizer *s, const th_node *element, const char *prefix,
+                                             Py_ssize_t prefix_len) {
+    for (const th_node *node = element; node != NULL; node = node->parent) {
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            const th_node_attr *attr = &node->attrs[index];
+            Py_ssize_t len;
+            const char *name = th_attr_name(s->tree, attr->name_atom, &len);
+            if (!prefix_len) {
+                if (len == 5 && memcmp(name, "xmlns", 5) == 0) {
+                    return attr;
+                }
+            } else if (len == prefix_len + 6 && memcmp(name, "xmlns:", 6) == 0 &&
+                       memcmp(name + 6, prefix, (size_t)prefix_len) == 0) {
+                return attr;
+            }
+        }
+    }
+    return NULL;
+}
+
+static int namespace_matches(const th_node_attr *binding, const char *uri) {
+    if (binding == NULL || binding->value_len != (Py_ssize_t)strlen(uri)) {
+        return 0;
+    }
+    for (Py_ssize_t index = 0; index < binding->value_len; index++) {
+        if (binding->value[index] != (Py_UCS4)uri[index]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int is_url_attr(const char *name, Py_ssize_t len) {
     switch (len) {
     case 3:
@@ -3372,9 +3404,27 @@ static TH_WALK_INLINE int sanitize_element(sanitizer *s, th_node *element, int p
                       : PySet_Contains(s->tags, tag);
     /* USE_PROFILES: a policy enables the HTML, SVG, and MathML namespaces independently, so a whole namespace can be
        dropped regardless of the tag allowlist (an SVG-only policy keeps <svg> and drops <math>, or the reverse) */
-    int ns_allowed = element->ns == TH_NS_HTML  ? s->allow_html
-                     : element->ns == TH_NS_SVG ? s->allow_svg
-                                                : s->allow_mathml;
+    uint8_t ns = element->ns;
+    if (th_tree_is_xml(s->tree) && !(s->allow_html && s->allow_svg && s->allow_mathml)) {
+        if (s->xml) {
+            Py_ssize_t len;
+            const char *name = PyUnicode_AsUTF8AndSize(tag, &len);
+            if (name == NULL) { /* GCOVR_EXCL_BR_LINE: XML names are valid Unicode */
+                Py_DECREF(tag); /* GCOVR_EXCL_LINE: allocation failure */
+                return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+            }
+            const char *colon = memchr(name, ':', (size_t)len);
+            const th_node_attr *binding = namespace_binding(s, element, name, colon == NULL ? 0 : colon - name);
+            if (namespace_matches(binding, "http://www.w3.org/2000/svg")) {
+                ns = TH_NS_SVG;
+            } else if (namespace_matches(binding, "http://www.w3.org/1998/Math/MathML")) {
+                ns = TH_NS_MATHML;
+            }
+        } else if (atom == TH_TAG_SVG || atom == TH_TAG_MATH) {
+            ns = atom == TH_TAG_SVG ? TH_NS_SVG : TH_NS_MATHML;
+        }
+    }
+    int ns_allowed = ns == TH_NS_HTML ? s->allow_html : ns == TH_NS_SVG ? s->allow_svg : s->allow_mathml;
     if (allowed > 0 && !ns_allowed) {
         allowed = 0;
     }
