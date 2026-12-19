@@ -1190,6 +1190,8 @@ typedef struct engine {
         uint32_t grouping_size;
     } number_attrs;
     xslt_number_sites number_sites;
+    xslt_name_index count_sites;
+    xslt_number_walk default_any;
 
     xslt_number_name current_number_name;
     const th_node *current_number_node;
@@ -4597,7 +4599,7 @@ static int match_alternative(engine *eng, xslt_pattern_scope *scope, const xp_pr
 static int number_pattern_open(engine *eng, th_node *instruction, const Py_UCS4 *pattern, Py_ssize_t len,
                                int probe_first, xslt_number_match *cache, xslt_number_pattern *out) {
     *out = (xslt_number_pattern){.set = &cache->matched, .scope = {.eng = eng, .instruction = instruction}};
-    if (cache->source == pattern) {
+    if (cache->source != NULL) {
         return 0;
     }
     Py_ssize_t starts[64];
@@ -5597,7 +5599,7 @@ static long level_number(engine *eng, xslt_number_site *site, xslt_number_patter
    names would otherwise restart it at every node. */
 static int default_any_number(engine *eng, th_node *target, xslt_number_site *site, xslt_number_pattern *from,
                               long *out) {
-    xslt_number_walk *walk = &site->any;
+    xslt_number_walk *walk = from == NULL ? &eng->default_any : &site->any;
     const int indexed = eng->number_index.positions.count != 0;
     /* Names resolved before the namespace index existed do not compare with the ones resolved through it. */
     if (walk->indexed != indexed) {
@@ -5757,7 +5759,7 @@ static int remember_number_node(engine *eng) {
 }
 
 /* The site of an xsl:number instruction, created on its first call. Returns NULL on allocation failure. */
-static xslt_number_site *number_site(engine *eng, const th_node *instruction) {
+static xslt_number_site *number_site(engine *eng, const th_node *instruction, const Py_UCS4 *count, Py_ssize_t len) {
     xslt_number_sites *sites = &eng->number_sites;
     if (sites->recent == instruction) {
         return &sites->list[sites->recent_position];
@@ -5767,6 +5769,29 @@ static xslt_number_site *number_site(engine *eng, const th_node *instruction) {
         sites->recent = instruction;
         sites->recent_position = (size_t)position - 1;
         return &sites->list[position - 1];
+    }
+    /* Only a static pattern without prefixes has the same meaning at every instruction. */
+    if (count != NULL) {
+        const xp_program *program = pattern_lookup(eng, count, len);
+        if (program != NULL && xp_pattern_is_static(program)) {
+            xslt_name_index *shared = &eng->count_sites;
+            if (shared->capacity == 0) {
+                Py_ssize_t capacity = eng->pattern_count < 16 ? 16 : (Py_ssize_t)eng->pattern_count;
+                if (name_index_reserve(shared, capacity) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return NULL;                                /* GCOVR_EXCL_LINE */
+                }
+                shared->keyed = 1;
+                shared->budget = SIZE_MAX;
+            }
+            Py_ssize_t known = name_index_find_keyed(shared, count, len);
+            if (known != 0) {
+                if (th_node_map_insert(&sites->index, instruction, known) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                    return NULL;                                                 /* GCOVR_EXCL_LINE */
+                }
+                return &sites->list[known - 1];
+            }
+            name_index_add(shared, count, len, (Py_ssize_t)sites->count);
+        }
     }
     if (sites->count == sites->capacity) {
         size_t capacity;
@@ -6216,15 +6241,15 @@ static int count_with(engine *eng, th_node *instruction, xslt_number_site *site,
 /* The numbers xsl:number counts from the source tree when it has no value attribute, per its count, from and level
    attributes. Appends to values and returns -1 on failure. */
 static int count_numbers(engine *eng, th_node *instruction, number_values *values) {
-    xslt_number_site *site = number_site(eng, instruction);
-    if (site == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyErr_NoMemory();    /* GCOVR_EXCL_LINE */
-        return fail_py(eng); /* GCOVR_EXCL_LINE */
-    }
     Py_ssize_t count_len = 0;
     const Py_UCS4 *count_source = number_attr(eng, instruction, eng->number_attrs.count, "count", &count_len);
     Py_ssize_t from_len = 0;
     const Py_UCS4 *from_source = number_attr(eng, instruction, eng->number_attrs.from, "from", &from_len);
+    xslt_number_site *site = number_site(eng, instruction, from_source == NULL ? count_source : NULL, count_len);
+    if (site == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();    /* GCOVR_EXCL_LINE */
+        return fail_py(eng); /* GCOVR_EXCL_LINE */
+    }
     xslt_number_pattern count_pattern = {0};
     xslt_number_pattern from_pattern = {0};
     /* once the from pattern is indexed, every later call reads the index, so only calls before ask for the level */
@@ -8382,6 +8407,8 @@ static void engine_clear(engine *eng) {
     }
     PyMem_Free(eng->number_sites.list);
     PyMem_Free(eng->number_sites.index.entries);
+    PyMem_Free(eng->count_sites.entries);
+    number_walk_free(&eng->default_any);
     PyMem_Free(eng->default_siblings.counts.entries);
     number_walk_free(&eng->number_lineage.walk);
     PyMem_Free(eng->number_lineage.elements.items);
