@@ -14,7 +14,7 @@
    Numeric literals are canonicalized to the shortest value-preserving form; string
    quote/escape minimization and constant folding are later phases. */
 
-#if defined(JM_STANDALONE) && defined(__linux__) && !defined(_GNU_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE 1
 #endif
 
