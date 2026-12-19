@@ -444,6 +444,11 @@ def test_conformance_nested_section_headings_without_heading(depth: int) -> None
     ("inner", "expected"),
     [
         pytest.param(
+            "<section><article><!--text--><svg><title>Title</title></svg></article></section>",
+            ["section-no-heading", "section-no-heading"],
+            id="foreign-title-and-comment",
+        ),
+        pytest.param(
             '<section id="x"><article id="x"></article></section><section><h2>Title</h2></section>',
             ["section-no-heading", "section-no-heading", "duplicate-id"],
             id="sibling-boundary-and-preorder",
@@ -481,3 +486,9 @@ def test_nested_headings_share_content_scan(content: str, work_steps: WorkSteps)
 
 def test_nested_heading_with_content_outside_inner_heading() -> None:
     assert codes(body("<h1>title<b><h2> </h2></b></h1>")) == ["empty-heading"]
+
+
+def test_heading_scans_stop_before_unrelated_siblings(work_steps: WorkSteps) -> None:
+    document = parse(body(f"<section><h2>Title</h2>{'<p>Text</p>' * 1000}</section>"))
+    assert check(document).messages == ()
+    assert 0 < work_steps(partial(check, document)) < 100

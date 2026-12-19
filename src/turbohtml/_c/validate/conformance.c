@@ -486,7 +486,7 @@ static void check_redundant_type(confctx *ctx, th_node *node) {
 
 /* Findings follow document order. Count evidence between entry and exit before reporting,
    so nested headings and sections share the scan even when the only text comes last. */
-static void check_content(confctx *ctx, th_node *root) {
+static TH_NOINLINE void index_content(confctx *ctx, th_node *root) {
     Py_ssize_t headings = 1, content = 1;
     th_node *node = root;
     for (;;) {
@@ -513,10 +513,10 @@ static void check_content(confctx *ctx, th_node *root) {
             continue;
         }
         for (;;) {
-            Py_ssize_t count = th_node_map_find(&ctx->content, node);
-            if (count != 0) {
+            th_node_map_entry *entry = &ctx->content.entries[th_node_map_slot(&ctx->content, node)];
+            if (entry->value != 0) {
                 Py_ssize_t after = atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT) ? content : headings;
-                ctx->content.entries[th_node_map_slot(&ctx->content, node)].value = after - count;
+                entry->value = 1 + after - entry->value;
             }
             if (node == root) {
                 return;
@@ -530,14 +530,38 @@ static void check_content(confctx *ctx, th_node *root) {
     }
 }
 
+/* Stop at the first heading, image or nonblank text. Only nested checks can revisit the same descendants. */
+static int has_content(confctx *ctx, th_node *root, int heading) {
+    Py_ssize_t known = th_node_map_find(&ctx->content, root);
+    if (known) {
+        return known > 1;
+    }
+    for (th_node *node = root->first_child; node != NULL; node = next_preorder(node, root)) {
+        TH_WORK_STEP();
+        if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML) {
+            int child_heading = atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT);
+            if (heading ? node->atom == TH_TAG_IMG : child_heading) {
+                return 1;
+            }
+            if (heading ? child_heading : atom_in(node->atom, SECTION_ATOMS, SECTION_ATOM_COUNT)) {
+                index_content(ctx, root);
+                return th_node_map_find(&ctx->content, root) > 1;
+            }
+        } else if (heading && node->type == TH_NODE_TEXT && !th_node_text_is_blank(ctx->tree, node)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void check_heading(confctx *ctx, th_node *node) {
-    if (atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT) && !th_node_map_find(&ctx->content, node)) {
+    if (atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT) && !has_content(ctx, node, 1)) {
         report(ctx, node, "empty-heading", SEVERITY_WARNING, "heading element has no content");
     }
 }
 
 static void check_section(confctx *ctx, th_node *node) {
-    if (!atom_in(node->atom, SECTION_ATOMS, SECTION_ATOM_COUNT) || th_node_map_find(&ctx->content, node)) {
+    if (!atom_in(node->atom, SECTION_ATOMS, SECTION_ATOM_COUNT) || has_content(ctx, node, 0)) {
         return;
     }
     if (attr_by_name(ctx->tree, node, "aria-label") != NULL ||
@@ -581,7 +605,6 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
         ctx->failed = 1; /* GCOVR_EXCL_LINE */
         return;          /* GCOVR_EXCL_LINE */
     }
-    check_content(ctx, root);
     th_node *node = root->type == TH_NODE_ELEMENT ? root : root->first_child;
     for (; node != NULL; node = next_preorder(node, root)) {
         if (ctx->failed) { /* GCOVR_EXCL_BR_LINE: failed is set only by an unforceable allocation failure */
