@@ -1049,8 +1049,7 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
     struct th_tree *tree = ctx->tree;
     for (; seen->next <= index; seen->next++) {
         xp_item item = seen->set->items[seen->next];
-        int counted = seen->kept == NULL ||
-                      (seen->kept_at < seen->kept->len && xp_item_equal(seen->kept->items[seen->kept_at], item));
+        int counted = seen->kept == NULL || seen->kept_at < seen->kept->len;
         seen->kept_at += counted;
         int repeats = gather_repeats(seen, seen->next);
         if (repeats < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -2528,14 +2527,16 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             if (held_cache == NULL) {
                 held_cache = xp_regex_cache(ctx);
             }
-            if (held_cache == NULL || xr_charge_held(held_cache, footprint) < 0) {
+            int charge =
+                held_cache == NULL ? -1 : xr_charge_held(held_cache, footprint); /* GCOVR_EXCL_BR_LINE: alloc */
+            if (charge < 0) {
                 xp_result_free(&args[filled]);
                 xp_live_leave(ctx, &frame);
                 xp_gather_restore(ctx, gather_mark);
                 for (int cleanup_index = 0; cleanup_index < filled; cleanup_index++) {
                     xp_result_free(&args[cleanup_index]);
                 }
-                if (held_cache != NULL) {
+                if (held_cache != NULL) { /* GCOVR_EXCL_BR_LINE: cache allocation failure */
                     held_cache->held -= held;
                 }
                 if (argc > 3) {
