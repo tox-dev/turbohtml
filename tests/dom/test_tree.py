@@ -2647,3 +2647,20 @@ def test_text_reopens_formatting_before_cdata(text: str) -> None:
     assert fragment.inner_html == (
         f'<math><mi><span><b>A</b></span><b>{text}<!--[CDATA[--><a title="]]&gt;">m</a></b></mi></math>'
     )
+
+
+def test_form_fragment_ignores_nested_form_until_end_tag() -> None:
+    assert parse_fragment("<form><input name=a></form><form></form>", "form").inner_html == (
+        '<input name="a"><form></form>'
+    )
+
+
+def test_fragment_edits_inside_form_ignore_nested_form() -> None:
+    host = parse("<form><div></div></form>").find("div")
+    assert host is not None
+    host.set_inner_html("<form><input></form>")
+    host.insert_adjacent_html("beforeend", "<form><button></button></form>")
+    assert host.inner_html == "<input><button></button>"
+    shadow = host.attach_shadow()
+    shadow.set_inner_html("<form><input></form>")
+    assert shadow.children[0].html == "<input>"

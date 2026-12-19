@@ -600,12 +600,21 @@ th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, c
                                 Py_ssize_t context_len, int positions, int locations, int scripting,
                                 int declarative_shadow);
 
+static inline int th_context_in_form(const th_node *context) {
+    for (const th_node *node = context; node != NULL; node = node->parent) {
+        if (node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* As th_tree_parse_fragment, for a context element that is an HTML integration point: html_integration makes the
    fragment root one, the way insert_foreign marks a parsed annotation-xml. Pass th_annotation_xml_is_html of the
    context node. SVG and MathML text integration points need no flag, since the root takes their namespace and tag. */
 th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length, const char *context,
                                    Py_ssize_t context_len, int positions, int locations, int scripting,
-                                   int declarative_shadow, int html_integration);
+                                   int declarative_shadow, int html_integration, int in_form);
 
 /* Whether node is a MathML annotation-xml whose current encoding attribute makes it an HTML integration point, decided
    as insert_foreign decides a parsed start tag. */

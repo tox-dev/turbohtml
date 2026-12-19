@@ -5972,12 +5972,12 @@ th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, c
                                 Py_ssize_t context_len, int positions, int locations, int scripting,
                                 int declarative_shadow) {
     return th_tree_parse_fragment_ex(kind, data, length, context, context_len, positions, locations, scripting,
-                                     declarative_shadow, 0);
+                                     declarative_shadow, 0, 0);
 }
 
 th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length, const char *context,
                                    Py_ssize_t context_len, int positions, int locations, int scripting,
-                                   int declarative_shadow, int html_integration) {
+                                   int declarative_shadow, int html_integration, int in_form) {
     th_tree *tree = PyMem_Calloc(1, sizeof(th_tree));
     if (tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
@@ -6053,6 +6053,10 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
     }
     tree->fragment_root = root;
     tree->ctx_atom = ctx_atom;
+    if (in_form || (ctx_ns == TH_NS_HTML && ctx_atom == TH_TAG_FORM)) {
+        /* A context form is outside the open stack. The document stands in until a form end tag clears it. */
+        tree->form = tree->document;
+    }
     if (ctx_atom == TH_TAG_TEMPLATE) {
         tree->head = root;              /* keep reset logic happy */
         tmpl_push(tree, M_IN_TEMPLATE); /* a template context starts in "in template" */
