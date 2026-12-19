@@ -5110,8 +5110,7 @@ static int declarations_atom(xslt_declarations *decls, th_tree *tree, const char
     return 0;
 }
 
-static int decl_event_add(xslt_declarations *decls, uint32_t atom, Py_ssize_t position,
-                          const th_node_attr *declared) {
+static int decl_event_add(xslt_declarations *decls, uint32_t atom, Py_ssize_t position, const th_node_attr *declared) {
     if (decls->event_count == decls->event_capacity) {
         size_t capacity, bytes;
         if (!th_grow_cap(decls->event_count + 1, decls->event_capacity, 16, sizeof(*decls->events), &capacity,

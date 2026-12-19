@@ -10007,6 +10007,7 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
     )
     assert not transform(sheet, document)
 
+
 def test_copy_output_namespace_lookup_scales_with_depth(work_steps: WorkSteps) -> None:
     sheet = Transform(
         parse_xml(
