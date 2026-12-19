@@ -2748,6 +2748,11 @@ def test_regex_program_cache_handles_colliding_patterns() -> None:
         pytest.param("concat(replace(@x, 'a', 'zz'), replace(@x, 'a', 'zz'))", "zzzzzzzz", id="growth"),
         pytest.param("concat(replace(@x, 'a', 'z'), re:replace(@x, 'a', '', 'z'))", "zzza", id="syntax"),
         pytest.param("concat(re:replace(@x, 'a', 'g', 'z'), re:replace(@x, 'a', '', 'z'))", "zzza", id="first-only"),
+        pytest.param(
+            "concat(replace(@x, 'a', 'ah'), replace(@x, 'a', 'ba'), replace(@x, 'a', 'ah'))",
+            "ahahbabaahah",
+            id="replacement-hash-collision",
+        ),
     ],
 )
 def test_regex_replacement_cache_keeps_call_semantics(expression: str, expected: str) -> None:

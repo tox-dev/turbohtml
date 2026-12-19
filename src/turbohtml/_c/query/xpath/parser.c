@@ -957,7 +957,7 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
     return prog;
 }
 
-int xp_calls_python(const xp_program *prog) {
+int xp_calls_python(const xp_program *prog) { /* GCOVR_EXCL_LINE: older runtimes only */
     return prog->has_python_calls; /* GCOVR_EXCL_LINE: called only on older, PyPy, or free-threaded interpreters */
 }
 
