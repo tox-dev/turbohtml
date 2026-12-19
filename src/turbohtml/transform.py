@@ -88,6 +88,8 @@ class Transform:
         the stylesheet imports.
     :param allow_imports: set to :data:`False` when a stylesheet must not read other files.
     :param import_root: when set, imported files must resolve inside this directory, including through nested imports.
+    :param operation_limit: maximum operations per call, counting instructions, template calls and selected nodes.
+        Set to zero to disable the limit for trusted stylesheets.
     """
 
     __slots__ = ("_compiled",)
@@ -99,11 +101,13 @@ class Transform:
         base_url: str | None = None,
         allow_imports: bool = True,
         import_root: str | Path | None = None,
+        operation_limit: int = 10_000_000,
     ) -> None:
         """Compile an immutable stylesheet snapshot."""
         self._compiled = xslt_compile(
             stylesheet,
             xslt_resolve_imports(stylesheet, base_url, allow_imports, import_root),
+            operation_limit,
         )
 
     def __call__(self, source: Node, /, **params: str) -> str:
