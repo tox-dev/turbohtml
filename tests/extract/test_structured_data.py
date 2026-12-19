@@ -1644,6 +1644,15 @@ def test_rdfa_bounds_cached_type_expansions() -> None:
         after.rdfa()
 
 
+def test_rdfa_bounds_the_last_type_record_pointer() -> None:
+    vocab = "https://example.org/"
+    filler = "x" * ((16_777_216 - 4 - 8) // 4 - len(vocab))
+    markup = f'<div vocab="{vocab}" typeof="{filler}"></div>'
+    assert len(parse(markup).rdfa()) == 1
+    with pytest.raises(MemoryError, match="RDFa records exceed allowance"):
+        parse(f'{markup}<div typeof="Last"></div>').rdfa()
+
+
 def test_microdata_resolves_itemref_in_a_copied_document() -> None:
     # a deep copy's tree has no parser document to look ids up in: they are those of the node microdata() is called on
     document: Final[Document] = copy.deepcopy(parse("<div itemscope itemref=x></div><p id=x itemprop=a>1</p>"))

@@ -855,10 +855,12 @@ static int resolve_named_runs(micro_ctx *ctx, const th_node_attr *itemref) {
     }
     if (ctx->named_cache_len == ctx->named_cache_cap) {
         size_t capacity, bytes;
+        /* GCOVR_EXCL_BR_START: cache growth cannot overflow its allocation size in a test */
         if (!th_grow_cap((size_t)ctx->named_cache_len + 1, (size_t)ctx->named_cache_cap, 8, sizeof(micro_named_cache),
-                         &capacity, &bytes)) { /* GCOVR_EXCL_BR_LINE: size overflow */
-            goto done;                         /* GCOVR_EXCL_LINE */
+                         &capacity, &bytes)) {
+            goto done; /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
         micro_named_cache *grown = PyMem_Realloc(ctx->named_cache, bytes);
         if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation */
             goto done;       /* GCOVR_EXCL_LINE */
@@ -1172,8 +1174,8 @@ static int collect_properties(micro_ctx *ctx, th_node *element, PyObject *proper
     int status = -1;
     const Py_ssize_t itemref = th_node_attr_find(ctx->tree, element, "itemref", 7);
     if (itemref < 0 || element->attrs[itemref].value == NULL) {
-        if (cached_local_properties(ctx, element, &results) < 0) {
-            goto done; /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (cached_local_properties(ctx, element, &results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+            goto done;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     } else {
         const int crawled = crawl_item_properties(ctx, element, &element->attrs[itemref], &results);
