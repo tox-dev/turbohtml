@@ -621,6 +621,23 @@ def _unordered(_context: SimpleNamespace, nodes: list[Element]) -> list[Element]
 
 
 @pytest.mark.parametrize(
+    ("axis", "expected"),
+    [
+        pytest.param("ancestor::a", True, id="ancestor"),
+        pytest.param("ancestor-or-self::node()", True, id="ancestor-or-self"),
+        pytest.param("descendant-or-self::node()", True, id="descendant-or-self"),
+        pytest.param("following::c", True, id="following-child"),
+        pytest.param("preceding::b", True, id="preceding"),
+        pytest.param("child::node()", False, id="child"),
+        pytest.param("following-sibling::node()", False, id="following-sibling"),
+    ],
+)
+def test_attribute_owned_axis_in_boolean_path(axis: str, *, expected: bool) -> None:
+    document = parse_xml('<r><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"boolean(/r/a/@x/{axis})") is expected
+
+
+@pytest.mark.parametrize(
     ("expr", "expected"),
     [
         pytest.param("//@n/ancestor::*", ["html", "body", "a", "b", "d", "h", "i"], id="ancestor"),
