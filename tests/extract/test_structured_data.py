@@ -227,6 +227,26 @@ def test_microdata_json_bounds_shared_nested_items() -> None:
 
 
 @pytest.mark.parametrize(
+    ("type_size", "id_size", "name_size", "tail_size"),
+    [
+        pytest.param(0, 0, 0, (1 << 20) - 100, id="item"),
+        pytest.param(2, 0, 0, 0, id="type"),
+        pytest.param(0, 2, 0, 0, id="id"),
+        pytest.param(0, 0, 2, 0, id="property"),
+    ],
+)
+def test_microdata_json_bounds_each_record_field(type_size: int, id_size: int, name_size: int, tail_size: int) -> None:
+    block = "x" * (1 << 20)
+    child = MicrodataItem(
+        type=(block * type_size) or None,
+        id=(block * id_size) or None,
+        properties={(block * name_size) or "p": []},
+    )
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        MicrodataItem(type=None, id=None, properties={"p": [*([block] * 63), block[:tail_size], child]}).json()
+
+
+@pytest.mark.parametrize(
     ("html", "expected"),
     [
         pytest.param(
