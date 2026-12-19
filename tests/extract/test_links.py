@@ -1452,6 +1452,7 @@ def test_resolve_links_special_urls_match_whatwg(href: str, expected: str) -> No
         pytest.param("../a b", "https://example.com/a%20b", id="parent-relative-path"),
         pytest.param("//h/a b", "https://h/a%20b", id="scheme-relative"),
         pytest.param("https:h/a b", "https://example.com/dir/h/a%20b", id="same-scheme-without-slashes"),
+        pytest.param("https: //h/%2e/x", "https://example.com/dir/%20//h/x", id="space-before-slashes"),
         pytest.param("a/ü", "https://example.com/dir/a/%C3%BC", id="relative-non-ascii"),
         pytest.param("#a b", "https://example.com/dir/#a%20b", id="fragment-only"),
         pytest.param("?q x", "https://example.com/dir/?q%20x", id="query-only"),
