@@ -2872,8 +2872,11 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
         Py_ssize_t write_pos = 0;
         for (Py_ssize_t index = 0; index < set->len; index++) {
             xp_pred_verdict *verdict = NULL;
-            if (!prog->nodes[pr].positional && !prog->has_python_calls && ctx->extension == NULL &&
-                ctx->before_python == NULL && ctx->name_test == NULL) {
+            if (!prog->nodes[pr].positional && ctx->extension == NULL && ctx->name_test == NULL
+#if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
+                && !prog->has_python_calls
+#endif
+            ) {
                 verdict = predicate_verdict(ctx, expr, set->items[index]);
                 if (verdict == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     return -1;         /* GCOVR_EXCL_LINE */
