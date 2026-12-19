@@ -2218,8 +2218,7 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                                  : ctx->nth_memo;
     if (previous != NULL) {
         if (previous->node != NULL && previous->simple == simple &&
-            (simple->sub == NULL || !sel_alts_write_scope(simple->sub, simple->sub_count) ||
-             previous->scope == ctx->scope) &&
+            (simple->sub == NULL || !sel_alts_write_scope(simple->sub, simple->sub_count)) &&
             (!of_type || sel_same_type(previous->node, node))) {
             /* Only a sibling of node's type, or the previous candidate, stops these walks, so
                past SEL_POSITION_MEMO_MIN_RUN siblings sel_sibling_index takes over and answers
@@ -3290,7 +3289,8 @@ static enum sel_status sel_match_left(th_node *node, const sel_complex *complex,
             TH_WORK_STEP();
             if (sel_match_compound(ancestor, target, ctx)) {
                 const enum sel_status status = sel_match_from(ancestor, complex, index - 1, anchor, ctx);
-                if (status == SEL_MATCHES || status == SEL_FAILS_COMPLETELY) {
+                /* Relative descendant chains that can fail locally use the deep matcher. */
+                if (status != SEL_FAILS_ALL_SIBLINGS) {
                     return status;
                 }
             }
