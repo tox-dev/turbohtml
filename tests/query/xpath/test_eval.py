@@ -638,6 +638,11 @@ def test_attribute_owned_axis_in_boolean_path(axis: str, *, expected: bool) -> N
     assert document.xpath(f"boolean(/r/a/@x/{axis})") is expected
 
 
+def test_attribute_preceding_axis_skips_owner_ancestors() -> None:
+    document = parse_xml('<r><a x="x"/><b/></r>')
+    assert document.xpath("boolean(/r/a/@x/preceding::node())") is False
+
+
 @pytest.mark.parametrize(
     ("expr", "expected"),
     [
