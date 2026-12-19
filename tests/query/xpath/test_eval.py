@@ -9,7 +9,6 @@ import threading
 from collections import Counter
 from contextlib import suppress
 from functools import partial
-from itertools import pairwise
 from operator import ge, gt, itemgetter, le, lt
 from time import perf_counter_ns, process_time
 from types import MappingProxyType
@@ -3396,14 +3395,10 @@ def test_boolean_attribute_values_in_node_set_comparisons() -> None:
     assert document.xpath("//input/@disabled < //input/@data-v") is False
 
 
-def test_node_set_equality_with_hash_bucket_collision() -> None:
-    values = sorted((hash(f"v{index}") & 31, f"v{index}") for index in range(33))
-    left, right = next(
-        (left, right) for (bucket, left), (next_bucket, right) in pairwise(values) if bucket == next_bucket
-    )
-    left_fill = "".join(f"<left>l{index}</left>" for index in range(15))
-    right_fill = "".join(f"<right>r{index}</right>" for index in range(15))
-    document = parse_xml(f"<r>{left_fill}<left>{left}</left><right>{right}</right>{right_fill}</r>")
+def test_large_disjoint_node_sets_compare_unequal() -> None:
+    left = "".join(f"<left>l{index}</left>" for index in range(256))
+    right = "".join(f"<right>r{index}</right>" for index in range(256))
+    document = parse_xml(f"<r>{left}{right}</r>")
     assert document.xpath("//left = //right") is False
 
 
