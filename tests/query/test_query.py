@@ -1121,3 +1121,45 @@ def test_paths_and_index_follow_linkify_node() -> None:
     ]
     assert [first.xpath_path(), second.xpath_path()] == ["/html/body/div/a[1]", "/html/body/div/a[2]"]
     assert document.select(second.css_path()) == [second]
+
+
+def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], None]:
+        paragraphs = parse(f'<section id="main">{"<p>" * size}</section>').select("p")
+
+        def append() -> None:
+            for paragraph in paragraphs:
+                paragraph.append(Element("a", {"data-s": paragraph.css_path()}))
+
+        return append
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_css_path_tracks_duplicate_id_in_inserted_subtree() -> None:
+    first, second = parse('<p id="x">one</p><p>two</p>').select("p")
+    assert first.css_path() == "#x"
+    second.append(Element("b", children=[Element("i", {"id": "x"})]))
+    assert first.css_path() == "html > body > p:nth-of-type(1)"
+    second.clear()
+    assert first.css_path() == "#x"
+    first.attrs["id"] = "new"
+    first.append(turbohtml.Text("text"))
+    assert first.css_path() == "#new"
+    first.append(turbohtml.Text("more"))
+    assert first.css_path() == "#new"
+
+
+def test_positional_paths_track_sibling_changes() -> None:
+    parent = Element("p")
+    target = Element("x:y")
+    parent.append(target)
+    assert target.xpath_path() == "/p/*[1]"
+    first = Element("x:y")
+    target.insert_before(first)
+    assert target.xpath_path() == "/p/*[2]"
+    assert first.xpath_path() == "/p/*[1]"
+    target.extract()
+    assert target.xpath_path() == "/*[1]"
+    target.tag = "span"
+    assert target.xpath_path() == "/span"

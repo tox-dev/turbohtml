@@ -1818,7 +1818,6 @@ TH_NODE_API(static, PyObject *, element_attr, (PyObject * self, PyObject *args, 
 
 static void drop_index(HandleObject *handle) {
     handle->mutation_version++;
-    th_tree_note_element_edit(handle->tree);
     /* only a whole-tree query builds the index, and most edits find none to free */
     if (handle->index_offsets != NULL) {
         PyMem_Free(handle->index_offsets);
@@ -1829,21 +1828,9 @@ static void drop_index(HandleObject *handle) {
         handle->index_nodes = NULL;
     }
     handle->index_built = 0;
-    if (handle->path_ids != NULL) {
-        path_id_map_free(handle->path_ids);
-        handle->path_ids = NULL;
-    }
-    if (handle->path_positions != NULL) {
-        path_positions_free(handle->path_positions);
-        handle->path_positions = NULL;
-    }
     if (handle->md_ordinals != NULL) {
         th_markdown_ordinals_free(handle->md_ordinals);
         handle->md_ordinals = NULL;
-    }
-    if (handle->path_child_positions != NULL) {
-        path_positions_free(handle->path_child_positions);
-        handle->path_child_positions = NULL;
     }
 }
 
@@ -1852,7 +1839,20 @@ static void drop_index(HandleObject *handle) {
 void handle_drop_index(PyObject *handle_obj) {
     HandleObject *handle = (HandleObject *)handle_obj;
     handle_clear_css_cache(handle);
+    th_tree_note_element_edit(handle->tree);
     drop_index(handle);
+}
+
+static int edit_has_id(th_node *const *nodes, Py_ssize_t count) {
+    for (Py_ssize_t index = 0; index < count; index++) {
+        for (th_node *node = nodes[index]; node != NULL; node = preorder_next(node, nodes[index])) {
+            TH_WORK_STEP();
+            if (node->type == TH_NODE_ELEMENT && find_node_attr(node, TH_ATTR_ID) != NULL) {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 /* handle_drop_index for a mutator that only unlinks nodes, each with its subtree, or links them under parent (NULL
@@ -1861,6 +1861,10 @@ void handle_drop_index(PyObject *handle_obj) {
 void handle_drop_index_edit(PyObject *handle_obj, const th_node *parent, th_node *const *nodes, Py_ssize_t count) {
     HandleObject *handle = (HandleObject *)handle_obj;
     handle_clear_css_edit(handle, parent, nodes, count);
+    if (handle->path_ids == NULL || handle->path_ids->id_version != th_tree_id_version(handle->tree) ||
+        edit_has_id(nodes, count)) {
+        th_tree_note_element_edit(handle->tree);
+    }
     drop_index(handle);
 }
 
@@ -2455,6 +2459,14 @@ static path_type_slot *path_type_find(path_type_slot *slots, size_t capacity, ui
     return &slots[slot];
 }
 
+static int path_position_store(th_node_map *map, const th_node *node, Py_ssize_t position) {
+    if (th_node_map_find(map, node) == 0) {
+        return th_node_map_insert(map, node, position);
+    }
+    map->entries[th_node_map_slot(map, node)].value = position;
+    return 0;
+}
+
 /* Resolve every element child of parent in one pass. Resolving one element at a time walks back to the previous
    sibling of its type and forward to the next, the whole list for the only element of a type, so a path per element
    is quadratic in a list that holds such an element, and any order but document order recounts ordinary lists. */
@@ -2496,10 +2508,7 @@ static int path_positions_fill(path_position_map *cache, const th_node *parent) 
             cache->map.entries[th_node_map_slot(&cache->map, slot->first)].value |= 1;
         }
         slot->count++;
-        /* the first path after a mutation entered its own steps; the map is reserved, so the insert cannot fail */
-        if (th_node_map_find(&cache->map, child) == 0) {
-            (void)th_node_map_insert(&cache->map, child, (slot->count << 1) | (slot->count > 1));
-        }
+        (void)path_position_store(&cache->map, child, (slot->count << 1) | (slot->count > 1));
     }
     if (slots != local) {
         PyMem_Free(slots);
@@ -2508,7 +2517,7 @@ static int path_positions_fill(path_position_map *cache, const th_node *parent) 
 }
 
 /* The 1-based position of node among the siblings of its type, setting *needs_index when there is more than one of
-   them. alone is set for the first path after a mutation, which counts its own steps by walking the siblings, so one
+   them. alone is set for the first path, which counts its own steps by walking the siblings, so one
    path on a fresh tree does not pay to resolve every list it passes through; any later step resolves its list. */
 static int path_step_index(HandleObject *handle, th_node *node, int alone, int *needs_index) {
     if (node->parent == NULL) {
@@ -2531,7 +2540,7 @@ static int path_step_index(HandleObject *handle, th_node *node, int alone, int *
         Py_DECREF(salt);
         handle->path_positions = cache;
     }
-    Py_ssize_t value = th_node_map_find(&cache->map, node);
+    Py_ssize_t value = node->parent->path_types_valid ? th_node_map_find(&cache->map, node) : 0;
     if (value == 0 && alone) {
         Py_ssize_t position = 1;
         for (const th_node *sibling = node->prev_sibling; sibling != NULL; sibling = sibling->prev_sibling) {
@@ -2548,6 +2557,7 @@ static int path_step_index(HandleObject *handle, th_node *node, int alone, int *
         }
         value = th_node_map_find(&cache->map, node);
     }
+    node->parent->path_types_valid = 1;
     *needs_index = (int)(value & 1);
     return (int)(value >> 1);
 }
@@ -2556,6 +2566,9 @@ static int path_step_index(HandleObject *handle, th_node *node, int alone, int *
    tag name XPath cannot spell. Cached like path_step_index, and a miss places every element of the child list in one
    pass, so taking the path of every child stays linear in any order. Returns -1 on allocation failure. */
 static Py_ssize_t path_child_index(HandleObject *handle, th_node *node) {
+    if (node->parent == NULL) {
+        return 1;
+    }
     th_node_map *map = handle->path_child_positions;
     if (map == NULL) {
         map = PyMem_Calloc(1, sizeof(*map));
@@ -2564,20 +2577,21 @@ static Py_ssize_t path_child_index(HandleObject *handle, th_node *node) {
         }
         handle->path_child_positions = map;
     }
-    Py_ssize_t value = th_node_map_find(map, node);
+    Py_ssize_t value = node->parent->path_children_valid ? th_node_map_find(map, node) : 0;
     if (value == 0) {
-        const th_node *first = node->parent == NULL ? node : node->parent->first_child;
+        const th_node *first = node->parent->first_child;
         Py_ssize_t position = 0;
         for (const th_node *sibling = first; sibling != NULL; sibling = sibling->next_sibling) {
             if (sibling->type != TH_NODE_ELEMENT) {
                 continue;
             }
             position++;
-            if (th_node_map_insert(map, sibling, position) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1;                                        /* GCOVR_EXCL_LINE: allocation failure */
+            if (path_position_store(map, sibling, position) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                         /* GCOVR_EXCL_LINE: allocation failure */
             }
             value = sibling == node ? position : value;
         }
+        node->parent->path_children_valid = 1;
     }
     return value;
 }
