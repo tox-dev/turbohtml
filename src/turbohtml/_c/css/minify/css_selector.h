@@ -194,7 +194,7 @@ static void css_minify_selector(token_vec *vec, Py_ssize_t start, Py_ssize_t end
             pending_ws = 0;
             continue;
         }
-        if (pending_ws && out->len > base) {
+        if (pending_ws && out->len > base) { /* GCOVR_EXCL_BR_LINE: parser trims leading selector whitespace */
             css_char last = out->data[out->len - 1];
             int blocked = last == '>' || last == '+' || last == '~' || last == ',' || last == '[' || last == '(';
             /* the space before an opening `[` separates it from the previous compound (`* [x]` is a descendant

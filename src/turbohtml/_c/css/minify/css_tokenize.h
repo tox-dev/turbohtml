@@ -611,7 +611,9 @@ static int css_is_url_name(const css_char *source, Py_ssize_t start, Py_ssize_t 
                     digits++;
                 }
                 if (index < end && css_is_ws(source[index])) {
+                    /* GCOVR_EXCL_BR_START: an ident ending at CR cannot be a URL function name */
                     index += source[index] == '\r' && index + 1 < end && source[index + 1] == '\n' ? 2 : 1;
+                    /* GCOVR_EXCL_BR_STOP */
                 }
             }
         }
