@@ -1639,3 +1639,13 @@ def _span(parent: Node, start: int, end: int) -> Range:
 
 def _fragment(count: int) -> Node:
     return _span(Element("div", children=[Element("b") for _ in range(count)]), 0, count).extract_contents()
+
+
+def test_live_parent_boundaries_during_deep_removals_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], object]:
+        parent = _found(parse_xml(f"{'<w>' * depth}<v>{'<s/>' * depth}</v>{'</w>' * depth}"), "v")
+        span = Range(parent, 0)
+        span.set_end(parent, depth)
+        return partial(span.surround_contents, Element("m"))
+
+    work_steps.assert_linear(build, (500, 2000))
