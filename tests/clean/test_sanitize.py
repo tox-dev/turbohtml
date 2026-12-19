@@ -1305,6 +1305,9 @@ def test_allowed_styles_empty_is_a_noop() -> None:
         pytest.param("a{color:red}b{width:5px}", "a{color:red;}b{width:5px;}", id="two-rules"),
         pytest.param("@media screen{p{color:red;position:fixed}}", "@media screen{p{color:red;}}", id="nested-at-rule"),
         pytest.param('@import "evil";p{color:red}', "p{color:red;}", id="at-statement-dropped"),
+        pytest.param('@import "x.css" all,[{}', "", id="import-open-bracket"),
+        pytest.param("p[{}]{color:red}", "", id="braces-inside-brackets"),
+        pytest.param("u+a{[}]p{color:red}}b{color:red}", "b{color:red;}", id="skip-brackets-in-dropped-block"),
         pytest.param("p{color:expression(a)}", "p{}", id="expression-value-dropped"),
         pytest.param("p{color:url(javascript:x)}", "p{}", id="url-bad-scheme-dropped"),
         pytest.param("p{color:url(http://ok)}", "p{color:url(http://ok);}", id="url-allowed-scheme-kept"),
@@ -1471,7 +1474,7 @@ def test_style_element_transformed_from_text_keeps_end_tag_inert() -> None:
         pytest.param("a{color:red;content:x((", "a{color:red;}", id="open-parens-after-declaration"),
         pytest.param("@media screen{a{color:red(", "@media screen{a{}}", id="open-paren-in-nested-block"),
         pytest.param("a{color:red(;}b{color:red}", "a{}", id="open-paren-swallows-later-rules"),
-        pytest.param("a{color:red[", "a{color:red[;}", id="open-bracket"),
+        pytest.param("a{color:red[", "a{}", id="open-bracket"),
         pytest.param("a{color:red{", "a{color:red{}}", id="open-brace"),
     ],
 )

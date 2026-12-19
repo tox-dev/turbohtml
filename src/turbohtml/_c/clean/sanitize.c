@@ -1275,9 +1275,9 @@ static int css_identifier_kind(const Py_UCS4 *value, Py_ssize_t *pos, Py_ssize_t
 }
 
 enum css_token_flag {
-    CSS_TOKEN_BAD = 1,   /* a <bad-string-token>, which invalidates its declaration */
-    CSS_TOKEN_OPEN = 2,  /* a string, comment, or url token the input ended inside */
-    CSS_TOKEN_RANGE = 4, /* the start of a legacy <unicode-range-token>, which tokenizers disagree about */
+    CSS_TOKEN_BAD = 1,       /* a <bad-string-token>, which invalidates its declaration */
+    CSS_TOKEN_OPEN = 2,      /* a string, comment, or url token the input ended inside */
+    CSS_TOKEN_DROP_RULE = 4, /* tokenizers disagree about where this rule starts */
 };
 
 /* CSS Syntax "consume a string token": an unescaped newline ends the string as a <bad-string-token> and stays
@@ -1354,7 +1354,7 @@ static TH_NOINLINE Py_ssize_t css_skip_ident_end(const Py_UCS4 *value, Py_ssize_
             (is_css_hex(value[pos + 1]) || value[pos + 1] == '?')) {
             /* CSS Syntax dropped the legacy unicode-range token, but tokenizers that keep it disagree on where it
                ends. No reading is right for every browser, so the declaration or rule holding one is dropped */
-            *flags |= CSS_TOKEN_BAD | CSS_TOKEN_RANGE;
+            *flags |= CSS_TOKEN_BAD | CSS_TOKEN_DROP_RULE;
             return pos + 1;
         }
         return pos;
@@ -1697,7 +1697,7 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
     Py_ssize_t out_len = 0;
     Py_ssize_t seg_start = 0;
     Py_ssize_t colon = -1;
-    int depth = 0; /* parenthesis nesting, so a separator inside a function is not a separator */
+    int depth = 0;
     int brace_depth = 0;
     int flags = 0;
     Py_ssize_t index = 0;
@@ -1708,21 +1708,24 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
             continue;
         }
         Py_UCS4 c = value[index++];
-        if (c == '(') {
+        if (c == '(' || c == '[') {
             depth++;
             continue;
         }
-        if (c == ')') {
+        if (c == ')' || c == ']') {
             depth -= depth > 0;
             continue;
         }
         if (depth > 0) {
+            if (c == '{') {
+                flags |= CSS_TOKEN_BAD | CSS_TOKEN_DROP_RULE;
+            }
             continue;
         }
         if (c == '{') {
             /* CSS Nesting drops `color:expression(...){...}` as an invalid selector, but a pre-nesting browser applies
                it as a declaration. A real selector (`a:hover`, `li:nth-child(2n)`) never carries url()/expression(). */
-            if ((flags & CSS_TOKEN_RANGE) ||
+            if ((flags & CSS_TOKEN_DROP_RULE) ||
                 (colon >= 0 && css_value_allowed(s, value, colon + 1, index - 1, 1) == 0)) {
                 index = css_skip_block(value, index, len);
             } else {
@@ -1773,10 +1776,10 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
 }
 
 /* The index just past the `}` closing the block whose `{` precedes `start`, or `len` when it is unterminated. Braces
-   inside a token or parentheses do not count, matching scrub_stylesheet's own scan. */
+   inside a token, parentheses or brackets do not count, matching scrub_stylesheet's own scan. */
 static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len) {
     int brace_depth = 1;
-    int paren_depth = 0;
+    int depth = 0;
     int flags = 0;
     Py_ssize_t index = start;
     while (index < len) {
@@ -1786,13 +1789,13 @@ static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssiz
             continue;
         }
         Py_UCS4 codepoint = value[index++];
-        if (codepoint == '(') {
-            paren_depth++;
-        } else if (codepoint == ')') {
-            paren_depth -= paren_depth > 0;
-        } else if (paren_depth == 0 && codepoint == '{') {
+        if (codepoint == '(' || codepoint == '[') {
+            depth++;
+        } else if (codepoint == ')' || codepoint == ']') {
+            depth -= depth > 0;
+        } else if (depth == 0 && codepoint == '{') {
             brace_depth++;
-        } else if (paren_depth == 0 && codepoint == '}' && --brace_depth == 0) {
+        } else if (depth == 0 && codepoint == '}' && --brace_depth == 0) {
             return index;
         }
     }
