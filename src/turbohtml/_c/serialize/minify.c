@@ -1073,7 +1073,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             /* An outer call requests the root's tags even when HTML permits omission;
                inner scope retains the context without emitting those tags. */
             if (!(st->inner && node == root) &&
-                !(opts->omit_optional_tags && node != root && mini_omit_start_tag(tree, node, opts->strip_comments))) {
+                !(opts->omit_optional_tags && node != root &&
+                  (source == NULL || node != source->keep_body || (node->tag_flags & TH_ELEM_IMPLIED)) &&
+                  mini_omit_start_tag(tree, node, opts->strip_comments))) {
                 mini_open_tag(out, tree, node, st, opts->unquote_attributes, opts->minify_css,
                               opts->minify_css_baseline);
             }

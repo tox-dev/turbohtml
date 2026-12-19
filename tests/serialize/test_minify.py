@@ -1234,6 +1234,9 @@ _NOSCRIPT_DOCUMENTS: Final[list[pytest.ParameterSet]] = [
     pytest.param("<p><b>x</p><noscript><a href=/>y</a></noscript>z", id="reconstructed-formatting"),
     pytest.param("<div><noscript><img src=/a.png></noscript></div><frameset><frame src=/b></frameset>", id="frameset"),
     pytest.param("<p>a  b</p><frameset><frame></frameset>", id="frameset-without-noscript"),
+    pytest.param(
+        "<!DOCTYPE html><body><div></div><noscript><i></noscript><frameset><frame></frameset>", id="explicit-body"
+    ),
     pytest.param("<div><noscript><noscript>a</noscript>b</noscript>c</div><p>d</p>", id="nested"),
     pytest.param("<div><noscript><p>a", id="unclosed-at-end"),
     pytest.param("<select><noscript><option>a</option></noscript></select><noscript><b>b</b></noscript>", id="select"),
