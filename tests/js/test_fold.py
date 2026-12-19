@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import statistics
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
+import time
 from functools import partial
 from typing import TYPE_CHECKING, Final
 
@@ -3254,11 +3256,26 @@ def test_fold_asks_a_not_chain_for_its_truthiness_once_per_level(chain: str, wor
     work_steps.assert_linear(lambda n: partial(minify_js, f"x={chain * n}a"), (100, 400))
 
 
-def test_guard_jumps_before_a_binding_stay_linear(work_steps: WorkSteps) -> None:
-    def script(count: int) -> str:
-        return f"for(;;){{{'if(a)continue;' * count}{'l:;' * (3 * count)}class q{{}}}}"
+def test_guard_jumps_before_a_binding_stay_linear() -> None:
+    tail = f"{'l:;' * 12_000}class q{{}}}}"
+    guarded = f"for(;;){{{'if(a)continue;' * 4_000}{tail}"
+    control = f"for(;;){{{'debugger;' * 4_000}{tail}"
 
-    work_steps.assert_linear(lambda count: partial(minify_js, script(count)), (100, 400))
+    def elapsed(source: str, expected: str) -> int:
+        start = time.process_time_ns()
+        output = minify_js(source)
+        duration = time.process_time_ns() - start
+        assert output == expected
+        return duration
+
+    expected_tail = f"{'a:;' * 12_000}class q{{}}}}"
+    control_time = statistics.median(
+        elapsed(control, f"for(;;){{{'debugger;' * 4_000}{expected_tail}") for _ in range(3)
+    )
+    guarded_time = statistics.median(
+        elapsed(guarded, f"for(;;){{{'if(a)continue;' * 4_000}{expected_tail}") for _ in range(3)
+    )
+    assert guarded_time <= control_time * 4
 
 
 @pytest.mark.parametrize(
