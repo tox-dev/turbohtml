@@ -2252,7 +2252,7 @@ static TH_NOINLINE int fill_key_items(engine *eng, xslt_key *key, xp_result *mat
    resulting string value. */
 static int fill_key(engine *eng, xslt_key *key) {
     key->table.held_chars = &eng->held_key_chars;
-    key->table.max_chars = 10 * 1024 * 1024 + eng->source_length;
+    key->table.max_chars = (Py_ssize_t)10 * 1024 * 1024 + eng->source_length;
     xp_result matched;
     const char *feature = NULL;
     xslt_pattern_scope scope = {.eng = eng, .instruction = key->instruction};
@@ -4271,7 +4271,7 @@ static int sort_nodeset(engine *eng, xp_nodeset *set, sort_spec *specs, int nspe
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
                 slot->key_len = text_len;
-                if (text_len > 10 * 1024 * 1024 + eng->source_length - eng->held_key_chars - sort_chars) {
+                if (text_len > (Py_ssize_t)10 * 1024 * 1024 + eng->source_length - eng->held_key_chars - sort_chars) {
                     for (Py_ssize_t done = 0; done <= index * nspecs + spec; done++) {
                         PyMem_Free(items[done].key);
                     }
@@ -4327,7 +4327,7 @@ static int sort_nodeset(engine *eng, xp_nodeset *set, sort_spec *specs, int nspe
                 PyMem_Free(items);                 /* GCOVR_EXCL_LINE */
                 return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
             }
-            if (slot->key_len > 10 * 1024 * 1024 + eng->source_length - eng->held_key_chars - sort_chars) {
+            if (slot->key_len > (Py_ssize_t)10 * 1024 * 1024 + eng->source_length - eng->held_key_chars - sort_chars) {
                 for (Py_ssize_t done = 0; done <= index * nspecs + spec; done++) {
                     PyMem_Free(items[done].key);
                 }
