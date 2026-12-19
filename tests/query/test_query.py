@@ -688,6 +688,12 @@ def test_query_scoped_closest_limits_many_has_alternatives() -> None:
         Query(document.find_all("p")).closest(f":scope:has(~x{',~x' * 5500})")
 
 
+def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
+    first = parse("<p>x" * 2000).find_all("p")[0].children[0]
+    with pytest.raises(ValueError, match="memo allowance"):
+        Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")
+
+
 def test_query_limits_scoped_has_sibling_walk() -> None:
     selector = ":has(~:is(:scope~p~p).x~:is(:scope~p~p))"
     with pytest.raises(ValueError, match="walk allowance"):
