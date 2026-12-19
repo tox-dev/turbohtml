@@ -2621,3 +2621,12 @@ def test_foreign_fragment_end_tag_closes_formatting(depth: int, context: str, po
     assert fragment.inner_html == (
         f"{'<g>' * depth}<{point}><p><i></i></p></{point}><{point}>y</{point}><style></style>{'</g>' * depth}<img>"
     )
+
+
+@pytest.mark.parametrize("tag", ["hr", "option", "optgroup"])
+@pytest.mark.parametrize("depth", [0, 80])
+def test_select_fragment_respects_scope_boundaries(tag: str, depth: int) -> None:
+    markup = f"{'<span>' * depth}<svg><desc><li><{tag}></desc>t</li></desc></svg>"
+    select = parse(f"<select>{markup}").find("select")
+    assert select is not None
+    assert parse_fragment(markup, "select").html == select.html
