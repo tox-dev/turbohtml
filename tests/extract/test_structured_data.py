@@ -1565,38 +1565,36 @@ def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_ste
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
 
+def _long_itemref(size: int) -> str:
+    tokens: Final[str] = " ".join(f"a{index}" for index in range(size))
+    targets: Final[str] = "".join(f"<p id=a{index}>" for index in range(size))
+    return f"{targets}<div><p><i itemscope itemref='{tokens} {'a0 ' * (4 * size)}'>{'<p>x' * (4 * size)}"
+
+
 def test_microdata_caches_shared_item_property_crawl() -> None:
     def page(count: int) -> str:
-        filler = "<object><p>" + "".join(f"<u n={index}>" for index in range(16)) + "<p>x" * count
-        claimers = "<object><p>" + "".join(f"<i itemscope itemref=x n={index}>" for index in range(16))
-        return "<div id=x itemscope itemprop=a>" + filler + "</object></div>" + claimers + "<p>x" * (count // 20)
+        filler = f"<object><p>{''.join(f'<u n={index}>' for index in range(16))}{'<p>x' * count}"
+        claimers = f"<object><p>{''.join(f'<i itemscope itemref=x n={index}>' for index in range(16))}"
+        return f"<div id=x itemscope itemprop=a>{filler}</object></div>{claimers}{'<p>x' * (count // 20)}"
 
     assert parse(page(800)).microdata()
 
 
 def test_microdata_caches_alternating_itemref_values(work_steps: WorkSteps) -> None:
     def page(size: int) -> str:
-        first = "<i itemscope itemref='" + "a " * (size // 4) + "'>"
-        head = "<br id=a><p>" + first + "<i itemscope itemref=a>"
-        return head + "<p>x" * ((size - len(head)) // 4)
+        head = f"<br id=a><p><i itemscope itemref='{'a ' * (size // 4)}'><i itemscope itemref=a>"
+        return f"{head}{'<p>x' * ((size - len(head)) // 4)}"
 
     work_steps.assert_linear(lambda size: partial(parse(page(size)).microdata), (10_000, 40_000))
 
 
 def test_rdfa_limits_expanded_type_records() -> None:
-    vocab = "https://example.org/" + "x" * 200 + "/"
+    vocab = f"https://example.org/{'x' * 200}/"
     names = " ".join(f"n{index}" for index in range(500))
-    markup = "".join(f'<div vocab="{vocab}" typeof="{names} n{index}"></div>' for index in range(40))
-    document = parse(markup)
+    document = parse("".join(f'<div vocab="{vocab}" typeof="{names} n{index}"></div>' for index in range(40)))
     assert len(document.select("[typeof]")) == 40
     with pytest.raises(MemoryError, match="allowance"):
         document.rdfa()
-
-
-def _long_itemref(size: int) -> str:
-    tokens: Final[str] = " ".join(f"a{index}" for index in range(size))
-    targets: Final[str] = "".join(f"<p id=a{index}>" for index in range(size))
-    return f"{targets}<div><p><i itemscope itemref='{tokens} {'a0 ' * (4 * size)}'>{'<p>x' * (4 * size)}"
 
 
 def test_microdata_resolves_itemref_in_a_copied_document() -> None:

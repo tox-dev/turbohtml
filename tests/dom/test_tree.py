@@ -2038,11 +2038,11 @@ def test_deeply_nested_parse_keeps_every_element() -> None:
 
 
 def test_depth_capped_formatting_parse_stays_linear(work_steps: WorkSteps) -> None:
-    formatting = "<p>" + "".join(f"<b {name}>" for name in "abcdefghijklmnop")
+    formatting = f"<p>{''.join(f'<b {name}>' for name in 'abcdefghijklmnop')}"
 
     def source(length: int) -> str:
-        head = "<div>" * 512 + formatting
-        return head + "<p>x" * ((length - len(head)) // 4)
+        head = f"{'<div>' * 512}{formatting}"
+        return f"{head}{'<p>x' * ((length - len(head)) // 4)}"
 
     work_steps.assert_linear(lambda length: partial(parse, source(length)), (25_000, 100_000))
 
