@@ -150,6 +150,18 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     assert tags(document.xpath("//b[/p]")) == ["b"]
 
 
+def test_repeated_union_ranks_detached_roots() -> None:
+    document = parse_xml("<r><g><a/><b/></g><g><a/><b/></g></r>")
+    groups = document.select("g")
+    first = groups[0].select("a, b")
+    second = groups[1].select("a, b")
+    groups[0].extract()
+    groups[1].extract()
+    assert (
+        document.xpath("count($first | $first) + count($second | $second)", first=first[::-1], second=second[::-1]) == 4
+    )
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
@@ -2864,6 +2876,15 @@ def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -
     expression = "//tr[@class = (//tr)[1]/@class]"
     assert len(node_list(deep.xpath(expression))) == len(node_list(flat.xpath(expression))) == 3000
     work_steps.assert_within(partial(deep.xpath, expression), partial(flat.xpath, expression), factor=3)
+
+
+def test_repeated_union_ranks_the_same_nodes_within_one_evaluation() -> None:
+    document = parse_xml(f"<r>{'<c/>' * 100}</r>")
+    children = document.xpath("//c")
+    assert (
+        document.xpath("count($odd | $even) + count($odd | $even)", odd=children[::2][::-1], even=children[1::2][::-1])
+        == 200
+    )
 
 
 @pytest.mark.parametrize(

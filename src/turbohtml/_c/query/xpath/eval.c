@@ -1910,14 +1910,9 @@ static Py_ssize_t node_depth(struct th_node *node, Py_ssize_t *budget) {
     return depth;
 }
 
-/* The order of two children of one parent: from their positions once the evaluation has numbered that parent's
-   children, else walking forward from left until right or the end of the list. The budget the caller shares across a
-   whole sort is what keeps a long list from paying that walk for every pair. */
-static int sibling_order(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
-    Py_ssize_t left_position = known_position(caches, left);
-    if (left_position != 0) {
-        return left_position < known_position(caches, right) ? -1 : 1;
-    }
+/* The order of two children of one parent. The budget the caller shares across a whole sort keeps a long list from
+   paying the sibling walk for every pair. */
+static int sibling_order(struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
     Py_ssize_t steps = *budget;
     struct th_node *ahead = left->next_sibling;
     while (ahead != right && ahead != NULL && steps > 0) {
@@ -1940,8 +1935,8 @@ static int sibling_order(xp_caches **caches, struct th_node *left, struct th_nod
    the budget or the nodes lie in separate trees. Never called with left == right. */
 static int node_before(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
     if (*caches != NULL && (*caches)->ranks.count != 0) {
-        if ((*caches)->rank_unlinks != th_tree_unlinks()) {
-            xp_order_forget(*caches);
+        if ((*caches)->rank_unlinks != th_tree_unlinks()) { /* GCOVR_EXCL_BR_LINE: another thread unlinked a tree */
+            xp_order_forget(*caches);                       /* GCOVR_EXCL_LINE */
         } else {
             Py_ssize_t left_root = addr_map_find(&(*caches)->rank_roots, left);
             if (left_root != 0 && left_root == addr_map_find(&(*caches)->rank_roots, right)) {
@@ -1995,7 +1990,7 @@ static int node_before(xp_caches **caches, struct th_node *left, struct th_node 
     if (walk_right->next_sibling == walk_left) {
         return 1;
     }
-    return sibling_order(caches, walk_left, walk_right, budget);
+    return sibling_order(walk_left, walk_right, budget);
 }
 
 /* Out of line, so the sort's own calls of node_before inline as they did. */
@@ -2057,7 +2052,7 @@ static TH_NOINLINE int ranked_order(const void *pa, const void *pb) {
         return same_node_order(&left->item, &right->item);
     }
     if (left->tree_rank != right->tree_rank) {
-        return left->tree_rank < right->tree_rank ? -1 : 1;
+        return left->tree_rank < right->tree_rank ? -1 : 1; /* GCOVR_EXCL_BR_LINE: libc-dependent qsort order */
     }
     return left->rank < right->rank ? -1 : 1;
 }
@@ -2277,9 +2272,9 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
     PyMem_Free(heads);
     PyMem_Free(skeleton.items);
     PyMem_Free(skeleton.index.entries);
-    if (rc == 0) {
+    if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         xp_caches *owner = caches_get(caches);
-        if (owner != NULL) {
+        if (owner != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             owner->rank_unlinks = th_tree_unlinks();
             for (Py_ssize_t index = 0; index < len; index++) {
                 struct th_node *node = items[index].item.node;
@@ -2290,22 +2285,19 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
                 while (root->parent != NULL) {
                     root = root->parent;
                 }
-                if (addr_map_find(&owner->rank_roots, root) != 0) {
-                    continue;
-                }
                 Py_ssize_t root_index = owner->ranked_root_count + 1;
                 Py_ssize_t rank = 0;
                 owner->ranked_root_count = root_index;
                 for (node = root; node != NULL; node = preorder_next(node, root)) {
                     TH_WORK_STEP();
-                    if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||
-                        rank_map_insert(&owner->rank_roots, node, root_index) < 0) {
-                        xp_order_forget(owner);
-                        break;
+                    if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||          /* GCOVR_EXCL_BR_LINE: alloc */
+                        rank_map_insert(&owner->rank_roots, node, root_index) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                        xp_order_forget(owner);                                      /* GCOVR_EXCL_LINE */
+                        break;                                                       /* GCOVR_EXCL_LINE */
                     }
                 }
-                if (node != NULL) {
-                    break;
+                if (node != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    break;          /* GCOVR_EXCL_LINE */
                 }
             }
         }
@@ -2360,7 +2352,10 @@ Py_ssize_t xp_first_out_of_order(xp_caches **caches, const xp_nodeset *set, Py_s
     Py_ssize_t previous = start;
     Py_ssize_t index = start + 1;
     for (; index < set->len; index++) {
-        if (set->items[index].attr != -1 || set->items[index].node == set->items[previous].node) {
+        if (set->items[index].attr != -1) { /* GCOVR_EXCL_BR_LINE: mixed future items require order fallback */
+            continue;                       /* GCOVR_EXCL_LINE */
+        }
+        if (set->items[index].node == set->items[previous].node) {
             continue;
         }
         if (ranked_order(&ranked[previous], &ranked[index]) > 0) {
