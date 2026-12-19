@@ -5499,12 +5499,12 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
     }
     Py_ssize_t *buckets = PyMem_Calloc(capacity, sizeof(*buckets));
     xp_hash_member *members = PyMem_Calloc((size_t)right->len, sizeof(*members));
-    if (buckets == NULL || members == NULL) {
-        PyMem_Free(buckets);
-        PyMem_Free(members);
-        Py_DECREF(first);
-        PyErr_NoMemory();
-        return -1;
+    if (buckets == NULL || members == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(buckets);                  /* GCOVR_EXCL_LINE */
+        PyMem_Free(members);                  /* GCOVR_EXCL_LINE */
+        Py_DECREF(first);                     /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
+        return -1;                            /* GCOVR_EXCL_LINE */
     }
     int rc = 0;
     for (Py_ssize_t index = 0; index < right->len; index++) {
@@ -5520,9 +5520,9 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
         }
         Py_hash_t hash = PyObject_Hash(text);
         Py_DECREF(text);
-        if (hash == -1 && PyErr_Occurred()) {
-            rc = -1;
-            break;
+        if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
+            rc = -1;                          /* GCOVR_EXCL_LINE */
+            break;                            /* GCOVR_EXCL_LINE */
         }
         size_t slot = (size_t)hash & (capacity - 1);
         members[index] = (xp_hash_member){hash, buckets[slot]};
@@ -5537,10 +5537,10 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
                 break;          /* GCOVR_EXCL_LINE: allocation failure */
             }
             Py_hash_t hash = PyObject_Hash(text);
-            if (hash == -1 && PyErr_Occurred()) {
-                Py_DECREF(text);
-                rc = -1;
-                break;
+            if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
+                Py_DECREF(text);                  /* GCOVR_EXCL_LINE */
+                rc = -1;                          /* GCOVR_EXCL_LINE */
+                break;                            /* GCOVR_EXCL_LINE */
             }
             for (Py_ssize_t candidate = buckets[(size_t)hash & (capacity - 1)]; candidate != 0;
                  candidate = members[candidate - 1].next) {
@@ -5548,22 +5548,24 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
                     continue;
                 }
                 PyObject *other = comparison_string(tree, right->items[candidate - 1]);
-                if (other == NULL) {
-                    rc = -1;
-                    break;
+                if (other == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    rc = -1;         /* GCOVR_EXCL_LINE */
+                    break;           /* GCOVR_EXCL_LINE */
                 }
                 *result = PyObject_RichCompareBool(text, other, Py_EQ);
                 Py_DECREF(other);
-                if (*result != 0) {
+                if (*result != 0) { /* GCOVR_EXCL_BR_LINE: distinct exact Unicode hash collisions cannot be forced */
+                    /* GCOVR_EXCL_BR_START: exact Unicode comparison cannot fail */
                     if (*result < 0) {
-                        rc = -1;
+                        rc = -1; /* GCOVR_EXCL_LINE */
                     }
+                    /* GCOVR_EXCL_BR_STOP */
                     break;
                 }
             }
             Py_DECREF(text);
-            if (rc < 0) {
-                break;
+            if (rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                break;    /* GCOVR_EXCL_LINE */
             }
         }
     }

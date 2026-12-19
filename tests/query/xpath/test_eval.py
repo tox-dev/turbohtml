@@ -156,6 +156,19 @@ def test_node_set_equality_does_not_retain_nested_text_copies(expression: str) -
     assert peak < 50 << 20
 
 
+def test_large_disjoint_node_sets_compare_unequal() -> None:
+    left = "".join(f"<left>l{index}</left>" for index in range(256))
+    right = "".join(f"<right>r{index}</right>" for index in range(256))
+    document = parse_xml(f"<r>{left}{right}</r>")
+    assert document.xpath("//left = //right") is False
+
+
+def test_node_set_equality_finds_shared_value_after_first_member() -> None:
+    left = f"{''.join(f'<left>l{index}</left>' for index in range(15))}<left>shared</left>"
+    right = f"<right>shared</right>{''.join(f'<right>r{index}</right>' for index in range(15))}"
+    assert parse_xml(f"<r>{left}{right}</r>").xpath("//left = //right") is True
+
+
 def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() -> None:
     fragment: Final[Element] = turbohtml.parse_fragment("<p><b>x</b></p>")
     assert fragment.xpath("count(//b/ancestor::node())") == 3  # the p, the fragment, the document it hangs under
