@@ -1888,3 +1888,19 @@ def test_minify_preserves_shadow_templates(count: int) -> None:
     assert host.shadow_root is not None
     assert host.shadow_root.serialize() == "<p>Menu</p>"
     assert len(host.select("template")) == count - 1
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param('<div><noscript><span title="</noscript>"></noscript><frameset></frameset>', id="frameset"),
+        pytest.param(
+            '<select><button><selectedcontent><noscript><span title="</noscript>"></noscript>'
+            "</selectedcontent></button><option>x</option></select>",
+            id="selectedcontent",
+        ),
+    ],
+)
+def test_minify_retains_source_for_detached_noscript(page: str) -> None:
+    assert minify(page) == page
+    assert parse(minify(page), scripting=True).serialize() == parse(page, scripting=True).serialize()
