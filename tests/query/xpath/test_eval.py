@@ -3307,6 +3307,12 @@ def test_comparison_uses_attribute_values() -> None:
     assert document.xpath("//item/@left = //item/@right") is True
 
 
+def test_ordered_node_sets_parse_attribute_values() -> None:
+    document = parse_xml('<r><a value=""/><a value="2"/><b value="3"/></r>')
+    assert document.xpath("//a/@value < //b/@value") is True
+    assert document.xpath("//b/@value < //a/@value") is False
+
+
 def test_reconstructed_link_attribute_comparison_cost() -> None:
     def measure(href: str) -> float:
         document = parse(f"{'<div>' * 120}<p><a href='{href}'>{'<p>x' * 2000}")

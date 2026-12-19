@@ -2505,16 +2505,16 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
     if (verdict != NULL && replacement_len <= 1024 && buffer.len <= 16384) {
         Py_UCS4 *replacement_copy = PyMem_Malloc((size_t)(replacement_len > 0 ? replacement_len : 1) * sizeof(Py_UCS4));
         Py_UCS4 *output_copy = PyMem_Malloc((size_t)(buffer.len > 0 ? buffer.len : 1) * sizeof(Py_UCS4));
-        if (replacement_copy != NULL && output_copy != NULL) {
+        if (replacement_copy != NULL && output_copy != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             memcpy(replacement_copy, replacement, (size_t)replacement_len * sizeof(Py_UCS4));
             memcpy(output_copy, buffer.text, (size_t)buffer.len * sizeof(Py_UCS4));
             PyMem_Free(verdict->replacement);
             PyMem_Free(verdict->output);
             *verdict = (xr_replace_verdict){program,      shared,     text_len,    replacement_copy, replacement_len,
                                             xpath_syntax, first_only, output_copy, buffer.len};
-        } else {
-            PyMem_Free(replacement_copy);
-            PyMem_Free(output_copy);
+        } else {                          /* GCOVR_EXCL_LINE */
+            PyMem_Free(replacement_copy); /* GCOVR_EXCL_LINE */
+            PyMem_Free(output_copy);      /* GCOVR_EXCL_LINE */
         }
     }
     *out = buffer.text;

@@ -1719,9 +1719,9 @@ Py_ssize_t xp_gather_spent(xp_ctx *ctx) {
 
 int xp_gather_add(xp_ctx *ctx, Py_ssize_t length) {
     xp_caches *caches = caches_get(ctx->caches);
-    if (caches == NULL) {
-        PyErr_NoMemory();
-        return -1;
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
     }
     caches->gather_repeated += length;
     return 0;
@@ -4316,9 +4316,9 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
         return -1;                                                  /* GCOVR_EXCL_LINE */
     }
     xp_caches *caches = caches_get(ctx->caches);
-    if (caches == NULL) {
-        PyErr_NoMemory();
-        return -1;
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
     }
     xp_overlap state = {.prog = prog,
                         .step = step,
@@ -5105,10 +5105,10 @@ static xp_index *index_build(struct th_node *root, size_t step_count) {
     }
     index->root = root;
     index->size = size;
-    if (step_count > SIZE_MAX / sizeof(*index->steps)) {
-        xp_index_free(index);
-        PyErr_NoMemory();
-        return NULL;
+    if (step_count > SIZE_MAX / sizeof(*index->steps)) { /* GCOVR_EXCL_BR_LINE: impossible-size program */
+        xp_index_free(index);                            /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                                /* GCOVR_EXCL_LINE */
+        return NULL;                                     /* GCOVR_EXCL_LINE */
     }
     index->steps = PyMem_Calloc(step_count, sizeof(*index->steps));
     index->step_count = step_count;
@@ -5155,14 +5155,14 @@ static int index_for(xp_ctx *ctx, struct th_node *start, size_t step_count, xp_i
     for (xp_index *index = caches->index; index != NULL; index = index->next) {
         if (index->root == root) {
             if (step_count > index->step_count) {
-                if (step_count > SIZE_MAX / sizeof(*index->steps)) {
-                    PyErr_NoMemory();
-                    return -1;
+                if (step_count > SIZE_MAX / sizeof(*index->steps)) { /* GCOVR_EXCL_BR_LINE: impossible-size program */
+                    PyErr_NoMemory();                                /* GCOVR_EXCL_LINE */
+                    return -1;                                       /* GCOVR_EXCL_LINE */
                 }
                 xp_steps **grown = PyMem_Realloc(index->steps, step_count * sizeof(*index->steps));
-                if (grown == NULL) {
-                    PyErr_NoMemory();
-                    return -1;
+                if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+                    return -1;        /* GCOVR_EXCL_LINE */
                 }
                 memset(grown + index->step_count, 0, (step_count - index->step_count) * sizeof(*grown));
                 index->steps = grown;
@@ -5189,9 +5189,10 @@ static int steps_for(xp_index *index, walk_plan *plan, int32_t step_index, xp_st
         *out = index->steps[step_index];
         return 0;
     }
-    if ((size_t)index->size > (SIZE_MAX - sizeof(Py_ssize_t) - sizeof(xp_steps)) / (2 * sizeof(Py_ssize_t))) {
-        PyErr_NoMemory();
-        return -1;
+    if ((size_t)index->size > (SIZE_MAX - sizeof(Py_ssize_t) - sizeof(xp_steps)) /
+                                  (2 * sizeof(Py_ssize_t))) { /* GCOVR_EXCL_BR_LINE: impossible-size tree */
+        PyErr_NoMemory();                                     /* GCOVR_EXCL_LINE */
+        return -1;                                            /* GCOVR_EXCL_LINE */
     }
     size_t bytes = (size_t)index->size * sizeof(Py_ssize_t) * 2 + sizeof(Py_ssize_t) + sizeof(xp_steps);
     if (memo_reserve(&(*plan->ctx->caches)->memo_bytes, bytes) < 0) {
@@ -5888,10 +5889,10 @@ static int compare(xp_ctx *ctx, int op, xp_result *first, xp_result *second, int
                 xp_result sj;
                 int borrowed_right;
                 if (item_as_string(tree, right->items[inner_index], &sj, &borrowed_right) <
-                    0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    if (!borrowed_left) {
-                        xp_result_free(&si);
-                    }
+                    0) {                     /* GCOVR_EXCL_BR_LINE: alloc */
+                    if (!borrowed_left) {    /* GCOVR_EXCL_LINE */
+                        xp_result_free(&si); /* GCOVR_EXCL_LINE */
+                    } /* GCOVR_EXCL_LINE */
                     return -1; /* GCOVR_EXCL_LINE */
                 }
                 *result = cmp_scalar(tree, op, &si, &sj);
@@ -5947,12 +5948,12 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
     }
     Py_ssize_t *buckets = PyMem_Calloc(capacity, sizeof(*buckets));
     xp_hash_member *members = PyMem_Calloc((size_t)right->len, sizeof(*members));
-    if (buckets == NULL || members == NULL) {
-        PyMem_Free(buckets);
-        PyMem_Free(members);
-        Py_DECREF(first);
-        PyErr_NoMemory();
-        return -1;
+    if (buckets == NULL || members == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(buckets);                  /* GCOVR_EXCL_LINE */
+        PyMem_Free(members);                  /* GCOVR_EXCL_LINE */
+        Py_DECREF(first);                     /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
+        return -1;                            /* GCOVR_EXCL_LINE */
     }
     int rc = 0;
     for (Py_ssize_t index = 0; index < right->len; index++) {
@@ -5968,9 +5969,9 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
         }
         Py_hash_t hash = PyObject_Hash(text);
         Py_DECREF(text);
-        if (hash == -1 && PyErr_Occurred()) {
-            rc = -1;
-            break;
+        if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
+            rc = -1;                          /* GCOVR_EXCL_LINE */
+            break;                            /* GCOVR_EXCL_LINE */
         }
         size_t slot = (size_t)hash & (capacity - 1);
         members[index] = (xp_hash_member){hash, buckets[slot]};
@@ -5985,10 +5986,10 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
                 break;          /* GCOVR_EXCL_LINE: allocation failure */
             }
             Py_hash_t hash = PyObject_Hash(text);
-            if (hash == -1 && PyErr_Occurred()) {
-                Py_DECREF(text);
-                rc = -1;
-                break;
+            if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
+                Py_DECREF(text);                  /* GCOVR_EXCL_LINE */
+                rc = -1;                          /* GCOVR_EXCL_LINE */
+                break;                            /* GCOVR_EXCL_LINE */
             }
             for (Py_ssize_t candidate = buckets[(size_t)hash & (capacity - 1)]; candidate != 0;
                  candidate = members[candidate - 1].next) {
@@ -5996,15 +5997,15 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
                     continue;
                 }
                 PyObject *other = comparison_string(tree, right->items[candidate - 1]);
-                if (other == NULL) {
-                    rc = -1;
-                    break;
+                if (other == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    rc = -1;         /* GCOVR_EXCL_LINE */
+                    break;           /* GCOVR_EXCL_LINE */
                 }
                 *result = PyObject_RichCompareBool(text, other, Py_EQ);
                 Py_DECREF(other);
                 if (*result != 0) {
-                    if (*result < 0) {
-                        rc = -1;
+                    if (*result < 0) { /* GCOVR_EXCL_BR_LINE: built-in string comparison cannot fail */
+                        rc = -1;       /* GCOVR_EXCL_LINE */
                     }
                     break;
                 }

@@ -1087,21 +1087,18 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
                          XP_GATHER_ALLOWANCE);
             return -1;
         }
-        if (xp_gather_add(ctx, each) < 0) {
-            return -1;
+        if (xp_gather_add(ctx, each) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                      /* GCOVR_EXCL_LINE */
         }
     }
     return 0;
 }
 
 int xp_charge_repeated_set(xp_ctx *ctx, const xp_nodeset *set) {
-    if (set->len == 0) {
-        return 0;
-    }
     Py_ssize_t len;
     Py_UCS4 *text = item_string(ctx->tree, set->items[set->len - 1], &len);
-    if (text == NULL) {
-        return -1;
+    if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
     }
     PyMem_Free(text);
     xp_gather seen = {0};

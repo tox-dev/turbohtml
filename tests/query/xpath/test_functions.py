@@ -1980,6 +1980,11 @@ def test_gathering_members_ranked_out_of_order_is_bounded(expression: str) -> No
         _apart(6).xpath(expression, extensions=_OUT_OF_ORDER)
 
 
+def test_math_highest_bounds_nested_callback_members() -> None:
+    with pytest.raises(ValueError, match="repeat more than 2621440 characters"):
+        _nested(4, numbered=True).xpath("math:highest(reversed(//a))", extensions=_OUT_OF_ORDER)
+
+
 @pytest.mark.parametrize(
     "markup",
     [
@@ -2712,6 +2717,31 @@ def test_regex_forgets_attribute_verdict_after_edit(expression: str, expected: s
         return ""
 
     assert anchor.xpath(expression, extensions={(None, "change"): change}) == expected
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        pytest.param("string(re:test(@x, 'p{index}'))", "false", id="test"),
+        pytest.param("replace(@x, 'p{index}', 'z')", "value", id="replace"),
+    ],
+)
+def test_regex_program_cache_eviction_keeps_attribute_result(call: str, expected: str) -> None:
+    anchor = parse_xml('<a x="value"/>').select("a")[0]
+    expression = f"concat({','.join(call.format(index=index) for index in range(128))})"
+    assert anchor.xpath(expression) == expected * 128
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("concat(replace(@x, 'a', 'zz'), replace(@x, 'a', 'zz'))", "zzzzzzzz", id="growth"),
+        pytest.param("concat(replace(@x, 'a', 'z'), re:replace(@x, 'a', '', 'z'))", "zzza", id="syntax"),
+        pytest.param("concat(re:replace(@x, 'a', 'g', 'z'), re:replace(@x, 'a', '', 'z'))", "zzza", id="first-only"),
+    ],
+)
+def test_regex_replacement_cache_keeps_call_semantics(expression: str, expected: str) -> None:
+    assert parse_xml('<a x="aa"/>').select("a")[0].xpath(expression) == expected
 
 
 _NEAR_CAP: Final[str] = "(?:(?:a?){500}){640}"  # 640,000 of the 655,360 instructions one program may have

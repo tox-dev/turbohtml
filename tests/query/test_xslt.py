@@ -9,6 +9,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from copy import copy
 from functools import partial
 from pathlib import Path
 from threading import Barrier
@@ -1417,6 +1418,11 @@ def test_transform_namespace_axis_uses_namespace_value() -> None:
 def test_transform_namespace_axis_copy_declares_prefix(copy: str) -> None:
     body = f'<xsl:template match="/"><out>{copy}</out></xsl:template>'
     assert _run("<a/>", body, method="xml") == '<out xmlns:xml="http://www.w3.org/XML/1998/namespace"/>'
+
+
+def test_transform_namespace_copy_at_output_root_drops_attribute() -> None:
+    body = '<xsl:template match="/"><xsl:copy-of select="//a/namespace::xml"/>done</xsl:template>'
+    assert _run("<a/>", body) == "done"
 
 
 def test_transform_namespace_axis_number_counts_namespace() -> None:
@@ -7649,6 +7655,23 @@ def test_number_pattern_with_key_keeps_match_set(work_steps: WorkSteps) -> None:
 
 
 @pytest.mark.parametrize(
+    "predicate",
+    [
+        pytest.param("format-number(1, '0') = '1'", id="format-number"),
+        pytest.param("boolean(system-property('xsl:version'))", id="system-property"),
+        pytest.param("function-available('key')", id="function-available"),
+        pytest.param("not(element-available('xsl:copy'))", id="element-available"),
+    ],
+)
+def test_number_pattern_with_run_fixed_function(predicate: str) -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//item">'
+        f'<xsl:number level="any" count="item[{predicate}]"/>,</xsl:for-each></xsl:template>'
+    )
+    assert _run("<r><item/><item/></r>", body) == "1,2,"
+
+
+@pytest.mark.parametrize(
     ("attributes", "level", "expected"),
     [
         pytest.param('count="i[@k=current()/@k]"', "any", "1,1,2,2,", id="count"),
@@ -8143,6 +8166,23 @@ def test_sort_shared_long_key_has_allowance() -> None:
         )
     )
     source = parse_xml(f'<r key="{"k" * 12000}">{"<item/>" * 1000}</r>')
+    with pytest.raises(ValueError, match="sort keys exceed the allowance"):
+        sheet(source)
+
+
+def test_sort_copied_attribute_key_has_allowance() -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//a"><xsl:sort select="@key"/>'
+            '<xsl:value-of select="position()"/></xsl:for-each></xsl:template>'
+        )
+    )
+    source = parse_xml(f"<r><a key='{'k' * 120000}'/></r>")
+    root = source.select("r")[0]
+    original = source.select("a")[0]
+    for _ in range(100):
+        root.append(copy(original))
+    assert source.xpath("count(//a[@key])") == 101
     with pytest.raises(ValueError, match="sort keys exceed the allowance"):
         sheet(source)
 
