@@ -641,6 +641,11 @@ def test_query_text_bounds_nested_subtree_copies() -> None:
         Query(document.select("p")).text()
 
 
+def test_query_text_propagates_invalid_node_error() -> None:
+    with pytest.raises(AttributeError, match="text"):
+        _html.query_text([object()])
+
+
 def test_has_sibling_chains_keep_query_work_linear(work_steps: WorkSteps) -> None:
     document = parse(f"<ul>{'<li>' * 600}")
     work_steps.assert_linear(lambda links: partial(document.select, f"li:has({'~li' * links}~x)"), (150, 600))
@@ -703,9 +708,9 @@ def test_query_filter_limits_scoped_has_sibling_walk() -> None:
 
 
 def test_query_find_limits_scoped_has_sibling_walk() -> None:
-    document = parse("<p>" * 8000)
+    document = parse(f"<main>{'<p>' * 8000}</main><main></main>")
     with pytest.raises(ValueError, match="walk allowance"):
-        Query([document]).find(":has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+        Query(document.find_all("main")).find(":has(~:is(:scope~p~p).x~:is(:scope~p~p))")
 
 
 @pytest.mark.parametrize("scope", ["", ":scope"])
@@ -713,6 +718,13 @@ def test_query_closest_limits_scoped_has_sibling_walk(scope: str) -> None:
     document = parse("<p>" * 8000)
     with pytest.raises(ValueError, match="walk allowance"):
         Query(document.find_all("p")).closest(f"{scope}:has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+
+
+def test_query_closest_from_text_limits_scoped_has_sibling_walk() -> None:
+    document = parse("<p>x" * 8000)
+    nodes = cast("list[Element]", [paragraph.children[0] for paragraph in document.find_all("p")])
+    with pytest.raises(ValueError, match="walk allowance"):
+        Query(nodes).closest(":is(:scope, :has(~:is(:scope~p~p).x~:is(:scope~p~p)))")
 
 
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
