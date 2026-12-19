@@ -945,8 +945,9 @@ typedef struct th_schema {
                                memo */
     Py_ssize_t choice_limit; /* leaves a choice built during validation may hold: 0 until a wide merge computes it, -1
                                 once a merge ran past it */
-    Py_ssize_t event_work;   /* merge steps and memoized derivatives of the event in progress, against the limit
-                                rng_event_spend() takes from the choice limit */
+    int64_t validation_work;
+    Py_ssize_t event_work; /* merge steps and memoized derivatives of the event in progress, against the limit
+                              rng_event_spend() takes from the choice limit */
     /* the schema tree's attribute scope; a compile and every validate() call bring their own, so a schema shared
        across threads stays read-only */
     attr_scope *tree_ns;

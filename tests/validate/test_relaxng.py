@@ -5743,3 +5743,14 @@ def test_rng_repeated_group_memory(peak_bytes: PeakBytes) -> None:
         "tracemalloc.start()\nassert schema.is_valid(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
     )
     assert peak_bytes(script, (source,)) < 3_000_000
+
+
+def test_rng_limits_repeated_ambiguity() -> None:
+    alternatives: Final[str] = '<element name="a"><data type="string"/></element>' * 1_000
+    content = f"<choice>{alternatives}</choice>"
+    for _ in range(96):
+        content = f'<group>{content}<optional><element name="z"><empty/></element></optional></group>'
+    schema: Final[RelaxNG] = RelaxNG(wrap(f'<zeroOrMore>{content}<element name="b"><empty/></element></zeroOrMore>'))
+    assert schema.is_valid(parse_xml("<doc><a/><b/></doc>"))
+    with pytest.raises(ValueError, match="too ambiguous"):
+        schema.is_valid(parse_xml(f"<doc>{'<a/><b/>' * 400}</doc>"))
