@@ -6300,3 +6300,43 @@ def test_break_after_converter_tag_and_bom() -> None:
 def test_wrap_before_transliterated_space() -> None:
     options = Markdown(wrapping=Markdown.Wrapping(width=5), document=Markdown.Document(transliterate=True))
     assert parse("<p>a abc&nbsp;d</p>").to_markdown(options) == "a abc\nd"
+
+
+def test_converter_returns_a_raw_list() -> None:
+    page = parse("<p><u>items</u>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: f"<ul><li>{text}</li></ul>"}))
+    assert markdown == "<ul><li>items</li></ul>\n\n\\<i>"
+
+
+def test_cell_preserves_custom_element_with_digit_and_hyphen() -> None:
+    markdown = parse("<table><td><ul><li><x-2>text</x-2></li></ul></table>").to_markdown()
+    assert "<x-2>text</x-2>" in markdown
+
+
+def test_google_doc_limits_growth_between_nested_margins() -> None:
+    page = parse(f"<ul>{'<li style=margin-left:720px>item' * 10}</ul>")
+    assert [len(line) - len(line.lstrip()) for line in page.to_markdown(Markdown.google_doc()).splitlines()] == [
+        2,
+        4,
+        6,
+        8,
+        10,
+        12,
+        14,
+        16,
+        16,
+        16,
+    ]
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("a", id="link"), pytest.param("span", id="inline")])
+def test_break_nested_in_unfunded_link_copy(wrapper: str) -> None:
+    href = "u" * 300
+    document = parse(f"<div><div><a href={href}>1</div>2</div>3</div>4")
+    copy = document.select("a")[-1]
+    for child in list(copy.children):
+        child.extract()
+    copy.insert_before(*(Element("br") for _ in range(10)))
+    copy.append(Element(wrapper, {"href": "x"}, children=[Element("br")]))
+    copy.append(Element("div", children=[Text("z")]))
+    assert document.to_markdown().endswith("\n\nz")
