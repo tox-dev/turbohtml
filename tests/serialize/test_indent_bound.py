@@ -654,6 +654,12 @@ def test_short_selectedcontent_copies_keep_attributes() -> None:
     assert parse(page).serialize().count(option) == 3
 
 
+def test_pretty_print_selectedcontent_as_root() -> None:
+    document = parse("<select><selectedcontent></selectedcontent><option><span title=x>yes</span></option></select>")
+    selected = document.select("selectedcontent")[0]
+    assert selected.serialize(Html(layout=Indent())) == '<selectedcontent><span title="x">yes</span></selectedcontent>'
+
+
 def test_selectedcontent_edited_after_copy_keeps_new_children() -> None:
     document = parse("<select><selectedcontent></selectedcontent><option><b>Hi</b></option></select>")
     document.select("selectedcontent")[0].append(parse("<p>added</p>").select("p")[0])
