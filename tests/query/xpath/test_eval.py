@@ -17,8 +17,9 @@ from weakref import finalize, ref
 import pytest
 
 import turbohtml
-from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, etree, parse, parse_fragment, parse_xml
+from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, parse, parse_fragment, parse_xml
 from turbohtml.convert import css_to_xpath
+from turbohtml.etree import fragment_fromstring
 from turbohtml.query import XPathDepthError
 
 if TYPE_CHECKING:
@@ -152,7 +153,7 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
 
 @pytest.mark.parametrize("count", [100, 150, 200])
 def test_fragment_predicates_index_each_tree(count: int) -> None:
-    fragment = etree.fragment_fromstring("<b></b>" * count, create_parent=True)
+    fragment = fragment_fromstring("<b></b>" * count, create_parent=True)
     assert fragment.xpath("concat(count(//b[//b]), ' ', count(//b))") == f"{count} {count}"
 
 
