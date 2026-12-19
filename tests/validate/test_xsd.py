@@ -2798,16 +2798,44 @@ def test_attribute_group_and_ref() -> None:
 
 
 @pytest.mark.parametrize("count", [12, 200])
-def test_attribute_group_before_own_attributes(count: int) -> None:
+@pytest.mark.parametrize(
+    ("base", "declarations"),
+    [
+        pytest.param("", "{ref}{own}", id="type"),
+        pytest.param(
+            '<xs:attributeGroup name="nested">{ref}{own}</xs:attributeGroup>',
+            '<xs:attributeGroup ref="nested"/>',
+            id="group",
+        ),
+        pytest.param(
+            '<xs:complexType name="base"/>',
+            '<xs:complexContent><xs:extension base="base">{ref}{own}</xs:extension></xs:complexContent>',
+            id="extension",
+        ),
+        pytest.param(
+            '<xs:complexType name="base">{grouped}</xs:complexType>',
+            '<xs:complexContent><xs:extension base="base"/></xs:complexContent>{own}',
+            id="complex-content",
+        ),
+        pytest.param(
+            '<xs:simpleType name="base"><xs:restriction base="xs:string"/></xs:simpleType>',
+            '<xs:simpleContent><xs:extension base="base">{ref}</xs:extension></xs:simpleContent>{own}',
+            id="simple-content",
+        ),
+    ],
+)
+def test_attribute_group_before_own_attributes(count: int, base: str, declarations: str) -> None:
     grouped = "".join(f'<xs:attribute name="g{index}"/>' for index in range(count))
     own = "".join(f'<xs:attribute name="a{index}"/>' for index in range(count))
+    ref = '<xs:attributeGroup ref="ag"/>'
     schema = (
         f'<xs:schema {_XS}><xs:attributeGroup name="ag">{grouped}</xs:attributeGroup>'
-        f'<xs:element name="r"><xs:complexType><xs:attributeGroup ref="ag"/>{own}'
+        f"{base.format(grouped=grouped, own=own, ref=ref)}"
+        f'<xs:element name="r"><xs:complexType>{declarations.format(grouped=grouped, own=own, ref=ref)}'
         "</xs:complexType></xs:element></xs:schema>"
     )
     assert check(schema, '<r a0="x"/>').valid
-    assert not check(schema, '<r extra="x"/>').valid
+    assert [error.message for error in check(schema, '<r extra="x"/>').errors] == ["attribute 'extra' is not declared"]
 
 
 def test_attribute_group_before_lax_wildcard() -> None:
