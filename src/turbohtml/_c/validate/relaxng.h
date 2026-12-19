@@ -642,6 +642,9 @@ static pattern *trie_of(th_schema *schema, pattern *p, Py_ssize_t *work) {
     if (p->type != P_CHOICE || p->leaves > 0) {
         return p;
     }
+    if (rng_event_spend(schema, 1)) {
+        return schema->p_notallowed;
+    }
     return trie_union(schema, trie_of(schema, p->p1, work), trie_of(schema, p->p2, work), work);
 }
 
