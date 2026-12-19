@@ -140,6 +140,7 @@ typedef struct {
        and always 0, when encoding is None. */
     int encoding_certain;
     int index_built;
+    int index_wanted;
     sel_cache_entry *sel_cache;
     int sel_cache_len;
     xpath_cache_entry *xpath_cache;
@@ -662,7 +663,20 @@ static inline int node_order_at(th_node *left, Py_ssize_t left_depth, th_node *r
     if (order != 0) {
         return order;
     }
-    return node_index(left) < node_index(right) ? -1 : 1;
+    /* Nearby roots need only the distance between them, even at the end of a long child list. */
+    th_node *before = left;
+    th_node *after = left;
+    for (;;) {
+        TH_WORK_STEP();
+        before = before->prev_sibling;
+        after = after->next_sibling;
+        if (before == NULL || after == right) {
+            return -1;
+        }
+        if (after == NULL || before == right) {
+            return 1;
+        }
+    }
 }
 
 /* Walk back in document order from current past origin's ancestors, which keeps the preceding axis disjoint from the
@@ -784,6 +798,7 @@ static inline int handle_build_index(HandleObject *handle) {
     }
     Py_ssize_t total = 0;
     for (th_node *node = document->first_child; node != NULL; node = preorder_next(node, document)) {
+        TH_WORK_STEP();
         if (node->type == TH_NODE_ELEMENT) {
             offsets[node->atom + 1]++;
             total++;
@@ -807,6 +822,7 @@ static inline int handle_build_index(HandleObject *handle) {
         cursor[atom] = offsets[atom];
     }
     for (th_node *node = document->first_child; node != NULL; node = preorder_next(node, document)) {
+        TH_WORK_STEP();
         if (node->type == TH_NODE_ELEMENT) {
             nodes[cursor[node->atom]++] = node;
         }
@@ -823,6 +839,11 @@ static inline int handle_build_index(HandleObject *handle) {
    that document node enumerates the right candidate set. */
 static inline int handle_index_usable(HandleObject *handle, th_node *origin) {
     return origin == th_tree_document(handle->tree);
+}
+
+/* A limited query often stops near the root. Defer indexing until the next lookup after a long document walk. */
+static inline void handle_note_walk(HandleObject *handle, th_node *origin, Py_ssize_t walked) {
+    handle->index_wanted |= walked > 64 && handle_index_usable(handle, origin);
 }
 
 /* Whether an eligible query (a known subject tag, rooted at the document) can read

@@ -31,11 +31,11 @@ the pattern reaches it; flatten the nested groups or lower the repeat counts to 
 is the schema's, not each pattern's, because a schema keeps every pattern it compiled: splitting a pattern into several
 does not get around it, and patterns with the same text count once. Matching a value takes time linear in its length.
 
-One :meth:`~XMLSchema.validate`, ``is_valid`` or ``assert_valid`` call has a budget for the automaton steps its
-``xs:pattern`` and RELAX NG ``pattern`` checks take: 100,000,000, plus, for each character matched, 1,000 and twice the
-number of states the pattern compiles to. A counted repeat adds states without lengthening the pattern, so a call that
-keeps many of them live for every character can spend the budget; it then raises :class:`ValueError`, since the values
-left unmatched have no verdict. Lower the repeat counts to stay within it.
+Each call to :meth:`~XMLSchema.validate`, ``is_valid`` or ``assert_valid`` shares a budget of 100,000,000 automaton steps
+across all XML Schema and RELAX NG pattern checks. The call also gets the largest allowance for any one check. That
+allowance is the length of the value plus one, multiplied by 1,000 plus twice the smaller of the pattern length plus
+one and its compiled state count. Repeating a check never replenishes the budget. If validation runs out of steps it
+raises :class:`ValueError`. Lowering counted repeats can reduce how many states each character visits.
 
 The range facets ``minInclusive``, ``maxInclusive``, ``minExclusive`` and ``maxExclusive`` compare an ``xs:decimal`` or
 an integer type exactly, digit by digit, and an ``xs:float`` or ``xs:double`` by value. An ``xs:date``, ``xs:dateTime``,
@@ -91,7 +91,8 @@ checked item by item against the item type, and the length facets of a restricte
 ``xs:union`` type is checked against each member type until one accepts it. The compiler also raises :class:`ValueError`
 for an ``xs:list`` without exactly one item type, an ``xs:union`` without a member type, a list or union that leads back
 to itself through its item or member types, one that nests such types more than 100 deep, and one that lets a value try
-more than 1,000 member types.
+more than 1,000 member checks. Each atomic member costs at least one check. Enumerations and patterns each cost one,
+including inherited ones. A nested list or single-member union adds one check.
 
 .. autoclass:: XMLSchema
     :members:

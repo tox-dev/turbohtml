@@ -17,6 +17,7 @@ from turbohtml.query import Query
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from traced_bytes import RetainedBytes
     from work_steps import WorkSteps
 
 _DOC: Final[str] = (
@@ -744,6 +745,11 @@ def test_has_memo_deep_sibling_chains() -> None:
     chain = f"{'<div>' * 40}<a>x</a>{'</div>' * 40}"
     doc = parse(f"<body>{chain}{chain}</body>")
     assert len(doc.select("div:has(a)")) == 80
+
+
+def test_has_nested_scope_analysis_scales_linearly(work_steps: WorkSteps) -> None:
+    document = parse("<p><a></a></p>")
+    work_steps.assert_linear(lambda size: partial(document.select, f":scope :has(> :is({'a ' * size}))"), (20, 80))
 
 
 # a hash that ignores the key chains one node's memo entries into a single probe run, so a selector list with many
@@ -1820,6 +1826,12 @@ def test_dir_auto_reads_past_empty_nodes() -> None:
     assert [element.attrs.get("id") for element in document.select("[id]:dir(rtl)")] == ["o"]
 
 
+def test_dir_auto_releases_single_match_table(retained_bytes: RetainedBytes) -> None:
+    before = retained_bytes(__file__)
+    assert parse(f"<body dir=auto>{'<p>1' * 6000}").select("body")[0].matches(":dir(ltr)")
+    assert retained_bytes(__file__) - before < 32_768
+
+
 def test_dir_auto_text_is_scanned_once_per_query(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(
         lambda n: partial(parse(f"<section dir=auto>{'<i>1</i>' * n}").select, ":dir(rtl)"), (500, 2000)
@@ -2427,6 +2439,13 @@ def test_default_query_mutation_uses_original_matches(operation: str, expected: 
     assert [node.attrs["id"] for node in document.select(":default")] == expected
 
 
+def test_default_query_on_deep_imported_form() -> None:
+    document = parse("<main></main>")
+    depth = 300_000
+    document.select("main")[0].append(_root(f"<form>{'<i>' * depth}{'</i>' * depth}<button/></form>"))
+    assert [node.tag for node in document.select(":default")] == ["button"]
+
+
 def test_default_query_rechecks_changed_type() -> None:
     document: Final[Document] = parse('<form><button id="a">a</button><button id="b">b</button></form>')
     first: Final[Element] = document.select(":default")[0]
@@ -2843,6 +2862,15 @@ def test_long_class_value_is_read_again_after_a_change() -> None:
     assert (before, len(document.select(".hit li"))) == (1, 0)
 
 
+def test_selector_after_editing_recreated_classes_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], list[Element]]:
+        document = parse(f'<p><b class="{_PAD}">x{"<p>x" * size}')
+        Query(document)("b").add_class("user")
+        return partial(document.select, ".ad, .ads, .banner, .promo, .user")
+
+    work_steps.assert_linear(build, (500, 4000))
+
+
 def _long_class_recreated(size: int) -> Document:
     return parse(f'<ul><li><u class="{"w " * size}">{"<li>v" * size}')
 
@@ -2990,6 +3018,12 @@ def start(target, size):
             'document = parse_xml("<r><s/></r>")\n'
             "call = lambda: document.select(selector)\n",
             id="summed-over-nesting",
+        ),
+        pytest.param(
+            'selector = "p:not(:scope+p~b):has(~" * 68 + "p:has(~p:has(~b" + ")" * 70\n'
+            'document = parse("<p>" * 200)\n'
+            "call = lambda: document.select(selector)\n",
+            id="nested-has-sibling-sweep",
         ),
     ],
 )
