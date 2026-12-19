@@ -2721,3 +2721,13 @@ def test_nested_records_on_small_stack(
             pool.submit(method, document).result()
     finally:
         threading.stack_size(previous)
+
+
+def test_markdown_single_style_lookup_on_wide_elements(peak_bytes: PeakBytes) -> None:
+    script = (
+        "import sys, tracemalloc\nfrom turbohtml import parse\n"
+        "names = ' '.join(f'a{i}' for i in range(int(sys.argv[1])))\n"
+        "doc = parse(f'<b {names}>x</b>' * 2000)\n"
+        "tracemalloc.start()\ndoc.to_markdown()\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ("32",)) < 2 * peak_bytes(script, ("31",))

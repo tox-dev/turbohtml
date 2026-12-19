@@ -169,3 +169,19 @@ def test_xml_insert_adjacent_html_parses_as_xml() -> None:
     parent = child.parent
     assert isinstance(parent, Element)
     assert [node.html for node in parent.children] == ["<c></c>", "<K></K>"]
+
+
+def test_fragment_resolves_prefixes_on_context_and_attributes() -> None:
+    child = _xml_root('<r xmlns:p="urn:p" xmlns:é="urn:e"><p:c/></r>').children[0]
+    assert isinstance(child, Element)
+    child.set_inner_html('<x é:a="v">: 3:4</x>')
+    assert child.html == '<p:c><x é:a="v">: 3:4</x></p:c>'
+
+
+def test_fragment_skips_unused_namespace_declarations(work_steps: WorkSteps) -> None:
+    def insert(size: int) -> Callable[[], object]:
+        attrs = "".join(f' xmlns:n{i}="u"' for i in range(size))
+        links = _xml_root(f"<svg{attrs}>{'<a/>' * size}</svg>").select("a")
+        return lambda: [link.insert_adjacent_html("afterbegin", "<title>x</title>") for link in links]
+
+    work_steps.assert_linear(insert, (100, 400))

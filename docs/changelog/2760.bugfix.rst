@@ -1,0 +1,1 @@
+Raise :exc:`ValueError` when nested candidates pass more than 8,388,608 characters to a nonliteral text filter in one :meth:`~turbohtml.Node.find` or :meth:`~turbohtml.Node.find_all` call.
