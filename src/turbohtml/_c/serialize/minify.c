@@ -334,7 +334,7 @@ static Py_UCS4 *mini_style_attr_css(sbuf *out, const Py_UCS4 *value, Py_ssize_t 
         PyMem_Free(result); /* the declarations minified to nothing: the caller renders an empty value */
         return NULL;
     }
-    sbuf decoded = {NULL, 0, 0, 0, 0, NULL};
+    sbuf decoded = {0};
     sbuf_put_utf8(&decoded, (const char *)result, css_len);
     PyMem_Free(result);
     Py_UCS4 *minified = sbuf_finish(&decoded, out_len);
@@ -1184,7 +1184,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
 
 Py_UCS4 *th_node_minify(th_tree *tree, th_node *node, const th_minify_opts *minify, const th_serialize_opts *opts,
                         Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     th_serialize_opts context = *opts;
     th_xml_unwrap unwrap = {.spend = {0, 0, TH_XML_NS_BASE}};
     context.xml_unwrap = &unwrap; /* markup inside a raw-text element goes through the XML walk under xml */

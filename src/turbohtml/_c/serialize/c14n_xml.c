@@ -745,8 +745,8 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
             attrs[count++] = attr;
         }
     }
+    Py_ssize_t own = count;
     if (is_apex && !opts->exclusive) {
-        Py_ssize_t own = count;
         for (const th_node *ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
             TH_WORK_STEP();
             if (ancestor->type != TH_NODE_ELEMENT) {
@@ -831,16 +831,33 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         c14n_put_attr(out, namespace->uri, namespace->uri_len);
         sbuf_putc(out, '"');
         if (copy) {
+            if (!c14n_ns_copy_funded_at(out, scope->copied, out->len - start, start)) {
+                out->failed = 1;
+                break;
+            }
             scope->copied += out->len - start; /* what was written: escaping can lengthen the URI */
+            out->clone_credit -= 2 * (out->len - start);
+            out->namespace_copied += out->len - start;
         }
     }
     for (Py_ssize_t index = 0; index < count; index++) {
         TH_WORK_STEPS_ADD(attrs[index].name_len + attrs[index].value_len);
+        Py_ssize_t start = out->len;
         sbuf_putc(out, ' ');
         sbuf_put_utf8(out, attrs[index].name, attrs[index].name_len);
         sbuf_puts(out, "=\"");
         c14n_put_attr(out, attrs[index].value, attrs[index].value_len);
         sbuf_putc(out, '"');
+        if (attrs[index].position >= own && is_apex && !opts->exclusive) {
+            Py_ssize_t cost = out->len - start;
+            if (!c14n_ns_copy_funded_at(out, scope->copied, cost, start)) {
+                out->failed = 1;
+                break;
+            }
+            out->inherited_copied += cost;
+            out->clone_credit -= 2 * cost;
+            out->namespace_copied += cost;
+        }
     }
     ser_clone_settle(out, clone_start);
     if (attrs != stack_attrs) {
@@ -1027,7 +1044,7 @@ static void c14n_xml_document(sbuf *out, th_tree *tree, th_node *doc, const th_c
 }
 
 Py_UCS4 *th_node_canonicalize_xml(th_tree *tree, th_node *node, const th_c14n_opts *opts, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {
         sbuf_presize_for_c14n(&out, tree);
         c14n_xml_document(&out, tree, node, opts);

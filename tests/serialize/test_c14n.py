@@ -13,6 +13,21 @@ from bench.operations import INPUTS
 
 from turbohtml import Canonical, CData, Element, Html, ProcessingInstruction, Text, parse, parse_xml
 
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_left_out_apex_inherited_xml_attribute_allowance(version: str) -> None:
+    content = parse(f'<x"y id=content xml:lang="{"a" * 1000}">{"<p>" * 300}').select_one("#content")
+    assert content is not None
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        content.canonicalize(Canonical(version=version))
+
+
+def test_cloned_attributes_and_namespace_copies_share_allowance() -> None:
+    source = f'<x@y xmlns:q="urn:{"u" * 800}"><p q:z><b class="{"c" * 800}">x{"<p>x" * 300}'
+    with pytest.raises(ValueError, match="allowance"):
+        parse(source).canonicalize()
+
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
