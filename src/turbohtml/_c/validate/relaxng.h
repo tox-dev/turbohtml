@@ -1854,8 +1854,9 @@ static pattern *rng_group_choice(th_schema *schema, pattern *left, pattern *tail
         capacity *= 2;
     }
     rng_cover covers = {PyMem_Calloc(capacity, sizeof(*covers.slots)), capacity - 1};
-    if (covers.slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return pat_choice(schema, left, rng_start_tag_open(schema, tail, name)); /* GCOVR_EXCL_LINE */
+    if (covers.slots == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure */
+        schema->mem.no_memory = 1;   /* GCOVR_EXCL_LINE */
+        return schema->p_notallowed; /* GCOVR_EXCL_LINE */
     }
     Py_ssize_t work = 0;
     rng_gather_covers(schema, left, tail, &covers, &work);
