@@ -426,6 +426,7 @@ typedef struct {
 typedef struct posset_spare {
     size_t bucket;
     struct posset_spare *next;
+    Py_ssize_t items[];
 } posset_spare;
 
 static int posset_empty(const posset *set) {
@@ -488,12 +489,11 @@ static posset posset_alloc(th_schema *schema, Py_ssize_t size) {
             return (posset){0}; /* GCOVR_EXCL_LINE */
         }
         spare->bucket = bucket;
-        memset((Py_ssize_t *)(spare + 1) + capacity, 0, capacity);
+        memset(spare->items + capacity, 0, capacity);
     } else {
         schema->posset_spares[bucket] = spare->next;
     }
-    Py_ssize_t *items = (Py_ssize_t *)(spare + 1);
-    return (posset){(char *)(items + capacity), items, 0, size, spare};
+    return (posset){(char *)(spare->items + capacity), spare->items, 0, size, spare};
 }
 
 /* Clears the set, so the block the next matcher takes starts with no position flagged. */
