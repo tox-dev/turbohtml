@@ -5690,3 +5690,18 @@ def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> N
             RelaxNG(schema)
 
     assert 0 < work_steps(compile_schema) < 100_000
+
+
+def test_rng_shared_name_choice(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], ValidationResult]:
+        names: Final[str] = "".join(f"<name>n{i}</name>" for i in range(count))
+        refs: Final[str] = '<ref name="e"/>' * count
+        schema: Final[RelaxNG] = RelaxNG(
+            grammar(
+                f'<start><element name="r"><zeroOrMore><choice>{refs}</choice></zeroOrMore></element></start>'
+                f'<define name="e"><element><choice>{names}</choice><empty/></element></define>'
+            )
+        )
+        return partial(schema.validate, parse_xml("<r><n0/><n1/></r>"))
+
+    work_steps.assert_linear(build, (100, 400))
