@@ -3539,7 +3539,14 @@ def test_minify_css_comment_after_dropped_universal() -> None:
     assert minify_css("article{*/**/.lead{color:red}}") == "article{.lead{color:red}}"
 
 
-@pytest.mark.parametrize("number", ["1" * 131 + "e+99", "1" * 131 + "E99", "1" * 131 + "e99999999999999999999"])
+@pytest.mark.parametrize(
+    "number",
+    [
+        pytest.param(f"{'1' * 131}e+99", id="plus"),
+        pytest.param(f"{'1' * 131}E99", id="uppercase"),
+        pytest.param(f"{'1' * 131}e99999999999999999999", id="long-exponent"),
+    ],
+)
 def test_minify_css_millisecond_count_with_unconvertible_exponent(number: str) -> None:
     assert minify_css(f"a{{transition:color {number}ms}}") == f"a{{transition:color {number}ms}}"
 
