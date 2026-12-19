@@ -1624,6 +1624,7 @@ static css_computed_cache *css_computed_new(uint64_t version) {
     }
     cache->attr_version = version;
     cache->has_memo.limit = CSS_HAS_MEMO_LIMIT;
+    cache->nth_memo.capacity = 1;
     cache->value_memo.limit = CSS_HAS_MEMO_LIMIT;
     cache->deep_memo.limit = CSS_DEEP_MEMO_LIMIT;
     cache->deep_memo.subject_scope = 1; /* the cascade binds :scope to the element it styles */
@@ -1793,6 +1794,7 @@ static void css_free_computed(HandleObject *handle) {
         }
         PyMem_Free(cache->entries);
         PyMem_Free(cache->entry_index.entries);
+        PyMem_Free(cache->nth_memo.slots);
         PyMem_Free(cache->path);
         PyMem_Free(cache->pending);
         for (Py_ssize_t index = 0; index < cache->inline_count; index++) {
@@ -2208,6 +2210,11 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
         PyMem_Free(entry); /* GCOVR_EXCL_LINE: allocation failure */
         return -1;         /* GCOVR_EXCL_LINE: allocation failure */
     }
+    if (cache->nth_memo.over) {
+        PyMem_Free(entry);
+        PyErr_SetString(PyExc_ValueError, "the page's nth-child style rules exceed the work allowance");
+        return -2;
+    }
     if (cache->deep_memo.over) {
         PyMem_Free(entry);
         PyErr_Format(PyExc_ValueError,
@@ -2252,6 +2259,7 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
         const size_t nodes = th_tree_node_count(handle->tree);
         cache->deep_memo.limit = th_css_deep_memo_limit(rules, nodes);
         cache->deep_memo.allowance = css_walk_allowance(nodes, selector_chars);
+        cache->nth_memo.work_limit = css_walk_allowance(nodes, selector_chars);
     }
     if (cache->path_len > 0 && cache->path[cache->path_len - 1]->node == element) {
         return css_copy_map(out, cache->path[cache->path_len - 1]->values);

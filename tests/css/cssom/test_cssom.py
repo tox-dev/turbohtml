@@ -2719,3 +2719,12 @@ def test_computed_style_nested_has_uses_deep_matcher(work_steps: WorkSteps) -> N
 
     work_steps.assert_within(build(6), build(4), factor=5)
     assert build(6)()["color"] == "red"
+
+
+def test_computed_style_nth_of_s_reuses_each_rule_position(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], list[str]]:
+        document = parse(f"<style>{':nth-child(n of p){color:red}' * 30}</style>{'<p></p>' * size}")
+        return lambda: [computed_style(node)["color"] for node in document.select("p")]
+
+    work_steps.assert_linear(build, (100, 400))
+    assert build(4)() == ["red"] * 4
