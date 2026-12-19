@@ -2900,8 +2900,8 @@ _PADDING: Final[str] = "str:padding(99000, 'x')"
 @pytest.mark.parametrize(
     "expression",
     [
-        "replace(str:padding(90000, 'a'), '(x)?a', str:padding(2000, '$1'))",
-        "re:replace(str:padding(90000, 'a'), '(x)?a', 'g', str:padding(2000, '\\1'))",
+        pytest.param("replace(str:padding(90000, 'a'), '(x)?a', str:padding(2000, '$1'))", id="xpath"),
+        pytest.param("re:replace(str:padding(90000, 'a'), '(x)?a', 'g', str:padding(2000, '\\1'))", id="exslt"),
     ],
 )
 def test_replace_empty_group_references_consume_budget(expression: str) -> None:
