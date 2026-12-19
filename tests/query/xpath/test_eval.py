@@ -167,6 +167,18 @@ def test_positional_predicate_indexes_each_variable_tree() -> None:
     assert document.xpath("count($nodes[preceding-sibling::a[1]])", nodes=nodes) == 2
 
 
+def test_repeated_union_ranks_detached_roots() -> None:
+    document = parse_xml("<r><g><a/><b/></g><g><a/><b/></g></r>")
+    groups = document.select("g")
+    first = groups[0].select("a, b")
+    second = groups[1].select("a, b")
+    for group in groups:
+        group.extract()
+    assert (
+        document.xpath("count($first | $first) + count($second | $second)", first=first[::-1], second=second[::-1]) == 4
+    )
+
+
 def test_many_indexed_xpath_steps_do_not_scan_prior_steps() -> None:
     document = parse("<p>" * 500)
     split = f"//p[{' or '.join(['descendant::q'] * 100)}]"
