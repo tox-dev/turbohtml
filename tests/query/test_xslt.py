@@ -7467,11 +7467,11 @@ def test_number_pattern_with_key_keeps_match_set(work_steps: WorkSteps) -> None:
 
     numbered = stylesheet(f'<xsl:number level="any" count="{group}"/>')
     control = stylesheet('<xsl:value-of select="position()"/>')
-    source = parse_xml(
-        "<r>" + '<item category="x"/>' * 200 + "".join(f'<item category="{i}"/>' for i in range(100)) + "</r>"
-    )
+    shared_items = '<item category="x"/>' * 200
+    other_items = "".join(f'<item category="{i}"/>' for i in range(100))
+    source = parse_xml(f"<r>{shared_items}{other_items}</r>")
     work_steps.assert_within(partial(numbered, source), partial(control, source), factor=20)
-    assert numbered(source) == control(source) == ",".join(str(i) for i in range(1, 102)) + ","
+    assert numbered(source) == control(source) == f"{','.join(str(i) for i in range(1, 102))},"
 
 
 @pytest.mark.parametrize(
