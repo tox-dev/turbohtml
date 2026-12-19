@@ -181,6 +181,24 @@ def test_sanitize_fragment_retains_foreign_context(tag: str) -> None:
     assert sanitize_node(parse_fragment(source, context=tag), policy).html == sanitize_node(element, policy).html
 
 
+@pytest.mark.parametrize(
+    "attribute", [pytest.param("size", id="size"), pytest.param("face", id="face"), pytest.param("color", id="color")]
+)
+def test_forced_font_attribute_does_not_end_foreign_content(attribute: str) -> None:
+    policy = Policy(tags=frozenset({"math", "font"}), set_attributes={"font": {attribute: "2"}})
+    result = sanitize("<math><font>x</font></math>", policy)
+    assert "<font" not in result
+    assert parse_fragment(result).inner_html == result
+
+
+def test_renamed_foreign_element_cannot_break_out() -> None:
+    root = parse_fragment("<svg><g>x</g></svg>")
+    root.select("g")[0].tag = "div"
+    result = sanitize(root, Policy(tags=frozenset({"svg", "div"})))
+    assert "<div>" not in result
+    assert parse_fragment(result).inner_html == result
+
+
 def test_sanitize_uses_the_output_context_for_foreign_children() -> None:
     article = parse("<math><article><svg><mi><style><p>text</p>{}</style></mi></svg></article></math>").find("article")
     assert article is not None
