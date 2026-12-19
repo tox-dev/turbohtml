@@ -628,7 +628,7 @@ def test_the_query_facade_still_composes() -> None:
 
 
 def test_query_text_bounds_nested_subtree_copies() -> None:
-    document = turbohtml.parse_xml("<root>" + "<p>abc" * 7000 + "</p>" * 7000 + "</root>")
+    document = turbohtml.parse_xml(f"<root>{'<p>abc' * 7000}{'</p>' * 7000}</root>")
     with pytest.raises(ValueError, match="allowance"):
         Query(document.select("p")).text()
 
