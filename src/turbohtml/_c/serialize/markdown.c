@@ -2394,8 +2394,20 @@ static int md_href_absolute(const Py_UCS4 *href, Py_ssize_t len) {
 /* An autolink `<url>` takes its content literally and ends at the first `>`, so it
    holds only a URL free of spaces, angle brackets and control characters. */
 static int md_href_autolinkable(const Py_UCS4 *href, Py_ssize_t len) {
-    for (Py_ssize_t index = 0; index < len; index++) {
-        if (href[index] <= ' ' || href[index] == '<' || href[index] == '>' || href[index] == 0x7F) {
+    if (!is_ascii_alpha(href[0])) {
+        return 0;
+    }
+    Py_ssize_t index = 1;
+    while (index < len && (is_ascii_alpha(href[index]) || is_ascii_digit(href[index]) || href[index] == '+' ||
+                           href[index] == '-' || href[index] == '.')) {
+        index++;
+    }
+    if (index < 2 || index > 32 || index == len || href[index] != ':') {
+        return 0;
+    }
+    for (index++; index < len; index++) {
+        if (href[index] <= ' ' || href[index] == '<' || href[index] == '>' || href[index] == 0x7F ||
+            href[index] == '|' || href[index] == '`') {
             return 0;
         }
     }
@@ -2487,8 +2499,7 @@ static void md_enter_link(md_ctx *ctx, th_node *node) {
         return;
     }
     int relative = *opt->base_url != '\0' && !md_href_absolute(href, href_len) && !md_href_internal(href);
-    if (opt->autolink && title == NULL && !relative && md_href_absolute(href, href_len) &&
-        md_href_autolinkable(href, href_len)) {
+    if (opt->autolink && title == NULL && !relative && md_href_autolinkable(href, href_len)) {
         /* the bare-URL shortcut <url> applies when the visible text is the href */
         Py_ssize_t text_len;
         Py_UCS4 *text = th_node_text(ctx->tree, node, &text_len);
