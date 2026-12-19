@@ -84,6 +84,8 @@ typedef struct {
     bleach_origin *bleach_origins;
     Py_ssize_t bleach_origin_count;
     th_node_map integration_points; /* annotation-xml parent -> 1 (not an integration point) or 2 (is one) */
+    struct th_clone_seen *clone_seen;
+    uint64_t clone_credit;
 } sanitizer;
 
 static PyObject *bleach_predicate(PyObject *bound, PyObject *args);
@@ -2500,13 +2502,34 @@ static TH_WALK_OUTLINE int sanitize_large_attributes(sanitizer *s, th_node *elem
 }
 
 static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, int custom) {
+    uint64_t cost = 0;
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        Py_ssize_t name_len;
+        th_attr_name(s->tree, element->attrs[index].name_atom, &name_len);
+        cost += (uint64_t)name_len + (uint64_t)element->attrs[index].value_len;
+    }
+    int first = element->attr_values_shared ? th_clone_seen_add(&s->clone_seen, th_node_values_seq(element)) : 1;
+    if (first < 0) {
+        return -1;
+    }
+    if (first) {
+        s->clone_credit += cost;
+    } else if (cost > s->clone_credit) {
+        th_node_attrs_clear(s->tree, element);
+        return 0;
+    } else {
+        s->clone_credit -= cost;
+    }
     if (s->attribute_predicate != Py_None && apply_attribute_predicate(s, element, tag) < 0) {
         return -1;
     }
+    int status;
     if (element->attr_count < 32) {
-        return vet_attributes(s, element, tag, custom, 0, NULL);
+        status = vet_attributes(s, element, tag, custom, 0, NULL);
+    } else {
+        status = sanitize_large_attributes(s, element, tag, custom);
     }
-    return sanitize_large_attributes(s, element, tag, custom);
+    return status;
 }
 
 static th_node *next_sanitizer_node(th_node *node, th_node *root) {
@@ -5626,6 +5649,7 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
     PyObject *removed = NULL;
     int inner = 0;
     sanitizer s = {0};
+    s.clone_credit = TH_CLONE_ALLOWANCE;
     if (!PyArg_ParseTuple(args, "OOOOppipOOOOOOOOpOOOpOOppppOppp:_sanitize", &source, &s.tags, &s.attributes,
                           &s.url_schemes, &s.allow_relative, &s.allow_fragments, &s.on_disallowed, &s.strip_comments,
                           &s.add_link_rel, &s.attribute_filter, &s.set_attributes, &s.remove_with_content,
@@ -5744,6 +5768,7 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
     Py_XDECREF(s.prefix_tuple);
     PyMem_Free(s.bleach_origins);
     PyMem_Free(s.integration_points.entries);
+    th_clone_seen_free(s.clone_seen);
     Py_DECREF(s.star);
     Py_DECREF(s.re_search);
     if (failed) {
