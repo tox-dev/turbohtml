@@ -152,6 +152,21 @@ def test_transform_apply_templates_from_attribute_has_no_children() -> None:
     assert _run('<r><a x="value"/></r>', body) == "[]"
 
 
+def test_transform_apply_templates_from_namespace_has_no_children() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="/*/namespace::xml">'
+        "[<xsl:apply-templates/>]</xsl:for-each></xsl:template>"
+    )
+    assert _run("<r/>", body) == "[]"
+
+
+def test_transform_new_default_namespace_ignores_other_attributes() -> None:
+    body = (
+        '<xsl:template match="/"><out style="x"><xsl:element name="child" namespace="urn:child"/></out></xsl:template>'
+    )
+    assert '<child xmlns="urn:child"/>' in _run("<r/>", body, method="xml")
+
+
 def test_transform_apply_templates_select_expression() -> None:
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="//item"/></xsl:template>'

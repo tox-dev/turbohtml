@@ -7095,7 +7095,7 @@ static int ns_binding_matches(const th_node_attr *attr, const Py_UCS4 *value, Py
    failure. */
 static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
                               Py_ssize_t value_len) {
-    if (name_len > 6 && memcmp(name, "xmlns:", 6) == 0) {
+    if (name_len > 6) {
         const th_node_attr *declared = NULL;
         int rc = declarations_resolve(&eng->out_declarations, eng->out_tree, start, name + 6, name_len - 6, &declared);
         if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
