@@ -2691,7 +2691,7 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
         return simple->nth_a;
     }
     int cached;
-    if (memo != NULL && sel_memo_get(memo, simple, declaration, &cached)) {
+    if (sel_memo_get(memo, simple, declaration, &cached)) {
         return cached;
     }
     Py_ssize_t cursor = 0;
@@ -2717,15 +2717,11 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
             end--;
         }
         if (sel_lang_range_matches(tag, tag_len, simple->value + start, end - start)) {
-            if (memo != NULL) {
-                sel_memo_store(memo, simple, declaration, declaration->seq, 1);
-            }
+            sel_memo_store(memo, simple, declaration, declaration->seq, 1);
             return 1;
         }
     }
-    if (memo != NULL) {
-        sel_memo_store(memo, simple, declaration, declaration->seq, 0);
-    }
+    sel_memo_store(memo, simple, declaration, declaration->seq, 0);
     return 0;
 }
 
@@ -3519,7 +3515,7 @@ static th_node *sel_next_element_sibling(th_node *node) {
 }
 
 static int sel_query_work(const sel_ctx *ctx) {
-    if (ctx->value_memo == NULL || !ctx->value_memo->work_limited) {
+    if (!ctx->value_memo->work_limited) {
         return 1;
     }
     if (ctx->value_memo->work_left == 0) {
@@ -3742,7 +3738,7 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
    selector reaches the anchor's descendants and, through a leading sibling
    combinator, its following siblings and their subtrees. */
 static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, const sel_ctx *ctx) {
-    if (ctx->value_memo != NULL && ctx->value_memo->work_limited && ctx->value_memo->failed) {
+    if (ctx->value_memo->work_limited && ctx->value_memo->failed) {
         return 0;
     }
     /* inside a :has() relative selector the scope element is the anchor, so a written
