@@ -6289,3 +6289,14 @@ def test_google_doc_indentation_keeps_item_and_code(source: str) -> None:
     rendered = MarkdownIt("commonmark").render(parse(source).to_markdown(Markdown.google_doc()))
     assert "<li>Run" in rendered
     assert "<pre><code>&lt;i&gt;\n</code></pre>" in rendered
+
+
+def test_break_after_converter_tag_and_bom() -> None:
+    page = parse("<p><u>x</u><br>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: "<b>\ufeff"}))
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_wrap_before_transliterated_space() -> None:
+    options = Markdown(wrapping=Markdown.Wrapping(width=5), document=Markdown.Document(transliterate=True))
+    assert parse("<p>a abc&nbsp;d</p>").to_markdown(options) == "a abc\nd"

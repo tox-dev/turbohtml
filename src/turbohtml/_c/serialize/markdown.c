@@ -982,7 +982,7 @@ static void md_before_visible(md_ctx *ctx) {
 
 /* What each ASCII character means to running text, as bits, so one lookup answers
    both whether it escapes under the options (md_ctx.escape_mask) and whether it ends
-   a bulk-copied run (md_ctx.run_stop). Leading line markers (#, >, -, +, =) are
+   a bulk-copied run (md_ctx.run_stop). Leading line markers (#, >, -, +, =, |, :) are
    handled separately, only at the very start of a line. */
 enum {
     MD_CH_ESCAPE = 1,     /* always escaped; GFM strikes through text between tildes */
@@ -1057,19 +1057,19 @@ typedef struct {
 } md_translit_entry;
 
 static const md_translit_entry MD_TRANSLIT[] = {
-    {0x00A9, "(C)"}, {0x00AB, "\""}, {0x00AE, "(R)"}, {0x00B7, "*"},  {0x00BB, "\""}, {0x00C0, "A"},
-    {0x00C1, "A"},  {0x00C2, "A"},   {0x00C3, "A"},  {0x00C4, "A"},   {0x00C5, "A"},  {0x00C6, "AE"}, {0x00C7, "C"},
-    {0x00C8, "E"},  {0x00C9, "E"},   {0x00CA, "E"},  {0x00CB, "E"},   {0x00CC, "I"},  {0x00CD, "I"},  {0x00CE, "I"},
-    {0x00CF, "I"},  {0x00D0, "D"},   {0x00D1, "N"},  {0x00D2, "O"},   {0x00D3, "O"},  {0x00D4, "O"},  {0x00D5, "O"},
-    {0x00D6, "O"},  {0x00D7, "x"},   {0x00D8, "O"},  {0x00D9, "U"},   {0x00DA, "U"},  {0x00DB, "U"},  {0x00DC, "U"},
-    {0x00DD, "Y"},  {0x00DE, "Th"},  {0x00DF, "ss"}, {0x00E0, "a"},   {0x00E1, "a"},  {0x00E2, "a"},  {0x00E3, "a"},
-    {0x00E4, "a"},  {0x00E5, "a"},   {0x00E6, "ae"}, {0x00E7, "c"},   {0x00E8, "e"},  {0x00E9, "e"},  {0x00EA, "e"},
-    {0x00EB, "e"},  {0x00EC, "i"},   {0x00ED, "i"},  {0x00EE, "i"},   {0x00EF, "i"},  {0x00F0, "d"},  {0x00F1, "n"},
-    {0x00F2, "o"},  {0x00F3, "o"},   {0x00F4, "o"},  {0x00F5, "o"},   {0x00F6, "o"},  {0x00F8, "o"},  {0x00F9, "u"},
-    {0x00FA, "u"},  {0x00FB, "u"},   {0x00FC, "u"},  {0x00FD, "y"},   {0x00FE, "th"}, {0x00FF, "y"},  {0x0152, "OE"},
-    {0x0153, "oe"}, {0x0160, "S"},   {0x0161, "s"},  {0x0178, "Y"},   {0x017D, "Z"},  {0x017E, "z"},  {0x2010, "-"},
-    {0x2011, "-"},  {0x2013, "-"},   {0x2014, "--"}, {0x2018, "'"},   {0x2019, "'"},  {0x201A, "'"},  {0x201C, "\""},
-    {0x201D, "\""}, {0x201E, "\""},  {0x2022, "*"},  {0x2026, "..."}, {0x2190, "<-"}, {0x2192, "->"}, {0x2122, "(TM)"},
+    {0x00A9, "(C)"}, {0x00AB, "\""}, {0x00AE, "(R)"}, {0x00B7, "*"},  {0x00BB, "\""}, {0x00C0, "A"},    {0x00C1, "A"},
+    {0x00C2, "A"},   {0x00C3, "A"},  {0x00C4, "A"},   {0x00C5, "A"},  {0x00C6, "AE"}, {0x00C7, "C"},    {0x00C8, "E"},
+    {0x00C9, "E"},   {0x00CA, "E"},  {0x00CB, "E"},   {0x00CC, "I"},  {0x00CD, "I"},  {0x00CE, "I"},    {0x00CF, "I"},
+    {0x00D0, "D"},   {0x00D1, "N"},  {0x00D2, "O"},   {0x00D3, "O"},  {0x00D4, "O"},  {0x00D5, "O"},    {0x00D6, "O"},
+    {0x00D7, "x"},   {0x00D8, "O"},  {0x00D9, "U"},   {0x00DA, "U"},  {0x00DB, "U"},  {0x00DC, "U"},    {0x00DD, "Y"},
+    {0x00DE, "Th"},  {0x00DF, "ss"}, {0x00E0, "a"},   {0x00E1, "a"},  {0x00E2, "a"},  {0x00E3, "a"},    {0x00E4, "a"},
+    {0x00E5, "a"},   {0x00E6, "ae"}, {0x00E7, "c"},   {0x00E8, "e"},  {0x00E9, "e"},  {0x00EA, "e"},    {0x00EB, "e"},
+    {0x00EC, "i"},   {0x00ED, "i"},  {0x00EE, "i"},   {0x00EF, "i"},  {0x00F0, "d"},  {0x00F1, "n"},    {0x00F2, "o"},
+    {0x00F3, "o"},   {0x00F4, "o"},  {0x00F5, "o"},   {0x00F6, "o"},  {0x00F8, "o"},  {0x00F9, "u"},    {0x00FA, "u"},
+    {0x00FB, "u"},   {0x00FC, "u"},  {0x00FD, "y"},   {0x00FE, "th"}, {0x00FF, "y"},  {0x0152, "OE"},   {0x0153, "oe"},
+    {0x0160, "S"},   {0x0161, "s"},  {0x0178, "Y"},   {0x017D, "Z"},  {0x017E, "z"},  {0x2010, "-"},    {0x2011, "-"},
+    {0x2013, "-"},   {0x2014, "--"}, {0x2018, "'"},   {0x2019, "'"},  {0x201A, "'"},  {0x201C, "\""},   {0x201D, "\""},
+    {0x201E, "\""},  {0x2022, "*"},  {0x2026, "..."}, {0x2190, "<-"}, {0x2192, "->"}, {0x2122, "(TM)"},
 };
 
 /* The ASCII spelling for a code point, or NULL to emit it unchanged. ASCII never
@@ -3962,7 +3962,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     Py_DECREF(element);
     Py_DECREF(content);
     if (result != NULL && version != *ctx->opt->mutation_version) {
-        Py_CLEAR(result);
+        Py_DECREF(result);
+        result = NULL;
         PyErr_SetString(PyExc_RuntimeError, "to_markdown converter modified the tree");
     }
     if (result == NULL) {
@@ -4201,6 +4202,7 @@ static void md_render_item(md_ctx *ctx, th_node *child, md_list_state *state) {
             /* Four spaces start code. Only an unordered marker can reliably open a nested list
                under the previous item, since an ordered marker above 1 cannot interrupt prose. */
             Py_ssize_t limit = state->item_seen && !state->ordered ? state->sub_indent / 2 : 1;
+            limit = Py_MIN(limit, TH_MAX_INDENT_LEVELS / 2);
             if (nest > limit) {
                 nest = (int)limit;
             }
@@ -5841,8 +5843,10 @@ static void md_leave(md_ctx *ctx) {
    nesting depth. The next child is read only once the previous one is done, as a
    recursive walk would, so a converter that edits the tree sees the same walk. */
 static void md_run(md_ctx *ctx) {
-    while (ctx->frame_count > 0 && !ctx->failed && !ctx->tree->failed &&
-           !ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: OOM */
+    while (ctx->frame_count > 0 && !ctx->failed) {
+        if (ctx->tree->failed || ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: OOM */
+            break;                                  /* GCOVR_EXCL_LINE: allocation failure */
+        }
         md_frame *frame = &ctx->frames[ctx->frame_count - 1];
         th_node *child = NULL;
         if (frame->walk == MD_WALK_TABLE) {
