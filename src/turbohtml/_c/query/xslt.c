@@ -3058,7 +3058,7 @@ static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, 
     if (output_ns_in_scope(eng, out_parent, name, name_len, decl->value, decl->value_len)) {
         return 0;
     }
-    if (name_len + decl->value_len > 10 * 1024 * 1024 + eng->source_length - eng->copied_namespace_chars) {
+    if (name_len + decl->value_len > (Py_ssize_t)10 * 1024 * 1024 + eng->source_length - eng->copied_namespace_chars) {
         PyErr_SetString(PyExc_ValueError, "xslt: copied namespace declarations exceed the allowance");
         eng->py_error = 1;
         return -1;
@@ -3165,13 +3165,13 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
     }
     while (node != NULL) {
         int rc = copy_declared(eng, out_parent, copy, src, node, verbatim, &seen_default, &seen);
-        if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: alloc */
+        if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             PyMem_Free(seen.slots);
             return -1; /* GCOVR_EXCL_LINE */
         }
         if (scope_nearest(eng, node->parent, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             PyMem_Free(seen.slots);
-            return -1;                                     /* GCOVR_EXCL_LINE */
+            return -1; /* GCOVR_EXCL_LINE */
         }
     }
     PyMem_Free(seen.slots);
