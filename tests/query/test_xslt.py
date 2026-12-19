@@ -8137,7 +8137,7 @@ def test_transform_compile_rejects_invalid_import(tmp_path: Path) -> None:
 
 def test_transform_import_symlink_loop_is_confined(tmp_path: Path) -> None:
     (tmp_path / "loop.xsl").symlink_to("loop.xsl")
-    stylesheet = _stylesheet('<xsl:import href="loop.xsl"/>')
+    stylesheet = _import_sheet("loop.xsl")
 
     with pytest.raises(ValueError, match="escapes import_root"):
         Transform(stylesheet, base_url=str(tmp_path / "main.xsl"), import_root=tmp_path)
