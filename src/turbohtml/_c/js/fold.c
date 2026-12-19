@@ -26,8 +26,13 @@
 
    Validated by execution differentials under Node. */
 
+#if defined(JM_STANDALONE) && defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+
 #include "core/work_steps.h"
 #include "js/internal.h"
+#include "core/stack.h"
 
 #include <string.h>
 
@@ -2105,6 +2110,10 @@ static void canonical_string(F *folder, int32_t idx) {
    rotation read it to know how tall the tree they are about to grow already is. */
 static void walk(F *folder, int32_t idx, int32_t depth) {
     if (idx < 0) {
+        return;
+    }
+    if (TH_FRAME_ADDRESS() < folder->prog->stack_floor) {
+        folder->prog->failed = 2;
         return;
     }
     note_depth(folder, depth);

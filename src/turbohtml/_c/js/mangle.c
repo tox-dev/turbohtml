@@ -21,7 +21,12 @@
    are referenced most -- the frequency ordering esbuild/terser/swc use. */
 
 #include "core/work_steps.h"
+#if defined(JM_STANDALONE) && defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+
 #include "js/internal.h"
+#include "core/stack.h"
 
 #ifndef JM_STANDALONE
 #include "core/hash.h"
@@ -559,6 +564,11 @@ static void walk_stmt(M *mangler, int32_t idx, int32_t scope);
    depth of a read and the height of a declaration to know how tall the tree would be with the one under the other. */
 static TH_FORCEINLINE void walk(M *mangler, int32_t idx, int32_t scope, int bind) {
     if (idx < 0) {
+        return;
+    }
+    if (TH_FRAME_ADDRESS() < mangler->prog->stack_floor) {
+        mangler->failed = 1;
+        mangler->prog->failed = 2;
         return;
     }
     if (++mangler->depth > mangler->deepest) {
@@ -2058,6 +2068,10 @@ static int32_t hoist_call(jm_program *prog, int32_t idx, int *changed) {
 }
 
 static void collapse_walk(jm_program *prog, int32_t idx, int *changed) {
+    if (TH_FRAME_ADDRESS() < prog->stack_floor) {
+        prog->failed = 2;
+        return;
+    }
     if (idx < 0) {
         return;
     }
