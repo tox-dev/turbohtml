@@ -700,6 +700,30 @@ def test_id_string_value(ids: turbohtml.Node) -> None:
     assert ids.xpath("string(id('b'))") == "two"
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "//note[id(.//ref)]",
+        "//note[sum(.//ref) > 5]",
+        "//note[math:max(.//ref) > 5]",
+        "//note[string-length(string-join(.//ref, ',')) > 5]",
+        "//note[string-length(str:concat(.//ref)) > 5]",
+        "//note[count(set:distinct(.//ref)) > 5]",
+    ],
+)
+def test_nested_node_set_string_values_have_a_walk_limit(expression: str) -> None:
+    document = parse_xml(f"<r>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    with pytest.raises(ValueError, match="nested node-set members"):
+        document.xpath(expression)
+    assert len(document.xpath("//note[count(.//ref) > 1]")) == 1_999
+
+
+def test_flat_id_and_sum_node_sets_keep_their_values() -> None:
+    document = parse_xml('<r><item id="a"/><ref>a</ref><price>2</price><price>3</price></r>')
+    assert document.xpath("id(//ref)/@id") == ["a"]
+    assert document.xpath("sum(//price)") == 5
+
+
 @pytest.mark.parametrize("lookup", _ID_LOOKUPS)
 def test_id_hash_collisions_keep_document_order(lookup: str) -> None:
     document = turbohtml.parse(f"<p id=a></p><div id=ba></div><span id=q></span><i id=x></i>{_ID_PADDING}")
