@@ -717,3 +717,14 @@ def test_many_link_only_candidates_have_no_main_content() -> None:
         "</main>"
     )
     assert document.main_content() is None
+
+
+def test_main_content_stays_inside_the_requested_item() -> None:
+    item = parse(f"<li><p>{_PROSE}</p></li>").select("li")[0]
+    assert item.main_content() == item
+    assert item.main_text() == _PROSE
+
+
+def test_short_item_does_not_fall_back_to_parent_body() -> None:
+    item = parse("<li><p>Twenty-five letters long." * 40).select("li")[0]
+    assert (item.main_content(), item.main_text()) == (None, "")
