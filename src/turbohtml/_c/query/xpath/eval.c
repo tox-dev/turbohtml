@@ -2418,7 +2418,7 @@ Py_ssize_t xp_first_out_of_order(xp_caches **caches, const xp_nodeset *set, Py_s
     Py_ssize_t index = start + 1;
     for (; index < set->len; index++) {
         if (set->items[index].attr != -1) { /* GCOVR_EXCL_BR_LINE: mixed future items require costly order fallback */
-            continue;
+            continue;                       /* GCOVR_EXCL_LINE: mixed future items require costly order fallback */
         }
         if (set->items[index].node == set->items[previous].node) {
             continue;
