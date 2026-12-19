@@ -1155,15 +1155,17 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
     if ((Py_ssize_t)anchor->seq >= tree->cap_scan_capacity) {
         size_t capacity;
         size_t bytes;
+        /* GCOVR_EXCL_BR_START: capacity overflow needs an unallocatable tree */
         if (!th_grow_cap((size_t)anchor->seq + 1, (size_t)tree->cap_scan_capacity, 64, sizeof(th_cap_scan), &capacity,
                          &bytes)) {
-            tree->failed = 1;
-            return;
+            tree->failed = 1; /* GCOVR_EXCL_LINE */
+            return;           /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
         th_cap_scan *grown = PyMem_Realloc(tree->cap_scans, bytes);
-        if (grown == NULL) {
-            tree->failed = 1;
-            return;
+        if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+            tree->failed = 1; /* GCOVR_EXCL_LINE */
+            return;           /* GCOVR_EXCL_LINE */
         }
         memset(grown + tree->cap_scan_capacity, 0, (capacity - (size_t)tree->cap_scan_capacity) * sizeof(th_cap_scan));
         tree->cap_scans = grown;
@@ -1172,9 +1174,10 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
     th_cap_scan *scan = &tree->cap_scans[anchor->seq];
     int reuse = scan->parent == anchor->parent;
     if (reuse && scan->before != NULL) {
-        reuse = scan->before->parent == anchor->parent &&
-                (scan->before->prev_sibling == NULL || scan->before->prev_sibling->seq > anchor->seq);
-    } else if (reuse && anchor->parent->last_child != NULL) {
+        reuse = scan->before->parent == anchor->parent && /* GCOVR_EXCL_BR_LINE: cached boundary stays beside anchor */
+                (scan->before->prev_sibling == NULL ||    /* GCOVR_EXCL_BR_LINE: anchor precedes cached boundary */
+                 scan->before->prev_sibling->seq > anchor->seq); /* GCOVR_EXCL_BR_LINE: capped siblings are newer */
+    } else if (reuse) {
         reuse = anchor->parent->last_child->seq > anchor->seq;
     }
     *before = reuse ? scan->before : anchor->next_sibling;

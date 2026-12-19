@@ -2024,6 +2024,11 @@ def test_deeply_nested_parse_keeps_every_element() -> None:
     assert len(doc.find_all("div")) == _PATHOLOGICAL  # capped elements survive as siblings
 
 
+def test_depth_cap_keeps_fostered_paragraphs_before_table() -> None:
+    document = parse(f"{'<div>' * 509}<table><b><div>{'<p>x' * 100}")
+    assert (len(document.find_all("p")), document.text) == (100, "x" * 100)
+
+
 def test_depth_capped_formatting_parse_stays_linear(work_steps: WorkSteps) -> None:
     formatting = f"<p>{''.join(f'<b {name}>' for name in 'abcdefghijklmnop')}"
 
