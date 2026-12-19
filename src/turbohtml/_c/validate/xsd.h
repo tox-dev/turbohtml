@@ -274,6 +274,7 @@ typedef struct xnode {
     edecl want;
     uint64_t hash; /* named_hash of want.local, for an attribute */
     int minimum, maximum;
+    th_node *reference;
     int use;
 } xnode;
 
@@ -310,16 +311,8 @@ static th_node *xsd_child(const th_schema *schema, th_node *node, int kind) {
 
 /* The named group a group ref particle resolves to, or NULL for a group without ref, which has no model group. */
 static th_node *xsd_group_target(th_schema *schema, th_node *group_ref) {
-    Py_ssize_t ref_len = 0;
-    const Py_UCS4 *ref = xsd_attr(schema->tree, group_ref, "ref", &ref_len);
-    if (ref == NULL) { /* compile accepts a group without ref, which has no model group to resolve */
-        return NULL;
-    }
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-    /* xsd_compile has already rejected a group ref that resolves to nothing */
-    return named_find(&schema->groups, local, local_len);
+    TH_WORK_STEP();
+    return xsd_xnode(schema, schema_node_qname(schema, group_ref))->reference;
 }
 
 /* The model group of a group ref particle, found by scanning the group's children. The compile walks ask before the
@@ -1383,6 +1376,8 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
 }
 
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required) {
+    xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+    own->reference = NULL;
     Py_ssize_t ref_len = 0;
     const Py_UCS4 *ref = xsd_attr(schema->tree, node, "ref", &ref_len);
     if (ref == NULL) {
@@ -1395,7 +1390,9 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
     const Py_UCS4 *local, *prefix;
     Py_ssize_t local_len = 0, prefix_len = 0;
     split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-    if (named_find(table, local, local_len) != NULL) {
+    TH_WORK_STEPS_ADD(local_len);
+    own->reference = named_find(table, local, local_len);
+    if (own->reference != NULL) {
         return 0;
     }
     char buffer[256];
@@ -2304,15 +2301,9 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
                 declared->items[declared->count++] = use->want;
             }
         } else if (kind == XSD_ATTRIBUTE_GROUP) {
-            Py_ssize_t ref_len = 0;
-            const Py_UCS4 *ref = xsd_attr(tree, child, "ref", &ref_len);
-            if (ref != NULL) {
-                const Py_UCS4 *local, *prefix;
-                Py_ssize_t local_len = 0, prefix_len = 0;
-                split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-                /* xsd_compile has already rejected an attributeGroup ref that resolves to nothing */
-                xsd_collect_attrs(ctx, instance, named_find(&schema->attr_groups, local, local_len), declared, attrs,
-                                  wilds);
+            th_node *group = children->attrs[index].own->reference;
+            if (group != NULL) {
+                xsd_collect_attrs(ctx, instance, group, declared, attrs, wilds);
             }
         } else if (kind == XSD_ANY_ATTRIBUTE) {
             edecl item = {NULL, 0, NULL, 0, child};

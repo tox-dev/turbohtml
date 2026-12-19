@@ -1332,6 +1332,17 @@ def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outc
     assert result.stdout in outcomes, result.stderr
 
 
+def test_group_name_length_does_not_affect_validation(work_steps: WorkSteps) -> None:
+    def build(name: str) -> Callable[[], bool]:
+        schema = XMLSchema(
+            f'<xs:schema {_XS}><xs:group name="{name}"><xs:sequence><xs:element name="x"/></xs:sequence></xs:group>'
+            f'<xs:element name="r"><xs:complexType><xs:group ref="{name}"/></xs:complexType></xs:element></xs:schema>'
+        )
+        return partial(schema.is_valid, parse_xml("<r><x/></r>"))
+
+    work_steps.assert_within(build("g" * 5000), build("g"), factor=2)
+
+
 def test_sequence_and_occurs() -> None:
     schema = (
         f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence>'
