@@ -2352,7 +2352,8 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
             rc = found;
             break;
         }
-        if (xr_append(&buffer, text + last, spans[0] - last) < 0 || xr_expand(cache, &buffer, &template, text, spans) < 0) {
+        if (xr_append(&buffer, text + last, spans[0] - last) < 0 ||
+            xr_expand(cache, &buffer, &template, text, spans) < 0) {
             rc = -1;
             break;
         }
