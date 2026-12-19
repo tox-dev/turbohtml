@@ -22,6 +22,12 @@ def test_conformance_clean_document_is_valid() -> None:
     assert report.messages == ()
 
 
+def test_conformance_checks_reopened_formatting_once() -> None:
+    report = check_html(body("<p><font align id=x>" + "<p>x" * 100))
+    assert report.valid is False
+    assert len(report.messages) < 10
+
+
 def test_conformance_report_is_truthy_when_valid() -> None:
     assert bool(check_html(_CLEAN)) is True
 
