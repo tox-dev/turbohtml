@@ -2689,4 +2689,3 @@ def test_computed_style_reuses_empty_result(work_steps: WorkSteps) -> None:
     before = parse(f"<style>{rules}</style><div>{comments}{nested}<p></div>").select_one("p")
     after = parse(f"<style>{rules}</style><div>{nested}<p>{comments}</div>").select_one("p")
     work_steps.assert_within(lambda: computed_style(before), lambda: computed_style(after), factor=3)
-
