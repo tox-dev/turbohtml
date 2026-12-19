@@ -3013,6 +3013,13 @@ def test_long_selector_chain_raises_recursion_error_on_a_small_stack(setup: str)
     assert (result.returncode, "C stack" in result.stdout) == (0, True), result.stderr
 
 
+def test_lang_inherited_result_is_reused_across_descendants(work_steps: WorkSteps) -> None:
+    def query(depth: int) -> Callable[[], object]:
+        return partial(parse(f"<div lang=en>{'<div>' * depth}<p>").select, ":lang(*-z)")
+
+    work_steps.assert_linear(query, (50, 150))
+
+
 def test_long_selector_chain_cached_on_a_large_stack_raises_on_a_small_one() -> None:
     code = (
         f"{_SMALL_STACK_THREAD}"

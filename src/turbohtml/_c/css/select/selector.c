@@ -2642,23 +2642,37 @@ static SEL_LANG_ATTR_INLINE const th_node_attr *sel_lang_attr(th_tree *tree, th_
 /* :lang(): the element's language is the one the nearest self-or-ancestor element
    declares; it matches when any comma-separated range in the argument matches. With
    none, or an empty one, the language is not tagged and only a quoted empty range matches. */
-static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple) {
+static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
+static void sel_memo_store(sel_memo *memo, const void *key, const void *node, uint32_t seq, int result);
+
+static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple, sel_memo *memo) {
     const Py_UCS4 *tag = NULL;
     Py_ssize_t tag_len = 0;
+    th_node *declaration = NULL;
+    int cached;
     for (th_node *ancestor = node; ancestor != NULL && ancestor->type == TH_NODE_ELEMENT; ancestor = ancestor->parent) {
         TH_WORK_STEP();
+        if (sel_memo_get(memo, simple, ancestor, &cached)) {
+            if (ancestor != node) {
+                sel_memo_store(memo, simple, node, node->seq, cached);
+            }
+            return cached;
+        }
         const th_node_attr *attr = sel_lang_attr(tree, ancestor, simple->attr_atom);
         if (attr != NULL) {
             tag = attr->value;
             tag_len = attr->value_len;
+            declaration = ancestor;
             break;
         }
     }
     if (tag_len == 0) {
+        sel_memo_store(memo, simple, node, node->seq, simple->nth_a);
         return simple->nth_a;
     }
     Py_ssize_t cursor = 0;
     while (cursor < simple->value_len) {
+        TH_WORK_STEP();
         Py_ssize_t start = cursor;
         while (cursor < simple->value_len && simple->value[cursor] != ',') {
             cursor++;
@@ -2679,8 +2693,16 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
             end--;
         }
         if (sel_lang_range_matches(tag, tag_len, simple->value + start, end - start)) {
+            sel_memo_store(memo, simple, declaration, declaration->seq, 1);
+            if (declaration != node) {
+                sel_memo_store(memo, simple, node, node->seq, 1);
+            }
             return 1;
         }
+    }
+    sel_memo_store(memo, simple, declaration, declaration->seq, 0);
+    if (declaration != node) {
+        sel_memo_store(memo, simple, node, node->seq, 0);
     }
     return 0;
 }
@@ -2949,7 +2971,7 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
     case PSEUDO_DEFAULT:
         return sel_is_default(node, ctx->default_memo);
     case PSEUDO_LANG:
-        return sel_matches_lang(ctx->tree, node, simple);
+        return sel_matches_lang(ctx->tree, node, simple, ctx->value_memo);
     case PSEUDO_DIR:
         return sel_direction(node, ctx) == simple->nth_a;
     /* :link/:any-link: an a or area carrying an href (HTML "the :link/:any-link") */
