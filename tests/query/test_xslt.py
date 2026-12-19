@@ -159,9 +159,10 @@ def test_transform_test_of_a_path_grows_linearly(work_steps: WorkSteps) -> None:
 
 
 def test_transform_reuses_node_order_across_templates(work_steps: WorkSteps) -> None:
-    table = "<table>" + '<tr class="x"/>' * 10 + "</table>"
-    deep = parse_xml("<r>" + ("<div>" * 4 + table) * 100 + "</div>" * 400 + "</r>")
-    flat = parse_xml("<r>" + "<br/>" * 400 + table * 100 + "</r>")
+    row = '<tr class="x"/>'
+    table = f"<table>{row * 10}</table>"
+    deep = parse_xml(f"<r>{('<div>' * 4 + table) * 100}{'</div>' * 400}</r>")
+    flat = parse_xml(f"<r>{'<br/>' * 400}{table * 100}</r>")
     stylesheet = Transform(
         _sheet(
             '<xsl:template match="/"><xsl:for-each select="//tr">'

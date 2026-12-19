@@ -2857,7 +2857,8 @@ def test_document_order_grows_linearly(
 
 
 def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -> None:
-    tables = ("<table>" + '<tr class="x">' * 10 + "</table>") * 300
+    row = '<tr class="x">'
+    tables = f"<table>{row * 10}</table>" * 300
     deep = parse("<div>" * 450 + tables)
     flat = parse("<br/>" * 450 + tables)
     expression = "//tr[@class = (//tr)[1]/@class]"
