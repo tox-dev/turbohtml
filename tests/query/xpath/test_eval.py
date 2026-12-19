@@ -4472,3 +4472,12 @@ def test_element_scoped_descendant_tests_visit_only_the_subtree(expression: str,
 
     assert build(2)() == [False, False]
     work_steps.assert_linear(build, (100, 400))
+
+
+def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
+        return partial(document.xpath, "//node()/ancestor::chapter[1][matches(@lang, '^en')]")
+
+    assert len(node_list(build(2)())) == 1
+    work_steps.assert_linear(build, (100, 400))
