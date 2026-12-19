@@ -1301,27 +1301,21 @@ static uint64_t dup_hash_atom(uint64_t seed, uint32_t atom) {
     return hash_mix(seed ^ FNV_BASIS ^ atom);
 }
 
-/* Slot hash for the expanded-name keying: salt, then the namespace URI, a ':' separator
-   so "ab"+"c" and "a"+"bc" differ, then the local name. `uri_hash` is the state decl_uri_hash
-   kept after the salt and the URI, so no attribute reads the URI again. */
+/* Hash each URI once per declaration so repeated attributes do not re-read a long URI. */
 static uint64_t dup_hash_expanded(uint64_t uri_hash, const xml_parser *parser, Py_ssize_t local_start,
                                   Py_ssize_t local_len) {
-    uint64_t hash = (uri_hash ^ ':') * FNV_PRIME;
-    for (Py_ssize_t offset = 0; offset < local_len; offset++) {
-        hash = (hash ^ cp(parser, local_start + offset)) * FNV_PRIME;
-    }
-    return hash_mix(hash);
+    size_t width = (size_t)parser->kind;
+    const char *local = (const char *)parser->data + (size_t)local_start * width;
+    return hash_mix(uri_hash ^ ((uint64_t)th_name_hash(local, local_len * (Py_ssize_t)width) << 32));
 }
 
 /* Folded on the first prefixed attribute that reads the binding, so a declaration no attribute uses costs nothing. */
 static uint64_t decl_uri_hash(xml_parser *parser, xml_nsdecl *decl) {
     if (!decl->uri_hashed) {
-        uint64_t hash = parser->hash_seed ^ FNV_BASIS;
         for (Py_ssize_t offset = 0; offset < decl->uri_len; offset++) {
             TH_WORK_STEP();
-            hash = (hash ^ decl->uri[offset]) * FNV_PRIME;
         }
-        decl->uri_hash = hash;
+        decl->uri_hash = th_name_hash(decl->uri, decl->uri_len * (Py_ssize_t)sizeof(Py_UCS4));
         decl->uri_hashed = 1;
     }
     return decl->uri_hash;
