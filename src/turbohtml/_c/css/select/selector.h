@@ -200,6 +200,8 @@ typedef struct {
     size_t count;
     int failed;   /* growth failed or hit limit: fall back to the direct walk */
     size_t limit; /* the largest capacity the table may grow to; 0 for no bound */
+    size_t work_left;
+    int work_limited;
 } sel_memo;
 
 typedef struct {
@@ -435,10 +437,13 @@ static inline sel_compiled *sel_deep_enter(sel_compiled *compiled, sel_deep_quer
     return compiled->climbs != 0 && sel_climbs_deep(compiled) ? sel_deep_wrap(compiled, deep) : compiled;
 }
 
-static inline void sel_deep_leave(sel_deep_query *deep) {
+static inline int sel_deep_leave(sel_deep_query *deep) {
     if (deep->compiled.alts != NULL) {
+        int over = deep->memo.over;
         sel_deep_memo_free(&deep->memo);
+        return over;
     }
+    return 0;
 }
 void sel_free_alts(sel_complex *alts, int count);
 int sel_parse_alts(sel_parser *parser, sel_complex **out_alts, int *out_count, int nested, int relative, int forgiving);

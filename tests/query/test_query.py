@@ -627,6 +627,15 @@ def test_the_query_facade_still_composes() -> None:
     assert query.remove_class("a").attr("class") == "z"
 
 
+
+
+def test_query_limits_scoped_has_sibling_walk() -> None:
+    selector = ":has(~:is(:scope~p~p).x~:is(:scope~p~p))"
+    with pytest.raises(ValueError, match="walk allowance"):
+        parse("<p>" * 8000).select(selector)
+
+
+
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
 @pytest.mark.parametrize(
     "size", [pytest.param(1, id="single"), pytest.param(2, id="pair"), pytest.param(100, id="wide")]
