@@ -1,0 +1,1 @@
+XML Schema validation raises ``RecursionError`` when following attribute groups or base types would exhaust the C stack.

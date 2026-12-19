@@ -102,6 +102,14 @@ def test_xsd_simple_type_reports_stack_limit(
         check(typed("xs:string"), "<v>hello</v>")
 
 
+def test_xsd_attribute_collection_reports_stack_limit(
+    schema_stack_guard: Callable[[int | str], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(3)
+    with pytest.raises(RecursionError, match="schema validation needs more C stack"):
+        check(_type_schema('<xs:attribute name="z"/>'), '<r z="1"/>')
+
+
 def test_schema_stack_guard_rejects_non_integer(
     schema_stack_guard: Callable[[int | str], None],
 ) -> None:  # pragma: no cover  # C coverage builds only
