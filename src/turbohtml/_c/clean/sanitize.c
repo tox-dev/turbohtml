@@ -2180,6 +2180,24 @@ static int url_bearing(sanitizer *s, th_node *element, PyObject *tag, int custom
    Returns 1 keep, 0 drop, -1 on error. */
 static int url_form_allowed(sanitizer *s, th_node *element, th_node_attr *bleach_attr, const char *name,
                             Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t len) {
+    if (attr_name_is(name, name_len, "ping")) {
+        Py_ssize_t pos = 0;
+        while (pos < len) {
+            if (is_space(value[pos])) {
+                pos++;
+                continue;
+            }
+            Py_ssize_t start = pos++;
+            while (pos < len && !is_space(value[pos])) {
+                pos++;
+            }
+            int allowed = scheme_allowed(s, value + start, pos - start);
+            if (allowed != 1) {
+                return allowed;
+            }
+        }
+        return 1;
+    }
     if (is_url_attr(name, name_len)) {
         int keep = bleach_attr != NULL ? bleach_url_allowed(s, element, bleach_attr, name, name_len)
                                        : scheme_allowed(s, value, len);
