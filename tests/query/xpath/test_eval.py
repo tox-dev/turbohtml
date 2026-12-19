@@ -9,6 +9,7 @@ import threading
 from collections import Counter
 from contextlib import suppress
 from functools import partial
+from itertools import pairwise
 from operator import ge, gt, itemgetter, le, lt
 from time import perf_counter_ns, process_time
 from types import MappingProxyType
@@ -3334,21 +3335,12 @@ def test_comparison_uses_attribute_values() -> None:
 
 
 def test_node_set_equality_with_hash_bucket_collision() -> None:
-    left, right = _hash_bucket_pair()
+    values = sorted((hash(f"v{index}") & 31, f"v{index}") for index in range(33))
+    left, right = next(
+        (left, right) for (bucket, left), (next_bucket, right) in pairwise(values) if bucket == next_bucket
+    )
     document = parse_xml(f"<r><left>absent</left><left>{left}</left><right>{right}</right></r>")
     assert document.xpath("//left = //right") is False
-
-
-def _hash_bucket_pair() -> tuple[str, str]:
-    buckets: dict[int, str] = {}
-    for index in range(100):
-        value = f"v{index}"
-        bucket = hash(value) & 31
-        if bucket in buckets and hash(value) != hash(buckets[bucket]):
-            return value, buckets[bucket]
-        buckets[bucket] = value
-    msg = "no hash bucket collision among 100 values"
-    raise AssertionError(msg)
 
 
 def test_ordered_node_sets_parse_attribute_values() -> None:
