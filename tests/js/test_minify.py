@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - Node executes the fixed benchmark corpus
 import sys
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeAlias, cast
 
@@ -20,6 +21,8 @@ from turbohtml.clean import JSMinify, minify_js
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from work_steps import WorkSteps
 
 _NODE: Final[str | None] = shutil.which("node")
 
@@ -524,6 +527,15 @@ def test_minify_js_rejects_invalid_numeric_separators(source: str) -> None:
     with pytest.raises(ValueError, match="at offset"):
         minify_js(source)
     assert minify_js(source, on_error="passthrough") == source
+
+
+def test_minify_js_legal_numeric_separators_keep_copy_cost_bounded(work_steps: WorkSteps) -> None:
+    body = f"function f(x){{let n=NUMBER;return[{'n-x,' * 2_000}n-x]}}"
+    separated = body.replace("NUMBER", f"1{'_0' * 150}")
+    control = body.replace("NUMBER", f"1{'0' * 150}/*{'_' * 146}*/")
+    assert len(separated) == len(control)
+    assert minify_js(separated) == minify_js(control)
+    work_steps.assert_within(partial(minify_js, separated), partial(minify_js, control), factor=2)
 
 
 def test_minify_js_rejects_unknown_on_error() -> None:
