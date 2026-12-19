@@ -1267,7 +1267,10 @@ static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 
 /* ---- facets ---- */
 
 typedef struct {
-    const Py_UCS4 *ptr;
+    union {
+        const Py_UCS4 *ptr;
+        const struct rpattern *compiled;
+    };
     Py_ssize_t len;
 } strspan;
 
@@ -1285,7 +1288,8 @@ typedef struct {
     Py_ssize_t length, min_length, max_length, total_digits, fraction_digits;
 } facet_limits;
 
-typedef struct {
+typedef struct facetset {
+    struct facetset *pending;
     int base_id;
     int ws;
     int has_length, has_min_length, has_max_length;
@@ -1335,7 +1339,7 @@ static int facet_range_text(arena *mem, facetset *facets, int slot, const Py_UCS
         }
     }
     facet_range *range = &facets->ranges[slot];
-    range->text = (strspan){value, value_len};
+    range->text = (strspan){.ptr = value, .len = value_len};
     range->valid = dt_decimal_bound(value, value_len, &range->digits);
     return 0;
 }
@@ -1370,14 +1374,28 @@ static int facet_limits_at(arena *mem, facetset *facets) {
     return 0;
 }
 
-/* Fold one facet (name, value) into the set. */
-static int facet_add(arena *mem, facetset *facets, const Py_UCS4 *name, Py_ssize_t name_len, const Py_UCS4 *value,
-                     Py_ssize_t value_len) {
+static const struct rpattern *regex_cache_find(const th_schema *schema, const Py_UCS4 *text, Py_ssize_t len);
+
+static int facet_add(th_schema *schema, facetset *facets, const Py_UCS4 *name, Py_ssize_t name_len,
+                     const Py_UCS4 *value, Py_ssize_t value_len) {
+    arena *mem = &schema->mem;
     if (u_eq_ascii(name, name_len, "enumeration")) {
         return strspan_push(mem, &facets->enums, &facets->enum_count, &facets->enum_cap, value, value_len);
     }
     if (u_eq_ascii(name, name_len, "pattern")) {
-        return strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len);
+        /* GCOVR_EXCL_BR_START: arena allocation failure */
+        if (strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        if (schema->regex_sorted != NULL) {
+            /* RELAX NG definitions can be realized after compilation. */
+            facets->patterns[facets->pattern_count - 1].compiled = regex_cache_find(schema, value, value_len);
+        } else if (facets->pattern_count == 1) {
+            facets->pending = schema->pending_patterns;
+            schema->pending_patterns = facets;
+        }
+        return 0;
     }
     if (u_eq_ascii(name, name_len, "whiteSpace")) {
         facets->ws = u_eq_ascii(value, value_len, "replace") ? 1 : (u_eq_ascii(value, value_len, "collapse") ? 2 : 0);
@@ -1554,7 +1572,7 @@ typedef struct {
 static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_ssize_t count, const Py_UCS4 *value,
                                 Py_ssize_t len) {
     for (Py_ssize_t index = 0; index < count; index++) {
-        if (regex_full_match(schema, patterns[index].ptr, patterns[index].len, value, len)) {
+        if (regex_full_match(schema, patterns[index].compiled, value, len)) {
             return 1;
         }
     }

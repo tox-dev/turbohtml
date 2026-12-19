@@ -1167,7 +1167,7 @@ static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content
         Py_ssize_t value_len = 0;
         const Py_UCS4 *value = xsd_attr(tree, facet, "value", &value_len);
         if (value != NULL) {
-            const int status = facet_add(&schema->mem, entry->own, name.local, name.local_len, value, value_len);
+            const int status = facet_add(schema, entry->own, name.local, name.local_len, value, value_len);
             if (status < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
                 return -1;    /* GCOVR_EXCL_LINE */
             }
