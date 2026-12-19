@@ -201,6 +201,7 @@ static inline void cbuf_free(css_buf *buffer) {
 typedef enum {
     CSS_WS,
     CSS_COMMENT,
+    CSS_CDO,
     CSS_STR,
     CSS_AT,
     CSS_HASH,
@@ -745,6 +746,12 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
             token.text_len = 1;
             token_vec_push(vec, token);
             pos = scan;
+        } else if (character == '<' && length - pos >= 4 && memcmp(source + pos, "<!--", 4) == 0) {
+            token.kind = CSS_CDO;
+            token.text = source + pos;
+            token.text_len = 4;
+            token_vec_push(vec, token);
+            pos += 4;
         } else if (character == '/' && pos + 1 < length && source[pos + 1] == '*') {
             Py_ssize_t scan = pos + 2;
             Py_ssize_t end = length; /* an unterminated comment runs to EOF */
