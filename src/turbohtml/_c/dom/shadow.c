@@ -1125,8 +1125,9 @@ TH_NODE_API(static, PyObject *, shadow_root_set_inner_html, (PyObject * self, Py
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     in_form = th_context_in_form(th_shadow_host(dest, root));
     Py_END_CRITICAL_SECTION();
-    th_tree *fragment = th_tree_parse_fragment_ex(PyUnicode_KIND(html), PyUnicode_DATA(html), PyUnicode_GET_LENGTH(html),
-                                                  "div", 3, 0, 0, th_tree_scripting(dest), 1, 0, in_form);
+    th_tree *fragment =
+        th_tree_parse_fragment_ex(PyUnicode_KIND(html), PyUnicode_DATA(html), PyUnicode_GET_LENGTH(html), "div", 3, 0,
+                                  0, th_tree_scripting(dest), 1, 0, in_form);
     if (fragment == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
     }

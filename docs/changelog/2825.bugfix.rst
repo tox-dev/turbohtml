@@ -1,2 +1,2 @@
-XSLT now raises ``ValueError`` after 10 million operations per transform. Pass ``operation_limit`` to
-``Transform`` to change the limit, or set it to zero to disable it.
+XSLT now raises ``ValueError`` after 10 million operations per transform. Pass ``operation_limit`` to ``Transform`` to
+change the limit, or set it to zero to disable it.

@@ -2830,8 +2830,8 @@ static CLOSEST_INLINE int closest_take(closest_call *call, PyObject *handle, con
 }
 
 /* Output node, the first match of its run, for the set node at index. Returns 0, or -1 with an exception set. */
-static CLOSEST_INLINE int closest_emit(closest_call *call, PyObject *handle, const query_entry *group,
-                                       Py_ssize_t index, th_node *node) {
+static CLOSEST_INLINE int closest_emit(closest_call *call, PyObject *handle, const query_entry *group, Py_ssize_t index,
+                                       th_node *node) {
     /* GCOVR_EXCL_BR_START: the wrapper and the append only fail on allocation failure */
     if (group == NULL) {
         return append_wrapped(call->out, call->state, handle, node);

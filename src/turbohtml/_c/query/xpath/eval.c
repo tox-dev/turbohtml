@@ -299,7 +299,7 @@ typedef struct {
     const Py_UCS4 *qualified;
     Py_ssize_t qualified_len;
     int strict_no_ns;
-    int first;    /* the step only has to find a node: eval_first_step */
+    int first; /* the step only has to find a node: eval_first_step */
     /* one walk from one node with no predicate: a reverse axis hands its nodes back in document order, so the path
        needs no sort; any other step keeps the proximity order the sort or the predicates expect */
     int document_order;

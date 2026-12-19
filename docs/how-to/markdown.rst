@@ -191,7 +191,8 @@ for that element. A registered tag's built-in rendering is replaced; every other
 nothing when the mapping is omitted.
 
 A converter may change attributes. Adding, removing or moving elements invalidates the saved positions of nodes and
-table cells, so :meth:`~turbohtml.Node.to_markdown` raises :exc:`RuntimeError` if a converter changes the tree structure.
+table cells, so :meth:`~turbohtml.Node.to_markdown` raises :exc:`RuntimeError` if a converter changes the tree
+structure.
 
 .. testcode::
 

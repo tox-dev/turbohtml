@@ -6275,8 +6275,8 @@ struct th_shadow {
     th_node gone;         /* stands in for an element the tree let go of: it has left the stack */
     int mirror;           /* sm is the shadow's own, fed by th_shadow_mirror_feed, and its input moves */
     int ignored;
-    int discarded;        /* the last token th_shadow_step read detached the body, as a frameset replacing it does */
-    int body_open;        /* the tree has opened a body, by the token at body_line:body_col */
+    int discarded; /* the last token th_shadow_step read detached the body, as a frameset replacing it does */
+    int body_open; /* the tree has opened a body, by the token at body_line:body_col */
     Py_ssize_t body_line;
     Py_ssize_t body_col;
 };

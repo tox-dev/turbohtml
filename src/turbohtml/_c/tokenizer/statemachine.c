@@ -218,7 +218,7 @@ typedef struct {
 
 struct th_tokenizer {
     enum state state;
-    int oom;                /* an allocation failed; reported once as TH_STEP_ERROR */
+    int oom; /* an allocation failed; reported once as TH_STEP_ERROR */
     int flush_before_cdata;
     int cdata_ok;           /* the adjusted current node is foreign, so <![CDATA[ opens a
                                real CDATA section instead of a bogus comment */

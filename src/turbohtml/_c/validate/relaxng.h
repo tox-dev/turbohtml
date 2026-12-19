@@ -1802,8 +1802,7 @@ static int rng_cover_has(const rng_cover *covers, const pattern *content) {
 }
 
 /* Records the content of each start-tag leaf of `p` that covers `tail`, once per content. */
-static void rng_gather_covers(th_schema *schema, pattern *p, const pattern *tail, rng_cover *covers,
-                              Py_ssize_t *work) {
+static void rng_gather_covers(th_schema *schema, pattern *p, const pattern *tail, rng_cover *covers, Py_ssize_t *work) {
     if (p->type == P_CHOICE) {
         rng_gather_covers(schema, p->p1, tail, covers, work);
         rng_gather_covers(schema, p->p2, tail, covers, work);

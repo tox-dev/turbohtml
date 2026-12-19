@@ -1405,8 +1405,7 @@ static int facet_add(th_schema *schema, facetset *facets, const Py_UCS4 *name, P
     }
     if (u_eq_ascii(name, name_len, "pattern")) {
         /* GCOVR_EXCL_BR_START: arena allocation failure */
-        if (strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len) <
-            0) {
+        if (strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len) < 0) {
             return -1; /* GCOVR_EXCL_LINE */
         }
         /* GCOVR_EXCL_BR_STOP */
