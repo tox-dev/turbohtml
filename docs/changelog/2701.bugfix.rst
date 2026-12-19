@@ -1,0 +1,1 @@
+Markdown code fences now omit language names with pipes so a GFM reader keeps the code out of tables.
