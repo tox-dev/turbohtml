@@ -2938,7 +2938,6 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
                            NULL,           &memo.table};
     sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, NULL, NULL, NULL, NULL, NULL, &memo.table};
     th_node_map emitted = {0};
-    int memo_after = 0;
     th_node *last = NULL; /* the previous climb's answer, already output */
     int error = 0;
     Py_ssize_t position = from;
@@ -2959,7 +2958,6 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
         const sel_simple *test = single;
         th_node *memo_from = NULL;
         Py_ssize_t answer = 0;
-        int walked = 0;
         if (start->type != TH_NODE_ELEMENT) {
             map = &known_other;
             ctx = &above_other;
@@ -2971,25 +2969,19 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
                 goto settle;
             }
             node = start->parent;
-            walked = 1;
         }
-        for (; node != NULL; node = node->parent, walked++) {
+        for (; node != NULL; node = node->parent) {
             TH_WORK_STEP();
-            if (walked >= memo_after) {
-                if (memo_from == NULL) {
-                    memo_from = node;
-                }
-                if ((answer = th_node_map_find(map, node)) != 0) {
-                    break;
-                }
+            if (memo_from == NULL) {
+                memo_from = node;
+            }
+            if ((answer = th_node_map_find(map, node)) != 0) {
+                break;
             }
             if (node->type == TH_NODE_ELEMENT &&
                 (test != NULL ? sel_match_simple(node, test, ctx) : selector_matches_c(node, matcher, ctx))) {
                 break;
             }
-        }
-        if (memo_from != NULL) {
-            memo_after = 0;
         }
     settle:;
         int fresh = 0;
