@@ -2024,6 +2024,16 @@ def test_deeply_nested_parse_keeps_every_element() -> None:
     assert len(doc.find_all("div")) == _PATHOLOGICAL  # capped elements survive as siblings
 
 
+def test_depth_capped_formatting_parse_stays_linear(work_steps: WorkSteps) -> None:
+    formatting = "<p>" + "".join(f"<b {name}>" for name in "abcdefghijklmnop")
+
+    def source(length: int) -> str:
+        head = "<div>" * 512 + formatting
+        return head + "<p>x" * ((length - len(head)) // 4)
+
+    work_steps.assert_linear(lambda length: partial(parse, source(length)), (25_000, 100_000))
+
+
 _DEPTH_CAP: Final[int] = 512
 
 

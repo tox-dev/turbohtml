@@ -106,6 +106,11 @@ typedef struct {
 
 typedef struct th_attr_names th_attr_names;
 
+typedef struct {
+    th_node *parent;
+    th_node *before;
+} th_cap_scan;
+
 struct xp_ns_index;
 void xp_ns_index_free(struct xp_ns_index *index);
 
@@ -204,6 +209,8 @@ struct th_tree {
     uint32_t clone_attr_slots;
     uint64_t clone_attr_chars;
     uint32_t clone_nodes;
+    th_cap_scan *cap_scans;
+    Py_ssize_t cap_scan_capacity;
     const void *data;
     void *owned_data; /* normalized one-shot input retained when source spans need it */
     Py_ssize_t length;

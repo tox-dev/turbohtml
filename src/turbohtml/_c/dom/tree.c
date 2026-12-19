@@ -1152,10 +1152,38 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
     tree->depth_capped = 1;
     anchor->cap_refused = 1;
     *parent = anchor->parent;
-    *before = anchor->next_sibling;
+    if ((Py_ssize_t)anchor->seq >= tree->cap_scan_capacity) {
+        size_t capacity;
+        size_t bytes;
+        if (!th_grow_cap((size_t)anchor->seq + 1, (size_t)tree->cap_scan_capacity, 64, sizeof(th_cap_scan), &capacity,
+                         &bytes)) {
+            tree->failed = 1;
+            return;
+        }
+        th_cap_scan *grown = PyMem_Realloc(tree->cap_scans, bytes);
+        if (grown == NULL) {
+            tree->failed = 1;
+            return;
+        }
+        memset(grown + tree->cap_scan_capacity, 0, (capacity - (size_t)tree->cap_scan_capacity) * sizeof(th_cap_scan));
+        tree->cap_scans = grown;
+        tree->cap_scan_capacity = (Py_ssize_t)capacity;
+    }
+    th_cap_scan *scan = &tree->cap_scans[anchor->seq];
+    int reuse = scan->parent == anchor->parent;
+    if (reuse && scan->before != NULL) {
+        reuse = scan->before->parent == anchor->parent &&
+                (scan->before->prev_sibling == NULL || scan->before->prev_sibling->seq > anchor->seq);
+    } else if (reuse && anchor->parent->last_child != NULL) {
+        reuse = anchor->parent->last_child->seq > anchor->seq;
+    }
+    *before = reuse ? scan->before : anchor->next_sibling;
     while (*before != NULL && (*before)->seq > anchor->seq) {
+        TH_WORK_STEP();
         *before = (*before)->next_sibling;
     }
+    scan->parent = anchor->parent;
+    scan->before = *before;
 }
 
 static void insertion_location_target(th_tree *tree, th_node *target, th_node **parent, th_node **before) {
@@ -6167,6 +6195,7 @@ void th_tree_free(th_tree *tree) {
         block = next;
     }
     free_if_set(tree->open);
+    free_if_set(tree->cap_scans);
     stack_index_free(tree);
     free_if_set(tree->afe);
     free_if_set(tree->afe_hashes);
