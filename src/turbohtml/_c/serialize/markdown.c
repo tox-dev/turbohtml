@@ -237,6 +237,7 @@ typedef struct {
     int drop_space;
     int pending_loose;
     int suppress_break;
+    int block_ended;
     int tight;
     int list_depth;
     int g_bold;
@@ -3716,6 +3717,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .drop_space = ctx->drop_space,
         .pending_loose = ctx->pending_loose,
         .suppress_break = ctx->suppress_break,
+        .block_ended = ctx->block_ended,
         .tight = ctx->tight,
         .list_depth = ctx->list_depth,
         .g_bold = ctx->g_bold,
@@ -3743,6 +3745,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->drop_space = 1;
     ctx->pending_loose = 0;
     ctx->suppress_break = 0;
+    ctx->block_ended = 0;
     ctx->tight = 0;
     ctx->list_depth = 0;
     ctx->g_bold = 0;
@@ -3867,6 +3870,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->drop_space = saved->drop_space;
     ctx->pending_loose = saved->pending_loose;
     ctx->suppress_break = saved->suppress_break;
+    ctx->block_ended = saved->block_ended;
     ctx->tight = saved->tight;
     ctx->list_depth = saved->list_depth;
     ctx->g_bold = saved->g_bold;

@@ -6119,3 +6119,9 @@ def test_code_language_keeps_fence_out_of_tables(language: str, fallback: str, e
 def test_break_after_tag_with_trailing_space(space: str) -> None:
     markdown = parse(f"<p><b>{space}<br>&lt;i&gt;word&lt;/i&gt;.</b>x</p>").to_markdown()
     assert "&lt;i&gt;word&lt;/i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_after_inline_code_block_keeps_closing_fence() -> None:
+    page = parse("<span><pre>make</pre><mark>CI</mark></span><pre>&lt;b&gt;</pre>")
+    options = Markdown(converters={"mark": lambda _element, text: text})
+    assert page.to_markdown(options) == "```\nmake\n```\n\nCI\n\n```\n<b>\n```"
