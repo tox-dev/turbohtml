@@ -5401,13 +5401,22 @@ static int cmp_scalar(struct th_tree *tree, int op, const xp_result *left, const
 }
 
 /* A node-set member wrapped as left standalone string value. */
-static int item_as_string(struct th_tree *tree, xp_item item, xp_result *out) {
+static int item_as_string(struct th_tree *tree, xp_item item, xp_result *out, int *borrowed) {
+    if (xp_is_attribute(item.attr)) {
+        const th_node_attr *attribute = xp_item_attribute(tree, item);
+        out->kind = XP_STRING;
+        out->string = (Py_UCS4 *)attribute->value;
+        out->string_len = attribute->value == NULL ? 0 : attribute->value_len;
+        *borrowed = 1;
+        return 0;
+    }
     Py_ssize_t len;
     Py_UCS4 *text = item_string(tree, item, &len);
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;      /* GCOVR_EXCL_LINE */
     }
     result_string(out, text, len);
+    *borrowed = 0;
     return 0;
 }
 
@@ -5443,19 +5452,28 @@ static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *se
         }
         for (Py_ssize_t index = 0; index < left->len && !*result; index++) {
             xp_result si;
-            if (item_as_string(tree, left->items[index], &si) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                return -1;                                           /* GCOVR_EXCL_LINE */
+            int borrowed_left;
+            if (item_as_string(tree, left->items[index], &si, &borrowed_left) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                return -1;                                                           /* GCOVR_EXCL_LINE */
             }
             for (Py_ssize_t inner_index = 0; inner_index < right->len && !*result; inner_index++) {
                 xp_result sj;
-                if (item_as_string(tree, right->items[inner_index], &sj) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    xp_result_free(&si);                                        /* GCOVR_EXCL_LINE */
-                    return -1;                                                  /* GCOVR_EXCL_LINE */
+                int borrowed_right;
+                if (item_as_string(tree, right->items[inner_index], &sj, &borrowed_right) <
+                    0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                    if (!borrowed_left) {
+                        xp_result_free(&si);
+                    }
+                    return -1; /* GCOVR_EXCL_LINE */
                 }
                 *result = cmp_scalar(tree, op, &si, &sj);
-                xp_result_free(&sj);
+                if (!borrowed_right) {
+                    xp_result_free(&sj);
+                }
             }
-            xp_result_free(&si);
+            if (!borrowed_left) {
+                xp_result_free(&si);
+            }
         }
         return 0;
     }
@@ -5463,11 +5481,14 @@ static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *se
     xp_result *other = a_ns ? second : first;
     for (Py_ssize_t index = 0; index < ns->len && !*result; index++) {
         xp_result si;
-        if (item_as_string(tree, ns->items[index], &si) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                         /* GCOVR_EXCL_LINE */
+        int borrowed;
+        if (item_as_string(tree, ns->items[index], &si, &borrowed) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                                    /* GCOVR_EXCL_LINE */
         }
         *result = a_ns ? cmp_scalar(tree, op, &si, other) : cmp_scalar(tree, op, other, &si);
-        xp_result_free(&si);
+        if (!borrowed) {
+            xp_result_free(&si);
+        }
     }
     return 0;
 }
@@ -5523,6 +5544,11 @@ static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, cons
 }
 
 static PyObject *comparison_string(struct th_tree *tree, xp_item item) {
+    if (xp_is_attribute(item.attr)) {
+        const th_node_attr *attribute = xp_item_attribute(tree, item);
+        return PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, attribute->value,
+                                         attribute->value == NULL ? 0 : attribute->value_len);
+    }
     Py_ssize_t len;
     Py_UCS4 *text = item_string(tree, item, &len);
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -5536,27 +5562,34 @@ static PyObject *comparison_string(struct th_tree *tree, xp_item item) {
 /* Inequality is existential too: it is false only when both nonempty sets contain one shared value. */
 static int compare_unequal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result) {
     xp_result first;
-    if (item_as_string(tree, left->items[0], &first) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                          /* GCOVR_EXCL_LINE: allocation failure */
+    int borrowed_first;
+    if (item_as_string(tree, left->items[0], &first, &borrowed_first) <
+        0) {       /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1; /* GCOVR_EXCL_LINE: allocation failure */
     }
     const xp_nodeset *sets[] = {right, left};
     int rc = 0;
     for (size_t side = 0; side < 2 && !*result; side++) {
         for (Py_ssize_t index = (Py_ssize_t)side; index < sets[side]->len && !*result; index++) {
             xp_result next;
-            const int converted = item_as_string(tree, sets[side]->items[index], &next);
+            int borrowed_next;
+            const int converted = item_as_string(tree, sets[side]->items[index], &next, &borrowed_next);
             if (converted < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 rc = -1;         /* GCOVR_EXCL_LINE: allocation failure */
                 break;           /* GCOVR_EXCL_LINE: allocation failure */
             }
             *result = cmp_scalar(tree, XN_NE, &first, &next);
-            xp_result_free(&next);
+            if (!borrowed_next) {
+                xp_result_free(&next);
+            }
         }
         if (rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             break;    /* GCOVR_EXCL_LINE: allocation failure */
         }
     }
-    xp_result_free(&first);
+    if (!borrowed_first) {
+        xp_result_free(&first);
+    }
     return rc;
 }
 
@@ -5596,6 +5629,11 @@ static TH_NOINLINE int compare_ordered_sets(struct th_tree *tree, int op, const 
 }
 
 static int comparison_number(struct th_tree *tree, xp_item item, double *number) {
+    if (xp_is_attribute(item.attr)) {
+        const th_node_attr *attribute = xp_item_attribute(tree, item);
+        *number = parse_number(attribute->value, attribute->value == NULL ? 0 : attribute->value_len);
+        return 0;
+    }
     Py_ssize_t len;
     Py_UCS4 *text = item_string(tree, item, &len);
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */

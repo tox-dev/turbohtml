@@ -3208,6 +3208,16 @@ def test_comparison_uses_attribute_values() -> None:
     assert document.xpath("//item/@left = //item/@right") is True
 
 
+def test_reconstructed_link_attribute_comparison_cost() -> None:
+    def measure(href: str) -> float:
+        document = parse("<div>" * 120 + f"<p><a href='{href}'>" + "<p>x" * 2000)
+        start = process_time()
+        assert document.xpath("//div[.//a/@href = '/login']") == []
+        return process_time() - start
+
+    assert measure("x" * 16000) < measure("x") * 5
+
+
 def test_comparison_uses_descendant_text() -> None:
     document: Final[Document] = parse_xml(f"<root>{'<left>a<b>b</b>c</left><right>abc</right>' * 32}</root>")
     assert document.xpath("//left = //right") is True
