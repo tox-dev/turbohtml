@@ -4508,3 +4508,10 @@ def test_axis_on_contexts_in_separate_trees(axis: str, tag: str) -> None:
 def test_xpath_attribute_snapshots_survive_further_steps() -> None:
     document = parse_xml("<r id='x'><child/></r>")
     assert document.xpath("//@id[matches(., 'x')]/../child") == [one(document, "//child")]
+
+
+def test_following_axis_stops_at_the_end_of_each_tree() -> None:
+    document = parse_xml("<r><b/><c/><top><b/></top></r>")
+    detached = one(document, "//top")
+    detached.extract()
+    assert document.xpath("(//b | $other/b)/following::*", other=detached) == [one(document, "//c")]
