@@ -3554,3 +3554,14 @@ def test_indent_preserves_xml_cdata(text: str) -> None:
     document = Element("user", children=[Element("role", children=[CData(text)]), Element("name")])
     out = parse_xml(document.serialize(_XML)).serialize(Html(xml=True, layout=Indent()))
     assert parse_xml(out).select("role")[0].serialize(_XML) == document.children[0].serialize(_XML)
+
+
+def test_serialize_iter_stops_after_text_edit() -> None:
+    document = parse(f"<p>{'x' * 9000}</p>trailing")
+    text = document.select("body")[0].children[-1]
+    assert isinstance(text, Text)
+    stream = document.serialize_iter(Html(layout=Indent(2)))
+    next(stream)
+    text.data = " " * len(text.data)
+    with pytest.raises(RuntimeError, match=_ITER_CHANGED):
+        next(stream)
