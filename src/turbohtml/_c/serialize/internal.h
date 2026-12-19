@@ -471,7 +471,43 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
-static inline void sbuf_put_html_pi(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
+/* In a text-only element, the tokenizer recognizes its end tag even inside comment or PI data. */
+static inline int ser_comment_as_text(const th_node *node) {
+    const th_node *parent = node->parent;
+    if (parent == NULL || parent->type != TH_NODE_ELEMENT || parent->ns != TH_NS_HTML) {
+        return 0;
+    }
+    uint16_t atom = parent->atom;
+    if (atom == TH_TAG_UNKNOWN) {
+        /* XML nodes carry their original name without an HTML tag atom. */
+        char name[sizeof("textarea") - 1];
+        if (parent->text_len > (Py_ssize_t)sizeof(name)) {
+            return 0;
+        }
+        for (Py_ssize_t index = 0; index < parent->text_len; index++) {
+            name[index] = (char)lower_ascii(parent->text[index]);
+        }
+        atom = th_tag_lookup(name, parent->text_len);
+    }
+    if (atom == TH_TAG_SCRIPT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA))) {
+        for (Py_ssize_t index = 1; index < node->text_len; index++) {
+            if (node->text[index - 1] == '<' && node->text[index] == '/') {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static inline void sbuf_put_html_pi(sbuf *out, const th_node *node) {
+    const Py_UCS4 *text = node->text;
+    Py_ssize_t len = node->text_len;
+    if (ser_comment_as_text(node)) {
+        sbuf_puts(out, "<?");
+        sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
+        sbuf_putc(out, '>');
+        return;
+    }
     if (ucs4_has_gt(text, len)) {
         sbuf_puts(out, "<!--?");
         sbuf_put_xml_comment(out, text, len);
@@ -533,7 +569,13 @@ static inline void sbuf_put_rawtext_node(sbuf *out, th_tree *tree, th_node *node
 }
 
 /* The HTML tokenizer also ends a comment at `-->` or `--!>`; parsed data does not hold these, DOM-built data can. */
-static inline void sbuf_put_comment(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
+static inline void sbuf_put_comment(sbuf *out, const th_node *node) {
+    const Py_UCS4 *text = node->text;
+    Py_ssize_t len = node->text_len;
+    if (ser_comment_as_text(node)) {
+        sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
+        return;
+    }
     sbuf_put_comment_start(out, text, len);
     Py_ssize_t start = 0;
     for (Py_ssize_t index = 1; index + 1 < len; index++) {

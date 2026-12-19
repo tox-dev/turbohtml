@@ -5,7 +5,20 @@ from typing import Final
 
 import pytest
 
-from turbohtml import CData, Comment, Document, Element, Html, Indent, Minify, ShadowRoot, Text, parse, parse_fragment
+from turbohtml import (
+    CData,
+    Comment,
+    Document,
+    Element,
+    Html,
+    Indent,
+    Minify,
+    ShadowRoot,
+    Text,
+    parse,
+    parse_fragment,
+    parse_xml,
+)
 from turbohtml.clean import CSSMinify, JSMinify
 
 _RAW_TEXT_TAGS: Final[tuple[str, ...]] = ("script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext")
@@ -191,3 +204,24 @@ def test_rawtext_children_reparse_as_text() -> None:
     script: Final[Element | None] = parse_fragment(_mixed("script").html).find("script")
     assert script is not None
     assert [(type(child), child.text) for child in script.children] == [(Text, "a<<b>i&lt;</b><!--c-->")]
+
+
+@pytest.mark.parametrize(
+    "tag", ["title", "style", "textarea", "script", "noscript", "noembed", "iframe", "xmp", "noframes"]
+)
+@pytest.mark.parametrize("child", [pytest.param("<!--{}-->", id="comment"), pytest.param("<?pi {}?>", id="pi")])
+def test_xml_comment_cannot_close_html_text_parent(tag: str, child: str) -> None:
+    content = child.format(f"</{tag}><b>comment</b>")
+    document = parse_xml(f"<html><head><{tag}>Chapter{content}</{tag}></head><body/></html>")
+    assert not parse(document.serialize(), scripting=True).select("b")
+    assert not parse(document.to_source(), scripting=True).select("b")
+    assert not parse(document.serialize(Html(layout=Minify(strip_comments=False))), scripting=True).select("b")
+
+
+def test_xml_comment_in_ordinary_element_keeps_end_tag_text() -> None:
+    page = "<custom-tag><!--</custom-tag>--></custom-tag>"
+    assert parse_xml(page).serialize() == page
+
+
+def test_standalone_comment_serializes_without_a_text_parent() -> None:
+    assert Comment("</title>").serialize() == "<!--</title>-->"
