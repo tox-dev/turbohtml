@@ -498,13 +498,18 @@ def test_end_body_without_body_in_scope_is_ignored(source: str, equivalent: str)
     assert parse(source).serialize() == parse(equivalent).serialize()
 
 
-@pytest.mark.parametrize("tag", ["caption", "table", "tbody", "tfoot", "thead", "tr", "td", "th"])
-def test_table_family_start_tag_pops_select_in_table(tag: str) -> None:
-    # "in select in table": a table-family start tag pops the open select and reprocesses,
-    # so it never nests inside the select (the select is left empty as a sibling)
+@pytest.mark.parametrize("tag", ["caption", "tbody", "tfoot", "thead", "tr", "td", "th"])
+def test_table_section_start_tag_closes_cell(tag: str) -> None:
     select = parse(f"<table><tr><td><select><{tag}>").find("select")
     assert select is not None
     assert not select.inner_html
+
+
+def test_nested_table_keeps_select_open() -> None:
+    fragment = parse_fragment("<table><tr><td><select><table></table><i>x</i></select></td></tr></table>")
+    assert fragment.inner_html == (
+        "<table><tbody><tr><td><select><table></table><i>x</i></select></td></tr></tbody></table>"
+    )
 
 
 def test_non_table_start_tag_stays_in_select_in_table() -> None:
