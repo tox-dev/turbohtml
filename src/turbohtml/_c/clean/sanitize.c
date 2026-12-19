@@ -3257,6 +3257,7 @@ static int apply_transform(sanitizer *s, th_node *element, PyObject **tag) {
             return -1;              /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
+    s->balance_edited |= PyUnicode_Compare(*tag, target_name) != 0;
     Py_SETREF(*tag, target_name);
     return 1;
 }
