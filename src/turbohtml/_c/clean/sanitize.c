@@ -1892,6 +1892,9 @@ static int scrub_css(sanitizer *s, const style_allowlist *styles, int stylesheet
     return 0;
 }
 
+static Py_ssize_t template_start(const Py_UCS4 *data, Py_ssize_t len);
+static Py_ssize_t strip_template_markers(const Py_UCS4 *in, Py_ssize_t len, Py_UCS4 *out, Py_ssize_t start);
+
 /* Scrub the CSS a kept `<style>` element holds. A parsed raw-text element carries its stylesheet as one text child, but
    a built tree or a transformed element can hold several text runs, elements, or comments; the serializer would emit
    those elements as markup inside the raw text. Drop every non-text child, merge the text into the first child, and
@@ -1917,6 +1920,9 @@ static int sanitize_style_body(sanitizer *s, th_node *element) {
     }
     Py_UCS4 *out = NULL;
     Py_ssize_t out_len = 0;
+    if (s->strip_templates) {
+        len = strip_template_markers(body, len, body, template_start(body, len));
+    }
     int status = scrub_css(s, NULL, 1, body, len, &out, &out_len);
     PyMem_Free(body);
     if (status < 0) { /* GCOVR_EXCL_BR_LINE: scrub_css only fails on allocation failure */
@@ -1959,7 +1965,7 @@ static Py_ssize_t template_start(const Py_UCS4 *data, Py_ssize_t len) {
 
 /* Template engines can evaluate markers after sanitization; collapse runs through their nearest close. */
 static Py_ssize_t strip_template_markers(const Py_UCS4 *in, Py_ssize_t len, Py_UCS4 *out, Py_ssize_t start) {
-    memcpy(out, in, (size_t)start * sizeof(Py_UCS4));
+    memmove(out, in, (size_t)start * sizeof(Py_UCS4));
     Py_ssize_t write = start;
     Py_ssize_t read = start;
     while (read < len) {
@@ -2305,6 +2311,14 @@ static TH_WALK_INLINE int attribute_name_kept(sanitizer *s, PyObject *tag, const
                                               Py_ssize_t name_len, int custom) {
     if (is_event_attribute(name, name_len)) {
         return 0;
+    }
+    if (s->strip_templates) {
+        for (Py_ssize_t index = 1; index < name_len; index++) {
+            if ((name[index] == '{' && (name[index - 1] == '{' || name[index - 1] == '$')) ||
+                (name[index] == '%' && name[index - 1] == '<')) {
+                return 0;
+            }
+        }
     }
     int keep = attr_allowed(s, tag, attr->name_atom, name, name_len);
     if (keep == 0 && custom && s->custom_attribute_check != Py_None) {
@@ -3491,7 +3505,11 @@ static int strip_tree_templates(sanitizer *s, th_node *root) {
             if (strip_text_run(s, node) < 0) { /* GCOVR_EXCL_BR_LINE: only allocation failures reach this path */
                 return -1;                     /* GCOVR_EXCL_LINE: allocation-failure path */
             }
-        } else if (node->first_child != NULL) {
+        } else if (node->type == TH_NODE_COMMENT) {
+            if (strip_text_templates(s, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                           /* GCOVR_EXCL_LINE: allocation failure */
+            }
+        } else if (node->first_child != NULL && reparsed_atom(node) != TH_TAG_STYLE) {
             node = node->first_child;
             continue;
         }

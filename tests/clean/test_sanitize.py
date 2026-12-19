@@ -5327,6 +5327,24 @@ def test_templates_attribute_value(value: str, expected: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "marker",
+    [pytest.param("{{x}}", id="braces"), pytest.param("${x}", id="dollar"), pytest.param("<%x%", id="percent")],
+)
+def test_templates_in_attribute_names(marker: str) -> None:
+    policy = Policy(attribute_prefixes=frozenset({"data-"}), strip_template_markers=True)
+    assert sanitize(f'<b data-{marker}="x" data-id="y">ok</b>', policy) == '<b data-id="y">ok</b>'
+
+
+def test_templates_in_comments() -> None:
+    assert sanitize("<!--a{{x}}b-->", Policy(strip_template_markers=True, strip_comments=False)) == "<!--a b-->"
+
+
+def test_templates_in_style_before_css_filter() -> None:
+    policy = Policy(tags=frozenset({"style"}), css_properties=frozenset({"color"}), strip_template_markers=True)
+    assert sanitize('<style><%/*%>@import "x";/* */p{color:red}</style>', policy) == "<style>/* */p{color:red;}</style>"
+
+
 def test_templates_valueless_attribute_survives() -> None:
     assert sanitize("<input disabled>", _SANITIZER_TEMPLATES_ON) == '<input disabled="">'
 
