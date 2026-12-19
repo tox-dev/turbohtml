@@ -2611,3 +2611,13 @@ def test_whitespace_after_frameset_html_reopens_formatting(suffix: str, expected
     assert parse(f'<a href="#"><frameset></frameset></html>{suffix}').html == (
         f"<html><head></head><frameset></frameset>{expected}</html>"
     )
+
+
+@pytest.mark.parametrize("depth", [1, 300])
+@pytest.mark.parametrize(("context", "point"), [("svg svg", "desc"), ("math math", "mtext")])
+def test_foreign_fragment_end_tag_closes_formatting(depth: int, context: str, point: str) -> None:
+    source = f"{'<g>' * depth}<{point}><p><i></p></{point}></i><{point}>y</{point}><style><img></style>"
+    fragment = parse_fragment(source, context)
+    assert fragment.inner_html == (
+        f"{'<g>' * depth}<{point}><p><i></i></p></{point}><{point}>y</{point}><style></style>{'</g>' * depth}<img>"
+    )
