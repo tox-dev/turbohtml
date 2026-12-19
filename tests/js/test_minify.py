@@ -519,6 +519,13 @@ def test_minify_js_passthrough(source: str, expected: str) -> None:
     assert minify_js(source, on_error="passthrough") == expected
 
 
+@pytest.mark.parametrize("source", ["let n=1__0", "let n=1_", "let n=0x_1"])
+def test_minify_js_rejects_invalid_numeric_separators(source: str) -> None:
+    with pytest.raises(ValueError, match="at offset"):
+        minify_js(source)
+    assert minify_js(source, on_error="passthrough") == source
+
+
 def test_minify_js_rejects_unknown_on_error() -> None:
     with pytest.raises(ValueError, match="on_error must be 'raise' or 'passthrough', not 'skip'"):
         minify_js(_SOURCE, on_error="skip")  # ty: ignore[invalid-argument-type]  # bad mode on purpose
