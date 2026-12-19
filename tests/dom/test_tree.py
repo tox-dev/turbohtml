@@ -2580,3 +2580,12 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
+
+
+@pytest.mark.parametrize("tag", ["hr", "option", "optgroup"])
+@pytest.mark.parametrize("depth", [0, 80])
+def test_select_fragment_respects_scope_boundaries(tag: str, depth: int) -> None:
+    markup = f"{'<span>' * depth}<svg><desc><li><{tag}></desc>t</li></desc></svg>"
+    select = parse(f"<select>{markup}").find("select")
+    assert select is not None
+    assert parse_fragment(markup, "select").html == select.html
