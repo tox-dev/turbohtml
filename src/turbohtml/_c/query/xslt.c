@@ -3129,6 +3129,19 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
 
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
+    if (item.attr == -2) {
+        if (out_parent->type != TH_NODE_ELEMENT) {
+            return 0;
+        }
+        Py_ssize_t len;
+        Py_UCS4 *uri = item_string(eng->src_tree, item, &len);
+        if (uri == NULL) {
+            return fail(eng, "out of memory");
+        }
+        int rc = th_node_attr_set(eng->out_tree, out_parent, "xmlns:xml", 9, uri, len, 1);
+        PyMem_Free(uri);
+        return rc < 0 ? fail(eng, "out of memory") : 0;
+    }
     if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr = xp_item_attribute(eng->src_tree, item);
         Py_ssize_t name_len = 0;
@@ -3932,6 +3945,9 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
 
 /* xsl:copy: shallow-copy the current node and instantiate the body inside it. */
 static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
+    if (eng->cur_attr == -2) {
+        return copy_of_node(eng, out_parent, (xp_item){eng->cur_node, eng->cur_attr});
+    }
     if (xp_is_attribute(eng->cur_attr)) {
         const th_node_attr *attr = xp_item_attribute(eng->src_tree, (xp_item){eng->cur_node, eng->cur_attr});
         Py_ssize_t name_len = 0;
@@ -6182,7 +6198,7 @@ static int count_with(engine *eng, th_node *instruction, xslt_number_site *site,
     const Py_UCS4 *level = number_attr(eng, instruction, eng->number_attrs.level, "level", &level_len);
     const int any = level != NULL && ucs4_ascii_eq(level, level_len, "any");
     const int multiple = level != NULL && ucs4_ascii_eq(level, level_len, "multiple");
-    if (xp_is_attribute(eng->cur_attr)) {
+    if (eng->cur_attr == -2 || xp_is_attribute(eng->cur_attr)) {
         return number_attribute(eng, site, count, from, any, multiple, values);
     }
     if (count == NULL && eng->current_number_node != eng->cur_node) {
@@ -6591,7 +6607,7 @@ static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_U
 
 static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t size, const Py_UCS4 *mode,
                          Py_ssize_t mode_len, param_pass *passes, int npasses, th_node *out_parent) {
-    xslt_rule *rule = best_rule(eng, item.node, item.attr, mode, mode_len);
+    xslt_rule *rule = item.attr == -2 ? NULL : best_rule(eng, item.node, item.attr, mode, mode_len);
     if (rule == NULL && eng->py_error) {
         return -1;
     }
@@ -6623,6 +6639,16 @@ static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t s
 
 static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_UCS4 *mode, Py_ssize_t mode_len,
                          th_node *out_parent) {
+    if (attr == -2) {
+        Py_ssize_t len;
+        Py_UCS4 *uri = item_string(eng->src_tree, (xp_item){node, attr}, &len);
+        if (uri == NULL) {
+            return fail(eng, "out of memory");
+        }
+        int rc = emit_text(eng, out_parent, uri, len);
+        PyMem_Free(uri);
+        return rc;
+    }
     if (xp_is_attribute(attr)) {
         const th_node_attr *attribute = xp_item_attribute(eng->src_tree, (xp_item){node, attr});
         return emit_text(eng, out_parent, attribute->value, attribute->value_len);
@@ -6685,7 +6711,7 @@ static int apply_templates(engine *eng, th_node *instruction, th_node *out_paren
         /* Default: the children of the current node, in document order. */
         memset(&value, 0, sizeof(value));
         value.kind = XP_NODESET;
-        if (!xp_is_attribute(eng->cur_attr)) {
+        if (eng->cur_attr != -2 && !xp_is_attribute(eng->cur_attr)) {
             for (th_node *child = eng->cur_node->first_child; child != NULL; child = child->next_sibling) {
                 if (ns_push(&value.nodes, child, -1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                     xp_result_free(&value);                 /* GCOVR_EXCL_LINE */

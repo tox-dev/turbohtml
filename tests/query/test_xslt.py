@@ -1282,6 +1282,28 @@ def test_transform_repeated_runs_keep_namespace_memos_separate() -> None:
     assert [convert(source) for _ in range(3)] == ["1", "1", "1"]
 
 
+def test_transform_namespace_axis_uses_namespace_value() -> None:
+    body = '<xsl:template match="/"><xsl:apply-templates select="//a/namespace::*"/></xsl:template>'
+    assert _run("<a><a/></a>", body) == "http://www.w3.org/XML/1998/namespace" * 2
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        '<xsl:copy-of select="//a/namespace::*"/>',
+        '<xsl:for-each select="//a/namespace::*"><xsl:copy/></xsl:for-each>',
+    ],
+)
+def test_transform_namespace_axis_copy_declares_prefix(copy: str) -> None:
+    body = f'<xsl:template match="/"><out>{copy}</out></xsl:template>'
+    assert _run("<a/>", body, method="xml") == '<out xmlns:xml="http://www.w3.org/XML/1998/namespace"/>'
+
+
+def test_transform_namespace_axis_number_counts_namespace() -> None:
+    body = '<xsl:template match="/"><xsl:for-each select="//a/namespace::*"><xsl:number/></xsl:for-each></xsl:template>'
+    assert _run("<a/>", body) == "1"
+
+
 @pytest.mark.parametrize(
     ("match", "use", "wanted", "source", "expected"),
     [
