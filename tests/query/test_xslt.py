@@ -325,6 +325,65 @@ def test_transform_copy_of_restores_shadowed_fragments() -> None:
     assert _collapse(_run("<r><n/><n/></r>", body, method="xml")) == "<out><local/><local/><global/></out>"
 
 
+def test_content_bound_variable_releases_fragments() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    source = parse_xml("<doc>" + "<s>" * 500 + "x" * 8000 + "</s>" * 500 + "<p>target</p></doc>")
+
+    def measure(binding: str) -> tuple[int, str]:
+        body = (
+            f'<xsl:template match="/"><xsl:for-each select="//*">{binding}'
+            '<xsl:if test="contains($text, \'target\')"><xsl:value-of select="name()"/>;</xsl:if>'
+            "</xsl:for-each></xsl:template>"
+        )
+        compiled = Transform(_sheet(body))
+        gc.collect()
+        tracing.start()
+        try:
+            result = compiled(source)
+            peak = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+        return peak, result
+
+    selected_peak, selected = measure('<xsl:variable name="text" select="normalize-space(.)"/>')
+    content_peak, content = measure(
+        '<xsl:variable name="text"><xsl:value-of select="normalize-space(.)"/></xsl:variable>'
+    )
+    assert selected == content == "doc;p;"
+    assert content_peak < selected_peak * 3
+
+
+def test_content_bound_variable_copies_fragment_in_loop() -> None:
+    body = (
+        '<xsl:template match="/"><out><xsl:for-each select="//i">'
+        '<xsl:variable name="piece"><x><xsl:value-of select="."/></x></xsl:variable>'
+        '<xsl:copy-of select="$piece"/></xsl:for-each></out></xsl:template>'
+    )
+    assert _collapse(_run("<r><i>1</i><i>2</i></r>", body, method="xml")) == "<out><x>1</x><x>2</x></out>"
+
+
+@pytest.mark.parametrize(
+    ("passed", "expected"),
+    [
+        pytest.param("", "<out><x>default</x><x>default</x></out>", id="default"),
+        pytest.param(
+            '<xsl:with-param name="piece"><x><xsl:value-of select="."/></x></xsl:with-param>',
+            "<out><x>1</x><x>2</x></out>",
+            id="passed",
+        ),
+    ],
+)
+def test_content_bound_parameter_copies_fragment_in_loop(passed: str, expected: str) -> None:
+    body = (
+        '<xsl:template match="/"><out><xsl:for-each select="//i">'
+        f'<xsl:call-template name="item">{passed}</xsl:call-template>'
+        "</xsl:for-each></out></xsl:template>"
+        '<xsl:template name="item"><xsl:param name="piece"><x>default</x></xsl:param>'
+        '<xsl:copy-of select="$piece"/></xsl:template>'
+    )
+    assert _collapse(_run("<r><i>1</i><i>2</i></r>", body, method="xml")) == expected
+
+
 def _collapse(text: str) -> str:
     # Drop whitespace between tags so content compares without a serializer's layout.
     return _COLLAPSE_PATTERN.sub("><", text.strip())
