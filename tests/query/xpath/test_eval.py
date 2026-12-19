@@ -206,6 +206,13 @@ def test_positional_xpath_index_memory_limit() -> None:
         document.xpath(expression)
 
 
+def test_positional_xpath_step_memory_limit() -> None:
+    document = parse("<p>" * 5000)
+    expression = f"//p[{' or '.join(['preceding-sibling::q[2]'] * 1000)}]"
+    with pytest.raises(ValueError, match="index memory limit"):
+        document.xpath(expression)
+
+
 def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
     expression = "//li[re:test(., '\\d')][preceding-sibling::li[@class='sold']]"
 
