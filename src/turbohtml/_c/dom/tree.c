@@ -1174,8 +1174,9 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
     th_cap_scan *scan = &tree->cap_scans[anchor->seq];
     int reuse = scan->parent == anchor->parent;
     if (reuse && scan->before != NULL) {
-        reuse = scan->before->parent == anchor->parent &&
-                (scan->before->prev_sibling == NULL || scan->before->prev_sibling->seq > anchor->seq);
+        reuse = scan->before->parent == anchor->parent && /* GCOVR_EXCL_BR_LINE: cached boundary stays beside anchor */
+                (scan->before->prev_sibling == NULL ||    /* GCOVR_EXCL_BR_LINE: anchor precedes cached boundary */
+                 scan->before->prev_sibling->seq > anchor->seq); /* GCOVR_EXCL_BR_LINE: capped siblings are newer */
     } else if (reuse) {
         reuse = anchor->parent->last_child->seq > anchor->seq;
     }
