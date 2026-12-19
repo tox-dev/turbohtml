@@ -2791,7 +2791,7 @@ def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> No
 
 
 def test_regex_compilation_uses_evaluation_step_budget() -> None:
-    pattern = "(?:a" + "(?:)" * 2000 + "){600000}"
+    pattern = f"(?:a{'(?:)' * 2000}){{600000}}"
     with pytest.raises(ValueError, match="matching steps"):
         turbohtml.parse("<p>a</p>").xpath("//p[matches(., $search)]", search=pattern)
 
@@ -2799,18 +2799,18 @@ def test_regex_compilation_uses_evaluation_step_budget() -> None:
 @pytest.mark.parametrize(
     ("markup", "argument", "count"),
     [
-        ("<p>" * 4000, "//*", 1100),
-        ("<p>" + "x" * 100000, "string(/)", 200),
+        pytest.param("<p>" * 4000, "//*", 1100, id="node-sets"),
+        pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="document-strings"),
     ],
 )
 def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: str, count: int) -> None:
-    expression = "concat(" + ",".join([argument] * count) + ")"
+    expression = f"concat({','.join([argument] * count)})"
     with pytest.raises(ValueError, match="64 MiB"):
         turbohtml.parse(markup).xpath(expression)
 
 
 def test_xpath_concat_many_short_arguments() -> None:
-    expression = "concat(" + ",".join(["'x'"] * 15000) + ")"
+    expression = "concat({})".format(",".join(["'x'"] * 15000))
     assert len(turbohtml.parse("").xpath(expression)) == 15000
 
 
@@ -3018,8 +3018,8 @@ _PADDING: Final[str] = "str:padding(99000, 'x')"
 @pytest.mark.parametrize(
     "expression",
     [
-        "replace(str:padding(90000, 'a'), '(x)?a', str:padding(2000, '$1'))",
-        "re:replace(str:padding(90000, 'a'), '(x)?a', 'g', str:padding(2000, '\\1'))",
+        pytest.param("replace(str:padding(90000, 'a'), '(x)?a', str:padding(2000, '$1'))", id="xpath"),
+        pytest.param("re:replace(str:padding(90000, 'a'), '(x)?a', 'g', str:padding(2000, '\\1'))", id="exslt"),
     ],
 )
 def test_replace_empty_group_references_consume_budget(expression: str) -> None:
