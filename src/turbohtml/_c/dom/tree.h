@@ -117,13 +117,13 @@ struct th_node {
        sequences that depend only on the input, not on where the allocator placed the
        tree. */
     uint32_t seq;
-    uint8_t css_name_safety;
+    uint8_t css_name_safety : 2;
     /* MathML annotation-xml only: set by insert_foreign from the start tag's encoding attribute. Valid only during
        tree construction: clones and DOM attribute edits do not update it. */
-    uint8_t html_integration;
+    uint8_t html_integration : 1;
     /* set once an enabled selectedcontent is reachable below this node, never cleared: the adoption agency only
        lists a moved subtree's targets with a select cache when that subtree sets it (th_node_mark_ancestors) */
-    uint8_t reaches_selectedcontent;
+    uint8_t reaches_selectedcontent : 1;
     /* Tree builder state: set while the element is an entry of the list of active formatting elements. The list
        outlives the stack of open elements, so membership is read here instead of searched. Only the tree builder
        and the streaming rewriter write it. */
@@ -152,20 +152,21 @@ struct th_node {
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
        slots, values included, rather than copy them. A value is never written in place, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */
-    uint8_t attr_values_shared;
+    uint8_t attr_values_shared : 1;
     /* Tree builder state: set once the element leaves the stack of open elements, which the streaming rewriter reads
        to follow a th_shadow. */
-    uint8_t left_stack;
+    uint8_t left_stack : 1;
     /* Character data: log2 of a capacity the buffer at text has, zero when none is known. insert_text, th_node_set_data
        and normalize write within it in place, so a node that shares its buffer with another, or whose text no longer
        starts at its buffer, must keep it zero. */
     uint8_t text_capacity_shift;
     /* Element: how the XML writers can spell its name (TH_XML_NAME_*, serialize/internal.h), worked out by the first
        canonicalization that needs it. A rename resets it. */
-    uint8_t xml_name_class;
+    uint8_t xml_name_class : 2;
     /* Valid while attr_values_shared: the seq of the element whose values the sharing started from, the same for
        every element sharing them, so the selector memo hashes a shared value alike from each (th_node_values_seq). */
     uint32_t values_seq;
+    uint32_t child_count;
     th_node *parent;
     th_node *first_child;
     th_node *last_child;

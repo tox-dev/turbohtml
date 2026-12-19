@@ -1821,6 +1821,7 @@ static th_node *insert_declarative_template(th_tree *tree, const th_token *token
        every shadow node at the shadow root rather than the discarded template */
     tmpl->first_child = shadow;
     tmpl->last_child = shadow;
+    tmpl->child_count = 1;
     return tmpl;
 }
 
@@ -6363,6 +6364,7 @@ static th_node *shadow_copy(th_tree *dest, th_tree *src, th_node *node, th_node 
         if (!attached) {
             copy->first_child = inner;
             copy->last_child = inner;
+            copy->child_count = 1;
         }
     }
     return copy;
