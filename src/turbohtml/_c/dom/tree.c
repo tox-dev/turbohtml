@@ -5409,21 +5409,6 @@ reprocess:;
         dc->mode = M_IN_TEMPLATE;
         goto token_done;
     }
-    /* "in select in table": a select opened in a table context does not get its own
-       mode here, so a table-family start tag would nest inside the still-open select.
-       Per the spec it pops the select, resets the insertion mode, and reprocesses, so
-       the table element becomes a sibling of the closed select (#90). */
-    if (tok->kind == TH_START_TAG && (dc->mode == M_IN_TABLE || dc->mode == M_IN_TABLE_BODY || dc->mode == M_IN_ROW ||
-                                      dc->mode == M_IN_CELL || dc->mode == M_IN_CAPTION)) {
-        uint16_t atom = tok_atom(tok);
-        if ((atom == TH_TAG_CAPTION || atom == TH_TAG_TABLE || atom == TH_TAG_TBODY || atom == TH_TAG_TFOOT ||
-             atom == TH_TAG_THEAD || atom == TH_TAG_TR || atom == TH_TAG_TD || atom == TH_TAG_TH) &&
-            has_in_scope(tree, TH_TAG_SELECT)) {
-            pop_until_atom(tree, TH_TAG_SELECT);
-            dc->mode = reset_insertion_mode(tree);
-            goto reprocess;
-        }
-    }
     /* a DOCTYPE in any insertion mode other than "initial" is a parse error that is
        ignored without changing the insertion mode (foreign content already handled
        its own DOCTYPE above); only the initial mode builds the doctype node */
