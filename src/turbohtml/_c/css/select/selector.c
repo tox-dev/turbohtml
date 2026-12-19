@@ -1801,10 +1801,10 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
         PyMem_Free(compiled);       /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;                /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    compiled->source_len = PyUnicode_GET_LENGTH(selector_str);
     compiled->quirks = th_tree_quirks(tree);
     compiled->tree = tree;
-    sel_parser parser = {
-        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0};
+    sel_parser parser = {compiled->source, 0, compiled->source_len, tree, 0, 0, 0, "unexpected token", 0, 0};
     if (sel_parse_alts(&parser, &compiled->alts, &compiled->count, 0, 0, 0) < 0) {
         sel_raise(selector_error, selector_str, &parser);
         PyMem_Free(compiled->source);
@@ -5758,11 +5758,19 @@ TH_NOINLINE void sel_deep_memo_free(sel_deep_memo *memo) {
 
 /* The most bytes of pages a query's memo holds: 256 MiB, about 1e9 answers. Past it the matcher walks directly. */
 #define SEL_DEEP_MEMO_LIMIT ((size_t)256 << 20)
+#define SEL_WALK_BASE ((size_t)1 << 26)
+#define SEL_WALK_PER_UNIT 64
 
 TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *deep) {
-    deep->memo = (sel_deep_memo){.limit = SEL_DEEP_MEMO_LIMIT,
-                                 .failed = th_tree_seq_wrapped(compiled->tree),
-                                 .allowance = ((size_t)1 << 23) + (size_t)th_tree_node_count(compiled->tree) * 64};
+    const size_t chars = (size_t)compiled->source_len;
+    const size_t nodes = (size_t)th_tree_node_count(compiled->tree);
+    const size_t max_units = (SIZE_MAX - SEL_WALK_BASE) / SEL_WALK_PER_UNIT;
+    /* A selector and tree beyond the address space cannot fund more work. */
+    const size_t allowance = chars > max_units || nodes > max_units - chars /* GCOVR_EXCL_BR_LINE */
+                                 ? SIZE_MAX                                 /* GCOVR_EXCL_LINE */
+                                 : SEL_WALK_BASE + (chars + nodes) * SEL_WALK_PER_UNIT;
+    deep->memo = (sel_deep_memo){
+        .limit = SEL_DEEP_MEMO_LIMIT, .failed = th_tree_seq_wrapped(compiled->tree), .allowance = allowance};
     deep->simple = (sel_simple){.kind = ':',
                                 .pseudo = compiled->climbs == SEL_CLIMBS_LISTS ? PSEUDO_DEEP_LISTS : PSEUDO_DEEP,
                                 .sub = compiled->alts,

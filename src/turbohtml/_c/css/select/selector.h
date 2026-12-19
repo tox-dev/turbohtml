@@ -134,6 +134,7 @@ struct sel_complex {
 
 typedef struct {
     Py_UCS4 *source; /* an owned copy of the selector text the slices point into */
+    Py_ssize_t source_len;
     sel_complex *alts;
     int count;
     uint16_t subject_atom; /* 0 before index preparation, UINT16_MAX without a common subject tag */
