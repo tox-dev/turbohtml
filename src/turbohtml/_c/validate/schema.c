@@ -968,9 +968,8 @@ typedef struct th_schema {
     /* the buffer one validate() call copies a long number into to convert it; see dt_value_double */
     char *number_buffer;
     Py_ssize_t number_cap;
-    /* XSD position sets of one validate() call that no matcher holds, and the length they were made for */
-    struct posset_spare *posset_spares;
-    Py_ssize_t posset_size;
+    /* Position sets released by the matcher, grouped by the power of two they can hold. */
+    struct posset_spare *posset_spares[sizeof(size_t) * CHAR_BIT];
     /* the xs:any particle that consumed each child of the complex element a validate() call matches */
     th_node **wild_claims;
     size_t wild_claim_cap;
@@ -1689,7 +1688,7 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     local.ws_cap = 0;
     local.number_buffer = NULL;
     local.number_cap = 0;
-    local.posset_spares = NULL;
+    memset(local.posset_spares, 0, sizeof(local.posset_spares));
     local.edecl_items = NULL;
     local.edecl_cap = 0;
     local.attr_names = (named_vec){0};

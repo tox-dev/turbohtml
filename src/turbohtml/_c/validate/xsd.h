@@ -429,7 +429,9 @@ typedef struct {
 
 /* The bytes of a position set no matcher holds any more, kept for the next one to take. */
 typedef struct posset_spare {
+    size_t bucket;
     struct posset_spare *next;
+    Py_ssize_t items[];
 } posset_spare;
 
 static int posset_empty(const posset *set) {
@@ -479,39 +481,38 @@ static int posset_same(const posset *left, const posset *right) {
     return 1;
 }
 
-/* An empty set. The matcher takes its working sets here and hands them back with posset_free, so matching one element
-   holds a few sets per level of its model however often a particle repeats; the arena, which releases nothing until
-   validation ends, would otherwise keep one per repetition. An element with another child count starts a new list. */
-static posset posset_new(th_schema *schema, Py_ssize_t size) {
-    size_t items_bytes = (size_t)size * sizeof(Py_ssize_t);
-    posset_spare *spare = arena_alloc(&schema->mem, sizeof(posset_spare) + items_bytes + (size_t)size);
-    if (spare == NULL) {                            /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return (posset){NULL, NULL, 0, size, NULL}; /* GCOVR_EXCL_LINE */
-    }
-    memset((char *)(spare + 1) + items_bytes, 0, (size_t)size);
-    Py_ssize_t *items = (Py_ssize_t *)(spare + 1);
-    return (posset){(char *)(items + size), items, 0, size, spare};
-}
-
+/* The arena releases nothing until validation ends. Alternating child counts must leave both sizes reusable. */
 static posset posset_alloc(th_schema *schema, Py_ssize_t size) {
-    if (schema->posset_size != size) {
-        schema->posset_spares = NULL;
-        schema->posset_size = size;
+    size_t bucket = 0;
+    for (size_t remaining = (size_t)size - 1; remaining != 0; remaining >>= 1) {
+        bucket++;
     }
-    posset_spare *spare = schema->posset_spares;
+    const size_t capacity = (size_t)1 << bucket;
+    posset_spare *spare = schema->posset_spares[bucket];
     if (spare == NULL) {
-        return posset_new(schema, size);
+        const size_t limit = (SIZE_MAX - sizeof(posset_spare)) / (sizeof(Py_ssize_t) + 1);
+        if (capacity > limit) {        /* GCOVR_EXCL_BR_LINE: overflow */
+            schema->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
+            return (posset){0};        /* GCOVR_EXCL_LINE */
+        }
+        spare = arena_alloc(&schema->mem, sizeof(posset_spare) + capacity * (sizeof(Py_ssize_t) + 1));
+        if (spare == NULL) {    /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return (posset){0}; /* GCOVR_EXCL_LINE */
+        }
+        spare->bucket = bucket;
+        memset(spare->items + capacity, 0, capacity);
+    } else {
+        schema->posset_spares[bucket] = spare->next;
     }
-    schema->posset_spares = spare->next;
-    Py_ssize_t *items = (Py_ssize_t *)(spare + 1);
-    return (posset){(char *)(items + size), items, 0, size, spare};
+    return (posset){(char *)(spare->items + capacity), spare->items, 0, size, spare};
 }
 
 /* Clears the set, so the block the next matcher takes starts with no position flagged. */
 static void posset_free(th_schema *schema, posset *set) {
     posset_clear(set);
-    set->block->next = schema->posset_spares;
-    schema->posset_spares = set->block;
+    const size_t bucket = set->block->bucket;
+    set->block->next = schema->posset_spares[bucket];
+    schema->posset_spares[bucket] = set->block;
 }
 
 static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,

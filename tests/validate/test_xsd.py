@@ -1869,6 +1869,32 @@ def test_repeated_particle_peak_memory_is_linear(model: str, peak_bytes: PeakByt
     assert peak_bytes(script, (_repeated_schema(model), document)) < 64 * len(document)
 
 
+@pytest.mark.parametrize("count", [pytest.param(7, id="full"), pytest.param(8, id="grow"), pytest.param(9, id="spare")])
+def test_position_set_keeps_the_final_match(count: int) -> None:
+    model = f'<xs:sequence><xs:element name="a" minOccurs="{count}" maxOccurs="{count}"/></xs:sequence>'
+    schema = XMLSchema(_repeated_schema(model))
+    children = "<a/>" * count
+    assert schema.is_valid(parse_xml(f"<r>{children}</r>"))
+    assert not schema.is_valid(parse_xml(f"<r>{children}<a/></r>"))
+
+
+def test_position_sets_reused_across_child_counts(peak_bytes: PeakBytes) -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="a" type="t"/><xs:complexType name="t">{"<xs:sequence>" * 30}'
+        f'<xs:element ref="a" minOccurs="0" maxOccurs="unbounded"/>{"</xs:sequence>" * 30}</xs:complexType></xs:schema>'
+    )
+    alternating = "<a><a/>" * 30 + "</a>" * 30
+    grouped = "<a>" * 30 + "<a/></a>" * 30
+    script = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import XMLSchema\n"
+        "schema = XMLSchema(sys.argv[1])\ndocument = parse_xml(sys.argv[2])\n"
+        "tracemalloc.start()\nassert schema.is_valid(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (schema, f"<a>{alternating * 10}</a>")) < 3 * peak_bytes(
+        script, (schema, f"<a>{grouped * 10}</a>")
+    )
+
+
 _A_ELEMENT: Final[str] = '<xs:element name="a"/>'
 _AMBIGUOUS_REPEATS: Final[list[pytest.ParameterSet]] = [
     pytest.param(
