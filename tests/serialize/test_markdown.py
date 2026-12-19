@@ -6125,3 +6125,17 @@ def test_converter_after_inline_code_block_keeps_closing_fence() -> None:
     page = parse("<span><pre>make</pre><mark>CI</mark></span><pre>&lt;b&gt;</pre>")
     options = Markdown(converters={"mark": lambda _element, text: text})
     assert page.to_markdown(options) == "```\nmake\n```\n\nCI\n\n```\n<b>\n```"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<ul><li>item<div><pre>&lt;b&gt;</pre></div></li></ul>", id="tight-list"),
+        pytest.param("<p>text</p><div><pre>&lt;b&gt;</pre></div>", id="paragraph"),
+    ],
+)
+def test_converter_fences_indented_code(html: str) -> None:
+    options = Markdown(code=Markdown.Code(block_style="indented"), converters={"div": lambda _element, text: text})
+    markdown = parse(html).to_markdown(options)
+    assert "```" in markdown
+    assert "<pre><code>&lt;b&gt;\n</code></pre>" in MarkdownIt("commonmark").render(markdown)

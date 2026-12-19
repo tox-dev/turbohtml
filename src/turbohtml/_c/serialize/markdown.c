@@ -5256,7 +5256,7 @@ static void md_render_pre_content(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t t
         end--;
     }
     /* the text is written unescaped, so it takes the four-space style only where a reader takes that as code */
-    int indented = opt->code_mark_open == NULL && opt->code_block_style == TH_MD_CODE_INDENTED &&
+    int indented = !ctx->converting && opt->code_mark_open == NULL && opt->code_block_style == TH_MD_CODE_INDENTED &&
                    md_code_can_indent(ctx, text, end);
     if (indented && ctx->line_has_content) {
         /* an indented code block cannot interrupt a paragraph (CommonMark 4.4): it would be its continuation text */
