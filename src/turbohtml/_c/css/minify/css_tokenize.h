@@ -239,6 +239,8 @@ typedef struct {
     Py_ssize_t len;
     Py_ssize_t cap;
     int *oom;
+    const css_char *source;
+    Py_ssize_t source_len;
     int depth;   /* parser recursion depth, kept on the vector every parser holds to avoid a thread-local lookup */
     int bad;     /* whether any token is CSS_BAD, so valid input skips the per-declaration scan for one */
     int escaped; /* whether a name holds an escape, so input without one skips css_spell_names */
@@ -250,6 +252,8 @@ typedef struct {
        scan; NULL until a call first meets a nested `(`, as a value without nested functions never asks twice. */
     Py_ssize_t *closers;
 } token_vec;
+
+enum { CSS_INVALID_SPAN = -1 };
 
 /* The text every bang comment token points at. An empty comment spells nothing, so the placeholder keeps the token
    boundaries the bang comment made. */
@@ -282,7 +286,7 @@ static Py_ssize_t css_bang_first(const token_vec *vec, Py_ssize_t index) {
 /* The source end of the raw span tokens [start, end) copy. A bang comment token points at the placeholder, not the
    source, so the span ends at its last token that is not one, and the bangs it holds are marked written: the copy
    writes them where they stand. A bang at the end is left to the step's hoist, which writes it once after the step. */
-static const css_char *css_raw_end(token_vec *vec, Py_ssize_t start, Py_ssize_t end) {
+static const css_char *css_raw_end(token_vec *vec, Py_ssize_t start, Py_ssize_t end, const css_char *copy_start) {
     Py_ssize_t last = end - 1;
     while (last > start && css_is_synthetic(&vec->items[last])) {
         last--;
@@ -292,6 +296,16 @@ static const css_char *css_raw_end(token_vec *vec, Py_ssize_t start, Py_ssize_t 
         vec->bangs[index].done = 1;
     }
     const css_token *token = &vec->items[last];
+    const uintptr_t token_start = (uintptr_t)token->text;
+    const uintptr_t raw_end = token_start + (size_t)token->text_len + (size_t)token->unit_len;
+    const uintptr_t source = (uintptr_t)vec->source;
+    const uintptr_t first = (uintptr_t)copy_start;
+    if (token_start < source || first < source ||
+        raw_end < token_start || /* GCOVR_EXCL_BR_LINE: invalid token vectors */
+        raw_end < first || raw_end - source > (size_t)vec->source_len) {
+        *vec->oom = CSS_INVALID_SPAN; /* GCOVR_EXCL_LINE: malformed token vectors cannot come from CSS input */
+        return copy_start;            /* GCOVR_EXCL_LINE: reject the copy before it reads outside the source */
+    }
     return token->text + token->text_len + token->unit_len;
 }
 
@@ -735,6 +749,8 @@ CSS_NOINLINE static Py_ssize_t css_scan_url(const css_char *source, Py_ssize_t b
 
 /* Tokenize the whole source into vec; tokens point into source (zero-copy). */
 static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *vec) {
+    vec->source = source;
+    vec->source_len = length;
     Py_ssize_t pos = 0;
     while (pos < length) {
         css_char character = source[pos];

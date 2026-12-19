@@ -1344,7 +1344,8 @@ static void css_minify_value(css_buf *pool, token_vec *vec, Py_ssize_t start, Py
         while (css_is_bang(&vec->items[first])) {
             first++;
         }
-        cbuf_put_run(out, vec->items[first].text, css_raw_end(vec, first, end) - vec->items[first].text);
+        cbuf_put_run(out, vec->items[first].text,
+                     css_raw_end(vec, first, end, vec->items[first].text) - vec->items[first].text);
         if (end == vec->len) {
             css_close_raw_blocks(vec, start, end, out);
         }
