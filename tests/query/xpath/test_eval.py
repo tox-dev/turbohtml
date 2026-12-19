@@ -4407,3 +4407,15 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+@pytest.mark.parametrize("expression", ["boolean(.//a)", "boolean(descendant::a)"])
+def test_element_scoped_descendant_tests_visit_only_the_subtree(expression: str, work_steps: WorkSteps) -> None:
+    has_link = XPath(expression)
+
+    def build(size: int) -> Callable[[], list[XPathResult]]:
+        paragraphs = parse("<p><span>x</span>" * size).select("p")
+        return lambda: [has_link(paragraph) for paragraph in paragraphs]
+
+    assert build(2)() == [False, False]
+    work_steps.assert_linear(build, (100, 400))
