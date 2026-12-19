@@ -1655,6 +1655,7 @@ struct xp_caches {
     walk_map walks;
     xp_index *index;
     int counted_descendants;
+    int tested_descendants;
 };
 
 static xp_caches *caches_get(xp_caches **caches) {
@@ -5363,7 +5364,15 @@ static int eval_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_n
             return walk_exists(prog, path_idx, ctx, out);
         }
         if (route == XP_ROUTE_INDEX) {
-            return index_exists(prog, path_idx, ctx, target, out);
+            int axis = prog->nodes[prog->nodes[path_idx].first].axis;
+            xp_caches *caches = caches_get(ctx->caches);
+            if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;        /* GCOVR_EXCL_LINE */
+            }
+            if ((axis != AX_DESCENDANT && axis != AX_DESCENDANT_OR_SELF) || caches->tested_descendants) {
+                return index_exists(prog, path_idx, ctx, target, out);
+            }
+            caches->tested_descendants = 1;
         }
     }
     xp_nodeset current = {0};

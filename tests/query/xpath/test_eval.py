@@ -4460,3 +4460,15 @@ def test_unused_extensions_preserve_xpath_walk_memo(work_steps: WorkSteps) -> No
     evaluate = partial(document.xpath, query, extensions=extensions)
     assert evaluate() == document.select("p")
     work_steps.assert_within(evaluate, partial(document.xpath, query), factor=2)
+
+
+@pytest.mark.parametrize("expression", ["boolean(.//a)", "boolean(descendant::a)"])
+def test_element_scoped_descendant_tests_visit_only_the_subtree(expression: str, work_steps: WorkSteps) -> None:
+    has_link = XPath(expression)
+
+    def build(size: int) -> Callable[[], list[XPathResult]]:
+        paragraphs = parse("<p><span>x</span>" * size).select("p")
+        return lambda: [has_link(paragraph) for paragraph in paragraphs]
+
+    assert build(2)() == [False, False]
+    work_steps.assert_linear(build, (100, 400))
