@@ -2839,9 +2839,8 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     sel_nth_memo nth_memo = {0};
     sel_position_memo position_memo = {0};
     /* the selector compares no node with the scope */
-    sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, &nth_memo, NULL, &memo, &memo.table,
-                   &position_memo,
-                   &memo.table};
+    sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, &nth_memo, NULL, &memo,
+                   &memo.table,    &position_memo,         &memo.table};
     int memo_after = CLOSEST_MEMO_MIN_RUN; /* steps a climb takes before it asks the map */
     th_node *last = NULL;                  /* the previous climb's answer, already in the map */
     int error = 0;
@@ -2936,15 +2935,14 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     sel_nth_memo nth_memo = {0};
     sel_position_memo position_memo = {0};
     /* the climbs of both kinds and the starts read the same values, whose answers hold under any scope */
-    sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks, NULL, &nth_memo, NULL, &memo, &memo.table,
-                     &position_memo,
-                     &memo.table};
+    sel_ctx above = {compiled->tree, &closest_above_element, compiled->quirks, NULL, &nth_memo, NULL, &memo,
+                     &memo.table,    &position_memo,         &memo.table};
     th_node_map known_other = {0};
     sel_sibling_memo memo_other = {0};
-    sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL, &nth_memo, NULL, &memo_other,
-                           &memo.table, &position_memo, &memo.table};
-    sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL, &nth_memo, NULL, NULL, &memo.table, &position_memo,
-                   &memo.table};
+    sel_ctx above_other = {compiled->tree, &closest_above_other, compiled->quirks, NULL,           &nth_memo,
+                           NULL,           &memo_other,          &memo.table,      &position_memo, &memo.table};
+    sel_ctx own = {compiled->tree, NULL, compiled->quirks, NULL,           &nth_memo,
+                   NULL,           NULL, &memo.table,      &position_memo, &memo.table};
     th_node_map emitted = {0};
     int memo_after = CLOSEST_MEMO_MIN_RUN;
     th_node *last = NULL; /* the previous climb's answer, already output */
