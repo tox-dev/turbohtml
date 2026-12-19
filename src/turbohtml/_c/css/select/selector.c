@@ -1219,6 +1219,7 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
 static int sel_alts_write_scope(const sel_complex *alts, int count) {
     for (int alt = 0; alt < count; alt++) {
         for (int index = 0; index < alts[alt].count; index++) {
+            TH_WORK_STEP();
             const sel_compound *compound = &alts[alt].compounds[index];
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
@@ -1357,9 +1358,12 @@ static int sel_compound_scope_confined(const sel_compound *compound) {
         }
         for (int alt = 0; alt < simple->sub_count; alt++) {
             const sel_complex *nested = &simple->sub[alt];
+            if (!sel_alts_write_scope(nested, 1)) {
+                continue;
+            }
             for (int index = 0; index < nested->count; index++) {
                 if ((index > 0 && nested->compounds[index].combinator != '+' &&
-                     nested->compounds[index].combinator != '~' && sel_alts_write_scope(nested, 1)) ||
+                     nested->compounds[index].combinator != '~') ||
                     !sel_compound_scope_confined(&nested->compounds[index])) {
                     return 0;
                 }

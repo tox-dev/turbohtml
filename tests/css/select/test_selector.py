@@ -746,6 +746,11 @@ def test_has_memo_deep_sibling_chains() -> None:
     assert len(doc.select("div:has(a)")) == 80
 
 
+def test_has_nested_scope_analysis_scales_linearly(work_steps: WorkSteps) -> None:
+    document = parse("<p><a></a></p>")
+    work_steps.assert_linear(lambda size: partial(document.select, f":scope :has(> :is({'a ' * size}))"), (20, 80))
+
+
 # a hash that ignores the key chains one node's memo entries into a single probe run, so a selector list with many
 # :has() arguments grows quadratically; one argument per select() keeps each memo at one key and the walk linear
 def test_has_memo_many_arguments_scale_linearly(work_steps: WorkSteps) -> None:
