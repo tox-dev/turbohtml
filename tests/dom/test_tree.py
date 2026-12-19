@@ -2580,3 +2580,13 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
+
+
+@pytest.mark.parametrize("depth", [1, 300])
+@pytest.mark.parametrize(("context", "point"), [("svg svg", "desc"), ("math math", "mtext")])
+def test_foreign_fragment_end_tag_closes_formatting(depth: int, context: str, point: str) -> None:
+    source = f"{'<g>' * depth}<{point}><p><i></p></{point}></i><{point}>y</{point}><style><img></style>"
+    fragment = parse_fragment(source, context)
+    assert fragment.inner_html == (
+        f"{'<g>' * depth}<{point}><p><i></i></p></{point}><{point}>y</{point}><style></style>{'</g>' * depth}<img>"
+    )
