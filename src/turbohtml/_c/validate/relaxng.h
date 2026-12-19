@@ -1500,6 +1500,10 @@ static int rng_combines_by_interleave(th_schema *schema, th_node *component) {
 
 #define RNG_JOIN_TYPES ((1u << P_CHOICE) | (1u << P_GROUP) | (1u << P_INTERLEAVE))
 
+static RNG_FORCEINLINE const rng_route *rng_join_route(const pattern *p) {
+    return ((RNG_JOIN_TYPES >> p->type) & 1) ? p->route : NULL;
+}
+
 /* Whether a step takes the group, choice or interleave `p` through its route: only once rng_routing_event started
    routing, so a validation whose events stay small pays one test of a NULL pointer per join. */
 static RNG_FORCEINLINE int rng_routed(const th_schema *schema, const pattern *p) {
@@ -1627,14 +1631,16 @@ static int rng_covers_sides(th_schema *schema, pattern *x, pattern *y, int *budg
 /* rng_covers for a group, choice or interleave `y`. A routed `x` says by its operand range, or by the position of its
    route among the operands of `y`, which side of `y` it stands for, so the check descends one side. */
 static int rng_covers_join(th_schema *schema, pattern *x, pattern *y, int *budget) {
-    if (x->route != NULL && x->route == y->route) {
+    const rng_route *x_route = rng_join_route(x);
+    const rng_route *y_route = rng_join_route(y);
+    if (x_route != NULL && x_route == y_route) {
         if (x->hi <= y->mid || x->lo >= y->mid) {
             return rng_covers_side(schema, x, y, x->lo, budget);
         }
         return rng_covers_sides(schema, x, y, budget);
     }
-    if (x->route != NULL && y->route != NULL) {
-        int index = route_locate(schema, y->route, x->route);
+    if (x_route != NULL && y_route != NULL) {
+        int index = route_locate(schema, y_route, x_route);
         if (index >= 0) {
             return rng_covers_side(schema, x, y, index, budget);
         }
