@@ -6465,8 +6465,8 @@ static int bind_params(engine *eng, th_node *template_body, param_pass *passes, 
                 if (copy_result_value(&passes[index].value, &copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory");                    /* GCOVR_EXCL_LINE */
                 }
-                if (scope_push(eng, name, name_len, copy, passes[index].rtf, passes[index].rtf_tree, NULL) <
-                    0) {                               /* GCOVR_EXCL_BR_LINE: alloc */
+                int status = scope_push(eng, name, name_len, copy, passes[index].rtf, passes[index].rtf_tree, NULL);
+                if (status < 0) {                      /* GCOVR_EXCL_BR_LINE: allocation failure */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
                 matched = 1;
@@ -8614,8 +8614,8 @@ static int bind_globals(engine *eng, PyObject *params) {
                 if (status < 0) {
                     return fail_py(eng);
                 }
-                if (scope_push(eng, global->name, global->name_len, value, NULL, NULL, NULL) <
-                    0) {                               /* GCOVR_EXCL_BR_LINE: alloc */
+                status = scope_push(eng, global->name, global->name_len, value, NULL, NULL, NULL);
+                if (status < 0) {                      /* GCOVR_EXCL_BR_LINE: allocation failure */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
                 continue;
@@ -8631,8 +8631,8 @@ static int bind_globals(engine *eng, PyObject *params) {
         if (rc < 0) {
             return -1;
         }
-        if (scope_push(eng, global->name, global->name_len, value, rtf, rtf_tree, rtf_tree) <
-            0) {                               /* GCOVR_EXCL_BR_LINE: alloc */
+        rc = scope_push(eng, global->name, global->name_len, value, rtf, rtf_tree, rtf_tree);
+        if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
     }
