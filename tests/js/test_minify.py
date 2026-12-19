@@ -522,11 +522,16 @@ def test_minify_js_passthrough(source: str, expected: str) -> None:
     assert minify_js(source, on_error="passthrough") == expected
 
 
-@pytest.mark.parametrize("source", ["let n=1__0", "let n=1_", "let n=0x_1"])
+@pytest.mark.parametrize("source", ["let n=1__0", "let n=1_", "let n=0x_1", "let n=0x1_g", "let n=1_a"])
 def test_minify_js_rejects_invalid_numeric_separators(source: str) -> None:
     with pytest.raises(ValueError, match="at offset"):
         minify_js(source)
     assert minify_js(source, on_error="passthrough") == source
+
+
+def test_minify_js_keeps_a_separated_literal_when_copies_would_grow_it() -> None:
+    source = "function f(x){let n=1_0;return n-x+n-x+n-x}"
+    assert minify_js(source, JSMinify(fold=False)) == "function f(a){let b=10;return b-a+b-a+b-a}"
 
 
 def test_minify_js_legal_numeric_separators_keep_copy_cost_bounded(work_steps: WorkSteps) -> None:
