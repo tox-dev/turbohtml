@@ -5153,7 +5153,7 @@ static int index_for(xp_ctx *ctx, struct th_node *start, size_t step_count, xp_i
         root = root->parent;
     }
     for (xp_index *index = caches->index; index != NULL; index = index->next) {
-        if (index->root == root) {
+        if (index->root == root) { /* GCOVR_EXCL_BR_LINE: indexed paths in one evaluation share the context root */
             *out = index;
             return 0;
         }
