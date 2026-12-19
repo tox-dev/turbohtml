@@ -6332,6 +6332,13 @@ def test_xsd_compile_preserves_declarations(declarations: str, document: str, *,
     assert [validator.is_valid(parse_xml(document)) for _ in range(2)] == [expected, expected]
 
 
+def test_subtracted_classes_charge_each_level() -> None:
+    nested = f"[a{'-[a' * 16}{']' * 17}"
+    schema = XMLSchema(restricted(f'<xs:pattern value="({nested}?){{40000}}"/>'))
+    with pytest.raises(ValueError, match="schema patterns need more than 100000000 NFA steps"):
+        schema.is_valid(parse_xml(f"<v>{'a' * 200}</v>"))
+
+
 def test_pattern_budget_is_shared_across_repeated_checks() -> None:
     schema = XMLSchema(
         f'<xs:schema {_XS}><xs:simpleType name="word"><xs:restriction base="xs:string">'
