@@ -3121,6 +3121,12 @@ def test_matches_bounds_repeated_has_subtree_walks() -> None:
         node.matches(f"div{':has(span:last-child)' * 1000}")
 
 
+def test_matches_bounds_repeated_nth_child_of_walks() -> None:
+    node = parse(f"<main>{'<i class=x></i>' * 10000}</main>").select("i")[-1]
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"i{':nth-child(n of .x)' * 1000}")
+
+
 @pytest.mark.parametrize(
     ("parse_document", "depth", "clauses", "prefix"),
     [
