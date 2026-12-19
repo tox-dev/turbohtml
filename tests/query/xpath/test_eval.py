@@ -157,6 +157,13 @@ def test_xpath_index_memory_limit() -> None:
         document.xpath(expression)
 
 
+def test_xpath_index_memory_limit_from_positional_steps() -> None:
+    document = parse("<p>" * 5000)
+    expression = f"//p[{' or '.join(f'ancestor::q[@id={index}][2]' for index in range(1000))}]"
+    with pytest.raises(ValueError, match="index memory limit"):
+        document.xpath(expression)
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [

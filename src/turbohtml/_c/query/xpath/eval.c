@@ -1677,7 +1677,7 @@ struct xp_caches {
 static xp_caches *caches_get(xp_caches **caches) {
     if (*caches == NULL) {
         *caches = PyMem_Calloc(1, sizeof(xp_caches));
-        if (*caches != NULL) {
+        if (*caches != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             (*caches)->walks.memo_bytes = &(*caches)->memo_bytes;
         }
     }
@@ -4859,10 +4859,12 @@ static int steps_for(xp_index *index, walk_plan *plan, int32_t step_index, xp_st
             return 0;
         }
     }
+    /* GCOVR_EXCL_BR_START: impossible-size program */
     if ((size_t)index->size > (SIZE_MAX - sizeof(Py_ssize_t) - sizeof(xp_steps)) / (2 * sizeof(Py_ssize_t))) {
-        PyErr_NoMemory();
-        return -1;
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
     }
+    /* GCOVR_EXCL_BR_STOP */
     size_t bytes = (size_t)index->size * sizeof(Py_ssize_t) * 2 + sizeof(Py_ssize_t) + sizeof(xp_steps);
     if (memo_reserve(&(*plan->ctx->caches)->memo_bytes, bytes) < 0) {
         return -1;
