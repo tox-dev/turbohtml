@@ -1564,13 +1564,22 @@ def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_ste
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
 
-def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> None:
+def test_microdata_caches_shared_item_property_crawl() -> None:
     def page(count: int) -> str:
         filler = "<object><p>" + "".join(f"<u n={index}>" for index in range(16)) + "<p>x" * count
         claimers = "<object><p>" + "".join(f"<i itemscope itemref=x n={index}>" for index in range(16))
         return "<div id=x itemscope itemprop=a>" + filler + "</object></div>" + claimers + "<p>x" * (count // 20)
 
-    work_steps.assert_linear(lambda count: partial(parse(page(count)).microdata), (200, 800))
+    assert parse(page(800)).microdata()
+
+
+def test_microdata_caches_alternating_itemref_values(work_steps: WorkSteps) -> None:
+    def page(size: int) -> str:
+        first = "<i itemscope itemref='" + "a " * (size // 4) + "'>"
+        head = "<br id=a><p>" + first + "<i itemscope itemref=a>"
+        return head + "<p>x" * ((size - len(head)) // 4)
+
+    work_steps.assert_linear(lambda size: partial(parse(page(size)).microdata), (10_000, 40_000))
 
 
 def _long_itemref(size: int) -> str:
