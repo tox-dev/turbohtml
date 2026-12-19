@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Final, assert_type, cast
 import pytest
 from bench.operations import INPUTS
 
-from turbohtml import Document, Element, Range, Text, parse, parse_fragment
+from turbohtml import Document, Element, Range, Text, parse, parse_fragment, parse_xml
 from turbohtml.clean import (
     DEFAULT_CALLBACKS,
     LinkCandidate,
@@ -1181,6 +1181,27 @@ def test_link_existing_defaults_to_false() -> None:
 
 def test_link_existing_can_be_set() -> None:
     assert LinkCandidate("http://x.com", "x", existing=True).existing is True
+
+
+@pytest.mark.parametrize(
+    "tag", [pytest.param("script", id="script"), pytest.param("style", id="style"), pytest.param("code", id="skip")]
+)
+def test_linkify_skips_the_owner(tag: str) -> None:
+    owner = Element(tag, children=[Text("example.com")])
+    assert linkify_node(owner, Linkify(skip_tags=["code"])).inner_html == "example.com"
+
+
+def test_xml_link_targets_use_tag_names() -> None:
+    source = (
+        '<root><script>example.com</script><style>example.com</style><a href="https://x.com">example.com</a></root>'
+    )
+    result = linkify_node(parse_xml(source), Linkify(process_existing=True))
+    assert result.inner_xml == source.replace('">example.com</a>', '" rel="nofollow">example.com</a>')
+
+
+def test_xml_custom_tags_remain_linkable() -> None:
+    root = parse_xml("<long-element><名>example.com</名></long-element>")
+    assert linkify_node(root).select("a")[0].attr("href") == "http://example.com"
 
 
 def test_existing_anchor_untouched_without_flag() -> None:

@@ -1309,28 +1309,44 @@ static int append_target(PyObject *targets, PyObject *owner, th_node *node) {
     return 0;
 }
 
-/* An HTML raw-text or escapable raw-text element: the serializer writes a raw-text element's children verbatim, so an
-   inserted <a> would turn into literal markup or lose its text, and an escapable raw-text element's content reparses
-   as text only. noscript is raw text only when the tree was parsed with scripting on, and plaintext carries no
-   raw-text flag because it swallows the rest of the document. */
-static int holds_text_only(th_tree *tree, const th_node *node) {
+static uint16_t link_atom(const th_node *node) {
+    if (node->atom != TH_TAG_UNKNOWN || node->type != TH_NODE_ELEMENT) {
+        return node->atom;
+    }
+    /* XML elements carry only their names. The longest text-only tag is plaintext. */
+    char name[9];
+    if (node->text_len > (Py_ssize_t)sizeof(name)) {
+        return TH_TAG_UNKNOWN;
+    }
+    for (Py_ssize_t index = 0; index < node->text_len; index++) {
+        if (node->text[index] >= 128) {
+            return TH_TAG_UNKNOWN;
+        }
+        name[index] = (char)lower_ascii(node->text[index]);
+    }
+    return th_tag_lookup(name, node->text_len);
+}
+
+static int skip_element(th_tree *tree, const th_node *node, uint16_t atom, PyObject *tags) {
+    if (atom == TH_TAG_SCRIPT || atom == TH_TAG_STYLE || tag_in_tuple(node, tags)) {
+        return 1;
+    }
     if (node->ns != TH_NS_HTML) {
         return 0;
     }
-    if (node->atom == TH_TAG_PLAINTEXT) {
-        return 1;
-    }
-    if (node->atom == TH_TAG_NOSCRIPT) {
+    if (atom == TH_TAG_NOSCRIPT) {
         return th_tree_scripting(tree);
     }
-    return (th_tag_flags(node->atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA)) != 0;
+    return atom == TH_TAG_PLAINTEXT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA)) != 0;
 }
 
-/* Nothing under an <a>, the owner included, is a link target: a new <a> there would nest inside the existing one. */
-static int inside_anchor(const th_node *node) {
+static int skip_owner(th_tree *tree, const th_node *node, PyObject *tags) {
     for (; node != NULL; node = node->parent) {
-        if (node->type == TH_NODE_ELEMENT && node->atom == TH_TAG_A) {
-            return 1;
+        if (node->type == TH_NODE_ELEMENT) {
+            uint16_t atom = link_atom(node);
+            if (atom == TH_TAG_A || skip_element(tree, node, atom, tags)) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -1361,7 +1377,7 @@ TH_NODE_API(static, PyObject *, collect_targets, (PyObject * owner, int process_
     /* the caller already checked that owner is a node, so read its tree and node without checking again */
     th_tree *tree = ((HandleObject *)handle)->tree;
     th_node *root = ((NodeObject *)owner)->node;
-    th_node *node = inside_anchor(root) ? NULL : root->first_child;
+    th_node *node = skip_owner(tree, root, skip_tags) ? NULL : root->first_child;
     while (node != NULL) {
         if (node->type == TH_NODE_TEXT) {
             if (append_target(targets, owner, node) < 0) { /* GCOVR_EXCL_BR_LINE: wrapper/list allocation */
@@ -1371,10 +1387,9 @@ TH_NODE_API(static, PyObject *, collect_targets, (PyObject * owner, int process_
             node = after_descendant(node, root);
             continue;
         }
-        if (node->type == TH_NODE_ELEMENT &&
-            (node->atom == TH_TAG_A || node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_STYLE ||
-             holds_text_only(tree, node) || tag_in_tuple(node, skip_tags))) {
-            if (process_existing && node->atom == TH_TAG_A) {
+        uint16_t atom = link_atom(node);
+        if (node->type == TH_NODE_ELEMENT && (atom == TH_TAG_A || skip_element(tree, node, atom, skip_tags))) {
+            if (process_existing && atom == TH_TAG_A) {
                 if (append_target(targets, owner, node) < 0) { /* GCOVR_EXCL_BR_LINE: wrapper/list allocation */
                     error = 1;                                 /* GCOVR_EXCL_LINE */
                     break;                                     /* GCOVR_EXCL_LINE */
