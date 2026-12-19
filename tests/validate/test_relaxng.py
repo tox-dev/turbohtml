@@ -5647,3 +5647,13 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
+
+
+@pytest.mark.parametrize("guard", [pytest.param(4, id="adopt"), pytest.param(5, id="place")])
+def test_rng_routing_stack_limit(
+    guard: int, schema_stack_guard: Callable[[int | str], None]
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(guard)
+    values = "".join(f"<value>v{index}</value>" for index in range(100))
+    with pytest.raises(RecursionError, match="schema validation needs more C stack"):
+        check(wrap(f"<list><choice>{values}</choice><value>a</value><value>b</value></list>"), "<doc>v5 a b</doc>")
