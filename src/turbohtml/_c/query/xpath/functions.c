@@ -424,9 +424,8 @@ static int substring(struct th_tree *tree, xp_result *args, int argc, xp_result 
     double start = xp_round(to_number(tree, &args[1]));
     double last = argc >= 3 ? start + xp_round(to_number(tree, &args[2])) : (double)slen + 1;
     Py_ssize_t lo = isnan(start) || start < 1 ? 0 : (start > (double)slen + 1 ? slen : (Py_ssize_t)start - 1);
-    Py_ssize_t hi = isnan(start) || isnan(last) || last < 1
-                        ? 0
-                        : (last > (double)slen + 1 ? slen : (Py_ssize_t)last - 1);
+    Py_ssize_t hi =
+        isnan(start) || isnan(last) || last < 1 ? 0 : (last > (double)slen + 1 ? slen : (Py_ssize_t)last - 1);
     if (hi < lo) {
         hi = lo;
     }
@@ -1218,12 +1217,9 @@ static int regex_flags(struct th_tree *tree, xp_result *flags_arg, int *flags, i
 }
 
 /* re.error is the class these functions raised before this engine; other failures already carry their exception. */
-static int regex_error(xp_ctx *ctx, const xr_error *error) {
+static int regex_error(const xr_error *error) {
     if (!error->pattern_error) {
         return -1;
-    }
-    if (xp_before_python(ctx) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                   /* GCOVR_EXCL_LINE */
     }
     PyObject *re_module = PyImport_ImportModule("re");
     PyObject *error_type =                                                     /* GCOVR_EXCL_LINE: stdlib import */
@@ -1262,7 +1258,7 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     PyMem_Free(owned_pattern);
     PyMem_Free(input);
     if (found < 0) {
-        return regex_error(ctx, &error);
+        return regex_error(&error);
     }
     result_bool(out, found);
     return 0;
@@ -1299,7 +1295,7 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
     PyMem_Free(input);
     PyMem_Free(replacement);
     if (rc < 0) {
-        return regex_error(ctx, &error);
+        return regex_error(&error);
     }
     result_string(out, result, result_len);
     return 0;

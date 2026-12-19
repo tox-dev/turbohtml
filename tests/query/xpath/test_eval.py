@@ -177,6 +177,17 @@ def test_xpath_index_memory_limit() -> None:
         document.xpath(expression)
 
 
+def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
+    expression = "//li[re:test(., '\\d')][preceding-sibling::li[@class='sold']]"
+
+    def build(count: int) -> Callable[[], XPathResult]:
+        document = parse('<li class="sold">0</li>' + "<li>1</li>" * count)
+        return partial(document.xpath, expression)
+
+    work_steps.assert_linear(build, (500, 2000))
+    assert len(build(20)()) == 20
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
