@@ -888,6 +888,19 @@ def test_many_iterators_on_one_tree_all_follow_removals() -> None:
     assert [_ids([iterator.reference_node]) for iterator in iterators] == [["r"]] * 6
 
 
+def _strip_wrappers_around_reference(size: int) -> Callable[[], object]:
+    document = turbohtml.parse_xml(f"<r>{'<span>' * size}x{'</span>' * size}</r>")
+    iterator = NodeIterator(document, _SHOW_TEXT)
+    text = iterator.next_node()
+
+    def run() -> None:
+        document.strip_tags("span")
+        assert iterator.reference_node == text
+        assert iterator.next_node() is None
+
+    return run
+
+
 def _extract_each_returned_item(size: int) -> Callable[[], object]:
     # The iterator's root sits under size wrappers; the removal steps used to climb past all of them on each removal.
     items = _el(turbohtml.parse_xml(f"{'<w>' * size}<ol>{'<li/>' * size}</ol>{'</w>' * size}").find("ol"))
@@ -919,6 +932,7 @@ def _extract_items_beside_a_deep_reference(size: int) -> Callable[[], object]:
 @pytest.mark.parametrize(
     "build",
     [
+        pytest.param(_strip_wrappers_around_reference, id="nested-wrappers"),
         pytest.param(_extract_each_returned_item, id="root-nested-deep"),
         pytest.param(_extract_items_beside_a_deep_reference, id="reference-nested-deep"),
     ],
@@ -927,3 +941,20 @@ def test_iterator_removal_steps_stay_linear_in_nesting(
     build: Callable[[int], Callable[[], object]], work_steps: WorkSteps
 ) -> None:
     work_steps.assert_linear(build, (300, 1_200))
+
+
+@pytest.mark.parametrize("tail", [pytest.param("<after/>", id="sibling"), pytest.param("", id="last")])
+@pytest.mark.parametrize("back", [pytest.param(0, id="after"), pytest.param(1, id="before")])
+def test_iterator_tracks_strip_tags_like_individual_unwraps(tail: str, back: int) -> None:
+    source = f"<r><w><w><w><a/><b/></w></w></w>{tail}</r>"
+    bulk = turbohtml.parse_xml(source)
+    individual = turbohtml.parse_xml(source)
+    left, right = NodeIterator(bulk), NodeIterator(individual)
+    _walk_to(left, 6, back)
+    _walk_to(right, 6, back)
+    bulk.strip_tags("w")
+    for wrapper in individual.select("w"):
+        wrapper.unwrap()
+    assert left.pointer_before_reference_node == right.pointer_before_reference_node
+    assert _ids([left.reference_node]) == _ids([right.reference_node])
+    assert _ids(list(left)) == _ids(list(right))
