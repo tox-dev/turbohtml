@@ -254,9 +254,14 @@ typedef struct {
 /* The text every bang comment token points at. An empty comment spells nothing, so the placeholder keeps the token
    boundaries the bang comment made. */
 static const css_char css_bang_placeholder[4] = {'/', '*', '*', '/'};
+static const css_char css_end_tag_space = ' ';
 
 static int css_is_bang(const css_token *token) {
     return token->kind == CSS_COMMENT && token->text == css_bang_placeholder;
+}
+
+static int css_is_synthetic(const css_token *token) {
+    return css_is_bang(token) || token->text == &css_end_tag_space;
 }
 
 /* The position in vec->bangs of the first bang comment whose token index is at least index. */
@@ -279,7 +284,7 @@ static Py_ssize_t css_bang_first(const token_vec *vec, Py_ssize_t index) {
    writes them where they stand. A bang at the end is left to the step's hoist, which writes it once after the step. */
 static const css_char *css_raw_end(token_vec *vec, Py_ssize_t start, Py_ssize_t end) {
     Py_ssize_t last = end - 1;
-    while (css_is_bang(&vec->items[last])) {
+    while (last > start && css_is_synthetic(&vec->items[last])) {
         last--;
     }
     for (Py_ssize_t index = css_bang_first(vec, start); index < vec->bang_len && vec->bangs[index].index < last;
@@ -773,11 +778,10 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
             }
             /* dropping this comment would join `<` and `/`, which starts the `</style` end tag once the stylesheet
                sits inside an HTML <style> */
-            static const css_char space = ' ';
             int splits_end_tag = vec->len > 0 && vec->items[vec->len - 1].kind == CSS_DELIM &&
                                  vec->items[vec->len - 1].delim == '<' && end < length && source[end] == '/';
             token.kind = splits_end_tag ? CSS_WS : CSS_COMMENT;
-            token.text = splits_end_tag ? &space : &source[pos];
+            token.text = splits_end_tag ? &css_end_tag_space : &source[pos];
             token.text_len = splits_end_tag ? 1 : end - pos;
             token_vec_push(vec, token);
             pos = end;
