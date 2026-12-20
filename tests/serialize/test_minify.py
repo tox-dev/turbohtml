@@ -1864,3 +1864,5 @@ def test_minify_preserves_foreign_code(tag: str, content: str) -> None:
     page = f"<svg><{tag}>{content}</{tag}></svg>"
     assert minify(page) == page
     assert parse_xml(page).serialize(Html(layout=Minify())) == page
+    prefixed = f'<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:{tag}>{content}</s:{tag}></s:svg>'
+    assert f"<s:{tag}>{content}</s:{tag}>" in parse_xml(prefixed).serialize(Html(layout=Minify()))

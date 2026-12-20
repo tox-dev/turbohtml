@@ -24,8 +24,13 @@
 /* Foreign scripts and styles need escaping, but collapsing whitespace can change their meaning. */
 static int mini_is_preserve_atom(th_tree *tree, const th_node *node) {
     if (th_tree_is_xml(tree)) {
-        return ser_value_iequals(node->text, node->text_len, "script") ||
-               ser_value_iequals(node->text, node->text_len, "style");
+        Py_ssize_t start = node->text_len;
+        while (start > 0 && node->text[start - 1] != ':') {
+            start--;
+        }
+        const Py_UCS4 *local = node->text + start;
+        Py_ssize_t length = node->text_len - start;
+        return ser_value_iequals(local, length, "script") || ser_value_iequals(local, length, "style");
     }
     if (node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_STYLE) {
         return 1;
