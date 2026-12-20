@@ -106,7 +106,9 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
     Py_ssize_t original_len = length;
     css_char *owned_view = NULL;
     token_vec tokens = {.oom = &oom};
-    for (int pass = 0; pass < 2; pass++) { /* GCOVR_EXCL_BR_LINE: both passes exit through break or return */
+    int name_passes = 0;
+    /* A URL may need separate EOF repairs before its name can be spelled. */
+    for (int pass = 0; pass < 5; pass++) { /* GCOVR_EXCL_BR_LINE: each pass breaks or returns */
         tokens = (token_vec){.oom = &oom};
         /* presize from the input: tokens average a few code points each and the output never exceeds the input, so one
            allocation up front avoids the geometric realloc churn (and its repeated copies) on a large stylesheet */
@@ -124,11 +126,18 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
         tokens.cap = token_guess;
         css_tokenize(view, length, &tokens);
         css_buf spelled = {NULL, 0, 0, &oom};
-        int changed = tokens.len > 0 &&
-                      (view[length - 1] == '\\' || tokens.items[tokens.len - 1].kind == CSS_STR ||
-                       tokens.items[tokens.len - 1].kind == CSS_URL || tokens.items[tokens.len - 1].kind == CSS_BAD ||
-                       tokens.items[tokens.len - 1].kind == CSS_COMMENT) &&
-                      css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled);
+        int changed = tokens.len > 0 && tokens.items[tokens.len - 1].kind == CSS_URL && tokens.escaped &&
+                      css_spell_names(&tokens, view, length, &spelled);
+        if (!changed) {
+            spelled.len = 0;
+        }
+        int eof_changed =
+            !changed && tokens.len > 0 &&
+            (view[length - 1] == '\\' || tokens.items[tokens.len - 1].kind == CSS_STR ||
+             tokens.items[tokens.len - 1].kind == CSS_URL || tokens.items[tokens.len - 1].kind == CSS_BAD ||
+             tokens.items[tokens.len - 1].kind == CSS_COMMENT) &&
+            css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled);
+        changed |= eof_changed;
         if (!changed && tokens.escaped) {
             changed = css_spell_names(&tokens, view, length, &spelled);
         }
@@ -143,11 +152,12 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
             *out_len = 1;         /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
             return NULL;          /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        if (pass == 1) {
+        if (name_passes > 0 || pass == 4) { /* GCOVR_EXCL_BR_LINE: a fifth EOF repair cannot arise from one token */
             cbuf_free(&spelled);
             css_free(owned_view);
             return css_copy_view(original, original_len, out_len);
         }
+        name_passes += !eof_changed;
         css_free(owned_view);
         owned_view = spelled.data;
         view = owned_view;
