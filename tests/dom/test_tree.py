@@ -817,6 +817,39 @@ def test_adoption_holes_leave_later_end_tags_and_content_in_order() -> None:
     )
 
 
+def test_adoption_holes_keep_fostered_content_in_order() -> None:
+    prefix = "<g><g><s><table><u><s><z><s><div><em><ul><b><g><s><g><font><z><a><z><b><ul>"
+    document = parse(f"{prefix}{'<z>' * 43}</u></u><p>tail</p>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "a6a946c63b0cee23b32c0d7ad1487d339b93afd986de3e259bb627c879e180d0"
+    )
+    assert document.find_all("p")[-1].text == "tail"
+
+
+def test_form_close_keeps_adoption_holes_in_order() -> None:
+    document = parse(f"<form><b><i><s><u><a>{'<x><ul>' * 10}{'<z>' * 50}</u></form>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "10dbaa7254077c524125c8ddd0ca5d055cb7f15bb3386e16c504d938e3d4046b"
+    )
+
+
+def test_adoption_relinks_above_holes_in_order() -> None:
+    prefix = "<z><g><g><font><z><ul><i><s><y><z><u><em><z><a><address><div><g><y><address>"
+    prefix += "<ul><i><ul><ul><x><g><g><em><s><ul><i><div><i><s><form><svg>"
+    document = parse(f"{prefix}{'<z>' * 28}</font></i></i><p>tail</p>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "e104c9cf84d605cf3d1900736a14b87275cd9d36fd95f4162a552e326ee3d2e6"
+    )
+    assert document.find_all("p")[-1].text == "tail"
+
+
+def test_adoption_hides_named_entries_after_hash_collisions() -> None:
+    document = parse(f"<b>{''.join(f'<x{index}>' for index in range(500))}<address>{'<z>' * 100}</b>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "51ef114e14c0d9d35e70d87a500555f524ddc819ba3fff40b2ea7f29afc3e015"
+    )
+
+
 def test_colgroup_fragment_keeps_whitespace_after_ignored_characters() -> None:
     # with no colgroup to pop, each non-whitespace character is ignored in "in column group" and the
     # whitespace between them is still inserted

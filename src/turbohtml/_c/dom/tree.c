@@ -665,8 +665,8 @@ static int stack_link_entry(th_tree *tree, Py_ssize_t index) {
     const th_node *node = tree->open[index];
     size_t slot = stack->positions.capacity == 0 ? 0 : th_node_map_slot(&stack->positions, node);
     if (stack->positions.capacity == 0 || stack->positions.entries[slot].node == NULL) {
-        if (th_node_map_insert(&stack->positions, node, index + 1) < 0) {
-            return 0;
+        if (th_node_map_insert(&stack->positions, node, index + 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return 0;                                                     /* GCOVR_EXCL_LINE */
         }
     } else {
         stack->positions.entries[slot].value = index + 1;
@@ -740,7 +740,7 @@ static int stack_link_from(th_tree *tree, Py_ssize_t from) {
     for (Py_ssize_t index = from; index < tree->open_len; index++) {
         TH_WORK_STEP();
         if (tree->open[index] == NULL) {
-            stack->links[index] = index == 0 ? (th_stack_link){0} : stack->links[index - 1];
+            stack->links[index] = stack->links[index - 1];
             stack->links[index].same = NULL;
             stack->links[index].above = NULL;
             stack->links[index].named = 0;
@@ -2825,12 +2825,6 @@ static void stack_replace_chain_node(th_tree *tree, th_node *old_node, th_node *
     th_stack_index *stack = tree->open_index;
     if (link->above != NULL) {
         stack->links[stack_position(tree, link->above)].same = new_node;
-    } else if (link->named) {
-        Py_ssize_t slot = link->hash & (stack->name_cap - 1);
-        while (stack->names[slot] != old_node) {
-            slot = (slot + 1) & (stack->name_cap - 1);
-        }
-        stack->names[slot] = new_node;
     } else {
         stack->tops[old_node->atom] = new_node;
     }
@@ -2842,9 +2836,10 @@ static void stack_replace_chain_node(th_tree *tree, th_node *old_node, th_node *
 static int stack_adopt_window(th_tree *tree, Py_ssize_t fmt_index, Py_ssize_t furthest_index, th_node *fmt_clone) {
     th_node *fmt = tree->open[fmt_index];
     th_stack_index *stack = tree->open_index;
-    if (th_node_map_reserve(&stack->positions, stack->positions.count + 1) < 0) {
-        tree->failed = 1;
-        return 0;
+    if (th_node_map_reserve(&stack->positions, stack->positions.count + 1) <
+        0) {              /* GCOVR_EXCL_BR_LINE: allocation failure */
+        tree->failed = 1; /* GCOVR_EXCL_LINE */
+        return 0;         /* GCOVR_EXCL_LINE */
     }
     fmt->left_stack = 1;
     tree->stack_slack++;
@@ -2874,16 +2869,19 @@ static int stack_adopt_window(th_tree *tree, Py_ssize_t fmt_index, Py_ssize_t fu
     for (Py_ssize_t index = fmt_index; index < next; index++) {
         th_node *node = tree->open[index];
         th_stack_link *link = &stack->links[index];
-        const th_stack_link *below = index > 0 ? &stack->links[index - 1] : NULL;
+        const th_stack_link *below = &stack->links[index - 1];
         int special = (node->tag_flags & TH_TAG_SPECIAL) != 0;
         link->special = special ? node : below->special;
-        link->scope = is_scope_boundary(node) ? node : below->scope;
+        /* The formatting element is in scope, so this window has no scope boundary. */
+        link->scope = below->scope;
         link->barrier = special && node->atom != TH_TAG_ADDRESS && node->atom != TH_TAG_DIV && node->atom != TH_TAG_P
                             ? node
                             : below->barrier;
+        /* GCOVR_EXCL_BR_START: foreign content cannot enter this in-scope window */
         link->html = node->ns == TH_NS_HTML ? node : below->html;
+        /* GCOVR_EXCL_BR_STOP */
     }
-    while (tree->open_len > 0 && tree->open[tree->open_len - 1] == NULL) {
+    while (tree->open[tree->open_len - 1] == NULL) {
         tree->open_len--;
         tree->open_holes--;
     }
@@ -3333,21 +3331,17 @@ static int adoption_agency(th_tree *tree, uint16_t atom) {
             afe_remove_at(tree, fi);
             return 1;
         }
-        int sparse = tree->open_index != NULL &&
-                     (top_link(tree)->html == NULL || stack_position(tree, top_link(tree)->html) >= furthest_idx ||
-                      stack_position(tree, top_link(tree)->html) < fmt_stack) &&
-                     (top_link(tree)->scope == NULL || stack_position(tree, top_link(tree)->scope) >= furthest_idx ||
-                      stack_position(tree, top_link(tree)->scope) < fmt_stack);
+        int sparse = tree->open_index != NULL && stack_position(tree, top_link(tree)->html) >= furthest_idx;
         /* moving the furthest block under a formatting clone can nest it where its own start tag would not */
         tree->reparse_hazard = 1;
         tree->nest_bound = 0;
         /* the stack bottom, html or the fragment root, is below every formatting element; without one, the document
            takes its place */
         Py_ssize_t common_idx = fmt_stack - 1;
-        while (common_idx >= 0 && tree->open[common_idx] == NULL) {
+        while (tree->open[common_idx] == NULL) {
             common_idx--;
         }
-        th_node *common = common_idx >= 0 ? tree->open[common_idx] : tree->document;
+        th_node *common = tree->open[common_idx];
         Py_ssize_t bookmark = afe_index_of(tree, fmt);
         th_node *old_select = furthest->reaches_selectedcontent ? select_reaching(furthest->parent) : NULL;
         /* the move deepens nothing unless the furthest block ends no shallower than it started */
@@ -3397,11 +3391,12 @@ static int adoption_agency(th_tree *tree, uint16_t atom) {
             }
             if (tree->open_index != NULL) {
                 th_node_map *positions = &tree->open_index->positions;
-                if (th_node_map_insert(positions, clone, node_idx + 1) <
-                    0) {              /* GCOVR_EXCL_BR_LINE: allocation failure */
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (th_node_map_insert(positions, clone, node_idx + 1) < 0) {
                     tree->failed = 1; /* GCOVR_EXCL_LINE */
                     return 1;         /* GCOVR_EXCL_LINE */
                 }
+                /* GCOVR_EXCL_BR_STOP */
                 stack_replace_chain_node(tree, node, clone, &tree->open_index->links[node_idx]);
                 positions->entries[th_node_map_slot(positions, node)].value = 0;
             }
@@ -3477,8 +3472,8 @@ static int adoption_agency(th_tree *tree, uint16_t atom) {
         Py_ssize_t fs = stack_index_of(tree, fmt);
         Py_ssize_t furthest_now = stack_index_of(tree, furthest);
         if (sparse) {
-            if (!stack_adopt_window(tree, fs, furthest_now, fmt_clone)) {
-                return 1;
+            if (!stack_adopt_window(tree, fs, furthest_now, fmt_clone)) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return 1;                                                 /* GCOVR_EXCL_LINE */
             }
         } else {
             stack_remove_at(tree, fs);
@@ -5725,8 +5720,8 @@ static int source_ends_noscript(const th_tree *tree, Py_ssize_t from, Py_ssize_t
 static int noscript_cut_stack(const th_tree *tree) {
     for (Py_ssize_t index = 0; index < tree->open_len - 1; index++) {
         const th_node *open = tree->open[index];
-        if (open == NULL) {
-            continue;
+        if (open == NULL) { /* GCOVR_EXCL_BR_LINE: a hole keeps a formatting clone listed until it is popped */
+            continue;       /* GCOVR_EXCL_LINE */
         }
         if (open->ns != TH_NS_HTML || open->atom == TH_TAG_TABLE) {
             return 0;
