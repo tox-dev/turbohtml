@@ -3438,6 +3438,24 @@ def test_etree_escapes_ascii_aliases() -> None:
     assert tostring(fragment_fromstring("<p>¥‾</p>"), encoding="shift_jis", method="text") == b"&#165;&#8254;"
 
 
+def test_encode_rejects_arabic_percent_as_ascii() -> None:
+    with pytest.raises(UnicodeEncodeError) as refused:
+        parse_fragment("50٪41").encode("cp864", inner=True)
+    assert (refused.value.start, refused.value.end) == (2, 3)
+    assert tostring(fragment_fromstring("<p>50٪41</p>"), encoding="cp864", method="text") == b"50&#1642;41"
+
+
+def test_encode_rejects_registered_ascii_alias(register_codec: Callable[[str, codecs.CodecInfo], None]) -> None:
+    table = {ord("Ω"): ord("x")}
+
+    def encode(text: str, errors: str = "strict") -> tuple[bytes, int]:
+        return codecs.charmap_encode(text, errors, table)
+
+    register_codec("turbohtml_alias", codecs.CodecInfo(encode, codecs.lookup("ascii").decode))
+    with pytest.raises(UnicodeEncodeError, match="ASCII"):
+        parse_fragment("Ω").encode("turbohtml_alias", inner=True)
+
+
 def test_encode_preserves_yen_in_other_codecs() -> None:
     assert parse_fragment("¥").encode("latin-1", inner=True) == b"\xa5"
 
