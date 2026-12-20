@@ -6,6 +6,7 @@ import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs 
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from timeit import repeat
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -1877,12 +1878,24 @@ def test_oversized_occurrence_bound_does_not_wrap() -> None:
     assert schema.is_valid(parse_xml("<r><x/></r>"))
 
 
-def test_padded_occurrence_bound_is_not_rescanned(work_steps: WorkSteps) -> None:
-    def build(count: int) -> Callable[[], bool]:
-        model = f'<xs:sequence><xs:element name="x" minOccurs="{"0" * count}" maxOccurs=" unbounded "/></xs:sequence>'
-        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml("<r><x/></r>"))
+def test_occurrence_bounds_accept_negative_zero() -> None:
+    schema = XMLSchema(
+        _repeated_schema('<xs:sequence><xs:element name="x" minOccurs="-0" maxOccurs="-00"/></xs:sequence>')
+    )
+    assert schema.is_valid(parse_xml("<r/>"))
+    assert not schema.is_valid(parse_xml("<r><x/></r>"))
 
-    work_steps.assert_within(build(4000), build(1), factor=2)
+
+def test_padded_occurrence_bound_is_not_rescanned() -> None:
+    document = parse_xml("<r><x/></r>")
+
+    def fastest(count: int) -> float:
+        model = f'<xs:sequence><xs:element name="x" minOccurs="{"0" * count}" maxOccurs="unbounded"/></xs:sequence>'
+        schema = XMLSchema(_repeated_schema(model))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=100, repeat=3))
+
+    assert fastest(80_000) < 20 * fastest(1)
 
 
 @pytest.mark.parametrize("model", _REPEATED_MODELS)

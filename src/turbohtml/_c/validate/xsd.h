@@ -167,11 +167,11 @@ static int xsd_read_occurs(th_tree *tree, th_node *particle, int maximum, int *r
         *result = -1;
         return 0;
     }
-    if (!dt_check_lexical(DT_NON_NEGATIVE_INTEGER, value, len)) {
+    const Py_ssize_t count = facet_limit(value, len);
+    if (count < 0 || !dt_check_lexical(DT_INTEGER, value, len)) {
         PyErr_Format(PyExc_ValueError, "invalid %s value", name);
         return -1;
     }
-    const Py_ssize_t count = facet_limit(value, len);
     *result = count > INT_MAX ? INT_MAX : (int)count;
     return 0;
 }
