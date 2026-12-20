@@ -1820,10 +1820,35 @@ def test_converter_suffix_after_raw_list() -> None:
     assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
 
 
-def test_converter_returns_a_raw_list() -> None:
+def test_converter_replacing_raw_list_keeps_text_inline() -> None:
+    page = parse(f"<i>x{'<ol><li>' * 9}x{'</li></ol>' * 9}</i>z")
+    assert page.to_markdown(Markdown(converters={"i": lambda _element, _text: "Q"})) == "Qz"
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        pytest.param("ol", id="ordered"),
+        pytest.param("ul", id="unordered"),
+        pytest.param("menu", id="menu"),
+        pytest.param("blockquote", id="quote"),
+    ],
+)
+def test_converter_returns_a_raw_block(tag: str) -> None:
     page = parse("<p><u>items</u>&lt;i&gt;</p>")
-    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: f"<ul><li>{text}</li></ul>"}))
-    assert markdown == "<ul><li>items</li></ul>\n\n\\<i>"
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: f"<{tag}>{text}</{tag}>"}))
+    assert markdown == f"<{tag}>items</{tag}>\n\n\\<i>"
+
+
+def test_quote_after_raw_list_in_tight_item() -> None:
+    markdown = md("<ul><li><ol reversed><li>a</li></ol><blockquote>b</blockquote></li></ul>")
+    assert parse(_render(markdown)).select("li blockquote")[0].text.strip() == "b"
+
+
+def test_quote_after_converter_table_in_tight_item() -> None:
+    page = parse("<ul><li><u>x</u><blockquote>b</blockquote></li></ul>")
+    options = Markdown(converters={"u": lambda _, text: f"<table><tr><td>{text}</td></tr></table>"})
+    assert parse(_render(page.to_markdown(options))).select("li blockquote")[0].text.strip() == "b"
 
 
 def test_ordered_list_carriage_return_stays_inside_html_block() -> None:
