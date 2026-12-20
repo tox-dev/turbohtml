@@ -330,6 +330,10 @@ uint32_t th_tree_attr_generation(const th_tree *tree) {
     return tree->attr_rec_count;
 }
 
+uint64_t th_tree_data_version(const th_tree *tree) {
+    return tree->data_version;
+}
+
 uint64_t th_tree_attr_version(const th_tree *tree) {
     return tree->attr_version;
 }

@@ -847,6 +847,7 @@ int th_node_set_data(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize
     if (replace_char_data(tree, node, data, len) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    tree->data_version++;
     if (tree->live_ranges != NULL) {
         th_live_replace_data(tree, node, 0, old_len, len);
     }
@@ -859,6 +860,7 @@ int th_node_delete_data(th_tree *tree, th_node *node, Py_ssize_t from, Py_ssize_
     if (delete_char_data(tree, node, from, to) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    tree->data_version++;
     th_live_replace_data(tree, node, from, to - from, 0);
     return 0;
 }
