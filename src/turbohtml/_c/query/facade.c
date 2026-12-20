@@ -478,7 +478,7 @@ PyObject *turbohtml_query_text(PyObject *Py_UNUSED(module), PyObject *args) {
     Py_ssize_t total = 0;
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
         PyObject *text = PyObject_GetAttrString(PyList_GET_ITEM(nodes, index), "text");
-        if (text != NULL) {
+        if (text != NULL) { /* GCOVR_EXCL_BR_LINE: the text property only fails on allocation */
             Py_ssize_t length = PyUnicode_GET_LENGTH(text);
             if (length > 67108864 - total) {
                 Py_DECREF(text);
