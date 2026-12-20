@@ -6028,6 +6028,22 @@ _ANNOTATED_GROUP: Final[str] = (
             True,
             id="sequence-wildcard-not-descended",
         ),
+        pytest.param(
+            _reference_ladder("group", 8).replace(
+                '<xs:element name="x" minOccurs="0"/>', '<xs:any processContents="skip"/>'
+            ),
+            f"<r>{'<x/>' * 256}</r>",
+            True,
+            id="wildcard-group-within-limit",
+        ),
+        pytest.param(
+            _reference_ladder("attributeGroup", 8).replace(
+                '<xs:attribute name="x"/>', '<xs:anyAttribute processContents="skip"/>'
+            ),
+            '<r y="1"/>',
+            True,
+            id="wildcard-attribute-group-within-limit",
+        ),
         pytest.param(_reference_ladder("group", 8), "<r><x/><x/><x/></r>", True, id="group-ladder-within-limit"),
         pytest.param(_reference_ladder("group", 8), "<r><y/></r>", False, id="group-ladder-within-limit-wrong-leaf"),
         pytest.param(
