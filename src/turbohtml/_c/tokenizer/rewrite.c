@@ -2674,7 +2674,12 @@ static void rw_handle_element(rw_ctx *ctx, th_token *token) {
     Py_ssize_t written = ctx->out.len;
     rw_note_body(ctx, written);
     for (Py_ssize_t index = 0; index < ctx->rule_count && !suppressed && !ctx->error; index++) {
-        if (!selector_matches(node, ctx->rules[index].compiled, NULL, &ctx->value_memo)) {
+        const int matched = selector_matches(node, ctx->rules[index].compiled, NULL, &ctx->value_memo);
+        if (matched < 0) {  /* GCOVR_EXCL_BR_LINE: nested :has memo exhaustion */
+            ctx->error = 1; /* GCOVR_EXCL_LINE: nested :has memo exhaustion */
+            break;          /* GCOVR_EXCL_LINE: nested :has memo exhaustion */
+        }
+        if (!matched) {
             continue;
         }
         if (handle == NULL) {

@@ -3108,3 +3108,11 @@ def test_select_bounds_repeated_has_sibling_levels() -> None:
     document = parse(f"<main>{'<div></div><span></span>' * 4999}<div></div><span class=x></span></main>")
     with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
         document.select(f"main{':has(> div + span.x)' * 1000}")
+
+
+@pytest.mark.parametrize("suffix", ["", ", body"])
+def test_element_closest_bounds_repeated_has_walks(suffix: str) -> None:
+    document = parse(f"<div>{'<span></span>' * 10000}</div>")
+    selector = f"div{':has(span:last-child)' * 1000}{suffix}"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select("span")[5].closest(selector)

@@ -5803,7 +5803,8 @@ TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *
 static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled *compiled, th_node *scope,
                                                sel_memo *value_memo) {
     sel_memo legend_memo = {0};
-    sel_sibling_memo siblings = {.table = {.limit = QUERY_MEMO_LIMIT}};
+    sel_sibling_memo siblings = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
     sel_ctx ctx = {compiled->tree,
                    scope,
                    compiled->quirks,

@@ -2724,9 +2724,23 @@ retry:;
             *found = closest_sharing_dir(scope, compiled);
         } else {
             /* each ancestor's test reads the long values above it again */
-            sel_memo values = {0};
+            sel_memo values = {
+                .limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1};
             for (th_node *node = scope; node != NULL; node = node->parent) {
-                if (node->type == TH_NODE_ELEMENT && selector_matches(node, compiled, scope, &values)) {
+                if (node->type != TH_NODE_ELEMENT) {
+                    continue;
+                }
+                const int matched = selector_matches(node, compiled, scope, &values);
+                if (values.failed) {
+                    PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+                    error = 1;
+                    break;
+                }
+                if (matched < 0) { /* GCOVR_EXCL_BR_LINE: nested :has memo exhaustion */
+                    error = 1;     /* GCOVR_EXCL_LINE: nested :has memo exhaustion */
+                    break;         /* GCOVR_EXCL_LINE: nested :has memo exhaustion */
+                }
+                if (matched) {
                     *found = node;
                     break;
                 }
