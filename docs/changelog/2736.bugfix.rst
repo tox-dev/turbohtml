@@ -1,2 +1,2 @@
-Markdown wrapping no longer splits ATX headings inside links.
-The writer also escapes backticks and brackets in link titles and destinations.
+Markdown wrapping no longer splits ATX headings inside links. The writer also escapes backticks and brackets in link
+titles and destinations.
