@@ -108,6 +108,31 @@ def test_sanitizer_bounds_callbacks_on_long_reopened_attributes() -> None:
     assert 0 < len(seen) < 32
 
 
+@pytest.mark.parametrize(("length", "count"), [(16_000, 1_000), (48_000, 3_000)])
+def test_sanitizer_callback_keeps_serializer_admitted_long_values(length: int, count: int) -> None:
+    source = f'<p><a href="https://example.org/{"A" * length}">{"<p>x" * count}'
+    policy = Policy(
+        tags=frozenset({"a"}),
+        attributes={"a": frozenset({"href"})},
+        attribute_filter=lambda _tag, _name, value: value,
+    )
+    assert sanitize(source, policy).count("href=") == 3
+
+
+def test_sanitizer_rechecks_long_values_rewritten_by_callback() -> None:
+    seen: list[str] = []
+
+    def rewrite(_tag: str, _name: str, value: str) -> str:
+        seen.append(value)
+        return value + "#safe"
+
+    source = f'<p><a href="https://example.org/{"A" * 48_000}">{"<p>x" * 1_000}'
+    policy = Policy(tags=frozenset({"a"}), attributes={"a": frozenset({"href"})}, attribute_filter=rewrite)
+    output = sanitize(source, policy)
+    assert '#safe"' in output
+    assert 0 < len(seen) < 32
+
+
 def test_sanitizer_checks_edited_shared_attribute_values() -> None:
     document = parse(f'<p><a href="https://example.org">{"<p>x" * 30}')
     document.find_all("a")[5].attrs["href"] = "javascript:alert(1)"

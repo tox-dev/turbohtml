@@ -103,6 +103,7 @@ typedef struct {
     size_t safe_attr_count;
     size_t safe_attr_capacity;
     int static_attributes;
+    int replayable_attributes;
     removed_attr *removed_seen;
     size_t removed_seen_count;
     size_t removed_seen_capacity;
@@ -2665,6 +2666,9 @@ static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, in
     if (first) {
         s->clone_credit += cost;
     } else if (cost > 256 && cost > s->clone_credit) {
+        if (s->replayable_attributes && safe_attr_matches(s, element)) {
+            return 0;
+        }
         th_node_attrs_clear(s->tree, element);
         return 0;
     } else if (cost > 256) {
@@ -2680,7 +2684,7 @@ static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, in
     } else {
         status = sanitize_large_attributes(s, element, tag, custom);
     }
-    if (status == 0 && first && element->attr_values_shared && s->static_attributes &&
+    if (status == 0 && first && element->attr_values_shared && s->replayable_attributes &&
         th_tree_attr_version(s->tree) == version) {
         return safe_attr_add(s, element);
     }
@@ -5820,10 +5824,10 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
         return NULL;
     }
     s.removed = removed == Py_None ? NULL : removed;
-    s.static_attributes = inner && s.attribute_predicate == Py_None && s.attribute_filter == Py_None &&
-                          s.custom_element_check == Py_None && s.custom_attribute_check == Py_None &&
-                          !s.isolate_named_props && PyDict_GET_SIZE(s.set_attributes) == 0 &&
-                          PyDict_GET_SIZE(s.transform_tags) == 0;
+    s.replayable_attributes = inner && s.custom_element_check == Py_None && s.custom_attribute_check == Py_None &&
+                              !s.isolate_named_props && PyDict_GET_SIZE(s.set_attributes) == 0 &&
+                              PyDict_GET_SIZE(s.transform_tags) == 0;
+    s.static_attributes = s.replayable_attributes && s.attribute_predicate == Py_None && s.attribute_filter == Py_None;
     s.bleach_raw_values = bleach_predicate_is_bound(s.attribute_predicate);
     if (s.bleach_raw_values < 0) { /* GCOVR_EXCL_BR_LINE: unexpected C API error */
         return NULL;               /* GCOVR_EXCL_LINE */
