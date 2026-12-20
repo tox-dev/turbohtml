@@ -34,9 +34,9 @@ does not get around it, and patterns with the same text count once. Matching a v
 Each call to :meth:`~XMLSchema.validate`, ``is_valid`` or ``assert_valid`` shares a budget of 100,000,000 automaton
 steps across all XML Schema and RELAX NG pattern checks. Each character in the validated subtree's text and attribute
 values adds an allowance once, even if several patterns check it. The schema uses the largest allowance among its
-patterns, calculated as 1,000 plus twice the smaller of the pattern length plus one and its compiled state count.
-If validation runs out of steps
-it raises :class:`ValueError`. Lowering counted repeats can reduce how many states each character visits.
+patterns, calculated as 1,000 plus twice the smaller of the pattern length plus one and its compiled state count. If
+validation runs out of steps it raises :class:`ValueError`. Lowering counted repeats can reduce how many states each
+character visits.
 
 The range facets ``minInclusive``, ``maxInclusive``, ``minExclusive`` and ``maxExclusive`` compare an ``xs:decimal`` or
 an integer type exactly, digit by digit, and an ``xs:float`` or ``xs:double`` by value. An ``xs:date``, ``xs:dateTime``,
