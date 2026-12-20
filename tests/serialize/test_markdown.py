@@ -1657,6 +1657,12 @@ def test_markdown_item_inside_unwrapped_template() -> None:
     assert [item.to_markdown() for item in page.select("li")] == ["- one", "1. two"]
 
 
+def test_template_item_and_appended_sibling_have_distinct_ordinals() -> None:
+    page = parse("<ol><template><li>one</li></template><li>two</li></ol>")
+    page.select("template")[0].append(Element("li", children=[Text("new")]))
+    assert [item.to_markdown() for item in page.select("li")] == ["- one", "1. new", "2. two"]
+
+
 def test_list_item_below_foreign_parent() -> None:
     parent = parse_fragment("<svg></svg>").select_one("svg")
     assert parent is not None
