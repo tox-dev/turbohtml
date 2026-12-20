@@ -1686,6 +1686,7 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     local.mem = (arena){0};
     local.ns = (nsscope){0};
     local.regex_scratch = NULL;
+    local.validation_work = 0;
     local.ws_buffer = NULL;
     local.ws_cap = 0;
     local.number_buffer = NULL;

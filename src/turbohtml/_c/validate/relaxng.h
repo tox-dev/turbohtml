@@ -309,12 +309,11 @@ static RNG_NOINLINE Py_ssize_t rng_choice_limit(th_schema *schema) {
    optional places that stay under the choice limit spend up to five units per alternative. */
 #define RNG_EVENT_WORK_PER_LEAF 8
 #define RNG_EVENT_FLOOR ((int64_t)RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF)
-#define RNG_VALIDATION_CREDIT (4 * RNG_EVENT_FLOOR)
-#define RNG_VALIDATION_RESERVE 16
+#define RNG_VALIDATION_RESERVE 2
 
 static RNG_FORCEINLINE void rng_begin_work(th_schema *schema) {
     schema->event_work = 0;
-    schema->validation_work -= RNG_VALIDATION_CREDIT;
+    schema->validation_work -= RNG_EVENT_FLOOR;
 }
 
 static RNG_NOINLINE int rng_event_over(th_schema *schema) {
