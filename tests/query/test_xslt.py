@@ -307,6 +307,26 @@ def test_content_bound_variable_copies_fragment_in_loop() -> None:
     assert _collapse(_run("<r><i>1</i><i>2</i></r>", body, method="xml")) == "<out><x>1</x><x>2</x></out>"
 
 
+def test_content_bound_variable_keeps_namespace_attributes_after_scope_drop() -> None:
+    attributes = " ".join(f'a{index}="v"' for index in range(40))
+    body = (
+        '<xsl:template match="/"><out><xsl:for-each select="//i">'
+        f'<xsl:variable name="v"><e {attributes}>'
+        '<xsl:attribute name="p:x" namespace="urn:x">1</xsl:attribute>'
+        '<xsl:attribute name="q:y" namespace="urn:x">2</xsl:attribute>'
+        '<xsl:attribute name="r:z" namespace="urn:y">3</xsl:attribute>'
+        '</e></xsl:variable><xsl:copy-of select="$v"/></xsl:for-each></out></xsl:template>'
+    )
+    elements = parse_xml(_run(f"<r>{'<i/>' * 50}</r>", body, method="xml")).select("e")
+    assert len(elements) == 50
+    for element in elements:
+        element_attributes = dict(element.attrs.items())
+        assert len([name for name in element_attributes if name.startswith("a")]) == 40
+        assert any(name.endswith(":x") and value == "1" for name, value in element_attributes.items())
+        assert any(name.endswith(":y") and value == "2" for name, value in element_attributes.items())
+        assert any(name.endswith(":z") and value == "3" for name, value in element_attributes.items())
+
+
 @pytest.mark.parametrize(
     ("passed", "expected"),
     [

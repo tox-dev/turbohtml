@@ -6364,9 +6364,23 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     th_tree *output_tree = eng->out_tree;
+    xslt_out_binding *output_bindings = eng->out_bindings;
+    size_t output_bindings_cap = eng->out_bindings_cap;
+    size_t output_bindings_len = eng->out_bindings_len;
+    th_node_map output_bindings_seen = eng->out_bindings_seen;
     eng->out_tree = fragment_tree;
+    eng->out_bindings = NULL;
+    eng->out_bindings_cap = 0;
+    eng->out_bindings_len = 0;
+    eng->out_bindings_seen = (th_node_map){0};
     int instantiated = instantiate_under(eng, declaration, fragment, 0, NULL);
+    PyMem_Free(eng->out_bindings);
+    PyMem_Free(eng->out_bindings_seen.entries);
     eng->out_tree = output_tree;
+    eng->out_bindings = output_bindings;
+    eng->out_bindings_cap = output_bindings_cap;
+    eng->out_bindings_len = output_bindings_len;
+    eng->out_bindings_seen = output_bindings_seen;
     if (instantiated < 0) {
         th_tree_free(fragment_tree);
         return -1;
