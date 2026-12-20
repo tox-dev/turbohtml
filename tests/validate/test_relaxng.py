@@ -91,6 +91,30 @@ def wrap(body: str, *, attrs: str = "") -> str:
     return f'<element name="doc" xmlns="{_RELAXNG_NS}" {attrs}>{body}</element>'
 
 
+def test_rng_caps_name_set_height(
+    schema_stack_guard: Callable[[int | str], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(6)
+    assert _interleaved_names(255).is_valid(parse_xml("<r><n254/><z/></r>"))
+    with pytest.raises(ValueError, match="name set exceeds 256 levels"):
+        _interleaved_names(257)
+
+
+def _interleaved_names(count: int) -> RelaxNG:
+    names = "".join(f"<name>n{index}</name>" for index in range(count))
+    return RelaxNG(
+        f'<element name="r" xmlns="{_RELAXNG_NS}"><interleave>'
+        f'<element><choice>{names}</choice><empty/></element><element name="z"><empty/></element>'
+        "</interleave></element>"
+    )
+
+
+def test_rng_interleaves_wide_name_set() -> None:
+    schema = _interleaved_names(10_000)
+    assert schema.is_valid(parse_xml("<r><n9999/><z/></r>"))
+    assert not schema.is_valid(parse_xml("<r><n10000/><z/></r>"))
+
+
 def test_interleave_any_order() -> None:
     schema = wrap('<interleave><element name="a"><text/></element><element name="b"><text/></element></interleave>')
     assert check(schema, "<doc><a>1</a><b>2</b></doc>").valid
@@ -5647,14 +5671,3 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
-
-
-def test_rng_interleaves_wide_name_set() -> None:
-    names: Final[str] = "".join(f"<name>n{i}</name>" for i in range(10_000))
-    schema: Final[RelaxNG] = RelaxNG(
-        f'<element name="r" xmlns="{_RELAXNG_NS}"><interleave>'
-        f'<element><choice>{names}</choice><empty/></element><element name="z"><empty/></element>'
-        "</interleave></element>"
-    )
-    assert schema.is_valid(parse_xml("<r><n9999/><z/></r>"))
-    assert not schema.is_valid(parse_xml("<r><n10000/><z/></r>"))

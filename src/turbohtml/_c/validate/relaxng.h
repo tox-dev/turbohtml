@@ -64,6 +64,7 @@ typedef struct nameclass {
 struct nsnode {
     const nameclass *name;
     struct nsnode *left, *right;
+    int height;
     Py_ssize_t size; /* nodes in this treap; equal treaps share one node, so one size */
     uint64_t id;     /* creation order, so table probes depend on the input and not on the heap address */
 };
@@ -4049,6 +4050,12 @@ static uint64_t ns_priority(uint64_t key);
 
 /* A wildcard's priority mixes in its sequence number, so classes of one structure do not line up in a list. */
 static uint64_t ns_node_priority(const nameclass *nc) {
+#ifdef TH_COVERAGE_FLUSH
+    /* Equal priorities force a chain without relying on the hash function. */
+    if (coverage_stack_guard == 6) {
+        return 0;
+    }
+#endif
     uint64_t key = ns_key(nc);
     return ns_priority(nc->type == NC_NAME ? key : key ^ (nc->seq * UINT64_C(0x9E3779B97F4A7C15)));
 }
@@ -4217,6 +4224,14 @@ static nsnode *ns_make(th_schema *schema, const nameclass *name, nsnode *left, n
     node->name = name;
     node->left = left;
     node->right = right;
+    const int left_height = left == NULL ? 0 : left->height;
+    const int right_height = right == NULL ? 0 : right->height;
+    node->height = 1 + Py_MAX(left_height, right_height);
+    /* Splitting and merging recurse once per level. */
+    if (node->height > 256) {
+        PyErr_SetString(PyExc_ValueError, "RELAX NG name set exceeds 256 levels");
+        return NULL;
+    }
     node->size = 1 + ns_size(left) + ns_size(right);
     schema->rng_table[slot] = node;
     schema->rng_table_len++;
@@ -4615,8 +4630,8 @@ static int rng_names_sorted(th_schema *schema, const nameclass **names, Py_ssize
         while (top > 0 && (index == count || ns_node_priority(stack[top - 1].name) < ns_node_priority(names[index]))) {
             rng_name_frame entry = stack[--top];
             subtree = ns_make(schema, entry.name, entry.left, subtree);
-            if (subtree == NULL) { /* GCOVR_EXCL_BR_LINE: budget or node cap, see ns_make */
-                return -1;         /* GCOVR_EXCL_LINE */
+            if (subtree == NULL) {
+                return -1;
             }
         }
         if (index == count) {
@@ -4688,7 +4703,7 @@ static int rng_names_enter(th_schema *schema, th_node *node, nameset *out, rng_n
             return -1;                            /* GCOVR_EXCL_LINE */
         }
         if (nc_all_named(nc)) {
-            return rng_names_from_choice(schema, nc, &out->names.root) < 0 ? -1 : 0; /* GCOVR_EXCL_BR_LINE: see above */
+            return rng_names_from_choice(schema, nc, &out->names.root);
         }
         nc->hash = nc_struct_hash(nc);
         nc->seq = (uint64_t)schema->rng_nodes;
