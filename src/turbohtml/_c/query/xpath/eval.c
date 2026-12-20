@@ -1642,6 +1642,12 @@ void xp_index_free(xp_index *index) {
     PyMem_Free(index);
 }
 
+typedef struct {
+    const Py_UCS4 *source;
+    Py_ssize_t length;
+    double number;
+} xp_number_verdict;
+
 /* The positions map holds the sibling positions the evaluation has numbered, keyed by child. A parent's children are
    numbered together the first time two of them need ordering, so a set that keeps meeting one long sibling list walks
    it once per evaluation. The roots map holds the root a deep climb reached for each node it passed (climb_memoized),
@@ -1649,6 +1655,9 @@ void xp_index_free(xp_index *index) {
    the positional indexes of the evaluation's trees (index_select). */
 struct xp_caches {
     xr_cache regex;
+    xp_number_verdict *numbers;
+    const struct th_tree *numbers_tree;
+    uint64_t numbers_version;
     addr_map positions;
     addr_map roots;
     uint64_t unlinks;
@@ -2471,10 +2480,12 @@ double xp_decimal_value(const Py_UCS4 *digits, Py_ssize_t len) {
 double parse_number(const Py_UCS4 *text, Py_ssize_t len) {
     Py_ssize_t index = 0;
     while (index < len && xp_is_space(text[index])) {
+        TH_WORK_STEP();
         index++;
     }
     Py_ssize_t end = len;
     while (end > index && xp_is_space(text[end - 1])) {
+        TH_WORK_STEP();
         end--;
     }
     if (index == end) {
@@ -2491,6 +2502,7 @@ double parse_number(const Py_UCS4 *text, Py_ssize_t len) {
     int seen_digit = 0;
     int after_dot = 0;
     for (Py_ssize_t cursor = index; cursor < end; cursor++) {
+        TH_WORK_STEP();
         Py_UCS4 ch = text[cursor];
         if (ch == '.' && !after_dot) {
             after_dot = 1;
@@ -5420,12 +5432,42 @@ static int item_as_string(struct th_tree *tree, xp_item item, xp_result *out, in
     return 0;
 }
 
+static double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
+    if (attribute->value == NULL || attribute->value_len < 128) {
+        return parse_number(attribute->value, attribute->value == NULL ? 0 : attribute->value_len);
+    }
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) {                                            /* GCOVR_EXCL_BR_LINE: optional cache allocation */
+        return parse_number(attribute->value, attribute->value_len); /* GCOVR_EXCL_LINE */
+    }
+    if (caches->numbers == NULL) {
+        caches->numbers = PyMem_Calloc(256, sizeof(*caches->numbers));
+        if (caches->numbers == NULL) { /* GCOVR_EXCL_BR_LINE: optional cache allocation */
+            return parse_number(attribute->value, attribute->value_len); /* GCOVR_EXCL_LINE */
+        }
+    }
+    uint64_t version = th_tree_attr_version(ctx->tree);
+    if (caches->numbers_tree != ctx->tree || caches->numbers_version != version) {
+        memset(caches->numbers, 0, 256 * sizeof(*caches->numbers));
+        caches->numbers_tree = ctx->tree;
+        caches->numbers_version = version;
+    }
+    size_t slot = (((uintptr_t)attribute->value >> 4) ^ (size_t)attribute->value_len) & 255;
+    if (caches->numbers[slot].source != attribute->value ||
+        caches->numbers[slot].length != attribute->value_len) { /* GCOVR_EXCL_BR_LINE: length fixed until edit */
+        caches->numbers[slot].source = attribute->value;
+        caches->numbers[slot].length = attribute->value_len;
+        caches->numbers[slot].number = parse_number(attribute->value, attribute->value_len);
+    }
+    return caches->numbers[slot].number;
+}
+
 static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result);
 static int compare_unequal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result);
-static int compare_ordered_sets(struct th_tree *tree, int op, const xp_nodeset *left, const xp_nodeset *right,
-                                int *result);
+static int compare_ordered_sets(xp_ctx *ctx, int op, const xp_nodeset *left, const xp_nodeset *right, int *result);
 
-static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *second, int *result) {
+static int compare(xp_ctx *ctx, int op, xp_result *first, xp_result *second, int *result) {
+    struct th_tree *tree = ctx->tree;
     int a_ns = first->kind == XP_NODESET;
     int b_ns = second->kind == XP_NODESET;
     if (!a_ns && !b_ns) {
@@ -5448,7 +5490,7 @@ static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *se
             return compare_unequal_sets(tree, left, right, result);
         }
         if (op != XN_EQ && op != XN_NE && left->len > 0 && right->len > 0) {
-            return compare_ordered_sets(tree, op, left, right, result);
+            return compare_ordered_sets(ctx, op, left, right, result);
         }
         for (Py_ssize_t index = 0; index < left->len && !*result; index++) {
             xp_result si;
@@ -5481,6 +5523,12 @@ static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *se
     xp_nodeset *ns = a_ns ? left : right;
     xp_result *other = a_ns ? second : first;
     for (Py_ssize_t index = 0; index < ns->len && !*result; index++) {
+        if (xp_is_attribute(ns->items[index].attr) && (other->kind == XP_NUMBER || (op != XN_EQ && op != XN_NE))) {
+            xp_result value = {.kind = XP_NUMBER,
+                               .number = attribute_number(ctx, xp_item_attribute(tree, ns->items[index]))};
+            *result = a_ns ? cmp_scalar(tree, op, &value, other) : cmp_scalar(tree, op, other, &value);
+            continue;
+        }
         xp_result si;
         int borrowed;
         if (item_as_string(tree, ns->items[index], &si, &borrowed) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -5595,19 +5643,20 @@ static int compare_unequal_sets(struct th_tree *tree, const xp_nodeset *left, co
     return rc;
 }
 
-static int comparison_number(struct th_tree *tree, xp_item item, double *number);
+static int comparison_number(xp_ctx *ctx, xp_item item, double *number);
 static int comparison_fold(double *value, double number, int minimum);
 
-static TH_NOINLINE int compare_ordered_sets(struct th_tree *tree, int op, const xp_nodeset *left,
-                                            const xp_nodeset *right, int *result) {
+static TH_NOINLINE int compare_ordered_sets(xp_ctx *ctx, int op, const xp_nodeset *left, const xp_nodeset *right,
+                                            int *result) {
+    struct th_tree *tree = ctx->tree;
     const int less = op == XN_LT || op == XN_LE;
     xp_result first = {.kind = XP_NUMBER, .number = NAN};
     xp_result second = {.kind = XP_NUMBER, .number = NAN};
     for (Py_ssize_t index = 0; index < left->len || index < right->len; index++) {
         if (index < left->len) {
             double number;
-            if (comparison_number(tree, left->items[index], &number) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1;                                                  /* GCOVR_EXCL_LINE: allocation failure */
+            if (comparison_number(ctx, left->items[index], &number) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                                 /* GCOVR_EXCL_LINE: allocation failure */
             }
             if (comparison_fold(&first.number, number, less) && cmp_scalar(tree, op, &first, &second)) {
                 *result = 1;
@@ -5616,7 +5665,7 @@ static TH_NOINLINE int compare_ordered_sets(struct th_tree *tree, int op, const 
         }
         if (index < right->len) {
             double number;
-            const int right_rc = comparison_number(tree, right->items[index], &number);
+            const int right_rc = comparison_number(ctx, right->items[index], &number);
             if (right_rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1;      /* GCOVR_EXCL_LINE: allocation failure */
             }
@@ -5630,10 +5679,10 @@ static TH_NOINLINE int compare_ordered_sets(struct th_tree *tree, int op, const 
     return 0;
 }
 
-static int comparison_number(struct th_tree *tree, xp_item item, double *number) {
+static int comparison_number(xp_ctx *ctx, xp_item item, double *number) {
+    struct th_tree *tree = ctx->tree;
     if (xp_is_attribute(item.attr)) {
-        const th_node_attr *attribute = xp_item_attribute(tree, item);
-        *number = parse_number(attribute->value, attribute->value == NULL ? 0 : attribute->value_len);
+        *number = attribute_number(ctx, xp_item_attribute(tree, item));
         return 0;
     }
     Py_ssize_t len;
@@ -5979,7 +6028,7 @@ static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
             xp_live_enter(ctx, &comparison);
             rc = xp_before_python(ctx);
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                rc = compare(ctx->tree, expr->kind, &left, &right, &cmp);
+                rc = compare(ctx, expr->kind, &left, &right, &cmp);
             }
             xp_live_leave(ctx, &comparison);
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -6067,6 +6116,7 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
    callers, which cost 6.4% on the transform-key benchmark. */
 static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
+    PyMem_Free(caches->numbers);
     PyMem_Free(caches->positions.entries);
     PyMem_Free(caches->roots.entries);
     PyMem_Free(caches->walks.entries);
