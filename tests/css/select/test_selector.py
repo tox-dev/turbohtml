@@ -3083,6 +3083,19 @@ def test_query_closest_state_pseudo_has_legend_memo(selector: str, expected: str
     assert list(Query(document.select("input")).closest(selector)) == document.select(expected)
 
 
+def test_query_closest_disabled_legend() -> None:
+    code = (
+        "from turbohtml import parse\n"
+        "from turbohtml.query import Query\n"
+        "document = parse('<fieldset disabled><legend><input></legend></fieldset>')\n"
+        "print([element.tag for element in Query(document.select('*')).closest(':disabled')])\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=10, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "['fieldset']"), result.stderr
+
+
 def test_query_closest_nth_child_reuses_positions(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(
         lambda size: partial(
