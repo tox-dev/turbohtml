@@ -632,6 +632,7 @@ def test_step_from_many_contexts_holds_each_node_once(depth: int, expression: st
 
 @pytest.mark.parametrize("axis", ["following", "preceding"])
 def test_step_from_unordered_contexts_holds_each_node_once(axis: str) -> None:
+    # Keeping each reversed context's overlapping axis until the final sort would take 8 MB here.
     tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
     document: Final[Document] = parse(f"<div>{'<b></b>' * 1000}</div>")
     tracing.start()
@@ -644,6 +645,48 @@ def test_step_from_unordered_contexts_holds_each_node_once(axis: str) -> None:
         tracing.stop()
     assert len(found) == 999
     assert peak < 1_000_000, f"{axis} peaked at {peak} bytes"
+
+
+def test_repeated_extension_parents_share_one_child_walk() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse(f"<ul>{'<li>x' * 500}</ul>")
+    parent = one(document, "//ul")
+    tracing.start()
+    try:
+        found = document.xpath("lists()/li", extensions={(None, "lists"): lambda _: [parent] * 500})
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found == document.select("li")
+    assert peak < 1_000_000
+
+
+def test_path_deduplicates_extension_results_before_running_predicates() -> None:
+    document = parse("<ul><li>a<li>b</ul>")
+    parent = document.select_one("ul")
+    assert parent is not None
+    visits: list[Element] = []
+
+    def visit(context: SimpleNamespace) -> bool:
+        visits.append(context.context_node)
+        return True
+
+    extensions: XPathExtensions = {(None, "lists"): lambda _: [parent, parent], (None, "visit"): visit}
+    assert document.xpath("lists()/li[visit()]", extensions=extensions) == visits == document.select("li")
+
+
+@pytest.mark.parametrize(("axis", "tag"), [("preceding", "a"), ("following", "c")])
+def test_axis_on_contexts_in_separate_trees(axis: str, tag: str) -> None:
+    document = parse_xml("<r><a/><b/><c/><top><a/><b/><c/></top></r>")
+    detached = one(document, "//top")
+    detached.extract()
+    result = document.xpath(f"(//b | $other/b)/{axis}::*", other=detached)
+    assert set(node_list(result)) == {one(document, f"//{tag}"), one(detached, tag)}
+
+
+def test_xpath_attribute_snapshots_survive_further_steps() -> None:
+    document = parse_xml("<r id='x'><child/></r>")
+    assert document.xpath("//@id[matches(., 'x')]/../child") == [one(document, "//child")]
 
 
 def test_error_in_a_predicate_of_a_shared_document_step_propagates() -> None:
@@ -816,6 +859,7 @@ def element_list(result: XPathResult) -> list[Element]:
     "step", ["following::*[1]", "preceding-sibling::*[last()]", "ancestor::*[position() mod 2 = 1]", "descendant::i[1]"]
 )
 def test_positional_step_from_unordered_contexts(step: str) -> None:
+    # an extension function hands the contexts over in reverse with a repeat; the step sorts them before it walks
     document: Final[Document] = parse(_NESTED_HTML)
     result: Final[list[turbohtml.Node | str] | float | str] = document.xpath(
         f"unordered(//b)/{step}", extensions={(None, "unordered"): _unordered}
@@ -4404,31 +4448,3 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
-
-
-def test_path_deduplicates_extension_results_before_running_predicates() -> None:
-    document = parse("<ul><li>a<li>b</ul>")
-    parent = document.select_one("ul")
-    assert parent is not None
-    visits: list[Element] = []
-
-    def visit(context: SimpleNamespace) -> bool:
-        visits.append(context.context_node)
-        return True
-
-    extensions: XPathExtensions = {(None, "lists"): lambda _: [parent, parent], (None, "visit"): visit}
-    assert document.xpath("lists()/li[visit()]", extensions=extensions) == visits == document.select("li")
-
-
-@pytest.mark.parametrize(("axis", "tag"), [("preceding", "a"), ("following", "c")])
-def test_axis_on_contexts_in_separate_trees(axis: str, tag: str) -> None:
-    document = parse_xml("<r><a/><b/><c/><top><a/><b/><c/></top></r>")
-    detached = one(document, "//top")
-    detached.extract()
-    result = document.xpath(f"(//b | $other/b)/{axis}::*", other=detached)
-    assert set(element_list(result)) == {one(document, f"//{tag}"), one(detached, tag)}
-
-
-def test_xpath_attribute_snapshots_survive_further_steps() -> None:
-    document = parse_xml("<r id='x'><child/></r>")
-    assert document.xpath("//@id[matches(., 'x')]/../child") == [one(document, "//child")]
