@@ -4375,6 +4375,13 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
             len--;
         }
         tree->drop_newline = 0;
+        while (len > 0 && *text == 0) {
+            text++;
+            len--;
+        }
+        if (len == 0) {
+            return TH_DRAIN_NEXT;
+        }
         reconstruct_afe(tree);
         /* a U+0000 is dropped and, like whitespace, does not clear
            frameset-ok; only a real visible character does */

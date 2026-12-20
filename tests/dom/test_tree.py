@@ -790,6 +790,21 @@ def test_nul_in_table_text_keeps_whitespace_inside(html: str, expected: str) -> 
     assert body.inner_html == expected
 
 
+@pytest.mark.parametrize(
+    "text", [pytest.param(" ", id="ascii"), pytest.param("Ω", id="wide"), pytest.param("𝄞", id="astral")]
+)
+def test_text_reopens_formatting_before_cdata(text: str) -> None:
+    fragment = parse_fragment(f'<math><mi><span><b>A</span>{text}<![CDATA[><a title="]]>">m</a>')
+    assert fragment.inner_html == (
+        f'<math><mi><span><b>A</b></span><b>{text}<!--[CDATA[--><a title="]]&gt;">m</a></b></mi></math>'
+    )
+
+
+def test_nulls_do_not_reopen_formatting_before_cdata() -> None:
+    fragment = parse_fragment("<math><mi><span><b>A</span>\0\0<![CDATA[hello]]>")
+    assert fragment.inner_html == "<math><mi><span><b>A</b></span><b>hello</b></mi></math>"
+
+
 def test_fostered_whitespace_reopens_active_formatting() -> None:
     assert parse_fragment("<table><ul><h1><b>x</h1>\n").inner_html == (
         "<ul><h1><b>x</b></h1><b>\n</b></ul><table></table>"
@@ -2580,13 +2595,3 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
-
-
-@pytest.mark.parametrize(
-    "text", [pytest.param(" ", id="ascii"), pytest.param("Ω", id="wide"), pytest.param("𝄞", id="astral")]
-)
-def test_text_reopens_formatting_before_cdata(text: str) -> None:
-    fragment = parse_fragment(f'<math><mi><span><b>A</span>{text}<![CDATA[><a title="]]>">m</a>')
-    assert fragment.inner_html == (
-        f'<math><mi><span><b>A</b></span><b>{text}<!--[CDATA[--><a title="]]&gt;">m</a></b></mi></math>'
-    )
