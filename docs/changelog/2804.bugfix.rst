@@ -1,1 +1,1 @@
-Markdown link titles and destinations now escape brackets and backticks when a reader rejects the link.
+Markdown now escapes link punctuation and preserves destinations with more than 32 nested pairs of parentheses.
