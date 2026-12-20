@@ -748,6 +748,7 @@ typedef struct {
     th_node *body;
     Py_UCS4 *mode;
     Py_ssize_t mode_len;
+    const xn *wildcard;
     Py_ssize_t wildcard_depth;
     const Py_UCS4 *key; /* the element name the pattern can only match, NULL for a rule any node may match */
     Py_ssize_t key_len;
@@ -2534,18 +2535,39 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
         if (!want_default && !str_eq(rule->mode, rule->mode_len, mode, mode_len)) {
             continue;
         }
-        if (rule->wildcard_depth != 0) {
-            const th_node *ancestor = node;
+        if (rule->wildcard != NULL) {
+            const xn *last = rule->wildcard;
+            if (last->axis == AX_ATTRIBUTE ? !xp_is_attribute(attr) : attr != -1) {
+                continue;
+            }
+            if (last->axis != AX_ATTRIBUTE && ((last->test == NT_STAR && node->type != TH_NODE_ELEMENT) ||
+                                               (last->test == NT_TEXT && node->type != TH_NODE_TEXT) ||
+                                               (last->test == NT_NODE && node->type == TH_NODE_DOCTYPE))) {
+                continue;
+            }
+            th_node *ancestor = node;
             Py_ssize_t remaining = rule->wildcard_depth;
-            while (remaining > 0 && ancestor->type == TH_NODE_ELEMENT) {
+            while (remaining > 0 && ancestor->parent != NULL) {
                 ancestor = ancestor->parent;
                 remaining--;
             }
-            if (attr == -1 && remaining == 0) {
-                winner = rule;
-                break;
+            if (remaining > 0 || (last->axis != AX_ATTRIBUTE && ancestor->parent == NULL)) {
+                continue;
             }
-            continue;
+            const xn *first = &rule->prog->nodes[rule->prog->nodes[rule->prog->root].first];
+            if (first->test == NT_NAME) {
+                xslt_pattern_scope scope = {.eng = eng, .instruction = rule->body};
+                int found = pattern_name_test(&scope, ancestor, -1, first->str, first->str_len);
+                if (found < 0) {  /* GCOVR_EXCL_BR_LINE: unprefixed names only fail on allocation */
+                    fail_py(eng); /* GCOVR_EXCL_LINE */
+                    return NULL;  /* GCOVR_EXCL_LINE */
+                }
+                if (!found) {
+                    continue;
+                }
+            }
+            winner = rule;
+            break;
         }
         if (!rule->built && build_rule(eng, rule) < 0) {
             if (!PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: match-set allocation failure */
@@ -8965,23 +8987,30 @@ static void rule_element_key(xslt_rule *rule) {
         return;
     }
     const xn *first = &nodes[path->first];
-    if (first->axis == AX_DESCENDANT && first->test == NT_STAR && first->first < 0) {
-        Py_ssize_t depth = 1;
-        int32_t next = first->next;
-        while (next >= 0 && nodes[next].axis == AX_CHILD && nodes[next].test == NT_STAR && nodes[next].first < 0) {
-            depth++;
-            next = nodes[next].next;
-        }
-        if (next < 0) {
-            rule->wildcard_depth = depth;
-            return;
-        }
-    }
     int32_t last = path->first;
     while (nodes[last].next >= 0) {
         last = nodes[last].next;
     }
     const xn *step = &nodes[last];
+    if (first->axis == AX_DESCENDANT_OR_SELF && first->test == NT_NODE && first->first < 0 && first->next == last &&
+        step->axis == AX_ATTRIBUTE && step->test == NT_STAR && step->first < 0) {
+        rule->wildcard = step;
+        return;
+    }
+    if (first->axis == AX_DESCENDANT && step->first < 0 &&
+        (step->test == NT_STAR || step->test == NT_NODE || step->test == NT_TEXT)) {
+        Py_ssize_t depth = 0;
+        for (const xn *part = first; part != step; part = &nodes[part->next]) {
+            if (part->first >= 0 || (part->test != NT_STAR && !(part == first && part->test == NT_NAME)) ||
+                nodes[part->next].axis != AX_CHILD) {
+                return;
+            }
+            depth++;
+        }
+        rule->wildcard = step;
+        rule->wildcard_depth = depth;
+        return;
+    }
     if (step->test != NT_NAME || (step->axis != AX_CHILD && step->axis != AX_DESCENDANT)) {
         return;
     }
