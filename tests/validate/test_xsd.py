@@ -4683,16 +4683,44 @@ def test_list_and_union_types_by_name(facet_schema: Callable[[str], XMLSchema], 
     ] == [[], ["/root"], ["/root/value"], ["/root/held"]]
 
 
-@pytest.mark.parametrize("digits", [4, 5, 100, 1000, 262_131])
-def test_union_string_must_be_a_date_for_an_inherited_date_bound(digits: int) -> None:
+@pytest.mark.parametrize(
+    ("definition", "base", "inline"),
+    [
+        pytest.param(
+            '<xs:simpleType name="Since2000"><xs:restriction base="xs:dateTime">'
+            '<xs:minInclusive value="2000-01-01T00:00:00"/></xs:restriction></xs:simpleType>',
+            "Since2000",
+            '<xs:union memberTypes="xs:string"/>',
+            id="date-time",
+        ),
+        pytest.param(
+            '<xs:simpleType name="Amount"><xs:restriction base="xs:decimal">'
+            '<xs:maxExclusive value="5"/></xs:restriction></xs:simpleType>',
+            "Amount",
+            '<xs:union memberTypes="xs:string"/>',
+            id="decimal",
+        ),
+        pytest.param("", "xs:double", '<xs:list itemType="xs:string"/>', id="double"),
+    ],
+)
+def test_inline_variety_cannot_replace_atomic_content(definition: str, base: str, inline: str) -> None:
+    with pytest.raises(ValueError, match="inline list or union cannot restrict atomic simple content"):
+        XMLSchema(
+            f'<xs:schema {_XS}>{definition}<xs:element name="t"><xs:complexType><xs:simpleContent>'
+            f'<xs:restriction base="{base}"><xs:simpleType>{inline}</xs:simpleType>'
+            "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
+        )
+
+
+def test_inline_restriction_of_list_content() -> None:
     schema = XMLSchema(
-        f'<xs:schema {_XS}><xs:simpleType name="Since2000"><xs:restriction base="xs:dateTime">'
-        '<xs:minInclusive value="2000-01-01T00:00:00"/></xs:restriction></xs:simpleType>'
-        '<xs:element name="t"><xs:complexType><xs:simpleContent><xs:restriction base="Since2000">'
-        '<xs:simpleType><xs:union memberTypes="xs:string"/></xs:simpleType>'
+        f'<xs:schema {_XS}><xs:simpleType name="values"><xs:list itemType="xs:int"/></xs:simpleType>'
+        '<xs:element name="t"><xs:complexType><xs:simpleContent><xs:restriction base="values">'
+        '<xs:simpleType><xs:restriction base="values"><xs:length value="2"/></xs:restriction></xs:simpleType>'
         "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
     )
-    assert not schema.is_valid(parse_xml(f"<t>{'1' * digits}</t>"))
+    assert schema.is_valid(parse_xml("<t>1 2</t>"))
+    assert not schema.is_valid(parse_xml("<t>1</t>"))
 
 
 def test_union_reports_one_error_for_a_value_no_member_accepts() -> None:

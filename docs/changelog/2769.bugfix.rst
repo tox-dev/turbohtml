@@ -1,1 +1,1 @@
-XML Schema validation now rejects invalid dates in unions with inherited date bounds instead of reading past the value.
+Reject an inline list or union that replaces an atomic XML Schema simple content type during compilation.

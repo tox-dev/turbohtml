@@ -3582,7 +3582,14 @@ static int xsd_check_varieties(th_schema *schema) {
     }
     memset(memo, 0, bytes);
     for (size_t index = 0; index < schema->facet_count; index++) {
-        const xfacet_entry *root = schema->facet_entries[index].root;
+        const xfacet_entry *entry = &schema->facet_entries[index];
+        const xfacet_entry *root = entry->root;
+        /* A list or union can accept text that the inherited atomic range comparator cannot read. */
+        if (root != NULL && entry->inner != NULL && entry->base_id >= 0 &&
+            (entry->base == NULL || entry->base->root == NULL)) {
+            PyErr_SetString(PyExc_ValueError, "inline list or union cannot restrict atomic simple content");
+            return -1;
+        }
         if (root != NULL && memo[root - schema->facet_entries].trials == 0 &&
             xsd_measure_root(schema, root, memo, stack) < 0) {
             return -1;
