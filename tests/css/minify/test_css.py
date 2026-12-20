@@ -2509,6 +2509,7 @@ def test_minify_css_closes_nested_blocks_at_eof(source: str, expected: str) -> N
         pytest.param("[x/ *=a]{color:red}", "[x/ *=a]{color:red}", id="attribute-comment-opener"),
         pytest.param("[x* /a]{color:red}", "[x* /a]{color:red}", id="attribute-comment-closer"),
         pytest.param("[x//**/*=a]{color:red}", "[x/ *=a]{color:red}", id="attribute-comment-gap"),
+        pytest.param("*.a[x/ *=a] { color: red }", ".a[x/ *=a]{color:red}", id="dropped-leading-universal"),
         pytest.param("svg|*.a { c : d }", "svg|*.a{c:d}", id="qualified-universal"),
         pytest.param("*|*.a { c : d }", "*|*.a{c:d}", id="any-namespace-universal"),
         pytest.param("|*.a { c : d }", "|*.a{c:d}", id="empty-namespace-universal"),
