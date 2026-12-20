@@ -6,6 +6,7 @@ import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs 
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from timeit import repeat
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -2005,6 +2006,18 @@ def test_repeated_attribute_names_scale_linearly(work_steps: WorkSteps) -> None:
         return partial(schema.is_valid, parse_xml(f"<r {_EMPTY_ATTRIBUTES}/>"))
 
     work_steps.assert_linear(build, (500, 4000))
+
+
+def test_duplicate_attribute_names_avoid_quadratic_probes() -> None:
+    document = parse_xml(f"<r {_EMPTY_ATTRIBUTES}/>")
+
+    def fastest(attributes: str) -> float:
+        schema = XMLSchema(_type_schema(_WIDE_ATTRIBUTES + attributes))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=2, repeat=3))
+
+    distinct = "".join(f'<xs:attribute name="x{index}"/>' for index in range(8000))
+    assert fastest('<xs:attribute name="x"/>' * 8000) < 10 * fastest(distinct)
 
 
 def test_attribute_index_keeps_both_namespaces_for_one_name() -> None:

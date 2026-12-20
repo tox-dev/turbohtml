@@ -2376,12 +2376,13 @@ static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, e
         for (Py_ssize_t index = 0; index < declared->count; index++) {
             edecl *item = &declared->items[index];
             /* GCOVR_EXCL_BR_START: arena allocation failure */
-            if (named_push(ctx->schema, &names, item->local, item->local_len, item->decl, item->uri_len != 0) < 0) {
+            if (named_push(ctx->schema, &names, item->local, item->local_len, item->decl) < 0) {
                 ctx->failed = 1;  /* GCOVR_EXCL_LINE: arena allocation failure */
                 PyErr_NoMemory(); /* GCOVR_EXCL_LINE: arena allocation failure */
                 return;           /* GCOVR_EXCL_LINE: arena allocation failure */
             }
             /* GCOVR_EXCL_BR_STOP */
+            names.items[index].qualified = item->uri_len != 0;
         }
         if (named_index(ctx->schema, &names) < 0) { /* GCOVR_EXCL_BR_LINE: arena allocation failure */
             ctx->failed = 1;                        /* GCOVR_EXCL_LINE */
@@ -2951,7 +2952,7 @@ static int xsd_compile(th_schema *schema) {
             PyErr_Format(PyExc_ValueError, "global %s requires a name", kind);
             return 0;
         }
-        named_push(schema, bucket, name, name_len, child, 0);
+        named_push(schema, bucket, name, name_len, child);
     }
     named_vec *tables[] = {&schema->elements,   &schema->complex_types, &schema->simple_types,
                            &schema->attributes, &schema->groups,        &schema->attr_groups};

@@ -1191,8 +1191,7 @@ static int schema_build_qname_cache(th_schema *schema) {
     }
 }
 
-static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py_ssize_t len, th_node *node,
-                      int qualified) {
+static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py_ssize_t len, th_node *node) {
     if (vec->len == vec->cap) {
         Py_ssize_t cap = vec->cap ? vec->cap * 2 : TH_INITIAL_CAPACITY(8);
         named_node *items = arena_alloc(&schema->mem, (size_t)cap * sizeof(named_node));
@@ -1207,7 +1206,7 @@ static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py
     }
     vec->items[vec->len].name = name;
     vec->items[vec->len].len = len;
-    vec->items[vec->len].qualified = qualified;
+    vec->items[vec->len].qualified = 0;
     vec->items[vec->len].node = node;
     vec->len++;
     return 0;
