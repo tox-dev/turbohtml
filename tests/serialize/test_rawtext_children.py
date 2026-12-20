@@ -210,18 +210,25 @@ def test_rawtext_children_reparse_as_text() -> None:
     "tag", ["title", "style", "textarea", "script", "noscript", "noembed", "iframe", "xmp", "noframes"]
 )
 @pytest.mark.parametrize("child", [pytest.param("<!--{}-->", id="comment"), pytest.param("<?pi {}?>", id="pi")])
-def test_xml_comment_cannot_close_html_text_parent(tag: str, child: str) -> None:
+@pytest.mark.parametrize("wrapper", [pytest.param("{}", id="direct"), pytest.param("<span>{}</span>", id="nested")])
+def test_xml_comment_cannot_close_html_text_parent(tag: str, child: str, wrapper: str) -> None:
     content = child.format(f"</{tag}><b>comment</b>")
-    document = parse_xml(f"<html><head><{tag}>Chapter{content}</{tag}></head><body/></html>")
+    document = parse_xml(f"<html><head><{tag}>Chapter{wrapper.format(content)}</{tag}></head><body/></html>")
     assert not parse(document.serialize(), scripting=True).select("b")
     assert not parse(document.to_source(), scripting=True).select("b")
     assert not parse(document.serialize(Html(layout=Minify(strip_comments=False))), scripting=True).select("b")
 
 
-def test_xml_comment_in_ordinary_element_keeps_end_tag_text() -> None:
-    page = "<custom-tag><!--</custom-tag>--></custom-tag>"
+@pytest.mark.parametrize("tag", [pytest.param("custom-tag", id="long"), pytest.param("Ŵitle", id="non-ascii")])
+def test_xml_comment_in_ordinary_element_keeps_end_tag_text(tag: str) -> None:
+    page = f"<{tag}><!--</{tag}>--></{tag}>"
     assert parse_xml(page).serialize() == page
 
 
 def test_standalone_comment_serializes_without_a_text_parent() -> None:
     assert Comment("</title>").serialize() == "<!--</title>-->"
+
+
+def test_svg_title_preserves_comments() -> None:
+    page = "<svg><title><!--</title>--></title></svg>"
+    assert parse_fragment(page).inner_html == page

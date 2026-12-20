@@ -471,10 +471,8 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
-/* In a text-only element, the tokenizer recognizes its end tag even inside comment or PI data. */
-static inline int ser_comment_as_text(const th_node *node) {
-    const th_node *parent = node->parent;
-    if (parent == NULL || parent->type != TH_NODE_ELEMENT || parent->ns != TH_NS_HTML) {
+static inline int ser_text_only_parent(const th_node *parent) {
+    if (parent->type != TH_NODE_ELEMENT || parent->ns != TH_NS_HTML) {
         return 0;
     }
     uint16_t atom = parent->atom;
@@ -485,15 +483,26 @@ static inline int ser_comment_as_text(const th_node *node) {
             return 0;
         }
         for (Py_ssize_t index = 0; index < parent->text_len; index++) {
+            if (parent->text[index] >= 128) {
+                return 0;
+            }
             name[index] = (char)lower_ascii(parent->text[index]);
         }
         atom = th_tag_lookup(name, parent->text_len);
     }
-    if (atom == TH_TAG_SCRIPT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA))) {
-        for (Py_ssize_t index = 1; index < node->text_len; index++) {
-            if (node->text[index - 1] == '<' && node->text[index] == '/') {
-                return 1;
+    return atom == TH_TAG_SCRIPT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA));
+}
+
+/* In a text-only element, the tokenizer recognizes its end tag even inside comment or PI data. */
+static inline int ser_comment_as_text(const th_node *node) {
+    for (Py_ssize_t index = 1; index < node->text_len; index++) {
+        if (node->text[index - 1] == '<' && node->text[index] == '/') {
+            for (const th_node *parent = node->parent; parent != NULL; parent = parent->parent) {
+                if (ser_text_only_parent(parent)) {
+                    return 1;
+                }
             }
+            break;
         }
     }
     return 0;
