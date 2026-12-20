@@ -326,6 +326,7 @@ Py_UCS4 *th_node_serialize_source(th_tree *tree, th_node *node, Py_ssize_t *out_
     /* a subtree gets the end tags the whole document's walk writes for it, so the count starts above the root */
     for (th_node *up = node->parent; up != NULL; up = up->parent) {
         walk.formatting += lossless_formatting_blocks(tree, up);
+        walk.text_depth += lossless_text_parent(up);
     }
     th_node *cursor = node;
     while (cursor != NULL) {
