@@ -980,6 +980,8 @@ typedef struct th_schema {
        with many attributes builds */
     struct edecl *edecl_items;
     Py_ssize_t edecl_cap;
+    struct edecl *wild_items;
+    Py_ssize_t wild_cap;
     named_vec attr_names;
     struct xfacet_entry *facet_entries;
     size_t facet_count, facet_cap;
@@ -1692,6 +1694,8 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     local.posset_spares = NULL;
     local.edecl_items = NULL;
     local.edecl_cap = 0;
+    local.wild_items = NULL;
+    local.wild_cap = 0;
     local.attr_names = (named_vec){0};
     attr_scope tree_ns = {.tree = local.tree, .mem = &local.mem};
     local.tree_ns = &tree_ns;

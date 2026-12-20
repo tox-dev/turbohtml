@@ -2862,6 +2862,40 @@ def test_many_attribute_group_wildcards() -> None:
     assert check(schema, '<r extra="1"/>').valid
 
 
+def test_recursive_type_keeps_declared_attribute_with_wildcard() -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:complexType name="T"><xs:sequence>'
+        '<xs:element name="r" type="T" minOccurs="0"/></xs:sequence>'
+        '<xs:attribute name="a0"/><xs:anyAttribute namespace="##other"/>'
+        '</xs:complexType><xs:element name="r" type="T"/></xs:schema>'
+    )
+    assert check(schema, '<r><r a0="1"/></r>').valid
+    assert check(schema, '<r a0="1"><r a0="1"><r a0="1"/></r></r>').valid
+
+
+def test_attribute_wildcards_cost_no_memory_per_instance() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    wildcards = '<xs:anyAttribute processContents="skip"/>' * 30
+    group_refs = '<xs:attributeGroup ref="g"/>' * 30
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:attributeGroup name="g">'
+        f"{wildcards}"
+        '</xs:attributeGroup><xs:complexType name="t">'
+        f"{group_refs}"
+        '</xs:complexType><xs:element name="r"><xs:complexType><xs:sequence>'
+        '<xs:element name="e" type="t" maxOccurs="unbounded"/>'
+        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    document = parse_xml(f"<r>{'<e/>' * 100}</r>")
+    tracing.start()
+    try:
+        assert schema.validate(document).valid
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert peak < 1_000_000, f"validating 100 instances peaked at {peak} bytes"
+
+
 @pytest.mark.parametrize("namespaces", [pytest.param(False, id="attributes"), pytest.param(True, id="namespaces")])
 @pytest.mark.parametrize("count", [pytest.param(0, id="none"), pytest.param(3, id="few"), pytest.param(40, id="many")])
 def test_declaration_is_read_among_ignored_attributes(count: int, *, namespaces: bool) -> None:

@@ -400,6 +400,8 @@ static int edecl_push_wild(th_schema *schema, edecl_vec *vec, const edecl *item)
         }
         vec->items = grown;
         vec->cap = next;
+        schema->wild_items = grown;
+        schema->wild_cap = next;
     }
     vec->items[vec->count++] = *item;
     return 0;
@@ -2384,7 +2386,7 @@ static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, e
         ctx->failed = 1;                              /* GCOVR_EXCL_LINE: allocation failure */
         return;                                       /* GCOVR_EXCL_LINE: allocation failure */
     }
-    edecl_vec wilds = {0};
+    edecl_vec wilds = {ctx->schema->wild_items, 0, ctx->schema->wild_cap};
     xsd_collect_attrs(ctx, instance, scope, declared, &attrs, &wilds);
     named_vec names = {0};
     if (declared->count >= 32 && instance->attr_count >= 32) {
