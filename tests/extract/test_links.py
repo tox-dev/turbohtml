@@ -200,6 +200,11 @@ def test_external_only_attributes_backslash_authority_to_the_real_host() -> None
     assert extract_links(html, "http://good.example/", external_only=True) == {"http://evil.example/@good.example/"}
 
 
+def test_external_only_keeps_space_after_scheme_in_the_path() -> None:
+    html = '<a href="http: //other.example/%2e/login">a</a><a href="//other.example/news">b</a>'
+    assert extract_links(html, "http://news.example/story", external_only=True) == {"http://other.example/news"}
+
+
 def test_external_only_follows_a_same_scheme_base_href_ending_in_colon() -> None:
     # an empty port makes the base name other.test, so a browser sends the page's relative links there
     html: Final[str] = '<base href="https://other.test:"><a href="/login">x</a><a href="reset">y</a>'
