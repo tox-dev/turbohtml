@@ -5766,9 +5766,9 @@ TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *
     const size_t nodes = (size_t)th_tree_node_count(compiled->tree);
     const size_t max_units = (SIZE_MAX - SEL_WALK_BASE) / SEL_WALK_PER_UNIT;
     /* A selector and tree beyond the address space cannot fund more work. */
-    const size_t allowance = chars > max_units || nodes > max_units - chars /* GCOVR_EXCL_BR_LINE */
-                                 ? SIZE_MAX                                 /* GCOVR_EXCL_LINE */
-                                 : SEL_WALK_BASE + (chars + nodes) * SEL_WALK_PER_UNIT;
+    const size_t allowance = chars > max_units || nodes > max_units - chars             /* GCOVR_EXCL_BR_LINE */
+                                 ? SIZE_MAX                                             /* GCOVR_EXCL_LINE */
+                                 : SEL_WALK_BASE + (chars + nodes) * SEL_WALK_PER_UNIT; /* GCOVR_EXCL_BR_LINE */
     deep->memo = (sel_deep_memo){
         .limit = SEL_DEEP_MEMO_LIMIT, .failed = th_tree_seq_wrapped(compiled->tree), .allowance = allowance};
     deep->simple = (sel_simple){.kind = ':',
