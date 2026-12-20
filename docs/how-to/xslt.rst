@@ -150,10 +150,10 @@ precedence, so the importer's own rules win a conflict.
 
     [x]
 
-Each call to ``transform()`` or a compiled ``Transform`` raises ``ValueError`` if it exceeds 100 million operations.
-The count includes instructions, template calls and selected nodes. Set ``operation_limit`` on either API to lower
-the limit for an untrusted stylesheet or raise it for a large document. Zero disables the limit. If the stylesheet
-declares a parameter named ``operation_limit``, pass its value when calling the compiled ``Transform``.
+Each call to ``transform()`` or a compiled ``Transform`` raises ``ValueError`` if it exceeds 100 million operations. The
+count includes instructions, template calls and selected nodes. Set ``operation_limit`` on either API to lower the limit
+for an untrusted stylesheet or raise it for a large document. Zero disables the limit. If the stylesheet declares a
+parameter named ``operation_limit``, pass its value when calling the compiled ``Transform``.
 
 An untrusted stylesheet can name local files. The resolver rejects an ``href`` that maps to a UNC path
 (``\\host\share\...`` or ``file:////host/share/...``), which on Windows reaches a remote host over SMB. Local paths
