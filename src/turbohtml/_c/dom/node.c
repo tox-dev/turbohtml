@@ -2736,7 +2736,7 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
         Py_ssize_t out_len;
         Py_UCS4 *data = th_node_minify(tree, th_tree_document(tree), &minify_opts, &opts, &out_len);
         result = data == NULL
-                     ? (PyErr_Occurred() ? NULL : PyErr_NoMemory()) /* GCOVR_EXCL_BR_LINE: allocation failure */
+                     ? (PyErr_Occurred() ? NULL : PyErr_NoMemory()) /* GCOVR_EXCL_LINE: allocation-failure path */
                      : ucs4_to_str(data, out_len);                  /* GCOVR_EXCL_BR_LINE: OOM or malformed CSS */
         PyMem_Free(data);
         if (result != NULL && renest_in_tree(tree)) { /* GCOVR_EXCL_BR_LINE: OOM leaves no result */
