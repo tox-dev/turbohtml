@@ -326,6 +326,12 @@ def test_rule_after_text_keeps_blank_line(html: str) -> None:
     assert "<hr />" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
 
 
+def test_converted_rule_stays_out_of_table() -> None:
+    page = parse("<ul><li>| Price<div><hr></div></li></ul>")
+    markdown = page.to_markdown(Markdown(converters={"div": lambda _, content: content}))
+    assert "<hr />" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
 def test_setext_heading_keeps_block_content() -> None:
     config: Final[Markdown] = Markdown(headings=Markdown.Headings(style="setext"))
     assert parse_fragment("<h1>a<p>b</p></h1>").to_markdown(config) == "a b\n==="
@@ -1471,7 +1477,7 @@ _LOOSE_NAV_HTML: Final[str] = (
             id="loose-item-opening-with-a-quote",
         ),
         pytest.param(
-            "<ul><li><hr><p>y</p><p>z</p></li></ul>", "- \n  ---\n\n  y\n\n  z", id="loose-item-opening-with-a-rule"
+            "<ul><li><hr><p>y</p><p>z</p></li></ul>", "- \n  ___\n\n  y\n\n  z", id="loose-item-opening-with-a-rule"
         ),
         pytest.param(
             "<ul><li><i></i></li><li>y<p>z</p></li></ul>", "- \n\n- y\n\n  z", id="item-of-empty-inline-in-loose-list"
