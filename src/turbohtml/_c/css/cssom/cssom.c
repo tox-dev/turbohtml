@@ -2210,7 +2210,7 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
     }
     if (cache->value_memo.failed) { /* GCOVR_EXCL_BR_LINE: millions of memo entries or allocation failure */
         PyMem_Free(entry);          /* GCOVR_EXCL_LINE */
-        if (cache->value_memo.failed == SEL_MEMO_LIMIT_REACHED) {                               /* GCOVR_EXCL_BR_LINE */
+        if (cache->value_memo.failed == SEL_MEMO_LIMIT_REACHED) { /* GCOVR_EXCL_LINE: >1.5m memo entries */
             PyErr_SetString(PyExc_ValueError, "CSS selector value memo exceeds its allowance"); /* GCOVR_EXCL_LINE */
             return -2;                                                                          /* GCOVR_EXCL_LINE */
         }
