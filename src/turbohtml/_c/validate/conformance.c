@@ -594,7 +594,7 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
             *has_title = 1;
         }
         uint32_t source_seq = node->seq;
-        if (node->attr_values_shared) {
+        if (node->attr_values_shared || (node->attr_count == 0 && node->values_seq != 0)) {
             source_seq = node->values_seq;
         }
         int first = th_clone_seen_add(&checked, source_seq);

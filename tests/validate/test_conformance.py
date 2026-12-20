@@ -37,6 +37,12 @@ def test_conformance_checks_reopened_formatting_once() -> None:
     assert len(report.messages) < 400
 
 
+def test_conformance_checks_attribute_less_reopened_formatting_once() -> None:
+    report = check_html(f"<p>{'<big><font><strike><tt>' * 3}{'<p>1' * 500}")
+    assert report.valid is False
+    assert len(report.messages) < 100
+
+
 def test_conformance_checks_attributes_added_to_reopened_formatting() -> None:
     document = parse("<p><font><p>x")
     fonts = document.find_all("font")
