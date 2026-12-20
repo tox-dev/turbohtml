@@ -2113,7 +2113,7 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     }
     Py_DECREF(tokens);
     PyObject *cached_types = PyList_AsTuple(result);
-    int stored =
+    int stored = /* GCOVR_EXCL_LINE: expression counted on next line */
         cached_types == NULL ? -1 : PyDict_SetItem(ctx.expanded_cache, key, cached_types); /* GCOVR_EXCL_BR_LINE */
     Py_XDECREF(cached_types);
     Py_DECREF(key);
