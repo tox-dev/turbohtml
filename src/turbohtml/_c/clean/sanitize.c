@@ -3497,7 +3497,7 @@ static int strip_tree_templates(sanitizer *s, th_node *root) {
             if (strip_text_run(s, node) < 0) { /* GCOVR_EXCL_BR_LINE: only allocation failures reach this path */
                 return -1;                     /* GCOVR_EXCL_LINE: allocation-failure path */
             }
-        } else if (node->first_child != NULL && reparsed_atom(node) != TH_TAG_STYLE) {
+        } else if (node->first_child != NULL) {
             node = node->first_child;
             continue;
         }
