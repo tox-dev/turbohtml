@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import string
 from functools import partial
+from time import process_time
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -1381,3 +1382,13 @@ def test_resolve_links_dot_candidate_scan_stays_linear(work_steps: WorkSteps) ->
         assert fragment.links()[0].url == f"https://example.com{'/%' * count}"
 
     work_steps.assert_linear(lambda count: partial(resolve, count), (1_000, 4_000))
+
+
+def test_resolve_links_false_dot_candidates_use_bounded_cpu() -> None:
+    href = f"https://example.com{'/%' * 50_000}"
+    fragment = parse_fragment(f'<a href="{href}">x</a>')
+    started = process_time()
+    fragment.resolve_links("https://site.example/")
+    elapsed = process_time() - started
+    assert fragment.links()[0].url == href
+    assert elapsed < 1
