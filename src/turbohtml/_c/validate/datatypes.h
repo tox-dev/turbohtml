@@ -1267,11 +1267,9 @@ static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 
 /* ---- facets ---- */
 
 typedef struct {
-    union {
-        const Py_UCS4 *ptr;
-        const struct rpattern *compiled;
-    };
+    const Py_UCS4 *ptr;
     Py_ssize_t len;
+    const struct rpattern *compiled;
 } strspan;
 
 enum { RANGE_MIN_INCLUSIVE, RANGE_MAX_INCLUSIVE, RANGE_MIN_EXCLUSIVE, RANGE_MAX_EXCLUSIVE, RANGE_COUNT };
@@ -1326,8 +1324,7 @@ static int strspan_push(arena *mem, strspan **items, Py_ssize_t *count, Py_ssize
         *items = grown;
         *cap = next;
     }
-    (*items)[*count].ptr = ptr;
-    (*items)[(*count)++].len = len;
+    (*items)[(*count)++] = (strspan){.ptr = ptr, .len = len};
     return 0;
 }
 

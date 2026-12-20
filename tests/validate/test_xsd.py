@@ -6,6 +6,7 @@ import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs 
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from timeit import repeat
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -1202,11 +1203,15 @@ def test_pattern_facets_of_each_derivation_step_all_apply(
     assert schema.validate(parse_xml(f"<v>{value}</v>")).valid is valid
 
 
-def test_pattern_lookup_does_not_reread_the_facet(work_steps: WorkSteps) -> None:
-    def build(length: int) -> Callable[[], bool]:
-        return partial(XMLSchema(restricted(f'<xs:pattern value="[{"b" * length}]"/>')).is_valid, parse_xml("<v/>"))
+def test_pattern_lookup_does_not_reread_the_facet() -> None:
+    document = parse_xml("<v/>")
 
-    work_steps.assert_within(build(32_000), build(1), factor=2)
+    def fastest(length: int) -> float:
+        schema = XMLSchema(restricted(f'<xs:pattern value="[{"b" * length}]"/>'))
+        assert not schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=500, repeat=3))
+
+    assert fastest(320_000) < 10 * fastest(1)
 
 
 def test_regex_many_patterns_compile_in_linear_steps(work_steps: WorkSteps) -> None:
