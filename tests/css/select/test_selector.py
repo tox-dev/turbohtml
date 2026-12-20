@@ -3089,6 +3089,19 @@ def test_query_filter_has_reuses_descendant_results(work_steps: WorkSteps) -> No
     )
 
 
+def test_element_closest_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    def lookup(size: int) -> Callable[[], None]:
+        span = parse(f"{'<div>' * size}<span></span>{'</div>' * size}").select_one("span")
+        assert span is not None
+
+        def call() -> None:
+            assert span.closest("div:has(.title)") is None
+
+        return call
+
+    work_steps.assert_linear(lookup, (100, 400))
+
+
 def test_query_has_returns_matching_ancestors() -> None:
     document = parse("<div id=outer><div id=inner><span class=title></span></div></div>")
     assert [node.attrs["id"] for node in Query(document.select("div")).filter("div:has(.title)")] == ["outer", "inner"]
