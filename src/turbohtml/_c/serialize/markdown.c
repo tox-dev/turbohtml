@@ -3836,6 +3836,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         end--;
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
+    int block_start = end > 0 && data[0] != '\n' && md_leads_with_inline(ctx, frame->node, NULL, 0) == MD_LEAD_BLOCK;
+    int block_ended = ctx->block_ended || (!frame->in_run && end > 0);
     PyObject *content = NULL;
     if (!(ctx->out.failed | ctx->prefix.failed)) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         content = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, data, end);
@@ -3905,6 +3907,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         return;
     }
     Py_DECREF(tag);
+    if (ctx->line_has_content && block_start) {
+        ctx->block_ended = 1;
+    }
     md_emit_converted(ctx, node, result, blank);
     if (PyUnicode_GET_LENGTH(result) > 0) {
         /* a converter that hands its content back leaves a table that ended it at the end of the output; text
@@ -3914,7 +3919,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->table_end = ctx->out.len;
             ctx->table_prefix = ctx->prefix.len;
         }
-        if (table_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
+        if (table_ended || block_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
             ctx->block_ended = 1;
         }
     }
