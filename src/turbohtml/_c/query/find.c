@@ -1357,7 +1357,7 @@ static PyObject *find_with_text(PyObject *self, query_t *query, int want_all) {
     }
     th_node *found = NULL;
     /* Outermost spans are disjoint. Bound the extra characters handed to Python for nested spans. */
-    Py_ssize_t remaining = (Py_ssize_t)8 * 1024 * 1024;
+    Py_ssize_t remaining = (Py_ssize_t)64 * 1024 * 1024;
     for (Py_ssize_t index = 0; !error && index < count; index++) {
         if (want_all && query->limit >= 0 && PyList_GET_SIZE(result) >= query->limit) {
             break;
@@ -1368,7 +1368,7 @@ static PyObject *find_with_text(PyObject *self, query_t *query, int want_all) {
         }
         if (span->root != index) {
             if (span->len > remaining) {
-                PyErr_SetString(PyExc_ValueError, "nested text filter exceeds the character limit");
+                PyErr_SetString(PyExc_ValueError, "query text exceeds allowance");
                 error = 1;
                 break;
             }
