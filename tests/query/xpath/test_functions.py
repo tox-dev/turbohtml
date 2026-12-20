@@ -2668,6 +2668,42 @@ def test_regex_distinct_attribute_values_keep_their_budget() -> None:
         parse_xml(f"<r>{link}{link}</r>").xpath(expression)
 
 
+@pytest.mark.parametrize("expression", ["count(//p[matches(., '')])", "count(//p[replace(., '', '')])"])
+def test_regex_nested_element_strings_use_gathering_allowance(expression: str) -> None:
+    document = parse_xml("<p>" * 4000 + "x" * 4000 + "</p>" * 4000)
+    with pytest.raises(ValueError, match="10 MiB"):
+        document.xpath(expression)
+
+
+def test_regex_distinct_element_strings_do_not_use_gathering_allowance() -> None:
+    paragraph = f"<p>{'x' * 4000}</p>"
+    document = parse_xml(f"<r>{paragraph * 3000}</r>")
+    assert document.xpath("count(//p[matches(., '')])") == 3000
+
+
+def test_regex_element_gathering_rechecks_after_edit() -> None:
+    paragraph = parse_xml("<r><p>x</p></r>").select("p")[0]
+
+    def append(_context: SimpleNamespace) -> str:
+        paragraph.append(Element("x"))
+        return ""
+
+    result = paragraph.xpath("concat(matches(., ''), append(), matches(., ''))", extensions={(None, "append"): append})
+    assert result == "truetrue"
+
+
+def test_regex_element_gathering_rechecks_after_other_tree_unlink() -> None:
+    paragraph = parse_xml("<r><p>x</p></r>").select("p")[0]
+    other = parse_xml("<r><x/></r>")
+
+    def unlink(_context: SimpleNamespace) -> str:
+        other.select("x")[0].extract()
+        return ""
+
+    result = paragraph.xpath("concat(matches(., ''), unlink(), matches(., ''))", extensions={(None, "unlink"): unlink})
+    assert result == "truetrue"
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [

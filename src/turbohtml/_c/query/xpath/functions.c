@@ -938,23 +938,6 @@ static int id_index_select(const xp_id_index *index, const xp_id_token *slots, s
     return rc;
 }
 
-/* How far a function that gathers the string-value of each member has read its node-set. */
-typedef struct {
-    xp_caches **caches;
-    const xp_nodeset *set;
-    Py_ssize_t budget;      /* the steps comparing positions may still walk, as many as a sort of the set may */
-    th_node *top;           /* the last member that no earlier member contains */
-    th_node *at;            /* how far the walk of top's subtree has come: the last member met, NULL before the first */
-    Py_ssize_t last;        /* the index of the last member the walk met */
-    Py_ssize_t reach;       /* how far past top's subtree to look for the next member before comparing positions */
-    Py_ssize_t settled;     /* once the set is ranked, the index of its first member out of place; 0 before */
-    int unordered;          /* a member came before the one ahead of it, so the walk cannot tell what the rest repeat */
-    Py_ssize_t repeated;    /* characters the members inside one another have repeated so far */
-    Py_ssize_t next;        /* the index of the first member the walk has not read */
-    const xp_nodeset *kept; /* the members whose text the caller kept, when it keeps only some */
-    Py_ssize_t kept_at;     /* how many of the kept members the walk has read */
-} xp_gather;
-
 /* Whether the member at index lies past the subtree of top, which the walk left at end: the place of the next member
    of a set in document order that is not inside top; -1 with MemoryError. It is mostly a few nodes on, so look ahead
    before comparing its position with that of the member before it, since that climbs from both. Looking as far as the
@@ -1080,6 +1063,31 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
         seen->repeated += each;
     }
     return 0;
+}
+
+static int regex_charge_element(xp_ctx *ctx, const xp_result *arg, Py_ssize_t len) {
+    if (arg->kind != XP_NODESET || arg->nodes.len == 0 || arg->nodes.items[0].attr != -1 ||
+        arg->nodes.items[0].node->type != TH_NODE_ELEMENT) {
+        return 0;
+    }
+    xp_regex_gather *state = xp_regex_gather_state(ctx);
+    if (state == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    if (ns_push(&state->set, arg->nodes.items[0].node, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                                /* GCOVR_EXCL_LINE */
+    }
+    if (len > PY_SSIZE_T_MAX - state->total) { /* GCOVR_EXCL_BR_LINE: address-space limit */
+        PyErr_SetString(PyExc_ValueError, "xpath: repeated element strings exceed limit"); /* GCOVR_EXCL_LINE */
+        return -1;                                                                         /* GCOVR_EXCL_LINE */
+    }
+    state->total += len;
+    if (state->total <= XP_GATHER_ALLOWANCE) {
+        return 0;
+    }
+    int start = !state->started;
+    state->started = 1;
+    return charge_repeated(&state->walk, ctx, &state->set, NULL, state->set.len - 1, len, start);
 }
 
 /* id(object): for each whitespace-separated token in the argument's string-value (a node-set argument contributes the
@@ -1265,6 +1273,11 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     }
     /* GCOVR_EXCL_BR_STOP */
     xr_cache_validate_verdicts(cache, th_tree_attr_version(ctx->tree), th_tree_unlinks());
+    if (regex_charge_element(ctx, &args[0], input_len) < 0) {
+        PyMem_Free(owned_pattern);
+        PyMem_Free(owned_input);
+        return -1;
+    }
     xr_error error;
     /* An empty computed string can have a null buffer; the regex cache compares pattern buffers with memcmp. */
     const Py_UCS4 empty_pattern = 0;
@@ -1312,6 +1325,12 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
     }
     /* GCOVR_EXCL_BR_STOP */
     xr_cache_validate_verdicts(cache, th_tree_attr_version(ctx->tree), th_tree_unlinks());
+    if (regex_charge_element(ctx, &args[0], input_len) < 0) {
+        PyMem_Free(pattern);
+        PyMem_Free(owned_input);
+        PyMem_Free(replacement);
+        return -1;
+    }
     xr_error error;
     Py_UCS4 *result;
     Py_ssize_t result_len;

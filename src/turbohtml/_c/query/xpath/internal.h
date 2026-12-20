@@ -208,6 +208,32 @@ typedef struct {
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
 typedef struct xp_caches xp_caches;
 
+typedef struct {
+    xp_caches **caches;
+    const xp_nodeset *set;
+    Py_ssize_t budget;
+    th_node *top;
+    th_node *at;
+    Py_ssize_t last;
+    Py_ssize_t reach;
+    Py_ssize_t settled;
+    int unordered;
+    Py_ssize_t repeated;
+    Py_ssize_t next;
+    const xp_nodeset *kept;
+    Py_ssize_t kept_at;
+} xp_gather;
+
+typedef struct {
+    const struct th_tree *tree;
+    uint64_t version;
+    uint64_t unlinks;
+    xp_nodeset set;
+    xp_gather walk;
+    Py_ssize_t total;
+    int started;
+} xp_regex_gather;
+
 /* Drop the sibling positions once Python runs, since Python can move nodes. */
 void xp_order_forget(xp_caches *caches);
 
@@ -286,6 +312,7 @@ static inline int xp_before_python(xp_ctx *ctx) {
 
 /* The evaluation's regex cache slot, or NULL with MemoryError set. */
 struct xr_cache *xp_regex_cache(xp_ctx *ctx);
+xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx);
 
 #ifdef TH_OPERATION_LIMIT
 /* Fuzz builds pass -DTH_OPERATION_LIMIT so a super-linear expression stops with a ValueError instead of a timeout that
