@@ -2066,6 +2066,28 @@ def test_undefined_prefix_in_a_walked_predicate_raises(expression: str) -> None:
         _chain_under_b(3).xpath(expression)
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean(.//a)", [False, False, False], id="short-descendant"),
+        pytest.param("boolean(descendant::a)", [False, False, False], id="descendant"),
+        pytest.param("boolean(descendant::a) or boolean(descendant::b)", [False, False, False], id="two-tests"),
+        pytest.param("boolean(preceding-sibling::p[2])", [False, False, True], id="preceding"),
+        pytest.param("boolean(following-sibling::p[2])", [True, False, False], id="following"),
+        pytest.param("boolean(ancestor::*[2])", [True, True, True], id="ancestor"),
+    ],
+)
+def test_element_scoped_axis_tests(expression: str, expected: list[bool], work_steps: WorkSteps) -> None:
+    evaluate = XPath(expression)
+
+    def build(size: int) -> Callable[[], list[XPathResult]]:
+        paragraphs = parse("<p><span>x</span>" * size).select("p")
+        return lambda: [evaluate(paragraph) for paragraph in paragraphs]
+
+    assert build(3)() == expected
+    work_steps.assert_linear(build, (100, 400))
+
+
 # A Python call anywhere in an expression turns the walks off, so each existence test below takes the plain step route;
 # that route has to find what the position-filtered form finds.
 @pytest.mark.parametrize(
@@ -4407,15 +4429,3 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
-
-
-@pytest.mark.parametrize("expression", ["boolean(.//a)", "boolean(descendant::a)"])
-def test_element_scoped_descendant_tests_visit_only_the_subtree(expression: str, work_steps: WorkSteps) -> None:
-    has_link = XPath(expression)
-
-    def build(size: int) -> Callable[[], list[XPathResult]]:
-        paragraphs = parse("<p><span>x</span>" * size).select("p")
-        return lambda: [has_link(paragraph) for paragraph in paragraphs]
-
-    assert build(2)() == [False, False]
-    work_steps.assert_linear(build, (100, 400))

@@ -1,1 +1,1 @@
-Element-scoped XPath descendant tests now search the subtree before building a document index for repeated tests.
+XPath existence tests on a single element no longer index the entire document for descendant or positional searches.

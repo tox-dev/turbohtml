@@ -1656,7 +1656,7 @@ struct xp_caches {
     walk_map walks;
     xp_index *index;
     int counted_descendants;
-    int tested_descendants;
+    struct th_node *tested_context;
 };
 
 static xp_caches *caches_get(xp_caches **caches) {
@@ -4520,10 +4520,10 @@ static int walk_axis(const walk_plan *plan, struct th_node *node, struct th_node
     }
 }
 
-/* The plain walk over the first XP_WALK_SCAN candidates, in the order apply_first_step visits them. Returns 0 with
-   nearest set when the walk settles, 1 when it runs out of candidates first, or a negative error. */
-static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node **nearest) {
-    int budget = XP_WALK_SCAN;
+/* A single positional test can stop at its target. Repeated nearest-node tests share the walk memo
+   once a scan crosses XP_WALK_SCAN candidates. */
+static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node **nearest, Py_ssize_t target) {
+    Py_ssize_t budget = target > 1 ? PY_SSIZE_T_MAX : XP_WALK_SCAN;
     enum xp_walk_kind kind = XW_PARENT;
     struct th_node *ancestor = NULL;
     struct th_node *candidate = NULL;
@@ -4575,7 +4575,7 @@ static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node
         if (good < 0) {
             return good;
         }
-        if (good) {
+        if (good && --target == 0) {
             *nearest = candidate;
             return 0;
         }
@@ -4584,8 +4584,8 @@ static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node
     return 0;
 }
 
-static int walk_search(const walk_plan *plan, struct th_node *node, struct th_node **nearest) {
-    int rc = walk_scan(plan, node, nearest);
+static int walk_search(const walk_plan *plan, struct th_node *node, struct th_node **nearest, Py_ssize_t target) {
+    int rc = walk_scan(plan, node, nearest, target);
     if (rc != 1) {
         return rc < 0 ? rc : 0;
     }
@@ -5223,7 +5223,7 @@ static int index_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
 
 /* The memo's answer for a path that walk_applies accepts, as eval_path's exists result: at least one node when the
    path selects any. */
-static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out) {
+static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out, Py_ssize_t target) {
     walk_plan plan;
     struct th_node *start = NULL;
     int rc = walk_begin(prog, path_idx, ctx, &plan, &start);
@@ -5231,7 +5231,7 @@ static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp
         return rc;
     }
     struct th_node *nearest = NULL;
-    rc = walk_search(&plan, start, &nearest);
+    rc = walk_search(&plan, start, &nearest, target);
     if (rc < 0 || nearest == NULL) {
         return rc;
     }
@@ -5361,18 +5361,21 @@ static int eval_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_n
         Py_ssize_t target = 0;
         int route = path_route(prog, path_idx, ctx, &target);
         if (route == XP_ROUTE_WALK) {
-            return walk_exists(prog, path_idx, ctx, out);
+            return walk_exists(prog, path_idx, ctx, out, 1);
         }
         if (route == XP_ROUTE_INDEX) {
-            int axis = prog->nodes[prog->nodes[path_idx].first].axis;
             xp_caches *caches = caches_get(ctx->caches);
             if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1;        /* GCOVR_EXCL_LINE */
             }
-            if ((axis != AX_DESCENDANT && axis != AX_DESCENDANT_OR_SELF) || caches->tested_descendants) {
+            if (caches->tested_context != NULL && caches->tested_context != ctx->node) {
                 return index_exists(prog, path_idx, ctx, target, out);
             }
-            caches->tested_descendants = 1;
+            caches->tested_context = ctx->node;
+            int axis = prog->nodes[prog->nodes[path_idx].first].axis;
+            if (target > 1 && ctx->attr == -1 && axis != AX_DESCENDANT && axis != AX_DESCENDANT_OR_SELF) {
+                return walk_exists(prog, path_idx, ctx, out, target);
+            }
         }
     }
     xp_nodeset current = {0};
