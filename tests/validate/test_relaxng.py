@@ -2724,6 +2724,33 @@ def _attribute_block_grammar(depth: int, tail: int) -> str:
     return rgrammar(f'<start><element name="r"><ref name="d{depth}"/></element></start>{"".join(defines)}')
 
 
+def test_rng_accepts_shared_choices_within_budget() -> None:
+    assert _shared_choices(13).is_valid(parse_xml("<r/>"))
+
+
+def _shared_choices(depth: int) -> RelaxNG:
+    definitions: Final[str] = "".join(
+        f'<define name="d{i}"><choice><ref name="d{i - 1}"/><ref name="d{i - 1}"/></choice></define>'
+        for i in range(1, depth + 1)
+    )
+    return RelaxNG(
+        grammar(
+            f'<start><element name="r"><optional><ref name="d{depth}"/></optional></element></start>'
+            f'<define name="d0"><text/></define>{definitions}'
+        )
+    )
+
+
+def test_rng_limits_shared_choice_expansion(work_steps: WorkSteps) -> None:
+    schema = _shared_choices(18)
+
+    def reject() -> None:
+        with pytest.raises(ValueError, match="too ambiguous"):
+            schema.is_valid(parse_xml("<r/>"))
+
+    assert 0 < work_steps(reject) < 50_000
+
+
 def test_rng_required_places_past_the_choice_cap_raise() -> None:
     # the leaf's element is required, so its tail is not closed and the derivative keeps one alternative per place
     leaf = '<element name="e"><empty/></element><element name="f"><empty/></element>'
@@ -5647,22 +5674,3 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
-
-
-def test_rng_limits_shared_choice_expansion(work_steps: WorkSteps) -> None:
-    definitions: Final[str] = "".join(
-        f'<define name="d{i}"><choice><ref name="d{i - 1}"/><ref name="d{i - 1}"/></choice></define>'
-        for i in range(1, 19)
-    )
-    schema: Final[RelaxNG] = RelaxNG(
-        grammar(
-            '<start><element name="r"><optional><ref name="d18"/></optional></element></start>'
-            f'<define name="d0"><text/></define>{definitions}'
-        )
-    )
-
-    def reject() -> None:
-        with pytest.raises(ValueError, match="too ambiguous"):
-            schema.is_valid(parse_xml("<r/>"))
-
-    assert 0 < work_steps(reject) < 50_000
