@@ -950,6 +950,10 @@ typedef struct {
     th_node **found;
     size_t found_count;
     size_t found_capacity;
+    th_node *copied_parent;
+    const th_node_attr **copied_decls;
+    size_t copied_count;
+    size_t copied_capacity;
 } xslt_scope_memo;
 
 /* XSLT-namespace marks of a stylesheet tree, so a classification is a lookup, not an ancestor climb. slots maps an
@@ -3068,7 +3072,7 @@ static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, 
    namespace node, and the xml prefix is always in scope. A verbatim copy already carries the element's own
    declarations. */
 static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_node *src, th_node *node, int verbatim,
-                         int *seen_default) {
+                         match_set *seen, xslt_scope_memo *cache) {
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         const th_node_attr *decl = &node->attrs[index];
         Py_ssize_t name_len = 0;
@@ -3076,24 +3080,32 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
         if (!is_xmlns_name(name, name_len)) {
             continue;
         }
-        if (name_len == 5) {
-            if (*seen_default) {
-                continue;
-            }
-            *seen_default = 1;
-        } else {
-            const th_node_attr *nearest = NULL;
-            int resolved =
-                pattern_declaration(&eng->src_declarations, eng->src_tree, src, name + 6, name_len - 6, &nearest);
-            if (resolved < 0) {                    /* GCOVR_EXCL_BR_LINE: alloc */
-                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-            }
-            if (nearest != decl) {
-                continue;
-            }
+        if (match_set_has(seen, src, decl->name_atom)) {
+            continue;
+        }
+        if (match_set_add(seen, src, decl->name_atom) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory");               /* GCOVR_EXCL_LINE */
         }
         if (decl->value_len == 0 || (name_len == 9 && memcmp(name, "xmlns:xml", 9) == 0) || (verbatim && node == src)) {
             continue;
+        }
+        if (cache != NULL) {
+            if (cache->copied_count == cache->copied_capacity) {
+                size_t capacity, bytes;
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (!th_grow_cap(cache->copied_count + 1, cache->copied_capacity, 8, sizeof(*cache->copied_decls),
+                                 &capacity, &bytes)) {
+                    return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+                }
+                const th_node_attr **grown = PyMem_Realloc(cache->copied_decls, bytes);
+                if (grown == NULL) {
+                    return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+                }
+                /* GCOVR_EXCL_BR_STOP */
+                cache->copied_decls = grown;
+                cache->copied_capacity = capacity;
+            }
+            cache->copied_decls[cache->copied_count++] = decl;
         }
         if (copy_namespace_node(eng, out_parent, copy, decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                                              /* GCOVR_EXCL_LINE */
@@ -3107,24 +3119,52 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
    source's parent, that copy's scope already holds the inherited ones, so only the element's own declarations are
    checked; otherwise each declaring ancestor is walked. */
 static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_node *src, int verbatim) {
-    int seen_default = 0;
+    match_set seen = {0};
+    int rc = 0;
     if (eng->out_src != NULL && eng->out_src == src->parent) {
-        return copy_declared(eng, out_parent, copy, src, src, verbatim, &seen_default);
-    }
-    th_node *node = NULL;
-    if (scope_nearest(eng, src, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return -1;                            /* GCOVR_EXCL_LINE */
-    }
-    while (node != NULL) {
-        int rc = copy_declared(eng, out_parent, copy, src, node, verbatim, &seen_default);
-        if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1; /* GCOVR_EXCL_LINE */
+        rc = copy_declared(eng, out_parent, copy, src, src, verbatim, &seen, NULL);
+    } else {
+        th_node *node = NULL;
+        if (scope_nearest(eng, src, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            match_set_free(&seen);                /* GCOVR_EXCL_LINE */
+            return -1;                            /* GCOVR_EXCL_LINE */
         }
-        if (scope_nearest(eng, node->parent, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                     /* GCOVR_EXCL_LINE */
+        xslt_scope_memo *cache = node != src ? &eng->src_scope : NULL;
+        if (cache != NULL && cache->copied_parent == src->parent) {
+            for (size_t index = 0; index < cache->copied_count; index++) {
+                const th_node_attr *decl = cache->copied_decls[index];
+                if (copy_namespace_node(eng, out_parent, copy, decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                    rc = -1;                                                /* GCOVR_EXCL_LINE */
+                    break;                                                  /* GCOVR_EXCL_LINE */
+                }
+            }
+            match_set_free(&seen);
+            return rc;
+        }
+        if (cache != NULL) {
+            cache->copied_count = 0;
+            cache->copied_parent = NULL;
+        }
+        while (node != NULL) {
+            rc = copy_declared(eng, out_parent, copy, src, node, verbatim, &seen, cache);
+            if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                break;    /* GCOVR_EXCL_LINE */
+            }
+            if (scope_nearest(eng, node->parent, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                rc = -1;                                       /* GCOVR_EXCL_LINE */
+                break;                                         /* GCOVR_EXCL_LINE */
+            }
+        }
+        if (rc < 0) {              /* GCOVR_EXCL_BR_LINE: alloc */
+            match_set_free(&seen); /* GCOVR_EXCL_LINE */
+            return -1;             /* GCOVR_EXCL_LINE */
+        }
+        if (cache != NULL) {
+            cache->copied_parent = src->parent;
         }
     }
-    return 0;
+    match_set_free(&seen);
+    return rc;
 }
 
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
@@ -8428,6 +8468,7 @@ static void engine_clear(engine *eng) {
     PyMem_Free(eng->src_namespaced.entries);
     PyMem_Free(eng->src_scope.resolved.entries);
     PyMem_Free(eng->src_scope.found);
+    PyMem_Free(eng->src_scope.copied_decls);
     if (eng->out_tree != NULL) {
         th_tree_free(eng->out_tree);
     }
