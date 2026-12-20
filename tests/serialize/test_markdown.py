@@ -2974,6 +2974,11 @@ def test_reference_definition_escapes_destination() -> None:
     assert parse('<a href="a)b">t</a>').to_markdown(config) == "[t][1]\n\n[1]: a\\)b"
 
 
+def test_link_title_and_destination_escape_inline_delimiters() -> None:
+    markdown = parse('<a href="/[a]`" title="`[b]">word</a>').to_markdown()
+    assert markdown == r'[word](/\[a\]\` "\`\[b\]")'
+
+
 def test_link_title_angle_renders_source_title() -> None:
     html: Final[str] = '<a href="t" title="&lt;b&gt; a &lt; b &lt;">x</a>'
     assert parse(_render(md(html))).select("a")[0].attr("title") == "<b> a < b <"
