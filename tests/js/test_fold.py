@@ -2365,6 +2365,12 @@ def test_concat_chain_frees_the_lexemes_it_supersedes(operand: str) -> None:
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
+        pytest.param('x="a"+(1&&("b"+"c"))', 'x="abc"', id="right-and"),
+        pytest.param('x="a"+(0||("b"+"c"))', 'x="abc"', id="right-or"),
+        pytest.param('x="a"+(0?"x":"b"+"c")', 'x="abc"', id="right-conditional"),
+        pytest.param('x="a"+(1||("b"+"c"))', 'x="a"+1', id="right-short-circuit"),
+        pytest.param('x="a"+(b&&("c"+"d"))', 'x="a"+(b&&"cd")', id="right-unknown"),
+        pytest.param('x="a"+(b??("c"+"d"))', 'x="a"+(b??"cd")', id="right-nullish"),
         pytest.param('x="a"+("b"+("c"+"d"))', 'x="abcd"', id="right-nested-strings"),
         pytest.param('x="a"+"b"+("c"+"d"+y)', 'x="ab"+("cd"+y)', id="right-nested-prefix"),
         pytest.param('x="a"+(1+2)', 'x="a"+3', id="right-nested-number"),
@@ -2389,6 +2395,23 @@ def test_concat_chain_nested_on_the_right_in_linear_steps(work_steps: WorkSteps)
         return partial(minify_js, f'g=a=>{{var v0="{text}";var v1={opening}v0{")" * depth};return v1}}')
 
     work_steps.assert_linear(fold, (100, 400))
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ('""+(1&&', ")"),
+        ('""+(0||', ")"),
+        ('""+(1?', ":0)"),
+        ('""+(0?0:', ")"),
+    ],
+)
+def test_concat_chain_in_static_branches_in_linear_steps(start: str, end: str, work_steps: WorkSteps) -> None:
+    def fold(depth: int) -> Callable[[], str]:
+        text = "\x01" * (133 * depth)
+        return partial(minify_js, f'x={start * depth}"{text}"{end * depth}')
+
+    work_steps.assert_linear(fold, (48, 192))
 
 
 @pytest.mark.parametrize("operand", [pytest.param('"ab"', id="short"), pytest.param(f'"{"a" * 40}"', id="long")])

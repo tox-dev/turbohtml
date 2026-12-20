@@ -1897,6 +1897,19 @@ static void walk_plus_chain(F *folder, int32_t idx, int32_t depth, concat_run *r
         walk(folder, child_a, depth + 1);
         concat_start(folder, run, child_a);
     }
+    /* A constant branch can hide a right-hand sum. Selecting it after walking both branches would
+       encode the entire nested string before its parent could lend it the buffer. */
+    const jm_node *right = &folder->prog->nodes[child_b];
+    if (run->open && (right->kind == JN_COND || (right->kind == JN_LOGICAL && right->op != JT_NULLISH))) {
+        int truth = pure_truthy(folder, right->a);
+        if (truth >= 0) {
+            if (right->kind == JN_COND) {
+                replace_with(folder, child_b, truth ? right->b : right->c);
+            } else if (truth == (right->op == JT_AND)) {
+                replace_with(folder, child_b, right->b);
+            }
+        }
+    }
     if (run->open && is_plus(folder, child_b) && (run->started || concat_begin(folder, run))) {
         /* A nested right operand borrows the end of the outer buffer. Only a complete string sum can
            join its parent: a partial prefix must stay inside its own parentheses. */
