@@ -36,6 +36,10 @@ _DOC: Final[str] = "<!DOCTYPE html><html><head></head><body>{}</body></html>"
         ),
         pytest.param(_DOC.format("<!--a comment--><p>x</p>"), id="comment"),
         pytest.param(_DOC.format('<svg width="1"><rect/></svg>'), id="foreign-svg"),
+        pytest.param(_DOC.format("<math><mi><mglyph/></mi></math>"), id="mglyph"),
+        pytest.param(_DOC.format("<math><mi><span/></span></mi></math>"), id="html-in-mi"),
+        pytest.param(_DOC.format("<math><ms><malignmark/></ms></math>"), id="malignmark"),
+        pytest.param(_DOC.format("<math><annotation-xml><foo/></annotation-xml></math>"), id="annotation"),
         pytest.param(_DOC.format("<template><p>t</p></template>"), id="template-content"),
         pytest.param(_DOC.format("<script>a<b && c</script>"), id="raw-text-element"),
         pytest.param(_DOC.format("<p>Ωé and 😀</p>"), id="wide-text"),
@@ -537,3 +541,16 @@ def test_source_closes_foreign_child_moved_to_integration_point() -> None:
     document = parse("<svg><foreignObject></foreignObject><style/></svg>", source_locations=True)
     document.select("foreignObject")[0].append(document.select("style")[0])
     assert "<style></style>" in document.to_source()
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_source_moves_html_child_into_foreign_content(wrapper: str) -> None:
+    document = parse(f"<{wrapper}></{wrapper}><x-foo/>child", source_locations=True)
+    document.select(wrapper)[0].append(document.select("x-foo")[0])
+    assert "<x-foo>child</x-foo>" in document.to_source()
+
+
+def test_source_uses_current_annotation_encoding() -> None:
+    document = parse("<math><annotation-xml><foo/></annotation-xml></math>", source_locations=True)
+    document.select("annotation-xml")[0].attrs["encoding"] = "text/html"
+    assert "<foo></foo>" in document.to_source()
