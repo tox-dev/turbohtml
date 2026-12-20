@@ -2681,6 +2681,12 @@ def test_regex_distinct_element_strings_do_not_use_gathering_allowance() -> None
     assert document.xpath("count(//p[matches(., '')])") == 3000
 
 
+def test_regex_text_nodes_do_not_use_element_gathering() -> None:
+    document = parse_xml("<p>text</p>")
+    assert document.xpath("matches(/p/text(), 'text')") is True
+    assert document.xpath("replace(/p/text(), 'text', 'new')") == "new"
+
+
 def test_regex_element_gathering_rechecks_after_edit() -> None:
     paragraph = parse_xml("<r><p>x</p></r>").select("p")[0]
 

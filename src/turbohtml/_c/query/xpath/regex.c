@@ -2064,7 +2064,8 @@ int xr_test(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, int
     if (shared != NULL) {
         size_t slot = (((uintptr_t)shared >> 4) ^ ((uintptr_t)program >> 4) ^ (size_t)text_len) & (XR_CACHE_SLOTS - 1);
         verdict = &cache->verdicts[slot];
-        if (verdict->program == program && verdict->source == shared && verdict->text_len == text_len) {
+        if (verdict->program == program && verdict->source == shared &&
+            verdict->text_len == text_len) { /* GCOVR_EXCL_BR_LINE: shared value length is fixed until invalidation */
             return verdict->found;
         }
     }
@@ -2377,7 +2378,8 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
                        xr_hash(replacement, replacement_len)) &
                       (XR_CACHE_SLOTS - 1);
         verdict = &cache->replacements[slot];
-        if (verdict->program == program && verdict->source == shared && verdict->text_len == text_len &&
+        if (verdict->program == program && verdict->source == shared &&
+            verdict->text_len == text_len && /* GCOVR_EXCL_BR_LINE: shared value length is fixed until invalidation */
             verdict->replacement_len == replacement_len && verdict->xpath_syntax == xpath_syntax &&
             verdict->first_only == first_only &&
             memcmp(verdict->replacement, replacement, (size_t)replacement_len * sizeof(Py_UCS4)) == 0) {
