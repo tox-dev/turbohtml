@@ -96,13 +96,11 @@ static int runs_equal(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *r
 /* Cache after enough scanned nodes across all slot reads, including flattened-child index builds. */
 #define SLOT_CACHE_SCANS 128
 
-/* The first slot named want in tree order, counting visited nodes when steps is given. */
+/* The first slot named want in tree order, counting visited nodes. */
 static inline th_node *find_named_slot(th_node *shadow, const Py_UCS4 *want, Py_ssize_t want_len, size_t *steps) {
     for (th_node *node = shadow->first_child; node != NULL; node = preorder_next(node, shadow)) {
         TH_WORK_STEP();
-        if (steps != NULL) {
-            (*steps)++;
-        }
+        (*steps)++;
         if (is_slot(node)) {
             const Py_UCS4 *name = NULL;
             Py_ssize_t name_len = 0;
@@ -116,14 +114,12 @@ static inline th_node *find_named_slot(th_node *shadow, const Py_UCS4 *want, Py_
 }
 
 /* Collect the slotables assigned to slot, a slot of the shadow tree under root, by scanning the host's children from
-   child, the first one: the ones whose assigned slot is this one, in order. steps is as for find_named_slot.
+   child, the first one: the ones whose assigned slot is this one, in order.
    (DOM: find slotables.) */
 static inline void scan_slotables(th_node *slot, th_node *root, th_node *child, nodevec *vec, size_t *steps) {
     while (child != NULL && !is_slottable(child)) {
         TH_WORK_STEP();
-        if (steps != NULL) {
-            (*steps)++;
-        }
+        (*steps)++;
         child = child->next_sibling;
     }
     if (child == NULL) {
@@ -135,9 +131,7 @@ static inline void scan_slotables(th_node *slot, th_node *root, th_node *child, 
     int checked_slot = 0;
     for (; child != NULL; child = child->next_sibling) {
         TH_WORK_STEP();
-        if (steps != NULL) {
-            (*steps)++;
-        }
+        (*steps)++;
         if (!is_slottable(child)) {
             continue;
         }
@@ -571,7 +565,11 @@ static inline int slot_cache_ready(HandleObject *handle) {
 
 /* Count all slot work so repeated reads cannot avoid the cache trigger. */
 static void slot_note_scan(HandleObject *handle, size_t steps) {
-    handle->slot_scans = steps > UINT32_MAX - handle->slot_scans ? UINT32_MAX : handle->slot_scans + (uint32_t)steps;
+    if (steps > UINT32_MAX - handle->slot_scans) { /* GCOVR_EXCL_BR_LINE: size overflow */
+        handle->slot_scans = UINT32_MAX;           /* GCOVR_EXCL_LINE */
+    } else {
+        handle->slot_scans += (uint32_t)steps;
+    }
 }
 
 /* The slot table of the shadow tree under root, created on the root's first read through the cache, or NULL on
@@ -763,8 +761,8 @@ static void collect_slotables_indexed(HandleObject *handle, th_node *slot, th_no
             return;
         }
         bucket = &index->buckets[slot_index_find_keyed(index, name, name_len)];
-        if (bucket->slot != slot) {
-            return;
+        if (bucket->slot != slot) { /* GCOVR_EXCL_BR_LINE: keyed lookup cannot miss its slot */
+            return;                 /* GCOVR_EXCL_LINE */
         }
     }
     for (Py_ssize_t position = 0; position < bucket->assigned.len; position++) {
