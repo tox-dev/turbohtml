@@ -1036,6 +1036,8 @@ typedef struct {
 } xslt_number_lineage;
 
 typedef struct {
+    const th_node *instruction;
+    size_t count_owner;
     xslt_number_match count_match;
     xslt_number_match from_match;
     xslt_number_prefix explicit_any;
@@ -5570,6 +5572,7 @@ static long level_number(engine *eng, xslt_number_site *site, xslt_number_patter
     if (count_pattern != NULL && count_pattern->set == NULL) {
         return scan_siblings(eng, count_pattern, node);
     }
+    site = &eng->number_sites.list[site->count_owner];
     const int have_count = count_pattern != NULL;
     xslt_number_memo *memo = have_count ? &site->count_memo : &eng->number_memo;
     if (!have_count && node == memo->node) {
@@ -5771,27 +5774,37 @@ static xslt_number_site *number_site(engine *eng, const th_node *instruction, co
         sites->recent_position = (size_t)position - 1;
         return &sites->list[position - 1];
     }
-    /* Only a static pattern without prefixes has the same meaning at every instruction. */
-    if (count != NULL) {
-        const xp_program *program = pattern_lookup(eng, count, len);
-        if (program != NULL && xp_pattern_is_static(program)) {
-            xslt_name_index *shared = &eng->count_sites;
-            if (shared->capacity == 0) {
-                Py_ssize_t capacity = eng->pattern_count < 16 ? 16 : (Py_ssize_t)eng->pattern_count;
-                if (name_index_reserve(shared, capacity) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                    return NULL;                                /* GCOVR_EXCL_LINE */
-                }
-                shared->keyed = 1;
-                shared->budget = SIZE_MAX;
+    size_t owner = sites->count;
+    const xp_program *program = count == NULL ? NULL : pattern_lookup(eng, count, len);
+    if (program != NULL && !xp_pattern_reads_call(program)) {
+        xslt_name_index *shared = &eng->count_sites;
+        if (shared->capacity == 0) {
+            Py_ssize_t capacity = eng->pattern_count < 16 ? 16 : (Py_ssize_t)eng->pattern_count;
+            if (name_index_reserve(shared, capacity) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return NULL;                                /* GCOVR_EXCL_LINE */
             }
-            Py_ssize_t known = name_index_find_keyed(shared, count, len);
-            if (known != 0) {
-                if (th_node_map_insert(&sites->index, instruction, known) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    return NULL;                                                 /* GCOVR_EXCL_LINE */
-                }
-                return &sites->list[known - 1];
-            }
+            shared->keyed = 1;
+            shared->budget = SIZE_MAX;
+        }
+        Py_ssize_t known = name_index_find_keyed(shared, count, len);
+        if (known == 0) {
             name_index_add(shared, count, len, (Py_ssize_t)sites->count);
+        } else {
+            const th_node *other = sites->list[known - 1].instruction;
+            /* Prefixed tests can share only when both instructions inherit the same namespace declarations. */
+            if (xp_pattern_is_static(program) ||
+                (instruction->parent == other->parent && !declares_namespace(eng->sheet_tree, instruction) &&
+                 !declares_namespace(eng->sheet_tree, other))) {
+                owner = (size_t)known - 1;
+                Py_ssize_t length;
+                if (number_attr(eng, instruction, eng->number_attrs.from, "from", &length) == NULL &&
+                    number_attr(eng, other, eng->number_attrs.from, "from", &length) == NULL) {
+                    if (th_node_map_insert(&sites->index, instruction, known) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                        return NULL;                                                 /* GCOVR_EXCL_LINE */
+                    }
+                    return &sites->list[owner];
+                }
+            }
         }
     }
     if (sites->count == sites->capacity) {
@@ -5815,6 +5828,8 @@ static xslt_number_site *number_site(engine *eng, const th_node *instruction, co
     }
     sites->recent = instruction;
     sites->recent_position = sites->count;
+    sites->list[sites->count].instruction = instruction;
+    sites->list[sites->count].count_owner = owner;
     return &sites->list[sites->count++];
 }
 
@@ -6246,7 +6261,7 @@ static int count_numbers(engine *eng, th_node *instruction, number_values *value
     const Py_UCS4 *count_source = number_attr(eng, instruction, eng->number_attrs.count, "count", &count_len);
     Py_ssize_t from_len = 0;
     const Py_UCS4 *from_source = number_attr(eng, instruction, eng->number_attrs.from, "from", &from_len);
-    xslt_number_site *site = number_site(eng, instruction, from_source == NULL ? count_source : NULL, count_len);
+    xslt_number_site *site = number_site(eng, instruction, count_source, count_len);
     if (site == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory();    /* GCOVR_EXCL_LINE */
         return fail_py(eng); /* GCOVR_EXCL_LINE */
@@ -6261,9 +6276,10 @@ static int count_numbers(engine *eng, th_node *instruction, number_values *value
         probe_first = level != NULL && ucs4_ascii_eq(level, level_len, "any");
     }
     /* Compilation validates the count and from patterns before a run. */
-    int status = count_source == NULL ? 0
-                                      : number_pattern_open(eng, instruction, count_source, count_len, probe_first,
-                                                            &site->count_match, &count_pattern);
+    int status = count_source == NULL
+                     ? 0
+                     : number_pattern_open(eng, instruction, count_source, count_len, probe_first,
+                                           &eng->number_sites.list[site->count_owner].count_match, &count_pattern);
     if (status == 0 && from_source != NULL) {
         status =
             number_pattern_open(eng, instruction, from_source, from_len, probe_first, &site->from_match, &from_pattern);
