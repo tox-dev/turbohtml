@@ -1327,6 +1327,13 @@ def _reparsed(markup: str, layout: Minify, *, scripting: bool) -> str:
             id="content-copied",
         ),
         pytest.param(
+            "<div>one  two</div><noscript><option>a</option><option>b</option></noscript>"
+            "<select><selectedcontent></selectedcontent><option>x</option></select>",
+            "<div>one two</div><noscript><option>a</option><option>b</option></noscript>"
+            "<select><selectedcontent></selectedcontent><option>x</option></select>",
+            id="later-selectedcontent",
+        ),
+        pytest.param(
             "<p>x  y</p><div><noscript><i>a</noscript></div>  <p>b  c</p>",
             "<p>x y<div><noscript><i>a</noscript></div>  <p>b  c</p>",
             id="copied-to-the-end",

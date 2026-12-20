@@ -1154,7 +1154,8 @@ typedef struct {
     int frameset_ok;
     int mode;
     Py_ssize_t frameset_span; /* the first span whose content cleared frameset-ok, -1 for none */
-    int noscript_option;
+    Py_ssize_t option_span;
+    int earlier_target;
     int failed;
 } th_noscript_track;
 
