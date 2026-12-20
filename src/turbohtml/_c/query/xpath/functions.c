@@ -1055,9 +1055,10 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
             continue;
         }
         if (item.attr == -1) { /* GCOVR_EXCL_BR_LINE: repeated attributes cannot reach this walk */
+            Py_ssize_t limit = xp_nested_walk_limit(tree);
             for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
                 TH_WORK_STEP();
-                if (ctx->root->nested_walked == XP_GATHER_ALLOWANCE) {
+                if (ctx->root->nested_walked == limit) {
                     PyErr_SetString(PyExc_ValueError, "xpath: nested node-set members repeat too many subtree nodes");
                     return -1;
                 }

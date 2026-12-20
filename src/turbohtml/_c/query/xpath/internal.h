@@ -207,6 +207,8 @@ typedef struct {
 /* What one evaluation caches (eval.c): compiled regexes and the sibling positions the document-order sort numbered.
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
 typedef struct xp_caches xp_caches;
+#define XP_NESTED_WALK_MIN (((Py_ssize_t)10 << 20) / (Py_ssize_t)sizeof(Py_UCS4))
+Py_ssize_t xp_nested_walk_limit(struct th_tree *tree);
 
 /* Drop the sibling positions once Python runs, since Python can move nodes. */
 void xp_order_forget(xp_caches *caches);
