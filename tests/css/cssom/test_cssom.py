@@ -310,6 +310,18 @@ def test_computed_style_repeated_selector_at_eof() -> None:
     assert _style("<div></div>", css="div{color:red}div{color:blue")["color"] == "blue"
 
 
+def test_computed_style_alternates_between_rule_rankings(work_steps: WorkSteps) -> None:
+    def styles(markup: str) -> Callable[[], list[str]]:
+        rules = "p{all:unset}p.odd{top:0}" * 200
+        items = parse(f"<style>{rules}</style>{markup}").select("p")
+        return lambda: [computed_style(item)["top"] for item in items]
+
+    assert styles("<p class=odd><p>" * 2)() == ["0", "auto", "0", "auto"]
+    work_steps.assert_within(
+        styles("<p class=odd><p>" * 200), styles(f"{'<p class=odd>' * 200}{'<p>' * 200}"), factor=1.3
+    )
+
+
 def test_computed_style_specificity_with_ancestor_direction() -> None:
     document = parse(
         "<style>:invalid-pseudo{color:red}.x,.x.y,div.x,div.x.y,.x.y,#target,.x{color:blue}"

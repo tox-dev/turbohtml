@@ -1005,6 +1005,7 @@ typedef struct {
     css_decl *decls;
     Py_ssize_t decl_count;
     const struct css_specificity *match;
+    const struct css_specificity *ranked[2];
 } css_rule;
 
 static void css_free_rules(css_rule *rules, Py_ssize_t count) {
@@ -1098,7 +1099,7 @@ static css_rule *css_parse_sheet(Py_UCS4 *data, Py_ssize_t len, Py_ssize_t *out_
                 rules = bigger;
                 capacity = (Py_ssize_t)grown;
             }
-            rules[count++] = (css_rule){selector, selector_len, decls, decl_count, NULL};
+            rules[count++] = (css_rule){selector, selector_len, decls, decl_count, NULL, {NULL, NULL}};
             decl_cap = capacity_for_block;
         } else {
             PyMem_Free(decls);
@@ -1633,9 +1634,11 @@ typedef struct {
     th_node_map inline_index;
     Py_UCS4 *initial_text;
     css_value initial[NUM_PROPS];
-    css_slot sheet_slots[NUM_PROPS];
-    long sheet_order;
-    int ranked;
+    /* Two rankings cover alternating siblings such as :nth-child(odd). */
+    css_slot sheet_slots[2][NUM_PROPS];
+    long sheet_order[2];
+    int ranked[2];
+    int replace;
     sel_memo legend_memo;
     /* one answer per rule and long attribute value, a product the page sets both factors of, so capped as has_memo */
     sel_memo value_memo;
@@ -2159,7 +2162,8 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                    &cache->position_memo,
                    &cache->value_memo};
     cache->deep_memo.failed |= th_tree_seq_wrapped(tree);
-    int changed = !cache->ranked;
+    int first = cache->ranked[0];
+    int second = cache->ranked[1];
     for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
         const css_sheet *current = &sheets[sheet];
         Py_ssize_t offset = 0;
@@ -2187,17 +2191,22 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                     best = &specificities[alt];
                 }
             }
-            changed |= current->rules[rule].match != best;
+            first &= current->rules[rule].ranked[0] == best;
+            second &= current->rules[rule].ranked[1] == best;
             current->rules[rule].match = best;
         }
     }
-    long order = cache->sheet_order;
-    if (changed) {
-        order = 0;
+    long order = 0;
+    if (first || second) {
+        order = cache->sheet_order[second];
+        memcpy(slots, cache->sheet_slots[second], sizeof(slots));
+    } else {
+        int entry = cache->replace;
         for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
             for (Py_ssize_t rule = 0; rule < sheets[sheet].rule_count; rule++) {
-                const css_rule *data = &sheets[sheet].rules[rule];
+                css_rule *data = &sheets[sheet].rules[rule];
                 const css_specificity *match = data->match;
+                data->ranked[entry] = match;
                 if (match != NULL) {
                     for (Py_ssize_t decl = 0; decl < data->decl_count; decl++) {
                         css_apply_decl(slots, &data->decls[decl], 0, match->ids, match->classes, match->types, order++);
@@ -2205,11 +2214,10 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                 }
             }
         }
-        memcpy(cache->sheet_slots, slots, sizeof(slots));
-        cache->sheet_order = order;
-        cache->ranked = 1;
-    } else {
-        memcpy(slots, cache->sheet_slots, sizeof(slots));
+        memcpy(cache->sheet_slots[entry], slots, sizeof(slots));
+        cache->sheet_order[entry] = order;
+        cache->ranked[entry] = 1;
+        cache->replace ^= 1;
     }
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         if (element->attrs[index].name_atom != TH_ATTR_STYLE || element->attrs[index].value == NULL) {
