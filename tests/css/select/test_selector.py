@@ -3020,6 +3020,12 @@ def test_lang_inherited_result_is_reused_across_descendants(work_steps: WorkStep
     work_steps.assert_linear(query, (50, 150))
 
 
+def test_lang_inherited_mismatch_past_memo_threshold() -> None:
+    document = parse(f"<div lang=fr>{'<div>' * 50}<p>")
+    assert len(document.select("p:lang(fr)")) == 1
+    assert document.select("p:lang(en)") == []
+
+
 def test_long_selector_chain_cached_on_a_large_stack_raises_on_a_small_one() -> None:
     code = (
         f"{_SMALL_STACK_THREAD}"

@@ -2645,15 +2645,18 @@ static SEL_LANG_ATTR_INLINE const th_node_attr *sel_lang_attr(th_tree *tree, th_
 static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
 static void sel_memo_store(sel_memo *memo, const void *key, const void *node, uint32_t seq, int result);
 
+#define SEL_LANG_MEMO_MIN_RUN 32
+
 static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple, sel_memo *memo) {
     const Py_UCS4 *tag = NULL;
     Py_ssize_t tag_len = 0;
     th_node *declaration = NULL;
     int cached;
+    int walked = 0;
     for (th_node *ancestor = node; ancestor != NULL && ancestor->type == TH_NODE_ELEMENT; ancestor = ancestor->parent) {
         TH_WORK_STEP();
-        if (sel_memo_get(memo, simple, ancestor, &cached)) {
-            if (ancestor != node) {
+        if (++walked >= SEL_LANG_MEMO_MIN_RUN && sel_memo_get(memo, simple, ancestor, &cached)) {
+            if (ancestor != node) { /* GCOVR_EXCL_BR_LINE: cached lookup starts after the first ancestor */
                 sel_memo_store(memo, simple, node, node->seq, cached);
             }
             return cached;
@@ -2667,7 +2670,9 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
         }
     }
     if (tag_len == 0) {
-        sel_memo_store(memo, simple, node, node->seq, simple->nth_a);
+        if (walked >= SEL_LANG_MEMO_MIN_RUN) {
+            sel_memo_store(memo, simple, node, node->seq, simple->nth_a);
+        }
         return simple->nth_a;
     }
     Py_ssize_t cursor = 0;
@@ -2694,14 +2699,14 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
         }
         if (sel_lang_range_matches(tag, tag_len, simple->value + start, end - start)) {
             sel_memo_store(memo, simple, declaration, declaration->seq, 1);
-            if (declaration != node) {
+            if (declaration != node && walked >= SEL_LANG_MEMO_MIN_RUN) {
                 sel_memo_store(memo, simple, node, node->seq, 1);
             }
             return 1;
         }
     }
     sel_memo_store(memo, simple, declaration, declaration->seq, 0);
-    if (declaration != node) {
+    if (declaration != node && walked >= SEL_LANG_MEMO_MIN_RUN) {
         sel_memo_store(memo, simple, node, node->seq, 0);
     }
     return 0;
