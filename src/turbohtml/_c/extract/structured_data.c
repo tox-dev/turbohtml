@@ -773,12 +773,14 @@ static int cached_local_properties(micro_ctx *ctx, th_node *root, node_stack *re
     Py_ssize_t first = th_node_map_find(&ctx->local_first, root);
     if (first == 0) {
         first = ctx->local_claims.len + 1;
+        /* GCOVR_EXCL_BR_START: cache insertion fails only on allocation */
         if (crawl_local_properties(ctx, root, &ctx->local_claims) < 0 ||
             th_node_map_insert(&ctx->local_first, root, first) < 0 ||
             th_node_map_insert(&ctx->local_past, root, ctx->local_claims.len + 1) <
                 0) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1; /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
     }
     Py_ssize_t past = th_node_map_find(&ctx->local_past, root);
     for (Py_ssize_t at = first - 1; at < past - 1; at++) {
