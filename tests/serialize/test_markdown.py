@@ -3003,6 +3003,7 @@ def test_refused_link_leaves_no_raw_html(html: str, config: Markdown) -> None:
 @pytest.mark.parametrize(
     "href",
     [
+        pytest.param("letters", id="relative"),
         pytest.param("x:value", id="short"),
         pytest.param(f"{'a' * 33}:value", id="long"),
         pytest.param("1x:value", id="digit"),
@@ -3015,6 +3016,12 @@ def test_ordinary_link_when_autolink_cannot_hold_url(href: str) -> None:
     markdown = parse(f'<a href="{href}">{href}</a>').to_markdown()
     assert markdown.startswith("[")
     assert markdown.endswith(")")
+
+
+def test_refused_autolink_keeps_following_code_span() -> None:
+    href = f"http://a/{_DEEP}`"
+    html = f'<a href="{href}">{href}</a> <code>&lt;em&gt;word&lt;/em&gt;</code>'
+    assert parse(_render(md(html))).select("code")[0].text == "<em>word</em>"
 
 
 def test_autolink_accepts_scheme_punctuation() -> None:
