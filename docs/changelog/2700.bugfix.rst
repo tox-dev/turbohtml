@@ -1,1 +1,1 @@
-XPath unions that call Python now pin each result node once across operands.
+XPath unions with callbacks run faster when many small operands follow a large one.

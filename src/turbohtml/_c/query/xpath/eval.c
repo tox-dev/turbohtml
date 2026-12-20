@@ -5765,7 +5765,7 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        /* Keep the first operand separate so out-of-order additions do not force a sort of the whole result. */
+        xp_nodeset *source = &right.nodes;
         if (collect) {
             for (Py_ssize_t item = 0; item < right.nodes.len; item++) {
                 TH_WORK_STEP();
@@ -5773,27 +5773,28 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
                 if (ns_push(&pending, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     xp_result_free(&left);                         /* GCOVR_EXCL_LINE */
                     rc = -1;                                       /* GCOVR_EXCL_LINE */
-                    break;                                         /* GCOVR_EXCL_LINE */
+                    goto done;                                     /* GCOVR_EXCL_LINE */
                 }
             }
             xp_result_free(&right);
-            continue;
+            if (index + 1 < count && pending.len <= left.nodes.len) {
+                continue;
+            }
+            /* A merge reorders the pinned prefix. The next callback needs a fresh frame. */
+            xp_live_leave(ctx, &frame);
+            xp_live_enter(ctx, &frame);
+            source = &pending;
         }
-        if (nodeset_union(ctx->caches, &left.nodes, &right.nodes) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            xp_result_free(&left);                                       /* GCOVR_EXCL_LINE */
-            xp_result_free(&right);                                      /* GCOVR_EXCL_LINE: allocation failure */
-            rc = -1;                                                     /* GCOVR_EXCL_LINE */
-            break;                                                       /* GCOVR_EXCL_LINE */
+        if (nodeset_union(ctx->caches, &left.nodes, source) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            xp_result_free(&left);                                 /* GCOVR_EXCL_LINE */
+            xp_result_free(&right);                                /* GCOVR_EXCL_LINE: allocation failure */
+            rc = -1;                                               /* GCOVR_EXCL_LINE */
+            break;                                                 /* GCOVR_EXCL_LINE */
         }
     }
+done:
     xp_live_leave(ctx, &frame);
     PyMem_Free(operands);
-    if (collect && rc == 0) {
-        rc = nodeset_union(ctx->caches, &left.nodes, &pending);
-        if (rc < 0) {              /* GCOVR_EXCL_BR_LINE: allocation failure */
-            xp_result_free(&left); /* GCOVR_EXCL_LINE */
-        }
-    }
     xp_nodeset_free(&pending);
     if (rc == 0) {
         *out = left;

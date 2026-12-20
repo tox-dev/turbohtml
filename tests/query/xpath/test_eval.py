@@ -3861,6 +3861,53 @@ def test_xpath_callback_result_finalizer_adopts_node() -> None:
 
 
 @pytest.mark.parametrize(
+    "operand",
+    [pytest.param("*[matches('a','a')]", id="regex"), pytest.param("*[present()]", id="extension")],
+)
+def test_union_callbacks_keep_earlier_nodes_pinned(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        extensions: XPathExtensions = {(None, "present"): lambda _context: True}
+        return partial(
+            parse("<p>x" * size).xpath,
+            f"//p{f'|{operand}' * size}",
+            extensions=extensions,
+        )
+
+    assert tags(build(3)()) == ["html", "p", "p", "p"]
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_union_rejects_scalar_after_callback() -> None:
+    with pytest.raises(TypeError, match="a union of non-node-sets"):
+        parse("<p>x").xpath("//p | *[matches('a','a')] | false()")
+
+
+def test_callback_union_bounds_overlapping_results() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse("<p>x" * 1000)
+    tracing.start()
+    try:
+        found = document.xpath(f"//*{'|//p' * 100}", extensions={(None, "present"): lambda _context: True})
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found == document.xpath("//*")
+    assert peak < 1_000_000
+
+
+def test_callback_union_keeps_detached_results() -> None:
+    document = parse("<p>a<p>b<p>c")
+
+    def detach(_context: SimpleNamespace) -> list[Element]:
+        for paragraph in document.select("p"):
+            paragraph.extract()
+        return []
+
+    result = document.xpath("//p[1] | //p | detach() | //p", extensions={(None, "detach"): detach})
+    assert tags(result) == ["p", "p", "p"]
+
+
+@pytest.mark.parametrize(
     "expression",
     [
         pytest.param("text() | adopt() | empty()", id="flat"),
@@ -4408,25 +4455,3 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
-
-
-@pytest.mark.parametrize(
-    "operand",
-    [pytest.param("*[matches('a','a')]", id="regex"), pytest.param("*[present()]", id="extension")],
-)
-def test_union_callbacks_keep_earlier_nodes_pinned(operand: str, work_steps: WorkSteps) -> None:
-    def build(size: int) -> Callable[[], XPathResult]:
-        extensions: XPathExtensions = {(None, "present"): lambda _context: True}
-        return partial(
-            parse("<p>x" * size).xpath,
-            f"//p{f'|{operand}' * size}",
-            extensions=extensions,
-        )
-
-    assert tags(build(3)()) == ["html", "p", "p", "p"]
-    work_steps.assert_linear(build, (100, 400))
-
-
-def test_union_rejects_scalar_after_callback() -> None:
-    with pytest.raises(TypeError, match="a union of non-node-sets"):
-        parse("<p>x").xpath("//p | *[matches('a','a')] | false()")
