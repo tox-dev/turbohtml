@@ -2239,6 +2239,62 @@ static sel_nth_memo *sel_nth_slot(sel_nth_memo *table, const sel_simple *simple)
     return &table->slots[at];
 }
 
+#define SEL_NTH_POSITION_LIMIT ((size_t)4 << 20)
+
+static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simple, const sel_ctx *ctx) {
+    sel_nth_memo *table = ctx->nth_memo;
+    sel_nth_memo *slot = sel_nth_slot(table, simple);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;       /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    if (sel_alts_write_scope(simple->sub, simple->sub_count)) {
+        return 0;
+    }
+    if (slot->positions != NULL) {
+        const int position = (int)th_node_map_find(slot->positions, node);
+        if (position != 0) {
+            return position;
+        }
+    }
+    th_node *first = node;
+    while (from_end ? first->next_sibling != NULL : first->prev_sibling != NULL) {
+        first = from_end ? first->next_sibling : first->prev_sibling;
+    }
+    size_t elements = 0;
+    for (th_node *sibling = first; sibling != NULL;
+         sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        elements += sibling->type == TH_NODE_ELEMENT;
+    }
+    if (elements > SEL_NTH_POSITION_LIMIT - table->position_count) { /* GCOVR_EXCL_BR_LINE: >4m positions */
+        return 0;                                                    /* GCOVR_EXCL_LINE: >4m positions */
+    }
+    th_node_map *positions = slot->positions;
+    if (positions == NULL) {
+        positions = PyMem_Calloc(1, sizeof(th_node_map));
+        if (positions == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return 0;            /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        slot->positions = positions;
+    }
+    if (th_node_map_reserve(positions, positions->count + elements) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;                                                          /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    table->position_count += elements;
+    int index = 0;
+    for (th_node *sibling = first; sibling != NULL;
+         sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        if (table->work_limit != 0 && table->work_spent++ >= table->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+            table->over = 1;                                                      /* GCOVR_EXCL_LINE: >67m steps */
+            return 0;                                                             /* GCOVR_EXCL_LINE: >67m steps */
+        }
+        if (sibling->type == TH_NODE_ELEMENT && sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx)) {
+            index++;
+            (void)th_node_map_insert(positions, sibling, index);
+        }
+    }
+    return (int)th_node_map_find(positions, node);
+}
+
 /* Recounting sibling positions makes wide-tree traversal quadratic. */
 static int sel_nth_index(th_node *node, int direction, int of_type, const sel_simple *simple, const sel_ctx *ctx) {
     if (simple->sub != NULL && !sel_matches_alts(node, simple->sub, simple->sub_count, ctx)) {
@@ -2246,6 +2302,13 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
     }
     sel_nth_memo *previous =
         ctx->nth_memo != NULL && ctx->nth_memo->capacity != 0 ? sel_nth_slot(ctx->nth_memo, simple) : ctx->nth_memo;
+    if (simple->sub != NULL && ctx->nth_memo != NULL && ctx->nth_memo->capacity != 0) {
+        const int position = sel_nth_positions(node, direction < 0, simple, ctx);
+        if (position != 0) {
+            return position;
+        }
+        previous = sel_nth_slot(ctx->nth_memo, simple);
+    }
     if (previous != NULL) {
         if (previous->node != NULL && previous->simple == simple &&
             (simple->sub == NULL || !sel_alts_write_scope(simple->sub, simple->sub_count) ||
@@ -2311,7 +2374,15 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                     }
                     if (sibling == node) {
                         const int index = previous_index + (direction < 0 ? -distance : distance);
-                        *previous = (sel_nth_memo){.node = node, .scope = ctx->scope, .simple = simple, .index = index};
+                        if (ctx->nth_memo->capacity != 0) {
+                            previous = sel_nth_slot(ctx->nth_memo, simple);
+                        }
+                        if (previous != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                            previous->node = node;
+                            previous->scope = ctx->scope;
+                            previous->simple = simple;
+                            previous->index = index;
+                        }
                         return index;
                     }
                 }
@@ -2321,8 +2392,14 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
 walk:;
     const int index = simple->sub == NULL ? sel_sibling_index(node, direction < 0, of_type, ctx)
                                           : sel_nth_of_index(node, direction < 0, simple, ctx);
+    if (previous != NULL && ctx->nth_memo->capacity != 0) {
+        previous = sel_nth_slot(ctx->nth_memo, simple);
+    }
     if (previous != NULL) {
-        *previous = (sel_nth_memo){.node = node, .scope = ctx->scope, .simple = simple, .index = index};
+        previous->node = node;
+        previous->scope = ctx->scope;
+        previous->simple = simple;
+        previous->index = index;
     }
     return index;
 }

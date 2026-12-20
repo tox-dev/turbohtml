@@ -2682,6 +2682,43 @@ def test_computed_style_nth_of_s_reuses_each_rule_position(work_steps: WorkSteps
     assert build(4)() == ["red"] * 4
 
 
+def test_computed_style_nth_of_s_shuffled_order() -> None:
+    document = parse(
+        f"<style>li{{color:blue}}li:nth-child(2n of .item){{color:red}}</style><ul>{'<li class=item>x' * 12000}</ul>"
+    )
+    nodes = document.select("li")
+    positions = [(index * 7919) % len(nodes) for index in range(len(nodes))]
+    assert [computed_style(nodes[index])["color"] for index in positions] == [
+        ("blue", "red")[index % 2] for index in positions
+    ]
+
+
+def test_computed_style_nth_of_s_across_parents() -> None:
+    document = parse(
+        "<style>li{color:blue}li:nth-last-child(2 of .item){color:red}</style>"
+        "<ul><li class=item></li><!-- gap --><li></li><li class=item></li></ul>"
+        "<ul><li class=item></li><li class=item></li><!-- gap --><li class=item></li></ul>"
+    )
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (0, 2, 3, 5, 4, 1)] == [
+        "red",
+        "blue",
+        "blue",
+        "blue",
+        "red",
+        "blue",
+    ]
+    document = parse(
+        "<style>li{color:blue}li:nth-child(2 of .item){color:red}</style>"
+        "<ul><li class=item></li><!-- gap --><li class=item></li><li class=item></li></ul>"
+    )
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (1, 2, 0)] == ["red", "blue", "blue"]
+    document = parse("<style>li{color:blue}li:nth-child(2){color:red}</style><ul><li></li><li></li><li></li></ul>")
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (0, 2, 1)] == ["blue", "blue", "red"]
+
+
 def test_computed_style_nth_of_s_many_rule_slots() -> None:
     rules = "".join(f"p:nth-child({index} of p){{color:red}}" for index in range(1, 81))
     document = parse(f"<style>p{{color:blue}}{rules}</style>{'<p></p>' * 81}")

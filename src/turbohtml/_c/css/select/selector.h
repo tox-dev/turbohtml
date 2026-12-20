@@ -214,9 +214,11 @@ typedef struct sel_nth_memo {
     th_node *scope;
     const sel_simple *simple;
     int index;
+    th_node_map *positions;
     struct sel_nth_memo *slots;
     size_t capacity;
     size_t count;
+    size_t position_count;
     size_t work_limit;
     size_t work_spent;
     int over;

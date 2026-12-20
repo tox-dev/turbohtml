@@ -1794,6 +1794,15 @@ static void css_free_computed(HandleObject *handle) {
         }
         PyMem_Free(cache->entries);
         PyMem_Free(cache->entry_index.entries);
+        if (cache->nth_memo.slots != NULL) {
+            for (size_t index = 0; index < cache->nth_memo.capacity; index++) {
+                th_node_map *positions = cache->nth_memo.slots[index].positions;
+                if (positions != NULL) {
+                    PyMem_Free(positions->entries);
+                    PyMem_Free(positions);
+                }
+            }
+        }
         PyMem_Free(cache->nth_memo.slots);
         PyMem_Free(cache->path);
         PyMem_Free(cache->pending);
