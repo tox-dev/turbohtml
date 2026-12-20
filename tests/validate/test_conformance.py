@@ -7,6 +7,7 @@ from enum import Enum, auto
 from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
+from timeit import repeat
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
 import pytest
@@ -482,6 +483,16 @@ def test_nested_headings_share_content_scan(content: str, work_steps: WorkSteps)
     work_steps.assert_linear(
         lambda n: partial(check, parse(f"{'<section><h1><b>' * n}{'<p> ' * n}{content}")), (32, 128)
     )
+
+
+def test_nested_heading_cost_is_independent_of_text_position() -> None:
+    def fastest(text: str) -> float:
+        document = parse(body(f"{'<h1><b>' * 240}{text}"))
+        assert check(document).messages == ()
+        return min(repeat(partial(check, document), repeat=3, number=2))
+
+    paragraphs = "<p> " * 4000
+    assert fastest(f"{paragraphs}text") < 10 * fastest(f"text{paragraphs}")
 
 
 def test_nested_heading_with_content_outside_inner_heading() -> None:
