@@ -25,6 +25,32 @@ def test_selectedcontent_copies_have_a_node_budget() -> None:
     assert len(document.find_all("b")) < 200_000
 
 
+def test_single_selectedcontent_copies_its_option() -> None:
+    source = "<select><button><selectedcontent></selectedcontent></button>"
+    document = parse(f"{source}<option>{'<span>x</span>' * 3_000}</option></select>")
+    target = document.find("selectedcontent")
+    option = document.find("option")
+    assert target is not None
+    assert option is not None
+    assert target.inner_html == option.inner_html
+
+
+def test_selectedcontent_budget_can_empty_a_target_in_one_select() -> None:
+    source = f"<select><button>{'<selectedcontent></selectedcontent>' * 3}</button>"
+    source += f"<option>{'<span>x</span>' * 3_000}</option></select>"
+    targets = parse(source).find_all("selectedcontent")
+    assert [len(target.find_all("span")) for target in targets] == [3_000, 3_000, 0]
+
+
+def test_selectedcontent_budget_can_empty_later_targets() -> None:
+    early = f"<select><button>{'<selectedcontent></selectedcontent>' * 16}</button>"
+    early += f"<option>{'<span>x</span>' * 400}</option></select>"
+    late = "<select><button><selectedcontent></selectedcontent></button><option><span>late</span></option></select>"
+    targets = parse(early + late).find_all("selectedcontent")
+    assert not targets[-1].inner_html
+    assert any(target.inner_html for target in targets[:-1])
+
+
 @pytest.mark.parametrize(
     ("markup", "body"),
     [
