@@ -6367,7 +6367,12 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     if (fragment == NULL) {                /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
-    if (instantiate_under(eng, declaration, fragment, 0, NULL) < 0) {
+    xslt_declarations output_declarations = eng->out_declarations;
+    eng->out_declarations = (xslt_declarations){0};
+    int instantiated = instantiate_under(eng, declaration, fragment, 0, NULL);
+    declarations_free(&eng->out_declarations);
+    eng->out_declarations = output_declarations;
+    if (instantiated < 0) {
         return -1;
     }
     Py_ssize_t text_len = 0;
