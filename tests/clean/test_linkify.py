@@ -1199,6 +1199,21 @@ def test_xml_link_targets_use_tag_names() -> None:
     assert result.inner_xml == source.replace('">example.com</a>', '" rel="nofollow">example.com</a>')
 
 
+@pytest.mark.parametrize("tag", [pytest.param("script", id="script"), pytest.param("a", id="anchor")])
+def test_xml_prefixed_exclusions(tag: str) -> None:
+    source = f'<html:{tag} xmlns:html="http://www.w3.org/1999/xhtml">example.com</html:{tag}>'
+    assert linkify_node(parse_xml(source)).inner_xml == source
+
+
+@pytest.mark.parametrize("tag", [pytest.param("textarea", id="textarea"), pytest.param("code", id="skip")])
+def test_linkify_copy_respects_excluded_roots(tag: str) -> None:
+    assert linkify(Element(tag, children=[Text("example.com")]), Linkify(skip_tags=["code"])) == "example.com"
+
+
+def test_html_colon_does_not_qualify_a_tag() -> None:
+    assert linkify_node(parse("<h:script>example.com</h:script>")).select("a")[0].attr("href") == "http://example.com"
+
+
 def test_xml_custom_tags_remain_linkable() -> None:
     root = parse_xml("<long-element><名>example.com</名></long-element>")
     assert linkify_node(root).select("a")[0].attr("href") == "http://example.com"

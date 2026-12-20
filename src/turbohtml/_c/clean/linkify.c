@@ -1309,22 +1309,31 @@ static int append_target(PyObject *targets, PyObject *owner, th_node *node) {
     return 0;
 }
 
-static uint16_t link_atom(const th_node *node) {
+static uint16_t link_atom(th_tree *tree, const th_node *node) {
     if (node->atom != TH_TAG_UNKNOWN || node->type != TH_NODE_ELEMENT) {
         return node->atom;
     }
     /* XML elements carry only their names. The longest text-only tag is plaintext. */
+    Py_ssize_t start = 0;
+    if (th_tree_is_xml(tree)) {
+        start = node->text_len;
+        while (start > 0 && node->text[start - 1] != ':') {
+            start--;
+        }
+    }
     char name[9];
-    if (node->text_len > (Py_ssize_t)sizeof(name)) {
+    Py_ssize_t length = node->text_len - start;
+    if (length > (Py_ssize_t)sizeof(name)) {
         return TH_TAG_UNKNOWN;
     }
-    for (Py_ssize_t index = 0; index < node->text_len; index++) {
-        if (node->text[index] >= 128) {
+    for (Py_ssize_t index = 0; index < length; index++) {
+        Py_UCS4 ch = node->text[start + index];
+        if (ch >= 128) {
             return TH_TAG_UNKNOWN;
         }
-        name[index] = (char)lower_ascii(node->text[index]);
+        name[index] = (char)lower_ascii(ch);
     }
-    return th_tag_lookup(name, node->text_len);
+    return th_tag_lookup(name, length);
 }
 
 static int skip_element(th_tree *tree, const th_node *node, uint16_t atom, PyObject *tags) {
@@ -1343,7 +1352,7 @@ static int skip_element(th_tree *tree, const th_node *node, uint16_t atom, PyObj
 static int skip_owner(th_tree *tree, const th_node *node, PyObject *tags) {
     for (; node != NULL; node = node->parent) {
         if (node->type == TH_NODE_ELEMENT) {
-            uint16_t atom = link_atom(node);
+            uint16_t atom = link_atom(tree, node);
             if (atom == TH_TAG_A || skip_element(tree, node, atom, tags)) {
                 return 1;
             }
@@ -1387,7 +1396,7 @@ TH_NODE_API(static, PyObject *, collect_targets, (PyObject * owner, int process_
             node = after_descendant(node, root);
             continue;
         }
-        uint16_t atom = link_atom(node);
+        uint16_t atom = link_atom(tree, node);
         if (node->type == TH_NODE_ELEMENT && (atom == TH_TAG_A || skip_element(tree, node, atom, skip_tags))) {
             if (process_existing && atom == TH_TAG_A) {
                 if (append_target(targets, owner, node) < 0) { /* GCOVR_EXCL_BR_LINE: wrapper/list allocation */
