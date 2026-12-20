@@ -6324,6 +6324,52 @@ def test_fixed_element_uses_whitespace_rule() -> None:
     assert not schema.is_valid(parse_xml("<r>x</r>"))
 
 
+@pytest.mark.parametrize(
+    ("kind", "fixed", "value"),
+    [
+        pytest.param("int", "7", "+07", id="integer"),
+        pytest.param("decimal", "7.0", "7", id="decimal"),
+        pytest.param("boolean", "true", "1", id="true"),
+        pytest.param("boolean", "0", "false", id="false"),
+        pytest.param("boolean", "1", "true", id="one"),
+        pytest.param("boolean", "false", "0", id="zero"),
+    ],
+)
+def test_fixed_value_equivalent_spellings(kind: str, fixed: str, value: str) -> None:
+    declaration = f'type="xs:{kind}" fixed="{fixed}"'
+    schema = XMLSchema(
+        _repeated_schema(
+            f'<xs:sequence><xs:element name="v" {declaration}/></xs:sequence><xs:attribute name="a" {declaration}/>'
+        )
+    )
+    assert schema.is_valid(parse_xml(f'<r a="{value}"><v>{value}</v></r>'))
+
+
+@pytest.mark.parametrize(
+    ("kind", "fixed", "value"),
+    [
+        pytest.param("int", "x", "7", id="bad-fixed-number"),
+        pytest.param("int", "7", "x", id="bad-number"),
+        pytest.param("boolean", "x", "false", id="bad-fixed-boolean"),
+        pytest.param("boolean", "1", "false", id="different"),
+    ],
+)
+def test_fixed_attribute_rejects_invalid_or_different_values(kind: str, fixed: str, value: str) -> None:
+    schema = XMLSchema(_repeated_schema(f'<xs:attribute name="a" type="xs:{kind}" fixed="{fixed}"/>'))
+    assert not schema.is_valid(parse_xml(f'<r a="{value}"/>'))
+
+
+def test_duplicate_ids_take_linear_steps(work_steps: WorkSteps) -> None:
+    schema = XMLSchema(
+        _repeated_schema('<xs:sequence><xs:element name="v" type="xs:ID" maxOccurs="unbounded"/></xs:sequence>')
+    )
+
+    def build(count: int) -> Callable[[], ValidationResult]:
+        return partial(schema.validate, parse_xml(f"<r>{'<v>same</v>' * count}</r>"))
+
+    work_steps.assert_linear(build, (150, 600))
+
+
 def test_document_ids_and_forward_references() -> None:
     schema = XMLSchema(
         _repeated_schema(

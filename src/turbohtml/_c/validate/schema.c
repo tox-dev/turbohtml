@@ -1192,8 +1192,7 @@ static int schema_build_qname_cache(th_schema *schema) {
     }
 }
 
-static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py_ssize_t len, th_node *node,
-                      int is_id) {
+static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py_ssize_t len, th_node *node) {
     if (vec->len == vec->cap) {
         size_t cap, bytes;
         const int fits = th_grow_cap((size_t)vec->len + 1, (size_t)vec->cap, TH_INITIAL_CAPACITY(8), sizeof(named_node),
@@ -1215,7 +1214,6 @@ static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py
     vec->items[vec->len].name = name;
     vec->items[vec->len].len = len;
     vec->items[vec->len].node = node;
-    vec->items[vec->len].is_id = is_id;
     vec->len++;
     return 0;
 }
@@ -1264,9 +1262,15 @@ static int named_index(th_schema *schema, named_vec *vec) {
         named_node *item = &vec->items[index];
         size_t slot = (size_t)named_hash(item->name, item->len) & (cap - 1);
         while (slots[slot] != NULL) {
+            TH_WORK_STEP();
+            if (u_eq_u(slots[slot]->name, slots[slot]->len, item->name, item->len)) {
+                break;
+            }
             slot = (slot + 1) & (cap - 1);
         }
-        slots[slot] = item;
+        if (slots[slot] == NULL) {
+            slots[slot] = item;
+        }
     }
     vec->slots = slots;
     vec->slot_cap = cap;
