@@ -1681,7 +1681,21 @@ static int css_emit_block_declaration(sanitizer *s, const Py_UCS4 *value, Py_ssi
     return 0;
 }
 
-static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len);
+/* Use the unwritten output as a stack of closing delimiters. A run pushes at most one per input character
+   and the scrubber emits it only once the stack is empty. */
+static void css_track_delimiter(Py_UCS4 c, Py_UCS4 *stack, Py_ssize_t *depth) {
+    if (c == '(' || c == '[') {
+        stack[(*depth)++] = c == '(' ? ')' : ']';
+    } else if (*depth > 0) {
+        if (c == '{') {
+            stack[(*depth)++] = '}';
+        } else if (stack[*depth - 1] == c) {
+            (*depth)--;
+        }
+    }
+}
+
+static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len, Py_UCS4 *stack);
 
 /* Scrub a `<style>` body: a stylesheet is a sequence of rules, each a prelude (selector or at-rule head) and a `{...}`
    block. A block's declarations are vetted like a `style` attribute -- only allowlisted, expression()/url-safe
@@ -1697,7 +1711,7 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
     Py_ssize_t out_len = 0;
     Py_ssize_t seg_start = 0;
     Py_ssize_t colon = -1;
-    int depth = 0;
+    Py_ssize_t depth = 0;
     int brace_depth = 0;
     int flags = 0;
     Py_ssize_t index = 0;
@@ -1708,14 +1722,7 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
             continue;
         }
         Py_UCS4 c = value[index++];
-        if (c == '(' || c == '[') {
-            depth++;
-            continue;
-        }
-        if (c == ')' || c == ']') {
-            depth -= depth > 0;
-            continue;
-        }
+        css_track_delimiter(c, out + out_len, &depth);
         if (depth > 0) {
             if (c == '{') {
                 flags |= CSS_TOKEN_BAD | CSS_TOKEN_DROP_RULE;
@@ -1727,7 +1734,7 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
                it as a declaration. A real selector (`a:hover`, `li:nth-child(2n)`) never carries url()/expression(). */
             if ((flags & CSS_TOKEN_DROP_RULE) ||
                 (colon >= 0 && css_value_allowed(s, value, colon + 1, index - 1, 1) == 0)) {
-                index = css_skip_block(value, index, len);
+                index = css_skip_block(value, index, len, out + out_len);
             } else {
                 css_emit_prelude(value, seg_start, index - 1, flags & CSS_TOKEN_BAD, out, &out_len);
                 out[out_len++] = '{';
@@ -1777,9 +1784,9 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
 
 /* The index just past the `}` closing the block whose `{` precedes `start`, or `len` when it is unterminated. Braces
    inside a token, parentheses or brackets do not count, matching scrub_stylesheet's own scan. */
-static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len) {
+static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len, Py_UCS4 *stack) {
     int brace_depth = 1;
-    int depth = 0;
+    Py_ssize_t depth = 0;
     int flags = 0;
     Py_ssize_t index = start;
     while (index < len) {
@@ -1789,13 +1796,11 @@ static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssiz
             continue;
         }
         Py_UCS4 codepoint = value[index++];
-        if (codepoint == '(' || codepoint == '[') {
-            depth++;
-        } else if (codepoint == ')' || codepoint == ']') {
-            depth -= depth > 0;
-        } else if (depth == 0 && codepoint == '{') {
+        if (depth > 0 || codepoint == '(' || codepoint == '[') {
+            css_track_delimiter(codepoint, stack, &depth);
+        } else if (codepoint == '{') {
             brace_depth++;
-        } else if (depth == 0 && codepoint == '}' && --brace_depth == 0) {
+        } else if (codepoint == '}' && --brace_depth == 0) {
             return index;
         }
     }
