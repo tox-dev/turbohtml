@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from functools import partial
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
@@ -223,6 +223,50 @@ def test_microdata_json_bounds_shared_nested_items() -> None:
     for _ in range(12):
         item = MicrodataItem(type=None, id=None, properties={"left": [item], "right": [item]})
     with pytest.raises(ValueError, match="allowance"):
+        item.json()
+
+
+def test_microdata_json_bounds_shared_empty_items() -> None:
+    item = MicrodataItem(type=None, id=None, properties={})
+    for _ in range(19):
+        item = MicrodataItem(type=None, id=None, properties={"left": [item], "right": [item]})
+    with pytest.raises(ValueError, match="allowance"):
+        item.json()
+
+
+def test_microdata_json_bounds_reopened_types_at_depth() -> None:
+    html = (
+        f"<div itemscope>{'<div itemprop=p itemscope>' * 99}"
+        f"<p><b itemscope itemprop=p itemtype='{'a ' * 200}'>"
+        f"{'<p>x' * 600}"
+    )
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        microdata(html)[0].json()
+
+
+def test_microdata_json_bounds_escaped_text() -> None:
+    item = MicrodataItem(type=None, id=None, properties={"p": ["\x01" * 11_200_000]})
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        item.json()
+
+
+def test_microdata_json_keeps_escaped_text() -> None:
+    value = '\n"\\\b\t\f\r\x01\x7fé😀'
+    item = MicrodataItem(type=None, id=None, properties={"p": [value]})
+    assert json.loads(item.json()) == {"properties": {"p": [value]}}
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        MicrodataItem(type=cast("str", 1), id=None, properties={}),
+        MicrodataItem(type=None, id=cast("str", 1), properties={}),
+        MicrodataItem(type=None, id=None, properties={cast("str", 1): []}),
+        MicrodataItem(type=None, id=None, properties={"p": [cast("str", 1)]}),
+    ],
+)
+def test_microdata_json_rejects_non_string_fields(item: MicrodataItem) -> None:
+    with pytest.raises(TypeError, match="must be strings"):
         item.json()
 
 
