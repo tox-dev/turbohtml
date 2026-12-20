@@ -4613,7 +4613,7 @@ int sel_deep_matches_alt(th_node *node, const sel_complex *complex, const sel_ct
 }
 
 static int sel_deep_alts(th_node *node, const sel_complex *alts, int count, const sel_ctx *ctx, sel_deep_memo *memo) {
-    for (int index = 0; index < count; index++) {
+    for (int index = 0; index < count && !memo->over; index++) {
         if (sel_deep_matches_alt(node, &alts[index], ctx, memo)) {
             return 1;
         }
@@ -5820,7 +5820,10 @@ int selector_matches(th_node *node, const sel_compiled *compiled, th_node *scope
 TH_NOINLINE int selector_matches_deep(th_node *node, sel_compiled *compiled, th_node *scope) {
     sel_deep_query deep;
     const int matched = selector_matches(node, sel_deep_wrap(compiled, &deep), scope, NULL);
-    sel_deep_leave(&deep);
+    if (sel_deep_leave(&deep)) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        return -1;
+    }
     return matched;
 }
 
