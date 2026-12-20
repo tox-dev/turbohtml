@@ -30,15 +30,43 @@ _DT: Final[str] = "http://www.w3.org/2001/XMLSchema-datatypes"
 
 
 def test_routed_data_pattern_with_facets() -> None:
-    attributes = "".join(f'<optional><attribute name="a{index}"/></optional>' for index in range(24))
+    names = [
+        "width",
+        "height",
+        "viewBox",
+        "fill",
+        "fill-opacity",
+        "fill-rule",
+        "stroke",
+        "stroke-width",
+        "stroke-opacity",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "stroke-miterlimit",
+        "opacity",
+        "color",
+        "transform",
+        "clip-path",
+        "mask",
+        "filter",
+        "font-family",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "text-anchor",
+        "visibility",
+    ]
+    attributes = "".join(f'<optional><attribute name="{name}"/></optional>' for name in names)
     schema = (
         f'<element name="drawing" xmlns="{_RELAXNG_NS}" datatypeLibrary="{_DT}">'
-        f'{attributes}<optional><element name="title"><text/></element></optional>'
+        f'{attributes}<optional><element name="title"><attribute name="lang"/><text/></element></optional>'
         '<element name="dashes"><list><zeroOrMore><data type="decimal"/>'
         '<optional><data type="NMTOKEN"><param name="minLength">1</param>'
         '<param name="maxLength">3</param></data></optional></zeroOrMore></list></element></element>'
     )
-    assert RelaxNG(schema).is_valid(parse_xml("<drawing><dashes>1 px</dashes></drawing>"))
+    validator = RelaxNG(schema)
+    assert validator.is_valid(parse_xml("<drawing><dashes>1 px</dashes></drawing>"))
+    assert validator.is_valid(parse_xml('<drawing><title lang="en">Plan</title><dashes>1 px</dashes></drawing>'))
 
 
 @pytest.mark.parametrize(
