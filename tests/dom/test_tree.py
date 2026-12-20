@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -760,15 +761,60 @@ def test_formatting_entries_below_a_deep_stack_reopen_in_linear_steps(unit: str,
     work_steps.assert_linear(lambda count: partial(parse, unit * count), (500, 2000))
 
 
-@pytest.mark.parametrize("call", [parse, sanitize])
-def test_misnested_formatting_above_deep_stack_stops_at_work_limit(call: Callable[[str], object]) -> None:
-    for count in (125, 500):
-        page = (
-            f"<b><i><s><u><a>{'<ul>' * (8 * count)}{'<z>' * (16 * count)}"
-            f"{''.join(f'</{name}>' * count for name in ('a', 'u', 's', 'i', 'b'))}"
-        )
-        with pytest.raises(MemoryError):
-            call(page)
+@pytest.mark.parametrize(
+    ("call", "digests"),
+    [
+        pytest.param(
+            lambda source: parse(source).html,
+            {
+                250: "1f746fbcc6ad2779a1ad94cadc80b475a6e3b24f293c8f1d16fc650bc490afae",
+                1000: "91a8ef551e0264bd810f8bd2feb559cc6507feb40b0549acb93c148b544413e7",
+            },
+            id="parse",
+        ),
+        pytest.param(
+            sanitize,
+            {
+                250: "780bf5c50c45b14731d74efd0fb60404e5694191767cfa4de7f680f0a8cd658e",
+                1000: "bbb7d7abc4c70c1039f7212d6488c01a0bf5c0fedcc9e497e4ba01ec2902e00e",
+            },
+            id="sanitize",
+        ),
+    ],
+)
+def test_misnested_formatting_above_deep_stack_stays_linear(
+    call: Callable[[str], str], digests: dict[int, str], work_steps: WorkSteps
+) -> None:
+    work_steps.assert_linear(lambda count: partial(call, _misnested_page(count, "<ul>")), (250, 1000))
+    for count, digest in digests.items():
+        assert hashlib.sha256(call(_misnested_page(count, "<ul>")).encode()).hexdigest() == digest
+
+
+def _misnested_page(count: int, block: str) -> str:
+    return (
+        f"<b><i><s><u><a>{block * (8 * count)}{'<z>' * (16 * count)}"
+        f"{''.join(f'</{name}>' * count for name in ('a', 'u', 's', 'i', 'b'))}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("block", "digest"),
+    [
+        pytest.param("<x><ul>", "71e36af7b80228fdd6ae48021a52f27431fefc987a9399763557c572fcb1a4a3", id="removed"),
+        pytest.param("<i><ul>", "9398f33e4e686ecf149cb2078ed875845f8abb3178ffc31d72328334a950a261", id="cloned"),
+        pytest.param("<ul><x>", "8adfdd20c37cc3f17f1874685c257afa5329aa2bde245618a02c673daf3a1a5f", id="after"),
+    ],
+)
+def test_nonadjacent_adoption_keeps_output_and_linear_work(block: str, digest: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda count: partial(parse, _misnested_page(count, block)), (50, 200))
+    assert hashlib.sha256(parse(_misnested_page(200, block)).html.encode()).hexdigest() == digest
+
+
+def test_adoption_holes_leave_later_end_tags_and_content_in_order() -> None:
+    document = parse(f"{_misnested_page(50, '<x><ul>')}{'</z>' * 800}<p>tail</p>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "2e1d0fb01a2036d315aa4ed7d7bc1f8c4406913d7b96493e229696d3c849d720"
+    )
 
 
 def test_colgroup_fragment_keeps_whitespace_after_ignored_characters() -> None:

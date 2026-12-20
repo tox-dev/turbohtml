@@ -109,16 +109,17 @@ typedef struct th_attr_names th_attr_names;
 struct xp_ns_index;
 void xp_ns_index_free(struct xp_ns_index *index);
 
-/* What a search of the open-element stack reads about entry i and the entries below it. Each link is the nearest
-   such entry at or below i, or -1 when there is none, so a search answers from the links of the top entry. */
+/* A boundary link names the nearest matching node at or below the entry, so moving another entry need not relink the
+   suffix above it. */
 typedef struct {
-    Py_ssize_t special; /* an element of the special category: any other end tag stops there */
-    Py_ssize_t scope;   /* a default scope boundary */
-    Py_ssize_t barrier; /* a special element other than address, div and p: the li, dd and dt walks stop there */
-    Py_ssize_t html;    /* an HTML element: a foreign end tag hands over to the insertion mode there */
-    Py_ssize_t same;    /* the next entry below with the same name, strictly below i */
-    uint32_t hash;      /* where the name table places an entry it holds */
-    uint8_t named;      /* held by the name table: an HTML element without an atom, or a foreign element */
+    th_node *special; /* an element of the special category: any other end tag stops there */
+    th_node *scope;   /* a default scope boundary */
+    th_node *barrier; /* a special element other than address, div and p: the li, dd and dt walks stop there */
+    th_node *html;    /* an HTML element: a foreign end tag hands over to the insertion mode there */
+    th_node *same;
+    th_node *above;
+    uint32_t hash; /* where the name table places an entry it holds */
+    uint8_t named; /* held by the name table: an HTML element without an atom, or a foreign element */
 } th_stack_link;
 
 /* The stack index, built once the stack passes STACK_LAZY_INDEX entries. Every push and pop keeps it, so the scope
@@ -127,12 +128,13 @@ typedef struct {
 typedef struct {
     th_stack_link *links; /* one per open entry */
     Py_ssize_t link_cap;
-    Py_ssize_t tops[TH_TAG_XMP + 1]; /* per atom, the topmost HTML element with it */
+    th_node *tops[TH_TAG_XMP + 1];
     /* An HTML element without an atom matches an end tag by its name, and a foreign element by its ASCII-lowercased
-       name: open addressing from that name to the topmost entry holding it. -1 marks an empty slot and -2 one whose
-       entries all left, which stays taken until the table grows. */
-    Py_ssize_t *names;
+       name: open addressing from that name to the topmost entry holding it. NULL marks an empty slot; NAME_GONE marks
+       one whose entries all left, which stays taken until the table grows. */
+    th_node **names;
     Py_ssize_t name_cap, name_used, name_live;
+    th_node_map positions;
 } th_stack_index;
 
 struct th_tree {
@@ -202,7 +204,8 @@ struct th_tree {
     /* attribute slots copied onto formatting-element clones so far, which clone_formatting bounds; it fills the
        padding before data, so th_tree stays at 512 bytes */
     uint32_t clone_attr_slots;
-    uint64_t adoption_work;
+    /* Adoption leaves holes until a pop reaches them to avoid copying a tall suffix for each formatting end tag. */
+    Py_ssize_t open_holes;
     const void *data;
     void *owned_data; /* normalized one-shot input retained when source spans need it */
     Py_ssize_t length;
