@@ -28,6 +28,7 @@ typedef struct xr_program xr_program;
 typedef struct {
     xr_program *program;
     const Py_UCS4 *source;
+    Py_UCS4 *copy;
     Py_ssize_t text_len;
     int found;
 } xr_test_verdict;
@@ -35,6 +36,7 @@ typedef struct {
 typedef struct {
     xr_program *program;
     const Py_UCS4 *source;
+    Py_UCS4 *copy;
     Py_ssize_t text_len;
     Py_UCS4 *replacement;
     Py_ssize_t replacement_len;
@@ -51,7 +53,9 @@ typedef struct xr_cache {
     size_t rest;         /* bytes the cached programs other than recent hold */
     long long allowance; /* matching steps granted so far in the evaluation */
     long long budget;    /* the part of the allowance still unspent */
-    Py_ssize_t grown;    /* characters replacing, joining and padding have added to their inputs */
+    size_t computed_used;
+    size_t computed_limit;
+    Py_ssize_t grown; /* characters replacing, joining and padding have added to their inputs */
     uint64_t attr_version;
     uint64_t unlinks;
     xr_test_verdict verdicts[XR_CACHE_SLOTS];
@@ -69,12 +73,13 @@ int xr_charge_growth(xr_cache *cache, Py_ssize_t length, Py_ssize_t copies);
 
 /* 1 when pattern matches somewhere in text, 0 when not, -1 on error. */
 int xr_test(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, int flags, const Py_UCS4 *text,
-            Py_ssize_t text_len, const Py_UCS4 *shared, xr_error *error);
+            Py_ssize_t text_len, const Py_UCS4 *shared, int computed, xr_error *error);
 
 /* Substitute the matches of pattern (the first only when first_only) into a PyMem buffer in *out, reading re.sub
    template syntax, or fn:replace $N references when xpath_syntax is set. 0 on success, -1 on error. */
 int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, int flags, const Py_UCS4 *text,
-               Py_ssize_t text_len, const Py_UCS4 *shared, const Py_UCS4 *replacement, Py_ssize_t replacement_len,
-               int xpath_syntax, int first_only, Py_UCS4 **out, Py_ssize_t *out_len, xr_error *error);
+               Py_ssize_t text_len, const Py_UCS4 *shared, int computed, const Py_UCS4 *replacement,
+               Py_ssize_t replacement_len, int xpath_syntax, int first_only, Py_UCS4 **out, Py_ssize_t *out_len,
+               xr_error *error);
 
 #endif /* TURBOHTML_XPATH_REGEX_H */

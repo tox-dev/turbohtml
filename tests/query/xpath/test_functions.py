@@ -2640,6 +2640,10 @@ def test_regex_matching_budget_is_shared_by_the_evaluation(mocker: MockerFixture
     [
         pytest.param(r"//a[re:test(@href, '[a-z]{1,40}\.pdf')]", id="test"),
         pytest.param(r"//a[replace(@href, '[a-z]{1,40}\.pdf', '') = '']", id="replace"),
+        pytest.param(r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]", id="string"),
+        pytest.param(r"//a[re:test(normalize-space(@href), '[a-z]{1,40}\.pdf')]", id="normalize-space"),
+        pytest.param(r"//a[re:test(concat(@href, ''), '[a-z]{1,40}\.pdf')]", id="concat"),
+        pytest.param(r"//a[replace(string(@href), '[a-z]{1,40}\.pdf', '') = '']", id="replace-string"),
     ],
 )
 def test_regex_reuses_shared_attribute_value(expression: str) -> None:
@@ -2658,6 +2662,43 @@ def test_regex_shared_attribute_work_stays_bounded(work_steps: WorkSteps) -> Non
     reopened = parse(f"{opening}{'<p>y' * 3_000}")
     expression = r"//a[re:test(@href, '[a-z]{1,40}\.pdf')]"
     work_steps.assert_within(partial(reopened.xpath, expression), partial(closed.xpath, expression), factor=5)
+
+
+def test_regex_computed_string_cache_checks_collisions() -> None:
+    document = parse_xml('<r><a href="0"/><a href="p"/></r>')
+    assert document.xpath("count(//a[re:test(string(@href), '^0$')])") == 1
+    assert document.xpath("count(//a[replace(string(@href), '^0$', 'x') = 'x'])") == 1
+
+
+def test_regex_computed_cache_distinguishes_shared_slots() -> None:
+    document = parse_xml('<r a="x"/>')
+    calls = " or ".join(f"re:test('{chr(0x400 + index)}', 'Z')" for index in range(64))
+    assert document.xpath(f"re:test(/r/@a, 'Z') or {calls}") is False
+    calls = " or ".join(f"replace('{chr(0x400 + index)}', 'Z', '') = 'Z'" for index in range(64))
+    assert document.xpath(f"replace(/r/@a, 'Z', '') = 'Z' or {calls}") is False
+
+
+def test_regex_computed_cache_checks_lengths() -> None:
+    document = parse_xml("<r/>")
+    calls = " or ".join(f"re:test('A{chr(0x400 + index)}', 'Z')" for index in range(64))
+    assert document.xpath(f"re:test('0', 'Z') or {calls}") is False
+    calls = " or ".join(f"replace('A{chr(0x400 + index)}', 'Z', '') = 'Z'" for index in range(64))
+    assert document.xpath(f"replace('0', 'Z', '') = 'Z' or {calls}") is False
+
+
+@pytest.mark.parametrize("href_length", [100_000, 200_000])
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param(r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]", id="test"),
+        pytest.param(r"//a[replace(string(@href), '[a-z]{1,40}\.pdf', '') = '']", id="replace"),
+    ],
+)
+def test_regex_large_computed_strings_share_one_allowance(expression: str, href_length: int) -> None:
+    opening = f'<p><a href="{"x" * href_length}">x'
+    document = parse(f"{opening}{'<p>y' * 3_000}")
+    with pytest.raises(ValueError, match="computed regex inputs exceed limit"):
+        document.xpath(expression)
 
 
 def test_regex_distinct_attribute_values_keep_their_budget() -> None:

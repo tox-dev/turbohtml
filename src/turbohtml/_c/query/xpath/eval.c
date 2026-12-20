@@ -1672,6 +1672,11 @@ xr_cache *xp_regex_cache(xp_ctx *ctx) {
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return NULL;      /* GCOVR_EXCL_LINE */
     }
+    if (caches->regex.computed_limit == 0) {
+        size_t length = (size_t)ctx->tree->length;
+        size_t limit = length > SIZE_MAX / 8 ? SIZE_MAX : length * 8; /* GCOVR_EXCL_BR_LINE: address-space limit */
+        caches->regex.computed_limit = limit > ((size_t)1 << 20) ? limit : ((size_t)1 << 20);
+    }
     return &caches->regex;
 }
 

@@ -1282,7 +1282,7 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     /* An empty computed string can have a null buffer; the regex cache compares pattern buffers with memcmp. */
     const Py_UCS4 empty_pattern = 0;
     int found = xr_test(cache, pattern_len ? pattern : &empty_pattern, pattern_len, flags,
-                        input_len ? input : &empty_pattern, input_len, shared, &error);
+                        input_len ? input : &empty_pattern, input_len, shared, args[0].kind == XP_STRING, &error);
     PyMem_Free(owned_pattern);
     PyMem_Free(owned_input);
     if (found < 0) {
@@ -1336,7 +1336,8 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
     Py_ssize_t result_len;
     const Py_UCS4 empty_input = 0;
     int rc = xr_replace(cache, pattern, pattern_len, flags, input_len ? input : &empty_input, input_len, shared,
-                        replacement, replacement_len, !exslt, exslt && !global, &result, &result_len, &error);
+                        args[0].kind == XP_STRING, replacement, replacement_len, !exslt, exslt && !global, &result,
+                        &result_len, &error);
     PyMem_Free(pattern);
     PyMem_Free(owned_input);
     PyMem_Free(replacement);
