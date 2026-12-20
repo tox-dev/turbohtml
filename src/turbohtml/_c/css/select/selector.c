@@ -2196,9 +2196,9 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     for (th_node *sibling = from_end ? node->next_sibling : node->prev_sibling; sibling != NULL;
          sibling = from_end ? sibling->next_sibling : sibling->prev_sibling) {
         if (ctx->nth_memo != NULL && ctx->nth_memo->work_limit != 0 &&
-            ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) {
-            ctx->nth_memo->over = 1;
-            return 0;
+            ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+            ctx->nth_memo->over = 1;                                    /* GCOVR_EXCL_LINE: work allowance */
+            return 0;                                                   /* GCOVR_EXCL_LINE: work allowance */
         }
         if (sibling->type == TH_NODE_ELEMENT && sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx)) {
             index++;
@@ -2211,8 +2211,8 @@ static sel_nth_memo *sel_nth_slot(sel_nth_memo *table, const sel_simple *simple)
     if (table->slots == NULL || table->count * 4 >= table->capacity * 3) {
         size_t capacity = table->slots == NULL ? 64 : table->capacity * 2;
         sel_nth_memo *slots = PyMem_Calloc(capacity, sizeof(sel_nth_memo));
-        if (slots == NULL) {
-            return table;
+        if (slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return NULL;     /* GCOVR_EXCL_LINE: retain the table's work allowance */
         }
         for (size_t index = 0; index < table->capacity && table->slots != NULL; index++) {
             sel_nth_memo *old = &table->slots[index];
@@ -2259,9 +2259,10 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             th_node *before = node->prev_sibling;
             while (before != NULL && before != previous->node &&
                    (before->type != TH_NODE_ELEMENT || (of_type && !sel_same_type(node, before)))) {
-                if (ctx->nth_memo->work_limit != 0 && ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) {
-                    ctx->nth_memo->over = 1;
-                    return 0;
+                if (ctx->nth_memo->work_limit != 0 && /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+                    ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+                    ctx->nth_memo->over = 1;                                    /* GCOVR_EXCL_LINE: work allowance */
+                    return 0;                                                   /* GCOVR_EXCL_LINE: work allowance */
                 }
                 if (++walked == walk_limit) {
                     goto walk;
@@ -2296,9 +2297,10 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                 int distance = 0;
                 for (th_node *sibling = previous->node->next_sibling; sibling != NULL;
                      sibling = sibling->next_sibling) {
-                    if (ctx->nth_memo->work_limit != 0 && ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) {
-                        ctx->nth_memo->over = 1;
-                        return 0;
+                    if (ctx->nth_memo->work_limit != 0 && /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+                        ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+                        ctx->nth_memo->over = 1; /* GCOVR_EXCL_LINE: work allowance */
+                        return 0;                /* GCOVR_EXCL_LINE: work allowance */
                     }
                     if (++walked == walk_limit) {
                         goto walk;
@@ -2309,7 +2311,7 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                     }
                     if (sibling == node) {
                         const int index = previous_index + (direction < 0 ? -distance : distance);
-                        *previous = (sel_nth_memo){node, ctx->scope, simple, index};
+                        *previous = (sel_nth_memo){.node = node, .scope = ctx->scope, .simple = simple, .index = index};
                         return index;
                     }
                 }
@@ -2320,7 +2322,7 @@ walk:;
     const int index = simple->sub == NULL ? sel_sibling_index(node, direction < 0, of_type, ctx)
                                           : sel_nth_of_index(node, direction < 0, simple, ctx);
     if (previous != NULL) {
-        *previous = (sel_nth_memo){node, ctx->scope, simple, index};
+        *previous = (sel_nth_memo){.node = node, .scope = ctx->scope, .simple = simple, .index = index};
     }
     return index;
 }

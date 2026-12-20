@@ -2210,10 +2210,11 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
         PyMem_Free(entry); /* GCOVR_EXCL_LINE: allocation failure */
         return -1;         /* GCOVR_EXCL_LINE: allocation failure */
     }
-    if (cache->nth_memo.over) {
-        PyMem_Free(entry);
-        PyErr_SetString(PyExc_ValueError, "the page's nth-child style rules exceed the work allowance");
-        return -2;
+    if (cache->nth_memo.over) {           /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+        PyMem_Free(entry);                /* GCOVR_EXCL_LINE: work allowance */
+        PyErr_SetString(PyExc_ValueError, /* GCOVR_EXCL_LINE: work allowance */
+                        "the page's nth-child style rules exceed the work allowance"); /* GCOVR_EXCL_LINE */
+        return -2; /* GCOVR_EXCL_LINE: work allowance */
     }
     if (cache->deep_memo.over) {
         PyMem_Free(entry);

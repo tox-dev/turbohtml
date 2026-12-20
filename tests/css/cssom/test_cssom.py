@@ -2680,3 +2680,14 @@ def test_computed_style_nth_of_s_reuses_each_rule_position(work_steps: WorkSteps
 
     work_steps.assert_linear(build, (100, 400))
     assert build(4)() == ["red"] * 4
+
+
+def test_computed_style_nth_of_s_many_rule_slots() -> None:
+    rules = "".join(f"p:nth-child({index} of p){{color:red}}" for index in range(1, 81))
+    document = parse(f"<style>p{{color:blue}}{rules}</style>{'<p></p>' * 81}")
+    assert [computed_style(node)["color"] for node in document.select("p")] == ["red"] * 80 + ["blue"]
+
+
+def test_computed_style_nth_of_scope_rebinds_each_element() -> None:
+    document = parse("<style>p:nth-child(1 of :scope){color:red}</style><p></p><p></p>")
+    assert [computed_style(node)["color"] for node in document.select("p")] == ["red", "red"]
