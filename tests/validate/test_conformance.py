@@ -43,11 +43,12 @@ def test_conformance_checks_attribute_less_reopened_formatting_once() -> None:
     assert len(report.messages) < 100
 
 
-def test_conformance_checks_attributes_added_to_reopened_formatting() -> None:
+@pytest.mark.parametrize("edited_index", [0, 1])
+def test_conformance_checks_attributes_added_to_reopened_formatting(edited_index: int) -> None:
     document = parse("<p><font><p>x")
     fonts = document.find_all("font")
     assert len(fonts) == 2
-    fonts[1].attrs["role"] = "bogus"
+    fonts[edited_index].attrs["role"] = "bogus"
     report = check(document)
     assert sum(message.code == "obsolete-element" for message in report.messages) == 2
     assert sum(message.code == "aria-invalid-role" for message in report.messages) == 1

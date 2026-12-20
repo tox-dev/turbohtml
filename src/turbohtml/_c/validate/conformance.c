@@ -572,6 +572,7 @@ static void check_duplicate_id(confctx *ctx, th_node *node, PyObject *ids) {
 static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang, int *has_title) {
     PyObject *ids = PyDict_New();
     struct th_clone_seen *checked = NULL;
+    struct th_clone_seen *checked_without_attributes = NULL;
     if (ids == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         ctx->failed = 1; /* GCOVR_EXCL_LINE */
         return;          /* GCOVR_EXCL_LINE */
@@ -597,7 +598,7 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
         if (node->attr_values_shared || (node->attr_count == 0 && node->values_seq != 0)) {
             source_seq = node->values_seq;
         }
-        int first = th_clone_seen_add(&checked, source_seq);
+        int first = th_clone_seen_add(node->attr_count == 0 ? &checked_without_attributes : &checked, source_seq);
         if (first < 0) {     /* GCOVR_EXCL_BR_LINE: allocation failure */
             ctx->failed = 1; /* GCOVR_EXCL_LINE */
             break;           /* GCOVR_EXCL_LINE */
@@ -616,6 +617,7 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
         }
     }
     th_clone_seen_free(checked);
+    th_clone_seen_free(checked_without_attributes);
     Py_DECREF(ids);
 }
 
