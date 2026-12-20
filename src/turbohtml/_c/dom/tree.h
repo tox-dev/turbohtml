@@ -803,6 +803,7 @@ int th_tree_scripting(const th_tree *tree);
    few nodes, whose elements stay short of TH_DEEP_NEST ancestors; a parsed fragment, Element(), a copy, a sanitizer or
    XSLT result, or a document edited any other way may nest arbitrarily deep. */
 Py_ssize_t th_tree_nest_bound(const th_tree *tree);
+Py_ssize_t th_tree_input_length(const th_tree *tree);
 /* Whether the nest bound lacks TH_NEST_CAPPED, so an element of the tree may have TH_DEEP_NEST ancestors. */
 int th_tree_nests_deep(const th_tree *tree);
 /* Drops the tree's nest bound, keeping TH_NEST_OBSERVED, after an edit that can nest a node deeper than before. The

@@ -1570,17 +1570,21 @@ def test_rdfa_limits_expanded_type_records() -> None:
         parse(markup).rdfa()
 
 
-@pytest.mark.parametrize(
-    ("length", "suffix"),
-    [
-        pytest.param(4_194_302, " http://y", id="no-room-for-next-record"),
-        pytest.param(4_194_303, "", id="record-too-long"),
-    ],
-)
-def test_rdfa_limits_a_single_expanded_type(length: int, suffix: str) -> None:
-    markup = f'<b typeof="http://{"x" * (length - 7)}{suffix}"></b>'
+def test_rdfa_limits_expansion_from_a_shared_vocabulary() -> None:
+    names = " ".join(f"n{index}" for index in range(2000))
+    markup = f'<b vocab="https://example.org/{"x" * 200}" typeof="{names}"></b>'
     with pytest.raises(MemoryError, match="allowance"):
         parse(markup).rdfa()
+
+
+def test_rdfa_accepts_many_independent_typed_items() -> None:
+    tag = '<span typeof="schema:Thing schema:Product schema:Offer">x</span>'
+    items = parse(f"<div>{tag * 60_000}").rdfa()
+    assert (len(items), items[0].type, items[-1].type) == (
+        60_000,
+        ["http://schema.org/Thing", "http://schema.org/Product", "http://schema.org/Offer"],
+        ["http://schema.org/Thing", "http://schema.org/Product", "http://schema.org/Offer"],
+    )
 
 
 def test_rdfa_cloned_items_match_explicit_items() -> None:
@@ -1589,6 +1593,13 @@ def test_rdfa_cloned_items_match_explicit_items() -> None:
     opened = f"<p><b {attributes}>{property_markup}{'<p>x' * 32}"
     closed = f"<p></p><b {attributes}>{property_markup}</b>{f'<b {attributes}></b>' * 32}"
     assert parse(opened).rdfa() == parse(closed).rdfa()
+
+
+def test_rdfa_reopened_long_type_matches_closed_item() -> None:
+    tag = f'<b vocab="https://example.org/" typeof="n{"x" * 8_000}">'
+    expected = parse(f"<p>{tag}</b>").rdfa()[0].type
+    items = parse(f"<p>{tag}{'<p>x' * 1_200}").rdfa()
+    assert (len(items), [item.type for item in items]) == (1_201, [expected] * 1_201)
 
 
 def test_rdfa_cloned_properties_match_explicit_properties() -> None:

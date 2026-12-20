@@ -390,6 +390,10 @@ Py_ssize_t th_tree_nest_bound(const th_tree *tree) {
     return tree->nest_bound;
 }
 
+Py_ssize_t th_tree_input_length(const th_tree *tree) {
+    return tree->length;
+}
+
 int th_tree_nests_deep(const th_tree *tree) {
     return (tree->nest_bound & TH_NEST_CAPPED) == 0;
 }

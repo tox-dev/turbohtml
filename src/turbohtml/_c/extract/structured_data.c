@@ -2092,8 +2092,7 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
             continue;
         }
         Py_ssize_t length = PyUnicode_GET_LENGTH(expanded);
-        if (*ctx.record_left < (Py_ssize_t)sizeof(PyObject *) ||
-            length > (*ctx.record_left - (Py_ssize_t)sizeof(PyObject *)) / (Py_ssize_t)sizeof(Py_UCS4)) {
+        if (length > (*ctx.record_left - (Py_ssize_t)sizeof(PyObject *)) / (Py_ssize_t)sizeof(Py_UCS4)) {
             Py_DECREF(expanded);
             Py_DECREF(tokens);
             Py_DECREF(result);
@@ -2455,7 +2454,14 @@ static PyObject *gather_rdfa(PyObject *self, PyObject *base) {
         PyObject *expanded_cache = PyDict_New();
         failed = prefixes == NULL || expanded_cache == NULL; /* GCOVR_EXCL_BR_LINE: allocation failure */
         if (!failed) {                                       /* GCOVR_EXCL_BR_LINE: allocation failure */
-            Py_ssize_t record_left = 16777216;
+            Py_ssize_t input_length = th_tree_input_length(tree);
+            Py_ssize_t record_left;
+            Py_ssize_t max_record = (Py_ssize_t)(SIZE_MAX >> 1);
+            if (input_length > (max_record - 1048576) / 16) { /* GCOVR_EXCL_BR_LINE: impractical input size */
+                record_left = max_record;                     /* GCOVR_EXCL_LINE: impractical input size */
+            } else {
+                record_left = input_length * 16 + 1048576;
+            }
             Py_ssize_t prefix_version = 0;
             rdfa_ctx ctx = {NULL, prefixes, base, 0, expanded_cache, &record_left, &prefix_version};
             failed = walk_rdfa(tree, state, root, ctx, items, RDFA_WALK_ITEMS) < 0;
