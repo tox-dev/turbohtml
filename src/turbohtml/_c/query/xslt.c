@@ -5120,8 +5120,7 @@ static int decl_event_cmp(const void *left, const void *right) {
     return (a->order > b->order) - (a->order < b->order); /* GCOVR_EXCL_LINE: unique attribute names per node */
 }
 
-static int declarations_resolve(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
-                                Py_ssize_t prefix_len, const th_node_attr **declared);
+static int declarations_resolve(xslt_declarations *decls, th_node *node, uint32_t atom, const th_node_attr **declared);
 
 static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
     size_t active_count = (size_t)TH_ATTR__DYNAMIC_BASE + th_tree_attr_generation(tree);
@@ -5218,7 +5217,7 @@ static int declarations_index_resolve(xslt_declarations *decls, th_tree *tree, t
     }
     Py_ssize_t position = th_node_map_find(&decls->positions, node);
     if (position == 0) {
-        return declarations_resolve(decls, tree, node, prefix, prefix_len, declared);
+        return declarations_resolve(decls, node, atom, declared);
     }
     size_t lo = 0, hi = decls->event_count;
     while (lo < hi) {
@@ -5254,16 +5253,7 @@ static const th_node_attr *own_declaration(const th_node *node, uint32_t atom) {
 /* Resolves the declaration of a prefix in scope at node once the climb has given up. The memo records the answer at
    every node the climb passes, so a climb stops at the first node already answered and each node of a tree is passed
    once per prefix, however many names test it. */
-static int declarations_resolve(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
-                                Py_ssize_t prefix_len, const th_node_attr **declared) {
-    uint32_t atom;
-    if (declarations_atom(decls, tree, prefix, prefix_len, &atom) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                                       /* GCOVR_EXCL_LINE */
-    }
-    if (atom == UINT32_MAX) {
-        *declared = NULL;
-        return 0;
-    }
+static int declarations_resolve(xslt_declarations *decls, th_node *node, uint32_t atom, const th_node_attr **declared) {
     if (atom >= decls->capacity) {
         size_t capacity;
         size_t bytes;
