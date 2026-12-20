@@ -5654,8 +5654,8 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
     [
         pytest.param("string", "length", "éx", "xyz", id="characters"),
         pytest.param("NMTOKENS", "length", "abc def", "ab", id="items"),
-        pytest.param("decimal", "totalDigits", "1.2", "12.3", id="total"),
-        pytest.param("decimal", "fractionDigits", "1.23", "1.234", id="fraction"),
+        pytest.param("decimal", "totalDigits", "0012.00", "12.3", id="total"),
+        pytest.param("decimal", "fractionDigits", "1.500", "1.234", id="fraction"),
     ],
 )
 def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, invalid: str) -> None:
