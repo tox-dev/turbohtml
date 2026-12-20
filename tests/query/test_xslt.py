@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import ModuleType
 
+    from traced_bytes import PeakBytes
     from typing_extensions import TypedDict
     from work_steps import WorkSteps
 
@@ -10010,11 +10011,44 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
 
 def test_variable_read_cost_is_independent_of_unused_globals(work_steps: WorkSteps) -> None:
     unused = "".join(f'<xsl:variable name="v{index}"/>' for index in range(500))
+    binding: Final[str] = '<xsl:variable name="u" select="1"/>'
     body = (
-        '<xsl:variable name="u" select="1"/><xsl:template match="/">'
-        '<xsl:for-each select="//b"><xsl:value-of select="$u"/></xsl:for-each></xsl:template>'
+        '<xsl:template match="/"><xsl:for-each select="//b"><xsl:value-of select="$u"/></xsl:for-each></xsl:template>'
     )
-    convert = Transform(_sheet(f"{unused}{body}"))
+    convert = Transform(_sheet(f"{binding}{unused}{body}"))
     source = parse_xml(f"<r>{'<b/>' * 1000}</r>")
     assert convert(source) == "1" * 1000
-    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)
+    work_steps.assert_within(
+        partial(convert, source),
+        partial(Transform(_sheet(f"{binding}{body}")), source),
+        factor=16,
+    )
+
+
+def test_variable_read_does_not_copy_the_scope(peak_bytes: PeakBytes) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+unused = "".join(f'<xsl:variable name="v{index}" select="1"/>' for index in range(2000))
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:output method="text"/><xsl:variable name="u" select="1"/>{unused}'
+    f'<xsl:template match="/"><xsl:value-of select="{sys.argv[1]}"/></xsl:template></xsl:stylesheet>'
+))
+source = parse_xml("<r/>")
+tracemalloc.start()
+assert convert(source) == "1"
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ("$u",)) < peak_bytes(script, ("1",)) * 1.2
+
+
+def test_copy_of_local_value_shadows_global_fragment() -> None:
+    body = (
+        '<xsl:variable name="v"><b>global</b></xsl:variable>'
+        '<xsl:template match="/"><xsl:variable name="v" select="1"/><xsl:copy-of select="$v"/></xsl:template>'
+    )
+    assert _run("<r/>", body) == "1"

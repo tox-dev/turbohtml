@@ -118,12 +118,17 @@ typedef struct {
     Py_ssize_t name_len;
     xp_result value;
     struct th_node *rtf; /* XSLT result tree fragment owned by the output tree */
+    Py_ssize_t previous; /* one-based index of the next binding to try, zero at the end */
 } xp_binding;
 
 typedef struct {
     const xp_binding *items;
     Py_ssize_t len;
+    const Py_ssize_t *heads;
+    size_t mask;
 } xp_bindings;
+
+const xp_binding *xp_binding_find(const xp_bindings *vars, const Py_UCS4 *name, Py_ssize_t length);
 
 /* A prefix-to-URI binding for a name test. The strings are borrowed for the duration
    of one eval (the caller owns the code-point buffers and frees them afterwards). */
