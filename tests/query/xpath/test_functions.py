@@ -2701,6 +2701,7 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     [
         pytest.param("<p>" * 4000, "//*", 1100, id="nodes"),
         pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="string"),
+        pytest.param(f"<p>{'x' * 20_000}", "/", 10_000, id="node-string"),
         pytest.param("<div>" * 500 + "x" * 5200, "str:concat(//div)", 8, id="gathered-string"),
     ],
 )
@@ -2714,6 +2715,24 @@ def test_xpath_concat_many_short_arguments() -> None:
     argument = "'x'"
     expression = f"concat({','.join([argument] * 15000)})"
     assert turbohtml.parse("").xpath(expression) == "x" * 15000
+
+
+def test_xpath_concat_empty_node_set_keeps_scalar() -> None:
+    assert parse_xml("<r/>").xpath("concat(/missing, 'x')") == "x"
+
+
+def test_xpath_concat_node_strings_stay_bounded() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    expression = f"concat({','.join(['/'] * 10_000)})"
+    document = turbohtml.parse(f"<p>{'x' * 20_000}")
+    tracing.start()
+    try:
+        with pytest.raises(ValueError, match="64 MiB"):
+            document.xpath(expression)
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert peak < 200 << 20
 
 
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
@@ -2970,16 +2989,11 @@ def test_growth_past_the_allowance_raises(markup: str, expression: str) -> None:
             16_700_000.0,
             id="exslt-regex",
         ),
+        pytest.param("", f"string-length(concat({', '.join([_PADDING] * 169)}))", 16_731_000.0, id="padding"),
     ],
 )
 def test_growth_within_the_allowance(markup: str, expression: str, expected: float) -> None:
     assert parse_xml(f"<r>{markup}</r>").xpath(expression) == expected
-
-
-def test_concat_counts_copied_padding_against_growth_allowance() -> None:
-    expression = f"string-length(concat({', '.join([_PADDING] * 169)}))"
-    with pytest.raises(ValueError, match="64 MiB"):
-        parse_xml("<r/>").xpath(expression)
 
 
 def test_held_function_arguments_share_growth_allowance() -> None:

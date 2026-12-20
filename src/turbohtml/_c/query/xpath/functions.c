@@ -449,16 +449,30 @@ static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     }
     int rc = 0;
     Py_ssize_t total = 0;
+    Py_ssize_t converted = 0;
+    xr_cache *cache = NULL;
     for (int index = 0; index < argc; index++) {
         parts[index] = to_string(ctx->tree, &args[index], &lens[index]);
         if (parts[index] == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
             rc = -1;                /* GCOVR_EXCL_LINE */
-        } /* GCOVR_EXCL_LINE */
+            break;                  /* GCOVR_EXCL_LINE */
+        }
+        if (args[index].kind == XP_NODESET && lens[index] > 0) {
+            if (cache == NULL) {
+                cache = xp_regex_cache(ctx);
+            }
+            if (cache == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                rc = -1;         /* GCOVR_EXCL_LINE */
+                break;           /* GCOVR_EXCL_LINE */
+            }
+            if (xr_charge_held(cache, lens[index]) < 0) {
+                PyErr_SetString(PyExc_ValueError, "xpath: concat arguments exceed the shared 64 MiB allowance");
+                rc = -1;
+                break;
+            }
+            converted += lens[index];
+        }
         total += lens[index];
-    }
-    if (rc == 0 && total > 0) { /* GCOVR_EXCL_BR_LINE: allocation failure while converting an argument */
-        xr_cache *cache = xp_regex_cache(ctx);
-        rc = cache == NULL ? -1 : xr_charge_growth(cache, total, 1); /* GCOVR_EXCL_BR_LINE: allocation failure */
     }
     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         Py_UCS4 *buf = PyMem_Malloc((size_t)total * sizeof(Py_UCS4));
@@ -478,6 +492,9 @@ static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     }
     PyMem_Free(parts);
     PyMem_Free(lens);
+    if (cache != NULL) {
+        cache->held -= converted;
+    }
     return rc;
 }
 
