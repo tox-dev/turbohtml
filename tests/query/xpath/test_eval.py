@@ -1927,6 +1927,19 @@ def test_long_union_chain_evaluates(doc: turbohtml.Node, expr: str) -> None:
     assert doc.xpath(expr) == doc.xpath("//p")
 
 
+def test_union_bounds_overlapping_results() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse("<p>x" * 1000)
+    tracing.start()
+    try:
+        found = document.xpath(f"//*{'|//p' * 100}")
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found == document.xpath("//*")
+    assert peak < 1_000_000
+
+
 @pytest.mark.parametrize("operand", [pytest.param("a", id="empty"), pytest.param(".", id="singleton")])
 def test_xpath_union_with_many_small_operands(operand: str, work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], XPathResult]:

@@ -5637,7 +5637,7 @@ static TH_NOINLINE int union_order(xp_caches **caches, const xp_nodeset *target,
 }
 
 static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *source, int defer) {
-    /* A smaller operand can wait until a merge costs no more than scanning the next operand. */
+    /* Extension functions can return unordered nodes and duplicates. */
     if (defer || target->snapshots || source->snapshots) {
         for (Py_ssize_t index = 0; index < source->len; index++) {
             TH_WORK_STEP();
@@ -5748,6 +5748,7 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
     }
     xp_result left;
     int rc = eval_expr(prog, leftmost, ctx, &left);
+    Py_ssize_t deferred = 0;
     for (size_t index = 0; rc == 0 && index < count; index++) {
         xp_result right;
         xp_live_frame frame;
@@ -5768,7 +5769,9 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        int defer = index + 1 < count && right.nodes.len < left.nodes.len;
+        /* Merge once pending items exceed the last unique set, even when every operand overlaps. */
+        int defer = index + 1 < count && deferred + right.nodes.len <= left.nodes.len - deferred;
+        deferred = defer ? deferred + right.nodes.len : 0;
         rc = nodeset_union(ctx->caches, &left.nodes, &right.nodes, defer);
         if (rc < 0) {               /* GCOVR_EXCL_BR_LINE: allocation failure */
             xp_result_free(&left);  /* GCOVR_EXCL_LINE */

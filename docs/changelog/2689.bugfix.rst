@@ -1,1 +1,1 @@
-XPath unions no longer merge the accumulated nodes after each operand.
+XPath unions with many small operands run faster when a large result comes first.
