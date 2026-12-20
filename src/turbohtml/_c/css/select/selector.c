@@ -1536,6 +1536,8 @@ typedef struct {
 } sel_nesting;
 
 static int sel_alts_nest(sel_complex *alts, int count, int asked_again, int in_of, sel_nesting *nesting);
+static int sel_rel_uses_scope(const sel_complex *rel);
+static int sel_rel_levels_bounded(const sel_complex *rel, int first);
 
 /* How matching simple can walk (SEL_WALKS_UP, SEL_WALKS_WIDE, SEL_WALKS_SIBLINGS), marking the lists inside it
    (sel_alts_nest). asked_again: one match can ask simple about the same element more than once. */
@@ -1554,6 +1556,9 @@ static int sel_simple_nest(sel_simple *simple, int asked_again, int in_of, sel_n
             sel_complex *rel = &simple->sub[alt];
             rel->scope_reach = nesting->scoped ? sel_rel_scope_reach(rel) : 0;
             rel->sweep_at = nesting->scoped ? sel_rel_sweep_at(rel) : 0;
+            rel->walks |= sel_rel_uses_scope(rel) ? SEL_ALT_REL_SCOPE : 0;
+            const int pinned = rel->count > 1 && sel_compound_has_scope(&rel->compounds[0]);
+            rel->walks |= sel_rel_levels_bounded(rel, pinned) ? SEL_ALT_REL_BOUNDED : 0;
         }
         simple->nest = asked_again;
         nesting->marks += asked_again;
@@ -3428,8 +3433,6 @@ void sel_memo_free(sel_memo *memo) {
    holds for one scope cannot be reused for another: a :has() argument that writes it
    keeps the direct per-anchor walk, and a driver that rebinds scope per candidate keeps
    the sibling memo out. */
-static int sel_rel_uses_scope(const sel_complex *rel);
-
 static int sel_compound_uses_scope(const sel_compound *compound) {
     for (int index = 0; index < compound->count; index++) {
         const sel_simple *simple = &compound->simples[index];
@@ -3638,7 +3641,8 @@ static int sel_compound_nests(const sel_compound *compound) {
    sibling a bounded number of times. */
 static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const sel_ctx *ctx) {
     const char lead = rel->compounds[0].combinator;
-    const sel_complex rest = {rel->compounds + 1, rel->count - 1, 0, 0, 0};
+    const sel_complex rest = {rel->compounds + 1, rel->count - 1,
+                              rel->walks & (SEL_ALT_REL_SCOPE | SEL_ALT_REL_BOUNDED), 0, 0};
     /* rest lives in this frame, so it must not key the :has() memo; the sibling memo keys a
        relative selector by its first compound instead, which outlives the frame. Without
        :scope in rel, nothing below depends on the scope, so the sibling memo carries over. */
@@ -3697,7 +3701,7 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
         int subject = rel->count - 1;
         char lead_combinator = rel->compounds[0].combinator;
         if (rel->count == 1 && (lead_combinator == '>' || lead_combinator == '+' || lead_combinator == '~')) {
-            if (lead_combinator == '~' && ctx->sibling_memo != NULL && !sel_rel_uses_scope(rel)) {
+            if (lead_combinator == '~' && ctx->sibling_memo != NULL && !(rel->walks & SEL_ALT_REL_SCOPE)) {
                 if (sel_has_later_sibling(anchor, rel, ctx)) {
                     return 1;
                 }
@@ -3722,7 +3726,7 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
             continue;
         }
         /* Reuse anchor-independent subtree results for descendant compounds without :scope. */
-        if (scoped.has_memo != NULL && rel->count == 1 && !sel_rel_uses_scope(rel)) {
+        if (scoped.has_memo != NULL && rel->count == 1 && !(rel->walks & SEL_ALT_REL_SCOPE)) {
             if (sel_has_desc(anchor, rel, &rel->compounds[0], &scoped, 0)) {
                 return 1;
             }
@@ -3735,7 +3739,7 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
            combinator after it (:has(:scope + x) equals :has(+ x)) (issue #431) */
         const int pinned = rel->count > 1 && sel_compound_has_scope(&rel->compounds[0]);
         const char lead = rel->compounds[pinned].combinator;
-        const int levels = rel->count > 1 && sel_rel_levels_bounded(rel, pinned) ? rel->count : 0;
+        const int levels = rel->count > 1 && (rel->walks & SEL_ALT_REL_BOUNDED) ? rel->count : 0;
         if (lead != '+' && lead != '~') {
             if (sel_has_subtree(anchor, rel, subject, anchor, &scoped, levels)) {
                 return 1;
@@ -3744,7 +3748,7 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
         }
         /* a single test has no memo, and without one testing each later sibling y on its own
            would re-walk y's siblings for every y */
-        if ((lead == '+' || ctx->sibling_memo != NULL) && !sel_rel_uses_scope(rel)) {
+        if ((lead == '+' || ctx->sibling_memo != NULL) && !(rel->walks & SEL_ALT_REL_SCOPE)) {
             if (sel_has_later_sibling(anchor, rel, ctx)) {
                 return 1;
             }

@@ -116,6 +116,8 @@ typedef struct {
    compound's own test it holds by the distance from the scope element alone, an exact one with only +, at least its
    compound count less one with a ~ */
 #define SEL_ALT_SCOPE_OFFSET 16
+#define SEL_ALT_REL_SCOPE 32
+#define SEL_ALT_REL_BOUNDED 64
 
 /* sel_complex.scope_reach of a :has() argument whose :scope tells apart elements at any distance from the anchor */
 #define SEL_SCOPE_REACH_ANY INT_MAX
