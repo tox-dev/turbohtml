@@ -2272,7 +2272,7 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
     PyMem_Free(heads);
     PyMem_Free(skeleton.items);
     PyMem_Free(skeleton.index.entries);
-    if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+    if (rc == 0 && len >= 64) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         xp_caches *owner = caches_get(caches);
         if (owner != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             owner->rank_unlinks = th_tree_unlinks();

@@ -2880,11 +2880,21 @@ def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -
 
 def test_repeated_union_ranks_the_same_nodes_within_one_evaluation() -> None:
     document = parse_xml(f"<r>{'<c/>' * 100}</r>")
-    children = document.xpath("//c")
+    children = document.select("c")
     assert (
         document.xpath("count($odd | $even) + count($odd | $even)", odd=children[::2][::-1], even=children[1::2][::-1])
         == 200
     )
+
+
+def test_small_scoped_union_does_not_rank_whole_tree(work_steps: WorkSteps) -> None:
+    section = node_list(parse_xml(f"<r>{'<section/>' * 10_000}</r>").xpath("//section"))[5000]
+    assert isinstance(section, Element)
+    before = "preceding-sibling::section[1]"
+    after = "following-sibling::section[1]"
+    assert len(node_list(section.xpath(f"{before} | {after}"))) == 2
+    axes = work_steps(partial(section.xpath, before)) + work_steps(partial(section.xpath, after))
+    assert work_steps(partial(section.xpath, f"{before} | {after}")) <= 4 * axes
 
 
 @pytest.mark.parametrize(
