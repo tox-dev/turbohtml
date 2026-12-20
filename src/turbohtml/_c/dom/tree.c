@@ -1172,7 +1172,8 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
         tree->cap_scan_capacity = (Py_ssize_t)capacity;
     }
     th_cap_scan *scan = &tree->cap_scans[anchor->seq];
-    int reuse = scan->parent == anchor->parent;
+    uint64_t unlinks = th_tree_unlinks();
+    int reuse = scan->parent == anchor->parent && scan->unlinks == unlinks;
     if (reuse && scan->before != NULL) {
         reuse = scan->before->parent == anchor->parent && /* GCOVR_EXCL_BR_LINE: cached boundary stays beside anchor */
                 (scan->before->prev_sibling == NULL ||    /* GCOVR_EXCL_BR_LINE: anchor precedes cached boundary */
@@ -1187,6 +1188,7 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
     }
     scan->parent = anchor->parent;
     scan->before = *before;
+    scan->unlinks = unlinks;
 }
 
 static void insertion_location_target(th_tree *tree, th_node *target, th_node **parent, th_node **before) {

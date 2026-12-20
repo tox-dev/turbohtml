@@ -2039,6 +2039,39 @@ def test_depth_capped_formatting_parse_stays_linear(work_steps: WorkSteps) -> No
     work_steps.assert_linear(lambda length: partial(parse, source(length)), (25_000, 100_000))
 
 
+def test_depth_cap_rescans_after_formatting_moves() -> None:
+    paragraph = parse(f"{'<div>' * 509}<b><i><u><button></b></u></button><p>").find("p")
+    assert paragraph is not None
+    assert paragraph.parent is not None
+    assert [child.tag for child in paragraph.parent.children if isinstance(child, Element)] == [
+        "b",
+        "i",
+        "u",
+        "i",
+        "p",
+        "button",
+        "u",
+        "u",
+        "b",
+    ]
+
+
+def test_depth_cap_rescans_reopened_links() -> None:
+    term = parse(f"{'<div>' * 505}<em><marquee><button><li><nobr><a href=x><dt></nobr><dd><a href=x>").find("dt")
+    assert term is not None
+    assert term.parent is not None
+    assert [child.tag for child in term.parent.children if isinstance(child, Element)] == [
+        "nobr",
+        "a",
+        "a",
+        "dt",
+        "nobr",
+        "dd",
+        "a",
+        "a",
+    ]
+
+
 _DEPTH_CAP: Final[int] = 512
 
 

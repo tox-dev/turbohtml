@@ -109,6 +109,7 @@ typedef struct th_attr_names th_attr_names;
 typedef struct {
     th_node *parent;
     th_node *before;
+    uint64_t unlinks;
 } th_cap_scan;
 
 struct xp_ns_index;
