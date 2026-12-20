@@ -1892,6 +1892,22 @@ def test_meta_refresh_rewrite_replaces_the_target_a_browser_follows() -> None:
     assert seen == ["/one?url=/two", "/one", "/three /four"]
 
 
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        pytest.param("'next", "%27next", id="single"),
+        pytest.param('"next', "%22next", id="double"),
+        pytest.param("uRl=next", "uRl%3Dnext", id="keyword"),
+        pytest.param("abc=next", "abc=next", id="ordinary"),
+        pytest.param("uri=next", "uri=next", id="uri"),
+        pytest.param("use=next", "use=next", id="use"),
+    ],
+)
+def test_unquoted_meta_refresh_rewrite(target: str, expected: str) -> None:
+    html = '<meta http-equiv="refresh" content="0;old">'
+    assert parse(_rewritten(html, lambda _url: target)).meta_refresh() == (0.0, expected)
+
+
 def test_meta_refresh_rewrite_protects_separators() -> None:
     html = '<meta http-equiv="refresh" content="0;url=&quot;next&quot;">'
     assert _rewritten(html, lambda _url: '/a"b; c') == html.replace("next", "/a%22b%3B%20c")
