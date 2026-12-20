@@ -96,6 +96,9 @@ PyObject *turbohtml_annotation_surface(PyObject *Py_UNUSED(module), PyObject *ar
         allowance = PY_SSIZE_T_MAX;                   /* GCOVR_EXCL_LINE: impractical input size */
     } else {
         allowance = text_len * 16 + 1048576;
+        if (allowance < 16777216) {
+            allowance = 16777216;
+        }
     }
     Py_ssize_t total = 0;
     for (Py_ssize_t index = 0; index < count; index++) {
@@ -136,10 +139,10 @@ PyObject *turbohtml_annotation_surface(PyObject *Py_UNUSED(module), PyObject *ar
     }
     annotation_free_spans(items, count);
     return result;
-error:                 /* GCOVR_EXCL_LINE: shared cleanup for the unreachable allocation-failure arms */
-    Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
-    annotation_free_spans(items, count); /* GCOVR_EXCL_LINE: allocation-failure path */
-    return NULL;                         /* GCOVR_EXCL_LINE: allocation-failure path */
+error:
+    Py_DECREF(result);
+    annotation_free_spans(items, count);
+    return NULL;
 }
 
 /* One tag boundary. rank holds the span's other endpoint (an open's is the end,
