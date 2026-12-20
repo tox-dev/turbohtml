@@ -43,7 +43,7 @@ enum {
 #define RX_MAX_STATES 2000000
 /* Matching steps every live NFA state once per character, and a counted repeat keeps many states live without
    lengthening the pattern. The state visits of one validate() call are therefore budgeted, as the XPath regex steps
-   are: a base, plus a share for each character matched (see rx_share). */
+   are: a base, plus a share for each document character (see rx_share). */
 #define RX_BUDGET_BASE 100000000
 #define RX_BUDGET_PER_CHAR 1000
 #define RX_CATEGORY_ALL ((UINT64_C(1) << 30) - 1)
@@ -901,7 +901,6 @@ typedef struct rpattern {
     Py_ssize_t len;
     rstate *start;
     size_t count;
-    int64_t share; /* state visits one character of a value adds to the budget, see rx_share */
     int has_extended;
     int duplicate; /* an earlier pattern of the schema has the same text and holds the compiled form */
 } rpattern;
@@ -1047,7 +1046,8 @@ static int regex_cache_add(th_schema *schema, rpattern *pattern) {
     pattern->start = start;
     pattern->has_extended = parser.has_extended;
     pattern->count = compiler.count;
-    pattern->share = rx_share(pattern);
+    const int64_t share = rx_share(pattern);
+    schema->regex_share = Py_MAX(schema->regex_share, share);
     schema->regex_states += compiler.count;
     if (compiler.count > schema->regex_max_states) {
         schema->regex_max_states = compiler.count;
@@ -1148,7 +1148,6 @@ typedef struct rscratch {
     size_t *visited;
     size_t gen;
     int64_t budget; /* state visits the call may still spend; negative once a match ran out of them */
-    int64_t credit; /* Only the largest single match allowance extends the call budget. */
 } rscratch;
 
 static rscratch *rx_scratch(th_schema *schema) {
@@ -1161,7 +1160,20 @@ static rscratch *rx_scratch(th_schema *schema) {
             return NULL;                                           /* GCOVR_EXCL_LINE */
         }
         memset(visited, 0, states * sizeof(size_t));
-        *scratch = (rscratch){lists, lists + states * 2, visited, 0, RX_BUDGET_BASE, 0};
+        int64_t chars = 0;
+        th_node *root = schema->instance_root;
+        for (th_node *node = root; node != NULL; node = schema_walk_next(root, node)) {
+            if (is_chardata(node)) {
+                chars += node->text_len;
+            } else if (node->type == TH_NODE_ELEMENT) {
+                for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+                    chars += node->attrs[index].value_len;
+                }
+            }
+        }
+        const int64_t limit = (INT64_MAX - RX_BUDGET_BASE) / schema->regex_share;
+        const int64_t budget = RX_BUDGET_BASE + Py_MIN(chars, limit) * schema->regex_share;
+        *scratch = (rscratch){lists, lists + states * 2, visited, 0, budget};
         schema->regex_scratch = scratch;
     }
     return schema->regex_scratch;
@@ -1271,11 +1283,6 @@ static int regex_full_match(th_schema *schema, const Py_UCS4 *text, Py_ssize_t t
     }
     if (scratch->budget < 0) {
         return 0; /* the call already fails, so the rest of the document is not worth matching */
-    }
-    const int64_t credit = ((int64_t)len + 1) * pattern->share;
-    if (credit > scratch->credit) {
-        scratch->budget += credit - scratch->credit;
-        scratch->credit = credit;
     }
     rlist current = {scratch->lists, 0};
     rlist next = {scratch->lists + schema->regex_max_states, 0};

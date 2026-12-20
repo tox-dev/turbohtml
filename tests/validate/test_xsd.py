@@ -6216,10 +6216,11 @@ def test_pattern_budget_is_shared_across_repeated_checks() -> None:
     schema = XMLSchema(
         f'<xs:schema {_XS}><xs:simpleType name="word"><xs:restriction base="xs:string">'
         '<xs:pattern value="(x?){1000}"/></xs:restriction></xs:simpleType>'
-        '<xs:element name="r"><xs:simpleType><xs:list itemType="word"/></xs:simpleType></xs:element></xs:schema>'
+        '<xs:simpleType name="choice"><xs:union memberTypes="word word word"/></xs:simpleType>'
+        '<xs:element name="r"><xs:simpleType><xs:list itemType="choice"/></xs:simpleType></xs:element></xs:schema>'
     )
     with pytest.raises(ValueError, match="schema patterns need more than 100000000 NFA steps"):
-        schema.is_valid(parse_xml(f"<r>{'y ' * 51_000}</r>"))
+        schema.is_valid(parse_xml(f"<r>{'y ' * 30_000}</r>"))
 
 
 _COUNTED_REPEAT_SCHEMA: Final[str] = (
@@ -6228,6 +6229,28 @@ _COUNTED_REPEAT_SCHEMA: Final[str] = (
     '<xs:pattern value="{pattern}"/></xs:restriction></xs:simpleType></xs:element>'
     "</xs:sequence></xs:complexType></xs:element></xs:schema>"
 )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "item"),
+    [
+        pytest.param('type="word"/>', "<v>{}</v>", id="text"),
+        pytest.param(
+            '><xs:complexType><xs:attribute name="a" type="word"/></xs:complexType></xs:element>',
+            '<v a="{}"/>',
+            id="attribute",
+        ),
+    ],
+)
+def test_pattern_budget_grows_with_document_text(declaration: str, item: str) -> None:
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:simpleType name="word"><xs:restriction base="xs:string">'
+        '<xs:pattern value="(x?){400}"/></xs:restriction></xs:simpleType>'
+        '<xs:element name="r"><xs:complexType><xs:sequence>'
+        f'<xs:element name="v" maxOccurs="unbounded" {declaration}'
+        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml(f"<r><!-- values -->{item.format('x' * 400) * 800}</r>"))
 
 
 @pytest.mark.parametrize("method", ["validate", "is_valid"])

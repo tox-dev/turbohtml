@@ -961,6 +961,8 @@ typedef struct th_schema {
     size_t regex_count, regex_cap, regex_distinct;
     size_t regex_states;            /* states in all compiled patterns, drawn from the one RX_MAX_STATES budget */
     size_t regex_max_states;        /* states in the largest compiled pattern, sizing the match buffers */
+    int64_t regex_share;
+    th_node *instance_root;
     struct rscratch *regex_scratch; /* match buffers of one validate() call, built on its first pattern check */
     /* the buffer one validate() call normalizes whitespace into, and the characters it holds; see dt_normalize_ws */
     Py_UCS4 *ws_buffer;
@@ -1710,6 +1712,7 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     }
     valctx ctx = {errors, tree, &local, {NULL, 0, 0}, 0, collect_errors, 0};
     th_node *root = node->type == TH_NODE_DOCUMENT ? document_root(tree) : node;
+    local.instance_root = root;
     Py_BEGIN_CRITICAL_SECTION(turbohtml_node_handle(node_obj));
     if (root == NULL) { /* GCOVR_EXCL_BR_LINE: parse_xml rejects a rootless document, so the shim never passes one */
         report(&ctx, node, "structure", "document has no root element"); /* GCOVR_EXCL_LINE */
@@ -1736,7 +1739,7 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
             PyErr_SetString(PyExc_ValueError, "RELAX NG content model too ambiguous to validate");
         } else {
             PyErr_Format(PyExc_ValueError,
-                         "schema patterns need more than %d NFA steps beyond the largest match allowance to validate "
+                         "schema patterns need more than %d NFA steps beyond the document allowance to validate "
                          "this document; lower their repeat counts",
                          RX_BUDGET_BASE);
         }
