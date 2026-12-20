@@ -1538,13 +1538,15 @@ typedef struct {
     size_t capacity;
     size_t count;
     size_t *memo_bytes;
+    size_t *memo_limit;
 } walk_map;
 
-#define XP_MEMO_BYTE_LIMIT (64 * 1024 * 1024)
+#define XP_MEMO_BYTE_LIMIT ((size_t)64 * 1024 * 1024)
+#define XP_MEMO_MAX_LIMIT ((size_t)128 * 1024 * 1024)
 
-static int memo_reserve(size_t *used, size_t bytes) {
-    if (bytes > XP_MEMO_BYTE_LIMIT - *used) {
-        PyErr_SetString(PyExc_ValueError, "XPath evaluation exceeds the 64 MiB index memory limit");
+static int memo_reserve(size_t *used, size_t limit, size_t bytes) {
+    if (bytes > limit - *used) {
+        PyErr_SetString(PyExc_ValueError, "XPath evaluation exceeds the index memory limit");
         return -1;
     }
     *used += bytes;
@@ -1573,10 +1575,11 @@ static int walk_put(walk_map *map, const struct th_node *node, uint32_t tag, str
                     Py_ssize_t count) {
     if ((map->count + 1) * 2 > map->capacity) {
         size_t capacity = map->capacity == 0 ? 64 : map->capacity * 2;
-        if (memo_reserve(map->memo_bytes, (capacity - map->capacity) * sizeof(walk_entry)) < 0) {
+        if (memo_reserve(map->memo_bytes, *map->memo_limit, (capacity - map->capacity) * sizeof(walk_entry)) < 0) {
             return -1;
         }
-        walk_map grown = {PyMem_Calloc(capacity, sizeof(walk_entry)), capacity, map->count, map->memo_bytes};
+        walk_map grown = {PyMem_Calloc(capacity, sizeof(walk_entry)), capacity, map->count, map->memo_bytes,
+                          map->memo_limit};
         if (grown.entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;               /* GCOVR_EXCL_LINE */
         }
@@ -1670,6 +1673,7 @@ struct xp_caches {
     xp_lang_memo *langs;
     walk_map walks;
     size_t memo_bytes;
+    size_t memo_limit;
     xp_index *index;
     int counted_descendants;
 };
@@ -1679,6 +1683,8 @@ static xp_caches *caches_get(xp_caches **caches) {
         *caches = PyMem_Calloc(1, sizeof(xp_caches));
         if (*caches != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             (*caches)->walks.memo_bytes = &(*caches)->memo_bytes;
+            (*caches)->walks.memo_limit = &(*caches)->memo_limit;
+            (*caches)->memo_limit = XP_MEMO_BYTE_LIMIT;
         }
     }
     return *caches;
@@ -4751,6 +4757,11 @@ static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, wal
         return -1;        /* GCOVR_EXCL_LINE */
     }
     plan->prog = prog;
+    size_t nodes = th_tree_node_count(ctx->tree);
+    size_t limit = nodes >= XP_MEMO_MAX_LIMIT / 128 ? XP_MEMO_MAX_LIMIT : nodes * 128;
+    if (limit > caches->memo_limit) {
+        caches->memo_limit = limit;
+    }
     plan->step = step;
     plan->ctx = ctx;
     plan->walks = &caches->walks;
@@ -4866,7 +4877,8 @@ static int steps_for(xp_index *index, walk_plan *plan, int32_t step_index, xp_st
     }
     /* GCOVR_EXCL_BR_STOP */
     size_t bytes = (size_t)index->size * sizeof(Py_ssize_t) * 2 + sizeof(Py_ssize_t) + sizeof(xp_steps);
-    if (memo_reserve(&(*plan->ctx->caches)->memo_bytes, bytes) < 0) {
+    xp_caches *caches = *plan->ctx->caches;
+    if (memo_reserve(&caches->memo_bytes, caches->memo_limit, bytes) < 0) {
         return -1;
     }
     xp_steps *steps = PyMem_Calloc(1, sizeof(xp_steps));

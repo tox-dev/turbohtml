@@ -164,6 +164,11 @@ def test_xpath_index_memory_limit_from_positional_steps() -> None:
         document.xpath(expression)
 
 
+def test_xpath_index_memory_allows_large_simple_query() -> None:
+    document = parse("<p><a></a></p>" * 700000)
+    assert len(node_list(document.xpath("//p[preceding::a or following::b]"))) == 699999
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
