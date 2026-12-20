@@ -151,11 +151,25 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
 
 
 @pytest.mark.parametrize("repetitions", [1000, 2000])
-def test_xpath_index_memory_limit(repetitions: int) -> None:
+def test_xpath_index_memory_reuses_identical_steps(repetitions: int) -> None:
     document = parse("<p>" * 5000)
     expression = f"//p[{' or '.join(['preceding::q'] * repetitions)}]"
-    with pytest.raises(ValueError, match="index memory limit"):
-        document.xpath(expression)
+    assert document.xpath(expression) == []
+
+
+def test_xpath_index_memory_keeps_distinct_steps_separate() -> None:
+    document = parse_xml("<r><q/><p/><q/></r>")
+    assert tags(document.xpath("//p[preceding::r or preceding::q]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::r or following::q]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::longer or preceding::q]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::* or preceding::q]")) == ["p"]
+    assert tags(document.xpath("//p[ancestor::r or preceding::q]")) == ["p"]
+
+
+def test_xpath_index_memory_distinct_names_do_not_share_results() -> None:
+    document = parse_xml("<r><q/><p/></r>")
+    expression = f"//p[{' or '.join(f'preceding::n{index}' for index in range(1000))} or preceding::q]"
+    assert tags(document.xpath(expression)) == ["p"]
 
 
 def test_xpath_index_memory_limit_from_positional_steps() -> None:
