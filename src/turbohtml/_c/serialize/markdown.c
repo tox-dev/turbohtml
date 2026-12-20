@@ -3654,6 +3654,8 @@ static inline void md_block_child(md_ctx *ctx, th_node *child, int *in_run) {
     md_render_inline(ctx, child);
 }
 
+static Py_UCS4 md_previous_list_marker(md_ctx *ctx);
+
 /* Run the per-tag converter hook for an element: its children render into a
    standalone Markdown string for the converter to wrap. They render on the live ctx
    with a swapped-in buffer and a reset layout state, so the inner content carries
@@ -3722,6 +3724,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .code_span_count = ctx->code_span_count,
         .converting = ctx->converting,
     };
+    ctx->list_end_marker = md_previous_list_marker(ctx);
     ctx->code_span_base = ctx->code_span_count;
     ctx->out = (sbuf){0};
     ctx->prefix = (sbuf){0};
@@ -3743,7 +3746,6 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->g_italic = 0;
     ctx->inline_only = 0;
     ctx->deep_block_span = 0; /* it counts the markers above marker_base, and a run closing in here must not clear it */
-    ctx->list_end_marker = 0;
     ctx->list_end = 0;
     ctx->list_end_prefix = 0;
     ctx->list_over = 0;
@@ -3842,7 +3844,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         end--;
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
-    Py_UCS4 list_marker = end == ctx->list_end ? ctx->list_end_marker : 0;
+    Py_UCS4 list_marker = end > 0 && end == ctx->list_end ? ctx->list_end_marker : 0;
     PyObject *content = NULL;
     if (!(ctx->out.failed | ctx->prefix.failed)) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         content = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, data, end);
@@ -4278,6 +4280,13 @@ static int md_blank_since(md_ctx *ctx, Py_ssize_t offset) {
     return 1;
 }
 
+static Py_UCS4 md_previous_list_marker(md_ctx *ctx) {
+    if (ctx->list_end_marker != 0 && ctx->list_end_prefix == ctx->prefix.len && md_blank_since(ctx, ctx->list_end)) {
+        return ctx->list_end_marker;
+    }
+    return 0;
+}
+
 static int md_list_ordered(md_ctx *ctx, th_node *node) {
     int ordered = node->atom == TH_TAG_OL;
     if (ctx->opt->google_doc) {
@@ -4371,12 +4380,11 @@ static void md_enter_list(md_ctx *ctx, th_node *node) {
     /* CommonMark keeps items with the same bullet or ordered delimiter in one list,
        blank line or not, so a list that follows one of its own kind with nothing in
        between switches its marker to stay a separate list */
-    if (ctx->list_end_marker != 0 && ctx->list_end_prefix == ctx->prefix.len && md_blank_since(ctx, ctx->list_end)) {
-        if (ordered && ctx->list_end_marker == '.') {
-            state.delimiter = ')';
-        } else if (!ordered && ctx->list_end_marker == state.bullet) {
-            state.bullet = state.bullet == '-' ? '*' : '-';
-        }
+    Py_UCS4 previous = md_previous_list_marker(ctx);
+    if (ordered && previous == '.') {
+        state.delimiter = ')';
+    } else if (!ordered && previous == state.bullet) {
+        state.bullet = state.bullet == '-' ? '*' : '-';
     }
     md_frame *frame = md_push(ctx, node, MD_WALK_LIST, MD_LEAVE_LIST);
     if (frame == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
