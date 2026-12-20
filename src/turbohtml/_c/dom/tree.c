@@ -4760,7 +4760,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
                 }
                 if (!in_scope) {
                     /* the form stays open with its pointer cleared, so a later <form> nests inside it */
-                    if (node != NULL) {
+                    if (node != NULL && node != tree->document) {
                         tree->reparse_hazard = 1;
                     }
                     return TH_DRAIN_NEXT; /* parse error, ignored */

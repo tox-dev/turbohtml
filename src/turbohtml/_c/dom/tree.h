@@ -601,7 +601,7 @@ th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, c
                                 int declarative_shadow);
 
 static inline int th_context_in_form(const th_node *context) {
-    for (const th_node *node = context; node != NULL; node = node->parent) {
+    for (const th_node *node = context; node != NULL && node->type == TH_NODE_ELEMENT; node = node->parent) {
         if (node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM) {
             return 1;
         }
