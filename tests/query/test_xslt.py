@@ -10010,25 +10010,23 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
 
 def test_copy_output_namespace_lookup_scales_with_depth(work_steps: WorkSteps) -> None:
     sheet = Transform(
-        parse_xml(
-            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}" xmlns:p0="urn:x">'
-            '<xsl:template match="/"><xsl:apply-templates select="r/section"/></xsl:template>'
-            '<xsl:template match="section"><div><xsl:apply-templates select="section"/>'
-            '<xsl:if test="not(section)"><xsl:copy-of select="/r/item"/></xsl:if>'
-            "</div></xsl:template></xsl:stylesheet>"
+        _sheet(
+            '<xsl:template match="/"><xsl:call-template name="nest">'
+            '<xsl:with-param name="n" select="80"/></xsl:call-template></xsl:template>'
+            '<xsl:template name="nest"><xsl:param name="n"/><div><xsl:attribute name="a">v</xsl:attribute>'
+            '<xsl:choose><xsl:when test="$n &gt; 0"><xsl:call-template name="nest">'
+            '<xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:when>'
+            '<xsl:otherwise><xsl:copy-of select="/r/item"/></xsl:otherwise></xsl:choose>'
+            "</div></xsl:template>",
+            method="xml",
         )
     )
-
     flat = Transform(
-        parse_xml(
-            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}" xmlns:p0="urn:x">'
-            '<xsl:template match="/"><div><xsl:copy-of select="r/item"/></div>'
-            "</xsl:template></xsl:stylesheet>"
-        )
+        _sheet('<xsl:template match="/"><div><xsl:copy-of select="/r/item"/></div></xsl:template>', method="xml")
     )
     declarations = " ".join(f'xmlns:p{index}="urn:x"' for index in range(40))
-    leaves = '<item p0:x="y"/>' * 160
-    source = parse_xml(f"<r {declarations}>{'<section>' * 160}{'</section>' * 160}{leaves}</r>")
+    attributes = " ".join(f'p{index}:x{index}="y"' for index in range(40))
+    source = parse_xml(f"<r {declarations}>{f'<item {attributes}/>' * 100}</r>")
     work_steps.assert_within(partial(sheet, source), partial(flat, source), factor=2)
 
 
