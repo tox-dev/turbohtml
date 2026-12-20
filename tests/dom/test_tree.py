@@ -2047,6 +2047,15 @@ def _formatting_hash_id(value: str) -> int:
     return result | 1
 
 
+def test_formatting_rekey_preserves_entries_before_marker() -> None:
+    candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
+    colliding = list(itertools.islice((value for value in candidates if _formatting_hash_id(value) % 4096 < 32), 1_000))
+    outer = "".join(f"<b id=o{index}>" for index in range(8)) + "<i>" * 3
+    source = f"<p>{outer}<object>{''.join(f'<b id={value}>' for value in colliding)}</object><i></p>x"
+    tail = parse(source).html.split("</p>")[-1]
+    assert tail.count("<i>") == 3
+
+
 def test_formatting_rekey_keeps_structure_when_clone_loses_attributes() -> None:
     target = ((14695981039346656037 ^ 41) | 1) & 255
     candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
