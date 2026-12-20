@@ -616,7 +616,15 @@ def test_relaxng_resources_keep_source_until_text_is_copied(tmp_path: Path, file
 
 
 def test_relaxng_resources_limit_repeated_unicode_base_joins(tmp_path: Path) -> None:
-    groups = "".join(f'<group xml:base="{index}">' for index in range(40))
-    schema = f'<group {_NS} xml:base="http://{"中" * 8000}/">{groups}{_EXTERNAL_REF}{"</group>" * 40}</group>'
+    target = tmp_path / "child.rng"
+    target.write_text(_ELEMENT, encoding="utf-8")
+    groups = "".join(f'<group xml:base="{index}">' for index in range(100))
+    schema = (
+        f'<group {_NS} xml:base="http://{"中" * 8000}/">{groups}'
+        f'<externalRef href="{target.as_uri()}"/>{"</group>" * 100}</group>'
+    )
+    base_url = str(tmp_path / "main.rng")
     with pytest.raises(ValueError, match="xml:base normalization limit exceeded"):
-        RelaxNG(schema, base_url=str(tmp_path / "main.rng"))
+        RelaxNG(schema, base_url=base_url)
+    larger = RelaxNG(f"<!--{'a' * 10_000}-->{schema}", base_url=base_url)
+    assert larger.is_valid(parse_xml("<foo/>"))

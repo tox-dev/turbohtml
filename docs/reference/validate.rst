@@ -77,6 +77,9 @@ form a loop, when one schema follows more than 1,024 references or reads more th
 ``include`` overrides a ``start`` or ``define`` the included grammar does not have. A file that cannot be read raises
 :class:`OSError`.
 
+Each join with a non-ASCII base URI counts the length of that URI against a shared normalization budget. Compilation
+raises :class:`ValueError` after 262,144 characters plus 32 per character in the schema and the files read so far.
+
 Compiling an XSD schema raises :class:`ValueError` for a reference that does not resolve -- an ``xs:element``,
 ``xs:group``, ``xs:attribute``, or ``xs:attributeGroup`` ``ref``, an element or attribute ``type``, an extension or
 restriction ``base``, or an ``xs:list`` ``itemType`` or ``xs:union`` ``memberTypes`` name whose QName names no built-in
