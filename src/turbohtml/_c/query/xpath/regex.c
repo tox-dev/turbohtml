@@ -2048,7 +2048,7 @@ static int xr_overgrown(void) {
 }
 
 int xr_charge_growth(xr_cache *cache, Py_ssize_t length, Py_ssize_t copies) {
-    if (length > (XR_MAX_GROWTH - cache->grown) / copies) {
+    if (length > (XR_MAX_GROWTH - cache->grown - cache->held) / copies) {
         return xr_overgrown();
     }
     cache->grown += length * copies;
@@ -2056,7 +2056,7 @@ int xr_charge_growth(xr_cache *cache, Py_ssize_t length, Py_ssize_t copies) {
 }
 
 int xr_charge_held(xr_cache *cache, Py_ssize_t length) {
-    if (length > XR_MAX_GROWTH - cache->held) {
+    if (length > XR_MAX_GROWTH - cache->grown - cache->held) {
         return xr_overgrown();
     }
     cache->held += length;
@@ -2340,7 +2340,7 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
     }
     xr_template template = {0};
     template.error = error;
-    xr_buffer buffer = {.limit = text_len + XR_MAX_GROWTH - cache->grown};
+    xr_buffer buffer = {.limit = text_len + XR_MAX_GROWTH - cache->grown - cache->held};
     int rc = xr_template_parse(&template, program, replacement, replacement_len, xpath_syntax);
     Py_ssize_t last = 0;
     Py_ssize_t pos = 0;

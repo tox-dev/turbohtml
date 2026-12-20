@@ -2461,6 +2461,7 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
     Py_ssize_t held = 0;
     int condition = func_is(fn, "not") || func_is(fn, "boolean"); /* the argument is only read by to_boolean() */
     for (int32_t arg_node = fn->first; arg_node >= 0; arg_node = prog->nodes[arg_node].next) {
+        Py_ssize_t grown_before = held_cache == NULL ? 0 : held_cache->grown;
         int arg_rc = condition ? eval_held(prog, arg_node, ctx, &args[filled], 1)
                                : eval_held(prog, arg_node, ctx, &args[filled], 0);
         if (arg_rc < 0) {
@@ -2480,12 +2481,18 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         Py_ssize_t footprint = args[filled].kind == XP_NODESET
                                    ? args[filled].nodes.len * (Py_ssize_t)(sizeof(xp_item) / sizeof(Py_UCS4))
                                    : (args[filled].kind == XP_STRING ? args[filled].string_len : 0);
-        if (filled > 0 && footprint > 0) {
+        if (footprint > 0) {
             if (held_cache == NULL) {
                 held_cache = xp_regex_cache(ctx);
             }
+            /* GCOVR_EXCL_BR_START: cache allocation failure */
+            Py_ssize_t charged = held_cache == NULL ? footprint : footprint - (held_cache->grown - grown_before);
+            /* GCOVR_EXCL_BR_STOP */
+            if (charged < 0) {
+                charged = 0;
+            }
             if (held_cache == NULL || /* GCOVR_EXCL_BR_LINE: allocation failure */
-                xr_charge_held(held_cache, footprint) < 0) {
+                xr_charge_held(held_cache, charged) < 0) {
                 xp_result_free(&args[filled]);
                 xp_live_leave(ctx, &frame);
                 xp_gather_restore(ctx, gather_mark);
@@ -2500,7 +2507,7 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
                 }
                 return -1;
             }
-            held += footprint;
+            held += charged;
         }
         filled++;
         if (ctx->live != NULL) {

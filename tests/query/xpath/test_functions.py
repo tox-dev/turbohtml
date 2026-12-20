@@ -2701,6 +2701,7 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     [
         pytest.param("<p>" * 4000, "//*", 1100, id="nodes"),
         pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="string"),
+        pytest.param("<div>" * 500 + "x" * 5200, "str:concat(//div)", 8, id="gathered-string"),
     ],
 )
 def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: str, count: int) -> None:
@@ -2712,11 +2713,11 @@ def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: 
 def test_xpath_concat_many_short_arguments() -> None:
     argument = "'x'"
     expression = f"concat({','.join([argument] * 15000)})"
-    assert len(turbohtml.parse("").xpath(expression)) == 15000
+    assert turbohtml.parse("").xpath(expression) == "x" * 15000
 
 
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
-    assert parse_xml("<r/>").xpath("matches($text, 'a')", text="a" * 22_000_000) is True
+    assert parse_xml("<r/>").xpath("matches($text, 'a') and matches($text, 'a')", text="a" * 11_000_000) is True
 
 
 def test_regex_backreference_search_grows_linearly(work_steps: WorkSteps) -> None:
@@ -2981,6 +2982,13 @@ def test_concat_counts_copied_padding_against_growth_allowance() -> None:
         parse_xml("<r/>").xpath(expression)
 
 
+def test_held_function_arguments_share_growth_allowance() -> None:
+    with pytest.raises(ValueError, match=_GROWTH_REFUSED):
+        parse_xml(f"<r>{'a' * 5_000_000}{'<p/>' * 121}</r>").xpath(
+            "starts-with(string(/), string-join(//p, str:padding(100000, 'a')))"
+        )
+
+
 @pytest.mark.parametrize(
     "expression",
     [
@@ -2989,7 +2997,7 @@ def test_concat_counts_copied_padding_against_growth_allowance() -> None:
     ],
 )
 def test_replace_growth_at_the_allowance_is_allowed(expression: str) -> None:
-    assert parse_xml("<r/>").xpath(expression, text="a" * 4_096, replacement="b" * 4_097) == 16_781_312
+    assert parse_xml("<r/>").xpath(expression, text="a" * 4_096, replacement="b" * 4_095) == 16_773_120
 
 
 @pytest.mark.parametrize(
@@ -3013,14 +3021,14 @@ def test_replace_refuses_the_text_between_matches_once_the_allowance_is_spent() 
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
-        pytest.param("string-length(replace($text, 'a', 'b'))", 16_777_217.0, id="regex-same-length"),
-        pytest.param("string-length(str:replace($text, 'a', 'b'))", 16_777_217.0, id="literal-same-length"),
-        pytest.param("string-length(re:replace($text, 'a', 'g', 'b'))", 16_777_217.0, id="exslt-regex-same-length"),
-        pytest.param("string-length(replace($text, 'aa', 'b'))", 8_388_609.0, id="regex-shorter"),
+        pytest.param("string-length(replace($text, 'a', 'b'))", 8_000_000.0, id="regex-same-length"),
+        pytest.param("string-length(str:replace($text, 'a', 'b'))", 8_000_000.0, id="literal-same-length"),
+        pytest.param("string-length(re:replace($text, 'a', 'g', 'b'))", 8_000_000.0, id="exslt-regex-same-length"),
+        pytest.param("string-length(replace($text, 'aa', 'b'))", 4_000_000.0, id="regex-shorter"),
     ],
 )
-def test_replace_that_does_not_lengthen_its_input_is_not_limited(expression: str, expected: float) -> None:
-    assert parse_xml("<r/>").xpath(expression, text="a" * 16_777_217) == expected
+def test_replace_without_growth_accepts_long_inputs_within_allowance(expression: str, expected: float) -> None:
+    assert parse_xml("<r/>").xpath(expression, text="a" * 8_000_000) == expected
 
 
 @pytest.mark.parametrize(
