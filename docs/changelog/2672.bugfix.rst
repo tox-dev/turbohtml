@@ -1,2 +1,2 @@
-An XPath predicate that edits the tree during a shared ``preceding`` walk now raises ``RuntimeError`` instead of
-crashing.
+A shared XPath ``preceding`` walk now raises :exc:`RuntimeError` if a predicate edits the tree, even when the edit
+only appends an element elsewhere. Removing a later context could previously crash the interpreter.

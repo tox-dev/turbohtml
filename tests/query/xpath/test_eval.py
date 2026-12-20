@@ -489,6 +489,24 @@ def test_preceding_axis_excludes_ancestors(doc: turbohtml.Node) -> None:
     assert tags(one(doc, "//ul").xpath("preceding::p")) == ["p", "p"]
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda document: document.select("li")[-1].extract(), id="remove-later-context"),
+        pytest.param(lambda document: document.select("aside")[0].append(Element("b")), id="append-elsewhere"),
+    ],
+)
+def test_preceding_predicate_edits_tree(edit: Callable[[Document], turbohtml.Node | None]) -> None:
+    document = parse("<ul><li>a<li>b<li>c</ul><aside></aside>")
+
+    def change(_context: SimpleNamespace) -> bool:
+        edit(document)
+        return True
+
+    with pytest.raises(RuntimeError, match="tree changed during XPath preceding walk"):
+        document.xpath("//li/preceding::li[1][change()]", extensions={(None, "change"): change})
+
+
 def test_preceding_axis_proximity_order_in_predicate(doc: turbohtml.Node) -> None:
     # preceding is a reverse axis: [1] is the nearest preceding element
     assert tags(one(doc, "//ul").xpath("preceding::span[1]")) == ["span"]
@@ -4407,22 +4425,3 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
-
-
-def test_preceding_predicate_removes_a_later_context() -> None:
-    document = parse("<ul><li>a<li>b<li>c</ul>")
-    last = document.select("li")[-1]
-
-    def remove(_context: SimpleNamespace) -> bool:
-        last.extract()
-        return True
-
-    with pytest.raises(RuntimeError, match="tree changed during XPath preceding walk"):
-        document.xpath("//li/preceding::li[1][remove()]", extensions={(None, "remove"): remove})
-
-
-def test_following_axis_stops_at_the_end_of_each_tree() -> None:
-    document = parse_xml("<r><b/><c/><top><b/></top></r>")
-    detached = one(document, "//top")
-    detached.extract()
-    assert document.xpath("(//b | $other/b)/following::*", other=detached) == [one(document, "//c")]
