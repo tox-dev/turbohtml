@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import copy
 from functools import partial
+from time import process_time
 from typing import TYPE_CHECKING, Final
 
 import pytest
 
 from turbohtml import Document, Element, Range, parse, parse_xml
-from turbohtml.clean import sanitize_node, sanitize_report
+from turbohtml.clean import sanitize, sanitize_node, sanitize_report
+from turbohtml.migration.bleach import clean as bleach_clean
 from turbohtml.transform import Transform
 
 if TYPE_CHECKING:
@@ -39,6 +41,31 @@ def test_sanitizing_reopened_attributes_stays_linear(work_steps: WorkSteps) -> N
     work_steps.assert_linear(
         lambda count: partial(sanitize_report, (f"<b {attributes}>" * 16) + "<p>1" * count), (500, 2_000)
     )
+
+
+@pytest.mark.parametrize("cleaner", [sanitize, bleach_clean])
+def test_sanitizing_long_shared_href_bounds_cpu(cleaner: Callable[[str], str]) -> None:
+    prefix = (
+        f"<select>{'<selectedcontent></selectedcontent>' * 16}<option><p>"
+        f'<a href="http://example.com/?q={"A" * 48_000}&page=2">'
+    )
+    started = process_time()
+    control = cleaner(f'{prefix}</a><a href="/">{"<p>x" * 1_000}')
+    control_cpu = process_time() - started
+    started = process_time()
+    attack = cleaner(f"{prefix}{'<p>x' * 1_000}")
+    attack_cpu = process_time() - started
+    assert attack.count(">x<") == control.count(">x<") == 17_000
+    assert "http://example.com" in attack
+    assert attack_cpu <= control_cpu * 10 + 0.2
+
+
+def test_sanitize_node_drops_over_budget_reopened_attributes() -> None:
+    page = parse(f'<p><a href="https://example.org/{"A" * 48_000}">{"<p>x" * 100}')
+    assert len(page.find_all("a")) == 101
+    sanitized = sanitize_node(page)
+    assert 0 < sum("href" in anchor.attrs for anchor in sanitized.find_all("a")) < 101
+    assert sum("href" in anchor.attrs for anchor in page.find_all("a")) == 101
 
 
 def _found(root: Node, tag: str) -> Element:

@@ -1,1 +1,2 @@
-Bound sanitizer work on reopened elements with shared attributes.
+Bound sanitizer work on shared attributes. ``sanitize_node()`` drops them from reopened copies after the allowance is
+spent.
