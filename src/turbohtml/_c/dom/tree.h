@@ -1128,6 +1128,7 @@ typedef struct {
     Py_ssize_t content; /* just past the start tag */
     Py_ssize_t end;     /* the closing end tag's '<', or -1 when no end tag closed it */
     int stable;
+    int frameset_ok;
     int cut;
     /* the html element, and the body when open, with their attribute counts at the start tag: a later start tag that
        adds attributes to either leaves the minified markup before a cut carrying them too early */
@@ -1151,7 +1152,6 @@ typedef struct {
     Py_ssize_t html_attrs;
     th_node *body;
     Py_ssize_t body_attrs;
-    int frameset_ok;
     int mode;
     Py_ssize_t frameset_span; /* the first span whose content cleared frameset-ok, -1 for none */
     int has_frameset;

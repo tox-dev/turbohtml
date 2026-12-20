@@ -5579,6 +5579,7 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
     span->end = -1;
     span->stable = 0;
     span->cut = 0;
+    span->frameset_ok = tree->frameset_ok;
     span->html = tree->open[0];
     span->html_attrs = span->html->attr_count;
     span->body = tree->open[1]->atom == TH_TAG_BODY ? tree->open[1] : NULL;
@@ -5590,7 +5591,6 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
         track->afe_len = tree->afe_len;
         track->afe_last = tree->afe_len > 0 ? tree->afe[tree->afe_len - 1] : NULL;
         track->form = tree->form;
-        track->frameset_ok = tree->frameset_ok;
         track->html_attrs = span->html_attrs;
         track->body = span->body;
         track->body_attrs = span->body_attrs;
@@ -5606,7 +5606,7 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
    matters to a later <frameset>. Every comparison is evaluated, so the result does not depend on which one fails. */
 static void noscript_closed(th_tree *tree, th_insert *dc, th_noscript_track *track, Py_ssize_t end) {
     th_noscript_span *span = &track->spans[track->open];
-    if (track->frameset_ok && !tree->frameset_ok) {
+    if (span->frameset_ok && !tree->frameset_ok) {
         track->frameset_span = track->open;
     }
     track->open = -1;

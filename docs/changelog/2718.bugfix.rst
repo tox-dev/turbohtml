@@ -1,1 +1,1 @@
-``minify()`` keeps an explicit ``<body>`` when dropping it would let a later frameset replace the page.
+``minify()`` emits a ``<body>`` when dropping it would let a later frameset replace the page.
