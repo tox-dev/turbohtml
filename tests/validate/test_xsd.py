@@ -1857,6 +1857,60 @@ def _repeated_schema(model: str) -> str:
     return f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element></xs:schema>'
 
 
+@pytest.mark.parametrize(
+    ("minimum", "document"),
+    [pytest.param("0", "<r/>", id="nullable"), pytest.param("1", f"<r>{'<x/>' * 20}</r>", id="required")],
+)
+def test_nested_repeats_scale_linearly(work_steps: WorkSteps, minimum: str, document: str) -> None:
+    def build(depth: int) -> Callable[[], bool]:
+        opening = '<xs:sequence maxOccurs="unbounded">'
+        model = f'{opening * depth}<xs:element name="x" minOccurs="{minimum}"/>{"</xs:sequence>" * depth}'
+        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml(document))
+
+    work_steps.assert_linear(build, (5, 15))
+    assert build(20)()
+
+
+def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence minOccurs="1000" maxOccurs="1000"><xs:element name="x" minOccurs="0"/></xs:sequence>'
+        )
+    )
+
+    def build(count: int) -> Callable[[], bool]:
+        return partial(schema.is_valid, parse_xml(f"<r>{'<x/>' * count}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+    assert build(1000)()
+    assert not build(1001)()
+
+
+def test_occurrence_minimum_above_maximum_matches_nothing() -> None:
+    schema = XMLSchema(
+        _repeated_schema('<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>')
+    )
+    assert not schema.is_valid(parse_xml("<r><x/></r>"))
+
+
+@pytest.mark.parametrize("maximum", [pytest.param("100", id="bounded"), pytest.param("unbounded", id="unbounded")])
+def test_nullable_repeat_preserves_strict_wildcard(maximum: str) -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            f'<xs:choice maxOccurs="{maximum}"><xs:any minOccurs="0" processContents="skip"/>'
+            '<xs:any processContents="strict"/></xs:choice>'
+        )
+    )
+    assert not schema.is_valid(parse_xml("<r><x/><y/></r>"))
+
+
+def test_nested_ambiguous_repeats_exhaust_document_budget() -> None:
+    opening = '<xs:sequence minOccurs="3" maxOccurs="3">'
+    schema = XMLSchema(_repeated_schema(f'{opening * 7}<xs:element name="x" maxOccurs="2"/>{"</xs:sequence>" * 7}'))
+    with pytest.raises(ValueError, match="XML Schema content model too ambiguous"):
+        schema.is_valid(parse_xml(f"<r>{'<x/>' * 3300}</r>"))
+
+
 @pytest.mark.parametrize("model", _REPEATED_MODELS)
 def test_repeated_particle_peak_memory_is_linear(model: str, peak_bytes: PeakBytes) -> None:
     # the position sets of every repetition are reused, so the peak must not grow with the number of children
@@ -6304,32 +6358,3 @@ def test_xsd_type_prefixes_below_many_attributes_validate_linearly(work_steps: W
         return partial(schema.validate, parse_xml(f"<r>{item * count}</r>"))
 
     work_steps.assert_linear(build, (70, 280))
-
-
-@pytest.mark.parametrize(
-    ("minimum", "document"),
-    [pytest.param("0", "<r/>", id="nullable"), pytest.param("1", f"<r>{'<x/>' * 20}</r>", id="required")],
-)
-def test_nested_repeats_scale_linearly(work_steps: WorkSteps, minimum: str, document: str) -> None:
-    def build(depth: int) -> Callable[[], bool]:
-        opening = '<xs:sequence maxOccurs="unbounded">'
-        model = f'{opening * depth}<xs:element name="x" minOccurs="{minimum}"/>{"</xs:sequence>" * depth}'
-        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml(document))
-
-    work_steps.assert_linear(build, (5, 15))
-    assert build(20)()
-
-
-def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
-    schema = XMLSchema(
-        _repeated_schema(
-            '<xs:sequence minOccurs="1000" maxOccurs="1000"><xs:element name="x" minOccurs="0"/></xs:sequence>'
-        )
-    )
-
-    def build(count: int) -> Callable[[], bool]:
-        return partial(schema.is_valid, parse_xml(f"<r>{'<x/>' * count}</r>"))
-
-    work_steps.assert_linear(build, (250, 1000))
-    assert build(1000)()
-    assert not build(1001)()

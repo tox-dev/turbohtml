@@ -972,6 +972,7 @@ typedef struct th_schema {
     struct posset_spare *posset_spares;
     Py_ssize_t posset_size;
     /* the xs:any particle that consumed each child of the complex element a validate() call matches */
+    int64_t xsd_steps;
     th_node **wild_claims;
     size_t wild_claim_cap;
     /* the resolved names of the children of the complex element a validate() call matches, by position */

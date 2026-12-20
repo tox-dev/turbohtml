@@ -653,6 +653,11 @@ static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle
 static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
                            posset *out) {
     posset_clear(out);
+    if (schema->xsd_steps < in->count) {
+        schema->xsd_steps = -1;
+        return;
+    }
+    schema->xsd_steps -= in->count;
     if (schema_stack_low(schema)) {
         return;
     }
@@ -2624,6 +2629,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *ctype,
         return;
     }
 
+    schema->xsd_steps += (int64_t)nchildren * 512;
     th_node **claims = xsd_wild_claims(schema, (size_t)nchildren + 1);
     if (claims == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return;           /* GCOVR_EXCL_LINE */
@@ -2690,6 +2696,9 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *ctype,
 /* The next queued child that a declaration types, with that declaration in *decl, or NULL once the element's
    children are done. A child the content model does not name has no type to validate against and is passed over. */
 static th_node *xsd_frame_next(valctx *ctx, xsd_frame *frame, th_node **decl) {
+    if (ctx->schema->xsd_steps < 0) {
+        return NULL;
+    }
     while (frame->next < frame->nchildren) {
         const Py_ssize_t position = frame->next++;
         th_node *child = frame->children[position];
@@ -3574,7 +3583,12 @@ static void xsd_validate_root(valctx *ctx, th_node *root) {
         report(ctx, root, "structure", "document root is in the wrong namespace");
         return;
     }
+    schema->xsd_steps = 1000000;
     xsd_validate_tree(ctx, root, decl, 0);
+    if (schema->xsd_steps < 0) {
+        ctx->failed = 1;
+        PyErr_SetString(PyExc_ValueError, "XML Schema content model too ambiguous to validate");
+    }
 }
 
 #endif /* TURBOHTML_VALIDATE_XSD_H */
