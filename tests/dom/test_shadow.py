@@ -794,6 +794,22 @@ def test_nested_fallback_slots_do_not_rebuild_index_per_paragraph(work_steps: Wo
     work_steps.assert_linear(read_each_paragraph, (800, 3200))
 
 
+def test_aligned_named_slots_stay_linear(work_steps: WorkSteps) -> None:
+    def read_text(node: Node) -> str:
+        if isinstance(node, Text):
+            return node.data
+        return "".join(read_text(child) for child in node.flattened_children)
+
+    def read_page(size: int) -> Callable[[], str]:
+        filler = "<object><p>" + "".join(f"<b a{index}>" for index in range(16)) + "<p>x" * (size // 8) + "</object>"
+        slots = "<p><slot name=q>" + "<p><slot>" * 63
+        source = "<div><template shadowrootmode=open>" + filler + slots * (size // 2 // len(slots))
+        document = parse(source + "</template>x</div>")
+        return lambda: read_text(document)
+
+    work_steps.assert_linear(read_page, (12_000, 48_000))
+
+
 def test_nested_fallback_slot_reads_track_edits() -> None:
     host = Element("div")
     child = Element("span", {"slot": "unused"})
