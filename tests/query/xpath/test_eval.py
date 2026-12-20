@@ -141,18 +141,35 @@ def test_absolute_path_in_a_parsed_fragment_starts_at_the_fragment() -> None:
     assert tags(bold.xpath("/p")) == ["p"]
 
 
-@pytest.mark.parametrize("expression", ["//keyword = //body//*", "//body//* = //keyword"])
-def test_node_set_equality_does_not_retain_nested_text_copies(expression: str) -> None:
+def test_node_set_equality_does_not_retain_nested_text_copies() -> None:
     tracing = pytest.importorskip("tracemalloc")
     document = parse_xml(f"<root>{'<keyword>X</keyword>' * 16}{'<body>' * 300}{'Y' * 100000}{'</body>' * 300}</root>")
     tracing.start()
     try:
         with pytest.raises(ValueError, match="repeat more than"):
-            document.xpath(expression)
+            document.xpath("//keyword = //body//*")
         peak = tracing.get_traced_memory()[1]
     finally:
         tracing.stop()
     assert peak < 50 << 20
+
+
+def test_node_set_equality_streams_left_values() -> None:
+    document = parse_xml(f"<root>{'<keyword>X</keyword>' * 16}{'<body>' * 300}{'Y' * 100000}{'</body>' * 300}</root>")
+    assert document.xpath("//body//* = //keyword") is False
+
+
+def test_node_set_equality_accepts_flat_text_and_early_match() -> None:
+    sections = "".join(
+        f"<sec><div><p>paragraph {index} {'lorem ipsum dolor ' * 3}</p></div></sec>" for index in range(20_000)
+    )
+    keyword = f"<keyword>paragraph 1 {'lorem ipsum dolor ' * 3}</keyword>"
+    document = parse_xml(f"<root>{keyword * 16}{sections}</root>")
+    assert document.xpath("//keyword = //*") is True
+    assert document.xpath("//keyword = //sec//p") is True
+    document = parse_xml(f"<root>{'<keyword>absent</keyword>' * 16}{sections}</root>")
+    assert document.xpath("//keyword = //sec//*") is False
+    assert document.xpath("//sec//* = //keyword") is False
 
 
 def test_large_disjoint_node_sets_compare_unequal() -> None:

@@ -5486,9 +5486,6 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
         *result = 1;
         return 0;
     }
-    if (xp_charge_repeated_set(ctx, left) < 0 || xp_charge_repeated_set(ctx, right) < 0) {
-        return -1;
-    }
     PyObject *first = comparison_string(tree, left->items[0]);
     if (first == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE: allocation failure */
@@ -5507,6 +5504,12 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
         return -1;                            /* GCOVR_EXCL_LINE */
     }
     int rc = 0;
+    size_t source = (size_t)tree->length;
+    size_t limit = source > SIZE_MAX / 8 ? SIZE_MAX : source * 8; /* GCOVR_EXCL_BR_LINE: address-space limit */
+    if (limit < ((size_t)10 << 20) / sizeof(Py_UCS4)) {
+        limit = ((size_t)10 << 20) / sizeof(Py_UCS4);
+    }
+    size_t held = 0;
     for (Py_ssize_t index = 0; index < right->len; index++) {
         PyObject *text = comparison_string(tree, right->items[index]);
         if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -5518,6 +5521,14 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
             Py_DECREF(text);
             break;
         }
+        size_t length = (size_t)PyUnicode_GET_LENGTH(text);
+        if (length > limit - held) {
+            Py_DECREF(text);
+            PyErr_SetString(PyExc_ValueError, "xpath: node-set values repeat more than the input allowance");
+            rc = -1;
+            break;
+        }
+        held += length;
         Py_hash_t hash = PyObject_Hash(text);
         Py_DECREF(text);
         if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
