@@ -1,1 +1,2 @@
-``xsl:copy`` now preserves SVG and MathML namespaces so HTML output escapes text inside foreign ``style`` elements.
+XSLT HTML output now escapes text in SVG and MathML ``style`` and ``script`` elements created by ``xsl:copy``,
+``xsl:element`` or literal result elements.

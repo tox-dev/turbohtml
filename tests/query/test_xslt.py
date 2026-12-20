@@ -10013,3 +10013,37 @@ def test_copy_foreign_style(tag: str) -> None:
     page = turbohtml.parse(f"<{tag}><style>a &lt; b &lt;/style&gt;</style></{tag}>")
     body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
     assert "<style>a &lt; b &lt;/style&gt;</style>" in Transform(_sheet(body, method="html"))(page)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            '<svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg>',
+            "<svg><style>a &lt; b</style></svg>",
+            id="literal",
+        ),
+        pytest.param(
+            '<xsl:element name="script" namespace="http://www.w3.org/1998/Math/MathML">a &lt; b</xsl:element>',
+            "<script>a &lt; b</script>",
+            id="computed",
+        ),
+        pytest.param(
+            '<svg:style xmlns:svg="http://www.w3.org/2000/svg">a &lt; b</svg:style>',
+            "<svg:style>a &lt; b</svg:style>",
+            id="prefixed",
+        ),
+        pytest.param("<style>a &lt; b</style>", "<style>a < b</style>", id="html"),
+    ],
+)
+def test_html_output_respects_result_namespace(body: str, expected: str) -> None:
+    assert _run("<r/>", f'<xsl:template match="/">{body}</xsl:template>', method="html") == expected
+
+
+def test_html_output_respects_default_namespace_alias() -> None:
+    body = (
+        '<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="s"/>'
+        '<xsl:template match="/"><style>a &lt; b</style></xsl:template>'
+    )
+    sheet = _sheet(body, method="html", declare='xmlns:s="http://www.w3.org/2000/svg"')
+    assert transform(sheet, parse_xml("<r/>")) == "<style>a &lt; b</style>"

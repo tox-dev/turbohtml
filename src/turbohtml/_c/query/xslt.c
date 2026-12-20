@@ -3569,6 +3569,13 @@ static int declare_element_ns(engine *eng, th_node *element, th_node *out_parent
     return 0;
 }
 
+static enum th_ns result_namespace(const Py_UCS4 *uri, Py_ssize_t length) {
+    if (ucs4_ascii_eq(uri, length, XP_SVG_NS_URI)) {
+        return TH_NS_SVG;
+    }
+    return ucs4_ascii_eq(uri, length, XP_MATHML_NS_URI) ? TH_NS_MATHML : TH_NS_HTML;
+}
+
 /* Creates the element xsl:element names, in namespace uri (section 7.1.2), and declares what that needs: the default
    namespace for an unprefixed name, the name's prefix otherwise, or a generated ns_N when the prefix is reserved. */
 static int instantiate_element(engine *eng, th_node *instruction, th_node *out_parent, const Py_UCS4 *name,
@@ -3618,6 +3625,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
         xb_free(&qname);                   /* GCOVR_EXCL_LINE */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
+    element->ns = result_namespace(uri, uri_len);
     th_node_append_child(out_parent, element);
     int rc = 0;
     if (uri_len == 0) {
@@ -7070,6 +7078,18 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
     th_node *copy = th_tree_make_element(eng->out_tree, element->text, element->text_len, atom, 0);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    if (eng->output_method == OUT_HTML && !name_is_prefixed(element->text, element->text_len)) {
+        Py_ssize_t length = 0;
+        const Py_UCS4 *uri = alias_result_uri(eng, "#default", 8, &length);
+        if (uri == NULL) {
+            const th_node_attr *decl = sheet_default_decl(eng, element);
+            if (decl != NULL) {
+                uri = decl->value;
+                length = decl->value_len;
+            }
+        }
+        copy->ns = result_namespace(uri, length);
     }
     if (copy_namespace_decls(eng, element, copy, out_parent) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;                                                  /* GCOVR_EXCL_LINE */
