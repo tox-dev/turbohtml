@@ -1347,6 +1347,18 @@ static int strspan_push(arena *mem, strspan **items, Py_ssize_t *count, Py_ssize
     return 0;
 }
 
+static void facet_parse_ranges(facetset *facets) {
+    if (facets->ranges != NULL) {
+        const int present[] = {facets->has_min_inclusive, facets->has_max_inclusive, facets->has_min_exclusive,
+                               facets->has_max_exclusive};
+        for (int slot = 0; slot < RANGE_COUNT; slot++) {
+            if (present[slot]) {
+                facet_parse_bound(&facets->ranges[slot], facets->base_id);
+            }
+        }
+    }
+}
+
 static int facet_range_text(arena *mem, facetset *facets, int slot, const Py_UCS4 *value, Py_ssize_t value_len) {
     if (facets->ranges == NULL) {
         facets->ranges = arena_alloc(mem, RANGE_COUNT * sizeof(facet_range));
@@ -1356,7 +1368,6 @@ static int facet_range_text(arena *mem, facetset *facets, int slot, const Py_UCS
     }
     facet_range *range = &facets->ranges[slot];
     range->text = (strspan){value, value_len};
-    facet_parse_bound(range, facets->base_id);
     return 0;
 }
 

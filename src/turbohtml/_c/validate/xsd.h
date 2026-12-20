@@ -1866,15 +1866,7 @@ static int xsd_link_facets(th_schema *schema) {
         if (xsd_fold_facets(&schema->mem, entry, facets, &fold) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
             return -1;                                                 /* GCOVR_EXCL_LINE */
         }
-        if (facets->ranges != NULL) {
-            const int present[] = {facets->has_min_inclusive, facets->has_max_inclusive, facets->has_min_exclusive,
-                                   facets->has_max_exclusive};
-            for (int slot = 0; slot < RANGE_COUNT; slot++) {
-                if (present[slot]) {
-                    facet_parse_bound(&facets->ranges[slot], facets->base_id);
-                }
-            }
-        }
+        facet_parse_ranges(facets);
         if (fold.enums.count == 1) {
             facets->enums = fold.enums.items[0]->enums;
             facets->enum_count = fold.enums.items[0]->enum_count;
