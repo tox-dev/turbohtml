@@ -1542,7 +1542,6 @@ typedef struct {
 } walk_map;
 
 #define XP_MEMO_BYTE_LIMIT ((size_t)64 * 1024 * 1024)
-#define XP_MEMO_MAX_LIMIT ((size_t)128 * 1024 * 1024)
 
 static int memo_reserve(size_t *used, size_t limit, size_t bytes) {
     if (bytes > limit - *used) {
@@ -4758,7 +4757,7 @@ static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, wal
     }
     plan->prog = prog;
     size_t nodes = th_tree_node_count(ctx->tree);
-    size_t limit = nodes >= XP_MEMO_MAX_LIMIT / 128 ? XP_MEMO_MAX_LIMIT : nodes * 128;
+    size_t limit = nodes > SIZE_MAX / 128 ? SIZE_MAX : nodes * 128; /* GCOVR_EXCL_BR_LINE: 32-bit limit */
     if (limit > caches->memo_limit) {
         caches->memo_limit = limit;
     }

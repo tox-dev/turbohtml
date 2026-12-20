@@ -150,9 +150,10 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     assert tags(document.xpath("//b[/p]")) == ["b"]
 
 
-def test_xpath_index_memory_limit() -> None:
+@pytest.mark.parametrize("repetitions", [1000, 2000])
+def test_xpath_index_memory_limit(repetitions: int) -> None:
     document = parse("<p>" * 5000)
-    expression = f"//p[{' or '.join(['preceding::q'] * 1000)}]"
+    expression = f"//p[{' or '.join(['preceding::q'] * repetitions)}]"
     with pytest.raises(ValueError, match="index memory limit"):
         document.xpath(expression)
 
@@ -165,8 +166,9 @@ def test_xpath_index_memory_limit_from_positional_steps() -> None:
 
 
 def test_xpath_index_memory_allows_large_simple_query() -> None:
-    document = parse("<p><a></a></p>" * 700000)
-    assert len(node_list(document.xpath("//p[preceding::a or following::b]"))) == 699999
+    document = parse("<p><a></a></p>" * 1050000)
+    assert len(node_list(document.xpath("//p[preceding::a or following::b]"))) == 1049999
+    assert len(node_list(document.xpath("//p[preceding::a][following::a]"))) == 1049998
 
 
 @pytest.mark.parametrize(
