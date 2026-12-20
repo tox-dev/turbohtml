@@ -535,7 +535,7 @@ int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target) {
     if (seen == NULL || out->failed) { /* GCOVR_EXCL_BR_LINE: only an allocation failure sets failed */
         return 0;
     }
-    Py_ssize_t remaining = TH_CLONE_ALLOWANCE + out->clone_credit + out->len;
+    Py_ssize_t remaining = ser_clone_budget(out);
     for (th_node *node = target->first_child; node != NULL; node = preorder_next(node, target)) {
         TH_WORK_STEP();
         if (node->type != TH_NODE_ELEMENT || !(node->tag_flags & TH_ELEM_IMPLIED) || !node->attr_count) {

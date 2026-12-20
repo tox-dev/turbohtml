@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import re
 from functools import partial
 from types import MappingProxyType
@@ -625,7 +626,23 @@ def _pretty_inferred_siblings(size: int) -> Callable[[], str]:
     )
 
 
-@pytest.mark.parametrize("write", _DOCUMENT_WRITERS.values(), ids=_DOCUMENT_WRITERS.keys())
+def _import_select(document: Document) -> str:
+    target = parse("<div></div>")
+    target.select("div")[0].append(document.select("select")[0])
+    return target.serialize()
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        *_DOCUMENT_WRITERS.values(),
+        lambda doc: copy.copy(doc).serialize(),
+        lambda doc: copy.deepcopy(doc).serialize(),
+        lambda doc: copy.deepcopy(doc.select("select")[0]).serialize(),
+        _import_select,
+    ],
+    ids=[*_DOCUMENT_WRITERS, "copy", "deepcopy", "subtree", "import"],
+)
 def test_refused_selectedcontent_copy_never_loses_script_type(write: Callable[[Document], str]) -> None:
     page = (
         "<select><button><selectedcontent></selectedcontent><selectedcontent></selectedcontent></button>"
