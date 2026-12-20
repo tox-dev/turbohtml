@@ -3112,6 +3112,9 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
     case '+':
         return sel_prev_element(node) == anchor;
     case '~':
+        if (node->parent != anchor->parent) {
+            return SEL_FAILS_LOCALLY;
+        }
         for (th_node *prev = sel_prev_element(node);
              prev != NULL && (memo == NULL || !memo->over); /* GCOVR_EXCL_BR_LINE: compound budget stops first */
              prev = sel_prev_element(prev)) {
