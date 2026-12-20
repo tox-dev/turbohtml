@@ -1570,6 +1570,19 @@ def test_rdfa_limits_expanded_type_records() -> None:
         parse(markup).rdfa()
 
 
+@pytest.mark.parametrize(
+    ("length", "suffix"),
+    [
+        pytest.param(4_194_302, " http://y", id="no-room-for-next-record"),
+        pytest.param(4_194_303, "", id="record-too-long"),
+    ],
+)
+def test_rdfa_limits_a_single_expanded_type(length: int, suffix: str) -> None:
+    markup = f'<b typeof="http://{"x" * (length - 7)}{suffix}"></b>'
+    with pytest.raises(MemoryError, match="allowance"):
+        parse(markup).rdfa()
+
+
 def test_rdfa_cloned_items_match_explicit_items() -> None:
     attributes = f'vocab="https://example.org/" typeof="Thing" resource="{"x" * 1_000}"'
     property_markup = '<i property="name" content="Ada"></i>'

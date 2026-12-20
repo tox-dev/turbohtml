@@ -2069,12 +2069,12 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     }
     PyObject *tokens = split_token_list(attr->value, attr->value_len);
     if (tokens == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_XDECREF(key);
+        Py_DECREF(key);
         return NULL; /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     PyObject *result = PyList_New(0);
     if (result == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_XDECREF(key);
+        Py_DECREF(key);
         Py_DECREF(tokens); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;       /* GCOVR_EXCL_LINE */
     }
@@ -2082,7 +2082,7 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
     for (Py_ssize_t token = 0; token < count; token++) {
         PyObject *expanded = rdfa_expand_term(PyList_GET_ITEM(tokens, token), ctx.vocab, ctx.prefixes);
         if (expanded == NULL) { /* GCOVR_EXCL_BR_LINE: expansion fails only on unforceable allocation */
-            Py_XDECREF(key);
+            Py_DECREF(key);
             Py_DECREF(tokens); /* GCOVR_EXCL_LINE: allocation-failure path */
             Py_DECREF(result); /* GCOVR_EXCL_LINE */
             return NULL;       /* GCOVR_EXCL_LINE */
@@ -2097,7 +2097,7 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
             Py_DECREF(expanded);
             Py_DECREF(tokens);
             Py_DECREF(result);
-            Py_XDECREF(key);
+            Py_DECREF(key);
             PyErr_SetString(PyExc_MemoryError, "RDFa records exceed allowance");
             return NULL;
         }
@@ -2105,23 +2105,21 @@ static PyObject *expand_typeof(th_tree *tree, th_node *element, rdfa_ctx ctx) {
         int failed = PyList_Append(result, expanded) < 0;
         Py_DECREF(expanded);
         if (failed) { /* GCOVR_EXCL_BR_LINE: append fails only on unforceable allocation */
-            Py_XDECREF(key);
+            Py_DECREF(key);
             Py_DECREF(tokens); /* GCOVR_EXCL_LINE: allocation-failure path */
             Py_DECREF(result); /* GCOVR_EXCL_LINE */
             return NULL;       /* GCOVR_EXCL_LINE */
         }
     }
     Py_DECREF(tokens);
-    if (key != NULL) {
-        PyObject *cached = PyList_AsTuple(result);
-        int stored =
-            cached == NULL ? -1 : PyDict_SetItem(ctx.expanded_cache, key, cached); /* GCOVR_EXCL_BR_LINE: alloc */
-        Py_XDECREF(cached);
-        Py_DECREF(key);
-        if (stored < 0) {
-            Py_DECREF(result);
-            return NULL;
-        }
+    PyObject *cached_types = PyList_AsTuple(result);
+    int stored =
+        cached_types == NULL ? -1 : PyDict_SetItem(ctx.expanded_cache, key, cached_types); /* GCOVR_EXCL_BR_LINE */
+    Py_XDECREF(cached_types);
+    Py_DECREF(key);
+    if (stored < 0) {      /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(result); /* GCOVR_EXCL_LINE */
+        return NULL;       /* GCOVR_EXCL_LINE */
     }
     return result;
 }
@@ -2456,7 +2454,7 @@ static PyObject *gather_rdfa(PyObject *self, PyObject *base) {
         PyObject *prefixes = build_default_prefixes();
         PyObject *expanded_cache = PyDict_New();
         failed = prefixes == NULL || expanded_cache == NULL; /* GCOVR_EXCL_BR_LINE: allocation failure */
-        if (!failed) {
+        if (!failed) {                                       /* GCOVR_EXCL_BR_LINE: allocation failure */
             Py_ssize_t record_left = 16777216;
             Py_ssize_t prefix_version = 0;
             rdfa_ctx ctx = {NULL, prefixes, base, 0, expanded_cache, &record_left, &prefix_version};
