@@ -3556,9 +3556,9 @@ static int xsd_measure_root(th_schema *schema, const xfacet_entry *start, xsd_re
         }
         Py_ssize_t checks = 0;
         if (type != NULL) {
-            checks = type->facets.enum_count + type->facets.pattern_count;
+            checks = (type->facets.enum_count + 19) / 20 + type->facets.pattern_count;
             for (Py_ssize_t i = 0; i < type->levels.enum_count; i++) {
-                checks += type->levels.enums[i]->enum_count;
+                checks += (type->levels.enums[i]->enum_count + 19) / 20;
             }
             for (Py_ssize_t i = 0; i < type->levels.pattern_count; i++) {
                 checks += type->levels.patterns[i]->pattern_count;
@@ -3569,10 +3569,11 @@ static int xsd_measure_root(th_schema *schema, const xfacet_entry *start, xsd_re
         }
         checks = Py_MAX(checks, 1);
         if (checks > TH_XSD_MAX_UNION_TRIALS - top->trials) {
-            PyErr_Format(PyExc_ValueError,
-                         "simple type tries a value against more than %d union member checks; flatten the schema or "
-                         "name each member type fewer times",
-                         TH_XSD_MAX_UNION_TRIALS);
+            PyErr_Format(
+                PyExc_ValueError,
+                "simple type tries a value against more than %d list or union member checks; flatten the schema or "
+                "name each member type fewer times",
+                TH_XSD_MAX_UNION_TRIALS);
             return -1;
         }
         top->trials += (int)checks;
