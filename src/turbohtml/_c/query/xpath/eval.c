@@ -1665,6 +1665,8 @@ struct xp_caches {
     walk_map walks;
     xp_index *index;
     xp_pred_verdict *verdicts;
+    size_t verdict_capacity;
+    size_t verdict_count;
     int counted_descendants;
 };
 
@@ -2689,10 +2691,43 @@ static xp_pred_verdict *predicate_verdict(xp_ctx *ctx, int32_t expr, xp_item ite
             PyErr_NoMemory();           /* GCOVR_EXCL_LINE */
             return NULL;                /* GCOVR_EXCL_LINE */
         }
+        caches->verdict_capacity = XP_PRED_VERDICTS;
+    } else if (caches->verdict_count >= caches->verdict_capacity / 2) {
+        if (caches->verdict_capacity > SIZE_MAX / 2 / sizeof(xp_pred_verdict)) { /* GCOVR_EXCL_BR_LINE: size limit */
+            PyErr_NoMemory();                                                    /* GCOVR_EXCL_LINE */
+            return NULL;                                                         /* GCOVR_EXCL_LINE */
+        }
+        size_t capacity = caches->verdict_capacity * 2;
+        xp_pred_verdict *grown = PyMem_Calloc(capacity, sizeof(xp_pred_verdict));
+        if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+            return NULL;      /* GCOVR_EXCL_LINE */
+        }
+        for (size_t index = 0; index < caches->verdict_capacity; index++) {
+            xp_pred_verdict entry = caches->verdicts[index];
+            if (entry.node == NULL) {
+                continue;
+            }
+            size_t slot = (node_address_hash(entry.node) + (uint64_t)entry.expr * UINT64_C(0x9E3779B97F4A7C15) +
+                           (uint64_t)entry.attr + 1) &
+                          (capacity - 1);
+            while (grown[slot].node != NULL) {
+                slot = (slot + 1) & (capacity - 1);
+            }
+            grown[slot] = entry;
+        }
+        PyMem_Free(caches->verdicts);
+        caches->verdicts = grown;
+        caches->verdict_capacity = capacity;
     }
     size_t slot =
         (node_address_hash(item.node) + (uint64_t)expr * UINT64_C(0x9E3779B97F4A7C15) + (uint64_t)item.attr + 1) &
-        (XP_PRED_VERDICTS - 1);
+        (caches->verdict_capacity - 1);
+    while (caches->verdicts[slot].node != NULL &&
+           (caches->verdicts[slot].node != item.node || caches->verdicts[slot].expr != expr ||
+            caches->verdicts[slot].attr != item.attr)) {
+        slot = (slot + 1) & (caches->verdict_capacity - 1);
+    }
     return &caches->verdicts[slot];
 }
 
@@ -2778,6 +2813,12 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
                 xp_result_free(&value);
                 growth_restore(ctx->caches, spent);
                 if (verdict != NULL) {
+                    verdict = predicate_verdict(ctx, expr, set->items[index]);
+                    if (verdict == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                        return -1;         /* GCOVR_EXCL_LINE */
+                    }
+                    xp_caches *caches = *ctx->caches;
+                    caches->verdict_count += verdict->node == NULL;
                     *verdict = (xp_pred_verdict){set->items[index].node, expr, set->items[index].attr, keep};
                 }
             }

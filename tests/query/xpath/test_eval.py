@@ -4414,6 +4414,16 @@ def test_nested_parent_predicates_reuse_verdicts() -> None:
     assert parse("<p>" * 20).xpath(expression) == []
 
 
+def test_nested_parent_predicates_keep_verdicts_past_table_growth() -> None:
+    expression = f"//p{'[../p' * 4}[@x]{']' * 4}"
+    assert parse("<p>" * 200).xpath(expression) == []
+
+
+def test_nested_parent_predicates_reuse_document_string_verdicts() -> None:
+    document = parse("<p>" * 1200 + "x" * 100_000)
+    assert document.xpath("//p[../p[../p[string-length(/) = 1]]]") == []
+
+
 def test_attribute_predicate_verdicts_keep_distinct_ordinals() -> None:
     root = Element("r", {f"p{index}": "target" if index == 1024 else "other" for index in range(1025)})
     assert root.xpath("@*[.='target']") == ["target"]
