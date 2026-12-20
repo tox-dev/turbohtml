@@ -239,7 +239,7 @@ static void jm_scan_ident(jm_lexer *lx) {
 
 /* Consume a run of digits in the given radix, allowing the `_` separator between
    them. Returns the number of digits seen (separators excluded). */
-static Py_ssize_t jm_scan_digits(jm_lexer *lx, int hex) {
+static Py_ssize_t jm_scan_digits(jm_lexer *lx, int hex, int separators) {
     Py_ssize_t digits = 0;
     while (lx->pos < lx->len) {
         Py_UCS4 ch = lx->src[lx->pos];
@@ -247,7 +247,7 @@ static Py_ssize_t jm_scan_digits(jm_lexer *lx, int hex) {
             digits++;
             lx->pos++;
         } else if (ch == '_') {
-            if (digits == 0 || lx->pos + 1 >= lx->len ||
+            if (!separators || digits == 0 || lx->pos + 1 >= lx->len ||
                 !(hex ? is_ascii_hexdigit(lx->src[lx->pos + 1]) : is_ascii_digit(lx->src[lx->pos + 1]))) {
                 lx->error = 1;
                 break;
@@ -266,7 +266,7 @@ static void jm_scan_number(jm_lexer *lx) {
         Py_UCS4 radix = lx->src[lx->start + 1];
         if (radix == 'x' || radix == 'X' || radix == 'o' || radix == 'O' || radix == 'b' || radix == 'B') {
             lx->pos += 2;
-            jm_scan_digits(lx, radix == 'x' || radix == 'X');
+            jm_scan_digits(lx, radix == 'x' || radix == 'X', 1);
             if (lx->pos < lx->len && lx->src[lx->pos] == 'n') {
                 lx->pos++;
                 jm_emit(lx, JT_BIGINT);
@@ -279,8 +279,9 @@ static void jm_scan_number(jm_lexer *lx) {
     /* a legacy octal (010) or non-octal decimal (08) integer: a leading 0 then a
        decimal digit. These take no fraction or exponent, so a following `.` is a
        member access, not a decimal point. */
-    if (ch == '0' && lx->pos + 1 < lx->len && is_ascii_digit(lx->src[lx->start + 1])) {
-        jm_scan_digits(lx, 0);
+    if (ch == '0' && lx->pos + 1 < lx->len &&
+        (is_ascii_digit(lx->src[lx->start + 1]) || lx->src[lx->start + 1] == '_')) {
+        jm_scan_digits(lx, 0, 0);
         jm_emit(lx, JT_NUM);
         return;
     }
@@ -288,13 +289,13 @@ static void jm_scan_number(jm_lexer *lx) {
     if (ch == '.') {
         is_int = 0;
         lx->pos++; /* consume the leading dot before its fractional digits */
-        jm_scan_digits(lx, 0);
+        jm_scan_digits(lx, 0, 1);
     } else {
-        jm_scan_digits(lx, 0);
+        jm_scan_digits(lx, 0, 1);
         if (lx->pos < lx->len && lx->src[lx->pos] == '.') {
             is_int = 0;
             lx->pos++;
-            jm_scan_digits(lx, 0);
+            jm_scan_digits(lx, 0, 1);
         }
     }
     if (lx->pos < lx->len && (lx->src[lx->pos] == 'e' || lx->src[lx->pos] == 'E')) {
@@ -303,7 +304,7 @@ static void jm_scan_number(jm_lexer *lx) {
         if (lx->pos < lx->len && (lx->src[lx->pos] == '+' || lx->src[lx->pos] == '-')) {
             lx->pos++;
         }
-        jm_scan_digits(lx, 0);
+        jm_scan_digits(lx, 0, 1);
     }
     if (is_int && lx->pos < lx->len && lx->src[lx->pos] == 'n') {
         lx->pos++;
