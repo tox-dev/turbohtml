@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
+from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -163,6 +164,13 @@ def test_indexed_predicate_spans_detached_trees() -> None:
     detached.extract()
     roots = [document.select("r")[0], detached]
     assert document.xpath("$roots[boolean(descendant::d)]", roots=roots) == roots
+
+
+def test_deep_predicate_index_lookup_stays_bounded() -> None:
+    document = parse_xml(f"<r>{'<d><e/>' * 64000}{'</d>' * 64000}</r>")
+    start = process_time()
+    assert document.xpath("count(//d[descendant::e[2]])") == 63999
+    assert process_time() - start < 0.5
 
 
 @pytest.mark.parametrize(

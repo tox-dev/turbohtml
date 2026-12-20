@@ -4818,10 +4818,7 @@ static int index_for(xp_ctx *ctx, struct th_node *start, xp_index **out) {
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    struct th_node *root = start;
-    while (root->parent != NULL) {
-        root = root->parent;
-    }
+    struct th_node *root = climb_memoized(ctx, NULL, start);
     for (xp_index *index = caches->index; index != NULL; index = index->next) {
         if (index->root == root) {
             *out = index;
