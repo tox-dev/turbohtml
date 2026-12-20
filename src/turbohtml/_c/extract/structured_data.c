@@ -826,15 +826,17 @@ static int resolve_named_runs(micro_ctx *ctx, const th_node_attr *itemref) {
     }
     if (ctx->named_cache_len == ctx->named_cache_cap) {
         size_t capacity, bytes;
+        /* GCOVR_EXCL_BR_START: cache size cannot approach SIZE_MAX */
         if (!th_grow_cap((size_t)ctx->named_cache_len + 1, (size_t)ctx->named_cache_cap, 8, sizeof(micro_named_cache),
                          &capacity, &bytes)) { /* GCOVR_EXCL_BR_LINE: cache size cannot approach SIZE_MAX */
             PyErr_NoMemory();                  /* GCOVR_EXCL_LINE: unforceable capacity overflow */
-            goto done;
+            goto done;                         /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
         micro_named_cache *grown = PyMem_Realloc(ctx->named_cache, bytes);
         if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
-            goto done;
+            goto done;        /* GCOVR_EXCL_LINE */
         }
         ctx->named_cache = grown;
         ctx->named_cache_cap = (Py_ssize_t)capacity;
@@ -844,9 +846,11 @@ static int resolve_named_runs(micro_ctx *ctx, const th_node_attr *itemref) {
     }
     PyObject *key = PyLong_FromVoidPtr((void *)itemref->value);
     PyObject *position = PyLong_FromSsize_t(ctx->named_cache_len + 1);
+    /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
     int stored = ctx->named_by_value == NULL || key == NULL || position == NULL
                      ? -1
                      : PyDict_SetItem(ctx->named_by_value, key, position); /* GCOVR_EXCL_BR_LINE: allocation failure */
+    /* GCOVR_EXCL_BR_STOP */
     Py_XDECREF(key);
     Py_XDECREF(position);
     if (stored < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
