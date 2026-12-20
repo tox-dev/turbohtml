@@ -616,15 +616,8 @@ static inline int is_rawtext_element(const th_node *node, int scripting) {
 
 /* Foster parenting can place an HTML mglyph directly under a MathML text integration point. A nested form
    ignored on reparse can also pop an SVG form and move later siblings into foreign content. */
-static inline int ser_writes_rawtext(const th_tree *tree, const th_node *node) {
-    if (!is_rawtext_element(node, tree->scripting)) {
-        return 0;
-    }
-    if (!th_tree_reparse_hazard(tree)) {
-        return 1;
-    }
+static inline int ser_rawtext_allowed(const th_node *up) {
     int foreign_form = 0;
-    const th_node *up = node->parent;
     for (int depth = 0; up != NULL && depth < TH_MAX_TREE_DEPTH; depth++, up = up->parent) {
         TH_WORK_STEP();
         if ((up->atom == TH_TAG_MGLYPH || up->atom == TH_TAG_MALIGNMARK) && up->ns == TH_NS_HTML &&
@@ -639,6 +632,20 @@ static inline int ser_writes_rawtext(const th_tree *tree, const th_node *node) {
         }
     }
     return 1;
+}
+
+static inline int ser_writes_rawtext(sbuf *out, const th_tree *tree, const th_node *node) {
+    if (!is_rawtext_element(node, tree->scripting)) {
+        return 0;
+    }
+    if (!th_tree_reparse_hazard(tree)) {
+        return 1;
+    }
+    if (out->rawtext_parent != node->parent) {
+        out->rawtext_parent = node->parent;
+        out->rawtext_blocked = !ser_rawtext_allowed(node->parent);
+    }
+    return !out->rawtext_blocked;
 }
 
 /* A raw-text element's first child that is not text, or NULL: a parse gives such an element only text children, so
