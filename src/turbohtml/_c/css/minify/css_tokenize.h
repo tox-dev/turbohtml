@@ -300,9 +300,9 @@ static const css_char *css_raw_end(token_vec *vec, Py_ssize_t start, Py_ssize_t 
     const uintptr_t raw_end = token_start + (size_t)token->text_len + (size_t)token->unit_len;
     const uintptr_t source = (uintptr_t)vec->source;
     const uintptr_t first = (uintptr_t)copy_start;
-    if (token_start < source || first < source ||
-        raw_end < token_start || /* GCOVR_EXCL_BR_LINE: invalid token vectors */
-        raw_end < first || raw_end - source > (size_t)vec->source_len) {
+    if (token_start < source || first < source ||                        /* GCOVR_EXCL_BR_LINE: invalid token vectors */
+        raw_end < token_start ||                                         /* GCOVR_EXCL_BR_LINE: invalid token vectors */
+        raw_end < first || raw_end - source > (size_t)vec->source_len) { /* GCOVR_EXCL_BR_LINE: invalid token vectors */
         *vec->oom = CSS_INVALID_SPAN; /* GCOVR_EXCL_LINE: malformed token vectors cannot come from CSS input */
         return copy_start;            /* GCOVR_EXCL_LINE: reject the copy before it reads outside the source */
     }
