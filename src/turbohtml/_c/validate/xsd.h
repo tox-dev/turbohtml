@@ -2258,34 +2258,46 @@ static th_node *xsd_type_content(const th_schema *schema, th_node *ctype) {
     return content != NULL ? content : first_schema_child(schema, ctype, XSD_NS, "simpleContent");
 }
 
-static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared, xattr_index *attrs,
-                              edecl_vec *wilds) {
-    th_schema *schema = ctx->schema;
-    if (SCHEMA_STACK_LOW(schema, SCHEMA_STACK_XSD_ATTRS)) {
-        return;
-    }
-    th_tree *tree = schema->tree;
-    /* Only a complexType has a base. An attribute group or a derivation holds attributes and attribute group refs, so
-       from there the walk follows nothing but the refs the attribute group cycle check covers. */
+typedef struct {
+    const xchild_entry *children;
+    th_node *content;
+    size_t next;
+} xattr_frame;
+
+static xattr_frame xsd_attr_frame(th_schema *schema, th_node *scope) {
     const xchild_entry *children = xsd_child_entry(schema, scope);
     th_node *content = NULL;
-    if (is_schema_el(schema, scope, XSD_NS, "complexType")) { /* the one xsd_type_content picks */
+    if (is_schema_el(schema, scope, XSD_NS, "complexType")) {
         content = children->first[XSD_COMPLEX_CONTENT] != NULL ? children->first[XSD_COMPLEX_CONTENT]
                                                                : children->first[XSD_SIMPLE_CONTENT];
     }
-    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (edecl_reserve(schema, declared, declared->count + (Py_ssize_t)children->attr_count) < 0) {
-        return; /* GCOVR_EXCL_LINE */
-    }
-    /* GCOVR_EXCL_BR_STOP */
-    for (size_t index = 0; index < children->attr_count; index++) {
+    return (xattr_frame){children, content, 0};
+}
+
+static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared, xattr_index *attrs,
+                              edecl_vec *wilds) {
+    th_schema *schema = ctx->schema;
+    th_tree *tree = schema->tree;
+    xattr_frame frames[8], *stack = frames;
+    Py_ssize_t depth = 1, capacity = 8;
+    stack[0] = xsd_attr_frame(schema, scope);
+    while (depth > 0) {
+        xattr_frame *frame = &stack[depth - 1];
+        const xchild_entry *children = frame->children;
+        if (frame->next == children->attr_count) {
+            depth--;
+            continue;
+        }
+        th_node *nested[2];
+        size_t count = 0;
+        const size_t index = frame->next++;
         th_node *child = children->attrs[index].node;
         const int kind = children->attrs[index].kind;
         if (kind == XSD_ATTRIBUTE) {
             const xnode *use = children->attrs[index].own;
             xsd_validate_attr_decl(ctx, instance, use, attrs);
             if (use->want.local != NULL) {
-                declared->items[declared->count++] = use->want;
+                edecl_push(schema, declared, &use->want);
             }
         } else if (kind == XSD_ATTRIBUTE_GROUP) {
             Py_ssize_t ref_len = 0;
@@ -2295,33 +2307,41 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
                 Py_ssize_t local_len = 0, prefix_len = 0;
                 split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
                 /* xsd_compile has already rejected an attributeGroup ref that resolves to nothing */
-                xsd_collect_attrs(ctx, instance, named_find(&schema->attr_groups, local, local_len), declared, attrs,
-                                  wilds);
+                nested[count++] = named_find(&schema->attr_groups, local, local_len);
             }
         } else if (kind == XSD_ANY_ATTRIBUTE) {
             edecl item = {NULL, 0, NULL, 0, child};
             edecl_push(schema, wilds, &item);
-        } else if (child == content) {
+        } else if (child == frame->content) {
             th_node *derivation = xsd_child(schema, child, XSD_EXTENSION);
             if (derivation == NULL) {
                 derivation = xsd_child(schema, child, XSD_RESTRICTION);
             }
             if (derivation != NULL) {
+                /* Push the derivation first so its base contributes attributes before it does. */
+                nested[count++] = derivation;
                 Py_ssize_t base_len = 0;
-                const Py_UCS4 *base = xsd_attr(tree, derivation, "base", &base_len);
-                if (base != NULL) {
+                if (xsd_attr(tree, derivation, "base", &base_len) != NULL) {
                     const qname written = schema_node_entry(schema, derivation)->base;
-                    const Py_UCS4 *local = written.local;
-                    Py_ssize_t local_len = written.local_len;
-                    th_node *base_type = named_find(&schema->complex_types, local, local_len);
+                    th_node *base_type = named_find(&schema->complex_types, written.local, written.local_len);
                     if (base_type != NULL) {
-                        xsd_collect_attrs(ctx, instance, base_type, declared, attrs, wilds);
+                        nested[count++] = base_type;
                     }
                 }
-                xsd_collect_attrs(ctx, instance, derivation, declared, attrs, wilds);
             }
         }
+        for (size_t next = 0; next < count; next++) {
+            xattr_frame *grown = walk_reserve(stack, frames, depth, &capacity, sizeof(*stack));
+            if (grown == NULL) {             /* GCOVR_EXCL_BR_LINE: allocation failure */
+                walk_release(stack, frames); /* GCOVR_EXCL_LINE */
+                ctx->failed = 1;             /* GCOVR_EXCL_LINE */
+                return;                      /* GCOVR_EXCL_LINE */
+            }
+            stack = grown;
+            stack[depth++] = xsd_attr_frame(schema, nested[next]);
+        }
     }
+    walk_release(stack, frames);
 }
 
 /* An attribute an xs:anyAttribute admits without a declaration. A global attribute declaration is in the target
