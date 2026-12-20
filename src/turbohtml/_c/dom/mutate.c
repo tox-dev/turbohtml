@@ -668,6 +668,7 @@ static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char 
         return -1;                 /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     if (tree->xml && is_xml_namespace_decl(name, name_len)) {
+        tree->xmlns_version++;
         tree->has_xml_ns = 1;
     }
     if (existing >= 0) {
@@ -962,6 +963,11 @@ static void node_attr_drop(th_tree *tree, th_node *node, Py_ssize_t index) {
     mark_start_dirty(tree, node);
     th_mo_attr_changed(tree, node, node->attrs[index].name_atom, node->attrs[index].value, node->attrs[index].value_len,
                        1);
+    if (tree->has_xml_ns) {
+        Py_ssize_t length;
+        const char *name = th_attr_name(tree, node->attrs[index].name_atom, &length);
+        tree->xmlns_version += is_xml_namespace_decl(name, length);
+    }
     tree->id_version += node->attrs[index].name_atom == TH_ATTR_ID;
     if (tree->slot_cache_valid) {
         const uint32_t atom = node->attrs[index].name_atom;
@@ -991,6 +997,7 @@ int th_node_attr_del(th_tree *tree, th_node *node, const char *name, Py_ssize_t 
 void th_node_attrs_clear(th_tree *tree, th_node *node) {
     tree->attr_version++;
     tree->id_version++;
+    tree->xmlns_version++;
     node->attr_count = 0;
 }
 

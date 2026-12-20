@@ -1,1 +1,1 @@
-After an attribute edit, XPath resolves the first XML name test from its ancestor path.
+XPath element name tests run faster between ordinary attribute edits on XML documents with namespaces.
