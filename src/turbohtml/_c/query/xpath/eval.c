@@ -1438,6 +1438,7 @@ typedef struct {
     union {
         Py_ssize_t value;         /* a sibling position */
         struct th_node *root;     /* a memoized root (root_store) */
+        struct xp_index *index;   /* the positional index of a tree root */
         const th_node_attr *attr; /* a memoized language declaration (declaration_store) */
     };
 } addr_entry;
@@ -1653,6 +1654,7 @@ struct xp_caches {
     xp_lang_memo *langs;
     walk_map walks;
     xp_index *index;
+    addr_map indexes;
     int counted_descendants;
 };
 
@@ -4819,9 +4821,9 @@ static int index_for(xp_ctx *ctx, struct th_node *start, xp_index **out) {
         return -1;        /* GCOVR_EXCL_LINE */
     }
     struct th_node *root = climb_memoized(ctx, NULL, start);
-    for (xp_index *index = caches->index; index != NULL; index = index->next) {
-        if (index->root == root) {
-            *out = index;
+    if (caches->indexes.capacity != 0) {
+        *out = caches->indexes.entries[addr_slot(&caches->indexes, root)].index;
+        if (*out != NULL) {
             return 0;
         }
     }
@@ -4829,6 +4831,12 @@ static int index_for(xp_ctx *ctx, struct th_node *start, xp_index **out) {
     if (index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE */
     }
+    if (addr_map_insert(&caches->indexes, root, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        xp_index_free(index);                             /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                                 /* GCOVR_EXCL_LINE */
+        return -1;                                        /* GCOVR_EXCL_LINE */
+    }
+    caches->indexes.entries[addr_slot(&caches->indexes, root)].index = index;
     index->next = caches->index;
     caches->index = index;
     *out = index;
@@ -6033,6 +6041,7 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
     PyMem_Free(caches->positions.entries);
     PyMem_Free(caches->roots.entries);
+    PyMem_Free(caches->indexes.entries);
     PyMem_Free(caches->walks.entries);
     xp_lang_memo_free(caches->langs);
     for (xp_index *index = caches->index; index != NULL;) {

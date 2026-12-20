@@ -166,6 +166,16 @@ def test_indexed_predicate_spans_detached_trees() -> None:
     assert document.xpath("$roots[boolean(descendant::d)]", roots=roots) == roots
 
 
+def test_positional_index_lookup_across_many_detached_trees() -> None:
+    document = parse_xml(f"<r>{'<x><d/><d/></x>' * 64000}</r>")
+    roots = document.select("x")
+    for root in roots:
+        root.extract()
+    start = process_time()
+    assert document.xpath("count($roots[descendant::d[2]])", roots=roots) == len(roots)
+    assert process_time() - start < 1
+
+
 def test_deep_predicate_index_lookup_stays_bounded() -> None:
     document = parse_xml(f"<r>{'<d><e/>' * 64000}{'</d>' * 64000}</r>")
     start = process_time()
