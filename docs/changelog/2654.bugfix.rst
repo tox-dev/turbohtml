@@ -1,3 +1,2 @@
-Numbering nodes with ``xsl:number level="any"`` no longer crashes after detaching a fragment root.
-The detached fragment's wrapper now appears under ``/`` as it does before extraction, so an identity transform
-includes the wrapper.
+Numbering nodes with ``xsl:number level="any"`` no longer crashes after detaching a fragment root. The detached
+fragment's wrapper now appears under ``/`` as it does before extraction, so an identity transform includes the wrapper.
