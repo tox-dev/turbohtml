@@ -1631,9 +1631,9 @@ static int sel_alts_nest(sel_complex *alts, int count, int asked_again, int in_o
     return walks;
 }
 
-/* A sibling sweep in :has() holds about 2 KiB per level, other steps about 0.33 KiB. Reserve three times each
-   measurement for different compilers and unoptimized builds. */
-enum { SEL_CHAIN_BYTES = 1024, SEL_HAS_WEIGHT = 6 };
+/* With the sweep tables on the heap, a :has() level still holds the frames for the anchor and the sibling
+   walk as well as the compound itself. */
+enum { SEL_CHAIN_BYTES = 1024, SEL_HAS_WEIGHT = 3 };
 
 #ifndef TH_STACK_FLOOR
 /* Where the platform reports no stack bounds, the room assumed left: a 512 KiB thread less the margin other stack
@@ -1673,10 +1673,8 @@ TH_NOINLINE int sel_stack_check_chain(Py_ssize_t chain) {
     if (room / SEL_CHAIN_BYTES >= chain) {
         return 0;
     }
-    PyErr_Format(PyExc_RecursionError,
-                 "matching this selector may need %zd KiB, more than this thread has left on the C stack; "
-                 "split it, or run it on a thread with a larger stack",
-                 chain);
+    PyErr_SetString(PyExc_RecursionError, "not enough C stack to match this selector; split it or run it on a "
+                                          "thread with a larger stack");
     return -1;
 }
 
@@ -5488,6 +5486,7 @@ static void sel_sweep_free(sel_sweep *sweep) {
     PyMem_Free(sweep->marks);
     PyMem_Free(sweep->pool);
     PyMem_Free(sweep->nodes);
+    PyMem_Free(sweep);
 }
 
 /* Reads rel (sel_complex.sweep_at) at every element sibling of parent, and keeps its answer for every one of them as
@@ -5595,9 +5594,14 @@ static int sel_deep_has_sweep(th_node *anchor, const sel_complex *rel, const sel
     if (later < SEL_SIBLING_MEMO_MIN_RUN || sel_deep_get(memo, &rel->scope_reach, anchor->parent, &found)) {
         return -1;
     }
-    sel_sweep sweep = {.ctx = ctx, .memo = memo};
-    found = sel_sweep_run(&sweep, anchor, rel, key);
-    sel_sweep_free(&sweep);
+    sel_sweep *sweep = PyMem_Calloc(1, sizeof(*sweep));
+    if (sweep == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    sweep->ctx = ctx;
+    sweep->memo = memo;
+    found = sel_sweep_run(sweep, anchor, rel, key);
+    sel_sweep_free(sweep);
     if (found < 0) {
         sel_deep_put(memo, &rel->scope_reach, anchor->parent, 1);
     }
