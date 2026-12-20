@@ -10009,11 +10009,15 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
 
 
 def test_transform_repeated_runs_keep_namespace_memos_separate() -> None:
-    attributes = " ".join(f'a{index}="x"' for index in range(120))
+    attributes = " ".join(f'a{index}=""' for index in range(120))
     stylesheet = _sheet(
-        '<xsl:template match="/"><xsl:value-of select="count(/p:r)"/></xsl:template>',
-        declare=f'xmlns:p="urn:p" {attributes}',
+        f'<xsl:template match="/"><r {attributes}><xsl:value-of select="//p:t"/></r></xsl:template>',
+        method="xml",
+        declare='xmlns:p="u"',
     )
     convert = Transform(stylesheet)
-    source = parse_xml('<p:r xmlns:p="urn:p"/>')
-    assert [convert(source) for _ in range(3)] == ["1", "1", "1"]
+    source = parse_xml('<item xmlns:p="u"><p:t>v</p:t></item>')
+    results = [convert(source) for _ in range(3)]
+    assert len(set(results)) == 1
+    assert results[0].endswith(">v</r>")
+    del convert
