@@ -19,6 +19,15 @@ def test_form_data_bounds_nested_select_text(select_attrs: str, option_attrs: st
         form.form_data()
 
 
+def test_form_data_caps_parser_copied_text_by_source() -> None:
+    markup = f"<form><select>{'<selectedcontent></selectedcontent>' * 16}"
+    markup += f"<option><object>{'<select name=a><option><object>' * 10}{'x' * 10_000}"
+    form = parse(markup).find("form")
+    assert form is not None
+    with pytest.raises(ValueError, match="allowance"):
+        form.form_data()
+
+
 @pytest.mark.parametrize(
     ("attrs", "expected"),
     [

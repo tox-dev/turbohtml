@@ -1714,20 +1714,6 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
         return NULL;
     }
     th_tree *tree = tree_of(self);
-    Py_ssize_t text_len = 0;
-    for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
-        if (child->type == TH_NODE_TEXT) {
-            if (child->text_len > PY_SSIZE_T_MAX - text_len) { /* GCOVR_EXCL_BR_LINE: size overflow */
-                text_len = PY_SSIZE_T_MAX;                     /* GCOVR_EXCL_LINE */
-            } else {
-                text_len += child->text_len;
-            }
-        }
-    }
-    Py_ssize_t allowance = PY_SSIZE_T_MAX;
-    if (text_len <= (PY_SSIZE_T_MAX - 1048576) / 16) { /* GCOVR_EXCL_BR_LINE: size overflow */
-        allowance = text_len * 16 + 1048576;
-    }
 #ifdef FORM_WALKS_ANCESTOR_FIELDSETS
     form_pairs *pairs = PyList_New(0);
     if (pairs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -1741,6 +1727,24 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
 #endif
     int error = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
+    Py_ssize_t text_len = 0;
+    for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
+        if (child->type == TH_NODE_TEXT) {
+            if (child->text_len > PY_SSIZE_T_MAX - text_len) { /* GCOVR_EXCL_BR_LINE: size overflow */
+                text_len = PY_SSIZE_T_MAX;                     /* GCOVR_EXCL_LINE */
+            } else {
+                text_len += child->text_len;
+            }
+        }
+    }
+    Py_ssize_t source_len = th_tree_source_length(tree);
+    if (source_len > 0 && text_len > source_len) {
+        text_len = source_len;
+    }
+    Py_ssize_t allowance = PY_SSIZE_T_MAX;
+    if (text_len <= (PY_SSIZE_T_MAX - 1048576) / 16) { /* GCOVR_EXCL_BR_LINE: size overflow */
+        allowance = text_len * 16 + 1048576;
+    }
     th_node *control = next_form_control(node, node);
     while (control != NULL) {
         if (collect_control(tree, node, control, pairs, &allowance) < 0) {
