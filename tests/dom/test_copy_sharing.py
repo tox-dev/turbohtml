@@ -124,7 +124,7 @@ def test_sanitizer_rechecks_long_values_rewritten_by_callback() -> None:
 
     def rewrite(_tag: str, _name: str, value: str) -> str:
         seen.append(value)
-        return value + "#safe"
+        return f"{value}#safe"
 
     source = f'<p><a href="https://example.org/{"A" * 48_000}">{"<p>x" * 1_000}'
     policy = Policy(tags=frozenset({"a"}), attributes={"a": frozenset({"href"})}, attribute_filter=rewrite)
