@@ -1,1 +1,1 @@
-``sanitize_node()`` now treats fragment roots parsed in ``svg`` and ``math`` contexts as foreign elements.
+When sanitizing an HTML fragment with an ``svg`` or ``math`` context, ``sanitize_node()`` escapes nested ``style`` tags.
