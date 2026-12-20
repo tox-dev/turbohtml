@@ -362,24 +362,14 @@ static void memo_reset(patmemo *memo) {
 
 static RNG_NOINLINE void rng_routing_event(th_schema *schema, pattern *root);
 
-/* An event that stays within its free steps never reads the memo, so the memo is emptied only when it is needed.
-   `root` is the pattern the event derives. */
+/* A shared name choice can use the memo before a derivative runs out of free steps. */
 static void memo_begin_event(th_schema *schema, pattern *root) {
     if (schema->memo_free - schema->memo_budget > RNG_ROUTE_STEPS) {
         rng_routing_event(schema, root);
     }
+    memo_reset(schema->memo);
     schema->memo_budget = schema->memo_free;
     schema->event_work = 0;
-}
-
-/* Every derivative call takes one step off the budget, so only the first call past the free steps sees -1. The memo
-   still holds an earlier event's entries until then; nullability holds across events, the other entries do not. A list
-   token engages only the token memo, so the text that holds the list keeps its entries; each token empties the token
-   memo before it starts. */
-static void memo_engage(th_schema *schema) {
-    if (schema->memo_budget == -1) {
-        memo_reset(schema->memo);
-    }
 }
 
 /* Slots come from the low bits, which a multiply computes from the input's low bits alone. Arena addresses have
@@ -1030,7 +1020,7 @@ static nameclass *rng_build_nameclass(th_schema *schema, th_node *node) {
     return result;
 }
 
-static int nc_contains(const nameclass *nc, const qname *name) {
+static int nc_contains(th_schema *schema, const nameclass *nc, const qname *name) {
     switch (nc->type) {
     case NC_ANY:
         return 1;
@@ -1045,16 +1035,17 @@ static int nc_contains(const nameclass *nc, const qname *name) {
         /* rng_build_nameclass builds a left-leaning chain as long as the name list, so walk that spine */
         for (; nc->type == NC_CHOICE; nc = nc->a) {
             TH_WORK_STEP();
-            if (nc_contains(nc->b, name)) {
+            (void)rng_event_spend(schema, 1);
+            if (nc_contains(schema, nc->b, name)) {
                 return 1;
             }
         }
-        return nc_contains(nc, name);
+        return nc_contains(schema, nc, name);
     default: /* NC_EXCEPT */
-        if (!nc_contains(nc->a, name)) {
+        if (!nc_contains(schema, nc->a, name)) {
             return 0;
         }
-        return !nc_contains(nc->b, name);
+        return !nc_contains(schema, nc->b, name);
     }
 }
 
@@ -2038,7 +2029,6 @@ static RNG_NOINLINE pattern *rng_list_deriv(th_schema *schema, pattern *p, const
     }
     schema->memo = schema->event_memo;
     schema->event_work = text_work + (tokens > 0 ? work / tokens : 0);
-    /* Stopping at 0 lets the text's next step see -1 and empty the memo of an earlier event. */
     schema->memo_budget = budget < 0 ? budget : spent < budget ? budget - spent : 0;
     return rng_nullable(schema, derived) ? schema->p_empty : schema->p_notallowed;
 }
@@ -2112,11 +2102,9 @@ static RNG_FORCEINLINE pattern *rng_start_tag_open(th_schema *schema, pattern *p
     }
     if (p->type == P_ELEMENT) {
         if (p->nc->type != NC_CHOICE) {
-            return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+            return nc_contains(schema, p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
         }
-        if (schema->memo_budget > 0) {
-            schema->memo_budget = 0;
-        }
+        return rng_start_tag_open_memo(schema, p, name);
     }
     return rng_start_tag_open_walk(schema, p, name);
 }
@@ -2140,7 +2128,7 @@ static RNG_FORCEINLINE pattern *rng_start_tag_open_step(th_schema *schema, patte
         }
         return pat_choice(schema, rng_start_tag_open(schema, p->p1, name), rng_start_tag_open(schema, p->p2, name));
     case P_ELEMENT:
-        return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        return nc_contains(schema, p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
     case P_INTERLEAVE:
         if (rng_routed(schema, p)) {
             return route_open(schema, p, name);
@@ -2259,8 +2247,8 @@ static RNG_FORCEINLINE pattern *rng_att_deriv_step(th_schema *schema, pattern *p
         return pat_group(schema, rng_att_deriv(schema, p->p1, name, value, len),
                          pat_choice(schema, p, schema->p_empty));
     case P_ATTRIBUTE:
-        return nc_contains(p->nc, name) && rng_value_match(schema, p->p1, value, len) ? schema->p_empty
-                                                                                      : schema->p_notallowed;
+        return nc_contains(schema, p->nc, name) && rng_value_match(schema, p->p1, value, len) ? schema->p_empty
+                                                                                              : schema->p_notallowed;
     case P_REF: /* the compile-time 4.19 check rules out a ref that recurses here without an element */
         return rng_att_deriv(schema, rng_resolve(schema, p->def_index), name, value, len);
     default:
@@ -2342,7 +2330,6 @@ static RNG_FORCEINLINE pattern *rng_start_tag_close_step(th_schema *schema, patt
 
 /* Nullability is no pattern, so the memo stores it as Empty or NotAllowed. */
 static RNG_NOINLINE int rng_nullable_memo(th_schema *schema, pattern *p) {
-    memo_engage(schema);
     pattern *found = memo_find(schema->memo, MEMO_NULLABLE, p, NULL, 0, NULL);
     if (found != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */
@@ -2354,7 +2341,6 @@ static RNG_NOINLINE int rng_nullable_memo(th_schema *schema, pattern *p) {
 }
 
 static RNG_NOINLINE pattern *rng_text_memo(th_schema *schema, pattern *p, const Py_UCS4 *value, Py_ssize_t len) {
-    memo_engage(schema);
     pattern *derived = memo_find(schema->memo, MEMO_TEXT, p, value, len, NULL);
     if (derived != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */
@@ -2366,7 +2352,6 @@ static RNG_NOINLINE pattern *rng_text_memo(th_schema *schema, pattern *p, const 
 }
 
 static RNG_NOINLINE pattern *rng_start_tag_open_memo(th_schema *schema, pattern *p, const qname *name) {
-    memo_engage(schema);
     pattern *derived = memo_find(schema->memo, MEMO_OPEN, p, NULL, 0, name->local);
     if (derived != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */
@@ -2379,7 +2364,6 @@ static RNG_NOINLINE pattern *rng_start_tag_open_memo(th_schema *schema, pattern 
 
 static RNG_NOINLINE pattern *rng_att_memo(th_schema *schema, pattern *p, const qname *name, const Py_UCS4 *value,
                                           Py_ssize_t len) {
-    memo_engage(schema);
     pattern *derived = memo_find(schema->memo, MEMO_ATT, p, value, len, name->local);
     if (derived != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */
@@ -2391,7 +2375,6 @@ static RNG_NOINLINE pattern *rng_att_memo(th_schema *schema, pattern *p, const q
 }
 
 static RNG_NOINLINE pattern *rng_start_tag_close_memo(th_schema *schema, pattern *p) {
-    memo_engage(schema);
     pattern *derived = memo_find(schema->memo, MEMO_CLOSE, p, NULL, 0, NULL);
     if (derived != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */

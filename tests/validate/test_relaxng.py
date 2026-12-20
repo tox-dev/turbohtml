@@ -6,6 +6,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import cache, partial
+from timeit import repeat
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -2722,6 +2723,24 @@ def _attribute_block_grammar(depth: int, tail: int) -> str:
         ref = f'<ref name="d{level - 1}"/>'
         defines.append(f'<define name="d{level}"><group>{ref}{ref}</group></define>')
     return rgrammar(f'<start><element name="r"><ref name="d{depth}"/></element></start>{"".join(defines)}')
+
+
+def test_rng_shared_name_choice() -> None:
+    names = "".join(f"<name>n{index}</name>" for index in range(1000))
+    refs = '<ref name="e"/>' * 1000
+    schema = RelaxNG(
+        grammar(
+            f'<start><element name="r"><zeroOrMore><choice>{refs}</choice></zeroOrMore></element></start>'
+            f'<define name="e"><element><choice>{names}</choice><empty/></element></define>'
+        )
+    )
+
+    def fastest(name: str) -> float:
+        document = parse_xml(f"<r>{f'<{name}/>' * 32}</r>")
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=1, repeat=3))
+
+    assert fastest("n0") < 10 * fastest("n999")
 
 
 def test_rng_required_places_past_the_choice_cap_raise() -> None:
@@ -5647,18 +5666,3 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
-
-
-def test_rng_shared_name_choice(work_steps: WorkSteps) -> None:
-    def build(count: int) -> Callable[[], ValidationResult]:
-        names: Final[str] = "".join(f"<name>n{i}</name>" for i in range(count))
-        refs: Final[str] = '<ref name="e"/>' * count
-        schema: Final[RelaxNG] = RelaxNG(
-            grammar(
-                f'<start><element name="r"><zeroOrMore><choice>{refs}</choice></zeroOrMore></element></start>'
-                f'<define name="e"><element><choice>{names}</choice><empty/></element></define>'
-            )
-        )
-        return partial(schema.validate, parse_xml("<r><n0/><n1/></r>"))
-
-    work_steps.assert_linear(build, (100, 400))
