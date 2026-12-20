@@ -36,7 +36,7 @@ def test_parent_order_across_child_counts(order: tuple[int, ...], expected: list
 
 @pytest.mark.parametrize(("operation", "tag"), [("parent", "html"), ("siblings", "head")])
 def test_query_across_documents_preserves_order(operation: str, tag: str) -> None:
-    documents = [parse("") for _ in range(3)]
+    documents = [parse("") for _ in range(128)]
     bodies = Query(document.select("body")[0] for document in documents)
     assert list(getattr(bodies, operation)()) == [document.select(tag)[0] for document in documents]
 
