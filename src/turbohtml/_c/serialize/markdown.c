@@ -2318,8 +2318,7 @@ static void md_emit_url(md_ctx *ctx, const char *base, const Py_UCS4 *url, Py_ss
         }
         int bracket = ch == '<' || (angle ? ch == '>' : unbalanced && (ch == '(' || ch == ')'));
         if (bracket || ch == '`' || ch == '[' || ch == ']' || ch == '\\' ||
-            (!angle && (ch == '*' || ch == '_' || ch == '!')) ||
-            (ch == '&' && md_starts_reference(url, index, len))) {
+            (!angle && (ch == '*' || ch == '_' || ch == '!')) || (ch == '&' && md_starts_reference(url, index, len))) {
             sbuf_putc(&ctx->out, '\\');
         }
         md_put_literal(ctx, ch);
