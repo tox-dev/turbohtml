@@ -801,10 +801,10 @@ def test_aligned_named_slots_stay_linear(work_steps: WorkSteps) -> None:
         return "".join(read_text(child) for child in node.flattened_children)
 
     def read_page(size: int) -> Callable[[], str]:
-        filler = "<object><p>" + "".join(f"<b a{index}>" for index in range(16)) + "<p>x" * (size // 8) + "</object>"
-        slots = "<p><slot name=q>" + "<p><slot>" * 63
-        source = "<div><template shadowrootmode=open>" + filler + slots * (size // 2 // len(slots))
-        document = parse(source + "</template>x</div>")
+        filler = f"<object><p>{''.join(f'<b a{index}>' for index in range(16))}{'<p>x' * (size // 8)}</object>"
+        slots = f"<p><slot name=q>{'<p><slot>' * 63}"
+        source = f"<div><template shadowrootmode=open>{filler}{slots * (size // 2 // len(slots))}</template>x</div>"
+        document = parse(source)
         return lambda: read_text(document)
 
     work_steps.assert_linear(read_page, (12_000, 48_000))
