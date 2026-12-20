@@ -76,6 +76,26 @@ def test_find_across_multiple_nodes_deduplicates() -> None:
     assert _tags(divs.find("a")) == ["a"]
 
 
+def test_limited_selector_after_a_long_walk_keeps_document_order() -> None:
+    document = parse(f"{'<p></p>' * 100}<b class=target>one</b><b class=target>two</b>")
+    assert [item.text for item in select("b.target", document, limit=1)] == ["one"]
+    assert [item.text for item in select("b.target", document, limit=2)] == ["one", "two"]
+
+
+def test_first_match_near_root_uses_bounded_memory() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse("<p>" * 50_000)
+    tracing.start()
+    try:
+        match = document.select_one("head")
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert match is not None
+    assert match.tag == "head"
+    assert peak < 150_000
+
+
 @pytest.mark.parametrize(
     "lookup",
     [

@@ -97,7 +97,10 @@ static int selector_use_index(HandleObject *handle, th_node *origin, sel_compile
     if (compiled->subject_atom == UINT16_MAX) {
         return 0;
     }
-    return handle->index_built || handle_build_index(handle) == 0; /* GCOVR_EXCL_BR_LINE: allocation failure */
+    if (handle->index_built) {
+        return 1;
+    }
+    return handle_build_index(handle) == 0;
 }
 
 static Py_ssize_t indexed_candidates_end(const HandleObject *handle, const sel_compiled *compiled) {
@@ -218,7 +221,7 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
                    &memo.table,
                    &position_memo,
                    &memo.table};
-    if (handle_obj->index_built && selector_use_index(handle_obj, origin, compiled)) {
+    if ((limit == 0 || handle_obj->index_built) && selector_use_index(handle_obj, origin, compiled)) {
         Py_ssize_t end = indexed_candidates_end(handle_obj, compiled);
         for (Py_ssize_t pos = handle_obj->index_offsets[compiled->subject_atom]; pos < end; pos++) {
             th_node *node = handle_obj->index_nodes[pos];
