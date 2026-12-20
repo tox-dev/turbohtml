@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 
 from turbohtml import Document, Element, Range, parse, parse_xml
-from turbohtml.clean import sanitize, sanitize_node, sanitize_report
+from turbohtml.clean import Policy, sanitize, sanitize_node, sanitize_report
 from turbohtml.migration.bleach import clean as bleach_clean
 from turbohtml.transform import Transform
 
@@ -34,6 +34,18 @@ def test_sanitize_report_bounds_reopened_attribute_records() -> None:
     output, removed = sanitize_report((f"<b {attributes}>" * 16) + "<p>1" * 2_000)
     assert output.count("1") == 2_000
     assert len(removed) < 3_000
+
+
+def test_sanitize_report_records_shared_removal_once_and_edited_copy() -> None:
+    document = parse(f'<p><b data-x="x">{"<p>x" * 10}')
+    removed = sanitize_report(document, Policy.relaxed())[1]
+    assert [(record.tag, record.attribute) for record in removed if record.attribute] == [("b", "data-x")]
+    document.find_all("b")[5].attrs["data-x"] = "edited"
+    removed = sanitize_report(document, Policy.relaxed())[1]
+    assert [(record.tag, record.attribute) for record in removed if record.attribute] == [
+        ("b", "data-x"),
+        ("b", "data-x"),
+    ]
 
 
 def test_sanitizing_reopened_attributes_stays_linear(work_steps: WorkSteps) -> None:

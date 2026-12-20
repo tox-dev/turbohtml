@@ -6,6 +6,7 @@
 
 #include "core/ascii.h"
 #include "core/common.h"
+#include "core/hash.h"
 #include "core/node_map.h"
 #include "core/srcset.h"
 #include "core/vec.h"
@@ -27,6 +28,13 @@ typedef struct {
     uint32_t name_atom;
     th_src_span span;
 } bleach_origin;
+
+typedef struct {
+    const Py_UCS4 *value;
+    uint32_t name_atom;
+    uint32_t origin;
+    uint8_t used;
+} removed_attr;
 
 typedef struct {
     th_tree *tree;
@@ -86,6 +94,9 @@ typedef struct {
     th_node_map integration_points; /* annotation-xml parent -> 1 (not an integration point) or 2 (is one) */
     struct th_clone_seen *clone_seen;
     uint64_t clone_credit;
+    removed_attr *removed_seen;
+    size_t removed_seen_count;
+    size_t removed_seen_capacity;
 } sanitizer;
 
 static PyObject *bleach_predicate(PyObject *bound, PyObject *args);
@@ -112,6 +123,66 @@ static int record_removed(sanitizer *s, PyObject *tag, const char *attr, Py_ssiz
     int status = PyList_Append(s->removed, record);
     Py_DECREF(record);
     return status;
+}
+
+static removed_attr removed_key(const th_node *element, const th_node_attr *attr) {
+    return (removed_attr){.value = attr->value, .name_atom = attr->name_atom, .origin = th_node_values_seq(element)};
+}
+
+static size_t removed_slot(removed_attr key, size_t capacity) {
+    return (size_t)th_key_mix((uint64_t)(uintptr_t)key.value ^ ((uint64_t)key.origin << 32) ^ key.name_atom) &
+           (capacity - 1);
+}
+
+static int removed_seen_add(sanitizer *s, removed_attr key) {
+    if (s->removed_seen_count * 2 >= s->removed_seen_capacity) {
+        size_t capacity = s->removed_seen_capacity == 0 ? 32 : s->removed_seen_capacity * 2;
+        removed_attr *entries = PyMem_Calloc(capacity, sizeof(*entries));
+        if (entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();  /* GCOVR_EXCL_LINE */
+            return -1;         /* GCOVR_EXCL_LINE */
+        }
+        for (size_t index = 0; index < s->removed_seen_capacity; index++) {
+            removed_attr entry = s->removed_seen[index];
+            if (!entry.used) {
+                continue;
+            }
+            size_t slot = removed_slot(entry, capacity);
+            while (entries[slot].used) {
+                slot = (slot + 1) & (capacity - 1);
+            }
+            entries[slot] = entry;
+        }
+        PyMem_Free(s->removed_seen);
+        s->removed_seen = entries;
+        s->removed_seen_capacity = capacity;
+    }
+    size_t slot = removed_slot(key, s->removed_seen_capacity);
+    while (s->removed_seen[slot].used) {
+        removed_attr entry = s->removed_seen[slot];
+        int same = entry.value == key.value;
+        same &= entry.name_atom == key.name_atom;
+        same &= entry.origin == key.origin;
+        if (same) {
+            return 0;
+        }
+        slot = (slot + 1) & (s->removed_seen_capacity - 1);
+    }
+    key.used = 1;
+    s->removed_seen[slot] = key;
+    s->removed_seen_count++;
+    return 1;
+}
+
+static int record_removed_attr(sanitizer *s, PyObject *tag, removed_attr key, const char *name, Py_ssize_t name_len) {
+    if (s->removed == NULL) {
+        return 0;
+    }
+    int first = removed_seen_add(s, key);
+    if (first < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    return first ? record_removed(s, tag, name, name_len) : 0;
 }
 
 /* Elements removed regardless of the allowlist: scripting, plugin, and raw-text containers. (frame and frameset need
@@ -2252,9 +2323,11 @@ static enum attribute_safety_result apply_attribute_safety_at(sanitizer *s, th_n
         url_disallowed = !keep;
     }
     if (drop || url_disallowed) {
-        if (record_removed(s, tag, name, name_len) < 0) { /* GCOVR_EXCL_BR_LINE: record only fails on allocation */
-            return ATTRIBUTE_SAFETY_ERROR;                /* GCOVR_EXCL_LINE: allocation-failure path */
+        /* GCOVR_EXCL_BR_START: allocation failure */
+        if (record_removed_attr(s, tag, removed_key(element, attr), name, name_len) < 0) {
+            return ATTRIBUTE_SAFETY_ERROR; /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
         if (url_disallowed) {
             /* A browser keeps one duplicate URL attribute; removing every occurrence prevents a later unsafe value
                from becoming the serialized one. */
@@ -2333,7 +2406,7 @@ static TH_WALK_INLINE int attribute_name_kept(sanitizer *s, PyObject *tag, const
    but a report lists removals in the order the walk meets them, between the URL and value removals of the attributes
    around them, so each record waits here until the walk first reaches the kept attribute that followed it. */
 typedef struct {
-    uint32_t *atoms;      /* one per original attribute, in order: a dropped name, or TH_ATTR_UNKNOWN for a kept one */
+    removed_attr *attrs;  /* one per original attribute, in order: a dropped attribute, or zero for a kept one */
     Py_ssize_t count;     /* original attribute count */
     Py_ssize_t next;      /* first slot not yet reported */
     Py_ssize_t unvisited; /* kept attributes the walk has not reached yet. They are the tail of the array: a removal
@@ -2344,14 +2417,14 @@ typedef struct {
 /* Record the drops in front of the next kept attribute and step past that attribute's slot. */
 static int record_compacted_drops(sanitizer *s, PyObject *tag, dropped_trail *trail) {
     while (trail->next < trail->count) {
-        uint32_t atom = trail->atoms[trail->next++];
-        if (atom == TH_ATTR_UNKNOWN) {
+        removed_attr attr = trail->attrs[trail->next++];
+        if (!attr.used) {
             break;
         }
         Py_ssize_t name_len = 0;
-        const char *name = th_attr_name(s->tree, atom, &name_len);
-        if (record_removed(s, tag, name, name_len) < 0) { /* GCOVR_EXCL_BR_LINE: record only fails on allocation */
-            return -1;                                    /* GCOVR_EXCL_LINE: allocation-failure path */
+        const char *name = th_attr_name(s->tree, attr.name_atom, &name_len);
+        if (record_removed_attr(s, tag, attr, name, name_len) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                               /* GCOVR_EXCL_LINE */
         }
     }
     return 0;
@@ -2360,7 +2433,8 @@ static int record_compacted_drops(sanitizer *s, PyObject *tag, dropped_trail *tr
 /* Drop every attribute the name rules reject in one pass over the array: deleting them one at a time shifts the rest of
    the array down each time, which is quadratic in a start tag the input can make as long as it likes. `dropped`, when
    a report is wanted, receives the dropped_trail slots. */
-static int compact_disallowed_attributes(sanitizer *s, th_node *element, PyObject *tag, int custom, uint32_t *dropped) {
+static int compact_disallowed_attributes(sanitizer *s, th_node *element, PyObject *tag, int custom,
+                                         removed_attr *dropped) {
     Py_ssize_t kept = 0;
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         TH_WORK_STEP();
@@ -2372,7 +2446,8 @@ static int compact_disallowed_attributes(sanitizer *s, th_node *element, PyObjec
             return -1;
         }
         if (dropped != NULL) {
-            dropped[index] = allowed ? TH_ATTR_UNKNOWN : attr->name_atom;
+            dropped[index] = allowed ? (removed_attr){0} : removed_key(element, attr);
+            dropped[index].used = !allowed;
         }
         if (allowed) {
             if (kept != index) {
@@ -2409,9 +2484,11 @@ static TH_WALK_INLINE int vet_attributes(sanitizer *s, th_node *element, PyObjec
                 return -1;
             }
             if (!keep) {
-                if (record_removed(s, tag, name, name_len) < 0) { /* GCOVR_EXCL_BR_LINE: record only fails on alloc */
-                    return -1;                                    /* GCOVR_EXCL_LINE: allocation-failure path */
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (record_removed_attr(s, tag, removed_key(element, attr), name, name_len) < 0) {
+                    return -1; /* GCOVR_EXCL_LINE */
                 }
+                /* GCOVR_EXCL_BR_STOP */
                 th_node_attr_del(s->tree, element, name, name_len);
                 late_written |= reparsed_atom(element) == TH_TAG_META;
                 continue; /* the next attribute shifted into this slot */
@@ -2485,19 +2562,19 @@ static TH_WALK_INLINE int vet_attributes(sanitizer *s, th_node *element, PyObjec
 static TH_WALK_OUTLINE int sanitize_large_attributes(sanitizer *s, th_node *element, PyObject *tag, int custom) {
     dropped_trail trail = {.count = element->attr_count};
     if (s->removed != NULL) {
-        trail.atoms = PyMem_Malloc((size_t)trail.count * sizeof(uint32_t));
-        if (trail.atoms == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        trail.attrs = PyMem_Malloc((size_t)trail.count * sizeof(*trail.attrs));
+        if (trail.attrs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             PyErr_NoMemory();      /* GCOVR_EXCL_LINE: allocation-failure path */
             return -1;             /* GCOVR_EXCL_LINE */
         }
     }
     /* The private tree has no observers or cached lookups before sanitization returns. */
-    int status = compact_disallowed_attributes(s, element, tag, custom, trail.atoms);
+    int status = compact_disallowed_attributes(s, element, tag, custom, trail.attrs);
     if (status == 0) {
         trail.unvisited = element->attr_count;
-        status = vet_attributes(s, element, tag, custom, 1, trail.atoms == NULL ? NULL : &trail);
+        status = vet_attributes(s, element, tag, custom, 1, trail.attrs == NULL ? NULL : &trail);
     }
-    PyMem_Free(trail.atoms);
+    PyMem_Free(trail.attrs);
     return status;
 }
 
@@ -2949,8 +3026,12 @@ static int apply_attribute_predicate(sanitizer *s, th_node *element, PyObject *t
                 element->attrs[kept] = *attr;
             }
             kept++;
-        } else if (record_removed(s, tag, name, name_len) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                                           /* GCOVR_EXCL_LINE */
+        } else {
+            /* GCOVR_EXCL_BR_START: allocation failure */
+            if (record_removed_attr(s, tag, removed_key(element, attr), name, name_len) < 0) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
         }
     }
     element->attr_count = kept;
@@ -5769,6 +5850,7 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
     PyMem_Free(s.bleach_origins);
     PyMem_Free(s.integration_points.entries);
     th_clone_seen_free(s.clone_seen);
+    PyMem_Free(s.removed_seen);
     Py_DECREF(s.star);
     Py_DECREF(s.re_search);
     if (failed) {
