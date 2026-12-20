@@ -2737,6 +2737,7 @@ enum { CLOSEST_FOUND = 1, CLOSEST_NONE = 2 };
 /* Until a climb gets this far, a run keeps no answers: ordinary markup nests far less deep, so it never pays for
    storing or looking one up (the threshold of the selector matcher's SEL_SIBLING_MEMO_MIN_RUN). */
 #define CLOSEST_MEMO_MIN_RUN 32
+#define CLOSEST_CHEAP_MEMO_MIN_RUN 8
 
 /* closest() binds :scope to the node it starts from. A selector compares the scope only with the node it tests, the
    ancestors of that node and the siblings before them, apart from :has() arguments, which rebind the scope to their
@@ -2822,10 +2823,9 @@ static CLOSEST_INLINE int closest_emit(closest_call *call, PyObject *handle, con
    climbing from every node to its match is quadratic for nodes nested in each other or below one long chain of
    ancestors. A node that does not match answers as its parent does, so past the first CLOSEST_MEMO_MIN_RUN ancestors
    a climb stops at the first one whose answer the node map holds, and it stores its answer under each ancestor it
-   passed from there. Once one climb has gone that far the tree is a deep one, and the climbs after it ask and fill the
-   map from their first node: from then on the run tests each node once, while a tree that nests no deeper than
-   ordinary markup never touches the map on the way up. A match is in the map once it is output, so the same map
-   tells which matches are new. */
+   passed from there. Cheap compounds wait eight steps before using the map, so flat trees do not allocate one; other
+   selectors use it from their first step. Once a climb crosses the threshold, later climbs use the map from their
+   first node. A match is in the map once it is output, so the same map tells which matches are new. */
 static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *compiled, const closest_entry *group,
                          Py_ssize_t from, Py_ssize_t to, Py_ssize_t *stop) {
     const sel_simple *single = sel_single_simple(compiled);
@@ -2839,7 +2839,17 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     /* the selector compares no node with the scope */
     sel_ctx ctx = {compiled->tree, &closest_above_element, compiled->quirks, NULL, NULL, NULL, &memo, NULL, NULL,
                    &memo.table};
-    int memo_after = tag == TH_TAG_UNKNOWN ? 0 : CLOSEST_MEMO_MIN_RUN;
+    int cheap = compiled->count == 1 && compiled->alts[0].count == 1;
+    if (cheap) {
+        const sel_compound *compound = &compiled->alts[0].compounds[0];
+        for (int index = 0; index < compound->count; index++) {
+            if (compound->simples[index].kind == ':') {
+                cheap = 0;
+                break;
+            }
+        }
+    }
+    int memo_after = cheap ? CLOSEST_CHEAP_MEMO_MIN_RUN : 0;
     th_node *last = NULL; /* the previous climb's answer, already in the map */
     int error = 0;
     Py_ssize_t position = from;
