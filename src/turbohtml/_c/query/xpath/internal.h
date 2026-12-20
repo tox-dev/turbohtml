@@ -207,6 +207,7 @@ typedef struct {
 /* What one evaluation caches (eval.c): compiled regexes and the sibling positions the document-order sort numbered.
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
 typedef struct xp_caches xp_caches;
+typedef struct xp_name_memo xp_name_memo;
 
 /* Drop the sibling positions once Python runs, since Python can move nodes. */
 void xp_order_forget(xp_caches *caches);
@@ -249,6 +250,7 @@ typedef struct {
 #ifdef TH_OPERATION_LIMIT
     size_t *operations; /* shared by the predicate contexts of one top-level evaluation */
 #endif
+    xp_name_memo **names;
 } xp_ctx;
 
 struct xp_live_frame {

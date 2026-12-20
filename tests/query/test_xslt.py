@@ -6,6 +6,7 @@ import string
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs the fixed interpreter on in-repository stylesheets
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
@@ -85,6 +86,22 @@ def test_transform_long_name_test_resolves_once(work_steps: WorkSteps) -> None:
     assert short(source).strip().endswith("0")
     assert long(source).strip().endswith("0")
     work_steps.assert_within(partial(long, source), partial(short, source), factor=5)
+
+
+def test_transform_reuses_name_test_across_contexts() -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 1_000}</r>')
+    expression = "|".join(["self::p:x"] * 100)
+    stylesheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//a">'
+            f'<xsl:value-of select="count({expression})"/>'
+            "</xsl:for-each></xsl:template>",
+            declare=f'xmlns:p="{"u" * 16_000}"',
+        )
+    )
+    started = time.process_time()
+    assert stylesheet(source) == "0" * 1_000
+    assert time.process_time() - started < 1
 
 
 def test_transform_pattern_with_a_prefixed_positional_predicate_agrees_with_the_plain_walk() -> None:
