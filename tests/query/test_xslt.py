@@ -10023,6 +10023,22 @@ def test_xslt_operation_limit(instruction: str, phase: str) -> None:
         Transform(sheet, operation_limit=2)(parse_xml("<r/>"))
 
 
+def test_transform_forwards_operation_limit() -> None:
+    sheet = _sheet('<xsl:template match="/">ok</xsl:template>')
+    source = parse_xml("<r/>")
+    with pytest.raises(ValueError, match="operation limit of 1"):
+        transform(sheet, source, operation_limit=1)
+    assert transform(sheet, source, operation_limit=0) == "ok"
+
+
+def test_default_operation_limit_allows_large_transforms() -> None:
+    sheet = _sheet(
+        '<xsl:template match="/"><xsl:for-each select="r/i">'
+        '<xsl:for-each select="/r/i"/>x</xsl:for-each></xsl:template>'
+    )
+    assert transform(sheet, parse_xml(f"<r>{'<i/>' * 3200}</r>")) == "x" * 3200
+
+
 def test_xslt_operation_limit_resets_between_runs() -> None:
     sheet = _sheet('<xsl:template match="/"><xsl:for-each select="//a"/>ok</xsl:template>')
     convert = Transform(sheet, operation_limit=3)

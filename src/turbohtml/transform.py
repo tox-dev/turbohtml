@@ -30,7 +30,7 @@ from __future__ import annotations
 
 __lazy_modules__ = [f"{__spec__.parent}._html"]  # ty: ignore[missing-union-attribute]  # imported modules have a spec
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from ._html import (
     xpath_literal,
@@ -45,7 +45,10 @@ if TYPE_CHECKING:
     from ._html import Node
 
 
-def transform(
+_DEFAULT_OPERATION_LIMIT: Final[int] = 100_000_000
+
+
+def transform(  # ruff:ignore[too-many-arguments]  # keep the public import options and mirror Transform
     stylesheet: Node,
     source: Node,
     /,
@@ -53,6 +56,7 @@ def transform(
     base_url: str | None = None,
     allow_imports: bool = True,
     import_root: str | Path | None = None,
+    operation_limit: int = _DEFAULT_OPERATION_LIMIT,
     **params: str,
 ) -> str:
     """
@@ -67,8 +71,10 @@ def transform(
         the stylesheet imports.
     :param allow_imports: set to :data:`False` when a stylesheet must not read other files.
     :param import_root: when set, imported files must resolve inside this directory, including through nested imports.
+    :param operation_limit: maximum operations per call. Set to zero to disable the limit for trusted stylesheets.
     :param params: top-level ``xsl:param`` values, each an XPath expression string; pass text through
         :func:`strparam`.
+    :raises ValueError: if the operation limit is negative or the transform exceeds it.
     :returns: the transformed document serialized under the stylesheet's ``xsl:output`` method.
     """
     return Transform(
@@ -76,6 +82,7 @@ def transform(
         base_url=base_url,
         allow_imports=allow_imports,
         import_root=import_root,
+        operation_limit=operation_limit,
     )(source, **params)
 
 
@@ -101,7 +108,7 @@ class Transform:
         base_url: str | None = None,
         allow_imports: bool = True,
         import_root: str | Path | None = None,
-        operation_limit: int = 10_000_000,
+        operation_limit: int = _DEFAULT_OPERATION_LIMIT,
     ) -> None:
         """Compile an immutable stylesheet snapshot."""
         self._compiled = xslt_compile(
@@ -117,8 +124,9 @@ class Transform:
         :param source: the document to transform, a parsed tree.
         :param params: top-level ``xsl:param`` values, each an XPath expression string; wrap a plain string in
             :func:`strparam` (``convert(doc, title=strparam(title))``) so its quotes cannot end the literal.
-        :raises ValueError: if the stylesheet or an expression is malformed, a referenced key or named template is
-            undeclared, or the html output method would write a processing instruction that holds ``>``.
+        :raises ValueError: if the transform exceeds the operation limit, the stylesheet or an expression is malformed,
+            a referenced key or named template is undeclared, or the html output method would write a processing
+            instruction that holds ``>``.
         :raises RuntimeError: on an ``xsl:message`` with ``terminate="yes"``.
         :returns: the transformed document serialized under the stylesheet's ``xsl:output`` method.
         """

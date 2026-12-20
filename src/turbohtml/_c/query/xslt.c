@@ -9657,11 +9657,11 @@ static int copy_imports(PyObject *module, xslt_compiled *compiled, PyObject *imp
 TH_NODE_API(, PyObject *, turbohtml_xslt_compile, (PyObject * module, PyObject *args), (module, args),
             (PyObject * module, PyObject *args), node_argument(PyModule_GetState(module), args, NULL, 0, NULL), NULL) {
     PyObject *stylesheet_obj;
-    PyObject *imports_obj = Py_None;
-    Py_ssize_t operation_limit = 10000000;
+    PyObject *imports_obj;
+    Py_ssize_t operation_limit;
     /* The typed facade fixes this private signature. */
     /* GCOVR_EXCL_BR_START */
-    if (!PyArg_ParseTuple(args, "O|On:_xslt_compile", &stylesheet_obj, &imports_obj, &operation_limit)) {
+    if (!PyArg_ParseTuple(args, "OOn:_xslt_compile", &stylesheet_obj, &imports_obj, &operation_limit)) {
         return NULL; /* GCOVR_EXCL_LINE: private typed boundary */
     }
     /* GCOVR_EXCL_BR_STOP */
