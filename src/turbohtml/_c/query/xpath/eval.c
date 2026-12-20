@@ -2895,7 +2895,7 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
 }
 
 static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step, step_match *match) {
-    if (step->test != NT_NAME || ctx->name_test != NULL) {
+    if (step->test != NT_NAME || ctx->name_test != NULL || (step->prefix_len == 0 && step->str_len < 64)) {
         return resolve_step_match(ctx, step, match);
     }
     xp_name_memo *memo;
