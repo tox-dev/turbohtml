@@ -12,6 +12,7 @@ from turbohtml.clean import JSMinify, minify_js
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from traced_bytes import PeakBytes
     from work_steps import WorkSteps
 
 _NODE: Final[str | None] = shutil.which("node")
@@ -555,13 +556,31 @@ def test_scope_analysis_of_many_bindings_stays_linear(build: Callable[[int], str
     work_steps.assert_linear(lambda n: partial(minify_js, build(n)), (1000, 4000))
 
 
-def test_nested_hoisted_names_use_linear_space(work_steps: WorkSteps) -> None:
-    work_steps.assert_linear(lambda n: partial(minify_js, _nested_hoisted_names(n)), (120, 480))
+def test_hoisted_names_do_not_allocate_per_scope(peak_bytes: PeakBytes) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml.clean import minify_js
+
+tracemalloc.start()
+assert "var [a,b,c," in minify_js(sys.argv[1])
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, (_nested_hoisted_names(480),)) < peak_bytes(script, (_nested_hoisted_names(120),)) * 6
 
 
 def _nested_hoisted_names(count: int) -> str:
     names = ",".join(f"n{index}" for index in range(count))
     return f"function f(){{{'for(;;)' * count}var[{names}]=x}}"
+
+
+def test_nested_bindings_keep_sibling_slots_reusable() -> None:
+    sibling = "function g(longName){return longName}"
+    assert minify_js(f"{_nested_hoisted_names(120)}{sibling}").endswith("function g(a){return a}")
+
+
+def test_nested_hoisted_names_use_linear_space(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda n: partial(minify_js, _nested_hoisted_names(n)), (120, 480))
 
 
 @pytest.mark.skipif(_NODE is None, reason="node not available")

@@ -1,2 +1,1 @@
-JavaScript minification bounds memory for names used across deeply nested scopes. It can use longer names when many
-bindings would otherwise need to share short names.
+JavaScript minification uses less memory for names referenced across deeply nested scopes while preserving short names.
