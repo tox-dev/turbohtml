@@ -86,11 +86,40 @@ def test_sanitizer_keeps_attributes_the_serializer_can_write() -> None:
     assert sanitize(source, policy).count('title="hello"') == 2_138
 
 
+def test_sanitizer_callback_keeps_short_reopened_attributes() -> None:
+    source = f'<p><b class="c" title="hello">{"<p>x" * 3_000}'
+    policy = Policy(
+        tags=frozenset({"b"}),
+        attributes={"b": frozenset({"class", "title"})},
+        attribute_filter=lambda _tag, _name, value: value,
+    )
+    assert sanitize(source, policy).count('title="hello"') == 2_138
+
+
+def test_sanitizer_bounds_callbacks_on_long_reopened_attributes() -> None:
+    seen: list[str] = []
+
+    def check(_tag: str, _name: str, value: str) -> str:
+        seen.append(value)
+        return value
+
+    source = f'<p><a href="https://example.org/{"A" * 48_000}">{"<p>x" * 1_000}'
+    sanitize(source, Policy(tags=frozenset({"a"}), attributes={"a": frozenset({"href"})}, attribute_filter=check))
+    assert 0 < len(seen) < 32
+
+
 def test_sanitizer_checks_edited_shared_attribute_values() -> None:
     document = parse(f'<p><a href="https://example.org">{"<p>x" * 30}')
     document.find_all("a")[5].attrs["href"] = "javascript:alert(1)"
     output = sanitize(document, Policy(attributes={"a": frozenset({"href"})}))
     assert output.count('href="https://example.org"') == 30
+    assert "javascript:" not in output
+
+
+def test_sanitizer_rechecks_reopened_removed_attributes() -> None:
+    source = '<p><a href="https://example.org"><p>x<p><a href="javascript:alert(1)"><p>x'
+    output = sanitize(source, Policy(attributes={"a": frozenset({"href"})}))
+    assert output.count('href="https://example.org"') == 2
     assert "javascript:" not in output
 
 
@@ -115,8 +144,9 @@ def test_sanitizer_keeps_many_reopened_attribute_groups() -> None:
 
 
 def test_sanitizer_keeps_nested_reopened_attribute_groups() -> None:
-    document = parse(f"<p>{''.join(f'<b data-x={index}>' for index in range(16))}<p>x")
-    output = sanitize(document, Policy(attributes={"b": frozenset({"data-x"})}))
+    prefix = "".join(f'<p><a href="/{index}"><p>x' for index in range(128))
+    document = parse(f"{prefix}<p>{''.join(f'<b data-x={index}>' for index in range(16))}<p>x")
+    output = sanitize(document, Policy(attributes={"a": frozenset({"href"}), "b": frozenset({"data-x"})}))
     for index in range(16):
         assert output.count(f'data-x="{index}"') == 2
 

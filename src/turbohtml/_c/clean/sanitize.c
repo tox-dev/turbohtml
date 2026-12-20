@@ -2664,10 +2664,10 @@ static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, in
     }
     if (first) {
         s->clone_credit += cost;
-    } else if (cost > s->clone_credit) {
+    } else if (cost > 256 && cost > s->clone_credit) {
         th_node_attrs_clear(s->tree, element);
         return 0;
-    } else {
+    } else if (cost > 256) {
         s->clone_credit -= cost;
     }
     uint64_t version = th_tree_attr_version(s->tree);
