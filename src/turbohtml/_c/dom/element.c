@@ -1744,25 +1744,25 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
     th_node *control = next_form_control(node, node);
     while (control != NULL) {
         if (collect_control(tree, node, control, pairs, &allowance) < 0) {
-            error = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
-            break;     /* GCOVR_EXCL_LINE: allocation-failure path */
+            error = 1;
+            break;
         }
         control = next_form_control(control, node);
     }
     Py_END_CRITICAL_SECTION();
 #ifdef FORM_WALKS_ANCESTOR_FIELDSETS
-    if (error) {          /* GCOVR_EXCL_BR_LINE: error is set only on an allocation failure */
-        Py_DECREF(pairs); /* GCOVR_EXCL_LINE: allocation-failure path */
-        return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (error) {
+        Py_DECREF(pairs);
+        return NULL;
     }
     return pairs;
 #else
-    PyObject *out = error ? NULL : PyList_New(pairs->count);        /* GCOVR_EXCL_BR_LINE: allocation failure */
-    if (out == NULL) {                                              /* GCOVR_EXCL_BR_LINE: allocation failure */
-        for (Py_ssize_t index = 0; index < pairs->count; index++) { /* GCOVR_EXCL_LINE */
-            Py_DECREF(pairs->items[index]);                         /* GCOVR_EXCL_LINE */
-        } /* GCOVR_EXCL_LINE */
-    } else { /* GCOVR_EXCL_LINE: allocation failure cleanup */
+    PyObject *out = error ? NULL : PyList_New(pairs->count);
+    if (out == NULL) {
+        for (Py_ssize_t index = 0; index < pairs->count; index++) {
+            Py_DECREF(pairs->items[index]);
+        }
+    } else {
         for (Py_ssize_t index = 0; index < pairs->count; index++) {
             PyList_SET_ITEM(out, index, pairs->items[index]);
         }
