@@ -37,6 +37,11 @@ typedef struct {
 } removed_attr;
 
 typedef struct {
+    th_node *node;
+    uint32_t origin;
+} safe_attr;
+
+typedef struct {
     th_tree *tree;
     PyObject *tags;           /* frozenset[str]: allowed element names */
     PyObject *attributes;     /* Mapping[str, frozenset[str]]: per-tag allowed attribute names, "*" wildcards */
@@ -94,6 +99,10 @@ typedef struct {
     th_node_map integration_points; /* annotation-xml parent -> 1 (not an integration point) or 2 (is one) */
     struct th_clone_seen *clone_seen;
     uint64_t clone_credit;
+    safe_attr *safe_attrs;
+    size_t safe_attr_count;
+    size_t safe_attr_capacity;
+    int static_attributes;
     removed_attr *removed_seen;
     size_t removed_seen_count;
     size_t removed_seen_capacity;
@@ -2578,16 +2587,80 @@ static TH_WALK_OUTLINE int sanitize_large_attributes(sanitizer *s, th_node *elem
     return status;
 }
 
+static size_t safe_attr_slot(uint32_t origin, size_t capacity) {
+    return (size_t)th_key_mix(origin) & (capacity - 1);
+}
+
+static int safe_attr_matches(const sanitizer *s, const th_node *element) {
+    if (s->safe_attr_capacity == 0) {
+        return 0;
+    }
+    size_t slot = safe_attr_slot(th_node_values_seq(element), s->safe_attr_capacity);
+    while (s->safe_attrs[slot].node != NULL) {
+        const safe_attr *entry = &s->safe_attrs[slot];
+        if (entry->origin == th_node_values_seq(element)) {
+            const th_node *first = entry->node;
+            if (element->atom != first->atom || element->attr_count != first->attr_count) {
+                return 0;
+            }
+            for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+                const th_node_attr *left = &element->attrs[index], *right = &first->attrs[index];
+                if (left->name_atom != right->name_atom || left->value != right->value) {
+                    return 0;
+                }
+            }
+            return 1;
+        }
+        slot = (slot + 1) & (s->safe_attr_capacity - 1);
+    }
+    return 0;
+}
+
+static int safe_attr_add(sanitizer *s, th_node *element) {
+    if (s->safe_attr_count * 2 >= s->safe_attr_capacity) {
+        size_t capacity = s->safe_attr_capacity == 0 ? 32 : s->safe_attr_capacity * 2;
+        safe_attr *entries = PyMem_Calloc(capacity, sizeof(*entries));
+        if (entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();  /* GCOVR_EXCL_LINE */
+            return -1;         /* GCOVR_EXCL_LINE */
+        }
+        for (size_t index = 0; index < s->safe_attr_capacity; index++) {
+            safe_attr entry = s->safe_attrs[index];
+            if (entry.node == NULL) {
+                continue;
+            }
+            size_t slot = safe_attr_slot(entry.origin, capacity);
+            while (entries[slot].node != NULL) {
+                slot = (slot + 1) & (capacity - 1);
+            }
+            entries[slot] = entry;
+        }
+        PyMem_Free(s->safe_attrs);
+        s->safe_attrs = entries;
+        s->safe_attr_capacity = capacity;
+    }
+    size_t slot = safe_attr_slot(th_node_values_seq(element), s->safe_attr_capacity);
+    while (s->safe_attrs[slot].node != NULL) {
+        slot = (slot + 1) & (s->safe_attr_capacity - 1);
+    }
+    s->safe_attrs[slot] = (safe_attr){.node = element, .origin = th_node_values_seq(element)};
+    s->safe_attr_count++;
+    return 0;
+}
+
 static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, int custom) {
+    int first = element->attr_values_shared ? th_clone_seen_add(&s->clone_seen, th_node_values_seq(element)) : 1;
+    if (first < 0) { /* GCOVR_EXCL_BR_LINE: clone-set allocation failure */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    if (!first && s->static_attributes && safe_attr_matches(s, element)) {
+        return 0;
+    }
     uint64_t cost = 0;
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         Py_ssize_t name_len;
         th_attr_name(s->tree, element->attrs[index].name_atom, &name_len);
         cost += (uint64_t)name_len + (uint64_t)element->attrs[index].value_len;
-    }
-    int first = element->attr_values_shared ? th_clone_seen_add(&s->clone_seen, th_node_values_seq(element)) : 1;
-    if (first < 0) { /* GCOVR_EXCL_BR_LINE: clone-set allocation failure */
-        return -1;   /* GCOVR_EXCL_LINE */
     }
     if (first) {
         s->clone_credit += cost;
@@ -2597,6 +2670,7 @@ static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, in
     } else {
         s->clone_credit -= cost;
     }
+    uint64_t version = th_tree_attr_version(s->tree);
     if (s->attribute_predicate != Py_None && apply_attribute_predicate(s, element, tag) < 0) {
         return -1;
     }
@@ -2605,6 +2679,10 @@ static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, in
         status = vet_attributes(s, element, tag, custom, 0, NULL);
     } else {
         status = sanitize_large_attributes(s, element, tag, custom);
+    }
+    if (status == 0 && first && element->attr_values_shared && s->static_attributes &&
+        th_tree_attr_version(s->tree) == version) {
+        return safe_attr_add(s, element);
     }
     return status;
 }
@@ -5742,6 +5820,10 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
         return NULL;
     }
     s.removed = removed == Py_None ? NULL : removed;
+    s.static_attributes = inner && s.attribute_predicate == Py_None && s.attribute_filter == Py_None &&
+                          s.custom_element_check == Py_None && s.custom_attribute_check == Py_None &&
+                          !s.isolate_named_props && PyDict_GET_SIZE(s.set_attributes) == 0 &&
+                          PyDict_GET_SIZE(s.transform_tags) == 0;
     s.bleach_raw_values = bleach_predicate_is_bound(s.attribute_predicate);
     if (s.bleach_raw_values < 0) { /* GCOVR_EXCL_BR_LINE: unexpected C API error */
         return NULL;               /* GCOVR_EXCL_LINE */
@@ -5850,6 +5932,7 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
     PyMem_Free(s.bleach_origins);
     PyMem_Free(s.integration_points.entries);
     th_clone_seen_free(s.clone_seen);
+    PyMem_Free(s.safe_attrs);
     PyMem_Free(s.removed_seen);
     Py_DECREF(s.star);
     Py_DECREF(s.re_search);

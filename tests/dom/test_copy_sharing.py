@@ -80,6 +80,47 @@ def test_sanitize_node_drops_over_budget_reopened_attributes() -> None:
     assert sum("href" in anchor.attrs for anchor in page.find_all("a")) == 101
 
 
+def test_sanitizer_keeps_attributes_the_serializer_can_write() -> None:
+    source = f'<p><b class="c" title="hello">{"<p>x" * 3_000}'
+    policy = Policy(attributes={"b": frozenset({"class", "title"})})
+    assert sanitize(source, policy).count('title="hello"') == 2_138
+
+
+def test_sanitizer_checks_edited_shared_attribute_values() -> None:
+    document = parse(f'<p><a href="https://example.org">{"<p>x" * 30}')
+    document.find_all("a")[5].attrs["href"] = "javascript:alert(1)"
+    output = sanitize(document, Policy(attributes={"a": frozenset({"href"})}))
+    assert output.count('href="https://example.org"') == 30
+    assert "javascript:" not in output
+
+
+def test_sanitizer_checks_edited_shared_attribute_sets() -> None:
+    document = parse(f'<p><a href="https://example.org">{"<p>x" * 30}')
+    anchors = document.find_all("a")
+    anchors[5].attrs["onclick"] = "bad"
+    del anchors[6].attrs["href"]
+    anchors[6].attrs["onclick"] = "bad"
+    anchors[7].tag = "b"
+    output = sanitize(document, Policy(attributes={"a": frozenset({"href"})}))
+    assert output.count('href="https://example.org"') == 29
+    assert "onclick" not in output
+    assert "<b href" not in output
+
+
+def test_sanitizer_keeps_many_reopened_attribute_groups() -> None:
+    document = parse("".join(f'<p><a href="https://example.org/{index}"><p>x' for index in range(100)))
+    output = sanitize(document, Policy(attributes={"a": frozenset({"href"})}))
+    for index in range(100):
+        assert output.count(f'href="https://example.org/{index}"') == 2
+
+
+def test_sanitizer_keeps_nested_reopened_attribute_groups() -> None:
+    document = parse(f"<p>{''.join(f'<b data-x={index}>' for index in range(16))}<p>x")
+    output = sanitize(document, Policy(attributes={"b": frozenset({"data-x"})}))
+    for index in range(16):
+        assert output.count(f'data-x="{index}"') == 2
+
+
 def _found(root: Node, tag: str) -> Element:
     node = root.find(tag)
     assert node is not None, tag
