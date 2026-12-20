@@ -3,6 +3,8 @@ from __future__ import annotations
 import shutil
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
 from functools import partial
+from time import thread_time
+from timeit import timeit
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -543,6 +545,15 @@ def test_catch_parameter_redeclared_by_var_kept(source: str) -> None:
 )
 def test_inline_alias_stops_at_evaluation_boundary(body: str, expected: str) -> None:
     assert minify_js(f"function f(){{{body}}}") == f"function f(){{{expected}}}"
+
+
+def test_inline_alias_chain_does_not_rescan_the_next_statement() -> None:
+    source = _alias_chain(5000)
+    control = source.replace("throw[", "throw[x,")
+    assert minify_js(source) == f"function f(a){{throw[a{',x' * 5000}]}}"
+    # The old scan counted no work steps. A read before the last alias blocks inlining in the control.
+    baseline = timeit(partial(minify_js, control), timer=thread_time, number=4)
+    assert timeit(partial(minify_js, source), timer=thread_time, number=4) < 8 * baseline + 0.1
 
 
 def _alias_chain(count: int) -> str:
