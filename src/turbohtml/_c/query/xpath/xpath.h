@@ -118,8 +118,10 @@ typedef struct {
     const Py_UCS4 *name;
     Py_ssize_t name_len;
     xp_result value;
-    struct th_node *rtf; /* XSLT result tree fragment owned by the output tree */
-    Py_ssize_t previous; /* one-based index of the next binding to try, zero at the end */
+    struct th_node *rtf;        /* XSLT result tree fragment, a node of rtf_tree */
+    struct th_tree *rtf_tree;   /* the tree holding rtf */
+    struct th_tree *owned_tree; /* rtf_tree when this binding frees it, NULL when a passed parameter retains it */
+    Py_ssize_t previous;        /* one-based index of the next binding to try, zero at the end */
 } xp_binding;
 
 typedef struct {
