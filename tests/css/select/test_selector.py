@@ -3083,6 +3083,42 @@ def _long_values_nested(groups: int) -> Document:
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
 
 
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        pytest.param(":disabled", "input", id="disabled"),
+        pytest.param(":enabled", "missing", id="enabled"),
+        pytest.param(":read-only", "input", id="read-only"),
+        pytest.param(":read-write", "missing", id="read-write"),
+    ],
+)
+def test_query_closest_state_pseudo_has_legend_memo(selector: str, expected: str) -> None:
+    document = parse("<fieldset disabled><div><input></div></fieldset>")
+    assert list(Query(document.select("input")).closest(selector)) == document.select(expected)
+
+
+def test_query_closest_disabled_legend() -> None:
+    code = (
+        "from turbohtml import parse\n"
+        "from turbohtml.query import Query\n"
+        "document = parse('<fieldset disabled><legend><input></legend></fieldset>')\n"
+        "print([element.tag for element in Query(document.select('*')).closest(':disabled')])\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=10, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "['fieldset']"), result.stderr
+
+
+def test_query_closest_nth_child_reuses_positions(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"<div>{'<p><b></b></p>' * size}</div>").select("b")).closest, "p:nth-child(-n+3)"
+        ),
+        (250, 1000),
+    )
+
+
 def test_has_sibling_sweep_bounds_nested_negation() -> None:
     document = parse(f"<div>{'<p></p>' * 100}</div>")
     assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []
