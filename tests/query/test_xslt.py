@@ -10018,6 +10018,25 @@ def test_wildcard_path_stops_at_detached_fragment_root() -> None:
     assert transform(sheet, fragment) == "[li]a"
 
 
+def test_wildcard_path_does_not_treat_the_fragment_document_as_an_element() -> None:
+    sheet = _sheet('<xsl:template match="*/*">[<xsl:value-of select="name()"/>]<xsl:apply-templates/></xsl:template>')
+    assert transform(sheet, parse_fragment("<ul><li>a</li></ul>")) == "[ul][li]a"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("*/*", "[head][body][svg][g]s[template][i]t"),
+        ("*/*/*", "[svg][g]s[template]t"),
+        ("svg/*", "[g]st"),
+    ],
+)
+def test_wildcard_path_on_html_source_keeps_full_pattern_semantics(pattern: str, expected: str) -> None:
+    source = turbohtml.parse("<svg><g>s</g></svg><template><b><i>t</i></b></template>")
+    rule = f'<xsl:template match="{pattern}">[<xsl:value-of select="name()"/>]<xsl:apply-templates/></xsl:template>'
+    assert transform(_sheet(rule), source) == expected
+
+
 @pytest.mark.parametrize("pattern", ["*/*", "r/*", "node()", "text()", "@*"])
 def test_wildcard_rules_do_not_store_a_match_set_per_rule(peak_bytes: PeakBytes, pattern: str) -> None:
     script = """
@@ -10056,6 +10075,7 @@ print(tracemalloc.get_traced_memory()[1])
         ("/descendant-or-self::r/@*", "XBA"),
         ("/descendant-or-self::node()/self::a", "idXA"),
         ("/descendant-or-self::node()[@id]/@*", "XBA"),
+        ("/descendant-or-self::node()/self::a/@*", "idBA"),
     ],
 )
 def test_wildcard_paths_keep_attribute_name_and_position_tests(pattern: str, expected: str) -> None:

@@ -2535,7 +2535,9 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
         if (!want_default && !str_eq(rule->mode, rule->mode_len, mode, mode_len)) {
             continue;
         }
-        if (rule->wildcard != NULL) {
+        const xn *first = rule->wildcard == NULL ? NULL : &rule->prog->nodes[rule->prog->nodes[rule->prog->root].first];
+        /* an HTML source matches a name by its tag atom and namespace, which only build_rule() evaluates */
+        if (first != NULL && (first->test != NT_NAME || th_tree_is_xml(eng->src_tree))) {
             const xn *last = rule->wildcard;
             if (last->axis == AX_ATTRIBUTE ? !xp_is_attribute(attr) : attr != -1) {
                 continue;
@@ -2547,14 +2549,13 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
             }
             th_node *ancestor = node;
             Py_ssize_t remaining = rule->wildcard_depth;
-            while (remaining > 0 && ancestor->parent != NULL) {
+            while (remaining > 0 && ancestor->parent != NULL && ancestor->parent->type == TH_NODE_ELEMENT) {
                 ancestor = ancestor->parent;
                 remaining--;
             }
             if (remaining > 0 || (last->axis != AX_ATTRIBUTE && ancestor->parent == NULL)) {
                 continue;
             }
-            const xn *first = &rule->prog->nodes[rule->prog->nodes[rule->prog->root].first];
             if (first->test == NT_NAME) {
                 xslt_pattern_scope scope = {.eng = eng, .instruction = rule->body};
                 int found = pattern_name_test(&scope, ancestor, -1, first->str, first->str_len);
