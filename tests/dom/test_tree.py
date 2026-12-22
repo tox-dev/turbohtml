@@ -2590,3 +2590,10 @@ def test_foreign_fragment_end_tag_closes_formatting(depth: int, context: str, po
     assert fragment.inner_html == (
         f"{'<g>' * depth}<{point}><p><i></i></p></{point}><{point}>y</{point}><style></style>{'</g>' * depth}<img>"
     )
+
+
+@pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])
+def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> None:
+    assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
+        '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
+    )
