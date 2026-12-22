@@ -1934,3 +1934,17 @@ def test_minify_preserves_foreign_code(tag: str, content: str) -> None:
     assert parse_xml(page).serialize(Html(layout=Minify())) == page
     prefixed = f'<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:{tag}>{content}</s:{tag}></s:svg>'
     assert f"<s:{tag}>{content}</s:{tag}>" in parse_xml(prefixed).serialize(Html(layout=Minify()))
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        pytest.param("pre", "a  b\nc", id="pre"),
+        pytest.param("textarea", "a  b\nc", id="textarea"),
+        pytest.param("listing", "a  b\nc", id="listing"),
+        pytest.param("div", "a b c", id="div"),
+    ],
+)
+def test_minify_xml_tree_keeps_xhtml_preformatted_text(tag: str, expected: str) -> None:
+    page = f'<html xmlns="http://www.w3.org/1999/xhtml"><body><{tag}>a  b\nc</{tag}></body></html>'
+    assert f"<{tag}>{expected}</{tag}>" in parse_xml(page).serialize(Html(layout=Minify()))
