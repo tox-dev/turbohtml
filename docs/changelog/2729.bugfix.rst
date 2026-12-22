@@ -1,0 +1,2 @@
+Delay building a wide attribute index until the fourth lookup or the first write, so a pass that reads a few attributes
+of every element no longer keeps an index on each.
