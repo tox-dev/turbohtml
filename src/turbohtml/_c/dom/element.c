@@ -1559,9 +1559,29 @@ static int emit_pair(form_pairs *pairs, const th_node_attr *name, PyObject *valu
     return rc;
 }
 
+/* Charge the text an option without a value attribute submits against allowance. Returns 0, or -1 with ValueError
+   once the text exceeds it. */
+static int charge_option_text(th_node *option, Py_ssize_t *allowance) {
+    const th_node_attr *value = find_node_attr(option, TH_ATTR_VALUE);
+    if (value != NULL) {
+        return 0;
+    }
+    for (th_node *child = option->first_child; child != NULL; child = preorder_next(child, option)) {
+        if (child->type == TH_NODE_TEXT) {
+            if (child->text_len > *allowance) {
+                PyErr_SetString(PyExc_ValueError, "form data exceeds text allowance");
+                return -1;
+            }
+            *allowance -= child->text_len;
+        }
+    }
+    return 0;
+}
+
 /* Append the submitted option(s) of a select as (name, value) pairs: every selected
    non-disabled option for a multiple select, else the resolved single selection. */
-static int collect_select(th_tree *tree, th_node *select, const th_node_attr *name, form_pairs *pairs) {
+static int collect_select(th_tree *tree, th_node *select, const th_node_attr *name, form_pairs *pairs,
+                          Py_ssize_t *allowance) {
     optgroup_memo memo;
     optgroup_memo_init(&memo);
     if (find_node_attr(select, TH_ATTR_MULTIPLE) != NULL) {
@@ -1576,6 +1596,10 @@ static int collect_select(th_tree *tree, th_node *select, const th_node_attr *na
             if (option_disabled(tree, option, &memo) || find_node_attr(option, TH_ATTR_SELECTED) == NULL) {
                 continue;
             }
+            if (charge_option_text(option, allowance) < 0) {
+                rc = -1;
+                break;
+            }
             rc = emit_named_pair(pairs, name_obj, option_value_str(tree, option));
             if (rc < 0) { /* GCOVR_EXCL_BR_LINE: OOM only */
                 break;    /* GCOVR_EXCL_LINE: alloc-failure */
@@ -1588,11 +1612,11 @@ static int collect_select(th_tree *tree, th_node *select, const th_node_attr *na
     if (use == NULL || option_disabled(tree, use, &memo)) { /* a disabled resolved option is not submittable */
         return 0;
     }
-    return emit_pair(pairs, name, option_value_str(tree, use));
+    return charge_option_text(use, allowance) < 0 ? -1 : emit_pair(pairs, name, option_value_str(tree, use));
 }
 
 /* Append node's submission pair(s) to pairs when it is a successful control. */
-static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pairs *pairs) {
+static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pairs *pairs, Py_ssize_t *allowance) {
     uint16_t atom = node->atom;
     /* Atoms span namespaces: an SVG or MathML element named like a control is not one. Unlike an HTML textarea those
        nest, so each in a chain would submit the text of every one below it. */
@@ -1612,7 +1636,7 @@ static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pai
     (void)form;
 #endif
     if (atom == TH_TAG_SELECT) {
-        return collect_select(tree, node, name, pairs);
+        return collect_select(tree, node, name, pairs, allowance);
     }
     if (atom == TH_TAG_TEXTAREA) {
         return emit_pair(pairs, name, th_form_textarea_value(tree, node));
@@ -1705,28 +1729,37 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
 #endif
     int error = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
+    /* Options do not nest in a conforming form, so each text node is charged at most once there; only options nested
+       through other elements charge text again, and those may repeat it up to a fixed 1 MiB characters. The values
+       then never hold more text than the form itself plus that allowance, whatever the source or later edits. */
+    Py_ssize_t allowance = 1048576;
+    for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
+        if (child->type == TH_NODE_TEXT) {
+            allowance += child->text_len;
+        }
+    }
     th_node *control = next_form_control(node, node);
     while (control != NULL) {
-        if (collect_control(tree, node, control, pairs) < 0) { /* GCOVR_EXCL_BR_LINE: fails only on OOM */
-            error = 1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
-            break;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (collect_control(tree, node, control, pairs, &allowance) < 0) {
+            error = 1;
+            break;
         }
         control = next_form_control(control, node);
     }
     Py_END_CRITICAL_SECTION();
 #ifdef FORM_WALKS_ANCESTOR_FIELDSETS
-    if (error) {          /* GCOVR_EXCL_BR_LINE: error is set only on an allocation failure */
-        Py_DECREF(pairs); /* GCOVR_EXCL_LINE: allocation-failure path */
-        return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (error) {
+        Py_DECREF(pairs);
+        return NULL;
     }
     return pairs;
 #else
-    PyObject *out = error ? NULL : PyList_New(pairs->count);        /* GCOVR_EXCL_BR_LINE: allocation failure */
-    if (out == NULL) {                                              /* GCOVR_EXCL_BR_LINE: allocation failure */
-        for (Py_ssize_t index = 0; index < pairs->count; index++) { /* GCOVR_EXCL_LINE */
-            Py_DECREF(pairs->items[index]);                         /* GCOVR_EXCL_LINE */
-        } /* GCOVR_EXCL_LINE */
-    } else { /* GCOVR_EXCL_LINE: allocation failure cleanup */
+    PyObject *out = error ? NULL : PyList_New(pairs->count);
+    if (out == NULL) {
+        for (Py_ssize_t index = 0; index < pairs->count; index++) {
+            Py_DECREF(pairs->items[index]);
+        }
+    } else {
         for (Py_ssize_t index = 0; index < pairs->count; index++) {
             PyList_SET_ITEM(out, index, pairs->items[index]);
         }
@@ -2442,12 +2475,9 @@ void path_positions_free(void *positions) {
 
 /* The slot of node's type, or the free slot it would take, hashed over what sel_same_type compares. */
 static path_type_slot *path_type_find(path_type_slot *slots, size_t capacity, uint64_t seed, const th_node *node) {
-    uint64_t hash = (seed ^ UINT64_C(14695981039346656037) ^ node->ns) * UINT64_C(1099511628211);
-    hash = (hash ^ node->atom) * UINT64_C(1099511628211);
+    uint64_t hash = seed ^ ((uint64_t)node->ns << 32) ^ node->atom;
     if (node->atom == TH_TAG_UNKNOWN) {
-        for (Py_ssize_t index = 0; index < node->text_len; index++) {
-            hash = (hash ^ node->text[index]) * UINT64_C(1099511628211);
-        }
+        hash ^= (uint64_t)th_name_hash(node->text, node->text_len * (Py_ssize_t)sizeof(Py_UCS4)) << 32;
     }
     size_t slot = th_hash_slot(th_fibonacci_hash((uint32_t)(hash >> 32)), capacity);
     while (slots[slot].first != NULL && !sel_same_type(slots[slot].first, node)) {

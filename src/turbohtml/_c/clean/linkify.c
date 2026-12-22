@@ -1638,6 +1638,16 @@ static void unwrap_anchor(th_tree *tree, th_node *anchor) {
     if (parent == NULL) {
         return;
     }
+    /* An HTML anchor under a MathML text point keeps mglyph and malignmark in HTML. A span preserves that boundary. */
+    if (parent->ns == TH_NS_MATHML && parent->atom != TH_TAG_ANNOTATION_XML && anchor->ns == TH_NS_HTML) {
+        for (th_node *child = anchor->first_child; child != NULL; child = child->next_sibling) {
+            if (child->atom == TH_TAG_MGLYPH || child->atom == TH_TAG_MALIGNMARK) {
+                th_node_attrs_clear(tree, anchor);
+                th_node_rename(tree, anchor, NULL, 0, TH_TAG_SPAN);
+                return;
+            }
+        }
+    }
     while (anchor->first_child != NULL) {
         th_node *child = anchor->first_child;
         th_node_remove_silent(tree, child);

@@ -1487,7 +1487,15 @@ static int url_authority_port_fixed(const Py_UCS4 *buf, Py_ssize_t start, Py_ssi
     if (!upper && !drop && !zeros && host_text == NULL) {
         return 0;
     }
-    Py_UCS4 *fixed = PyMem_Malloc((size_t)(end - start + 16) * sizeof(Py_UCS4));
+    Py_ssize_t host_length = host_text != NULL ? PyUnicode_GET_LENGTH(host_text) : host_end - host_start;
+    /* GCOVR_EXCL_BR_START: Python strings cannot approach this allocation size */
+    if (host_length > (Py_ssize_t)(SIZE_MAX >> 1) / (Py_ssize_t)sizeof(Py_UCS4) - (host_start - start) - 8) {
+        Py_XDECREF(host_text); /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();      /* GCOVR_EXCL_LINE */
+        return -1;             /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    Py_UCS4 *fixed = PyMem_Malloc((size_t)(host_start - start + host_length + 8) * sizeof(Py_UCS4));
     if (fixed == NULL) {       /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         Py_XDECREF(host_text); /* GCOVR_EXCL_LINE: allocation-failure path */
         PyErr_NoMemory();      /* GCOVR_EXCL_LINE: allocation-failure path */
