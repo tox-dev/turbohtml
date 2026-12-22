@@ -1,2 +1,2 @@
-XML Schema validation now parses date, time and duration bounds once when the schema compiles, and compares a value's
-fraction of a second without reading past its own digits.
+XML Schema validation parses date, time and duration bounds once at compile time and no longer reads past a value's
+fractional-second digits.
