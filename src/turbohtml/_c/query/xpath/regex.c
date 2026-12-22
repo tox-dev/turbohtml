@@ -337,19 +337,18 @@ typedef struct {
     PyObject *names; /* a dict of group name to number, so a pattern of many names still parses in linear time */
     int backrefs;
     xr_error *error;
-    long long *budget;
-    long long allowance;
+    xr_cache *cache;
 } xr_parser;
 
-static int xr_compile_charge(long long *budget, long long allowance) {
-    if (--*budget >= 0) {
+static int xr_compile_charge(xr_cache *cache) {
+    if (--cache->compile_budget >= 0) {
         return 0;
     }
     PyErr_Format(PyExc_ValueError,
-                 "regular expression needs more than %lld matching steps (10000000 plus 100 per "
-                 "character searched in this XPath evaluation); simplify the pattern or search a "
-                 "shorter string",
-                 allowance);
+                 "regular expression needs more than %lld compiling steps (10000000 plus 100 per pattern character "
+                 "and 1 per instruction compiled in this XPath evaluation); simplify the pattern or lower its "
+                 "repetition counts",
+                 cache->compile_allowance);
     return -1;
 }
 
@@ -366,8 +365,8 @@ static int32_t xr_unsupported(const char *construct, const char *remedy) {
 }
 
 static int32_t xr_node_new(xr_parser *parser, int kind) {
-    if (xr_compile_charge(parser->budget, parser->allowance) < 0) { /* GCOVR_EXCL_BR_LINE: 10m parsed nodes */
-        return -1;                                                  /* GCOVR_EXCL_LINE */
+    if (xr_compile_charge(parser->cache) < 0) { /* GCOVR_EXCL_BR_LINE: 10m parsed nodes */
+        return -1;                              /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_START: allocation failure */
     if (xr_grow((void **)&parser->nodes, &parser->node_cap, parser->node_count + 1, sizeof(xr_node)) < 0) {
@@ -1170,8 +1169,7 @@ typedef struct {
     int failed;
     xr_task *tasks;
     int32_t task_count, task_cap;
-    long long *budget;
-    long long allowance;
+    xr_cache *cache;
     unsigned ticks;
 } xr_compiler;
 
@@ -1196,6 +1194,10 @@ static int32_t xr_emit(xr_compiler *compiler, int op, int32_t arg) {
     /* GCOVR_EXCL_BR_STOP */
     compiler->code = (xr_inst *)base + 1;
     compiler->code[compiler->count] = (xr_inst){(uint8_t)op, arg, compiler->count + 1, -1};
+    /* Each instruction refunds a charge, so only a walk that emits little for its steps, such as repeated empty
+       groups, spends the budget. */
+    compiler->cache->compile_allowance++;
+    compiler->cache->compile_budget++;
     return compiler->count++;
 }
 
@@ -1398,7 +1400,7 @@ static void xr_step_alternation(xr_compiler *compiler, xr_task *task) {
 static void xr_compile_tree(xr_compiler *compiler, int32_t root) {
     xr_push(compiler, root);
     while (compiler->task_count > 0 && !compiler->failed) {
-        if (++compiler->ticks == 8 && xr_compile_charge(compiler->budget, compiler->allowance) < 0) {
+        if (++compiler->ticks == 8 && xr_compile_charge(compiler->cache) < 0) {
             compiler->failed = 1;
             break;
         }
@@ -1507,8 +1509,7 @@ static int xr_first_chars(xr_program *program) {
 
 static xr_program *xr_assemble(xr_parser *parser, int32_t root, int flags) {
     xr_compiler compiler = {0};
-    compiler.budget = parser->budget;
-    compiler.allowance = parser->allowance;
+    compiler.cache = parser->cache;
     compiler.nodes = parser->nodes;
     compiler.slot_base = 2 * (parser->groups + 1);
     compiler.code = PyMem_Malloc(16 * sizeof(xr_inst));
@@ -1572,8 +1573,13 @@ static xr_program *xr_compile(const Py_UCS4 *pattern, Py_ssize_t len, int flags,
     parser.len = len;
     parser.flags = flags;
     parser.error = error;
-    parser.budget = &cache->budget;
-    parser.allowance = cache->allowance;
+    parser.cache = cache;
+    if (cache->compile_allowance == 0) {
+        cache->compile_allowance = XR_BUDGET_BASE;
+        cache->compile_budget = XR_BUDGET_BASE;
+    }
+    cache->compile_allowance += len * XR_BUDGET_PER_CHAR;
+    cache->compile_budget += len * XR_BUDGET_PER_CHAR;
     xr_program *program = NULL;
     int32_t root = xr_parse(&parser);
     if (root >= 0 && parser.pos < parser.len) {

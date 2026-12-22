@@ -2696,10 +2696,15 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     assert peak < limit << 20
 
 
-def test_regex_compilation_uses_evaluation_step_budget() -> None:
+def test_regex_compilation_has_a_step_budget() -> None:
     pattern = f"(?:a{'(?:)' * 2000}){{600000}}"
-    with pytest.raises(ValueError, match="matching steps"):
+    with pytest.raises(ValueError, match=r"needs more than \d+ compiling steps \(10000000 plus 100 per pattern"):
         turbohtml.parse("<p>a</p>").xpath("//p[matches(., $search)]", search=pattern)
+
+
+def test_regex_compilation_budget_grows_with_the_programs_compiled() -> None:
+    expression = "count(//p[matches(., concat('[0-9]{1,10000}', position()))])"
+    assert turbohtml.parse("<p></p>" * 5000).xpath(expression) == 0
 
 
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:

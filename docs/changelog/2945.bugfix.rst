@@ -1,1 +1,0 @@
-XPath regular expression compilation now stops when it exceeds the evaluation work limit.
