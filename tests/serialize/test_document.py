@@ -3026,6 +3026,40 @@ def test_encode_meta_charset_declares_the_whatwg_label(codec: str, text: str, la
     assert (doc.encoding, paragraph.text) == (label, text)
 
 
+def test_meta_charset_tables_belong_to_each_interpreter() -> None:
+    script = textwrap.dedent("""
+        import sys
+        labels = ("windows-1251", "euc-jp", "euc-kr", "gb18030", "shift_jis", "koi8-r")
+        encode = '''
+        from turbohtml import Html, parse
+        for label in labels:
+            print(parse("<p>x").encode(label, Html(meta_charset=True)).endswith(b"<p>x</p></body></html>"))
+        '''
+        if sys.version_info < (3, 14):
+            exec(encode)
+        else:
+            from concurrent import interpreters
+            first = interpreters.create()
+            second = interpreters.create()
+            first.prepare_main(labels=labels[:1])
+            first.exec(encode)
+            second.prepare_main(labels=labels[1:])
+            second.exec(encode)
+            second.close()
+            first.close()
+    """)
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed code isolates interpreter shutdown
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert (result.returncode, result.stdout) == (0, "True\n" * 6), result.stderr
+
+
+@pytest.mark.parametrize("text", [pytest.param("¥", id="roman"), pytest.param("日", id="jis")])
+def test_minified_iso_2022_jp_ends_in_ascii(text: str) -> None:
+    encoded = parse(f"<p>{text}").encode("iso-2022-jp", Html(meta_charset=True, layout=Minify()))
+    assert encoded == b'<meta charset="ISO-2022-JP"><p>' + text.encode("iso-2022-jp")
+
+
 def test_encode_meta_charset_declares_utf_8_for_the_bom_codec() -> None:
     out: Final[bytes] = parse("<p>x").encode("utf-8-sig", Html(meta_charset=True))
     assert out == b'\xef\xbb\xbf<html><head><meta charset="utf-8"></head><body><p>x</p></body></html>'
@@ -3419,6 +3453,70 @@ def test_encode_iso_2022_reports_the_first_shift_code(text: str) -> None:
     assert (refused.value.start, refused.value.end) == (4, 5)
 
 
+@pytest.mark.parametrize(
+    "codec",
+    [
+        pytest.param("shift_jis", id="shift-jis"),
+        pytest.param("euc-jp", id="euc-jp"),
+        pytest.param("shift_jis_2004", id="jis-2004"),
+        pytest.param("shift_jisx0213", id="jis-x0213"),
+    ],
+)
+@pytest.mark.parametrize("text", [pytest.param("¥‾", id="yen"), pytest.param("‾", id="overline")])
+def test_encode_rejects_ascii_aliases(codec: str, text: str) -> None:
+    with pytest.raises(UnicodeEncodeError) as refused:
+        parse_fragment(f"<p>{text}</p>").encode(codec, inner=True)
+    assert (refused.value.start, refused.value.end) == (3, 4)
+
+
+def test_etree_escapes_ascii_aliases() -> None:
+    assert tostring(fragment_fromstring("<p>¥‾</p>"), encoding="shift_jis", method="text") == b"&#165;&#8254;"
+
+
+def test_encode_rejects_arabic_percent_as_ascii() -> None:
+    with pytest.raises(UnicodeEncodeError) as refused:
+        parse_fragment("50٪41").encode("cp864", inner=True)
+    assert (refused.value.start, refused.value.end) == (2, 3)
+    assert tostring(fragment_fromstring("<p>50٪41</p>"), encoding="cp864", method="text") == b"50&#1642;41"
+
+
+def test_encode_rejects_registered_ascii_alias(register_codec: Callable[[str, codecs.CodecInfo], None]) -> None:
+    def encode(text: str, errors: str = "strict") -> tuple[bytes, int]:
+        return text.replace("Ω", "x").encode("ascii", errors), len(text)
+
+    register_codec("turbohtml_alias", codecs.CodecInfo(encode, codecs.lookup("ascii").decode))
+    with pytest.raises(UnicodeEncodeError, match="ASCII"):
+        parse_fragment("Ω").encode("turbohtml_alias", inner=True)
+
+
+def test_encode_preserves_yen_in_other_codecs() -> None:
+    assert parse_fragment("¥").encode("latin-1", inner=True) == b"\xa5"
+
+
+@pytest.mark.parametrize("codec", [pytest.param("cp037", id="cp037"), pytest.param("cp273", id="cp273")])
+def test_encode_keeps_ebcdic_letters_below_128(codec: str) -> None:
+    assert parse_fragment("<p>Grüße é</p>").encode(codec, inner=True) == "<p>Grüße é</p>".encode(codec)
+
+
+def test_encode_keeps_distinct_single_byte_mappings(register_codec: Callable[[str, codecs.CodecInfo], None]) -> None:
+    table = {ord("¥"): 0xA5, ord("‾"): 0xAF}
+
+    def encode(text: str, errors: str = "strict") -> tuple[bytes, int]:
+        return codecs.charmap_encode(text, errors, table)
+
+    register_codec("turbohtml_roman", codecs.CodecInfo(encode, codecs.lookup("latin-1").decode))
+    assert parse_fragment("¥‾").encode("turbohtml_roman", inner=True) == b"\xa5\xaf"
+
+
+def test_encode_reports_nonbytes_codec_output(register_codec: Callable[[str, codecs.CodecInfo], None]) -> None:
+    def encode(text: str, errors: str = "strict") -> tuple[memoryview, int]:
+        return memoryview(text.encode("shift_jis", errors)), len(text)
+
+    register_codec("turbohtml_view", cast("codecs.CodecInfo", (encode, codecs.lookup("shift_jis").decode, None, None)))
+    with pytest.raises(TypeError, match="memoryview"):
+        parse_fragment("¥").encode("turbohtml_view", inner=True)
+
+
 def test_encode_iso_2022_jp_round_trips_without_a_shift_code() -> None:
     doc: Final[Document] = parse("<p>日本語</p><p>tail</p>")
     assert parse(doc.encode("iso-2022-jp"), encoding="iso-2022-jp").serialize() == doc.serialize()
@@ -3548,6 +3646,21 @@ def _render(options: Html | PlainText | Canonical) -> str | bytes:
 def test_render_options_reject_subclass_extra_fields(options: Html | PlainText | Canonical) -> None:
     with pytest.raises(AttributeError, match="has no attribute 'extra'"):
         _render(options)
+
+
+@pytest.mark.parametrize("text", [pytest.param("admin", id="plain"), pytest.param("]]>", id="split")])
+def test_indent_preserves_xml_cdata(text: str) -> None:
+    document = Element("user", children=[Element("role", children=[CData(text)]), Element("name")])
+    out = parse_xml(document.serialize(_XML)).serialize(Html(xml=True, layout=Indent()))
+    assert parse_xml(out).select("role")[0].serialize(_XML) == document.children[0].serialize(_XML)
+
+
+@pytest.mark.parametrize(
+    "layout", [pytest.param(Indent(), id="default"), pytest.param(Indent(default_block=True), id="block")]
+)
+def test_indent_keeps_cdata_inline_in_html_head(layout: Indent) -> None:
+    head = Element("head", children=[CData("admin")])
+    assert head.serialize(Html(xml=True, layout=layout)) == "<head><![CDATA[admin]]></head>"
 
 
 def test_serialize_iter_stops_after_text_edit() -> None:

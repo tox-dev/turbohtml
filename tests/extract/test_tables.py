@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import statistics
+import time
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -406,6 +408,10 @@ def test_padding_up_to_the_spare_slot_limit_is_kept(rows: Callable[[str], list[l
 
 
 _SPARE_SLOT_LIMIT_CASES: Final[list[pytest.ParameterSet]] = [
+    pytest.param(
+        f"<table>{''.join(f'<tr><td colspan={width}><td colspan=1000 rowspan=0>' for width in range(100, 0, -1))}",
+        id="overlap",
+    ),
     pytest.param(f"<table><tr>{'<td>x' * 2000}{'<tr>' * 2001}</table>", id="padding"),
     pytest.param(f"<table><tr>{'<td colspan=1000>x' * 5}{'<tr>' * 1000}</table>", id="colspan-padding"),
     pytest.param(f"<table><tr>{'<td colspan=1000 rowspan=0>x' * 5}{'<tr>' * 1000}</table>", id="spans"),
@@ -465,6 +471,34 @@ def test_table_span_rows_benchmark(case: int, columns: int, size: int, tables: i
 def test_table_span_records_benchmark() -> None:
     source: Final[str] = cast("tuple[str, str]", INPUTS["tables-spans"]()[2][1])[1]
     assert parse(source).select("table")[0].records() == [{"header": "x" * 68_500}]
+
+
+def test_records_with_equal_long_headers() -> None:
+    header = "x" * 40_000
+    table = parse(f"<table><tr><th>{header}<th>{header}<tr><td>first<td>last</table>").find("table")
+    assert table is not None
+    assert table.records() == [{header: "last"}]
+
+
+def test_records_with_equal_long_headers_do_not_rescan_each_row() -> None:
+    header = "x" * 100_000
+    rows = "<tr><td>first<td>last" * 20_000
+    equal = parse(f"<table><tr><th>{header}<th>{header}{rows}</table>").find("table")
+    distinct = parse(f"<table><tr><th>{header}<th>{header[:-1]}y{rows}</table>").find("table")
+    assert equal is not None
+    assert distinct is not None
+
+    def elapsed(table: Element) -> int:
+        start = time.process_time_ns()
+        records = table.records()
+        duration = time.process_time_ns() - start
+        assert len(records) == 20_000
+        assert records[0][header] == ("last" if table is equal else "first")
+        return duration
+
+    control = statistics.median(elapsed(distinct) for _ in range(3))
+    repeated = statistics.median(elapsed(equal) for _ in range(3))
+    assert repeated <= control * 2.5
 
 
 @pytest.mark.parametrize(
