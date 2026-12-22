@@ -216,6 +216,7 @@ static int read_should_skip(th_tree *tree, th_node *node, int strip_landmarks) {
 }
 
 static th_node *read_preorder_next(th_node *node, th_node *root) {
+    TH_WORK_STEP();
     if (node->type == TH_NODE_ELEMENT && node->first_child != NULL) {
         return node->first_child;
     }
@@ -348,9 +349,9 @@ static void read_walk(read_scorer *scorer, th_node *root) {
         th_node *parent = node->parent;
         if (parent->type == TH_NODE_ELEMENT &&
             read_atom_in(node->atom, read_paragraph_tags, sizeof(read_paragraph_tags) / sizeof(uint16_t))) {
-            th_node *grandparent = parent->parent;
-            while (grandparent != NULL && grandparent->type != TH_NODE_ELEMENT) {
-                grandparent = grandparent->parent;
+            th_node *grandparent = parent == root ? NULL : parent->parent;
+            if (grandparent != NULL && grandparent->type != TH_NODE_ELEMENT) {
+                grandparent = NULL;
             }
             read_score_paragraph(scorer, node, parent, grandparent);
         }
