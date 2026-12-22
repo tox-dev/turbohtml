@@ -4500,3 +4500,12 @@ def test_ancestor_positional_prefix_keeps_axis_order() -> None:
 def test_following_sibling_positional_prefix_keeps_axis_order() -> None:
     context = parse_xml("<r><a/><b/><c/><d/></r>").select("a")[0]
     assert tags(context.xpath("following-sibling::*[position() <= 2]")) == ["b", "c"]
+
+
+def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
+        return partial(document.xpath, "//node()/ancestor::chapter[1][@lang = 'en' or matches(@lang, '^en-')]")
+
+    assert len(node_list(build(2)())) == 1
+    work_steps.assert_linear(build, (100, 400))
