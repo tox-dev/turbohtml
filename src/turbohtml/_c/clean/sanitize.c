@@ -333,34 +333,6 @@ static PyObject *xml_view_str(PyObject *text) {
     return result;
 }
 
-static const th_node_attr *namespace_binding(sanitizer *s, const th_node *element, const char *prefix,
-                                             Py_ssize_t prefix_len) {
-    for (const th_node *node = element; node != NULL; node = node->parent) {
-        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
-            const th_node_attr *attr = &node->attrs[index];
-            Py_ssize_t len;
-            const char *name = th_attr_name(s->tree, attr->name_atom, &len);
-            if (len == prefix_len + 6 && memcmp(name, "xmlns:", 6) == 0 &&
-                memcmp(name + 6, prefix, (size_t)prefix_len) == 0) {
-                return attr;
-            }
-        }
-    }
-    return NULL;
-}
-
-static int namespace_matches(const th_node_attr *binding, const char *uri) {
-    if (binding == NULL || binding->value_len != (Py_ssize_t)strlen(uri)) {
-        return 0;
-    }
-    for (Py_ssize_t index = 0; index < binding->value_len; index++) {
-        if (binding->value[index] != (Py_UCS4)uri[index]) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 static int is_url_attr(const char *name, Py_ssize_t len) {
     switch (len) {
     case 3:
@@ -378,6 +350,14 @@ static int is_url_attr(const char *name, Py_ssize_t len) {
     default:
         return 0;
     }
+}
+
+/* An XML parser reads P:href as XLink's href whenever P is bound to the XLink namespace, and dropping a shadowing
+   declaration, or the disallowed element that holds one, can bind P that way after this check. So every prefix gets
+   the checks an href gets, as an unprefixed href gets them on any element. The xmlns prefix declares a namespace. */
+static int is_prefixed_href(const char *name, Py_ssize_t len) {
+    return len > 5 && attr_name_is(name + len - 5, 5, ":href") && !attr_name_is(name, len, "xlink:href") &&
+           !attr_name_is(name, len, "xmlns:href");
 }
 
 /* Bytes to ignore when reading a URL scheme: the control characters and whitespace browsers strip, plus the
@@ -2265,10 +2245,9 @@ static enum attribute_safety_result apply_attribute_safety_at(sanitizer *s, th_n
         drop = !keep;
     }
     int url_disallowed = 0;
-    int xlink = s->xml && name_len > 5 && memcmp(name + name_len - 5, ":href", 5) == 0 &&
-                namespace_matches(namespace_binding(s, element, name, name_len - 5), "http://www.w3.org/1999/xlink");
-    const char *url_name = xlink ? "href" : name;
-    Py_ssize_t url_len = xlink ? 4 : name_len;
+    int prefixed_href = is_prefixed_href(name, name_len);
+    const char *url_name = prefixed_href ? "href" : name;
+    Py_ssize_t url_len = prefixed_href ? 4 : name_len;
     int bearing = drop ? 0 : url_bearing(s, element, tag, custom, url_name, url_len);
     if (bearing < 0) {
         return ATTRIBUTE_SAFETY_ERROR;

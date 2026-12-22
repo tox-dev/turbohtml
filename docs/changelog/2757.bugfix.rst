@@ -1,1 +1,2 @@
-The sanitizer checks the URL of an XML XLink ``href`` even when the document uses a different prefix.
+The sanitizer checks the URL of an ``href`` attribute under any prefix, such as ``y:href``, which an XML parser reads as
+an XLink link when ``y`` is bound to the XLink namespace.
