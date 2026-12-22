@@ -2212,7 +2212,7 @@ def test_converter_result_markup_is_read_as_readers_read_it(result: str, written
 
 def test_converter_result_ending_the_output_in_a_backslash_is_kept() -> None:
     options = Markdown(converters={"u": lambda _element, _text: "<b>\\"})
-    assert parse("<p>x <u>a</u></p>").to_markdown(options) == "x <b>\\"
+    assert parse("<p>x <u>a</u></p>").to_markdown(options) == "x <b>\\\\"
 
 
 def test_converter_result_left_open_is_kept_without_escaping() -> None:
