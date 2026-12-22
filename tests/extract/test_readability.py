@@ -725,6 +725,12 @@ def test_nested_pre_text_counted_once(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda n: parse(f"{'<pre>' * n}<p><a>{'<p>x' * n}").main_content, (80, 320))
 
 
+@pytest.mark.parametrize("tag", ["article", "main"])
+def test_nested_fallback_containers_measured_once(work_steps: WorkSteps, tag: str) -> None:
+    opening = f"<{tag}>"
+    work_steps.assert_linear(lambda n: parse(f"{opening * n}{'word ' * 50}").main_content, (80, 320))
+
+
 def test_nested_pre_scores_include_descendant_commas() -> None:
     page = parse(f"<article><pre><pre>{_PROSE}</pre></pre></article><div><p>{_SHORT_PROSE}</p></div>")
     assert page.main_text() == _PROSE

@@ -314,12 +314,13 @@ typedef struct {
     Py_ssize_t commas;
 } read_frame;
 
-static void read_measure(read_scorer *scorer, th_node *root, th_node_map *paragraphs);
+static void read_measure(read_scorer *scorer, th_node *root, int strip_landmarks, th_node_map *paragraphs,
+                         th_node_map *containers);
 
 static void read_walk(read_scorer *scorer, th_node *root) {
     /* Scores depend on descendants, but ties between candidates follow document order. */
     th_node_map paragraphs = {0};
-    read_measure(scorer, root, &paragraphs);
+    read_measure(scorer, root, scorer->strip_landmarks, &paragraphs, NULL);
     for (th_node *node = root->first_child; node != NULL;
          node = read_visible_next(scorer->tree, node, root, scorer->strip_landmarks)) {
         Py_ssize_t score = th_node_map_find(&paragraphs, node);
@@ -339,7 +340,7 @@ static void read_walk(read_scorer *scorer, th_node *root) {
 
 static th_node *read_best(read_scorer *scorer, th_node *root) {
     if (scorer->count >= 32) {
-        read_measure(scorer, root, NULL);
+        read_measure(scorer, root, scorer->strip_landmarks, NULL, NULL);
     }
     th_node *best = NULL;
     double best_score = 0;
@@ -356,8 +357,9 @@ static th_node *read_best(read_scorer *scorer, th_node *root) {
     return best;
 }
 
-/* Each paragraph inherits its descendants' totals. The density pass needs only lengths. */
-static void read_measure(read_scorer *scorer, th_node *root, th_node_map *paragraphs) {
+/* Each paragraph and fallback container inherits its descendants' totals. The density pass needs only lengths. */
+static void read_measure(read_scorer *scorer, th_node *root, int strip_landmarks, th_node_map *paragraphs,
+                         th_node_map *containers) {
     size_t capacity = TH_INITIAL_CAPACITY(16);
     read_frame *frames = PyMem_Malloc(capacity * sizeof(*frames));
     if (frames == NULL) {         /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -383,7 +385,7 @@ static void read_measure(read_scorer *scorer, th_node *root, th_node_map *paragr
                 }
             }
             if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML &&
-                !read_is_skip_tag(node->atom, scorer->strip_landmarks) && node->first_child != NULL) {
+                !read_is_skip_tag(node->atom, strip_landmarks) && node->first_child != NULL) {
                 if (depth == capacity) {
                     size_t bytes;
                     const int fits = th_grow_cap(depth + 1, capacity, 16, sizeof(*frames), &capacity, &bytes);
@@ -408,7 +410,7 @@ static void read_measure(read_scorer *scorer, th_node *root, th_node_map *paragr
         } else {
             TH_WORK_STEP();
             const read_frame frame = frames[--depth];
-            if (paragraphs == NULL) {
+            if (paragraphs == NULL && containers == NULL) {
                 Py_ssize_t candidate = th_node_map_find(&scorer->index, frame.node);
                 if (candidate != 0) {
                     scorer->candidates[candidate - 1].density = (double)frame.links / (double)frame.chars;
@@ -425,6 +427,14 @@ static void read_measure(read_scorer *scorer, th_node *root, th_node_map *paragr
                     break;                                                   /* GCOVR_EXCL_LINE: allocation failure */
                 }
             }
+            if (containers != NULL && (frame.node->atom == TH_TAG_ARTICLE || frame.node->atom == TH_TAG_MAIN) &&
+                frame.chars >= READ_FALLBACK_MIN_CHARS) {
+                Py_ssize_t effective = frame.chars - frame.links;
+                if (th_node_map_insert(containers, frame.node, effective) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                    scorer->tree->failed = 1; /* GCOVR_EXCL_LINE: allocation failure */
+                    break;                    /* GCOVR_EXCL_LINE: allocation failure */
+                }
+            }
             frames[depth - 1].commas += frame.commas;
             frames[depth - 1].chars += frame.chars;
             frames[depth - 1].links += frame.node->atom == TH_TAG_A ? frame.chars : frame.links;
@@ -435,7 +445,7 @@ static void read_measure(read_scorer *scorer, th_node *root, th_node_map *paragr
 }
 
 /* The <article>/<main> element under root that holds the most visible text, tracked
-   into `pick`. Reuses read_text_stats and discounts by link density so a link farm
+   into `pick`. Reads the totals read_measure gathered and discounts link text so a link farm
    dressed as an <article> stays out. Landmark subtrees stay pruned even here, so the
    fallback never surfaces a <footer>/<nav> body. */
 typedef struct {
@@ -443,20 +453,17 @@ typedef struct {
     double effective;
 } read_pick;
 
-static void read_scan_containers(read_scorer *scorer, th_node *root, uint16_t wanted, read_pick *pick) {
+static void read_scan_containers(read_scorer *scorer, th_node *root, uint16_t wanted, const th_node_map *totals,
+                                 read_pick *pick) {
     for (th_node *node = root->first_child; node != NULL; node = read_visible_next(scorer->tree, node, root, 1)) {
         if (node->type != TH_NODE_ELEMENT || read_should_skip(scorer->tree, node, 1)) {
             continue;
         }
         if (node->atom == wanted) {
-            read_stats stats = {0};
-            read_text_stats(node, 1, &stats);
-            if (stats.chars >= READ_FALLBACK_MIN_CHARS) {
-                double effective = (double)stats.chars - (double)stats.link_chars;
-                if (effective > pick->effective) {
-                    pick->effective = effective;
-                    pick->node = node;
-                }
+            double effective = (double)th_node_map_find(totals, node);
+            if (effective > pick->effective) {
+                pick->effective = effective;
+                pick->node = node;
             }
         }
     }
@@ -468,12 +475,14 @@ static void read_scan_containers(read_scorer *scorer, th_node *root, uint16_t wa
    instead of extracting to empty. <article> wins ties with <main> as the more
    specific content unit. */
 static th_node *read_semantic_fallback(read_scorer *scorer, th_node *root) {
+    th_node_map totals = {0};
+    read_measure(scorer, root, 1, NULL, &totals);
     read_pick pick = {NULL, 0};
-    read_scan_containers(scorer, root, TH_TAG_ARTICLE, &pick);
-    if (pick.node != NULL) {
-        return pick.node;
+    read_scan_containers(scorer, root, TH_TAG_ARTICLE, &totals, &pick);
+    if (pick.node == NULL) {
+        read_scan_containers(scorer, root, TH_TAG_MAIN, &totals, &pick);
     }
-    read_scan_containers(scorer, root, TH_TAG_MAIN, &pick);
+    PyMem_Free(totals.entries);
     return pick.node;
 }
 
