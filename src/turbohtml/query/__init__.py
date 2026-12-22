@@ -259,6 +259,9 @@ class Query:  # ruff:ignore[too-many-public-methods]  # each method is a chainab
 
         :param value: the text to set; omit to read instead.
         :returns: the combined text when reading, or the query when setting.
+        :raises ValueError: if reading collects over 67,108,864 characters of elements nested inside 512 or more other
+            elements of the set. Only that nesting counts toward the limit, so trees the HTML parser builds never reach
+            it.
         """
         if value is None:
             return query_text(self._nodes)
