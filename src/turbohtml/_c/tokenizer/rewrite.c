@@ -2733,7 +2733,7 @@ static void rw_handle_element(rw_ctx *ctx, th_token *token) {
     }
     /* once an edit has changed the markup, the output can read a tag the tree builder ignored as an element (an edit
        may have let a later <frameset> replace the body), so such a tag keeps neither its start nor its end tag */
-    int ignored_dropped = ignored && closed == 0 && ctx->changed;
+    int ignored_dropped = ignored && (closed == 0 || atom == TH_TAG_FRAMESET) && ctx->changed;
     if (ignored_dropped) {
         open.drop_end_tag = 1;
     }
