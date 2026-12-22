@@ -4981,7 +4981,9 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
             dc->mode = M_IN_TEMPLATE;
             return TH_DRAIN_NEXT;
         }
-        reconstruct_afe(tree);
+        if (atom != TH_TAG_PARAM && atom != TH_TAG_SOURCE && atom != TH_TAG_TRACK) {
+            reconstruct_afe(tree);
+        }
         th_node *node = is_void_atom(atom) ? insert_void_element(tree, tok) : insert_element(tree, tok);
         if (is_void_atom(atom)) {
             return TH_DRAIN_NEXT; /* void: inserted, not pushed (a stray "/" on any

@@ -2921,3 +2921,8 @@ def test_whitespace_after_frameset_html_reopens_formatting(suffix: str, expected
     assert parse(f'<a href="#"><frameset></frameset></html>{suffix}').html == (
         f"<html><head></head><frameset></frameset>{expected}</html>"
     )
+
+
+@pytest.mark.parametrize("tag", ["param", "source", "track"])
+def test_media_tags_do_not_reopen_formatting(tag: str) -> None:
+    assert parse_fragment(f"<p><b></p><{tag}>x").inner_html == f"<p><b></b></p><{tag}><b>x</b>"
