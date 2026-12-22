@@ -23,6 +23,7 @@
 #include "dom/ownership.h"
 
 #include "core/ascii.h"
+#include "core/hash.h"
 #include "core/node_map.h"
 #include "tokenizer/binding.h" /* Py_BEGIN_CRITICAL_SECTION shim for the GIL/pre-3.13 build */
 
@@ -590,17 +591,89 @@ static void check_duplicate_id(confctx *ctx, th_node *node, PyObject *ids) {
         return;          /* GCOVR_EXCL_LINE */
     }
     if (seen) {
-        report(ctx, node, "duplicate-id", SEVERITY_ERROR, "id %U is used more than once", key);
+        PyObject *short_id = PyUnicode_Substring(key, 0, Py_MIN(id->value_len, 80));
+        if (short_id == NULL) { /* GCOVR_EXCL_BR_LINE: substring allocation failure */
+            ctx->failed = 1;    /* GCOVR_EXCL_LINE */
+        } else {
+            report(ctx, node, "duplicate-id", SEVERITY_ERROR, "id %U is used more than once", short_id);
+            Py_DECREF(short_id);
+        }
     } else if (PyDict_SetItem(ids, key, Py_True) < 0) { /* GCOVR_EXCL_BR_LINE: dict insert OOM is unforceable */
         ctx->failed = 1;                                /* GCOVR_EXCL_LINE */
     } /* GCOVR_EXCL_LINE: llvm attributes the unexecuted fall-through to this brace */
     Py_DECREF(key);
 }
 
+/* The first element checked for each source seq, so a parser clone of it can skip the per-element checks. */
+typedef struct {
+    uint64_t key; /* the source seq plus one; 0 marks a free slot */
+    const th_node *node;
+} checked_slot;
+
+typedef struct {
+    checked_slot *slots;
+    Py_ssize_t len;
+    Py_ssize_t cap;
+} checked_set;
+
+/* Whether two elements give the per-element checks the same input. A clone points at its source's name and value
+   buffers, and a rename or attribute edit always points at a new buffer, so comparing pointers is enough. */
+static int same_check_input(const th_node *left, const th_node *right) {
+    if (left->atom != right->atom || left->text != right->text || left->attr_count != right->attr_count) {
+        return 0;
+    }
+    for (Py_ssize_t index = 0; index < left->attr_count; index++) {
+        const th_node_attr *one = &left->attrs[index];
+        const th_node_attr *other = &right->attrs[index];
+        if (one->name_atom != other->name_atom || one->value != other->value) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static Py_ssize_t checked_slot_of(const checked_slot *slots, Py_ssize_t cap, uint64_t key) {
+    Py_ssize_t index = (Py_ssize_t)(th_key_mix(key) & (uint64_t)(cap - 1));
+    while (slots[index].key != 0 && slots[index].key != key) {
+        index = (index + 1) & (cap - 1);
+    }
+    return index;
+}
+
+/* 1 when node needs the per-element checks, 0 when the element checked first for source_seq gives them the same
+   input, -1 when the set cannot grow. */
+static int checked_set_first(checked_set *set, uint32_t source_seq, const th_node *node) {
+    if ((set->len + 1) * 2 > set->cap) {
+        Py_ssize_t cap = set->cap == 0 ? 8 : set->cap * 2;
+        checked_slot *slots = PyMem_Calloc((size_t)cap, sizeof(checked_slot));
+        if (slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return -1;       /* GCOVR_EXCL_LINE */
+        }
+        for (Py_ssize_t index = 0; index < set->cap; index++) {
+            if (set->slots[index].key != 0) {
+                slots[checked_slot_of(slots, cap, set->slots[index].key)] = set->slots[index];
+            }
+        }
+        PyMem_Free(set->slots);
+        set->slots = slots;
+        set->cap = cap;
+    }
+    uint64_t key = (uint64_t)source_seq + 1;
+    checked_slot *slot = &set->slots[checked_slot_of(set->slots, set->cap, key)];
+    if (slot->key == key) {
+        return !same_check_input(slot->node, node);
+    }
+    *slot = (checked_slot){key, node};
+    set->len++;
+    return 1;
+}
+
 /* Walk the subtree once, gathering the per-element findings and the document-level
    signals (an html element, its lang attribute, a non-empty title). */
 static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang, int *has_title) {
     PyObject *ids = PyDict_New();
+    checked_set checked = {0};
+    checked_set checked_without_attributes = {0};
     if (ids == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         ctx->failed = 1; /* GCOVR_EXCL_LINE */
         return;          /* GCOVR_EXCL_LINE */
@@ -619,16 +692,31 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
         } else if (node->atom == TH_TAG_TITLE && subtree_has_text(ctx->tree, node)) {
             *has_title = 1;
         }
-        check_alt(ctx, node);
-        check_obsolete_element(ctx, node);
-        check_obsolete_attributes(ctx, node);
-        check_role(ctx, node);
-        check_redundant_type(ctx, node);
+        uint32_t source_seq = node->seq;
+        if (node->attr_values_shared || (node->attr_count == 0 && node->values_seq != 0)) {
+            source_seq = node->values_seq;
+        }
+        int first = checked_set_first(node->attr_count == 0 ? &checked_without_attributes : &checked, source_seq, node);
+        if (first < 0) {     /* GCOVR_EXCL_BR_LINE: allocation failure */
+            ctx->failed = 1; /* GCOVR_EXCL_LINE */
+            break;           /* GCOVR_EXCL_LINE */
+        }
+        if (first) {
+            check_alt(ctx, node);
+            check_obsolete_element(ctx, node);
+            check_obsolete_attributes(ctx, node);
+            check_role(ctx, node);
+            check_redundant_type(ctx, node);
+        }
         check_heading(ctx, node);
         check_section(ctx, node);
-        check_duplicate_id(ctx, node, ids);
+        if (first) {
+            check_duplicate_id(ctx, node, ids);
+        }
     }
     PyMem_Free(ctx->content.entries);
+    PyMem_Free(checked.slots);
+    PyMem_Free(checked_without_attributes.slots);
     Py_DECREF(ids);
 }
 

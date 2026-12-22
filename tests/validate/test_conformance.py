@@ -27,6 +27,89 @@ def test_conformance_clean_document_is_valid() -> None:
     assert report.messages == ()
 
 
+def test_conformance_checks_reopened_formatting_once() -> None:
+    obsolete = (
+        "align bgcolor background bordercolor cellpadding cellspacing valign hspace vspace nowrap clear compact noshade"
+    )
+    fonts = "".join(f"<font {obsolete} role=x id=a n={index}>" for index in range(16))
+    report = check_html(f"<p>{fonts}{'<p>1' * 2_000}")
+    assert report.valid is False
+    assert sum(message.code == "obsolete-element" for message in report.messages) == 16
+    assert len(report.messages) < 400
+
+
+def test_conformance_checks_attribute_less_reopened_formatting_once() -> None:
+    report = check_html(f"<p>{'<big><font><strike><tt>' * 3}{'<p>1' * 500}")
+    assert report.valid is False
+    assert len(report.messages) < 100
+
+
+@pytest.mark.parametrize("edited_index", [0, 1])
+def test_conformance_checks_attributes_added_to_reopened_formatting(edited_index: int) -> None:
+    document = parse("<p><font><p>x")
+    fonts = document.find_all("font")
+    assert len(fonts) == 2
+    fonts[edited_index].attrs["role"] = "bogus"
+    report = check(document)
+    assert sum(message.code == "obsolete-element" for message in report.messages) == 2
+    assert sum(message.code == "aria-invalid-role" for message in report.messages) == 1
+
+
+@pytest.mark.parametrize(
+    "attributes", [pytest.param("", id="attribute-less"), pytest.param(" class=c", id="attributes")]
+)
+def test_conformance_checks_renamed_reopened_formatting(attributes: str) -> None:
+    document = parse(f"<p><b{attributes}><p>x")
+    document.find_all("b")[1].tag = "img"
+    assert [message.code for message in check(document).messages if message.code == "img-missing-alt"] == [
+        "img-missing-alt"
+    ]
+
+
+@pytest.mark.parametrize("renamed_index", [0, 1])
+def test_conformance_checks_renamed_selectedcontent_copy(renamed_index: int) -> None:
+    document = parse(
+        "<select><button><selectedcontent></selectedcontent></button><option><x-a></x-a></option></select>"
+    )
+    document.find_all("x-a")[renamed_index].tag = "acronym"
+    assert [message.code for message in check(document).messages].count("obsolete-element") == 1
+
+
+def test_conformance_checks_edited_values_of_reopened_formatting() -> None:
+    document = parse("<p><font role=button id=a title=t><p>x<b id=z>")
+    clone = document.find_all("font")[1]
+    clone.attrs["role"] = "bogus"
+    clone.attrs["id"] = "z"
+    codes = [message.code for message in check(document).messages]
+    assert codes.count("aria-invalid-role") == 1
+    assert codes.count("duplicate-id") == 1
+
+
+@pytest.mark.parametrize("kept", [pytest.param({}, id="swapped"), pytest.param({"class": "c"}, id="added")])
+def test_conformance_checks_reopened_formatting_with_changed_attributes(kept: dict[str, str]) -> None:
+    document = parse("<p><b class=c><p>x")
+    clone = document.find_all("b")[1]
+    del clone.attrs["class"]
+    clone.attrs.update(kept)
+    clone.attrs["align"] = "left"
+    assert [message.code for message in check(document).messages].count("obsolete-attribute") == 1
+
+
+def test_duplicate_id_message_quotes_at_most_eighty_characters() -> None:
+    report = check_html(f'<p id="{"x" * 1_000}"></p><p id="{"x" * 1_000}"></p>')
+    message = next(message for message in report.messages if message.code == "duplicate-id")
+    assert "x" * 80 in message.message
+    assert "x" * 81 not in message.message
+
+
+def test_reopened_formatting_and_long_ids_scale_linearly(work_steps: WorkSteps) -> None:
+    def markup(count: int) -> str:
+        fonts = "".join(f'<font id="{"x" * 1_000}" role=x n={index}>' for index in range(count))
+        return f"<p>{fonts}{'<p>text' * count}"
+
+    work_steps.assert_linear(lambda count: partial(check_html, markup(count)), (200, 800))
+
+
 def test_conformance_report_is_truthy_when_valid() -> None:
     assert bool(check_html(_CLEAN)) is True
 

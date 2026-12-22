@@ -491,7 +491,7 @@ static void tk_sync(TokenizerObject *self, th_tokenizer *sm) {
         return;
     }
     self->machine_foreign = foreign;
-    th_tok_set_cdata(sm, foreign);
+    th_tok_set_cdata(sm, foreign, 0);
     if (!self->capture_attributes) {
         /* the foreign-content rules read a start tag's attributes (tk_foreign_breakout, tk_annotation_xml_is_html),
            so the machine keeps them there; tk_follow_rules keeps them out of what the caller sees */
@@ -565,7 +565,7 @@ static int tk_close_svg(TokenizerObject *self, th_tokenizer *sm, uint64_t key) {
     self->depth--;
     if (self->foreign == 0) { /* the inline SVG document closed: back in HTML content, as tk_sync would set it */
         self->machine_foreign = 0;
-        th_tok_set_cdata(sm, 0);
+        th_tok_set_cdata(sm, 0, 0);
         self->mode = TK_MODE_HTML;
         return 0;
     }
@@ -586,7 +586,7 @@ static int tk_open_svg(TokenizerObject *self, th_tokenizer *sm, const th_token *
     *open = (tk_open){record->name_key, self->names_len, TH_TAG_SVG, TH_NS_SVG, 0, 0, in_table};
     self->foreign = 1;
     self->machine_foreign = 1;
-    th_tok_set_cdata(sm, 1);
+    th_tok_set_cdata(sm, 1, 0);
     self->mode = TK_MODE_SVG;
     self->run_base = open + 1;
     self->run_end = open + 1;
@@ -894,7 +894,7 @@ static PyObject *tokenizer_reset(PyObject *self, PyObject *Py_UNUSED(ignored)) {
     tokenizer->machine_foreign = 0;
     tokenizer->mode = TK_MODE_HTML;
     tokenizer->run_end = tokenizer->run_base;
-    th_tok_set_cdata(tokenizer->sm, 0);
+    th_tok_set_cdata(tokenizer->sm, 0, 0);
     th_tok_capture_attributes(tokenizer->sm, tokenizer->capture_attributes);
     Py_END_CRITICAL_SECTION();
     Py_RETURN_NONE;
