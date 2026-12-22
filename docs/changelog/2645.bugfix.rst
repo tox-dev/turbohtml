@@ -1,0 +1,1 @@
+RELAX NG raises :exc:`ValueError` when repeated ambiguous matches exhaust the document’s validation budget.
