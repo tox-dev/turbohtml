@@ -1818,6 +1818,7 @@ TH_NODE_API(static, PyObject *, element_attr, (PyObject * self, PyObject *args, 
 
 static void drop_index(HandleObject *handle) {
     handle->mutation_version++;
+    Py_CLEAR(handle->article_meta);
     th_tree_note_element_edit(handle->tree);
     /* only a whole-tree query builds the index, and most edits find none to free */
     if (handle->index_offsets != NULL) {
