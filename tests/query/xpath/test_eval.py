@@ -1514,6 +1514,17 @@ def test_xml_attribute_renamed_between_name_tests() -> None:
     assert document.xpath("//@x:new", namespaces={"x": "urn:x"}) == ["two"]
 
 
+@pytest.mark.parametrize("edits", [pytest.param({}, id="rename"), pytest.param({"k": "2"}, id="rename-then-write")])
+def test_xml_name_after_rename(edits: dict[str, str]) -> None:
+    document = parse_xml('<r xmlns:x="urn:x" xmlns:y="urn:y"><x:a k="1"/></r>')
+    namespaces = {"x": "urn:x", "y": "urn:y"}
+    assert document.xpath("count(//x:a)", namespaces=namespaces) == 1
+    element = one(document, "/r/*")
+    element.tag = "y:a"
+    element.attrs.update(edits)
+    assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 10
+
+
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"
 
 
