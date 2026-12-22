@@ -2784,6 +2784,18 @@ def _attribute_block_grammar(depth: int, tail: int) -> str:
     return rgrammar(f'<start><element name="r"><ref name="d{depth}"/></element></start>{"".join(defines)}')
 
 
+@pytest.mark.parametrize("width", [pytest.param(400, id="moderate"), pytest.param(1000, id="wide")])
+def test_rng_limits_repeated_ambiguity(width: int) -> None:
+    alternatives: Final[str] = '<element name="a"><data type="string"/></element>' * width
+    content = f"<choice>{alternatives}</choice>"
+    for _ in range(96):
+        content = f'<group>{content}<optional><element name="z"><empty/></element></optional></group>'
+    schema: Final[RelaxNG] = RelaxNG(wrap(f'<zeroOrMore>{content}<element name="b"><empty/></element></zeroOrMore>'))
+    assert schema.is_valid(parse_xml("<doc><a/><b/></doc>"))
+    with pytest.raises(ValueError, match="too ambiguous"):
+        schema.is_valid(parse_xml(f"<doc>{'<a/><b/>' * 400}</doc>"))
+
+
 def test_rng_required_places_past_the_choice_cap_raise() -> None:
     # the leaf's element is required, so its tail is not closed and the derivative keeps one alternative per place
     leaf = '<element name="e"><empty/></element><element name="f"><empty/></element>'

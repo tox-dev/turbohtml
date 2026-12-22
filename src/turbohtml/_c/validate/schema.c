@@ -946,8 +946,9 @@ typedef struct th_schema {
                                memo */
     Py_ssize_t choice_limit; /* leaves a choice built during validation may hold: 0 until a wide merge computes it, -1
                                 once a merge ran past it */
-    Py_ssize_t event_work;   /* merge steps and memoized derivatives of the event in progress, against the limit
-                                rng_event_spend() takes from the choice limit */
+    int64_t validation_work;
+    Py_ssize_t event_work; /* merge steps and memoized derivatives of the event in progress, against the limit
+                              rng_event_spend() takes from the choice limit */
     /* the schema tree's attribute scope; a compile and every validate() call bring their own, so a schema shared
        across threads stays read-only */
     attr_scope *tree_ns;
@@ -1696,6 +1697,7 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     local.mem = (arena){0};
     local.ns = (nsscope){0};
     local.regex_scratch = NULL;
+    local.validation_work = 0;
     local.ws_buffer = NULL;
     local.ws_cap = 0;
     local.number_buffer = NULL;
