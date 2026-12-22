@@ -5331,6 +5331,19 @@ def test_templates_valueless_attribute_survives() -> None:
     assert sanitize("<input disabled>", _SANITIZER_TEMPLATES_ON) == '<input disabled="">'
 
 
+@pytest.mark.parametrize(
+    ("css", "expected"),
+    [
+        ('<%/*%>@import "x";/* */p{color:red}', "/* */p{color:red;}"),
+        ("p$ {color:red}", "p "),
+        ("a{ {color:red}}", "a "),
+    ],
+)
+def test_templates_in_stylesheets(css: str, expected: str) -> None:
+    policy = Policy(tags=frozenset({"style"}), css_properties=frozenset({"color"}), strip_template_markers=True)
+    assert sanitize(f"<style>{css}</style>", policy) == f"<style>{expected}</style>"
+
+
 def test_templates_off_by_default_keeps_markers() -> None:
     keep = Policy(tags=frozenset({"p"}))
     assert sanitize("<p>a{{x}}b</p>", keep) == "<p>a{{x}}b</p>"
