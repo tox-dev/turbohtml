@@ -164,12 +164,34 @@ def test_xpath_index_memory_keeps_distinct_steps_separate() -> None:
     assert tags(document.xpath("//p[preceding::longer or preceding::q]")) == ["p"]
     assert tags(document.xpath("//p[preceding::* or preceding::q]")) == ["p"]
     assert tags(document.xpath("//p[ancestor::r or preceding::q]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::q and /]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::* and following::* and preceding::*]")) == ["p"]
 
 
 def test_xpath_index_memory_distinct_names_do_not_share_results() -> None:
     document = parse_xml("<r><q/><p/></r>")
-    expression = f"//p[{' or '.join(f'preceding::n{index}' for index in range(1000))} or preceding::q]"
-    assert tags(document.xpath(expression)) == ["p"]
+    names = [f"{'n' * (1 + index % 5)}{index}" for index in range(1000)]
+    steps = [
+        step
+        for name in names
+        for step in (f"preceding::{name}", f"following::{name}", f"preceding::processing-instruction('{name}')")
+    ]
+    assert tags(document.xpath(f"//p[{' or '.join(steps)} or preceding::q]")) == ["p"]
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        pytest.param("preceding::q{}", id="preceding"),
+        pytest.param("following::q{}", id="following"),
+        pytest.param("preceding::*[@q{}]", id="predicated"),
+    ],
+)
+def test_xpath_index_memory_limit_from_distinct_steps(step: str) -> None:
+    document = parse("<p>" * 5000)
+    expression = f"//p[{' or '.join(step.format(index) for index in range(1000))}]"
+    with pytest.raises(ValueError, match="index memory limit"):
+        document.xpath(expression)
 
 
 def test_xpath_index_memory_limit_from_positional_steps() -> None:
@@ -183,6 +205,12 @@ def test_xpath_index_memory_allows_large_simple_query() -> None:
     document = parse("<p><a></a></p>" * 1050000)
     assert len(node_list(document.xpath("//p[preceding::a or following::b]"))) == 1049999
     assert len(node_list(document.xpath("//p[preceding::a][following::a]"))) == 1049998
+
+
+def test_xpath_index_memory_scales_with_distinct_steps() -> None:
+    document = parse("<p><a></a></p>" * 60000)
+    expression = "count(//p[following::n0 or preceding::n1 or following::n2 or preceding::n3 or preceding::a])"
+    assert document.xpath(expression) == 59999
 
 
 @pytest.mark.parametrize(
