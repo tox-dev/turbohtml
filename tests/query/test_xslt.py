@@ -10410,3 +10410,46 @@ def test_copy_of_local_value_shadows_global_fragment() -> None:
         '<xsl:template match="/"><xsl:variable name="v" select="1"/><xsl:copy-of select="$v"/></xsl:template>'
     )
     assert _run("<r/>", body) == "1"
+
+
+@pytest.mark.parametrize(
+    ("attributes", "tag"),
+    [('count="b"', "b"), ('count="b" from="r"', "b"), ('count="p:b"', "p:b"), ('level="any"', "b")],
+)
+def test_repeated_number_instructions_share_tables(peak_bytes: PeakBytes, attributes: str, tag: str) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+numbers = f'<xsl:number {sys.argv[1]}/>' * 100
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p">'
+    '<xsl:output method="text"/><xsl:template match="/">'
+    f'<xsl:for-each select="r/*[position() &gt; 998]">{numbers}</xsl:for-each></xsl:template></xsl:stylesheet>'
+))
+source = parse_xml('<r xmlns:p="urn:p">' + f"<{sys.argv[2]}/>" * 1000 + "</r>")
+tracemalloc.start()
+assert convert(source) == "999" * 100 + "1000" * 100
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, (attributes, tag)) < 1_500_000
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [
+        '<xsl:number count="p:b"/><xsl:number xmlns:p="urn:q" count="p:b"/>',
+        '<xsl:number xmlns:p="urn:q" count="p:b"/><xsl:number count="p:b"/>',
+        '<xsl:number count="p:b" from="r"/><xsl:number count="p:b" from="p:b"/>',
+        '<xsl:number count="p:b" from="p:b"/><xsl:number count="p:b"/>',
+        '<xsl:number count="p:b"/><xsl:if test="true()" xmlns:p="urn:q"><xsl:number count="p:b"/></xsl:if>',
+    ],
+)
+def test_repeated_counts_respect_namespace_and_from(numbers: str) -> None:
+    sheet = _sheet(
+        f'<xsl:template match="/"><xsl:for-each select="r/*">{numbers}</xsl:for-each></xsl:template>',
+        declare='xmlns:p="urn:p"',
+    )
+    assert transform(sheet, parse_xml('<r xmlns:p="urn:p"><p:b/></r>')) == "1"
