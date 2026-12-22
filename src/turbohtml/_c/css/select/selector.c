@@ -3455,6 +3455,7 @@ static int sel_compound_uses_scope(const sel_compound *compound) {
 
 static int sel_rel_uses_scope(const sel_complex *rel) {
     for (int index = 0; index < rel->count; index++) {
+        TH_WORK_STEP();
         if (sel_compound_uses_scope(&rel->compounds[index])) {
             return 1;
         }
@@ -3563,6 +3564,7 @@ static int sel_has_desc(th_node *node, const sel_complex *rel, const sel_compoun
    deeper than rel->count levels below the anchor, so the walk for any other argument stops there. */
 static int sel_rel_levels_bounded(const sel_complex *rel, int first) {
     for (int index = first; index < rel->count; index++) {
+        TH_WORK_STEP();
         if (rel->compounds[index].combinator == ' ') {
             return 0;
         }
