@@ -2752,3 +2752,21 @@ def test_computed_style_descendant_rules_share_equal_left_tests() -> None:
         "canvastext",
         "canvastext",
     ]
+
+
+def test_computed_style_sibling_has_chain_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], ComputedStyle]:
+        document = parse(f"<style>hr:has(~p~p~p~p~p~b){{color:red}}</style><hr>{'<p></p>' * size}")
+        return partial(computed_style, document.select("hr")[0])
+
+    work_steps.assert_linear(build, (50, 200))
+    assert build(100)()["color"] == "canvastext"
+
+
+def test_computed_style_nested_has_uses_deep_matcher(work_steps: WorkSteps) -> None:
+    def build(levels: int) -> Callable[[], ComputedStyle]:
+        rules = f"{':nth-child(n of ' * levels}p{')' * levels},x:has(~x:has(~x)){{color:red}}"
+        return partial(computed_style, parse(f"<style>{rules}</style><div>{'<p></p>' * 100}</div>").select("p")[-1])
+
+    work_steps.assert_within(build(6), build(4), factor=5)
+    assert build(6)()["color"] == "red"

@@ -1692,6 +1692,57 @@ def test_xml_namespace_attribute_test_on_html_tree_matches_foreign_elements_only
     assert document.xpath("//@xml:lang") == ["it"]
 
 
+@pytest.mark.parametrize("expression", ["boolean(ancestor::article)", "boolean(../nav) and boolean(self::a)"])
+def test_xml_name_tests_between_attribute_writes(expression: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], int]:
+        links = parse_xml(f'<article xmlns:x="urn:x"><nav/>{"<a/>" * size}</article>').select("a")
+
+        def update() -> int:
+            for link in links:
+                assert link.xpath(expression) is True
+                link.attrs["rel"] = "nofollow"
+            return len(links)
+
+        return update
+
+    assert build(2)() == 2
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_attribute_name_after_namespace_edit() -> None:
+    document = parse_xml('<r xmlns:x="urn:x"><a x:href="one"/></r>')
+    assert document.xpath("//@x:href", namespaces={"x": "urn:x"}) == ["one"]
+    one(document, "/r").attrs["xmlns:x"] = "urn:y"
+    assert document.xpath("//@x:href", namespaces={"x": "urn:y"}) == ["one"]
+
+
+def test_xml_name_after_removing_declaration() -> None:
+    document = parse_xml('<r xmlns:x="urn:x"><x:a/></r>')
+    assert document.xpath("count(//x:a)", namespaces={"x": "urn:x"}) == 1
+    del one(document, "/r").attrs["xmlns:x"]
+    assert document.xpath("count(//x:a)", namespaces={"x": "urn:x"}) == 0
+
+
+def test_xml_attribute_renamed_between_name_tests() -> None:
+    document = parse_xml('<r xmlns:x="urn:x"><a x:old="one"/></r>')
+    assert document.xpath("//@x:old", namespaces={"x": "urn:x"}) == ["one"]
+    element = one(document, "//a")
+    del element.attrs["x:old"]
+    element.attrs["x:new"] = "two"
+    assert document.xpath("//@x:new", namespaces={"x": "urn:x"}) == ["two"]
+
+
+@pytest.mark.parametrize("edits", [pytest.param({}, id="rename"), pytest.param({"k": "2"}, id="rename-then-write")])
+def test_xml_name_after_rename(edits: dict[str, str]) -> None:
+    document = parse_xml('<r xmlns:x="urn:x" xmlns:y="urn:y"><x:a k="1"/></r>')
+    namespaces = {"x": "urn:x", "y": "urn:y"}
+    assert document.xpath("count(//x:a)", namespaces=namespaces) == 1
+    element = one(document, "/r/*")
+    element.tag = "y:a"
+    element.attrs.update(edits)
+    assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 10
+
+
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"
 
 

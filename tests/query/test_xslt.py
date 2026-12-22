@@ -10629,3 +10629,108 @@ def test_copy_of_an_html_source_ignores_a_declared_foreign_namespace() -> None:
     page = turbohtml.parse('<div xmlns="http://www.w3.org/2000/svg"><style>a < b</style></div>')
     body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
     assert "<style>a < b</style>" in Transform(_sheet(body, method="html"))(page)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "phase"),
+    [
+        pytest.param("<xsl:text>x</xsl:text><xsl:text>y</xsl:text>", "applying the stylesheet", id="body"),
+        pytest.param('<xsl:call-template name="repeat"/>', "calling a template", id="call"),
+        pytest.param('<xsl:for-each select="*"/>', "iterating selected nodes", id="for-each"),
+        pytest.param("<xsl:apply-templates/>", "applying templates", id="apply"),
+    ],
+)
+def test_xslt_operation_limit(instruction: str, phase: str) -> None:
+    sheet = _sheet(f'<xsl:template match="/" name="repeat">{instruction}</xsl:template>')
+    with pytest.raises(ValueError, match=f"{phase} exceeded the operation limit of 2"):
+        Transform(sheet, operation_limit=2)(parse_xml("<r/>"))
+
+
+def test_transform_forwards_operation_limit() -> None:
+    sheet = _sheet('<xsl:template match="/">ok</xsl:template>')
+    source = parse_xml("<r/>")
+    with pytest.raises(ValueError, match="operation limit of 1"):
+        transform(sheet, source, operation_limit=1)
+    assert transform(sheet, source, operation_limit=0) == "ok"
+
+
+def test_default_operation_limit_allows_large_transforms() -> None:
+    sheet = _sheet(
+        '<xsl:template match="/"><xsl:for-each select="r/i">'
+        '<xsl:for-each select="/r/i"/>x</xsl:for-each></xsl:template>'
+    )
+    assert transform(sheet, parse_xml(f"<r>{'<i/>' * 3200}</r>")) == "x" * 3200
+
+
+def test_xslt_operation_limit_resets_between_runs() -> None:
+    sheet = _sheet('<xsl:template match="/"><xsl:for-each select="//a"/>ok</xsl:template>')
+    convert = Transform(sheet, operation_limit=3)
+    with pytest.raises(ValueError, match="operation limit"):
+        convert(parse_xml("<r><a/><a/></r>"))
+    assert convert(parse_xml("<r/>")) == "ok"
+    assert Transform(sheet, operation_limit=0)(parse_xml("<r><a/><a/></r>")) == "ok"
+    with pytest.raises(ValueError, match="operation_limit must be non-negative"):
+        Transform(sheet, operation_limit=-1)
+
+
+def test_transform_source_prefix_lookup_scales_with_prefixes_and_depth(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+            '<xsl:template match="@p:id">x</xsl:template><xsl:template match="@*"/>',
+            declare='xmlns:p="urn:x"',
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        declarations = " ".join(f'xmlns:q{index}="urn:x"' for index in range(size))
+        leaves = "".join(f'<leaf q{index}:id="1"/>' for index in range(size))
+        return partial(sheet, parse_xml(f"<root {declarations}>{'<n>' * size}{leaves}{'</n>' * size}</root>"))
+
+    assert build(100)() == "x" * 100
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_deep_prefixed_attribute_pattern_reads_redeclared_namespace() -> None:
+    source = (
+        f'<r xmlns:p="urn:a" p:name="outer"><n xmlns:p="urn:b">{"<n>" * 200}<i p:name="inner"/>{"</n>" * 200}'
+        '</n><i p:name="outer"/></r>'
+    )
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@q:name">matched</xsl:template><xsl:template match="@*"/>'
+    )
+    assert Transform(_sheet(body, declare='xmlns:q="urn:b"'))(parse_xml(source)) == "matched"
+
+
+def test_nested_prefix_restoration_keeps_inner_and_outer_attribute_patterns() -> None:
+    nested = "".join(f'<n xmlns:p="urn:{index}">' for index in range(20))
+    source = (
+        f'<r xmlns:p="urn:a">{nested}{"<m>" * 200}<i p:name="inner"/>{"</m>" * 200}{"</n>" * 20}<i p:name="outer"/></r>'
+    )
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@q:name">inner</xsl:template>'
+        '<xsl:template match="@s:name">outer</xsl:template><xsl:template match="@*"/>'
+    )
+    sheet = _sheet(body, declare='xmlns:q="urn:19" xmlns:s="urn:a"')
+    assert Transform(sheet)(parse_xml(source)) == "innerouter"
+
+
+def test_copy_shadowed_namespace_prefixes_stays_linear(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet('<xsl:template match="/"><items><xsl:copy-of select="//i"/></items></xsl:template>', method="xml")
+    )
+
+    def build(size: int) -> Callable[[], str]:
+        declarations = " ".join(f'xmlns:{name}="u"' for name in "pqrst")
+        return partial(sheet, parse_xml(f"{f'<a {declarations}>' * size}<x>{'<i/>' * (size * 16)}</x>{'</a>' * size}"))
+
+    assert build(40)().count("<i ") == 640
+    work_steps.assert_linear(build, (372, 744))
+
+
+def test_copy_namespace_scope_cache_changes_with_source_parent() -> None:
+    body = '<xsl:template match="/"><out><xsl:copy-of select="//item"/></out></xsl:template>'
+    source = '<r><a xmlns:p="urn:one"><item/></a><b xmlns:p="urn:two"><item/></b></r>'
+    assert _run(source, body, method="xml") == ('<out><item xmlns:p="urn:one"/><item xmlns:p="urn:two"/></out>')
