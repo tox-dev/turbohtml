@@ -2,6 +2,7 @@
    converts between the four XPath value types, and compares and combines results. */
 
 #include "core/common.h"
+#include "core/hash.h"
 #include "core/node_map.h"
 #include "core/stack.h"
 #include "core/vec.h"
@@ -1538,7 +1539,20 @@ typedef struct {
     walk_entry *entries;
     size_t capacity;
     size_t count;
+    size_t *memo_bytes;
+    size_t *memo_limit;
 } walk_map;
+
+#define XP_MEMO_BYTE_LIMIT ((size_t)64 * 1024 * 1024)
+
+static int memo_reserve(size_t *used, size_t limit, size_t bytes) {
+    if (bytes > limit - *used) {
+        PyErr_SetString(PyExc_ValueError, "XPath evaluation exceeds the index memory limit");
+        return -1;
+    }
+    *used += bytes;
+    return 0;
+}
 
 static size_t walk_slot(const walk_map *map, const struct th_node *node, uint32_t tag) {
     uint64_t key = node_address_hash(node) + (uint64_t)tag * UINT64_C(0x9E3779B97F4A7C15);
@@ -1562,7 +1576,11 @@ static int walk_put(walk_map *map, const struct th_node *node, uint32_t tag, str
                     Py_ssize_t count) {
     if ((map->count + 1) * 2 > map->capacity) {
         size_t capacity = map->capacity == 0 ? 64 : map->capacity * 2;
-        walk_map grown = {PyMem_Calloc(capacity, sizeof(walk_entry)), capacity, map->count};
+        if (memo_reserve(map->memo_bytes, *map->memo_limit, (capacity - map->capacity) * sizeof(walk_entry)) < 0) {
+            return -1;
+        }
+        walk_map grown = {PyMem_Calloc(capacity, sizeof(walk_entry)), capacity, map->count, map->memo_bytes,
+                          map->memo_limit};
         if (grown.entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;               /* GCOVR_EXCL_LINE */
         }
@@ -1663,8 +1681,12 @@ struct xp_caches {
     uint64_t unlinks;
     xp_lang_memo *langs;
     walk_map walks;
+    size_t memo_bytes;
+    size_t memo_limit;
     size_t overlap_spent;
     xp_index *index;
+    int32_t *canonical_steps;
+    size_t walk_node_bytes;
     addr_map indexes;
     int counted_descendants;
 };
@@ -1672,6 +1694,11 @@ struct xp_caches {
 static xp_caches *caches_get(xp_caches **caches) {
     if (*caches == NULL) {
         *caches = PyMem_Calloc(1, sizeof(xp_caches));
+        if (*caches != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            (*caches)->walks.memo_bytes = &(*caches)->memo_bytes;
+            (*caches)->walks.memo_limit = &(*caches)->memo_limit;
+            (*caches)->memo_limit = XP_MEMO_BYTE_LIMIT;
+        }
     }
     return *caches;
 }
@@ -4241,8 +4268,8 @@ static int chain_push(walk_chain *chain, struct th_node *node) {
 
 static int walk_store(walk_map *walks, const walk_chain *chain, uint32_t tag, struct th_node *nearest) {
     for (size_t index = 0; index < chain->len; index++) {
-        if (walk_put(walks, chain->items[index], tag, nearest, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                                                   /* GCOVR_EXCL_LINE */
+        if (walk_put(walks, chain->items[index], tag, nearest, 0) < 0) {
+            return -1;
         }
     }
     return 0;
@@ -4346,8 +4373,8 @@ static int walk_good(const walk_plan *plan, struct th_node *node) {
     if (holds < 0) {
         return holds;
     }
-    if (walk_put(plan->walks, node, plan->base + XW_GOOD, NULL, holds) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return -1;                                                            /* GCOVR_EXCL_LINE */
+    if (walk_put(plan->walks, node, plan->base + XW_GOOD, NULL, holds) < 0) {
+        return -1;
     }
     return holds;
 }
@@ -4390,9 +4417,9 @@ static int walk_fill(const walk_plan *plan, enum xp_walk_kind kind, struct th_no
         }
         struct th_node *value = good ? next : below_nearest;
         Py_ssize_t total = good + below_count;
-        if (walk_put(plan->walks, chain.items[index], tag, value, total) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
-            rc = -1;                                                            /* GCOVR_EXCL_LINE */
-            break;                                                              /* GCOVR_EXCL_LINE */
+        if (walk_put(plan->walks, chain.items[index], tag, value, total) < 0) {
+            rc = -1;
+            break;
         }
         below_nearest = value;
         below_count = total;
@@ -4741,6 +4768,72 @@ static int path_route(const xp_program *prog, int32_t path_idx, const xp_ctx *ct
     return kind >= 0 && !restricted ? XP_ROUTE_WALK : XP_ROUTE_NONE;
 }
 
+/* Each distinct walked step adds up to three walk_map entries per tree node, and the map stays at most half full. The
+   memo may hold XP_WALK_STEP_BYTES per node for each distinct first step of the program's paths, up to
+   XP_WALK_STEPS_CHARGED of them, or XP_MEMO_BYTE_LIMIT when that is more: queries with a few distinct steps fit on
+   large trees, an expression with many distinct steps on a small tree fails fast, and the memo stays linear in the
+   tree. */
+#define XP_WALK_STEP_BYTES ((size_t)400)
+#define XP_WALK_STEPS_CHARGED ((size_t)10)
+
+/* Numbers the first steps of prog's paths once per evaluation: canonical_steps maps each, plus one, to the first of
+   them with the same axis and node test, so paths that walk identical steps share their memo entries. A step with
+   predicates or further steps, or on the ancestor axis (which a walk from an attribute widens), keeps its own number.
+   walk_node_bytes receives the memo allowance per tree node for the distinct steps. */
+static int walk_steps_scan(const xp_program *prog, xp_caches *caches) {
+    size_t capacity;
+    size_t bytes;
+    /* GCOVR_EXCL_BR_START: impossible-size program */
+    if (!th_grow_cap((size_t)prog->count * 2, 0, 16, sizeof(int32_t), &capacity, &bytes)) {
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE: impossible-size program */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    int32_t *canonical = PyMem_Calloc((size_t)prog->count, sizeof(int32_t));
+    int32_t *slots = PyMem_Calloc(capacity, sizeof(int32_t));
+    if (canonical == NULL || slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(canonical);                /* GCOVR_EXCL_LINE */
+        PyMem_Free(slots);                    /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
+        return -1;                            /* GCOVR_EXCL_LINE */
+    }
+    size_t distinct = 0;
+    for (int32_t index = 0; index < prog->count; index++) {
+        const xn *path = &prog->nodes[index];
+        if (path->kind != XN_PATH || path->first < 0) {
+            continue;
+        }
+        int32_t first = path->first;
+        const xn *step = &prog->nodes[first];
+        distinct++;
+        if (step->first >= 0 || step->next >= 0 || step->axis == AX_ANCESTOR) {
+            canonical[first] = first + 1;
+            continue;
+        }
+        uint32_t hash = th_name_hash(step->str, step->str_len * (Py_ssize_t)sizeof(Py_UCS4)) ^
+                        ((uint32_t)step->axis << 16) ^ ((uint32_t)step->test << 8);
+        size_t slot = (size_t)hash & (capacity - 1);
+        while (slots[slot] != 0) {
+            const xn *prior = &prog->nodes[slots[slot] - 1];
+            if (prior->axis == step->axis && prior->test == step->test && prior->str_len == step->str_len &&
+                (step->str_len == 0 || memcmp(prior->str, step->str, (size_t)step->str_len * sizeof(Py_UCS4)) == 0)) {
+                distinct--;
+                break;
+            }
+            slot = (slot + 1) & (capacity - 1);
+        }
+        if (slots[slot] == 0) {
+            slots[slot] = first + 1;
+        }
+        canonical[first] = slots[slot];
+    }
+    PyMem_Free(slots);
+    caches->canonical_steps = canonical;
+    caches->walk_node_bytes =
+        XP_WALK_STEP_BYTES * (distinct < XP_WALK_STEPS_CHARGED ? distinct : XP_WALK_STEPS_CHARGED);
+    return 0;
+}
+
 static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, walk_plan *plan, struct th_node **start) {
     const xn *root = &prog->nodes[path_idx];
     const xn *step = &prog->nodes[root->first];
@@ -4753,11 +4846,20 @@ static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, wal
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
+    if (caches->canonical_steps == NULL && walk_steps_scan(prog, caches) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+        return -1;                                                              /* GCOVR_EXCL_LINE */
+    }
+    size_t nodes = th_tree_node_count(ctx->tree);
+    size_t per_node = caches->walk_node_bytes;
+    size_t limit = nodes > SIZE_MAX / per_node ? SIZE_MAX : nodes * per_node; /* GCOVR_EXCL_BR_LINE: 32-bit only */
+    if (limit > caches->memo_limit) {
+        caches->memo_limit = limit;
+    }
     plan->prog = prog;
     plan->step = step;
     plan->ctx = ctx;
     plan->walks = &caches->walks;
-    plan->base = (uint32_t)root->first << 3;
+    plan->base = (uint32_t)(caches->canonical_steps[root->first] - 1) << 3;
     plan->rest = step->next;
     plan->stop = walk_selector(prog, step);
     plan->tail = plan->stop >= 0 ? prog->nodes[plan->stop].next : -1;
@@ -4880,6 +4982,17 @@ static int steps_for(xp_index *index, walk_plan *plan, int32_t step_index, xp_st
     if (index->steps[step_index] != NULL) {
         *out = index->steps[step_index];
         return 0;
+    }
+    /* GCOVR_EXCL_BR_START: impossible-size program */
+    if ((size_t)index->size > (SIZE_MAX - sizeof(Py_ssize_t) - sizeof(xp_steps)) / (2 * sizeof(Py_ssize_t))) {
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    size_t bytes = (size_t)index->size * sizeof(Py_ssize_t) * 2 + sizeof(Py_ssize_t) + sizeof(xp_steps);
+    xp_caches *caches = *plan->ctx->caches;
+    if (memo_reserve(&caches->memo_bytes, caches->memo_limit, bytes) < 0) {
+        return -1;
     }
     xp_steps *steps = PyMem_Calloc(1, sizeof(xp_steps));
     if (steps == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -6231,6 +6344,7 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     PyMem_Free(caches->roots.entries);
     PyMem_Free(caches->indexes.entries);
     PyMem_Free(caches->walks.entries);
+    PyMem_Free(caches->canonical_steps);
     xp_lang_memo_free(caches->langs);
     for (xp_index *index = caches->index; index != NULL;) {
         xp_index *next = index->next;
