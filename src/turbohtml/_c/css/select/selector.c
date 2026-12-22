@@ -2195,6 +2195,7 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     int index = 1;
     for (th_node *sibling = from_end ? node->next_sibling : node->prev_sibling; sibling != NULL;
          sibling = from_end ? sibling->next_sibling : sibling->prev_sibling) {
+        TH_WORK_STEP();
         if (ctx->nth_memo != NULL && ctx->nth_memo->work_limit != 0 &&
             ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
             ctx->nth_memo->over = 1;                                    /* GCOVR_EXCL_LINE: work allowance */
@@ -2283,6 +2284,7 @@ static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simp
     int index = 0;
     for (th_node *sibling = first; sibling != NULL;
          sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        TH_WORK_STEP();
         if (table->work_limit != 0 && table->work_spent++ >= table->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
             table->over = 1;                                                      /* GCOVR_EXCL_LINE: >67m steps */
             return 0;                                                             /* GCOVR_EXCL_LINE: >67m steps */
@@ -2311,8 +2313,8 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
     }
     if (previous != NULL) {
         if (previous->node != NULL && previous->simple == simple &&
-            (simple->sub == NULL || !sel_alts_write_scope(simple->sub, simple->sub_count) ||
-             previous->scope == ctx->scope) &&
+            (simple->sub == NULL || previous->scope == ctx->scope ||
+             !sel_alts_write_scope(simple->sub, simple->sub_count)) &&
             (!of_type || sel_same_type(previous->node, node))) {
             /* Only a sibling of node's type, or the previous candidate, stops these walks, so
                past SEL_POSITION_MEMO_MIN_RUN siblings sel_sibling_index takes over and answers
