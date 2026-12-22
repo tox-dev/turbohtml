@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
+from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -19,6 +20,7 @@ import pytest
 import turbohtml
 from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, parse, parse_fragment, parse_xml
 from turbohtml.convert import css_to_xpath
+from turbohtml.etree import fragment_fromstring
 from turbohtml.query import XPathDepthError
 
 if TYPE_CHECKING:
@@ -141,6 +143,63 @@ def test_absolute_path_in_a_parsed_fragment_starts_at_the_fragment() -> None:
     assert tags(bold.xpath("/p")) == ["p"]
 
 
+def test_node_set_equality_does_not_retain_nested_text_copies() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    # Each level adds a character, so no two string-values match, and one character outside the BMP stores every
+    # copy of the text at four bytes a character.
+    text = f"\N{GRINNING FACE}{'Y' * 100_000}"
+    document = parse_xml(f"<root>{'<keyword>X</keyword>' * 16}{'<body>1' * 300}{text}{'</body>' * 300}</root>")
+    tracing.start()
+    try:
+        found = document.xpath("//keyword = //body//*")
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found is False
+    assert peak < 50 << 20
+
+
+def test_node_set_equality_compares_deeply_nested_text() -> None:
+    opening = "".join(f"<d{level}>" for level in range(30))
+    closing = "".join(f"</d{level}>" for level in reversed(range(30)))
+    paragraphs = "".join(
+        f"{opening}paragraph {index} {'lorem ipsum dolor sit amet ' * 4}{closing}" for index in range(1_000)
+    )
+    document = parse_xml(f"<root>{'<keyword>absent</keyword>' * 16}{paragraphs}</root>")
+    assert document.xpath("//keyword = //*[not(self::keyword)]") is False
+
+
+def test_node_set_equality_streams_left_values() -> None:
+    document = parse_xml(f"<root>{'<keyword>X</keyword>' * 16}{'<body>' * 300}{'Y' * 100000}{'</body>' * 300}</root>")
+    assert document.xpath("//body//* = //keyword") is False
+
+
+def test_node_set_equality_accepts_flat_text_and_early_match() -> None:
+    sections = "".join(
+        f"<sec><div><p>paragraph {index} {'lorem ipsum dolor ' * 3}</p></div></sec>" for index in range(20_000)
+    )
+    keyword = f"<keyword>paragraph 1 {'lorem ipsum dolor ' * 3}</keyword>"
+    document = parse_xml(f"<root>{keyword * 16}{sections}</root>")
+    assert document.xpath("//keyword = //*") is True
+    assert document.xpath("//keyword = //sec//p") is True
+    document = parse_xml(f"<root>{'<keyword>absent</keyword>' * 16}{sections}</root>")
+    assert document.xpath("//keyword = //sec//*") is False
+    assert document.xpath("//sec//* = //keyword") is False
+
+
+def test_large_disjoint_node_sets_compare_unequal() -> None:
+    left = "".join(f"<left>l{index}</left>" for index in range(256))
+    right = "".join(f"<right>r{index}</right>" for index in range(256))
+    document = parse_xml(f"<r>{left}{right}</r>")
+    assert document.xpath("//left = //right") is False
+
+
+def test_node_set_equality_finds_shared_value_after_first_member() -> None:
+    left = f"{''.join(f'<left>l{index}</left>' for index in range(15))}<left>shared</left>"
+    right = f"<right>shared</right>{''.join(f'<right>r{index}</right>' for index in range(15))}"
+    assert parse_xml(f"<r>{left}{right}</r>").xpath("//left = //right") is True
+
+
 def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() -> None:
     fragment: Final[Element] = turbohtml.parse_fragment("<p><b>x</b></p>")
     assert fragment.xpath("count(//b/ancestor::node())") == 3  # the p, the fragment, the document it hangs under
@@ -148,6 +207,135 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     document: Final[turbohtml.Node | str | float | None] = fragment.xpath_one("..")
     assert isinstance(document, Document)
     assert tags(document.xpath("//b[/p]")) == ["b"]
+
+
+def test_union_condition_stops_after_first_matching_operand(work_steps: WorkSteps) -> None:
+    document = parse("<p>" * 2000)
+    union = "//p[preceding-sibling::p | following-sibling::p]"
+    control = "//p[preceding-sibling::p or following-sibling::p]"
+    work_steps.assert_within(partial(document.xpath, union), partial(document.xpath, control), factor=3)
+    assert len(node_list(document.xpath(union))) == 2000
+    middle = parse("<p/><p/><p/>").select("p")[1]
+    assert middle.xpath("count(preceding-sibling::p | following-sibling::p)") == 2
+
+
+def test_union_predicate_rejects_non_node_set_left_operand() -> None:
+    with pytest.raises(TypeError, match="a union of non-node-sets"):
+        parse("<p>x").xpath("//p[1 | //p]")
+
+
+@pytest.mark.parametrize("repetitions", [1000, 2000])
+def test_xpath_index_memory_reuses_identical_steps(repetitions: int) -> None:
+    document = parse("<p>" * 5000)
+    expression = f"//p[{' or '.join(['preceding::q'] * repetitions)}]"
+    assert document.xpath(expression) == []
+
+
+def test_xpath_index_memory_keeps_distinct_steps_separate() -> None:
+    document = parse_xml("<r><q/><p/><q/></r>")
+    assert tags(document.xpath("//p[preceding::r or preceding::q]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::r or following::q]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::longer or preceding::q]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::* or preceding::q]")) == ["p"]
+    assert tags(document.xpath("//p[ancestor::r or preceding::q]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::q and /]")) == ["p"]
+    assert tags(document.xpath("//p[preceding::* and following::* and preceding::*]")) == ["p"]
+
+
+def test_xpath_index_memory_distinct_names_do_not_share_results() -> None:
+    document = parse_xml("<r><q/><p/></r>")
+    names = [f"{'n' * (1 + index % 5)}{index}" for index in range(1000)]
+    steps = [
+        step
+        for name in names
+        for step in (f"preceding::{name}", f"following::{name}", f"preceding::processing-instruction('{name}')")
+    ]
+    assert tags(document.xpath(f"//p[{' or '.join(steps)} or preceding::q]")) == ["p"]
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        pytest.param("preceding::q{}", id="preceding"),
+        pytest.param("following::q{}", id="following"),
+        pytest.param("preceding::*[@q{}]", id="predicated"),
+    ],
+)
+def test_xpath_index_memory_limit_from_distinct_steps(step: str) -> None:
+    document = parse("<p>" * 5000)
+    expression = f"//p[{' or '.join(step.format(index) for index in range(1000))}]"
+    with pytest.raises(ValueError, match="index memory limit"):
+        document.xpath(expression)
+
+
+def test_xpath_index_memory_limit_from_positional_steps() -> None:
+    document = parse("<p>" * 5000)
+    expression = f"//p[{' or '.join(f'ancestor::q[@id={index}][2]' for index in range(1000))}]"
+    with pytest.raises(ValueError, match="index memory limit"):
+        document.xpath(expression)
+
+
+def test_xpath_index_memory_allows_large_simple_query() -> None:
+    document = parse("<p><a></a></p>" * 1050000)
+    assert len(node_list(document.xpath("//p[preceding::a or following::b]"))) == 1049999
+    assert len(node_list(document.xpath("//p[preceding::a][following::a]"))) == 1049998
+
+
+def test_xpath_index_memory_scales_with_distinct_steps() -> None:
+    document = parse("<p><a></a></p>" * 60000)
+    expression = "count(//p[following::n0 or preceding::n1 or following::n2 or preceding::n3 or preceding::a])"
+    assert document.xpath(expression) == 59999
+
+
+@pytest.mark.parametrize("count", [100, 150, 200, 300, 400])
+def test_fragment_predicates_index_each_tree(count: int) -> None:
+    fragment = fragment_fromstring("<b></b>" * count, create_parent=True)
+    assert fragment.xpath("concat(count(//b[//b]), ' ', count(//b))") == f"{count} {count}"
+
+
+def test_indexed_predicate_spans_detached_trees() -> None:
+    document = parse_xml("<r><d/><d/><d/><x><d/><d/><d/></x></r>")
+    detached = document.select("x")[0]
+    detached.extract()
+    roots = [document.select("r")[0], detached]
+    assert document.xpath("$roots[boolean(descendant::d)]", roots=roots) == roots
+
+
+def test_positional_index_lookup_across_many_detached_trees(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        document: Final[Document] = parse_xml(f"<r>{'<x><d/><d/></x>' * size}</r>")
+        roots = document.select("x")
+        for root in roots:
+            root.extract()
+        return partial(document.xpath, "count($roots[descendant::d[2]])", roots=roots)
+
+    assert build(64)() == 64
+    work_steps.assert_linear(build, (4000, 16000))
+
+
+def test_deep_predicate_index_lookup_stays_bounded(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse_xml(f"<r>{'<d><e/>' * size}{'</d>' * size}</r>").xpath, "count(//d[descendant::e[2]])")
+
+    assert build(64)() == 63
+    work_steps.assert_linear(build, (16000, 64000))
+
+
+def test_many_indexed_xpath_steps_do_not_scan_prior_steps(work_steps: WorkSteps) -> None:
+    document = parse("<p>" * 1500)
+    split = f"//p[{' or '.join(['descendant::q'] * 100)}]"
+    joined = f"//p[{' or '.join(['descendant::q'] * 4000)}]"
+    assert document.xpath(split) == []
+    assert document.xpath(joined) == []
+    work_steps.assert_within(
+        partial(document.xpath, joined), lambda: [document.xpath(split) for _ in range(40)], factor=5
+    )
+
+
+def test_nested_positional_overlap_shares_evaluation_limit() -> None:
+    document = parse("<p>" * 1000)
+    with pytest.raises(ValueError, match="10,000,000 nodes"):
+        document.xpath("//p[count(following::p/following::p[position() = @k]) > 0]")
 
 
 @pytest.mark.parametrize(
@@ -487,6 +675,24 @@ def test_preceding_axis_excludes_ancestors(doc: turbohtml.Node) -> None:
     # elements before <ul>, minus its ancestors (html/body), in document order
     assert tags(one(doc, "//ul").xpath("preceding::div")) == ["div", "div"]
     assert tags(one(doc, "//ul").xpath("preceding::p")) == ["p", "p"]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda document: document.select("li")[-1].extract(), id="remove-later-context"),
+        pytest.param(lambda document: document.select("aside")[0].append(Element("b")), id="append-elsewhere"),
+    ],
+)
+def test_preceding_predicate_edits_tree(edit: Callable[[Document], turbohtml.Node | None]) -> None:
+    document = parse("<ul><li>a<li>b<li>c</ul><aside></aside>")
+
+    def change(_context: SimpleNamespace) -> bool:
+        edit(document)
+        return True
+
+    with pytest.raises(RuntimeError, match="tree changed during XPath preceding walk"):
+        document.xpath("//li/preceding::li[1][change()]", extensions={(None, "change"): change})
 
 
 def test_preceding_axis_proximity_order_in_predicate(doc: turbohtml.Node) -> None:
@@ -1927,6 +2133,40 @@ def test_long_union_chain_evaluates(doc: turbohtml.Node, expr: str) -> None:
     assert doc.xpath(expr) == doc.xpath("//p")
 
 
+def test_union_bounds_overlapping_results() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse("<p>x" * 1000)
+    tracing.start()
+    try:
+        found = document.xpath(f"//*{'|//p[position() < 100]' * 1000}")
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found == document.xpath("//*")
+    assert peak < 1_000_000
+
+
+def test_union_merges_large_operands_without_sorting(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 2000)
+    expression = f"//p{'|//p' * 8}"
+    # Eight two-operand unions evaluate more operands and merge as often, so the longer union must not cost more.
+    work_steps.assert_within(
+        partial(document.xpath, expression), lambda: [document.xpath("//p|//p") for _ in range(8)], factor=1
+    )
+    assert document.xpath(expression) == document.select("p")
+
+
+@pytest.mark.parametrize("operand", [pytest.param("a", id="empty"), pytest.param(".", id="singleton")])
+def test_xpath_union_with_many_small_operands(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        # Keep intermediate results ordered and end with an empty operand so ranking costs stay out of the count.
+        return partial(parse("<p>x" * size).select("p")[-1].xpath, f"//p{f'|{operand}' * size}|a")
+
+    work_steps.assert_linear(build, (32, 128))
+    document = parse("<p>a<p>b<p>c")
+    assert document.xpath(f"//p{f'|{operand}' * 3}") == [*node_list(document.xpath(operand)), *document.select("p")]
+
+
 @pytest.mark.parametrize(
     "expr",
     [
@@ -2050,6 +2290,7 @@ def test_unbound_variable_in_a_walked_predicate_raises(
         ),
         pytest.param("//x[count(following::b[boolean($missing)]) = 0]", _chain_with_x_before_b, id="following"),
         pytest.param("//a[ancestor::b/c[$missing]]", _chain_under_b_with_c, id="rest-of-path"),
+        pytest.param("//a[ancestor::b[boolean($missing)][2]]", _chain_under_b, id="positional"),
     ],
 )
 @pytest.mark.parametrize("size", [3, 40])
@@ -2060,10 +2301,65 @@ def test_unbound_variable_in_a_counted_or_rest_walk_raises(
         build(size).xpath(expression)
 
 
-@pytest.mark.parametrize("expression", ["//a[ancestor::zz:b]", "//a[count(ancestor::zz:b) = 0]"])
+@pytest.mark.parametrize(
+    "expression",
+    ["//a[ancestor::zz:b]", "//a[count(ancestor::zz:b) = 0]", "//a[ancestor::zz:b[2]]", "//@x[preceding::zz:b[2]]"],
+)
 def test_undefined_prefix_in_a_walked_predicate_raises(expression: str) -> None:
     with pytest.raises(ValueError, match="undefined namespace prefix"):
-        _chain_under_b(3).xpath(expression)
+        parse_xml('<r><b x="1"><a><a/></a></b></r>').xpath(expression)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean(.//a)", [False, False, False], id="short-descendant"),
+        pytest.param("boolean(descendant::a)", [False, False, False], id="descendant"),
+        pytest.param("boolean(descendant::a) or boolean(descendant::b)", [False, False, False], id="two-tests"),
+        pytest.param("boolean(preceding-sibling::p[2])", [False, False, True], id="preceding"),
+        pytest.param("boolean(following-sibling::p[2])", [True, False, False], id="following"),
+        pytest.param("boolean(ancestor::*[2])", [True, True, True], id="ancestor"),
+        pytest.param("boolean(descendant::*[last()][self::i])", [True, True, True], id="descendant-last"),
+        pytest.param("boolean(descendant::*[2]/self::i)", [True, True, True], id="descendant-rest"),
+        pytest.param("boolean(*[descendant::a])", [False, False, False], id="child-contexts"),
+        pytest.param("boolean(*[following-sibling::*[last()]])", [True, True, True], id="child-contexts-last"),
+    ],
+)
+def test_element_scoped_axis_tests(expression: str, expected: list[bool], work_steps: WorkSteps) -> None:
+    evaluate = XPath(expression)
+
+    def build(size: int) -> Callable[[], list[XPathResult]]:
+        paragraphs = parse("<p><span>x</span><i>y</i>" * size).select("p")
+        return lambda: [evaluate(paragraph) for paragraph in paragraphs]
+
+    assert build(3)() == expected
+    work_steps.assert_linear(build, (100, 400))
+
+
+@pytest.mark.parametrize(
+    ("markup", "expression"),
+    [
+        pytest.param(lambda size: f"<r>{'<p/>' * size}</r>", "//p[preceding-sibling::x[2]]", id="sibling"),
+        pytest.param(lambda size: f"{'<d>' * size}{'</d>' * size}", "//d[descendant-or-self::x]", id="descendant"),
+    ],
+)
+def test_existence_tests_from_many_contexts_switch_to_the_index(
+    markup: Callable[[int], str], expression: str, work_steps: WorkSteps
+) -> None:
+    # every test walks a long way and finds nothing, so only the index keeps the evaluation linear
+    work_steps.assert_linear(lambda size: partial(parse_xml(markup(size)).xpath, expression), (500, 2000))
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(//*[preceding-sibling::*[2]]) + count(//@id[preceding::b[2]])", 3, id="element-first"),
+        pytest.param("count(//@id[preceding::b[2]]) + count(//*[preceding-sibling::*[2]])", 3, id="index-built"),
+        pytest.param("count(//*[preceding-sibling::*[0.5]])", 0, id="no-position"),
+    ],
+)
+def test_positional_existence_tests_from_elements_and_attributes(expression: str, expected: float) -> None:
+    assert parse('<b></b><b></b><b id="x"></b><b></b>').xpath(expression) == expected
 
 
 # A Python call anywhere in an expression turns the walks off, so each existence test below takes the plain step route;
@@ -2607,6 +2903,24 @@ def test_walk_predicate_falls_back_to_the_plain_walk(expression: str, plain: str
     assert [str(node) for node in _elements(document.xpath(expression, extensions=extensions))] == [
         str(node) for node in _elements(document.xpath(plain, extensions=extensions))
     ]
+
+
+@pytest.mark.parametrize(
+    "evaluate",
+    [
+        pytest.param(lambda doc, query, extensions: doc.xpath(query, extensions=extensions), id="direct"),
+        pytest.param(lambda doc, query, extensions: XPath(query, extensions=extensions)(doc), id="compiled"),
+    ],
+)
+def test_unused_extensions_preserve_xpath_walk_memo(
+    evaluate: Callable[[Document, str, XPathExtensions], XPathResult], work_steps: WorkSteps
+) -> None:
+    document = parse("<p>x" * 500)
+    extensions: XPathExtensions = {(None, "unused"): lambda _: False}
+    query = "//p[not(preceding::h2)]"
+    search = partial(evaluate, document, query, extensions)
+    assert search() == document.select("p")
+    work_steps.assert_within(search, partial(document.xpath, query), factor=2)
 
 
 def test_positional_selection_with_an_extension_that_no_predicate_calls_agrees_with_the_plain_walk() -> None:
@@ -3206,6 +3520,69 @@ def test_node_set_value_comparison(
 def test_comparison_uses_attribute_values() -> None:
     document: Final[Document] = parse_xml(f"""<root>{'<item left="same" right="same"/>' * 32}</root>""")
     assert document.xpath("//item/@left = //item/@right") is True
+
+
+def test_comparison_uses_empty_attribute_values() -> None:
+    document = parse_xml('<root><left value=""/><right value=""/></root>')
+    assert document.xpath("//left/@value = //right/@value") is True
+
+
+def test_comparison_uses_valueless_html_attributes() -> None:
+    document = parse(f"<div>{'<p disabled></p>' * 16}{'<span disabled></span>' * 16}</div>")
+    assert document.xpath("//p/@disabled = //span/@disabled") is True
+
+
+@pytest.mark.parametrize(
+    ("left", "expected"), [pytest.param("2", True, id="number"), pytest.param("", False, id="empty")]
+)
+def test_ordered_comparison_uses_attribute_numbers(left: str, *, expected: bool) -> None:
+    document = parse_xml(f'<root><left value="{left}"/><right value="3"/></root>')
+    assert document.xpath("//left/@value < //right/@value") is expected
+
+
+def test_ordered_comparison_uses_valueless_html_attribute() -> None:
+    document = parse('<p disabled></p><p value="3"></p>')
+    assert document.xpath("//p[1]/@disabled < //p[2]/@value") is False
+
+
+@pytest.mark.parametrize(
+    ("value", "control", "expression"),
+    [
+        pytest.param("x" * 16_000, "x", "//div[.//a/@href = '/login']", id="string"),
+        pytest.param("1" * 16_000, "1", "//div[.//a/@href = 5]", id="number"),
+        pytest.param(" " * 16_000, " ", "//div[.//a/@href > 5]", id="ordered"),
+        pytest.param(" " * 16_000, " ", "//div[5 < .//a/@href]", id="ordered-reversed"),
+    ],
+)
+def test_reconstructed_link_attribute_comparison_cost(
+    value: str, control: str, expression: str, work_steps: WorkSteps
+) -> None:
+    markup = f"{'<div>' * 120}<p><a href='{{}}'>{'<p>x' * 2000}"
+    document = parse(markup.format(value))
+    baseline = parse(markup.format(control))
+    assert document.xpath(expression) == baseline.xpath(expression) == []
+    work_steps.assert_within(partial(document.xpath, expression), partial(baseline.xpath, expression), factor=5)
+    started = process_time()
+    assert document.xpath(expression) == []
+    assert process_time() - started < 1
+
+
+def test_numeric_attribute_comparison_refreshes_after_edit() -> None:
+    document = parse_xml(f"<r><a href='{'1' * 16_000}'/></r>")
+    link = document.select_one("a")
+    assert link is not None
+
+    def change(_context: SimpleNamespace) -> bool:
+        link.attrs["href"] = f"5{' ' * 15_999}"
+        return False
+
+    expression = "//a/@href = 5 or change() or //a/@href = 5"
+    assert document.xpath(expression, extensions={(None, "change"): change}) is True
+
+
+def test_attribute_string_inequality_keeps_string_semantics() -> None:
+    document = parse_xml("<r><a href='x'/></r>")
+    assert document.xpath("//a/@href != 'x'") is False
 
 
 def test_comparison_uses_descendant_text() -> None:
@@ -3861,9 +4238,73 @@ def test_xpath_callback_result_finalizer_adopts_node() -> None:
 
 
 @pytest.mark.parametrize(
+    "operand",
+    [pytest.param("*[matches('a','a')]", id="regex"), pytest.param("*[present()]", id="extension")],
+)
+def test_union_callbacks_keep_earlier_nodes_pinned(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        extensions: XPathExtensions = {(None, "present"): lambda _context: True}
+        return partial(
+            parse("<p>x" * size).xpath,
+            f"//p{f'|{operand}' * size}",
+            extensions=extensions,
+        )
+
+    assert tags(build(3)()) == ["html", "p", "p", "p"]
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_union_rejects_scalar_after_callback() -> None:
+    with pytest.raises(TypeError, match="a union of non-node-sets"):
+        parse("<p>x").xpath("//p | *[matches('a','a')] | false()")
+
+
+def test_callback_union_bounds_overlapping_results() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse("<p>x" * 1000)
+    tracing.start()
+    try:
+        found = document.xpath(
+            f"//*{'|//p[position() < 100]' * 1000}", extensions={(None, "present"): lambda _context: True}
+        )
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found == document.xpath("//*")
+    assert peak < 2_000_000
+
+
+def test_callback_union_merges_large_operands_without_sorting(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 2000)
+    extensions: XPathExtensions = {(None, "present"): lambda _context: True}
+    expression = f"//p{'|//p' * 8}"
+    # Eight two-operand unions evaluate more operands and merge as often, so the longer union must not cost more.
+    work_steps.assert_within(
+        partial(document.xpath, expression, extensions=extensions),
+        lambda: [document.xpath("//p|//p", extensions=extensions) for _ in range(8)],
+        factor=1,
+    )
+    assert document.xpath(expression, extensions=extensions) == document.select("p")
+    assert document.xpath("//p | *[present()] | //p | //p", extensions=extensions) == document.xpath("//p | *")
+
+
+def test_callback_union_keeps_detached_results() -> None:
+    document = parse("<p>a<p>b<p>c")
+
+    def detach(_context: SimpleNamespace) -> list[Element]:
+        for paragraph in document.select("p"):
+            paragraph.extract()
+        return []
+
+    result = document.xpath("//p[1] | //p | detach() | //p", extensions={(None, "detach"): detach})
+    assert tags(result) == ["p", "p", "p"]
+
+
+@pytest.mark.parametrize(
     "expression",
     [
         pytest.param("text() | adopt() | empty()", id="flat"),
+        pytest.param("(text() | adopt())[1] | empty()", id="nested-union"),
         pytest.param(f"text() | empty() | {'self::node()[' * 8}adopt(){']' * 8}", id="nested"),
         pytest.param(f"text() | {'self::node()[' * 8}adopt(){']' * 8} | empty()", id="after-nested"),
     ],
@@ -3937,7 +4378,9 @@ def test_xpath_callback_sparse_attribute_union() -> None:
     assert source.xpath("@* | mutate() | @*", extensions={(None, "mutate"): mutate}) == ["0", "16", "32"]
 
 
-@pytest.mark.parametrize("expression", ["@second | empty() | @first", "@first | empty() | @second"])
+@pytest.mark.parametrize(
+    "expression", ["@second | empty() | @first", "@first | empty() | @second", "empty() | empty() | @*"]
+)
 def test_xpath_callback_attribute_union_order(expression: str) -> None:
     source: Final[Element] = Element("section", {"first": "one", "second": "two"})
 
@@ -4232,7 +4675,7 @@ def test_xpath_frame_path_candidates_keep_adopted_nodes(expression: str) -> None
     "expression",
     [
         pytest.param("(.//b)[adopt()]", id="callback-first"),
-        pytest.param("(@id | .//b)[self::b and adopt()]", id="attribute-first"),
+        pytest.param("(@id | .//b)[self::b and adopt()]", id="element-first"),
     ],
 )
 def test_xpath_frame_filter_compaction_keeps_adopted_node(expression: str) -> None:
@@ -4407,3 +4850,21 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:
+    article = parse("<article>Sale<section><table><tr><th>Price</table></section></article>").select_one("article")
+    assert article is not None
+    text = article.children[0]
+    text.extract()
+    query = "matches(., '^Sale') and $article//section[.//table[.//tr[th[. = 'Price']]]]"
+    assert text.xpath(query, article=article) is True
+
+
+def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
+        return partial(document.xpath, "//node()/ancestor::chapter[1][@lang = 'en' or matches(@lang, '^en-')]")
+
+    assert len(node_list(build(2)())) == 1
+    work_steps.assert_linear(build, (100, 400))

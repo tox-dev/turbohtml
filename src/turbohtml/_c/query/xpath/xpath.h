@@ -31,7 +31,7 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
 /* Whether a name compiles back to a name test for exactly that name: Element.xpath_path asks before writing a tag. */
 int xp_is_plain_name(const Py_UCS4 *text, Py_ssize_t len);
 
-int xp_calls_python(const xp_program *prog);
+int xp_calls_python(const xp_program *prog, int extensions);
 void xp_retain(xp_program *prog);
 void xp_free(xp_program *prog);
 
@@ -117,12 +117,18 @@ typedef struct {
     const Py_UCS4 *name;
     Py_ssize_t name_len;
     xp_result value;
+    struct th_node *rtf; /* XSLT result tree fragment owned by the output tree */
+    Py_ssize_t previous; /* one-based index of the next binding to try, zero at the end */
 } xp_binding;
 
 typedef struct {
     const xp_binding *items;
     Py_ssize_t len;
+    const Py_ssize_t *heads;
+    size_t mask;
 } xp_bindings;
+
+const xp_binding *xp_binding_find(const xp_bindings *vars, const Py_UCS4 *name, Py_ssize_t length);
 
 /* A prefix-to-URI binding for a name test. The strings are borrowed for the duration
    of one eval (the caller owns the code-point buffers and frees them afterwards). */
@@ -143,10 +149,9 @@ typedef struct {
 typedef int (*xp_prefix_resolve_fn)(void *context, const Py_UCS4 *prefix, Py_ssize_t prefix_len, const Py_UCS4 **uri,
                                     Py_ssize_t *uri_len);
 
-/* Give the program the bindings for the prefixes its prefixed name tests use, resolved once through resolve and
-   copied into the program, so it carries its stylesheet's namespace scope. A program with no prefixed name test, or
-   whose prefixes are all unbound, keeps none. Replaces any earlier binding. Returns 0, or -1 with a Python error
-   set. */
+/* Give the program bindings for its prefixed name tests. The program copies prefixes and borrows URI buffers from
+   resolve's owner, which must outlive the program. A program with no prefixed name test, or whose prefixes are all
+   unbound, keeps none. Replaces any earlier binding. Returns 0, or -1 with a Python error set. */
 int xp_bind_namespaces(xp_program *prog, xp_prefix_resolve_fn resolve, void *context);
 
 /* A user extension-function call: resolve `name` against the registered
