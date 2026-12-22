@@ -33,6 +33,7 @@ from turbohtml import (
     Node,
     PlainText,
     ProcessingInstruction,
+    Range,
     ShadowRoot,
     Text,
     parse,
@@ -3660,3 +3661,40 @@ def test_indent_preserves_xml_cdata(text: str) -> None:
 def test_indent_keeps_cdata_inline_in_html_head(layout: Indent) -> None:
     head = Element("head", children=[CData("admin")])
     assert head.serialize(Html(xml=True, layout=layout)) == "<head><![CDATA[admin]]></head>"
+
+
+def test_serialize_iter_stops_after_text_edit() -> None:
+    document = parse(f"<p>{'x' * 9000}</p>trailing")
+    text = document.select("body")[0].children[-1]
+    assert isinstance(text, Text)
+    stream = document.serialize_iter(Html(layout=Indent(2)))
+    next(stream)
+    text.data = " " * len(text.data)
+    with pytest.raises(RuntimeError, match=_ITER_CHANGED):
+        next(stream)
+
+
+def test_serialize_iter_stops_after_css_rewrite() -> None:
+    document = parse(f"<p>{'x' * 9000}</p><style>a{{background:url(image.png)}}</style>")
+    stream = document.serialize_iter()
+    next(stream)
+    document.resolve_links("https://example.com/")
+    with pytest.raises(RuntimeError, match=_ITER_CHANGED):
+        next(stream)
+
+
+def test_serialize_iter_stops_after_range_text_deletion() -> None:
+    document = parse(f"<p>{'x' * 9000}</p>trailing")
+    text = document.select("body")[0].children[-1]
+    boundary = Range(text, 0)
+    boundary.set_end(text, 1)
+    stream = document.serialize_iter()
+    next(stream)
+    boundary.delete_contents()
+    with pytest.raises(RuntimeError, match=_ITER_CHANGED):
+        next(stream)
+
+
+def test_indent_trims_inline_run_with_empty_text_and_cdata() -> None:
+    node = Element("div", children=[Text(" a"), Text(""), CData("b"), Text("c ")])
+    assert node.serialize(Html(layout=Indent())) == "<div>a<![CDATA[b]]>c</div>"

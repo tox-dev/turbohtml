@@ -35,6 +35,9 @@ typedef struct {
     int rawtext_blocked;
     /* whether a text-only element encloses each element ser_in_text_only has walked (internal.h) */
     struct th_text_only_seen *text_only_seen;
+    Py_ssize_t clone_copied;
+    Py_ssize_t namespace_copied;
+    Py_ssize_t clone_namespace_start;
 } sbuf;
 
 /* Grow the buffer so at least extra more code points fit, doubling so a run of

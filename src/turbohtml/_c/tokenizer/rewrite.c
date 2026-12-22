@@ -2233,7 +2233,7 @@ static int rw_watched(uint16_t atom) {
 static TH_NOINLINE void rw_sync_cdata(rw_ctx *ctx) {
     int cdata = rw_spine_foreign(ctx);
     if (ctx->shadow == NULL && cdata != ctx->cdata) {
-        th_tok_set_cdata(ctx->sm, cdata);
+        th_tok_set_cdata(ctx->sm, cdata, 1);
         ctx->cdata = cdata;
     }
 }
@@ -2473,7 +2473,7 @@ static TH_NOINLINE void rw_start_following(rw_ctx *ctx, const th_token *token) {
     }
     ctx->parked = shadow;
     ctx->cdata = rw_spine_foreign(ctx);
-    th_tok_set_cdata(ctx->sm, ctx->cdata);
+    th_tok_set_cdata(ctx->sm, ctx->cdata, 1);
 }
 
 /* Record the first edit that can change the output's markup, while no tree follows the input: the position of its
@@ -2594,7 +2594,7 @@ static TH_NOINLINE void rw_park(rw_ctx *ctx, const th_token *token) {
     ctx->parked = ctx->shadow;
     ctx->shadow = NULL;
     ctx->cdata = rw_spine_foreign(ctx);
-    th_tok_set_cdata(ctx->sm, ctx->cdata);
+    th_tok_set_cdata(ctx->sm, ctx->cdata, 1);
 }
 
 /* Let go of the elements a start tag closed once its handlers ran: a handler that removed the tag, or took the last

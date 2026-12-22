@@ -760,6 +760,7 @@ th_node *th_tree_document(th_tree *tree);
    cached compiled selector whose attribute atoms were resolved against the tree. */
 uint32_t th_tree_attr_generation(const th_tree *tree);
 uint64_t th_tree_attr_version(const th_tree *tree);
+uint64_t th_tree_data_version(const th_tree *tree);
 /* Moves on every write or delete of an id attribute and on edits that can add, drop or reorder
    elements with ids, so a cache of the tree's elements by id holds while it stands. */
 uint64_t th_tree_id_version(const th_tree *tree);
@@ -1145,7 +1146,8 @@ typedef struct {
     int depth;
     th_xml_xlink_walk xlink;
     th_xml_ns_spend xml_ns;
-    Py_ssize_t clone_credit;          /* sbuf clone_credit of the next chunk: what the earlier chunks funded and kept */
+    Py_ssize_t clone_credit; /* sbuf clone_credit of the next chunk: what the earlier chunks funded and kept */
+    Py_ssize_t clone_copied;
     struct th_clone_seen *clone_seen; /* the value sets the earlier chunks wrote a clone of */
     struct th_text_only_seen *text_only_seen; /* the elements the earlier chunks' comment checks walked */
     th_xml_unwrap unwrap;

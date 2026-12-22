@@ -108,6 +108,7 @@ static void lossless_put_rawtext(sbuf *out, th_tree *tree, th_node *node) {
 enum { LOSSLESS_AFTER_PLAINTEXT = 1, LOSSLESS_IN_RAWTEXT = 2 };
 typedef struct {
     int formatting;
+    int text_depth;
     int quirks;
     th_node *root;
     int state;
@@ -150,12 +151,32 @@ static int lossless_self_closed(const th_node *node, const th_src_loc *loc) {
            (node->atom == TH_TAG_SVG || node->atom == TH_TAG_MATH || lossless_foreign_context(node));
 }
 
+static int lossless_text_parent(const th_node *node) {
+    return node->ns == TH_NS_HTML &&
+           (node->atom == TH_TAG_SCRIPT || (node->tag_flags & (TH_TAG_RAWTEXT | TH_TAG_RCDATA)));
+}
+
+/* A literal end tag inside an attribute closes a raw-text ancestor before the attribute ends. A "&" cannot, so a
+   character reference keeps the tag verbatim. */
+static int lossless_tag_safe(th_tree *tree, const lossless_walk *walk, th_src_span span) {
+    if (!walk->text_depth) {
+        return 1;
+    }
+    for (Py_ssize_t index = span.start_offset + 1; index < span.end_offset; index++) {
+        if (PyUnicode_READ(tree->kind, tree->data, index) == '<') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* Write an element's start tag: its verbatim source bytes when the parse recorded a
    location the mutation API has not since dirtied, else a canonical rebuild from the
    current attributes. A self-closed foreign element given children since is rebuilt
    too, as its "/>" would close it ahead of them. */
-static void lossless_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_src_loc *loc) {
-    if (loc != NULL && !loc->start_dirty &&
+static void lossless_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_src_loc *loc,
+                              const lossless_walk *walk) {
+    if (loc != NULL && !loc->start_dirty && lossless_tag_safe(tree, walk, loc->start_tag) &&
         (!loc->self_closing ||
          (node->ns == TH_NS_HTML ? !lossless_foreign_context(node) : lossless_self_closed(node, loc)))) {
         sbuf_put_source(out, tree, loc->start_tag.start_offset, loc->start_tag.end_offset);
@@ -175,7 +196,7 @@ static void lossless_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_
 static int lossless_end_tag_implied(th_tree *tree, th_node *node, const th_src_loc *loc, const lossless_walk *walk,
                                     int trailing) {
     if (node->ns != TH_NS_HTML) {
-        return lossless_self_closed(node, loc) && !loc->start_dirty;
+        return lossless_self_closed(node, loc) && !loc->start_dirty && lossless_tag_safe(tree, walk, loc->start_tag);
     }
     return node->parent != NULL && ser_end_tag_omissible(tree, node, 0, walk->formatting, trailing, walk->quirks);
 }
@@ -214,7 +235,7 @@ static void lossless_close_tag(sbuf *out, th_tree *tree, th_node *node, const th
         return;
     }
     int located = loc != NULL && !loc->end_dirty;
-    if (located && loc->has_end_tag) {
+    if (located && loc->has_end_tag && lossless_tag_safe(tree, walk, loc->end_tag)) {
         sbuf_put_source(out, tree, loc->end_tag.start_offset, loc->end_tag.end_offset);
     } else if (located && node->ns == TH_NS_HTML && node->atom == TH_TAG_PLAINTEXT &&
                lossless_at_end(node, walk->root)) {
@@ -259,7 +280,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
     switch ((enum th_node_type)node->type) { /* GCOVR_EXCL_BR_LINE: node types are exhaustive */
     case TH_NODE_ELEMENT: {
         const th_src_loc *loc = th_node_source_location(tree, node);
-        lossless_open_tag(out, tree, node, loc);
+        lossless_open_tag(out, tree, node, loc, walk);
         if (node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) {
             break; /* void elements have no children or end tag */
         }
@@ -268,13 +289,14 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         }
         if (ser_writes_rawtext(out, tree, node)) {
             descend = lossless_put_rawtext_element(out, tree, node, loc, walk);
-            break;
-        }
-        if (node->first_child != NULL) {
+        } else if (node->first_child != NULL) {
             walk->formatting += lossless_formatting_blocks(tree, node);
             descend = node->first_child;
         } else {
             lossless_close_tag(out, tree, node, loc, walk, 0);
+        }
+        if (descend != NULL) {
+            walk->text_depth += lossless_text_parent(node);
         }
         break;
     }
@@ -329,6 +351,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         node = node->parent;
         if (node->type == TH_NODE_ELEMENT) {
             walk->formatting -= lossless_formatting_blocks(tree, node);
+            walk->text_depth -= lossless_text_parent(node);
             lossless_close_tag(out, tree, node, th_node_source_location(tree, node), walk, trailing);
         }
     }
@@ -342,6 +365,7 @@ Py_UCS4 *th_node_serialize_source(th_tree *tree, th_node *node, Py_ssize_t *out_
     /* a subtree gets the end tags the whole document's walk writes for it, so the count starts above the root */
     for (th_node *up = node->parent; up != NULL; up = up->parent) {
         walk.formatting += lossless_formatting_blocks(tree, up);
+        walk.text_depth += lossless_text_parent(up);
     }
     th_node *cursor = node;
     while (cursor != NULL) {

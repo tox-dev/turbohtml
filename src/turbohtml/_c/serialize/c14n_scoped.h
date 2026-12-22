@@ -517,7 +517,12 @@ static int c14n_ns_put_decl(sbuf *out, c14n_ns *scope, const th_node *node, Py_s
     c14n_put_attr(out, decl->uri, decl->uri_len);
     sbuf_putc(out, '"');
     if (copy) {
+        if (!c14n_ns_copy_funded_at(out, scope->copied, out->len - start, start)) {
+            return -1;
+        }
         scope->copied += out->len - start; /* what was written: escaping can lengthen the URI */
+        out->clone_credit -= 2 * (out->len - start);
+        out->namespace_copied += out->len - start;
     }
     return 0;
 }
