@@ -41,7 +41,7 @@ static int c14n_absolute_uri(const Py_UCS4 *uri, Py_ssize_t len) {
    1 when a copy of about `cost` code points fits after the `copied` code points already written as copies; otherwise
    sets ValueError and returns 0. */
 static int c14n_ns_copy_funded_at(const sbuf *out, Py_ssize_t copied, Py_ssize_t cost, Py_ssize_t written) {
-    if (xml_ns_copy_funded(copied + out->clone_copied, written, cost, TH_XML_NS_BASE)) {
+    if (xml_ns_copy_funded(copied + out->clone_copied + out->inherited_copied, written, cost, TH_XML_NS_BASE)) {
         return 1;
     }
     PyErr_Format(PyExc_ValueError,
