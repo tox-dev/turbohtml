@@ -3470,6 +3470,8 @@ def test_attrs_foreign_names_found_after_removals_move_them() -> None:
     names = [f"f{index}" for index in range(40)]
     spelled = [*names[:5], "viewBox", *names[5:35], "preserveAspectRatio", *names[35:]]
     svg = first(f"<svg {' '.join(f'{name}={name}' for name in spelled)}></svg>", "svg")
+    # a wide element scans its first three lookups, so these reads make the removals below move indexed entries
+    assert [svg.attrs[name] for name in names[:3]] == names[:3]
     del svg.attrs["f8"]
     del svg.attrs["f33"]
     found = (svg.attrs.get("viewbox"), svg.attrs.get("preserveaspectratio"))
