@@ -178,6 +178,53 @@ def test_xml_profile_keeps_only_svg_elements() -> None:
     assert sanitize(parse_xml(source), policy) == source
 
 
+@pytest.mark.parametrize(
+    ("source", "attributes", "expected"),
+    [
+        pytest.param(
+            '<r xmlns:s="http://www.w3.org/2000/svg"><x xmlns:s="urn:o"><s:g/></x></r>',
+            {"r": frozenset({"xmlns:s"})},
+            '<r xmlns:s="http://www.w3.org/2000/svg"><x>&lt;s:g&gt;</x></r>',
+            id="removed-declaration-unshadows",
+        ),
+        pytest.param(
+            '<r xmlns:s="http://www.w3.org/2000/svg"><x xmlns:s="urn:o"><s:g/></x></r>',
+            {"*": frozenset({"xmlns:s"})},
+            '<r xmlns:s="http://www.w3.org/2000/svg"><x xmlns:s="urn:o"><s:g/></x></r>',
+            id="kept-declaration-shadows",
+        ),
+        pytest.param(
+            '<r xmlns:s="http://www.w3.org/2000/xyz" xmlns="http://www.w3.org/1998/Math/XXXXXX"><s:g/><math/></r>',
+            {"*": frozenset({"xmlns", "xmlns:s"})},
+            '<r xmlns:s="http://www.w3.org/2000/xyz" xmlns="http://www.w3.org/1998/Math/XXXXXX"><s:g/><math/></r>',
+            id="same-length-uris",
+        ),
+    ],
+)
+def test_xml_output_resolves_namespaces_in_scope(
+    source: str, attributes: dict[str, frozenset[str]], expected: str
+) -> None:
+    policy = Policy(
+        tags=frozenset({"r", "x", "s:g", "math"}), attributes=attributes, allow_svg=False, allow_mathml=False, xml=True
+    )
+    assert sanitize(parse_xml(source), policy) == expected
+
+
+def test_xml_output_resolves_namespaces_above_an_element_root() -> None:
+    root = parse_xml('<r xmlns:s="http://www.w3.org/2000/svg"><s:g/></r>').find("r")
+    assert sanitize(root, Policy(tags=frozenset({"s:g"}), allow_svg=False, xml=True)) == "&lt;s:g&gt;"
+
+
+def test_xml_namespace_lookup_stays_linear(work_steps: WorkSteps) -> None:
+    attributes = " ".join(f'a{index}="1"' for index in range(30))
+    policy = Policy(tags=frozenset({"r", "a"}), attributes={"*": frozenset({"*"})}, allow_svg=False, xml=True)
+
+    def markup(depth: int) -> str:
+        return f'<r xmlns:s="urn:s">{f"<a {attributes}>" * depth}x{"</a>" * depth}</r>'
+
+    work_steps.assert_linear(lambda depth: partial(sanitize, parse_xml(markup(depth)), policy), (500, 2_000))
+
+
 def test_nested_escapes_keep_final_heading_balance() -> None:
     sections: Final[str] = f"{'<section>' * 33}y{'</section>' * 33}"
     policy: Final[Policy] = Policy(tags=frozenset({"h1", "h2"}), transform_tags={"div": "h1", "span": "h2"})
