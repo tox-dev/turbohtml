@@ -10330,3 +10330,12 @@ def test_detached_fragment_keeps_wrapper_in_identity_transform() -> None:
         method="xml",
     )
     assert transform(sheet, fragment) == "<div><ul><li>a</li></ul></div>"
+
+
+def test_default_namespace_lookup_does_not_rescan_sheet(work_steps: WorkSteps) -> None:
+    declarations = " ".join(f'xmlns:n{index}="urn:x"' for index in range(500))
+    body = '<xsl:template match="/"><xsl:for-each select="//a"><xsl:element name="b"/></xsl:for-each></xsl:template>'
+    convert = Transform(_sheet(body, method="xml", declare=declarations))
+    source = parse_xml(f"<r>{'<a/>' * 100}</r>")
+    assert convert(source) == "<b/>" * 100
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body, method="xml")), source), factor=2)
