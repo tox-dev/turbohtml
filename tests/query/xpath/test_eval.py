@@ -1962,6 +1962,40 @@ def test_long_union_chain_evaluates(doc: turbohtml.Node, expr: str) -> None:
     assert doc.xpath(expr) == doc.xpath("//p")
 
 
+def test_union_bounds_overlapping_results() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse("<p>x" * 1000)
+    tracing.start()
+    try:
+        found = document.xpath(f"//*{'|//p[position() < 100]' * 1000}")
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found == document.xpath("//*")
+    assert peak < 1_000_000
+
+
+def test_union_merges_large_operands_without_sorting(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 2000)
+    expression = f"//p{'|//p' * 8}"
+    # Eight two-operand unions evaluate more operands and merge as often, so the longer union must not cost more.
+    work_steps.assert_within(
+        partial(document.xpath, expression), lambda: [document.xpath("//p|//p") for _ in range(8)], factor=1
+    )
+    assert document.xpath(expression) == document.select("p")
+
+
+@pytest.mark.parametrize("operand", [pytest.param("a", id="empty"), pytest.param(".", id="singleton")])
+def test_xpath_union_with_many_small_operands(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        # Keep intermediate results ordered and end with an empty operand so ranking costs stay out of the count.
+        return partial(parse("<p>x" * size).select("p")[-1].xpath, f"//p{f'|{operand}' * size}|a")
+
+    work_steps.assert_linear(build, (32, 128))
+    document = parse("<p>a<p>b<p>c")
+    assert document.xpath(f"//p{f'|{operand}' * 3}") == [*node_list(document.xpath(operand)), *document.select("p")]
+
+
 @pytest.mark.parametrize(
     "expr",
     [
@@ -3972,7 +4006,9 @@ def test_xpath_callback_sparse_attribute_union() -> None:
     assert source.xpath("@* | mutate() | @*", extensions={(None, "mutate"): mutate}) == ["0", "16", "32"]
 
 
-@pytest.mark.parametrize("expression", ["@second | empty() | @first", "@first | empty() | @second"])
+@pytest.mark.parametrize(
+    "expression", ["@second | empty() | @first", "@first | empty() | @second", "empty() | empty() | @*"]
+)
 def test_xpath_callback_attribute_union_order(expression: str) -> None:
     source: Final[Element] = Element("section", {"first": "one", "second": "two"})
 
