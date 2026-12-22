@@ -3698,6 +3698,23 @@ def test_serialize_iter_stops_after_range_text_deletion() -> None:
         next(stream)
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda element: element.attrs.__setitem__("class", "changed"), id="set"),
+        pytest.param(lambda element: element.attrs.__delitem__("class"), id="delete"),
+        pytest.param(lambda element: element.attrs.clear(), id="clear"),
+    ],
+)
+def test_serialize_iter_stops_after_attribute_edit(edit: Callable[[Element], None]) -> None:
+    document = parse(f"<p>{'x' * 9000}</p><p class='kept'>trailing</p>")
+    stream = document.serialize_iter()
+    next(stream)
+    edit(document.select("p")[-1])
+    with pytest.raises(RuntimeError, match=_ITER_CHANGED):
+        next(stream)
+
+
 def test_indent_trims_inline_run_with_empty_text_and_cdata() -> None:
     node = Element("div", children=[Text(" a"), Text(""), CData("b"), Text("c ")])
     assert node.serialize(Html(layout=Indent())) == "<div>a<![CDATA[b]]>c</div>"
