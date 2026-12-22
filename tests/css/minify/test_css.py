@@ -3591,6 +3591,36 @@ def test_minify_css_comment_after_dropped_universal() -> None:
     assert minify_css("article{*/**/.lead{color:red}}") == "article{.lead{color:red}}"
 
 
+def test_minify_css_escaped_url_names_do_not_recurse() -> None:
+    names = r"u\rl(/*)" * 20000
+    source = f"a{{b:{names}"
+    assert minify_css(source) == f"a{{b:{'url(/*)' * 20000}}}"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(r"u\rl", id="simple-escape"),
+        pytest.param(r"u\72 l", id="hex-escape"),
+    ],
+)
+def test_minify_css_escaped_url_name(name: str) -> None:
+    assert minify_css(f"a{{b:{name}(foo)}}") == "a{b:url(foo)}"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(r"a{b:u\rl(", "a{b:url()}", id="empty"),
+        pytest.param(r"a{b:\75rl(x", "a{b:url(x)}", id="hex-escape"),
+        pytest.param(r"a{b:u\rl(x/*", "a{b:url(x/*)}", id="comment-opener"),
+        pytest.param(r"p { b : c ; d : u\rl( e.png", "p{b:c;d:url(e.png)}", id="after-declaration"),
+    ],
+)
+def test_minify_css_closes_escaped_url_at_eof(source: str, expected: str) -> None:
+    assert minify_css(source) == expected
+
+
 # A rewrite that a calc() or color fold enables applies in the same call: the color fold reads the folded arguments,
 # the shorthand handlers see a folded hex, number or dimension as such, and a comment (no token, CSS Syntax 3 §4.3.2)
 # does not hide a legacy pseudo-element.
