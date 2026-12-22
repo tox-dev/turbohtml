@@ -28,9 +28,15 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-def test_sax_parse_matches_iter_events() -> None:
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param("<!DOCTYPE html><p id=x>hi<b>b</b><!--c--></p>", id="document"),
+        pytest.param("<div><template shadowrootmode=open>Menu</template></div>", id="shadow"),
+    ],
+)
+def test_sax_parse_matches_iter_events(markup: str) -> None:
     recorder = _Recorder()
-    markup = "<!DOCTYPE html><p id=x>hi<b>b</b><!--c--></p>"
     sax_parse(markup, recorder)
     assert recorder.events == list(iter_events(markup))
 

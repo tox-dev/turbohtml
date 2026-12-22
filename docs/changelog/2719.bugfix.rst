@@ -1,0 +1,1 @@
+Changing ``color``, ``face`` or ``size`` on a self-closing SVG font now keeps following CDATA as text.
