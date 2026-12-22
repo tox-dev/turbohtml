@@ -1270,6 +1270,12 @@ def test_adjacent_emphasis_alternation(html: str, options: Markdown, expected: s
     assert parse(html).to_markdown(options) == expected
 
 
+@pytest.mark.parametrize("separator", [pytest.param("&#13;", id="cr"), pytest.param("&#13;&#10;", id="crlf")])
+def test_markdown_code_line_endings(separator: str) -> None:
+    page = parse(f"<code>a{separator}# b</code><blockquote><pre>x{separator}y&#13;</pre></blockquote>")
+    assert page.to_markdown() == "`a # b`\n\n> ```\n> x\n> y\n> ```"
+
+
 def test_code_empty_text_keeps_block_boundary() -> None:
     code: Final[Element] = Element("code", children=[Element("p", children=[Text("one")]), Text(""), Text("two")])
     assert Element("main", children=[code]).to_markdown() == "`one two`"
