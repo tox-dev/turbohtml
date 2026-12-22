@@ -2055,6 +2055,9 @@ static th_node *node_clone(th_tree *tree, th_node *src, int with_attrs) {
         node->values_seq = src->values_seq;
         node->attr_count = src->attr_count;
     }
+    if (node->attr_count == 0) {
+        node->values_seq = src->values_seq != 0 ? src->values_seq : src->seq;
+    }
     if (tree->track_positions) {
         /* an adoption-agency clone stands in for the same source start tag, so it
            keeps the original's position */
