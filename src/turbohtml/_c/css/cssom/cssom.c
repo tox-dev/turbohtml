@@ -1453,16 +1453,20 @@ static void css_apply_decl(css_slot slots[NUM_PROPS], const css_decl *decl, int 
 }
 
 /* One longhand's computed value. In the cache it borrows text that outlives the cache: a stylesheet's buffer, a
-   parsed style attribute or the initial values, all of which the cache holds. A map handed to the caller owns copies,
-   since the caller reads them after it lets go of the tree. */
+   parsed style attribute or the initial values, all of which the cache holds. */
 typedef struct {
     const Py_UCS4 *data;
     Py_ssize_t len;
 } css_value;
 
-static void css_free_map(css_value *map) {
+typedef struct {
+    const Py_UCS4 *data;
+    PyObject *text;
+} css_string;
+
+static void css_free_map(PyObject **map) {
     for (int index = 0; index < NUM_PROPS; index++) {
-        PyMem_Free((Py_UCS4 *)map[index].data);
+        Py_XDECREF(map[index]);
     }
 }
 
@@ -1639,6 +1643,9 @@ typedef struct {
     long sheet_order[2];
     int ranked[2];
     int replace;
+    css_string *strings;
+    size_t string_count;
+    size_t string_capacity;
     sel_memo legend_memo;
     /* one answer per rule and long attribute value, a product the page sets both factors of, so capped as has_memo */
     sel_memo value_memo;
@@ -1846,22 +1853,59 @@ static void css_free_computed(HandleObject *handle) {
         }
         PyMem_Free(cache->inline_styles);
         PyMem_Free(cache->inline_index.entries);
+        for (size_t index = 0; index < cache->string_capacity; index++) {
+            Py_XDECREF(cache->strings[index].text);
+        }
+        PyMem_Free(cache->strings);
         PyMem_Free(cache->initial_text);
         PyMem_Free(cache);
         handle->css_computed = NULL;
     }
 }
 
-/* Copy source into dest as buffers dest owns. */
-static int css_copy_map(css_value *dest, const css_value *source) {
-    /* every length slices the stripped sheet or style, which css_strip_comments bounds to (len + 1) * 4 <= SIZE_MAX */
-    for (int index = 0; index < NUM_PROPS; index++) {
-        Py_UCS4 *copy = PyMem_Malloc((size_t)(source[index].len + 1) * sizeof(Py_UCS4));
-        if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+static css_string *css_string_slot(css_string *strings, size_t capacity, const Py_UCS4 *data, Py_ssize_t len) {
+    size_t slot = (size_t)th_key_mix((uintptr_t)data ^ (uint64_t)len) & (capacity - 1);
+    while (strings[slot].text != NULL) {
+        const int same_data = strings[slot].data == data;
+        const int same_length = PyUnicode_GET_LENGTH(strings[slot].text) == len;
+        if (same_data & same_length) {
+            break;
         }
-        memcpy(copy, source[index].data, (size_t)source[index].len * sizeof(Py_UCS4));
-        dest[index] = (css_value){copy, source[index].len};
+        slot = (slot + 1) & (capacity - 1);
+    }
+    return &strings[slot];
+}
+
+/* Keep a strong reference for the caller, which builds its result after releasing the tree lock. */
+static int css_copy_map(css_computed_cache *cache, PyObject **dest, const css_value *source) {
+    for (int index = 0; index < NUM_PROPS; index++) {
+        if (cache->string_count * 2 == cache->string_capacity) {
+            size_t capacity = cache->string_capacity ? cache->string_capacity * 2 : 256;
+            css_string *strings = PyMem_Calloc(capacity, sizeof(*strings));
+            if (strings == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;         /* GCOVR_EXCL_LINE: allocation failure */
+            }
+            for (size_t old = 0; old < cache->string_capacity; old++) {
+                const css_string entry = cache->strings[old];
+                if (entry.text != NULL) {
+                    *css_string_slot(strings, capacity, entry.data, PyUnicode_GET_LENGTH(entry.text)) = entry;
+                }
+            }
+            PyMem_Free(cache->strings);
+            cache->strings = strings;
+            cache->string_capacity = capacity;
+        }
+        const css_value value = source[index];
+        css_string *entry = css_string_slot(cache->strings, cache->string_capacity, value.data, value.len);
+        if (entry->text == NULL) {
+            entry->text = css_slice_str(value.data, value.len);
+            if (entry->text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;             /* GCOVR_EXCL_LINE: allocation failure */
+            }
+            entry->data = value.data;
+            cache->string_count++;
+        }
+        dest[index] = Py_NewRef(entry->text);
     }
     return 0;
 }
@@ -2285,7 +2329,7 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
 }
 
 /* Returns 0, -1 on allocation failure, or -2 with RecursionError or ValueError set. */
-static int css_compute_map(module_state *state, HandleObject *handle, th_node *element, css_value *out) {
+static int css_compute_map(module_state *state, HandleObject *handle, th_node *element, PyObject **out) {
     Py_ssize_t sheet_count = 0;
     const css_sheet *const sheets = css_cached_sheets(state, handle, &sheet_count);
     if (sheet_count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -2317,7 +2361,7 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
         cache->deep_memo.allowance = css_walk_allowance(nodes, selector_chars);
     }
     if (cache->path_len > 0 && cache->path[cache->path_len - 1]->node == element) {
-        return css_copy_map(out, cache->path[cache->path_len - 1]->values);
+        return css_copy_map(cache, out, cache->path[cache->path_len - 1]->values);
     }
     /* Climb to the nearest kept ancestor-or-self: a walk in document order finds the parent on the path, and any other
        order is fewer than 2 * CSS_CHECKPOINT_STRIDE levels from a checkpoint or from levels never cascaded before. */
@@ -2347,7 +2391,7 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
         cache->pending[pending++] = node;
     }
     if (pending == 0) {
-        return css_copy_map(out, kept->values);
+        return css_copy_map(cache, out, kept->values);
     }
     /* The path is one chain, so a kept ancestor on it sits at the index its depth gives; one off it is a checkpoint
        the path restarts from. */
@@ -2366,7 +2410,7 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
             return pushed;
         }
     }
-    return css_copy_map(out, cache->path[cache->path_len - 1]->values);
+    return css_copy_map(cache, out, cache->path[cache->path_len - 1]->values);
 }
 
 PyObject *turbohtml_css_computed_style(PyObject *module, PyObject *arg) {
@@ -2378,7 +2422,7 @@ PyObject *turbohtml_css_computed_style(PyObject *module, PyObject *arg) {
     PyObject *handle_obj = ((NodeObject *)arg)->handle;
     HandleObject *handle = (HandleObject *)handle_obj;
     th_node *element = ((NodeObject *)arg)->node;
-    css_value final_map[NUM_PROPS] = {0};
+    PyObject *final_map[NUM_PROPS] = {0};
     int status = 0;
     Py_BEGIN_CRITICAL_SECTION(handle_obj); /* per-tree lock: sheet collection and matching read the tree */
     status = css_compute_map(state, handle, element, final_map);
@@ -2394,17 +2438,13 @@ PyObject *turbohtml_css_computed_style(PyObject *module, PyObject *arg) {
     }
     for (int index = 0; index < NUM_PROPS; index++) {
         PyObject *name = PyUnicode_FromStringAndSize(CSS_PROPS[index].name, CSS_PROPS[index].name_len);
-        PyObject *value = css_slice_str(final_map[index].data, final_map[index].len);
-        if (name == NULL || value == NULL) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-            Py_XDECREF(name);                /* GCOVR_EXCL_LINE: allocation-failure path */
-            Py_XDECREF(value);               /* GCOVR_EXCL_LINE: allocation-failure path */
-            Py_DECREF(result);               /* GCOVR_EXCL_LINE: allocation-failure path */
-            css_free_map(final_map);         /* GCOVR_EXCL_LINE: allocation-failure path */
-            return NULL;                     /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (name == NULL) {          /* GCOVR_EXCL_BR_LINE: allocation-failure path */
+            Py_DECREF(result);       /* GCOVR_EXCL_LINE: allocation-failure path */
+            css_free_map(final_map); /* GCOVR_EXCL_LINE: allocation-failure path */
+            return NULL;             /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        PyObject *pair = PyTuple_Pack(2, name, value);
+        PyObject *pair = PyTuple_Pack(2, name, final_map[index]);
         Py_DECREF(name);
-        Py_DECREF(value);
         if (pair == NULL) {          /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             Py_DECREF(result);       /* GCOVR_EXCL_LINE: allocation-failure path */
             css_free_map(final_map); /* GCOVR_EXCL_LINE: allocation-failure path */

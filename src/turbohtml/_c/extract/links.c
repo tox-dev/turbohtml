@@ -269,9 +269,17 @@ static int decodes_to(const Py_UCS4 *spelled, Py_ssize_t count, const char *word
 /* CSS text (a style attribute or <style> content): every url(...) target and every @import string. */
 static int scan_css(const Py_UCS4 *value, Py_ssize_t len, link_emit emit, void *ctx) {
     Py_ssize_t pos = 0;
+    Py_ssize_t boundary = 0;
     while (pos < len) {
         Py_UCS4 current = value[pos];
         switch (current) {
+        case '<':
+            if (imatch(value, len, pos, "<!--", 4)) {
+                pos += 4;
+                boundary = pos;
+                continue;
+            }
+            break;
         case '/':
             if (pos + 1 < len && value[pos + 1] == '*') {
                 pos += 2;
@@ -295,7 +303,7 @@ static int scan_css(const Py_UCS4 *value, Py_ssize_t len, link_emit emit, void *
                decodes to "import"; any other name that ends in url( is a function of its own, whose argument is not a
                URL token. */
             Py_ssize_t name = pos;
-            while (name > 0 && is_ident(value[name - 1])) {
+            while (name > boundary && is_ident(value[name - 1])) {
                 name--;
             }
             Py_UCS4 spelled[6] = {0, 0, 0, 0, 0, 0};
@@ -345,7 +353,7 @@ static int scan_css(const Py_UCS4 *value, Py_ssize_t len, link_emit emit, void *
         case 'u':
         case 'U':
             /* "#url(" is a hash token and "@url(" an at-keyword, each followed by a plain parenthesis block */
-            if ((pos == 0 || (!is_ident(value[pos - 1]) && value[pos - 1] != '#' && value[pos - 1] != '@')) &&
+            if ((pos == boundary || (!is_ident(value[pos - 1]) && value[pos - 1] != '#' && value[pos - 1] != '@')) &&
                 imatch(value, len, pos, "url(", 4)) {
                 Py_ssize_t resume = pos + 4;
                 if (css_url_span(value, len, pos + 4, emit, ctx, &resume) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -356,7 +364,7 @@ static int scan_css(const Py_UCS4 *value, Py_ssize_t len, link_emit emit, void *
             }
             break;
         case '@':
-            if ((pos == 0 || !is_ident(value[pos - 1])) && imatch(value, len, pos, "@import", 7)) {
+            if ((pos == boundary || !is_ident(value[pos - 1])) && imatch(value, len, pos, "@import", 7)) {
                 Py_ssize_t resume = pos + 7;
                 if (css_import_span(value, len, pos + 7, emit, ctx, &resume) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                     return -1;                                                      /* GCOVR_EXCL_LINE: alloc-failure */

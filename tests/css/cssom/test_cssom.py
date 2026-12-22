@@ -277,6 +277,16 @@ def test_computed_style_later_source_order_wins_on_a_tie() -> None:
     assert _style("<p></p>", css="p { color: red } p { color: blue }", tag="p")["color"] == "blue"
 
 
+def test_computed_style_shares_values_across_elements() -> None:
+    value = "a" * 9000
+    paragraphs = "".join(f'<p style="width:{i}px">' for i in range(300))
+    document = parse(f"<style>p{{color:{value}}}</style>{paragraphs}")
+    styles = [computed_style(p) for p in document.select("p")]
+    assert styles[0]["color"] == value
+    assert styles[0]["color"] is styles[-1]["color"]
+    assert [style["width"] for style in styles] == [f"{i}px" for i in range(300)]
+
+
 def test_computed_style_has_rule_is_answered_for_each_element_of_one_tree() -> None:
     document = parse("<style>div:has(b) { color: red }</style><div><b>x</b></div><div>y</div><div><b>z</b></div>")
     first, middle, last = (computed_style(div)["color"] for div in document.select("div"))
