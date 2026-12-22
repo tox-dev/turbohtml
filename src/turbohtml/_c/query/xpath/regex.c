@@ -1956,6 +1956,7 @@ static int xr_source_matches(const Py_UCS4 *source, const Py_UCS4 *copy, const P
 }
 
 static int xr_refill(xr_cache *cache, Py_ssize_t len, int computed) {
+    TH_WORK_STEPS_ADD(len);
     if (computed) {
         if (cache->computed_used == 0) {
             size_t first =

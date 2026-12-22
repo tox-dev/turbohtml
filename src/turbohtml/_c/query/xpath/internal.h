@@ -208,20 +208,21 @@ typedef struct {
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
 typedef struct xp_caches xp_caches;
 
+/* How far a function that gathers the string-value of each member has read its node-set. */
 typedef struct {
     xp_caches **caches;
     const xp_nodeset *set;
-    Py_ssize_t budget;
-    th_node *top;
-    th_node *at;
-    Py_ssize_t last;
-    Py_ssize_t reach;
-    Py_ssize_t settled;
-    int unordered;
-    Py_ssize_t repeated;
-    Py_ssize_t next;
-    const xp_nodeset *kept;
-    Py_ssize_t kept_at;
+    Py_ssize_t budget;      /* the steps comparing positions may still walk, as many as a sort of the set may */
+    th_node *top;           /* the last member that no earlier member contains */
+    th_node *at;            /* how far the walk of top's subtree has come: the last member met, NULL before the first */
+    Py_ssize_t last;        /* the index of the last member the walk met */
+    Py_ssize_t reach;       /* how far past top's subtree to look for the next member before comparing positions */
+    Py_ssize_t settled;     /* once the set is ranked, the index of its first member out of place; 0 before */
+    int unordered;          /* a member came before the one ahead of it, so the walk cannot tell what the rest repeat */
+    Py_ssize_t repeated;    /* characters the members inside one another have repeated so far */
+    Py_ssize_t next;        /* the index of the first member the walk has not read */
+    const xp_nodeset *kept; /* the members whose text the caller kept, when it keeps only some */
+    Py_ssize_t kept_at;     /* how many of the kept members the walk has read */
 } xp_gather;
 
 typedef struct {
