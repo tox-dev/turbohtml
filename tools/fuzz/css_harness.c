@@ -26,9 +26,26 @@
 typedef ptrdiff_t Py_ssize_t;
 
 #include "css/minify/css.h"
+/* only css_raw_end is called here; the header's other static helpers would otherwise fail -Werror */
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "css/minify/css_tokenize.h"
 
 /* CSSMinify's baseline is a Baseline year (https://web.dev/baseline); 0 targets every browser */
 static const int BASELINES[] = {0, 2025};
+
+static void run_raw_span_bounds(void) {
+    const css_char source[] = {'x'};
+    css_token token = {.text = source, .text_len = 1, .kind = CSS_IDENT};
+    int status = 0;
+    token_vec vec = {.items = &token, .len = 1, .oom = &status, .source = source, .source_len = 1};
+    if (css_raw_end(&vec, 0, 1, source) != source + 1 || status != 0) {
+        abort();
+    }
+    token.text_len = 2;
+    if (css_raw_end(&vec, 0, 1, source) != source || status != CSS_INVALID_SPAN) {
+        abort();
+    }
+}
 
 static void run_bytes(const unsigned char *bytes, size_t len) {
     for (int inline_mode = 0; inline_mode <= 1; inline_mode++) {
@@ -105,6 +122,7 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
 int main(int argc, char **argv) {
     long cases = 0;
     long files = 0;
+    run_raw_span_bounds();
     run_builtins(&cases);
     for (int index = 1; index < argc; index++) {
         run_file(argv[index], &files);

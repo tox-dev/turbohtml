@@ -596,3 +596,17 @@ class _ReentrantRecorder(Recorder):
     def create_text(self, data: str) -> Built:
         assert build("<p>inner</p>").children[0].children[1].children[0].children[0].payload == ("inner",)
         return super().create_text(data)
+
+
+@pytest.mark.parametrize("count", [pytest.param(1, id="single"), pytest.param(2, id="duplicate")])
+def test_builder_and_sax_report_shadow_templates(count: int) -> None:
+    page = f"<div>{'<template shadowrootmode=open><p>Menu</p></template>' * count}</div>"
+    expected = [
+        StartElement("template", (("shadowrootmode", "open"),)),
+        StartElement("p", ()),
+        Characters("Menu"),
+        EndElement("p"),
+        EndElement("template"),
+    ] * count
+    assert _events(page)[5:-3] == expected
+    assert list(iter_events(page))[5:-3] == expected

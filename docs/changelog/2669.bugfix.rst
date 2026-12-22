@@ -1,0 +1,3 @@
+The parser now treats ``<![CDATA[`` as a comment when preceding text reopens an HTML formatting element in SVG or
+MathML. Text made only of null characters no longer reopens formatting elements, so ``<p><b>A</p>\0`` no longer adds an
+empty ``<b>``.

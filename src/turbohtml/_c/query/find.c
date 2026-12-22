@@ -647,13 +647,14 @@ static int text_candidate(const query_t *query, th_node *node) {
 
 /* One candidate of the text-search snapshot: a matched element and where its text is. An
    outermost candidate owns the str it is given (root is its own index); a candidate nested
-   in another reads a slice of that candidate's text. matched is set once the structural
-   filters have passed it. */
+   in another reads a slice of that candidate's text, and depth counts the candidates it
+   is nested in. matched is set once the structural filters have passed it. */
 typedef struct {
     th_node *node;
     Py_ssize_t root;
     Py_ssize_t start;
     Py_ssize_t len;
+    Py_ssize_t depth;
     int matched;
 } find_span;
 
@@ -686,6 +687,7 @@ static int layout_find_spans(th_tree *tree, find_span *spans, PyObject **texts, 
                 spans[next].root = root;
                 spans[next].start = pos;
                 spans[next].len = open;
+                spans[next].depth = open < 0 ? 0 : spans[open].depth + 1;
                 open = next;
                 next += step;
             }
@@ -1356,6 +1358,9 @@ static PyObject *find_with_text(PyObject *self, query_t *query, int want_all) {
         } /* GCOVR_EXCL_LINE: brace of the never-taken alloc-failure branch */
     }
     th_node *found = NULL;
+    /* A span is read once per candidate it is nested in. The HTML parser nests no deeper than TH_MAX_TREE_DEPTH,
+       so only spans past that depth, which only XML or built trees reach, draw on the allowance. */
+    Py_ssize_t remaining = (Py_ssize_t)64 * 1024 * 1024;
     for (Py_ssize_t index = 0; !error && index < count; index++) {
         if (want_all && query->limit >= 0 && PyList_GET_SIZE(result) >= query->limit) {
             break;
@@ -1363,6 +1368,14 @@ static PyObject *find_with_text(PyObject *self, query_t *query, int want_all) {
         const find_span *span = &spans[index];
         if (!span->matched) {
             continue;
+        }
+        if (span->depth >= TH_MAX_TREE_DEPTH) {
+            if (span->len > remaining) {
+                PyErr_SetString(PyExc_ValueError, "query text exceeds allowance");
+                error = 1;
+                break;
+            }
+            remaining -= span->len;
         }
         PyObject *text = span->root == index
                              ? Py_NewRef(texts[index])
@@ -1499,15 +1512,12 @@ TH_NODE_API(, PyObject *, node_find, (PyObject * self, PyObject *args, PyObject 
 __attribute__((flatten))
 #endif
 static int find_index_prebuild(PyObject *self, const query_t *query) {
-    if (query->limit >= 0 && query->limit <= 8) {
-        return 0;
-    }
     PyObject *handle = ((NodeObject *)self)->handle;
     int failed = 0;
     Py_BEGIN_CRITICAL_SECTION(handle);
     HandleObject *handle_obj = (HandleObject *)handle;
-    if (!handle_obj->index_built && handle_index_usable(handle_obj, ((NodeObject *)self)->node) &&
-        query_is_indexed_tag(query)) {
+    if ((query->limit < 0 || handle_obj->index_wanted) && !handle_obj->index_built &&
+        handle_index_usable(handle_obj, ((NodeObject *)self)->node) && query_is_indexed_tag(query)) {
         failed = handle_build_index(handle_obj) < 0; /* GCOVR_EXCL_BR_LINE: the build fails only to allocate */
     }
     Py_END_CRITICAL_SECTION();
@@ -1557,10 +1567,7 @@ TH_NODE_API(, PyObject *, node_find_all, (PyObject * self, PyObject *args, PyObj
        the child/sibling pointers mid-read (a no-op on the GIL build) */
     Py_BEGIN_CRITICAL_SECTION(handle);
     HandleObject *handle_obj = (HandleObject *)handle;
-    int use_index =
-        query.limit >= 0 && query.limit <= 8
-            ? handle_obj->index_built && handle_index_usable(handle_obj, origin) && query_is_indexed_tag(&query)
-            : handle_use_index(handle_obj, origin, query_is_indexed_tag(&query));
+    int use_index = handle_obj->index_built && handle_index_usable(handle_obj, origin) && query_is_indexed_tag(&query);
     if (use_index && query_is_simple_tag(&query)) {
         Py_SETREF(out, node_wrap_indexed(state, handle, query.tag_atom, query.limit));
         error = out == NULL;
@@ -1603,7 +1610,10 @@ TH_NODE_API(, PyObject *, node_find_all, (PyObject * self, PyObject *args, PyObj
             }
         }
     } else if (query_is_simple_tag(&query)) {
+        Py_ssize_t walked = 0;
         for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+            TH_WORK_STEP();
+            walked++;
             if (query.limit >= 0 && PyList_GET_SIZE(out) >= query.limit) {
                 break;
             }
@@ -1615,6 +1625,7 @@ TH_NODE_API(, PyObject *, node_find_all, (PyObject * self, PyObject *args, PyObj
                 break;                                          /* GCOVR_EXCL_LINE: allocation-failure path */
             }
         }
+        handle_note_walk(handle_obj, origin, walked);
     } else {
         walk = axis_first(&origin, query.axis);
     }

@@ -17,6 +17,7 @@ from turbohtml.query import Query
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from traced_bytes import RetainedBytes
     from work_steps import WorkSteps
 
 _DOC: Final[str] = (
@@ -1827,6 +1828,12 @@ def test_dir_auto_reads_past_empty_nodes() -> None:
     assert [element.attrs.get("id") for element in document.select("[id]:dir(rtl)")] == ["o"]
 
 
+def test_dir_auto_releases_single_match_table(retained_bytes: RetainedBytes) -> None:
+    before = retained_bytes(__file__)
+    assert parse(f"<body dir=auto>{'<p>1' * 6000}").select("body")[0].matches(":dir(ltr)")
+    assert retained_bytes(__file__) - before < 32_768
+
+
 def test_dir_auto_text_is_scanned_once_per_query(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(
         lambda n: partial(parse(f"<section dir=auto>{'<i>1</i>' * n}").select, ":dir(rtl)"), (500, 2000)
@@ -2368,6 +2375,11 @@ def test_nth_positions_restart_for_each_parent(selector: str, expected: list[str
     assert [element.text for element in document.select(selector)] == expected
 
 
+def test_nth_of_scope_reuses_positions_within_one_query() -> None:
+    document = parse("<ul><li>a</li><li>b</li><li>c</li><li>d</li><li>e</li></ul>")
+    assert [element.text for element in document.select("li:nth-child(2n of :is(li,:scope))")] == ["b", "d"]
+
+
 @pytest.mark.parametrize(
     ("selector", "expected"),
     [
@@ -2857,6 +2869,15 @@ def test_long_class_value_is_read_again_after_a_change() -> None:
     assert (before, len(document.select(".hit li"))) == (1, 0)
 
 
+def test_selector_after_editing_recreated_classes_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], list[Element]]:
+        document = parse(f'<p><b class="{_PAD}">x{"<p>x" * size}')
+        Query(document)("b").add_class("user")
+        return partial(document.select, ".ad, .ads, .banner, .promo, .user")
+
+    work_steps.assert_linear(build, (500, 4000))
+
+
 def _long_class_recreated(size: int) -> Document:
     return parse(f'<ul><li><u class="{"w " * size}">{"<li>v" * size}')
 
@@ -3005,6 +3026,12 @@ def start(target, size):
             "call = lambda: document.select(selector)\n",
             id="summed-over-nesting",
         ),
+        pytest.param(
+            'selector = "p:not(:scope+p~b):has(~" * 68 + "p:has(~p:has(~b" + ")" * 70\n'
+            'document = parse("<p>" * 200)\n'
+            "call = lambda: document.select(selector)\n",
+            id="nested-has-sibling-sweep",
+        ),
     ],
 )
 def test_long_selector_chain_raises_recursion_error_on_a_small_stack(setup: str) -> None:
@@ -3025,6 +3052,20 @@ def test_long_selector_chain_raises_recursion_error_on_a_small_stack(setup: str)
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
     )
     assert (result.returncode, "C stack" in result.stdout) == (0, True), result.stderr
+
+
+def test_short_nested_sibling_selector_fits_on_a_small_stack() -> None:
+    code = (
+        f"{_SMALL_STACK_THREAD}"
+        "from turbohtml import parse\n"
+        'selector = "p:has(+" * 20 + "b" + ")" * 20\n'
+        'document = parse("<p></p>" * 20 + "<b></b>")\n'
+        "start(lambda: print(len(document.select(selector))), 128 * 1024)\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed interpreter and input
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "1"), result.stderr
 
 
 def test_long_selector_chain_cached_on_a_large_stack_raises_on_a_small_one() -> None:
@@ -3064,16 +3105,15 @@ def test_long_selector_chain_matches_when_the_stack_holds_it(selector: str, expe
     assert [element.tag for element in document.select(selector)] == expected
 
 
-def test_select_long_values_nested_past_probe_run_limit() -> None:
+def test_select_long_values_nested() -> None:
     document: Final[Document] = _long_values_nested(300)
     assert len(document.select(f'group[pad~="{"x" * 262}"] group')) == 299
     assert document.select('group[pad~="zz"] group') == []
 
 
 def _long_values_nested(groups: int) -> Document:
-    # nested groups with long attribute values, each memoized under its sequence, and the sequences hash into the lowest
-    # eighth of the memo's home slots, so the entries form one probe run past the fast run limit; a group's ancestors
-    # are tested again under each descendant, so later lookups hit entries deep in that run
+    # nested groups with long attribute values, each memoized under its buffer; a group's ancestors are tested again
+    # under each descendant, so later lookups hit the memoized values
     pad: Final[str] = "x" * 262
     parts: list[str] = []
     sequence = 1
@@ -3081,3 +3121,246 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+def test_matches_bounds_repeated_sibling_checks() -> None:
+    count = 3000
+    document = parse_xml(f"<r><div/>{'<span/>' * count}</r>")
+    selector = f"div{':has(~ span:last-child)' * count}:has(~ absent)"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select("div")[0].matches(selector)
+
+
+def test_select_bounds_repeated_sibling_checks() -> None:
+    count = 3000
+    document = parse_xml(f"<r><div/>{'<span/>' * count}</r>")
+    selector = f"div{':has(~ span:last-child)' * count}:has(~ absent)"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(selector)
+
+
+def test_matches_bounds_repeated_has_subtree_walks() -> None:
+    node = parse(f"<div>{'<span></span>' * 10000}</div>").select_one("div")
+    assert isinstance(node, Element)
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"div{':has(span:last-child)' * 1000}")
+
+
+def test_matches_bounds_repeated_has_sibling_fallback_walks() -> None:
+    node = parse_xml(f'<r><div/>gap{"<span/>" * 9998}<span class="x"/><span class="y"/></r>').select("div")[0]
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"div{':has(~ span.x + span.y)' * 1000}")
+
+
+def test_select_bounds_repeated_has_descendant_walks() -> None:
+    document = parse(f"{'<section>' * 40}<div>{'<span></span>' * 9999}<span class=x></span></div>")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(f"div{':has(span.x)' * 1000}")
+
+
+def test_select_bounds_repeated_has_sibling_levels() -> None:
+    document = parse(f"<main>{'<div></div><span></span>' * 4999}<div></div><span class=x></span></main>")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(f"main{':has(> div + span.x)' * 1000}")
+
+
+@pytest.mark.parametrize("suffix", ["", ", body"])
+def test_element_closest_bounds_repeated_has_walks(suffix: str) -> None:
+    document = parse(f"<div>{'<span></span>' * 10000}</div>")
+    selector = f"div{':has(span:last-child)' * 1000}{suffix}"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select("span")[5].closest(selector)
+
+
+def test_select_one_reports_invalid_selector_after_long_walk() -> None:
+    document = parse("<p>" * 100)
+    assert document.select_one("aside") is None
+    with pytest.raises(SelectorSyntaxError):
+        document.select_one("[")
+
+
+def test_select_one_class_after_indexed_search() -> None:
+    document = parse(f"{'<p></p>' * 100}<b class=target>first</b><b class=target>last</b>")
+    assert len(document.select("b")) == 2
+    match = document.select_one(".target")
+    assert match is not None
+    assert match.text == "first"
+
+
+def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(Query(parse(f"{'<div>' * 28}{'<p></p>' * size}").select("p")).closest, "div:has(img)"),
+        (500, 2000),
+    )
+
+
+def test_query_closest_has_returns_shared_ancestor() -> None:
+    document = parse("<div id=outer><p></p><p></p></div>")
+    assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
+
+
+def test_query_closest_flat_xml_tags_avoid_memo_allocation() -> None:
+    tracemalloc = pytest.importorskip("tracemalloc")
+    query = Query(parse_xml(f"<r>{'<d/>' * 50000}</r>").select("d"))
+    tracemalloc.start()
+    try:
+        assert list(query.closest("x")) == []
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024
+
+
+def test_select_bounds_nth_count_maps_before_direct_fallback() -> None:
+    code = (
+        "from turbohtml import parse\n"
+        "from turbohtml.query import Query\n"
+        "document = parse('<p>' * 7999 + '<p>x')\n"
+        "selector = ':nth-child(1 of :has(a))' + ',:nth-child(2 of *)' * 1200\n"
+        "missing = ':nth-child(1 of :has(a))' + ',:nth-child(999999 of *)' * 1200\n"
+        "nodes = document.select('p')\n"
+        "calls = (lambda: document.select(selector), lambda: document.select_one(missing),\n"
+        "         lambda: nodes[-1].matches(missing), lambda: nodes[-1].closest(missing),\n"
+        "         lambda: Query(nodes).filter(missing),\n"
+        "         lambda: Query([document, parse('<p>')]).find(missing),\n"
+        "         lambda: Query(nodes[-2:]).closest(missing),\n"
+        "         lambda: Query(nodes[-2:]).closest(':scope' + missing),\n"
+        "         lambda: Query([nodes[-1].children[0]]).closest(':scope' + missing),\n"
+        "         lambda: document.prune(missing), lambda: document.remove(missing))\n"
+        "for call in calls:\n"
+        "    try:\n"
+        "        call()\n"
+        "    except ValueError as error:\n"
+        "        print(error)\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # argv is a fixed list, so no shell is involved
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert (result.returncode, result.stdout.splitlines()) == (
+        0,
+        ["selector query exceeds memo allowance"] * 11,
+    ), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        pytest.param(":disabled", "input", id="disabled"),
+        pytest.param(":enabled", "missing", id="enabled"),
+        pytest.param(":read-only", "input", id="read-only"),
+        pytest.param(":read-write", "missing", id="read-write"),
+    ],
+)
+def test_query_closest_state_pseudo_has_legend_memo(selector: str, expected: str) -> None:
+    document = parse("<fieldset disabled><div><input></div></fieldset>")
+    assert list(Query(document.select("input")).closest(selector)) == document.select(expected)
+
+
+def test_query_closest_disabled_legend() -> None:
+    code = (
+        "from turbohtml import parse\n"
+        "from turbohtml.query import Query\n"
+        "document = parse('<fieldset disabled><legend><input></legend></fieldset>')\n"
+        "print([element.tag for element in Query(document.select('*')).closest(':disabled')])\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=10, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "['fieldset']"), result.stderr
+
+
+def test_query_closest_nth_child_reuses_positions(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"<div>{'<p><b></b></p>' * size}</div>").select("b")).closest, "p:nth-child(-n+3)"
+        ),
+        (250, 1000),
+    )
+
+
+def test_has_sibling_sweep_bounds_nested_negation() -> None:
+    document = parse(f"<div>{'<p></p>' * 100}</div>")
+    assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []
+
+
+def test_css_path_skips_long_id_and_limits_names_after_anchor() -> None:
+    name = "a" * 1024
+    document = parse(f'<div id="{name}"><x-p id="{name}x"><p></p></x-p></div>')
+    custom = document.select("x-p")[0]
+    assert custom.css_path() == f"#{name} > *:nth-child(1)"
+    assert document.select(custom.css_path()) == [custom]
+    paragraph = document.select("p")[0]
+    assert paragraph.css_path() == f"#{name} > *:nth-child(1) > p"
+    assert document.select(paragraph.css_path()) == [paragraph]
+
+
+def test_long_xml_names_use_positional_steps() -> None:
+    name = "a" * 1025
+    document = parse_xml(f"<{name}><b/>x<{name}/></{name}>")
+    element = document.select("*")[-1]
+    assert element.css_path() == ":root:nth-child(1) > *:nth-child(2)"
+    assert element.xpath_path() == "/*[1]/*[2]"
+    assert document.select(element.css_path()) == [element]
+    assert document.xpath(element.xpath_path()) == [element]
+
+
+def test_paths_name_deeply_nested_standard_tags() -> None:
+    paragraph = parse(f"{'<section>' * 200}<p></p>").select("p")[0]
+    assert paragraph.css_path() == f"html > body > {'section > ' * 200}p"
+    assert paragraph.xpath_path() == f"/html/body/{'section/' * 200}p"
+
+
+def test_select_sibling_has_past_probe_run_limit() -> None:
+    document: Final[Document] = _siblings_sequence_clustered(300)
+    assert len(document.select("g:has(~ h)")) == 300
+    assert document.select("g:has(~ x)") == []
+
+
+def _siblings_sequence_clustered(siblings: int) -> Document:
+    # each sibling's :has() answer is memoized under its sequence, and these sequences hash into the lowest eighth of
+    # the memo's home slots, so the entries form one probe run past the fast run limit
+    parts: list[str] = []
+    sequence = 1
+    while parts.count("<g/>") < siblings:
+        sequence += 1
+        parts.append("<g/>" if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
+    return parse_xml(f"<r>{''.join(parts)}<h/></r>")
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div:has(figure p)", id="descendant"),
+        pytest.param("div:has(:is(figure p))", id="nested-is"),
+        pytest.param("div:has(figure > p)", id="child"),
+    ],
+)
+def test_has_descendant_chain_reuses_subtree_results(selector: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(parse(f"{'<div>' * size}<figure><p></p></figure>{'</div>' * size}").select, selector),
+        (100, 400),
+    )
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div:has(figure p)", id="descendant"),
+        pytest.param("div:has(:is(figure p))", id="nested-is"),
+        pytest.param("div:has(figure > p)", id="child"),
+    ],
+)
+def test_has_descendant_chain_matches_ancestors(selector: str) -> None:
+    document = parse("<div id=outer><div id=inner><figure><p></p></figure></div></div>")
+    assert [node.attrs["id"] for node in document.select(selector)] == ["outer", "inner"]
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<b></b><c><div id=x><d></d></div></c>", [], id="chain-outside"),
+        pytest.param("<div id=x><b></b><c><d></d></c></div>", ["x"], id="chain-inside"),
+    ],
+)
+def test_has_sibling_chain_with_descendant_tail_stays_inside_anchor(html: str, expected: list[str]) -> None:
+    assert [node.attrs["id"] for node in parse(html).select("div:has(b ~ c d)")] == expected
