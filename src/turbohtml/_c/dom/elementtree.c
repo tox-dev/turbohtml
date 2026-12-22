@@ -29,7 +29,7 @@ static PyObject *view_strip_elements(PyObject *module, PyObject *args, PyObject 
 static PyObject *view_tostring(PyObject *module, PyObject *args, PyObject *kwargs);
 static PyObject *view_from_lxml(PyObject *module, PyObject *source);
 static PyObject *view_to_lxml(PyObject *module, PyObject *source);
-static PyObject *view_iter(PyObject *self, PyObject *args);
+static PyObject *view_root_iter(PyObject *self, PyObject *args);
 static PyObject *view_to_lxml_html(PyObject *module, PyObject *source);
 static PyObject *view_document_fromstring(PyObject *module, PyObject *source);
 static PyObject *view_fromstring(PyObject *module, PyObject *source);
@@ -726,10 +726,6 @@ static PyObject *view_getroottree(PyObject *self, PyObject *Py_UNUSED(ignored)) 
     }
     result->root = root;
     return (PyObject *)result;
-}
-
-static PyObject *view_root_iter(PyObject *self, PyObject *args) {
-    return view_iter(((ViewRoot *)self)->root, args);
 }
 
 static PyMethodDef view_root_methods[] = {
@@ -1608,6 +1604,25 @@ static PyObject *view_iterator(PyObject *self, PyObject *args, int include_self)
 
 static PyObject *view_iter(PyObject *self, PyObject *args) {
     return view_iterator(self, args, 1);
+}
+
+static PyObject *view_root_iter(PyObject *self, PyObject *args) {
+    PyObject *root = ((ViewRoot *)self)->root;
+    if (root != Py_None) {
+        return view_iter(root, args);
+    }
+    PyObject *filter = view_filter(args);
+    if (filter == NULL) {
+        return NULL;
+    }
+    ViewIterator *result = view_iter_allocate(PyType_GetModuleState(Py_TYPE(self)));
+    if (result == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(filter); /* GCOVR_EXCL_LINE: allocation failure */
+        return NULL;       /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    result->current = Py_NewRef(Py_None);
+    result->filter = filter;
+    return (PyObject *)result;
 }
 
 static PyObject *view_descendants(PyObject *self, PyObject *args) {
