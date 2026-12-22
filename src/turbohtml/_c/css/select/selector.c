@@ -2141,6 +2141,7 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     int index = 1;
     for (th_node *sibling = from_end ? node->next_sibling : node->prev_sibling; sibling != NULL;
          sibling = from_end ? sibling->next_sibling : sibling->prev_sibling) {
+        TH_WORK_STEP();
         if (sibling->type == TH_NODE_ELEMENT && sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx)) {
             index++;
         }

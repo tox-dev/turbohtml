@@ -2676,7 +2676,7 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
 def test_computed_style_sibling_has_chain_scales_linearly(work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], ComputedStyle]:
         document = parse(f"<style>hr:has(~p~p~p~p~p~b){{color:red}}</style><hr>{'<p></p>' * size}")
-        return partial(computed_style, document.select_one("hr"))
+        return partial(computed_style, document.select("hr")[0])
 
     work_steps.assert_linear(build, (50, 200))
     assert build(100)()["color"] == "canvastext"
