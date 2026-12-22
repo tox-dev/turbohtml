@@ -6027,6 +6027,7 @@ def test_code_language(source: str, language: str, content: str) -> None:
         pytest.param("|x", "", "", id="leading-pipe"),
         pytest.param("c|cpp", "", "", id="embedded-pipe"),
         pytest.param("", "a|b", "", id="fallback"),
+        pytest.param("a\u00e9", "", "", id="non-ascii"),
         pytest.param("C++_2.0-#", "", "C++_2.0-#", id="language-punctuation"),
     ],
 )

@@ -42,10 +42,11 @@ more. Its knobs are grouped into themed sub-configs (``Markdown.Headings``, ``Ma
 field.
 
 Code fences use the first nonempty ``language-*`` class on the sole ``<code>`` child of ``<pre>``, then on ``<pre>``
-itself. Class order and ASCII whitespace between classes do not affect recognition. A class that contains a backtick is
-skipped, since a backtick fence cannot carry one in its language. Whitespace around the ``<code>`` child remains part of
-the code content. ``Markdown.Code(language="python")`` supplies a fallback for blocks without a language class; an
-element's class takes precedence. A fallback that contains a backtick is not written.
+itself. Class order and ASCII whitespace between classes do not affect recognition. A class whose language holds any
+character other than an ASCII letter, digit, ``_``, ``+``, ``.``, ``#`` or ``-`` is skipped: a backtick would end the
+fence, and a pipe could make a GFM reader take the fence line for a table header. Whitespace around the ``<code>`` child
+remains part of the code content. ``Markdown.Code(language="python")`` supplies a fallback for blocks without a language
+class; an element's class takes precedence. A fallback with any other character is not written.
 
 Inline CSS ``white-space: pre``, ``pre-wrap`` and ``break-spaces`` exports the element's text as a preformatted block,
 preserving spaces, tabs and line breaks. ``pre-line`` keeps line breaks and collapses spaces and tabs. Descendants
