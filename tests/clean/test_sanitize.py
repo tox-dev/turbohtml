@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final, assert_type, cast
 import pytest
 from bench.operations import INPUTS
 
-from turbohtml import Comment, Document, DocumentFragment, Element, parse, parse_fragment, parse_xml
+from turbohtml import Comment, Document, DocumentFragment, Element, Namespace, parse, parse_fragment, parse_xml
 from turbohtml.build import E
 from turbohtml.clean import (
     DEFAULT_ATTRIBUTES,
@@ -1029,6 +1029,16 @@ def test_style_double_quoted_css_string() -> None:
         pytest.param("width: EXPRESSION(alert(1))", False, id="expression-uppercase"),
         pytest.param("width: expression (alert(1))", False, id="expression-space-before-paren"),
         pytest.param("color: url(javascript:alert(1))", False, id="url-javascript"),
+        pytest.param("color: image-set('javascript:x' 1x)", False, id="image-string"),
+        pytest.param("color: -WEBKIT-IMAGE-SET(url(x), 'javascript:x' 2x)", False, id="webkit-image-string"),
+        pytest.param(r"color: image-\73 et('java\73 c\72 ipt:x')", False, id="escaped-image-string"),
+        pytest.param("color: image-set('x' type('javascript:x'))", True, id="image-type"),
+        pytest.param("color: image-set(image-set('x'))", False, id="nested-image-set"),
+        pytest.param("color: image-set('x') 'javascript:x'", True, id="string-after-image-set"),
+        pytest.param("color: image-set", True, id="image-set-name"),
+        pytest.param("color: image-set x", True, id="image-set-not-function"),
+        pytest.param("color: var(--foreground-tone)", True, id="seventeen-character-name"),
+        pytest.param("color: var(--foreground-color)", True, id="longer-than-function-name"),
         pytest.param("color: url('javascript:alert(1)')", False, id="url-javascript-single-quote"),
         pytest.param("color: url( javascript:x )", False, id="url-javascript-spaced"),
         pytest.param("color: url/* c */(javascript:x)", False, id="url-comment-before-paren"),
@@ -1068,6 +1078,18 @@ def test_style_value_rejects_expression_and_bad_url_scheme(style: str, kept: boo
     # a kept property still has its value scrubbed: expression() and url(disallowed-scheme) drop the whole declaration
     out = sanitize(f'<p style="{style}">x</p>', _style_policy())
     assert ("style=" in out) is kept
+
+
+def test_image_set_obeys_custom_scheme_policy() -> None:
+    policy = Policy(
+        tags=frozenset({"p"}),
+        attributes={"p": frozenset({"style"})},
+        css_properties=frozenset({"background-image"}),
+        url_schemes=frozenset({"cid"}),
+        allow_relative_urls=False,
+    )
+    html = """<p style='background-image:image-set("cid:x" 1x, "https://example.org/img" 2x)'>x</p>"""
+    assert sanitize(html, policy) == "<p>x</p>"
 
 
 @pytest.mark.parametrize(
@@ -1305,9 +1327,18 @@ def test_allowed_styles_empty_is_a_noop() -> None:
         pytest.param("a{color:red}b{width:5px}", "a{color:red;}b{width:5px;}", id="two-rules"),
         pytest.param("@media screen{p{color:red;position:fixed}}", "@media screen{p{color:red;}}", id="nested-at-rule"),
         pytest.param('@import "evil";p{color:red}', "p{color:red;}", id="at-statement-dropped"),
+        pytest.param('@import "x.css" all,[{}', "", id="import-open-bracket"),
+        pytest.param('@import "x.css" all,(]{}', "", id="mismatched-paren"),
+        pytest.param('@import "x.css" all,[){}', "", id="mismatched-bracket"),
+        pytest.param('@import "x.css" all,([)]{}', "", id="crossed-brackets"),
+        pytest.param("a:is([href]){color:red}", "a:is([href]){color:red;}", id="nested-brackets"),
+        pytest.param("u+a{(]}p{color:red}", "", id="skip-unclosed-paren"),
+        pytest.param("p[{}]{color:red}", "", id="braces-inside-brackets"),
+        pytest.param("u+a{[}]p{color:red}}b{color:red}", "b{color:red;}", id="skip-brackets-in-dropped-block"),
         pytest.param("p{color:expression(a)}", "p{}", id="expression-value-dropped"),
         pytest.param("p{color:url(javascript:x)}", "p{}", id="url-bad-scheme-dropped"),
         pytest.param("p{color:url(http://ok)}", "p{color:url(http://ok);}", id="url-allowed-scheme-kept"),
+        pytest.param("p{color:image-set('x'){width:1px}}", "p{}", id="image-string-in-prelude"),
         pytest.param("p{color:rgb(1,2,3)}", "p{color:rgb(1,2,3);}", id="parenthesised-value-kept"),
         pytest.param("p{color:red", "p{color:red;}", id="unclosed-block-balanced"),
         pytest.param("}p{color:red}", "p{color:red;}", id="stray-close-brace-dropped"),
@@ -1471,7 +1502,7 @@ def test_style_element_transformed_from_text_keeps_end_tag_inert() -> None:
         pytest.param("a{color:red;content:x((", "a{color:red;}", id="open-parens-after-declaration"),
         pytest.param("@media screen{a{color:red(", "@media screen{a{}}", id="open-paren-in-nested-block"),
         pytest.param("a{color:red(;}b{color:red}", "a{}", id="open-paren-swallows-later-rules"),
-        pytest.param("a{color:red[", "a{color:red[;}", id="open-bracket"),
+        pytest.param("a{color:red[", "a{}", id="open-bracket"),
         pytest.param("a{color:red{", "a{color:red{}}", id="open-brace"),
     ],
 )
@@ -1582,6 +1613,24 @@ def test_style_element_at_parsed_integration_point_is_kept() -> None:
     svg = parse_fragment(html).select_one("svg")
     assert svg is not None
     assert sanitize_node(svg, policy).html == html
+
+
+@pytest.mark.parametrize("tag", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_sanitize_fragment_retains_foreign_context(tag: str) -> None:
+    policy = Policy(tags=frozenset({"style"}))
+    element = Element(tag)
+    source = "<style>p{color:red}</style>"
+    element.set_inner_html(source)
+    assert sanitize_node(parse_fragment(source, context=tag), policy).html == sanitize_node(element, policy).html
+
+
+@pytest.mark.parametrize(("tag", "child"), [("svg", "circle"), ("math", "mi")])
+def test_sanitize_named_html_fragment(tag: str, child: str) -> None:
+    source = f"<{child}>x</{child}>"
+    fragment = parse_fragment(source, context=tag)
+    assert fragment.namespace is Namespace.HTML
+    policy = Policy(tags=frozenset({tag, child}))
+    assert sanitize_node(fragment, policy).html == f"<{tag}>{source}</{tag}>"
 
 
 _STYLE_IN_SELECT: Final[str] = "<style></select><br></style>"
@@ -5329,6 +5378,19 @@ def test_templates_attribute_value(value: str, expected: str) -> None:
 
 def test_templates_valueless_attribute_survives() -> None:
     assert sanitize("<input disabled>", _SANITIZER_TEMPLATES_ON) == '<input disabled="">'
+
+
+@pytest.mark.parametrize(
+    ("css", "expected"),
+    [
+        ('<%/*%>@import "x";/* */p{color:red}', "/* */p{color:red;}"),
+        ("p$ {color:red}", "p "),
+        ("a{ {color:red}}", "a "),
+    ],
+)
+def test_templates_in_stylesheets(css: str, expected: str) -> None:
+    policy = Policy(tags=frozenset({"style"}), css_properties=frozenset({"color"}), strip_template_markers=True)
+    assert sanitize(f"<style>{css}</style>", policy) == f"<style>{expected}</style>"
 
 
 def test_templates_off_by_default_keeps_markers() -> None:

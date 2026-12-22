@@ -4143,3 +4143,14 @@ def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
 def test_svg_annotation_xml_keeps_math_in_svg() -> None:
     source = "<svg><annotation-xml><math><desc><noscript><img></noscript>"
     assert rewrite(source, elements=[("noscript", _unwrap)]) == "<svg><annotation-xml><math><desc>&lt;img&gt;"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<math><mi><span><b>x</span></b> <mglyph></mglyph></mi></math>", id="formatting"),
+        pytest.param("<form><svg><desc></form></desc></svg><form>", id="form"),
+    ],
+)
+def test_foreign_end_tag_can_change_parser_without_popping_elements(tail: str) -> None:
+    assert rewrite(f"<script>x</script>{tail}", elements=[("script", _remove)]) == tail
