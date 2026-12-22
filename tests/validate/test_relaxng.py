@@ -2725,22 +2725,43 @@ def _attribute_block_grammar(depth: int, tail: int) -> str:
     return rgrammar(f'<start><element name="r"><ref name="d{depth}"/></element></start>{"".join(defines)}')
 
 
-def test_rng_shared_name_choice() -> None:
-    names = "".join(f"<name>n{index}</name>" for index in range(1000))
-    refs = '<ref name="e"/>' * 1000
-    schema = RelaxNG(
-        grammar(
-            f'<start><element name="r"><zeroOrMore><choice>{refs}</choice></zeroOrMore></element></start>'
-            f'<define name="e"><element><choice>{names}</choice><empty/></element></define>'
-        )
-    )
+_MANY_NAMES: Final[str] = "".join(f"<name>n{index}</name>" for index in range(4000))
 
-    def fastest(name: str) -> float:
-        document = parse_xml(f"<r>{f'<{name}/>' * 32}</r>")
+
+@pytest.mark.parametrize(
+    ("name_class", "name"),
+    [
+        pytest.param(f"<choice>{_MANY_NAMES}</choice>", "n0", id="choice"),
+        pytest.param(f"<anyName><except>{_MANY_NAMES}</except></anyName>", "q", id="except"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("content", "define", "item"),
+    [
+        pytest.param("<choice>{}</choice>", "<element>{}<empty/></element>", "<{}/>", id="element"),
+        pytest.param(
+            '<element name="x"><choice>{}</choice></element>',
+            "<zeroOrMore><attribute>{}</attribute></zeroOrMore>",
+            '<x {}="v"/>',
+            id="attribute",
+        ),
+    ],
+)
+def test_rng_shared_name_class(content: str, define: str, item: str, name_class: str, name: str) -> None:
+    refs = '<ref name="e"/>' * 1000
+    document = parse_xml(f"<r>{item.format(name) * 32}</r>")
+
+    def fastest(names: str) -> float:
+        schema = RelaxNG(
+            grammar(
+                f'<start><element name="r"><zeroOrMore>{content.format(refs)}</zeroOrMore></element></start>'
+                f'<define name="e">{define.format(names)}</define>'
+            )
+        )
         assert schema.is_valid(document)
         return min(repeat(partial(schema.is_valid, document), number=1, repeat=3))
 
-    assert fastest("n0") < 10 * fastest("n999")
+    assert fastest(name_class) < 5 * fastest(f"<name>{name}</name>")
 
 
 def test_rng_required_places_past_the_choice_cap_raise() -> None:

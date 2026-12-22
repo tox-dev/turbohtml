@@ -362,7 +362,8 @@ static void memo_reset(patmemo *memo) {
 
 static RNG_NOINLINE void rng_routing_event(th_schema *schema, pattern *root);
 
-/* A shared name choice can use the memo before a derivative runs out of free steps. */
+/* An element or attribute with a name class that walks its names uses the memo before a derivative runs out of free
+   steps (see nc_walks). */
 static void memo_begin_event(th_schema *schema, pattern *root) {
     if (schema->memo_free - schema->memo_budget > RNG_ROUTE_STEPS) {
         rng_routing_event(schema, root);
@@ -1020,7 +1021,7 @@ static nameclass *rng_build_nameclass(th_schema *schema, th_node *node) {
     return result;
 }
 
-static int nc_contains(th_schema *schema, const nameclass *nc, const qname *name) {
+static int nc_contains(const nameclass *nc, const qname *name) {
     switch (nc->type) {
     case NC_ANY:
         return 1;
@@ -1035,18 +1036,23 @@ static int nc_contains(th_schema *schema, const nameclass *nc, const qname *name
         /* rng_build_nameclass builds a left-leaning chain as long as the name list, so walk that spine */
         for (; nc->type == NC_CHOICE; nc = nc->a) {
             TH_WORK_STEP();
-            (void)rng_event_spend(schema, 1);
-            if (nc_contains(schema, nc->b, name)) {
+            if (nc_contains(nc->b, name)) {
                 return 1;
             }
         }
-        return nc_contains(schema, nc, name);
+        return nc_contains(nc, name);
     default: /* NC_EXCEPT */
-        if (!nc_contains(schema, nc->a, name)) {
+        if (!nc_contains(nc->a, name)) {
             return 0;
         }
-        return !nc_contains(schema, nc->b, name);
+        return !nc_contains(nc->b, name);
     }
+}
+
+/* A class that nc_contains answers by walking its names. An element or attribute pattern with one is memoized for the
+   event, so a class that many alternatives reach is walked once per start tag or attribute. */
+static RNG_FORCEINLINE int nc_walks(const nameclass *nc) {
+    return nc->type == NC_CHOICE || nc->type == NC_EXCEPT;
 }
 
 static int rng_datatype_id(th_schema *schema, th_node *node, int default_datatype) {
@@ -2101,8 +2107,8 @@ static RNG_FORCEINLINE pattern *rng_start_tag_open(th_schema *schema, pattern *p
         return schema->p_notallowed;
     }
     if (p->type == P_ELEMENT) {
-        if (p->nc->type != NC_CHOICE) {
-            return nc_contains(schema, p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        if (!nc_walks(p->nc)) {
+            return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
         }
         return rng_start_tag_open_memo(schema, p, name);
     }
@@ -2128,7 +2134,7 @@ static RNG_FORCEINLINE pattern *rng_start_tag_open_step(th_schema *schema, patte
         }
         return pat_choice(schema, rng_start_tag_open(schema, p->p1, name), rng_start_tag_open(schema, p->p2, name));
     case P_ELEMENT:
-        return nc_contains(schema, p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
     case P_INTERLEAVE:
         if (rng_routed(schema, p)) {
             return route_open(schema, p, name);
@@ -2205,6 +2211,9 @@ static RNG_FORCEINLINE pattern *rng_att_deriv(th_schema *schema, pattern *p, con
     if ((RNG_ATT_REJECTS >> p->type) & 1) {
         return schema->p_notallowed;
     }
+    if (p->type == P_ATTRIBUTE && nc_walks(p->nc)) {
+        return rng_att_memo(schema, p, name, value, len);
+    }
     return rng_att_walk(schema, p, name, value, len);
 }
 
@@ -2247,8 +2256,8 @@ static RNG_FORCEINLINE pattern *rng_att_deriv_step(th_schema *schema, pattern *p
         return pat_group(schema, rng_att_deriv(schema, p->p1, name, value, len),
                          pat_choice(schema, p, schema->p_empty));
     case P_ATTRIBUTE:
-        return nc_contains(schema, p->nc, name) && rng_value_match(schema, p->p1, value, len) ? schema->p_empty
-                                                                                              : schema->p_notallowed;
+        return nc_contains(p->nc, name) && rng_value_match(schema, p->p1, value, len) ? schema->p_empty
+                                                                                      : schema->p_notallowed;
     case P_REF: /* the compile-time 4.19 check rules out a ref that recurses here without an element */
         return rng_att_deriv(schema, rng_resolve(schema, p->def_index), name, value, len);
     default:
