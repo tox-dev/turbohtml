@@ -1707,8 +1707,10 @@ def test_range_moves_child_after_external_edit() -> None:
 
 
 def _surround_each(body: Element) -> None:
+    # PyPy can retain temporary ranges until collection, and each live range follows every edit, so one range moves
+    span = Range(body, 0)
     for text in [child for child in body.children if isinstance(child, Text)]:
-        span = Range(text, 0)
+        span.set_start(text, 0)
         span.set_end(text, 1)
         span.surround_contents(Element("mark"))
 
