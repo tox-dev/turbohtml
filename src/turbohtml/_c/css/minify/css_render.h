@@ -1187,6 +1187,7 @@ static void css_handle_filter(css_buf *pool, token_vec *vec, Py_ssize_t start, P
     Py_ssize_t *closers = NULL;
     int is_ms = css_run_ieq(prop, prop_len, "-ms-filter");
     Py_ssize_t keep_ws_end = -1;
+    Py_ssize_t open_end = end;
     int pending_ws = 0;
     int last_is_ident = 0;
     for (Py_ssize_t index = start; index < end; index++) {
@@ -1226,6 +1227,10 @@ static void css_handle_filter(css_buf *pool, token_vec *vec, Py_ssize_t start, P
                 if (css_try_calc(pool, vec, index + 2, close_index, &context, &off, &len, &kind) &&
                     len < css_filter_closed_span(vec, end, close_index) - token->text) {
                     css_put_folded(&joined, pool->data + off, len, vec, close_index + 1, end);
+                    /* the fold replaced the call, so a call left open closes only the blocks around it */
+                    if (close_index >= end) {
+                        open_end = index;
+                    }
                     index = close_index;
                     last_is_ident = 0;
                     continue;
@@ -1261,7 +1266,7 @@ static void css_handle_filter(css_buf *pool, token_vec *vec, Py_ssize_t start, P
         return;             /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     if (end == vec->len) {
-        css_close_raw_blocks(vec, start, end, &joined);
+        css_close_raw_blocks(vec, start, open_end, &joined);
     }
     const char *legacy = "progid:dximagetransform.microsoft.alpha(opacity=";
     Py_ssize_t legacy_len = (Py_ssize_t)strlen(legacy);
