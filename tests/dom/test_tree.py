@@ -778,6 +778,7 @@ def test_template_column_group_keeps_whitespace_after_ignored_characters() -> No
         pytest.param("<table>\x00 ", "<table> </table>", id="nul-then-space"),
         pytest.param("<table> \x00 ", "<table>  </table>", id="space-nul-space"),
         pytest.param("<table> \x00", "<table> </table>", id="space-then-nul"),
+        pytest.param("<table>\x00", "<table></table>", id="nul-only"),
         # control: a real non-whitespace char still foster-parents the run out of the table
         pytest.param("<table>x\x00 ", "x <table></table>", id="nonspace-fosters"),
     ],
