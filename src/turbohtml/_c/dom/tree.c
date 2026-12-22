@@ -4761,7 +4761,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
                 }
                 if (!in_scope) {
                     /* the form stays open with its pointer cleared, so a later <form> nests inside it */
-                    if (node != NULL) {
+                    if (node != NULL && node != tree->document) {
                         tree->reparse_hazard = 1;
                     }
                     return TH_DRAIN_NEXT; /* parse error, ignored */
@@ -5580,6 +5580,7 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
     span->end = -1;
     span->stable = 0;
     span->cut = 0;
+    span->frameset_ok = tree->frameset_ok;
     span->html = tree->open[0];
     span->html_attrs = span->html->attr_count;
     span->body = tree->open[1]->atom == TH_TAG_BODY ? tree->open[1] : NULL;
@@ -5591,7 +5592,6 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
         track->afe_len = tree->afe_len;
         track->afe_last = tree->afe_len > 0 ? tree->afe[tree->afe_len - 1] : NULL;
         track->form = tree->form;
-        track->frameset_ok = tree->frameset_ok;
         track->html_attrs = span->html_attrs;
         track->body = span->body;
         track->body_attrs = span->body_attrs;
@@ -5607,7 +5607,7 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
    matters to a later <frameset>. Every comparison is evaluated, so the result does not depend on which one fails. */
 static void noscript_closed(th_tree *tree, th_insert *dc, th_noscript_track *track, Py_ssize_t end) {
     th_noscript_span *span = &track->spans[track->open];
-    if (track->frameset_ok && !tree->frameset_ok) {
+    if (span->frameset_ok && !tree->frameset_ok) {
         track->frameset_span = track->open;
     }
     track->open = -1;
@@ -5633,8 +5633,11 @@ static TH_NOINLINE void drain_tracked(th_tree *tree, th_insert *dc, th_token *to
     Py_ssize_t offset = tok->src_off; /* stamped on every tag token, read before drain_token reuses the token */
     Py_ssize_t open_before = tree->open_len;
     uint32_t seq_before = tree->node_seq;
-    if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET && track->frameset_span >= 0) {
-        track->spans[track->frameset_span].stable = 0;
+    if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET) {
+        track->has_frameset = 1;
+        if (track->frameset_span >= 0) {
+            track->spans[track->frameset_span].stable = 0;
+        }
     }
     if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET && track->open >= 0 && tree->frameset_ok) {
         /* a frameset that replaces the body detaches the open noscript, which minify would never copy */
@@ -5974,12 +5977,12 @@ th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, c
                                 Py_ssize_t context_len, int positions, int locations, int scripting,
                                 int declarative_shadow) {
     return th_tree_parse_fragment_ex(kind, data, length, context, context_len, positions, locations, scripting,
-                                     declarative_shadow, 0);
+                                     declarative_shadow, 0, 0);
 }
 
 th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length, const char *context,
                                    Py_ssize_t context_len, int positions, int locations, int scripting,
-                                   int declarative_shadow, int html_integration) {
+                                   int declarative_shadow, int html_integration, int in_form) {
     th_tree *tree = PyMem_Calloc(1, sizeof(th_tree));
     if (tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
@@ -6055,6 +6058,10 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
     }
     tree->fragment_root = root;
     tree->ctx_atom = ctx_atom;
+    if (in_form || (ctx_ns == TH_NS_HTML && ctx_atom == TH_TAG_FORM)) {
+        /* A context form is outside the open stack. The document stands in until a form end tag clears it. */
+        tree->form = tree->document;
+    }
     if (ctx_atom == TH_TAG_TEMPLATE) {
         tree->head = root;              /* keep reset logic happy */
         tmpl_push(tree, M_IN_TEMPLATE); /* a template context starts in "in template" */
@@ -6091,6 +6098,9 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
        the fragment root standing in for the <html> element */
     if (ctx_atom == TH_TAG_HTML) {
         ensure_head_body(tree, tree->fragment_root);
+    } else if (ctx_ns == TH_NS_HTML && (ctx_atom == TH_TAG_SVG || ctx_atom == TH_TAG_MATH)) {
+        /* The synthetic html root is no longer needed for scope checks. Its serialized tag enters foreign content. */
+        root->atom = ctx_atom;
     }
 
     if (tree->failed) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -6258,7 +6268,7 @@ struct th_shadow {
     Py_ssize_t budget;    /* allocated past which th_shadow_compact copies the tree */
     th_node gone;         /* stands in for an element the tree let go of: it has left the stack */
     int mirror;           /* sm is the shadow's own, fed by th_shadow_mirror_feed, and its input moves */
-    int built;            /* the last token th_shadow_step read built a node */
+    int ignored;          /* the last token th_shadow_step read left the tree builder as it was */
     int discarded;        /* the last token th_shadow_step read detached the body, as a frameset replacing it does */
     int body_open;        /* the tree has opened a body, by the token at body_line:body_col */
     Py_ssize_t body_line;
@@ -6522,8 +6532,16 @@ int th_shadow_step(th_shadow *shadow, th_token *token) {
     }
     th_node *body = tree->open_len > 1 && tree->open[1]->atom == TH_TAG_BODY ? tree->open[1] : NULL;
     uint32_t seq_before = tree->node_seq;
+    uint64_t stack_before = tree->stack_version;
+    Py_ssize_t afe_before = tree->afe_len;
+    const th_node *form_before = tree->form;
+    enum mode mode_before = shadow->dc.mode;
     shadow_take(shadow, token);
-    shadow->built = tree->node_seq != seq_before;
+    shadow->ignored = tree->node_seq == seq_before;
+    if (kind == TH_END_TAG) {
+        shadow->ignored &= (tree->stack_version == stack_before) & (tree->afe_len == afe_before) &
+                           (tree->form == form_before) & (shadow->dc.mode == mode_before);
+    }
     shadow->discarded = body != NULL && body->parent == NULL;
     token->kind = kind;
     /* the tag the shadow started at put <html> on the stack, and nothing takes it off */
@@ -6531,8 +6549,8 @@ int th_shadow_step(th_shadow *shadow, th_token *token) {
     return tree->failed ? -1 : 0; /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
 }
 
-int th_shadow_built(const th_shadow *shadow) {
-    return shadow->built;
+int th_shadow_ignored(const th_shadow *shadow) {
+    return shadow->ignored;
 }
 
 int th_shadow_discarded(const th_shadow *shadow) {
