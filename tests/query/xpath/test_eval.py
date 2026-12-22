@@ -2849,6 +2849,24 @@ def test_walk_predicate_falls_back_to_the_plain_walk(expression: str, plain: str
     ]
 
 
+@pytest.mark.parametrize(
+    "evaluate",
+    [
+        pytest.param(lambda doc, query, extensions: doc.xpath(query, extensions=extensions), id="direct"),
+        pytest.param(lambda doc, query, extensions: XPath(query, extensions=extensions)(doc), id="compiled"),
+    ],
+)
+def test_unused_extensions_preserve_xpath_walk_memo(
+    evaluate: Callable[[Document, str, XPathExtensions], XPathResult], work_steps: WorkSteps
+) -> None:
+    document = parse("<p>x" * 500)
+    extensions: XPathExtensions = {(None, "unused"): lambda _: False}
+    query = "//p[not(preceding::h2)]"
+    search = partial(evaluate, document, query, extensions)
+    assert search() == document.select("p")
+    work_steps.assert_within(search, partial(document.xpath, query), factor=2)
+
+
 def test_positional_selection_with_an_extension_that_no_predicate_calls_agrees_with_the_plain_walk() -> None:
     document: Final[turbohtml.Node] = _random_document(4, 300)
     extensions: Final[XPathExtensions] = {(None, "sign"): lambda _ctx: False}

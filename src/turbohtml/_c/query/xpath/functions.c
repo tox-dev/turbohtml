@@ -2355,6 +2355,10 @@ static const xp_func_sig *func_signature(const xn *fn) {
     return NULL;
 }
 
+int xp_builtin(const xn *fn) {
+    return func_signature(fn) != NULL;
+}
+
 /* Numbering uses a fixed source root. Builtins that read external state must remain uncached. */
 int xp_pattern_is_static(const xp_program *prog) {
     for (int32_t index = 0; index < prog->count; index++) {
