@@ -3255,6 +3255,9 @@ static route_span route_side(th_schema *schema, pattern *side, const rng_route *
    not tried again. A join of the compiled schema stays plain: the ranges would outlive this validation and race with
    the others that read the node. */
 static int route_place(th_schema *schema, pattern *p, const rng_route *hint) {
+    if (SCHEMA_STACK_LOW(schema, SCHEMA_STACK_RELAXNG_PLACE)) {
+        return 0;
+    }
     if (p->seq < schema->shared_patterns) {
         return 0;
     }
@@ -3290,6 +3293,9 @@ static int route_place(th_schema *schema, pattern *p, const rng_route *hint) {
    nodes derivatives build are walked: a routed node, an element or a reference holds schema patterns, already routed.
    */
 static void route_adopt(th_schema *schema, pattern *p) {
+    if (SCHEMA_STACK_LOW(schema, SCHEMA_STACK_RELAXNG_ADOPT)) {
+        return;
+    }
     if (p->type != P_AFTER && p->type != P_ONEMORE && !(((RNG_JOIN_TYPES >> p->type) & 1) && p->route == NULL)) {
         return;
     }
