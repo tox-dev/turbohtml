@@ -210,6 +210,67 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     assert tags(document.xpath("//b[/p]")) == ["b"]
 
 
+def test_regex_predicate_keeps_xpath_walk_memo(work_steps: WorkSteps) -> None:
+    expression = "//li[re:test(., '\\d')][preceding-sibling::li[@class='sold']]"
+
+    def build(count: int) -> Callable[[], XPathResult]:
+        return partial(parse(f'<li class="sold">0</li>{"<li>1</li>" * count}').xpath, expression)
+
+    work_steps.assert_linear(build, (500, 2000))
+    result = build(20)()
+    assert isinstance(result, list)
+    assert len(result) == 20
+
+
+@pytest.mark.parametrize(
+    ("axis", "expected"),
+    [
+        pytest.param("ancestor::a", True, id="ancestor"),
+        pytest.param("ancestor-or-self::node()", True, id="ancestor-or-self"),
+        pytest.param("ancestor-or-self::*", True, id="ancestor-or-self-owner"),
+        pytest.param("descendant-or-self::node()", True, id="descendant-or-self"),
+        pytest.param("descendant-or-self::*", False, id="descendant-or-self-empty"),
+        pytest.param("following::c", True, id="following"),
+        pytest.param("preceding::b", True, id="preceding"),
+        pytest.param("preceding::missing", False, id="preceding-empty"),
+        pytest.param("child::node()", False, id="child"),
+        pytest.param("following-sibling::node()", False, id="following-sibling"),
+    ],
+)
+def test_regex_predicate_preserves_attribute_axes(axis: str, *, expected: bool) -> None:
+    document = parse_xml('<r><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"boolean(/r/a[re:test(@x, 'x')]/@x/{axis})") is expected
+
+
+@pytest.mark.parametrize(
+    ("axis", "expected"),
+    [
+        pytest.param("descendant::c", True, id="descendant"),
+        pytest.param("descendant-or-self::*", True, id="descendant-or-self"),
+        pytest.param("preceding-sibling::b", True, id="preceding-sibling"),
+        pytest.param("preceding-sibling::missing", False, id="preceding-sibling-empty"),
+        pytest.param("preceding::b", True, id="preceding"),
+        pytest.param("preceding::missing", False, id="preceding-empty"),
+    ],
+)
+def test_regex_predicate_preserves_element_axes(axis: str, *, expected: bool) -> None:
+    document = parse_xml('<r><b/><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"boolean(/r/a[re:test(@x, 'x')]/{axis})") is expected
+
+
+def test_regex_predicate_releases_nested_callback_frames() -> None:
+    calls: list[int] = []
+
+    def callback(_context: SimpleNamespace) -> bool:
+        calls.append(1)
+        return True
+
+    expression = f"{'self::node()[' * 12}concat(//li, ext()) != '' and matches('x', 'x') and ext(){']' * 12}"
+    document = parse_xml("<r><li>a</li></r>")
+    assert document.xpath(f"boolean(/r[{expression}])", extensions={(None, "ext"): callback}) is True
+    assert len(calls) == 2
+
+
 def test_repeated_union_ranks_detached_roots() -> None:
     document = parse_xml("<r><g><a/><b/></g><g><a/><b/></g></r>")
     groups = document.select("g")
@@ -410,7 +471,7 @@ def test_absolute_path_follows_a_context_node_moved_mid_evaluation() -> None:
     ],
 )
 def test_absolute_path_in_a_predicate_over_a_deep_tree_stays_linear(expression: str, work_steps: WorkSteps) -> None:
-    def build(size: int) -> Callable[[], object]:
+    def build(size: int) -> Callable[[], XPathResult]:
         document: Final[Document] = parse_xml("<e>" * size + "</e>" * size)
         return lambda: document.xpath(expression, extensions={(None, "unused"): lambda _context: True})
 
@@ -3280,6 +3341,72 @@ def test_union_after_a_callback_reorders_the_tree() -> None:
     assert result == before[::-1]
 
 
+def test_union_after_a_callback_links_a_node_among_numbered_siblings() -> None:
+    document: Final[turbohtml.Node] = _siblings(600)
+    children: Final[list[Element]] = element_list(document.xpath("/r/c"))
+    added: Final[Element] = Element("n")
+    calls: Final[list[None]] = []
+
+    def link(_context: SimpleNamespace) -> bool:
+        if calls:
+            children[300].insert_after(added)
+        calls.append(None)
+        return True
+
+    result: Final[list[turbohtml.Node | str] | float | str] = document.xpath(
+        "$v[count(. | $v) = 2 and link()] | /r/n", extensions={(None, "link"): link}, v=[children[-1], children[1]]
+    )
+    assert result == [children[1], added, children[-1]]
+
+
+def test_union_after_callback_unlinks_another_tree() -> None:
+    document = _siblings(100)
+    children = element_list(document.xpath("/r/c"))
+    other = parse_xml("<r><x/></r>")
+    calls: list[None] = []
+
+    def unlink(_context: SimpleNamespace) -> bool:
+        if not calls:
+            other.select("x")[0].extract()
+        calls.append(None)
+        return True
+
+    assert document.xpath(
+        "$v[count(. | $v) = 2 and unlink()]", extensions={(None, "unlink"): unlink}, v=[children[-1], children[1]]
+    ) == [children[1], children[-1]]
+
+
+@pytest.mark.parametrize(
+    ("predicate", "control"),
+    [
+        pytest.param(
+            "allowed() and count(. | $pinned) = count($pinned)", "count(. | $pinned) = count($pinned)", id="call-first"
+        ),
+        pytest.param(
+            "count(. | $pinned) = count($pinned) and allowed()", "count(. | $pinned) = count($pinned)", id="call-last"
+        ),
+        pytest.param("matches(., '^$') and . = $pinned", ". = $pinned", id="regex-and-comparison"),
+    ],
+)
+def test_document_order_beside_a_python_call_grows_linearly(
+    predicate: str, control: str, work_steps: WorkSteps
+) -> None:
+    # The sibling positions sit in a table keyed on node addresses, so the probes each comparison with a pinned node
+    # pays change from run to run, and a growth estimate taken from two documents swings past its limit. The control
+    # numbers the same siblings in the same order, so it pays the same probes; renumbering them at every call costs
+    # several hundred times the control at this length.
+    document: Final[Document] = _siblings(4000)
+    children: Final[list[Element]] = element_list(document.xpath("/r/c"))
+    pinned: Final[list[Element]] = [children[1], children[-1]]
+    work_steps.assert_within(
+        partial(
+            document.xpath, f"//c[{predicate}]", extensions={(None, "allowed"): lambda _context: "yes"}, pinned=pinned
+        ),
+        partial(document.xpath, f"//c[{control}]", pinned=pinned),
+        factor=20,
+    )
+
+
 # A sort or merge walks at most a budget proportional to its set before it ranks the set once, and a step from nested
 # contexts climbs each ancestor once, so the counted steps grow linearly with the list length or the depth.
 @pytest.mark.parametrize(
@@ -4419,18 +4546,10 @@ def test_xpath_callback_result_finalizer_adopts_node() -> None:
     assert child.attrs["live"] == "yes"
 
 
-@pytest.mark.parametrize(
-    "operand",
-    [pytest.param("*[matches('a','a')]", id="regex"), pytest.param("*[present()]", id="extension")],
-)
-def test_union_callbacks_keep_earlier_nodes_pinned(operand: str, work_steps: WorkSteps) -> None:
+def test_union_callbacks_keep_earlier_nodes_pinned(work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], XPathResult]:
         extensions: XPathExtensions = {(None, "present"): lambda _context: True}
-        return partial(
-            parse("<p>x" * size).xpath,
-            f"//p{f'|{operand}' * size}",
-            extensions=extensions,
-        )
+        return partial(parse("<p>x" * size).xpath, f"//p{'|*[present()]' * size}", extensions=extensions)
 
     assert tags(build(3)()) == ["html", "p", "p", "p"]
     work_steps.assert_linear(build, (100, 400))
@@ -4438,7 +4557,7 @@ def test_union_callbacks_keep_earlier_nodes_pinned(operand: str, work_steps: Wor
 
 def test_union_rejects_scalar_after_callback() -> None:
     with pytest.raises(TypeError, match="a union of non-node-sets"):
-        parse("<p>x").xpath("//p | *[matches('a','a')] | false()")
+        parse("<p>x").xpath("//p | *[present()] | false()", extensions={(None, "present"): lambda _context: True})
 
 
 def test_callback_union_bounds_overlapping_results() -> None:

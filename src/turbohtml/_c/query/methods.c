@@ -2173,7 +2173,7 @@ static PyObject *xpath_eval_object(PyObject *self, PyObject *arg, const xp_bindi
             xp_retain(prog);
         }
         xp_result result;
-        status = callbacks ? xp_eval_snapshot(prog, tree, origin, vars, namespaces,
+        status = callbacks ? xp_eval_snapshot(prog, tree, origin, vars, namespaces, /* GCOVR_EXCL_BR_LINE: 3.14 */
                                               extensions != NULL ? xpath_call_extension : NULL, &ext_ctx,
                                               xpath_before_python, &result, &feature)
                            : xp_eval_object(prog, tree, origin, vars, namespaces, &result, &feature);
@@ -2216,10 +2216,10 @@ static PyObject *xpath_run_program(module_state *state, PyObject *handle, th_nod
     xpath_ext_ctx ext_ctx = {.extensions = extensions, .handle = handle, .state = state, .tree = tree};
     int callbacks = xp_calls_python(prog, extensions != NULL);
     xp_result result;
-    status = callbacks
-                 ? xp_eval_snapshot(prog, tree, origin, vars, NULL, extensions != NULL ? xpath_call_extension : NULL,
-                                    &ext_ctx, xpath_before_python, &result, &feature)
-                 : xp_eval_object(prog, tree, origin, vars, NULL, &result, &feature);
+    status = callbacks ? xp_eval_snapshot(prog, tree, origin, vars, NULL, /* GCOVR_EXCL_BR_LINE: 3.14 */
+                                          extensions != NULL ? xpath_call_extension : NULL, &ext_ctx,
+                                          xpath_before_python, &result, &feature)
+                       : xp_eval_object(prog, tree, origin, vars, NULL, &result, &feature);
     if (status == 0) {
         out = xpath_result_to_py(state, handle, tree, smart_strings, &result, callbacks ? &ext_ctx : NULL);
     }

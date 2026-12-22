@@ -1770,6 +1770,9 @@ struct xp_caches {
     const struct th_tree *numbers_tree;
     uint64_t numbers_version;
     addr_map positions;
+    const struct th_tree *watched;
+    uint64_t watched_edits;
+    uint64_t watched_unlinks;
     addr_map roots;
     addr_map ranks;
     addr_map rank_roots;
@@ -1864,21 +1867,50 @@ static void growth_restore(xp_caches **caches, Py_ssize_t spent) {
     }
 }
 
-TH_NOINLINE void xp_order_forget(xp_caches *caches) {
-    if (caches != NULL) {
+static void ranks_forget(xp_caches *caches) {
+    PyMem_Free(caches->ranks.entries);
+    PyMem_Free(caches->rank_roots.entries);
+    caches->ranks = (addr_map){0};
+    caches->rank_roots = (addr_map){0};
+    caches->ranked_root_count = 0;
+    caches->rank_unlinks = th_tree_unlinks();
+}
+
+static TH_NOINLINE void xp_order_forget(xp_caches *caches) {
+    PyMem_Free(caches->positions.entries);
+    caches->positions = (addr_map){0};
+    ranks_forget(caches);
+}
+
+static void positions_refresh(xp_caches *caches, const struct th_tree *tree) {
+    uint64_t edits = th_tree_id_version(tree);
+    uint64_t unlinks = th_tree_unlinks();
+    if (caches->watched != tree || caches->watched_edits != edits || caches->watched_unlinks != unlinks) {
         PyMem_Free(caches->positions.entries);
         caches->positions = (addr_map){0};
-        PyMem_Free(caches->ranks.entries);
-        PyMem_Free(caches->rank_roots.entries);
-        caches->ranks = (addr_map){0};
-        caches->rank_roots = (addr_map){0};
-        caches->ranked_root_count = 0;
-        caches->rank_unlinks = th_tree_unlinks();
+        caches->watched = tree;
+        caches->watched_edits = edits;
+        caches->watched_unlinks = unlinks;
+    }
+}
+
+/* Positions numbered before the first callback have no tree version, so discard them once. A callback can free a tree
+   without unlinking a node, and the ranks are keyed by node address, so they go on every callback. */
+TH_NOINLINE void xp_order_watch(xp_caches *caches, const struct th_tree *tree) {
+    if (caches != NULL) {
+        ranks_forget(caches);
+        positions_refresh(caches, tree);
     }
 }
 
 static Py_ssize_t known_position(xp_caches *const *caches, struct th_node *node) {
-    return *caches == NULL ? 0 : addr_map_find(&(*caches)->positions, node);
+    if (*caches == NULL) {
+        return 0;
+    }
+    if ((*caches)->watched != NULL) {
+        positions_refresh(*caches, (*caches)->watched);
+    }
+    return addr_map_find(&(*caches)->positions, node);
 }
 
 /* Ancestors a root climb passes before it consults the root memo, so the memo stays off the path of ordinary depths. */
@@ -5094,8 +5126,8 @@ static int32_t walk_selector(const xp_program *prog, const xn *step) {
    code can run during its evaluation, which could move nodes. The caller has checked that the path has a first step. */
 static int walk_gate(const xp_program *prog, int32_t path_idx, const xp_ctx *ctx) {
     const xn *root = &prog->nodes[path_idx];
-    return root->second < 0 && !prog->has_python_calls && ctx->before_python == NULL && ctx->extension == NULL &&
-           ctx->name_test == NULL;
+    return root->second < 0 && !prog->has_python_calls && ctx->before_python == NULL && /* GCOVR_EXCL_BR_LINE: 3.14 */
+           ctx->extension == NULL && ctx->name_test == NULL;
 }
 
 #define XP_ROUTE_NONE 0
@@ -6885,6 +6917,8 @@ static void xp_caches_clear_transient(xp_caches *caches) {
     caches->regex_gather = (xp_regex_gather){0};
     PyMem_Free(caches->positions.entries);
     caches->positions = (addr_map){0};
+    /* The next evaluation may run on another tree, and this one may be freed before it. */
+    caches->watched = NULL;
     PyMem_Free(caches->roots.entries);
     caches->roots = (addr_map){0};
     PyMem_Free(caches->walks.entries);
