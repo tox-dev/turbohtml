@@ -352,6 +352,14 @@ static int is_url_attr(const char *name, Py_ssize_t len) {
     }
 }
 
+/* An XML parser reads P:href as XLink's href whenever P is bound to the XLink namespace, and dropping a shadowing
+   declaration, or the disallowed element that holds one, can bind P that way after this check. So every prefix gets
+   the checks an href gets, as an unprefixed href gets them on any element. The xmlns prefix declares a namespace. */
+static int is_prefixed_href(const char *name, Py_ssize_t len) {
+    return len > 5 && attr_name_is(name + len - 5, 5, ":href") && !attr_name_is(name, len, "xlink:href") &&
+           !attr_name_is(name, len, "xmlns:href");
+}
+
 /* Bytes to ignore when reading a URL scheme: the control characters and whitespace browsers strip, plus the
    zero-width and soft-hyphen format characters that obfuscate a scheme, so java&zwsp;script: is still caught. */
 static int is_url_ignorable(Py_UCS4 c) {
@@ -2277,13 +2285,16 @@ static enum attribute_safety_result apply_attribute_safety_at(sanitizer *s, th_n
         drop = !keep;
     }
     int url_disallowed = 0;
-    int bearing = drop ? 0 : url_bearing(s, element, tag, custom, name, name_len);
+    int prefixed_href = is_prefixed_href(name, name_len);
+    const char *url_name = prefixed_href ? "href" : name;
+    Py_ssize_t url_len = prefixed_href ? 4 : name_len;
+    int bearing = drop ? 0 : url_bearing(s, element, tag, custom, url_name, url_len);
     if (bearing < 0) {
         return ATTRIBUTE_SAFETY_ERROR;
     }
     if (bearing) {
         int bleach = s->bleach_url_policy && !isolate; /* GCOVR_EXCL_BR_LINE: migration does not rewrite attributes */
-        int keep = url_value_allowed(s, element, attr, name, name_len, bleach);
+        int keep = url_value_allowed(s, element, attr, url_name, url_len, bleach);
         if (keep < 0) {                    /* GCOVR_EXCL_BR_LINE: url_value_allowed only fails on allocation failure */
             return ATTRIBUTE_SAFETY_ERROR; /* GCOVR_EXCL_LINE: allocation-failure path */
         }

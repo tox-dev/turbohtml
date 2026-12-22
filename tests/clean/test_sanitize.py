@@ -137,6 +137,59 @@ def test_nested_escapes_move_text_once(work_steps: WorkSteps) -> None:
     assert sanitize_report(markup(64)) == (escape(markup(64)), [Removed("section", None)] * 64)
 
 
+_XLINK: Final[str] = "http://www.w3.org/1999/xlink"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(f'<svg xmlns:xlink="{_XLINK}"><a xlink:href="javascript:x">x</a></svg>', id="standard"),
+        pytest.param(f'<svg xmlns:y="{_XLINK}"><a y:href="javascript:x">x</a></svg>', id="short"),
+        pytest.param(f'<svg xmlns:xl="{_XLINK}"><a xl:href="javascript:x">x</a></svg>', id="alias"),
+        pytest.param('<svg xmlns:y="urn:test"><a y:href="javascript:x">x</a></svg>', id="other"),
+        pytest.param('<svg><a y:href="javascript:x">x</a></svg>', id="unbound"),
+        pytest.param(f'<svg xmlns:y="{_XLINK}"><a xmlns:y="urn:test" y:href="javascript:x">x</a></svg>', id="shadowed"),
+    ],
+)
+def test_xml_prefixed_href_checks_url(source: str) -> None:
+    policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
+    assert "javascript:" not in sanitize(source, policy)
+
+
+def test_xml_prefixed_href_checks_url_when_strip_unshadows() -> None:
+    policy = Policy(
+        tags=frozenset({"svg", "a"}),
+        attributes={"*": frozenset({"*"})},
+        xml=True,
+        on_disallowed_tag=OnDisallowed.STRIP,
+    )
+    tree = parse_xml(f'<svg xmlns:y="{_XLINK}"><g xmlns:y="urn:test"><a y:href="javascript:x">x</a></g></svg>')
+    assert sanitize(tree, policy) == f'<svg xmlns:y="{_XLINK}"><a>x</a></svg>'
+
+
+def test_xml_prefixed_href_checks_url_when_declaration_dropped() -> None:
+    policy = Policy(
+        tags=frozenset({"svg", "a"}), attributes={"svg": frozenset({"*"}), "a": frozenset({"y:href"})}, xml=True
+    )
+    source = f'<svg xmlns:y="{_XLINK}"><a y:href="javascript:x" xmlns:y="urn:test">x</a></svg>'
+    assert sanitize(source, policy) == f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:y="{_XLINK}"><a>x</a></svg>'
+
+
+def test_prefixed_href_checks_url_in_html_mode_tree() -> None:
+    policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})})
+    tree = parse_fragment(f'<svg xmlns:y="{_XLINK}"><a y:href="javascript:x">x</a></svg>')
+    assert "javascript:" not in sanitize_node(tree, policy).inner_xml
+
+
+def test_xml_prefixed_href_keeps_allowed_url_and_declaration() -> None:
+    policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
+    source = '<svg xmlns:href="custom:ns" xmlns:y="urn:test"><a y:href="https://example.com/">x</a></svg>'
+    assert sanitize(source, policy) == (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:href="custom:ns" xmlns:y="urn:test">'
+        '<a y:href="https://example.com/">x</a></svg>'
+    )
+
+
 def test_nested_escapes_keep_final_heading_balance() -> None:
     sections: Final[str] = f"{'<section>' * 33}y{'</section>' * 33}"
     policy: Final[Policy] = Policy(tags=frozenset({"h1", "h2"}), transform_tags={"div": "h1", "span": "h2"})
