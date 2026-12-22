@@ -1064,7 +1064,7 @@ def test_style_double_quoted_css_string() -> None:
         pytest.param("cursor: url('https://example.com/\fpath')", False, id="form-feed-in-quoted-url"),
     ],
 )
-def test_style_value_rejects_expression_and_bad_url_scheme(style: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # the parametrized flag selects the expected outcome
+def test_style_value_rejects_expression_and_bad_url_scheme(style: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # the parametrized flag selects the expected outcome
     # a kept property still has its value scrubbed: expression() and url(disallowed-scheme) drop the whole declaration
     out = sanitize(f'<p style="{style}">x</p>', _style_policy())
     assert ("style=" in out) is kept
@@ -1694,7 +1694,7 @@ def test_style_element_inside_dropped_select_is_kept(policy: Policy, expected: s
         pytest.param("java\x7fscript:alert(1)", False, id="del-byte-in-scheme"),
     ],
 )
-def test_url_scheme_allowlist(url: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # kept is the pytest expectation, not a flag
+def test_url_scheme_allowlist(url: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # kept is the pytest expectation, not a flag
     out = sanitize(f'<a href="{url}">x</a>')
     assert ("href=" in out) is kept
 
@@ -1734,7 +1734,7 @@ def test_every_url_attribute_is_scheme_checked(attr: str) -> None:
         pytest.param("hero.jpg 2x 1x , vbscript:msgbox(3) 1x", False, id="script-after-two-densities"),
     ],
 )
-def test_srcset_candidate_schemes_are_checked(attr: str, value: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # the parametrized flag selects the expected outcome
+def test_srcset_candidate_schemes_are_checked(attr: str, value: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # the parametrized flag selects the expected outcome
     # a srcset is a comma-separated list of "URL descriptor" candidates; every candidate's scheme is
     # checked and the whole attribute is dropped if any candidate carries a disallowed scheme.
     out = sanitize(f'<img {attr}="{value}">', _allow_all({"img"}, {attr}))
@@ -2571,7 +2571,7 @@ def test_attribute_prefix_non_string_raises_typeerror() -> None:
     ("value", "kept"),
     [pytest.param("_blank", True, id="allowed"), pytest.param("_top", False, id="disallowed")],
 )
-def test_attribute_value_allowlist_restricts_target(value: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # the parametrized flag selects the expected outcome
+def test_attribute_value_allowlist_restricts_target(value: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # the parametrized flag selects the expected outcome
     out = sanitize(f'<a href="http://x" target="{value}">y</a>', _value_policy())
     assert (f'target="{value}"' in out) is kept
 
@@ -2641,7 +2641,7 @@ def _media_policy(hosts: frozenset[str], *, extra_attrs: frozenset[str] = frozen
         pytest.param("https:/x", False, id="allowed-scheme-one-slash"),
     ],
 )
-def test_media_host_allowlist_gates_src(src: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # the parametrized flag selects the expected outcome
+def test_media_host_allowlist_gates_src(src: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # the parametrized flag selects the expected outcome
     out = sanitize(f'<video src="{src}">', _media_policy(frozenset({"youtube.com"})))
     assert ("src=" in out) is kept
 
@@ -2697,7 +2697,7 @@ def test_media_host_default_policy_leaves_src_unrestricted() -> None:
         pytest.param("https://user@[dead::beef]/x", False, id="ipv6-with-userinfo-blocked"),
     ],
 )
-def test_media_host_allowlist_host_confusion(src: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # the parametrized flag selects the expected outcome
+def test_media_host_allowlist_host_confusion(src: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # the parametrized flag selects the expected outcome
     # host-confusion parity: userinfo tricks resolve to the real host (the last '@' wins), a suffixed or
     # whitespace-obfuscated host never masquerades as the listed one, and an IPv6 literal is always rejected
     out = sanitize(f'<video src="{src}">', _media_policy(frozenset({"youtube.com", "youtube.com."})))
@@ -5198,7 +5198,7 @@ def test_javascript_scheme_dropped_from_style_element_even_when_allowlisted() ->
 
 
 @pytest.mark.parametrize(("url", "kept"), _SCHEME_PARITY)
-def test_scheme_allowlist_parity(url: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # the parametrized flag selects the expected outcome
+def test_scheme_allowlist_parity(url: str, kept: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # the parametrized flag selects the expected outcome
     assert ("href=" in sanitize(f'<a href="{url}">x</a>', Policy())) is kept
 
 

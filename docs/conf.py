@@ -353,14 +353,14 @@ def _patch_autodoc_engine() -> None:
     _loader._make_props_from_imported_object = _make_props
 
 
-def _stub_signature_for_alias(  # ruff:ignore[too-many-arguments, too-many-positional-arguments] -- the signature is fixed by the autodoc-process-signature event
-    app: Sphinx,  # ruff:ignore[unused-function-argument]  # Sphinx event
-    what: str,  # ruff:ignore[unused-function-argument]  # Sphinx event
+def _stub_signature_for_alias(  # ruff:ignore[too-many-parameters, too-many-positional-parameters] -- the signature is fixed by the autodoc-process-signature event
+    app: Sphinx,  # ruff:ignore[unused-function-parameter]  # Sphinx event
+    what: str,  # ruff:ignore[unused-function-parameter]  # Sphinx event
     name: str,
-    obj: object,  # ruff:ignore[unused-function-argument]  # simplint: ignore[imprecise-annotation]  # Sphinx passes any object
-    options: Any,  # ruff:ignore[unused-function-argument]  # Sphinx event
-    signature: str | None,  # ruff:ignore[unused-function-argument]  # Sphinx event
-    return_annotation: str | None,  # ruff:ignore[unused-function-argument]  # Sphinx event
+    obj: object,  # ruff:ignore[unused-function-parameter]  # simplint: ignore[imprecise-annotation]  # Sphinx passes any object
+    options: Any,  # ruff:ignore[unused-function-parameter]  # Sphinx event
+    signature: str | None,  # ruff:ignore[unused-function-parameter]  # Sphinx event
+    return_annotation: str | None,  # ruff:ignore[unused-function-parameter]  # Sphinx event
 ) -> tuple[str, str] | None:
     # Supply the typed signature for the markupsafe aliases, whose compiled docstring carries an untyped one.
     #
@@ -373,9 +373,9 @@ def _stub_signature_for_alias(  # ruff:ignore[too-many-arguments, too-many-posit
 
 
 def _add_page_description(
-    app: Sphinx,  # ruff:ignore[unused-function-argument]  # Sphinx passes this argument; the hook signature is fixed by the autodoc API
-    pagename: str,  # ruff:ignore[unused-function-argument]  # Sphinx passes this argument; the hook signature is fixed by the autodoc API
-    templatename: str,  # ruff:ignore[unused-function-argument]  # Sphinx passes this argument; the hook signature is fixed by the autodoc API
+    app: Sphinx,  # ruff:ignore[unused-function-parameter]  # Sphinx passes this argument; the hook signature is fixed by the autodoc API
+    pagename: str,  # ruff:ignore[unused-function-parameter]  # Sphinx passes this argument; the hook signature is fixed by the autodoc API
+    templatename: str,  # ruff:ignore[unused-function-parameter]  # Sphinx passes this argument; the hook signature is fixed by the autodoc API
     context: _PageContext,
     doctree: nodes.document | None,
 ) -> None:

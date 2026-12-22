@@ -387,7 +387,7 @@ def _guarded(check: Callable[[str], str | None], text: str) -> str | None:
         return "raised RecursionError"
     except OutOfScopeError:
         raise
-    except Exception as error:  # ruff: ignore[blind-except]  # an unexpected exception type from turbohtml is itself the finding
+    except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # an unexpected exception type from turbohtml is itself the finding
         return f"raised {type(error).__name__}"
 
 

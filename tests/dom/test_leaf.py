@@ -334,7 +334,7 @@ def test_element_mapping_lookup_failure_propagates_at_either_size(count: int) ->
         def __getitem__(self, key: str) -> str:
             raise KeyError(key)
 
-        def keys(self) -> list[str]:  # ruff:ignore[no-self-use]  # a mapping protocol method must be an instance method
+        def keys(self) -> list[str]:  # ruff:ignore[unused-self]  # a mapping protocol method must be an instance method
             return [f"data-{index}" for index in range(count)]
 
     with pytest.raises(KeyError, match="data-0"):
@@ -456,7 +456,7 @@ def test_element_mapping_getitem_failure_propagates() -> None:
         def __getitem__(self, key: str) -> str:
             raise KeyError(key)
 
-        def keys(self) -> list[str]:  # ruff:ignore[no-self-use]  # a mapping protocol method must be an instance method
+        def keys(self) -> list[str]:  # ruff:ignore[unused-self]  # a mapping protocol method must be an instance method
             return ["x"]
 
     with pytest.raises(KeyError):
@@ -465,7 +465,7 @@ def test_element_mapping_getitem_failure_propagates() -> None:
 
 def test_element_mapping_keys_failure_is_not_masked() -> None:
     class RaisingKeys:
-        def keys(self) -> list[str]:  # ruff:ignore[no-self-use]  # a mapping protocol method must be an instance method
+        def keys(self) -> list[str]:  # ruff:ignore[unused-self]  # a mapping protocol method must be an instance method
             msg = "boom"
             raise RuntimeError(msg)
 

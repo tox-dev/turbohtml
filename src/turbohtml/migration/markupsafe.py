@@ -196,7 +196,7 @@ class Markup(str):  # ruff:ignore[subclass-builtin, too-many-public-methods]  # 
         """
         return [self.__class__(part) for part in str.rsplit(self, sep, maxsplit)]
 
-    def splitlines(self, keepends: bool = False) -> list[str]:  # ruff:ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument]  # keepends is str's own flag
+    def splitlines(self, keepends: bool = False) -> list[str]:  # ruff:ignore[boolean-annotated-positional-parameter, boolean-positional-parameter-default]  # keepends is str's own flag
         """
         Split into lines that each stay a Markup.
 

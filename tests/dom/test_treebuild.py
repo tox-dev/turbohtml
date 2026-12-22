@@ -50,25 +50,25 @@ class Recorder:
     #
     # Every method is an instance method because :func:`~turbohtml.treebuild.parse_into` resolves the builder's methods
     # off the instance, so ``self`` is never referenced -- hence the per-method PLR6301 waivers.
-    def create_document(self) -> Built:  # ruff:ignore[no-self-use]
+    def create_document(self) -> Built:  # ruff:ignore[unused-self]
         return Built(kind="document", payload=())
 
-    def create_doctype(self, name: str, public_id: str | None, system_id: str | None) -> Built:  # ruff:ignore[no-self-use]  # the method implements a protocol that takes no instance state
+    def create_doctype(self, name: str, public_id: str | None, system_id: str | None) -> Built:  # ruff:ignore[unused-self]  # the method implements a protocol that takes no instance state
         return Built(kind="doctype", payload=(name, public_id, system_id))
 
-    def create_element(self, name: str, namespace: str, attrs: tuple[tuple[str, str | None], ...]) -> Built:  # ruff:ignore[no-self-use]  # the method implements a protocol that takes no instance state
+    def create_element(self, name: str, namespace: str, attrs: tuple[tuple[str, str | None], ...]) -> Built:  # ruff:ignore[unused-self]  # the method implements a protocol that takes no instance state
         return Built(kind="element", payload=(name, namespace, attrs))
 
-    def create_text(self, data: str) -> Built:  # ruff:ignore[no-self-use]  # the method implements a protocol that takes no instance state
+    def create_text(self, data: str) -> Built:  # ruff:ignore[unused-self]  # the method implements a protocol that takes no instance state
         return Built(kind="text", payload=(data,))
 
-    def create_comment(self, data: str) -> Built:  # ruff:ignore[no-self-use]  # the method implements a protocol that takes no instance state
+    def create_comment(self, data: str) -> Built:  # ruff:ignore[unused-self]  # the method implements a protocol that takes no instance state
         return Built(kind="comment", payload=(data,))
 
-    def create_pi(self, target: str, data: str) -> Built:  # ruff:ignore[no-self-use]  # the method implements a protocol that takes no instance state
+    def create_pi(self, target: str, data: str) -> Built:  # ruff:ignore[unused-self]  # the method implements a protocol that takes no instance state
         return Built(kind="pi", payload=(target, data))
 
-    def append(self, parent: Built, child: Built) -> None:  # ruff:ignore[no-self-use]  # the method implements a protocol that takes no instance state
+    def append(self, parent: Built, child: Built) -> None:  # ruff:ignore[unused-self]  # the method implements a protocol that takes no instance state
         parent.children.append(child)
 
 
@@ -472,13 +472,13 @@ class _LxmlBuilder:
     def create_document(self) -> _LxmlNode | tuple[str, ...]:
         return self.etree.Element("document")
 
-    def create_doctype(self, name: str, public_id: str | None, system_id: str | None) -> _LxmlNode | tuple[str, ...]:  # ruff:ignore[unused-method-argument, no-self-use]  # the callback signature is fixed by the protocol; this argument is unused
+    def create_doctype(self, name: str, public_id: str | None, system_id: str | None) -> _LxmlNode | tuple[str, ...]:  # ruff:ignore[unused-method-parameter, unused-self]  # the callback signature is fixed by the protocol; this argument is unused
         return ("doctype",)
 
     def create_element(
         self,
         name: str,
-        namespace: str,  # ruff:ignore[unused-method-argument]  # the callback signature is fixed by the protocol; this argument is unused
+        namespace: str,  # ruff:ignore[unused-method-parameter]  # the callback signature is fixed by the protocol; this argument is unused
         attrs: tuple[tuple[str, str | None], ...],
     ) -> _LxmlNode | tuple[str, ...]:
         node = self.etree.Element(name)
@@ -486,7 +486,7 @@ class _LxmlBuilder:
             node.set(attr_name, value or "")
         return node
 
-    def create_text(self, data: str) -> _LxmlNode | tuple[str, ...]:  # ruff:ignore[no-self-use]  # the method implements a protocol that takes no instance state
+    def create_text(self, data: str) -> _LxmlNode | tuple[str, ...]:  # ruff:ignore[unused-self]  # the method implements a protocol that takes no instance state
         return ("text", data)
 
     def create_comment(self, data: str) -> _LxmlNode | tuple[str, ...]:
@@ -495,7 +495,7 @@ class _LxmlBuilder:
     def create_pi(self, target: str, data: str) -> _LxmlNode | tuple[str, ...]:
         return self.etree.Comment(f"?{target}{f' {data}' if data else ''}?")
 
-    def append(self, parent: _LxmlNode, child: _LxmlNode | tuple[str, ...]) -> None:  # ruff:ignore[no-self-use]  # the method implements a protocol that takes no instance state
+    def append(self, parent: _LxmlNode, child: _LxmlNode | tuple[str, ...]) -> None:  # ruff:ignore[unused-self]  # the method implements a protocol that takes no instance state
         if isinstance(child, tuple):
             if child[0] == "text":
                 data: Final[str] = str(child[1])

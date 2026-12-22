@@ -584,7 +584,7 @@ def alloc_sweep() -> _Sweep:
                     result = call(argument)
                 finally:
                     _, failed = inject(0)
-            except Exception as exc:  # ruff: ignore[blind-except] - the outcome under test is which exception escapes
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the outcome under test is which exception escapes
                 outcome = type(exc).__name__
             else:
                 outcome = "result" if valid(result) else "wrong result"
