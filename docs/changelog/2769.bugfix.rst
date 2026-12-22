@@ -1,1 +1,2 @@
-Reject an inline list or union that replaces an atomic XML Schema simple content type during compilation.
+XML Schema compilation now rejects a simple content restriction whose inline list or union replaces an atomic type other
+than ``xs:string`` or ``xs:anySimpleType``.
