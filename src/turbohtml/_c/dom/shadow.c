@@ -761,8 +761,8 @@ static void collect_slotables_indexed(HandleObject *handle, th_node *slot, th_no
             return;
         }
         bucket = &index->buckets[slot_index_find_keyed(index, name, name_len)];
-        if (bucket->slot != slot) { /* GCOVR_EXCL_BR_LINE: keyed lookup cannot miss its slot */
-            return;                 /* GCOVR_EXCL_LINE */
+        if (bucket->slot != slot) {
+            return;
         }
     }
     for (Py_ssize_t position = 0; position < bucket->assigned.len; position++) {
