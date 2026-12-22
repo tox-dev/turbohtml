@@ -5571,6 +5571,11 @@ static int compare(xp_ctx *ctx, int op, xp_result *first, xp_result *second, int
 
 static PyObject *comparison_string(struct th_tree *tree, xp_item item);
 
+typedef struct {
+    Py_hash_t hash;
+    Py_ssize_t next;
+} xp_hash_member;
+
 static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result) {
     if (left->items[0].node == right->items[0].node && left->items[0].attr == right->items[0].attr) {
         *result = 1;
@@ -5580,10 +5585,18 @@ static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, cons
     if (first == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE: allocation failure */
     }
-    PyObject *seen = PySet_New(NULL);
-    if (seen == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
-        Py_DECREF(first); /* GCOVR_EXCL_LINE: allocation failure */
-        return -1;        /* GCOVR_EXCL_LINE: allocation failure */
+    size_t capacity = 32;
+    while (capacity < (size_t)right->len * 2) {
+        capacity *= 2;
+    }
+    Py_ssize_t *buckets = PyMem_Calloc(capacity, sizeof(*buckets));
+    xp_hash_member *members = PyMem_Calloc((size_t)right->len, sizeof(*members));
+    if (buckets == NULL || members == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(buckets);                  /* GCOVR_EXCL_LINE */
+        PyMem_Free(members);                  /* GCOVR_EXCL_LINE */
+        Py_DECREF(first);                     /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
+        return -1;                            /* GCOVR_EXCL_LINE */
     }
     int rc = 0;
     for (Py_ssize_t index = 0; index < right->len; index++) {
@@ -5597,11 +5610,15 @@ static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, cons
             Py_DECREF(text);
             break;
         }
-        rc = PySet_Add(seen, text);
+        Py_hash_t hash = PyObject_Hash(text);
         Py_DECREF(text);
-        if (rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            break;    /* GCOVR_EXCL_LINE: allocation failure */
+        if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
+            rc = -1;                          /* GCOVR_EXCL_LINE */
+            break;                            /* GCOVR_EXCL_LINE */
         }
+        size_t slot = (size_t)hash & (capacity - 1);
+        members[index] = (xp_hash_member){hash, buckets[slot]};
+        buckets[slot] = index + 1;
     }
     Py_DECREF(first);
     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -5611,11 +5628,41 @@ static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, cons
                 rc = -1;        /* GCOVR_EXCL_LINE: allocation failure */
                 break;          /* GCOVR_EXCL_LINE: allocation failure */
             }
-            *result = PySet_Contains(seen, text);
+            Py_hash_t hash = PyObject_Hash(text);
+            if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
+                Py_DECREF(text);                  /* GCOVR_EXCL_LINE */
+                rc = -1;                          /* GCOVR_EXCL_LINE */
+                break;                            /* GCOVR_EXCL_LINE */
+            }
+            for (Py_ssize_t candidate = buckets[(size_t)hash & (capacity - 1)]; candidate != 0;
+                 candidate = members[candidate - 1].next) {
+                if (members[candidate - 1].hash != hash) {
+                    continue;
+                }
+                PyObject *other = comparison_string(tree, right->items[candidate - 1]);
+                if (other == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    rc = -1;         /* GCOVR_EXCL_LINE */
+                    break;           /* GCOVR_EXCL_LINE */
+                }
+                *result = PyObject_RichCompareBool(text, other, Py_EQ);
+                Py_DECREF(other);
+                if (*result != 0) { /* GCOVR_EXCL_BR_LINE: distinct exact Unicode hash collisions cannot be forced */
+                    /* GCOVR_EXCL_BR_START: exact Unicode comparison cannot fail */
+                    if (*result < 0) {
+                        rc = -1; /* GCOVR_EXCL_LINE */
+                    }
+                    /* GCOVR_EXCL_BR_STOP */
+                    break;
+                }
+            }
             Py_DECREF(text);
+            if (rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                break;    /* GCOVR_EXCL_LINE */
+            }
         }
     }
-    Py_DECREF(seen);
+    PyMem_Free(buckets);
+    PyMem_Free(members);
     return rc;
 }
 
