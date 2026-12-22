@@ -13,6 +13,7 @@ from turbohtml.extract import MicrodataItem, OpenGraph, microdata, opengraph
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from types import ModuleType
 
     from work_steps import WorkSteps
 
@@ -1656,6 +1657,98 @@ def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> N
         return f"<div id=x itemscope itemprop=a>{filler}</object></div>{claimers}{'<p>x' * (count // 20)}"
 
     work_steps.assert_linear(lambda count: partial(parse(page(count)).microdata), (200, 800))
+
+
+@pytest.mark.parametrize(
+    ("scope", "term"),
+    [
+        pytest.param(f'vocab="\U0001f600{"v" * 255}"', "n", id="vocab"),
+        pytest.param(f'prefix="s: \U0001f600{"v" * 255}"', "s:n", id="prefix"),
+    ],
+)
+def test_rdfa_limits_expanded_type_records(scope: str, term: str) -> None:
+    names = " ".join(f"{term}{index}" for index in range(60_000))
+    with pytest.raises(MemoryError, match="allowance"):
+        parse(f'<b {scope} typeof="{names}">').rdfa()
+
+
+def test_rdfa_expands_many_types_from_a_long_vocabulary() -> None:
+    names = " ".join(f"n{index}" for index in range(2000))
+    vocabulary = f"https://example.org/{'x' * 200}"
+    item = parse(f'<b vocab="{vocabulary}" typeof="{names}"></b>').rdfa()[0]
+    assert (len(item.type), item.type[0], item.type[-1]) == (2000, f"{vocabulary}n0", f"{vocabulary}n1999")
+
+
+@pytest.mark.parametrize(
+    ("scope", "term"),
+    [
+        pytest.param(f'vocab="\U0001f600{"v" * 255}"', "n", id="vocab"),
+        pytest.param(f'prefix="s: \U0001f600{"v" * 255}"', "s:n", id="prefix"),
+    ],
+)
+def test_rdfa_reopened_type_lists_match_closed_item(scope: str, term: str) -> None:
+    names = " ".join(f"{term}{index}" for index in range(1_200))
+    tag = f'<b {scope} typeof="{names}">'
+    expected = parse(f"<p>{tag}</b>").rdfa()[0].type
+    items = parse(f"<p>{tag}{'<p>x' * 100}").rdfa()
+    assert (len(expected), len(items), all(item.type == expected for item in items)) == (1_200, 101, True)
+
+
+def test_rdfa_accepts_many_independent_typed_items() -> None:
+    tag = '<span typeof="schema:Thing schema:Product schema:Offer">x</span>'
+    items = parse(f"<div>{tag * 60_000}").rdfa()
+    assert (len(items), items[0].type, items[-1].type) == (
+        60_000,
+        ["http://schema.org/Thing", "http://schema.org/Product", "http://schema.org/Offer"],
+        ["http://schema.org/Thing", "http://schema.org/Product", "http://schema.org/Offer"],
+    )
+
+
+def test_rdfa_cloned_items_match_explicit_items() -> None:
+    attributes = f'vocab="https://example.org/" typeof="Thing" resource="{"x" * 1_000}"'
+    property_markup = '<i property="name" content="Ada"></i>'
+    opened = f"<p><b {attributes}>{property_markup}{'<p>x' * 32}"
+    closed = f"<p></p><b {attributes}>{property_markup}</b>{f'<b {attributes}></b>' * 32}"
+    assert parse(opened).rdfa() == parse(closed).rdfa()
+
+
+def test_rdfa_reopened_long_type_matches_closed_item() -> None:
+    tag = f'<b vocab="https://example.org/" typeof="n{"x" * 8_000}">'
+    expected = parse(f"<p>{tag}</b>").rdfa()[0].type
+    items = parse(f"<p>{tag}{'<p>x' * 100}").rdfa()
+    assert (len(items), [item.type for item in items]) == (101, [expected] * 101)
+
+
+def test_rdfa_cloned_properties_match_explicit_properties() -> None:
+    attributes = f'property="{"name" * 100}" content="{"Ada" * 1_000}"'
+    opened = f"<div typeof=Outer><p><b {attributes}>{'<p>x' * 32}</div>"
+    closed = f"<div typeof=Outer><p></p>{f'<b {attributes}></b>' * 33}</div>"
+    assert parse(opened).rdfa() == parse(closed).rdfa()
+
+
+def test_rdfa_cloned_properties_share_expanded_values() -> None:
+    tracing: ModuleType = pytest.importorskip("tracemalloc")
+    attributes = f'property="{"name" * 100}" content="{"Ada" * 3_000}"'
+    document = parse(f"<div typeof=Outer><p><b {attributes}>{'<p>x' * 100}</div>")
+    tracing.start()
+    try:
+        items = document.rdfa()
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert len(items[0].properties) == 1
+    assert len(next(iter(items[0].properties.values()))) == 101
+    assert peak < 250_000, peak
+
+
+def test_rdfa_property_cache_tracks_prefix_scope() -> None:
+    markup = (
+        '<div typeof=T prefix="p: https://a/">'
+        '<span property="p:x" content=1></span>'
+        '<span prefix="p: https://b/" property="p:x" content=2></span>'
+        '<span property="p:x" content=3></span></div>'
+    )
+    assert parse(markup).rdfa()[0].properties == {"https://a/x": ["1", "3"], "https://b/x": ["2"]}
 
 
 def test_microdata_resolves_itemref_in_a_copied_document() -> None:
