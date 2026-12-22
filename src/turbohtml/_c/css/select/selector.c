@@ -3672,6 +3672,18 @@ static th_node *sel_next_element_sibling(th_node *node) {
     return sibling;
 }
 
+static int sel_query_work(const sel_ctx *ctx) {
+    if (!ctx->value_memo->work_limited) {
+        return 1;
+    }
+    if (ctx->value_memo->work_left == 0) {
+        ctx->value_memo->failed = 1;
+        return 0;
+    }
+    ctx->value_memo->work_left--;
+    return 1;
+}
+
 static void sel_has_mark_ancestors(th_node *node, th_node *root, int descent, const sel_complex *rel,
                                    const sel_ctx *ctx) {
     th_node *ancestor = node->parent;
@@ -3699,6 +3711,9 @@ static int sel_has_desc(th_node *node, const sel_complex *rel, const sel_compoun
     th_node *current = node;
     int current_descent = descent;
     for (;;) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         TH_WORK_STEP();
         th_node *child = sel_first_element_child(current);
         if (child != NULL) {
@@ -3760,6 +3775,9 @@ static int sel_has_levels(th_node *node, const sel_complex *rel, int subject, th
                           int levels) {
     for (th_node *current = sel_first_element_child(node); current != NULL;
          current = sel_next_element_sibling(current)) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         TH_WORK_STEP();
         if (sel_match_compound(current, &rel->compounds[subject], ctx) &&
             sel_match_from(current, rel, subject, anchor, ctx) == SEL_MATCHES) {
@@ -3780,6 +3798,9 @@ static int sel_has_subtree(th_node *node, const sel_complex *rel, int subject, t
     }
     th_node *current = sel_first_element_child(node);
     while (current != NULL) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         TH_WORK_STEP();
         if (sel_match_compound(current, &rel->compounds[subject], ctx) &&
             sel_match_from(current, rel, subject, anchor, ctx) == SEL_MATCHES) {
@@ -3843,6 +3864,9 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
     int walked = 0;
     th_node *sibling = sel_next_element_sibling(anchor);
     for (; sibling != NULL; sibling = sel_next_element_sibling(sibling), walked++) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         TH_WORK_STEP();
         if (memo != NULL && walked >= min_run) {
             if (walked == min_run) {
@@ -3881,6 +3905,9 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
     scoped.scope = anchor;
     scoped.sibling_memo = NULL;
     for (int index = 0; index < count; index++) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         const sel_complex *rel = &alts[index];
         int subject = rel->count - 1;
         char lead_combinator = rel->compounds[0].combinator;
@@ -3898,6 +3925,9 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
             }
             const uint16_t target_atom = sel_compound_known_type_atom(&rel->compounds[0], ctx->tree);
             for (; candidate != NULL; candidate = sel_next_element_sibling(candidate)) {
+                if (!sel_query_work(ctx)) {
+                    return 0;
+                }
                 TH_WORK_STEP();
                 if (target_atom != TH_TAG_UNKNOWN ? candidate->atom == target_atom
                                                   : sel_match_compound(candidate, &rel->compounds[0], &scoped)) {
@@ -3939,6 +3969,9 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
             continue;
         }
         for (th_node *sibling = anchor->next_sibling; sibling != NULL; sibling = sibling->next_sibling) {
+            if (!sel_query_work(ctx)) {
+                return 0;
+            }
             TH_WORK_STEP();
             if (sibling->type != TH_NODE_ELEMENT) {
                 continue;
@@ -5959,7 +5992,8 @@ TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *
 static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled *compiled, th_node *scope,
                                                sel_memo *value_memo) {
     sel_memo legend_memo = {0};
-    sel_sibling_memo siblings = {0};
+    sel_sibling_memo siblings = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
     sel_ctx ctx = {compiled->tree,
                    scope,
                    compiled->quirks,
@@ -5973,15 +6007,23 @@ static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled
     const int matched = sel_matches_alts(node, compiled->alts, compiled->count, &ctx);
     sel_memo_free(&legend_memo);
     sel_memo_free(&siblings.table);
+    if (siblings.table.failed) { /* GCOVR_EXCL_BR_LINE: requires over 1.5 million sibling entries */
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance"); /* GCOVR_EXCL_LINE */
+        return -1;                                                                  /* GCOVR_EXCL_LINE */
+    }
     return matched;
 }
 
 /* A single test still gets a table: a :has() walk or the shared values of re-created formatting elements read one
    value many times even then. Out of line, so a caller's loop keeps selector_matches inlined. */
 static TH_NOINLINE int selector_matches_once(th_node *node, const sel_compiled *compiled, th_node *scope) {
-    sel_memo own = {0};
+    sel_memo own = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1};
     const int matched = selector_matches(node, compiled, scope, &own);
     sel_memo_free(&own);
+    if (own.failed) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        return -1;
+    }
     return matched;
 }
 

@@ -3116,6 +3116,55 @@ def _long_values_nested(groups: int) -> Document:
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
 
 
+def test_matches_bounds_repeated_sibling_checks() -> None:
+    count = 3000
+    document = parse_xml(f"<r><div/>{'<span/>' * count}</r>")
+    selector = f"div{':has(~ span:last-child)' * count}:has(~ absent)"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select("div")[0].matches(selector)
+
+
+def test_select_bounds_repeated_sibling_checks() -> None:
+    count = 3000
+    document = parse_xml(f"<r><div/>{'<span/>' * count}</r>")
+    selector = f"div{':has(~ span:last-child)' * count}:has(~ absent)"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(selector)
+
+
+def test_matches_bounds_repeated_has_subtree_walks() -> None:
+    node = parse(f"<div>{'<span></span>' * 10000}</div>").select_one("div")
+    assert isinstance(node, Element)
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"div{':has(span:last-child)' * 1000}")
+
+
+def test_matches_bounds_repeated_has_sibling_fallback_walks() -> None:
+    node = parse_xml(f'<r><div/>gap{"<span/>" * 9998}<span class="x"/><span class="y"/></r>').select("div")[0]
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"div{':has(~ span.x + span.y)' * 1000}")
+
+
+def test_select_bounds_repeated_has_descendant_walks() -> None:
+    document = parse(f"{'<section>' * 40}<div>{'<span></span>' * 9999}<span class=x></span></div>")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(f"div{':has(span.x)' * 1000}")
+
+
+def test_select_bounds_repeated_has_sibling_levels() -> None:
+    document = parse(f"<main>{'<div></div><span></span>' * 4999}<div></div><span class=x></span></main>")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(f"main{':has(> div + span.x)' * 1000}")
+
+
+@pytest.mark.parametrize("suffix", ["", ", body"])
+def test_element_closest_bounds_repeated_has_walks(suffix: str) -> None:
+    document = parse(f"<div>{'<span></span>' * 10000}</div>")
+    selector = f"div{':has(span:last-child)' * 1000}{suffix}"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select("span")[5].closest(selector)
+
+
 def test_select_one_reports_invalid_selector_after_long_walk() -> None:
     document = parse("<p>" * 100)
     assert document.select_one("aside") is None

@@ -14,6 +14,9 @@
 #include "core/node_map.h"
 #include "dom/tree.h"
 
+#define QUERY_MEMO_LIMIT ((size_t)1 << 21)
+#define QUERY_WORK_ALLOWANCE(tree) (((size_t)1 << 23) + (size_t)th_tree_node_count(tree) * 64)
+
 enum sel_attr_op { OP_EXISTS, OP_EQ, OP_INCLUDE, OP_DASH, OP_PREFIX, OP_SUFFIX, OP_SUBSTR };
 
 /* The functional pseudo-classes hold a nested selector list built from sel_complex,
@@ -201,6 +204,8 @@ typedef struct {
     size_t count;
     int failed;   /* growth failed or hit limit: fall back to the direct walk */
     size_t limit; /* the largest capacity the table may grow to; 0 for no bound */
+    size_t work_left;
+    int work_limited;
 } sel_memo;
 
 typedef struct {
