@@ -4756,10 +4756,9 @@ static int number_namespace_atom(engine *eng, const th_node *node, const xslt_nu
     return 0;
 }
 
-/* Salted FNV-1a finished with the splitmix64 mix, as the XML parser hashes the names of its own tables
-   (tokenizer/xml.c): the source document picks the names and namespaces hashed here, and unsalted ones could be
-   chosen to share a slot. Python's randomized bytes hash is the salt: unpredictable per process, yet fixed under
-   PYTHONHASHSEED. */
+/* The source document picks the names and namespaces hashed here, so their text goes through the keyed th_name_hash
+   and the integer fields are folded over a salt from Python's randomized bytes hash, finished with the splitmix64
+   mix. */
 static int number_hash_seed(uint64_t *seed) {
     PyObject *salt = PyBytes_FromStringAndSize("turbohtml:xslt-number", 21);
     if (salt == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */

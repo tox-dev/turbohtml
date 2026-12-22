@@ -1602,6 +1602,7 @@ static int consume_start_tag(xml_parser *parser) {
         uint64_t hash = dup_hash_expanded(decl_uri_hash(decl_ns), parser, local_start, local_len);
         Py_ssize_t slot = (Py_ssize_t)(hash & (uint64_t)(parser->dup_cap - 1));
         while (parser->dup[slot].gen == parser->dup_gen) {
+            TH_WORK_STEP();
             /* Compare the stored hash first, so stepping over a neighbor in the probe run does not re-read its URI. */
             if (parser->dup[slot].hash == hash) {
                 const xml_attr_span *previous = &parser->attr_spans[parser->dup[slot].index];
