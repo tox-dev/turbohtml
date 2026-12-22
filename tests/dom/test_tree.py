@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import itertools
 import string
 import threading
@@ -776,6 +777,95 @@ def test_formatting_entries_leave_the_list_in_linear_steps(source: Callable[[int
 def test_formatting_entries_below_a_deep_stack_reopen_in_linear_steps(unit: str, work_steps: WorkSteps) -> None:
     # each repeat leaves its formatting elements open far down the growing stack of open elements
     work_steps.assert_linear(lambda count: partial(parse, unit * count), (500, 2000))
+
+
+@pytest.mark.parametrize(
+    ("call", "digests"),
+    [
+        pytest.param(
+            lambda source: parse(source).html,
+            {
+                250: "1f746fbcc6ad2779a1ad94cadc80b475a6e3b24f293c8f1d16fc650bc490afae",
+                1000: "91a8ef551e0264bd810f8bd2feb559cc6507feb40b0549acb93c148b544413e7",
+            },
+            id="parse",
+        ),
+        pytest.param(
+            sanitize,
+            {
+                250: "780bf5c50c45b14731d74efd0fb60404e5694191767cfa4de7f680f0a8cd658e",
+                1000: "bbb7d7abc4c70c1039f7212d6488c01a0bf5c0fedcc9e497e4ba01ec2902e00e",
+            },
+            id="sanitize",
+        ),
+    ],
+)
+def test_misnested_formatting_above_deep_stack_stays_linear(
+    call: Callable[[str], str], digests: dict[int, str], work_steps: WorkSteps
+) -> None:
+    work_steps.assert_linear(lambda count: partial(call, _misnested_page(count, "<ul>")), (250, 1000))
+    for count, digest in digests.items():
+        assert hashlib.sha256(call(_misnested_page(count, "<ul>")).encode()).hexdigest() == digest
+
+
+def _misnested_page(count: int, block: str) -> str:
+    return (
+        f"<b><i><s><u><a>{block * (8 * count)}{'<z>' * (16 * count)}"
+        f"{''.join(f'</{name}>' * count for name in ('a', 'u', 's', 'i', 'b'))}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("block", "digest"),
+    [
+        pytest.param("<x><ul>", "71e36af7b80228fdd6ae48021a52f27431fefc987a9399763557c572fcb1a4a3", id="removed"),
+        pytest.param("<i><ul>", "9398f33e4e686ecf149cb2078ed875845f8abb3178ffc31d72328334a950a261", id="cloned"),
+        pytest.param("<ul><x>", "8adfdd20c37cc3f17f1874685c257afa5329aa2bde245618a02c673daf3a1a5f", id="after"),
+    ],
+)
+def test_nonadjacent_adoption_keeps_output_and_linear_work(block: str, digest: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda count: partial(parse, _misnested_page(count, block)), (50, 200))
+    assert hashlib.sha256(parse(_misnested_page(200, block)).html.encode()).hexdigest() == digest
+
+
+def test_adoption_holes_leave_later_end_tags_and_content_in_order() -> None:
+    document = parse(f"{_misnested_page(50, '<x><ul>')}{'</z>' * 800}<p>tail</p>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "2e1d0fb01a2036d315aa4ed7d7bc1f8c4406913d7b96493e229696d3c849d720"
+    )
+
+
+def test_adoption_holes_keep_fostered_content_in_order() -> None:
+    prefix = "<g><g><s><table><u><s><z><s><div><em><ul><b><g><s><g><font><z><a><z><b><ul>"
+    document = parse(f"{prefix}{'<z>' * 43}</u></u><p>tail</p>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "a6a946c63b0cee23b32c0d7ad1487d339b93afd986de3e259bb627c879e180d0"
+    )
+    assert document.find_all("p")[-1].text == "tail"
+
+
+def test_form_close_keeps_adoption_holes_in_order() -> None:
+    document = parse(f"<form><b><i><s><u><a>{'<x><ul>' * 10}{'<z>' * 50}</u></form>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "10dbaa7254077c524125c8ddd0ca5d055cb7f15bb3386e16c504d938e3d4046b"
+    )
+
+
+def test_adoption_relinks_above_holes_in_order() -> None:
+    prefix = "<z><g><g><font><z><ul><i><s><y><z><u><em><z><a><address><div><g><y><address>"
+    prefix += "<ul><i><ul><ul><x><g><g><em><s><ul><i><div><i><s><form><svg>"
+    document = parse(f"{prefix}{'<z>' * 28}</font></i></i><p>tail</p>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "e104c9cf84d605cf3d1900736a14b87275cd9d36fd95f4162a552e326ee3d2e6"
+    )
+    assert document.find_all("p")[-1].text == "tail"
+
+
+def test_adoption_hides_named_entries_after_hash_collisions() -> None:
+    document = parse(f"<b>{''.join(f'<x{index}>' for index in range(500))}<address>{'<z>' * 100}</b>")
+    assert hashlib.sha256(document.html.encode()).hexdigest() == (
+        "51ef114e14c0d9d35e70d87a500555f524ddc819ba3fff40b2ea7f29afc3e015"
+    )
 
 
 def test_colgroup_fragment_keeps_whitespace_after_ignored_characters() -> None:

@@ -3809,6 +3809,20 @@ def test_rewrite_follows_the_tree_builder_through_a_long_document(prefix: str) -
     assert _misread(prefix + mixed * 3000) == []
 
 
+_ADOPTION_HOLES: Final[str] = f"{'<div>' * 70}<b><i><s><u><a>{'<x><ul>' * 10}{'<z>' * 20}</a></u>"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(f"{_ADOPTION_HOLES}<svg><p>w", id="paired"),
+        pytest.param(f"<svg><foreignObject>{_ADOPTION_HOLES}{'<p>x</p>' * 40_000}", id="compacted"),
+    ],
+)
+def test_rewrite_follows_the_tree_builder_past_elements_the_adoption_agency_moved(source: str) -> None:
+    assert rewrite(source) == source
+
+
 @pytest.mark.parametrize(
     "prefix",
     [
