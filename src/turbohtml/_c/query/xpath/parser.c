@@ -812,6 +812,34 @@ int xp_step_reads_position(const xp_program *prog, int32_t step_index) {
     return 0;
 }
 
+static const char *const SCALAR_FUNCS_0[] = {"position", "last", "true", "false", NULL};
+static const char *const SCALAR_FUNCS_1[] = {"not", "boolean", "number", "floor", "ceiling", "round", NULL};
+
+/* Whether an expression only computes with numbers, strings and booleans, so evaluating it runs no Python code: no
+   extension function, and no node-set whose comparison builds Python strings. */
+static int scalar_expression(const xp_program *prog, int32_t index, int depth) {
+    const xn *node = &prog->nodes[index];
+    if (depth > XP_OFFSET_DEPTH) {
+        return 0;
+    }
+    switch (node->kind) {
+    case XN_NUM:
+    case XN_LIT:
+        return 1;
+    case XN_NEG:
+        return scalar_expression(prog, node->first, depth + 1);
+    case XN_FUNC:
+        if (node->first < 0) {
+            return func_name_in(node, SCALAR_FUNCS_0);
+        }
+        return prog->nodes[node->first].next < 0 && func_name_in(node, SCALAR_FUNCS_1) &&
+               scalar_expression(prog, node->first, depth + 1);
+    default:
+        return node->kind <= XN_MOD && scalar_expression(prog, node->first, depth + 1) &&
+               scalar_expression(prog, node->second, depth + 1);
+    }
+}
+
 /* Set once, after the descendant collapse has moved predicates between steps, for the evaluator to read. A step reads
    offsets when its positional predicates are offset formulas and sit together, between the ones that test the node
    only: those then filter the shared walks before or after the positions are worked out. */
@@ -827,7 +855,9 @@ static void mark_positional_steps(xp_program *prog) {
         }
         int phase = 0; /* 0 ahead of the positional predicates, 1 among them, 2 past them */
         int offsets = 1;
+        int scalar = 1;
         for (int32_t pred = prog->nodes[index].first; pred >= 0; pred = prog->nodes[pred].next) {
+            scalar = scalar && scalar_expression(prog, prog->nodes[pred].first, 0);
             int positional = prog->nodes[pred].positional;
             if (positional) {
                 offsets = offsets && phase < 2 && offset_formula(prog, prog->nodes[pred].first, 0);
@@ -838,6 +868,7 @@ static void mark_positional_steps(xp_program *prog) {
         }
         prog->nodes[index].positional = (uint8_t)(phase > 0);
         prog->nodes[index].offsets = (uint8_t)(phase > 0 && offsets);
+        prog->nodes[index].scalar = (uint8_t)scalar;
     }
 }
 
