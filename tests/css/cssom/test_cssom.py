@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from bench.operations import INPUTS, Case
 
-from turbohtml import DocumentFragment, Element, Text, parse, parse_xml
+from turbohtml import Comment, DocumentFragment, Element, Text, parse, parse_xml
 from turbohtml.build import E
 from turbohtml.cssom import ComputedStyle, RuleList, StyleDeclaration, StyleRule, StyleSheet, computed_style
 
@@ -1396,6 +1396,39 @@ def test_computed_style_rebuilds_specificity_after_selector_change() -> None:
     assert (before, computed_style(node)["color"]) == ("blue", "red")
 
 
+def test_computed_style_keeps_ancestors_across_text_edits(work_steps: WorkSteps) -> None:
+    def styles(size: int) -> Callable[[], None]:
+        paragraphs = parse(f"<style>div{{color:red}}</style>{'<div>' * size}{'<p>a  b' * size}").select("p")
+
+        def edit() -> None:
+            for paragraph in paragraphs:
+                assert computed_style(paragraph)["color"] == "red"
+                text = paragraph.children[0]
+                assert isinstance(text, Text)
+                text.data = "a b"
+
+        return edit
+
+    work_steps.assert_linear(styles, (80, 320))
+
+
+def test_computed_style_rereads_empty_after_text_change() -> None:
+    paragraph = parse("<style>p{color:red}p:empty{color:blue}</style><p> <!--x-->").select("p")[0]
+    text, comment = paragraph.children
+    assert isinstance(text, Text)
+    assert isinstance(comment, Comment)
+    text.data = "123"
+    assert computed_style(paragraph)["color"] == "red"
+    comment.data = "changed"
+    text.data = " "
+    text.data = ""
+    assert computed_style(paragraph)["color"] == "blue"
+    text.data = " \n"
+    assert computed_style(paragraph)["color"] == "blue"
+    text.data = "123"
+    assert computed_style(paragraph)["color"] == "red"
+
+
 def test_computed_style_rereads_dir_auto_after_text_change() -> None:
     # both rules resolve the paragraph through the div; the answer kept for the first must not outlive the edit
     document: Final[Document] = parse(
@@ -2724,3 +2757,59 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     assert [computed_style(node)["color"] for node in nodes] == [
         "red" if any(node.matches(rule) for rule in rules) else "blue" for node in nodes
     ]
+
+
+def test_computed_style_descendant_rule_reuses_ancestor_results(work_steps: WorkSteps) -> None:
+    def build(combinator: str) -> Callable[[], list[str]]:
+        document = parse(f"<style>{f'x{combinator}p{{color:red}}' * 500}</style>{'<div>' * 100}{'<p></p>' * 300}")
+        return lambda: [computed_style(node)["color"] for node in document.select("p")]
+
+    work_steps.assert_within(build(" "), build(">"), factor=3)
+    assert build(" ")() == ["canvastext"] * 300
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div p", id="type"),
+        pytest.param("#outer p", id="id"),
+        pytest.param(".foo p", id="class"),
+        pytest.param("[data-x] p", id="attribute"),
+    ],
+)
+def test_computed_style_descendant_rule_matches_simple_ancestor(selector: str) -> None:
+    document = parse(f"<style>{selector}{{color:red}}</style><div id=outer class=foo data-x><p></p></div>")
+    paragraph = document.select_one("p")
+    assert isinstance(paragraph, Element)
+    assert computed_style(paragraph)["color"] == "red"
+
+
+def test_computed_style_descendant_rules_share_equal_left_tests() -> None:
+    lefts = [left for index in range(200) for left in (f".c{index}", f"#i{index}", f"x-{index}", f"[data-a{index}]")]
+    rules = "".join(f"{left} p{{color:red}}{left} b{{color:blue}}" for left in lefts)
+    body = "<x-7 class=c3><p></p></x-7><div data-a5><b></b></div><span><p></p><b></b></span>"
+    document = parse(f"<style>{rules}</style>{body}")
+    assert [computed_style(node)["color"] for node in document.select("p, b")] == [
+        "red",
+        "blue",
+        "canvastext",
+        "canvastext",
+    ]
+
+
+def test_computed_style_sibling_has_chain_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], ComputedStyle]:
+        document = parse(f"<style>hr:has(~p~p~p~p~p~b){{color:red}}</style><hr>{'<p></p>' * size}")
+        return partial(computed_style, document.select("hr")[0])
+
+    work_steps.assert_linear(build, (50, 200))
+    assert build(100)()["color"] == "canvastext"
+
+
+def test_computed_style_nested_has_uses_deep_matcher(work_steps: WorkSteps) -> None:
+    def build(levels: int) -> Callable[[], ComputedStyle]:
+        rules = f"{':nth-child(n of ' * levels}p{')' * levels},x:has(~x:has(~x)){{color:red}}"
+        return partial(computed_style, parse(f"<style>{rules}</style><div>{'<p></p>' * 100}</div>").select("p")[-1])
+
+    work_steps.assert_within(build(6), build(4), factor=5)
+    assert build(6)()["color"] == "red"
