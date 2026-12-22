@@ -3111,6 +3111,21 @@ def _long_values_nested(groups: int) -> Document:
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
 
 
+def test_select_one_reports_invalid_selector_after_long_walk() -> None:
+    document = parse("<p>" * 100)
+    assert document.select_one("aside") is None
+    with pytest.raises(SelectorSyntaxError):
+        document.select_one("[")
+
+
+def test_select_one_class_after_indexed_search() -> None:
+    document = parse(f"{'<p></p>' * 100}<b class=target>first</b><b class=target>last</b>")
+    assert len(document.select("b")) == 2
+    match = document.select_one(".target")
+    assert match is not None
+    assert match.text == "first"
+
+
 def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(
         lambda size: partial(Query(parse(f"{'<div>' * 28}{'<p></p>' * size}").select("p")).closest, "div:has(img)"),

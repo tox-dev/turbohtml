@@ -94,7 +94,13 @@ static int selector_use_index(HandleObject *handle, th_node *origin, sel_compile
             compiled->left_atom = selector_left_atom(compiled);
         }
     }
-    return handle_use_index(handle, origin, compiled->subject_atom != UINT16_MAX);
+    if (compiled->subject_atom == UINT16_MAX) {
+        return 0;
+    }
+    if (handle->index_built) {
+        return 1;
+    }
+    return handle_build_index(handle) == 0;
 }
 
 static Py_ssize_t indexed_candidates_end(const HandleObject *handle, const sel_compiled *compiled) {
@@ -215,7 +221,7 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
                    &memo.table,
                    positions,
                    &memo.table};
-    if (selector_use_index(handle_obj, origin, compiled)) {
+    if ((limit == 0 || handle_obj->index_built) && selector_use_index(handle_obj, origin, compiled)) {
         Py_ssize_t end = indexed_candidates_end(handle_obj, compiled);
         for (Py_ssize_t pos = handle_obj->index_offsets[compiled->subject_atom]; pos < end; pos++) {
             th_node *node = handle_obj->index_nodes[pos];
@@ -229,7 +235,10 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
             }
         }
     } else {
+        Py_ssize_t walked = 0;
         for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+            TH_WORK_STEP();
+            walked++;
             if (node->type != TH_NODE_ELEMENT) {
                 continue;
             }
@@ -243,6 +252,7 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
                 break;
             }
         }
+        handle_note_walk(handle_obj, origin, walked);
     }
     if (memo.table.slots != NULL) {
         sel_memo_free(&memo.table);
@@ -280,7 +290,7 @@ retry:;
         compiled = sel_deep_enter(compiled, &deep);
         const sel_simple *single = sel_single_simple(compiled);
         if (single != NULL && single->kind == 'e' && single->tag_atom != TH_TAG_UNKNOWN &&
-            !th_tree_is_xml(compiled->tree) && handle_use_index(handle_obj, origin, 1)) {
+            !th_tree_is_xml(compiled->tree) && handle_obj->index_built && handle_index_usable(handle_obj, origin)) {
             Py_SETREF(out, node_wrap_indexed(state, handle, single->tag_atom, limit > 0 ? limit : -1));
             error = out == NULL;
         } else {
@@ -310,7 +320,7 @@ retry:;
    MemoryError when the build fails, where the query itself would fall back to a walk. A
    failure branch inside select_limited lowered GCC's estimated loop frequency enough that
    LTO stopped inlining the matcher, costing select 3,000 instructions a call. */
-static int index_prebuild(PyObject *self, PyObject *arg) {
+static int index_prebuild(PyObject *self, PyObject *arg, int limited) {
     if (!PyUnicode_Check(arg)) {
         return 0; /* the query raises the TypeError */
     }
@@ -319,7 +329,7 @@ static int index_prebuild(PyObject *self, PyObject *arg) {
     Py_BEGIN_CRITICAL_SECTION(handle);
     HandleObject *handle_obj = (HandleObject *)handle;
     th_node *origin = ((NodeObject *)self)->node;
-    if (!handle_obj->index_built && handle_index_usable(handle_obj, origin)) {
+    if ((!limited || handle_obj->index_wanted) && !handle_obj->index_built && handle_index_usable(handle_obj, origin)) {
         sel_compiled *compiled = cached_compile(state_of(self)->selector_error, handle_obj, arg);
         /* GCOVR_EXCL_BR_START: an eligible query reads the index unless its build failed to allocate */
         if (compiled == NULL) {
@@ -337,7 +347,7 @@ static int index_prebuild(PyObject *self, PyObject *arg) {
 
 TH_NODE_API(, PyObject *, node_select, (PyObject * self, PyObject *arg), (self, arg), (PyObject * self, PyObject *arg),
             (NodeObject *)self, arg != NULL && is_node(arg, state_of(self)) ? (NodeObject *)arg : NULL) {
-    if (index_prebuild(self, arg) < 0) {
+    if (index_prebuild(self, arg, 0) < 0) {
         return NULL;
     }
     return select_limited(self, arg, 0);
@@ -359,8 +369,8 @@ TH_NODE_API(, PyObject *, turbohtml_select_limited, (PyObject * module, PyObject
         return NULL;
     }
     /* Matcher validated the selector on construction, so only an allocation fails here */
-    if (index_prebuild(node, selector) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return NULL;                          /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (index_prebuild(node, selector, limit > 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;                                     /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     return select_limited(node, selector, limit > 0 ? limit : 0);
 }
@@ -960,7 +970,7 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
 TH_NODE_API(, PyObject *, node_select_one, (PyObject * self, PyObject *arg), (self, arg),
             (PyObject * self, PyObject *arg), (NodeObject *)self,
             arg != NULL && is_node(arg, state_of(self)) ? (NodeObject *)arg : NULL) {
-    if (index_prebuild(self, arg) < 0 || check_selector_arg(arg) < 0) {
+    if (index_prebuild(self, arg, 1) < 0 || check_selector_arg(arg) < 0) {
         return NULL;
     }
 retry:;
@@ -994,7 +1004,7 @@ retry:;
                        &memo.table,
                        &position_memo,
                        &memo.table};
-        if (selector_use_index(handle_obj, origin, compiled)) {
+        if (handle_obj->index_built && selector_use_index(handle_obj, origin, compiled)) {
             Py_ssize_t end = indexed_candidates_end(handle_obj, compiled);
             for (Py_ssize_t pos = handle_obj->index_offsets[compiled->subject_atom]; pos < end; pos++) {
                 th_node *node = handle_obj->index_nodes[pos];
@@ -1004,7 +1014,10 @@ retry:;
                 }
             }
         } else {
+            Py_ssize_t walked = 0;
             for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+                TH_WORK_STEP();
+                walked++;
                 if (node->type != TH_NODE_ELEMENT) {
                     continue;
                 }
@@ -1013,6 +1026,7 @@ retry:;
                     break;
                 }
             }
+            handle_note_walk(handle_obj, origin, walked);
         }
         if (sel_deep_leave(&deep)) {
             PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");

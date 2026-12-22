@@ -1952,6 +1952,7 @@ static void drop_index(HandleObject *handle) {
         handle->index_nodes = NULL;
     }
     handle->index_built = 0;
+    handle->index_wanted = 0;
     if (handle->md_ordinals != NULL) {
         th_markdown_ordinals_free(handle->md_ordinals);
         handle->md_ordinals = NULL;
