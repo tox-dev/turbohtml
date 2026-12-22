@@ -2040,7 +2040,7 @@ _AFTER_TEXT: Final[str] = "<p>x <u>a</u>{}</p>"
             "<p>x <u>a</u>\n onerror=alert(1)&gt;</p>",
             "<img\nsrc=x",
             "",
-            "x \\<img\nsrc=xonerror=alert(1)>",
+            "x \\<img\nsrc=x onerror=alert(1)>",
             id="next-line",
         ),
         pytest.param(_AFTER_TEXT.format("a&gt;"), "</", "", "x \\</a>", id="closing-tag"),
