@@ -165,8 +165,8 @@ struct th_node {
     uint8_t xml_name_class : 2;
     uint8_t path_types_valid : 1;
     uint8_t path_children_valid : 1;
-    /* Valid while attr_values_shared: the seq of the element whose values the sharing started from, the same for
-       every element sharing them, so the selector memo hashes a shared value alike from each (th_node_values_seq). */
+    /* The origin seq for shared attribute values or an attribute-less parser clone, so checks can identify copies of
+       one authored element. th_node_values_seq reads it only for shared attribute values. */
     uint32_t values_seq;
     th_node *parent;
     th_node *first_child;
