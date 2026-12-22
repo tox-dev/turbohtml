@@ -1,1 +1,0 @@
-``find()`` and ``iterfind()`` now stop after the requested matches for simple child and descendant paths.

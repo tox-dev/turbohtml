@@ -470,3 +470,23 @@ def test_find_handles_relative_steps_and_namespaces() -> None:
 def test_find_rejects_non_string_paths() -> None:
     with pytest.raises(TypeError, match="XPath expression must be a str"):
         fromstring("<div/>").find(cast("str", 1))
+
+
+@pytest.mark.parametrize(
+    ("path", "count"),
+    [
+        pytest.param(".//foreignObject", 1, id="svg-case"),
+        pytest.param(".//foreignobject", 0, id="lowercase"),
+        pytest.param(".//clipPath", 1, id="other-svg-case"),
+    ],
+)
+def test_iterfind_matches_findall_for_mixed_case_svg_names(path: str, count: int) -> None:
+    root = fromstring("<div><svg><foreignObject/><clipPath/></svg></div>")
+    items = root.findall(path)
+    assert len(items) == count
+    assert list(root.iterfind(path)) == items
+
+
+def test_find_matches_mixed_case_svg_descendant() -> None:
+    root = fromstring("<div><svg><foreignObject/></svg></div>")
+    assert root.find(".//foreignObject") is root.findall(".//foreignObject")[0]
