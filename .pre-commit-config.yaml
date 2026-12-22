@@ -27,12 +27,12 @@ repos:
       - id: codespell
         priority: 8
   - repo: https://github.com/tox-dev/tox-toml-fmt
-    rev: "309179ea5af45df5b10b359efebc350cc0d944bb" # frozen: v1.12.4
+    rev: "dedd7ec83c178bde8b924b12403650aa30384880" # frozen: v1.13.1
     hooks:
       - id: tox-toml-fmt
         priority: 3
   - repo: https://github.com/tox-dev/pyproject-fmt
-    rev: "6047d757bd7d8cf96bb6abdad75b15edd93f489b" # frozen: v2.31.4
+    rev: "33b740b07329c1bfffaa2831e225b894eb61dccd" # frozen: v2.31.6
     hooks:
       - id: pyproject-fmt
         priority: 3
@@ -44,7 +44,7 @@ repos:
         files: ^src/turbohtml/.*\.(c|h)$
         exclude: ^src/turbohtml/_c/(data/(html_entities|entity_names|tld_table|psl_table|idna_table|normalize_table|encoding_tables|phone_table)|encoding/detect_data)\.h$ # generated tables
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: "9026c9127e153371d7a78dfcb0c45ae2046a3d10" # frozen: v0.17.6
+    rev: "38633d9dcfcefeec97cfd6ca7d3466f08dd696d4" # frozen: v0.17.7
     hooks:
       - id: ruff-check
         priority: 5
@@ -58,12 +58,12 @@ repos:
         files: ^src/turbohtml/.*\.py$
         exclude: ^src/turbohtml/(__init__\.py|_internal/(__init__|_minify|_render)\.py)$ # eager imports register C types
   - repo: https://github.com/gaborbernat/simplint-pre-commit
-    rev: "6029b8bf79137b9b745060824ecb1ca538b86337" # frozen: v0.15.0
+    rev: "0f64858a9561c2e5df847d84ba3a5c52703ee093" # frozen: v0.15.1
     hooks:
       - id: simplint
         priority: 6
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: "9026c9127e153371d7a78dfcb0c45ae2046a3d10" # frozen: v0.17.6
+    rev: "38633d9dcfcefeec97cfd6ca7d3466f08dd696d4" # frozen: v0.17.7
     hooks:
       - id: ruff-format
         priority: 7
@@ -120,7 +120,7 @@ repos:
         types_or: [rst]
         files: ^docs/.*\.rst$
   - repo: https://github.com/sphinx-contrib/sphinx-lint
-    rev: "c883505f64b59c3c5c9375191e4ad9f98e727ccd" # frozen: v1.0.2
+    rev: "753f5c6d22c5a06d55494a3b1388f9af88258502" # frozen: v1.1.0
     hooks:
       - id: sphinx-lint
         priority: 8
