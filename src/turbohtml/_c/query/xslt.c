@@ -1651,20 +1651,27 @@ static void scope_link(engine *eng, Py_ssize_t index) {
     eng->scope_heads[slot] = index + 1;
 }
 
-/* Each binding owns its value; the output tree owns its result tree fragment. */
-static int scope_push(engine *eng, const Py_UCS4 *name, Py_ssize_t name_len, xp_result value, th_node *rtf) {
+/* A binding owns its fragment tree unless a passed parameter retains it. */
+static int scope_push(engine *eng, const Py_UCS4 *name, Py_ssize_t name_len, xp_result value, th_node *rtf,
+                      th_tree *rtf_tree, th_tree *owned_tree) {
     if (eng->scope_len == eng->scope_cap) {
         Py_ssize_t cap = eng->scope_cap == 0 ? TH_INITIAL_CAPACITY(8) : eng->scope_cap * 2;
         xp_binding *grown = PyMem_Realloc(eng->scope, (size_t)cap * sizeof(xp_binding));
-        if (grown == NULL) {        /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
-            xp_result_free(&value); /* GCOVR_EXCL_LINE */
-            return -1;              /* GCOVR_EXCL_LINE */
+        if (grown == NULL) {              /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
+            xp_result_free(&value);       /* GCOVR_EXCL_LINE */
+            if (owned_tree != NULL) {     /* GCOVR_EXCL_LINE */
+                th_tree_free(owned_tree); /* GCOVR_EXCL_LINE */
+            } /* GCOVR_EXCL_LINE */
+            return -1; /* GCOVR_EXCL_LINE */
         }
         eng->scope = grown;
         Py_ssize_t *heads = PyMem_Calloc((size_t)cap, sizeof(*heads));
-        if (heads == NULL) {        /* GCOVR_EXCL_BR_LINE: allocation failure */
-            xp_result_free(&value); /* GCOVR_EXCL_LINE */
-            return -1;              /* GCOVR_EXCL_LINE */
+        if (heads == NULL) {              /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_result_free(&value);       /* GCOVR_EXCL_LINE */
+            if (owned_tree != NULL) {     /* GCOVR_EXCL_LINE */
+                th_tree_free(owned_tree); /* GCOVR_EXCL_LINE */
+            } /* GCOVR_EXCL_LINE */
+            return -1; /* GCOVR_EXCL_LINE */
         }
         PyMem_Free(eng->scope_heads);
         eng->scope_heads = heads;
@@ -1678,6 +1685,8 @@ static int scope_push(engine *eng, const Py_UCS4 *name, Py_ssize_t name_len, xp_
     binding->name_len = name_len;
     binding->value = value;
     binding->rtf = rtf;
+    binding->rtf_tree = rtf_tree;
+    binding->owned_tree = owned_tree;
     scope_link(eng, eng->scope_len - 1);
     return 0;
 }
@@ -1688,6 +1697,9 @@ static void scope_drop(engine *eng, Py_ssize_t mark) {
         size_t slot = str_slot_hash(binding->name, binding->name_len) & ((size_t)eng->scope_cap - 1);
         eng->scope_heads[slot] = binding->previous;
         xp_result_free(&binding->value);
+        if (binding->owned_tree != NULL) {
+            th_tree_free(binding->owned_tree);
+        }
     }
 }
 
@@ -3238,7 +3250,7 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
         const xp_binding *binding = xp_binding_find(&vars, var->str, var->str_len);
         if (binding != NULL && binding->rtf != NULL) {
             for (th_node *child = binding->rtf->first_child; child != NULL; child = child->next_sibling) {
-                th_node *copy = th_tree_copy_node(eng->out_tree, eng->out_tree, child);
+                th_node *copy = th_tree_copy_node(eng->out_tree, binding->rtf_tree, child);
                 if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
@@ -6442,10 +6454,11 @@ XSLT_FORCEINLINE static int eval_select(engine *eng, const Py_UCS4 *select, Py_s
     return 0;
 }
 
-/* Compute a variable/param binding value from its select attribute or body. On an
-   RTF body, *out_rtf receives the fragment node (else NULL). */
-static int compute_binding(engine *eng, th_node *declaration, xp_result *out_value, th_node **out_rtf) {
+/* Compute a variable/param binding value from its select attribute or body. */
+static int compute_binding(engine *eng, th_node *declaration, xp_result *out_value, th_node **out_rtf,
+                           th_tree **out_rtf_tree) {
     *out_rtf = NULL;
+    *out_rtf_tree = NULL;
     Py_ssize_t select_len = 0;
     const Py_UCS4 *select = attr_lookup(eng->sheet_tree, declaration, "select", 6, &select_len);
     if (select != NULL) {
@@ -6455,20 +6468,46 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
         result_string(out_value, NULL, 0);
         return 0;
     }
-    th_node *fragment = th_tree_make_fragment(eng->out_tree);
-    if (fragment == NULL) {                /* GCOVR_EXCL_BR_LINE: alloc */
+    th_tree *fragment_tree = th_tree_new_small();
+    if (fragment_tree == NULL) {           /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
-    if (instantiate_under(eng, declaration, fragment, 0, NULL) < 0) {
+    th_node *fragment = th_tree_make_fragment(fragment_tree);
+    if (fragment == NULL) {                /* GCOVR_EXCL_BR_LINE: alloc */
+        th_tree_free(fragment_tree);       /* GCOVR_EXCL_LINE */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    th_tree *output_tree = eng->out_tree;
+    xslt_out_binding *output_bindings = eng->out_bindings;
+    size_t output_bindings_cap = eng->out_bindings_cap;
+    size_t output_bindings_len = eng->out_bindings_len;
+    th_node_map output_bindings_seen = eng->out_bindings_seen;
+    eng->out_tree = fragment_tree;
+    eng->out_bindings = NULL;
+    eng->out_bindings_cap = 0;
+    eng->out_bindings_len = 0;
+    eng->out_bindings_seen = (th_node_map){0};
+    int instantiated = instantiate_under(eng, declaration, fragment, 0, NULL);
+    PyMem_Free(eng->out_bindings);
+    PyMem_Free(eng->out_bindings_seen.entries);
+    eng->out_tree = output_tree;
+    eng->out_bindings = output_bindings;
+    eng->out_bindings_cap = output_bindings_cap;
+    eng->out_bindings_len = output_bindings_len;
+    eng->out_bindings_seen = output_bindings_seen;
+    if (instantiated < 0) {
+        th_tree_free(fragment_tree);
         return -1;
     }
     Py_ssize_t text_len = 0;
-    Py_UCS4 *text = th_node_text(eng->out_tree, fragment, &text_len);
+    Py_UCS4 *text = th_node_text(fragment_tree, fragment, &text_len);
     if (text == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+        th_tree_free(fragment_tree);       /* GCOVR_EXCL_LINE */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     result_string(out_value, text, text_len);
     *out_rtf = fragment;
+    *out_rtf_tree = fragment_tree;
     return 0;
 }
 
@@ -6479,10 +6518,20 @@ typedef struct {
     Py_ssize_t name_len;
     xp_result value;
     th_node *rtf;
+    th_tree *rtf_tree;
 } param_pass;
 
+static void param_passes_drop(param_pass *passes, int count) {
+    for (int index = 0; index < count; index++) {
+        xp_result_free(&passes[index].value);
+        if (passes[index].rtf_tree != NULL) {
+            th_tree_free(passes[index].rtf_tree);
+        }
+    }
+}
+
 /* Evaluate the xsl:with-param children of an instruction. Returns the count or -1;
-   fills passes (up to `max`). The caller frees each value. */
+   fills passes (up to `max`). The caller frees each pass. */
 static int collect_params(engine *eng, th_node *instruction, param_pass *passes, int max) {
     int count = 0;
     for (th_node *child = instruction->first_child; child != NULL; child = child->next_sibling) {
@@ -6492,31 +6541,27 @@ static int collect_params(engine *eng, th_node *instruction, param_pass *passes,
         Py_ssize_t name_len = 0;
         const Py_UCS4 *name = attr_lookup(eng->sheet_tree, child, "name", 4, &name_len);
         if (name == NULL) {
-            for (int index = 0; index < count; index++) {
-                xp_result_free(&passes[index].value);
-            }
+            param_passes_drop(passes, count);
             fail(eng, "xsl:with-param requires a name attribute");
             return -1;
         }
         if (count >= max) {
-            for (int index = 0; index < count; index++) {
-                xp_result_free(&passes[index].value);
-            }
+            param_passes_drop(passes, count);
             fail(eng, "xslt: too many parameters");
             return -1;
         }
         xp_result value;
         th_node *rtf;
-        if (compute_binding(eng, child, &value, &rtf) < 0) {
-            for (int index = 0; index < count; index++) {
-                xp_result_free(&passes[index].value);
-            }
+        th_tree *rtf_tree;
+        if (compute_binding(eng, child, &value, &rtf, &rtf_tree) < 0) {
+            param_passes_drop(passes, count);
             return -1;
         }
         passes[count].name = name;
         passes[count].name_len = name_len;
         passes[count].value = value;
         passes[count].rtf = rtf;
+        passes[count].rtf_tree = rtf_tree;
         count++;
     }
     return count;
@@ -6548,8 +6593,9 @@ static int bind_params(engine *eng, th_node *template_body, param_pass *passes, 
                 if (copy_result_value(&passes[index].value, &copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory");                    /* GCOVR_EXCL_LINE */
                 }
-                if (scope_push(eng, name, name_len, copy, passes[index].rtf) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    return fail(eng, "out of memory");                              /* GCOVR_EXCL_LINE */
+                int status = scope_push(eng, name, name_len, copy, passes[index].rtf, passes[index].rtf_tree, NULL);
+                if (status < 0) {                      /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
                 matched = 1;
                 break;
@@ -6558,11 +6604,12 @@ static int bind_params(engine *eng, th_node *template_body, param_pass *passes, 
         if (!matched) {
             xp_result value;
             th_node *rtf;
-            if (compute_binding(eng, child, &value, &rtf) < 0) {
+            th_tree *rtf_tree;
+            if (compute_binding(eng, child, &value, &rtf, &rtf_tree) < 0) {
                 return -1;
             }
-            if (scope_push(eng, name, name_len, value, rtf) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                return fail(eng, "out of memory");                 /* GCOVR_EXCL_LINE */
+            if (scope_push(eng, name, name_len, value, rtf, rtf_tree, rtf_tree) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                return fail(eng, "out of memory");                                     /* GCOVR_EXCL_LINE */
             }
         }
     }
@@ -6637,9 +6684,7 @@ static int do_call_template(engine *eng, th_node *instruction, th_node *out_pare
         rc = instantiate_body(eng, target->body, out_parent);
     }
     scope_drop(eng, mark);
-    for (int index = 0; index < npasses; index++) {
-        xp_result_free(&passes[index].value);
-    }
+    param_passes_drop(passes, npasses);
     PyMem_Free(passes);
     return rc;
 }
@@ -6830,9 +6875,7 @@ static int apply_templates(engine *eng, th_node *instruction, th_node *out_paren
         rc = apply_to_item(eng, value.nodes.items[index], index + 1, value.nodes.len, mode, mode_len, passes, npasses,
                            out_parent);
     }
-    for (int index = 0; index < npasses; index++) {
-        xp_result_free(&passes[index].value);
-    }
+    param_passes_drop(passes, npasses);
     PyMem_Free(passes);
     xp_result_free(&value);
     return rc;
@@ -7491,11 +7534,12 @@ static int instantiate_classified(engine *eng, th_node *node, th_node *out_paren
         }
         xp_result value;
         th_node *rtf;
-        if (compute_binding(eng, node, &value, &rtf) < 0) {
+        th_tree *rtf_tree;
+        if (compute_binding(eng, node, &value, &rtf, &rtf_tree) < 0) {
             return -1;
         }
-        if (scope_push(eng, name, name_len, value, rtf) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return fail(eng, "out of memory");                 /* GCOVR_EXCL_LINE */
+        if (scope_push(eng, name, name_len, value, rtf, rtf_tree, rtf_tree) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory");                                     /* GCOVR_EXCL_LINE */
         }
         return 0;
     }
@@ -8720,23 +8764,26 @@ static int bind_globals(engine *eng, PyObject *params) {
                 if (status < 0) {
                     return fail_py(eng);
                 }
-                if (scope_push(eng, global->name, global->name_len, value, NULL) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    return fail(eng, "out of memory");                                  /* GCOVR_EXCL_LINE */
+                status = scope_push(eng, global->name, global->name_len, value, NULL, NULL, NULL);
+                if (status < 0) {                      /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
                 continue;
             }
         }
         xp_result value;
         th_node *rtf;
+        th_tree *rtf_tree;
         th_node *saved = eng->cur_node;
         eng->cur_node = eng->src_root;
-        int rc = compute_binding(eng, global->node, &value, &rtf);
+        int rc = compute_binding(eng, global->node, &value, &rtf, &rtf_tree);
         eng->cur_node = saved;
         if (rc < 0) {
             return -1;
         }
-        if (scope_push(eng, global->name, global->name_len, value, rtf) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return fail(eng, "out of memory");                                 /* GCOVR_EXCL_LINE */
+        rc = scope_push(eng, global->name, global->name_len, value, rtf, rtf_tree, rtf_tree);
+        if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
     }
     return 0;

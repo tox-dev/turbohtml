@@ -295,6 +295,85 @@ def _collapse(text: str) -> str:
     return _COLLAPSE_PATTERN.sub("><", text.strip())
 
 
+def test_content_bound_variable_releases_fragments() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    source = parse_xml(f"<doc>{'<s>' * 500}{'x' * 8000}{'</s>' * 500}<p>target</p></doc>")
+
+    def measure(binding: str) -> tuple[int, str]:
+        body = (
+            f'<xsl:template match="/"><xsl:for-each select="//*">{binding}'
+            '<xsl:if test="contains($text, \'target\')"><xsl:value-of select="name()"/>;</xsl:if>'
+            "</xsl:for-each></xsl:template>"
+        )
+        compiled = Transform(_sheet(body))
+        gc.collect()
+        tracing.start()
+        try:
+            result = compiled(source)
+            peak = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+        return peak, result
+
+    selected_peak, selected = measure('<xsl:variable name="text" select="normalize-space(.)"/>')
+    content_peak, content = measure(
+        '<xsl:variable name="text"><xsl:value-of select="normalize-space(.)"/></xsl:variable>'
+    )
+    assert selected == content == "doc;p;"
+    assert content_peak < selected_peak * 3
+
+
+def test_content_bound_variable_copies_fragment_in_loop() -> None:
+    body = (
+        '<xsl:template match="/"><out><xsl:for-each select="//i">'
+        '<xsl:variable name="piece"><x><xsl:value-of select="."/></x></xsl:variable>'
+        '<xsl:copy-of select="$piece"/></xsl:for-each></out></xsl:template>'
+    )
+    assert _collapse(_run("<r><i>1</i><i>2</i></r>", body, method="xml")) == "<out><x>1</x><x>2</x></out>"
+
+
+def test_content_bound_variable_keeps_namespace_attributes_after_scope_drop() -> None:
+    attributes = " ".join(f'a{index}="v"' for index in range(40))
+    body = (
+        '<xsl:template match="/"><out><xsl:for-each select="//i">'
+        f'<xsl:variable name="v"><e {attributes}>'
+        '<xsl:attribute name="p:x" namespace="urn:x">1</xsl:attribute>'
+        '<xsl:attribute name="q:y" namespace="urn:x">2</xsl:attribute>'
+        '<xsl:attribute name="r:z" namespace="urn:y">3</xsl:attribute>'
+        '</e></xsl:variable><xsl:copy-of select="$v"/></xsl:for-each></out></xsl:template>'
+    )
+    elements = parse_xml(_run(f"<r>{'<i/>' * 50}</r>", body, method="xml")).select("e")
+    assert len(elements) == 50
+    for element in elements:
+        element_attributes = dict(element.attrs.items())
+        assert len([name for name in element_attributes if name.startswith("a")]) == 40
+        assert any(name.endswith(":x") and value == "1" for name, value in element_attributes.items())
+        assert any(name.endswith(":y") and value == "2" for name, value in element_attributes.items())
+        assert any(name.endswith(":z") and value == "3" for name, value in element_attributes.items())
+
+
+@pytest.mark.parametrize(
+    ("passed", "expected"),
+    [
+        pytest.param("", "<out><x>default</x><x>default</x></out>", id="default"),
+        pytest.param(
+            '<xsl:with-param name="piece"><x><xsl:value-of select="."/></x></xsl:with-param>',
+            "<out><x>1</x><x>2</x></out>",
+            id="passed",
+        ),
+    ],
+)
+def test_content_bound_parameter_copies_fragment_in_loop(passed: str, expected: str) -> None:
+    body = (
+        '<xsl:template match="/"><out><xsl:for-each select="//i">'
+        f'<xsl:call-template name="item">{passed}</xsl:call-template>'
+        "</xsl:for-each></out></xsl:template>"
+        '<xsl:template name="item"><xsl:param name="piece"><x>default</x></xsl:param>'
+        '<xsl:copy-of select="$piece"/></xsl:template>'
+    )
+    assert _collapse(_run("<r><i>1</i><i>2</i></r>", body, method="xml")) == expected
+
+
 def test_transform_variable_scope_recovers_after_error() -> None:
     declarations: Final[str] = "".join(f'<xsl:variable name="v{index}" select="{index}"/>' for index in range(20))
     transform: Final[Transform] = Transform(
