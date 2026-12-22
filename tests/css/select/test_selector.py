@@ -2368,6 +2368,11 @@ def test_nth_positions_restart_for_each_parent(selector: str, expected: list[str
     assert [element.text for element in document.select(selector)] == expected
 
 
+def test_nth_of_scope_reuses_positions_within_one_query() -> None:
+    document = parse("<ul><li>a</li><li>b</li><li>c</li><li>d</li><li>e</li></ul>")
+    assert [element.text for element in document.select("li:nth-child(2n of :is(li,:scope))")] == ["b", "d"]
+
+
 @pytest.mark.parametrize(
     ("selector", "expected"),
     [
