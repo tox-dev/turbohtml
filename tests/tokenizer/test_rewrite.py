@@ -4207,6 +4207,11 @@ def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
     assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
 
 
+def test_svg_annotation_xml_keeps_math_in_svg() -> None:
+    source = "<svg><annotation-xml><math><desc><noscript><img></noscript>"
+    assert rewrite(source, elements=[("noscript", _unwrap)]) == "<svg><annotation-xml><math><desc>&lt;img&gt;"
+
+
 @pytest.mark.parametrize(
     "tail",
     [
