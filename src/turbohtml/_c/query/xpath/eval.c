@@ -2421,6 +2421,7 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
     if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr_record = xp_item_attribute(tree, item);
         *len = attr_record->value == NULL ? 0 : attr_record->value_len;
+        TH_WORK_STEPS_ADD(*len);
         return ucs4_dup(attr_record->value, *len);
     }
     if (item.node->type == TH_NODE_TEXT || item.node->type == TH_NODE_COMMENT) {
