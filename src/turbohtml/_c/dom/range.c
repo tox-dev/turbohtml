@@ -115,9 +115,13 @@ static Py_ssize_t sibling_index(HandleObject *handle, th_node *node) {
     return cursor_index(handle->sibling_cursors, &handle->sibling_cursor_next, node, 0);
 }
 
-/* The child of parent at index, or NULL past the last child, walked from the first child or from the nearest child
-   the cursors hold for parent. */
-static th_node *child_at(HandleObject *handle, th_node *parent, Py_ssize_t index) {
+/* The child of parent at index, or NULL past the last child, walked from whichever of the first child, the last child
+   and the children the cursors hold for parent is nearest. */
+th_node *th_child_at(HandleObject *handle, th_node *parent, Py_ssize_t index) {
+    Py_ssize_t last = (Py_ssize_t)parent->child_count - 1;
+    if (index > last) {
+        return NULL;
+    }
     if (index == 0) {
         return parent->first_child;
     }
@@ -134,7 +138,13 @@ static th_node *child_at(HandleObject *handle, th_node *parent, Py_ssize_t index
     }
     th_node *child = nearest == NULL ? parent->first_child : nearest->child;
     Py_ssize_t at = nearest == NULL ? 0 : nearest->index;
-    for (; child != NULL && at < index; at++) {
+    if (last - index < distance) {
+        nearest = NULL;
+        distance = last - index;
+        child = parent->last_child;
+        at = last;
+    }
+    for (; at < index; at++) {
         TH_WORK_STEP();
         child = child->next_sibling;
     }
@@ -142,7 +152,7 @@ static th_node *child_at(HandleObject *handle, th_node *parent, Py_ssize_t index
         TH_WORK_STEP();
         child = child->prev_sibling;
     }
-    if (child != NULL && (nearest == NULL || distance > 0)) {
+    if (distance > 0) {
         cursor_store(handle, nearest, parent, child, index);
     }
     return child;
@@ -349,7 +359,7 @@ static void adopt_fragment_children(HandleObject *handle, th_node *parent, th_no
 static th_node **collect_contained(HandleObject *handle, th_node *common, th_node *first, Py_ssize_t start_offset,
                                    th_node *last, Py_ssize_t end_offset, Py_ssize_t *out_count, int *error) {
     *error = 0;
-    th_node *run = first == NULL ? child_at(handle, common, start_offset) : first->next_sibling;
+    th_node *run = first == NULL ? th_child_at(handle, common, start_offset) : first->next_sibling;
     Py_ssize_t limit = PY_SSIZE_T_MAX;
     if (last == NULL) {
         limit = end_offset - (first == NULL ? start_offset : sibling_index(handle, first) + 1);
@@ -865,8 +875,9 @@ static int validate_boundary(PyObject *handle, th_node *node, Py_ssize_t offset)
         PyErr_SetString(PyExc_ValueError, "a boundary point cannot be inside a doctype");
         return -1;
     }
-    if (offset < 0 || (is_char_data(node) ? offset > node->text_len
-                                          : offset > 0 && child_at((HandleObject *)handle, node, offset - 1) == NULL)) {
+    if (offset < 0 ||
+        (is_char_data(node) ? offset > node->text_len
+                            : offset > 0 && th_child_at((HandleObject *)handle, node, offset - 1) == NULL)) {
         PyErr_SetString(PyExc_IndexError, "offset is out of range for the node");
         return -1;
     }
@@ -1425,7 +1436,7 @@ static th_node *insert_at_start(RangeObject *range, PyObject **node_ref) {
     Py_ssize_t start_offset = range->start_offset;
     HandleObject *handle = (HandleObject *)range->start_handle;
     th_node *incoming = ((NodeObject *)node_obj)->node;
-    th_node *reference = start_text_like ? start_node : child_at(handle, start_node, start_offset);
+    th_node *reference = start_text_like ? start_node : th_child_at(handle, start_node, start_offset);
     th_node *parent = reference == NULL ? start_node : reference->parent;
     /* a Text start is split and the node goes after its head, which is before the head's current next sibling */
     if (reject_insert(parent, incoming, start_text_like ? start_node->next_sibling : reference) < 0) {

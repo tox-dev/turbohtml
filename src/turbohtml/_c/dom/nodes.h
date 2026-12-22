@@ -1006,6 +1006,7 @@ int import_foreign_node(PyObject *dest_handle, PyObject **slot);
 /* Prepare child_obj to become a child of dest_parent in anchor's tree, returning the th_node to link: a node of the
    same tree moves in place and one of another tree is imported. NULL with a TypeError on a non-node or a Document.
    Defined in element.c; document.c reuses it to link a rebuilt pickle child. */
+th_node *th_child_at(HandleObject *handle, th_node *parent, Py_ssize_t index);
 th_node *adopt_child(NodeObject *anchor, th_node *dest_parent, PyObject *child_obj);
 
 /* Append child (a node, or a DocumentFragment whose children move in) as the last child of self: append() on an

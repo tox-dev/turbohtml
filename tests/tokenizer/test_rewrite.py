@@ -4116,9 +4116,10 @@ def test_stray_end_tags_under_open_elements_scan_in_linear_time(work_steps: Work
     )
 
 
-def test_stray_end_tags_under_open_foreign_elements_scan_in_linear_time(work_steps: WorkSteps) -> None:
+@pytest.mark.parametrize("tag", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_stray_end_tags_under_open_foreign_elements_scan_in_linear_time(work_steps: WorkSteps, tag: str) -> None:
     work_steps.assert_linear(
-        lambda count: partial(rewrite, f"<svg>{'<x-open>' * count}{'</x-stray>' * count}", elements=[("p", _mark)]),
+        lambda count: partial(rewrite, f"<{tag}>{'<x-open>' * count}{'</x-stray>' * count}", elements=[("p", _mark)]),
         (500, 4000),
     )
 
