@@ -3479,7 +3479,8 @@ def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -
     tables = f"<table>{row * 10}</table>" * 300
     deep = parse("<div>" * 450 + tables)
     flat = parse("<br/>" * 450 + tables)
-    expression = "//tr[@class = (//tr)[1]/@class]"
+    # the union with the context node makes each <tr> sort the 3,000 rows again, where (//tr)[1] alone is computed once
+    expression = "//tr[@class = (//tr | .)[1]/@class]"
     assert len(node_list(deep.xpath(expression))) == len(node_list(flat.xpath(expression))) == 3000
     work_steps.assert_within(partial(deep.xpath, expression), partial(flat.xpath, expression), factor=3)
 
@@ -5493,23 +5494,147 @@ def test_predicates_that_meet_each_node_once_keep_no_verdicts(expression: str, p
     assert peak_bytes(script, (expression,)) < 64 * 4000
 
 
-def test_nested_positional_predicates_reach_operation_limit() -> None:
+def test_nested_positional_predicates_answer_in_linear_steps(work_steps: WorkSteps) -> None:
     expression = f"//p{'[../p' * 8}[position()=0]{']' * 8}"
-    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
-        parse("<p>" * 20).xpath(expression)
+    assert parse("<p>" * 20).xpath(expression) == []
+    work_steps.assert_linear(lambda size: partial(parse("<p>" * size).xpath, expression), (500, 2000))
 
 
 @pytest.mark.parametrize(
     "expression",
     [
-        "//p[../p[count(/html/body/text()) = position()]]",
-        "//p[../p[count(../text()) = position()]]",
+        "//p[f()][../p[../p[count(/html/body/text()) = position()]]]",
+        "//p[f()][../p[../p[count(../text()) = position()]]]",
     ],
 )
 def test_nodes_a_step_tests_count_toward_operation_limit(expression: str) -> None:
-    # each of the million contexts tests the thousand children of <body> and selects none of them
+    # once the extension has run, which could edit the tree, the evaluation keeps no step answers, so each of the
+    # million contexts tests the thousand children of <body> and selects none of them
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
-        parse("<p>" * 1000).xpath(expression)
+        parse("<p>" * 1000).xpath(expression, extensions={(None, "f"): lambda _context: True})
+
+
+def test_descendant_walks_from_distinct_nodes_count_toward_operation_limit() -> None:
+    # every <div> walks the chain below its child, 450 million node tests from 30,000 distinct starting nodes
+    document = parse_xml(f"<r>{'<div>' * 30_000}{'</div>' * 30_000}</r>")
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        document.xpath("//div[count(div/descendant::span) = 0]")
+
+
+_NESTED_POSITION_TESTS: Final[tuple[str, ...]] = (
+    "//p[../p[../p[count(/html/body/text()) = position()]]]",
+    "//p[../p[../p[count(../text()) = position()]]]",
+    "//p[../p[count(/html/body/text()) = position()]]",
+    "//p[../p[count(../text()) = position()]]",
+)
+
+
+@pytest.mark.parametrize("expression", _NESTED_POSITION_TESTS)
+def test_nested_position_tests_answer_on_large_documents(expression: str) -> None:
+    assert parse("<p>" * 20_000).xpath(expression) == []
+
+
+@pytest.mark.parametrize("expression", _NESTED_POSITION_TESTS)
+def test_nested_position_tests_take_linear_steps(expression: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda size: partial(parse("<p>" * size).xpath, expression), (1000, 4000))
+
+
+@pytest.mark.parametrize("depth", [2, 3, 4])
+@pytest.mark.parametrize(
+    ("count", "counted"),
+    [
+        pytest.param("count(/r/s[2]/text())", lambda groups, _index: groups[1], id="absolute"),
+        pytest.param("count(../text())", lambda groups, index: groups[index], id="parent"),
+    ],
+)
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_nested_position_tests_match_brute_force(
+    depth: int, count: str, counted: Callable[[Sequence[Element], int], Element], seed: int
+) -> None:
+    rng = random.Random(seed)  # ruff:ignore[suspicious-non-cryptographic-random-usage]  # a seeded document, not a secret
+    markup = ["".join(rng.choice(["<p/>", "<q/>", "t<q/>"]) for _ in range(rng.randrange(12))) for _ in range(6)]
+    document = parse_xml(f"<r>{''.join(f'<s>{group}</s>' for group in markup)}</r>")
+    groups = document.select("s")
+    # each level asks whether a <p> beside the context passes the level below, and those share the context's parent,
+    # so every level holds where the innermost does: where the parent has a <p> at the position the count names
+    expected = [
+        paragraph
+        for index, group in enumerate(groups)
+        for paragraph in _paragraphs(group)
+        if 1 <= sum(isinstance(child, Text) for child in counted(groups, index).children) <= len(_paragraphs(group))
+    ]
+    expression = f"//p{'[../p' * (depth - 1)}[{count} = position()]{']' * (depth - 1)}"
+    assert element_list(document.xpath(expression)) == expected
+
+
+def _paragraphs(group: Element) -> list[Element]:
+    return [child for child in group.children if isinstance(child, Element) and child.tag == "p"]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("//p[count(//q) = 2]", ["1", "2", "3"], id="true"),
+        pytest.param("//p[count(//q) = 3]", [], id="false"),
+        pytest.param("//p[//q]", ["1", "2", "3"], id="node-set"),
+        pytest.param("//p[//z]", [], id="empty-node-set"),
+        pytest.param("//p[count(//q)]", ["2"], id="number"),
+        pytest.param("//p[count(//q) = position()]", ["2"], id="position-right"),
+        pytest.param("//p[position() = count(//q) + 1]", ["3"], id="position-left"),
+        pytest.param("//p[position() = string(//q[1]/@n)]", ["3"], id="string"),
+        pytest.param("//p[position() = //q/@n]", ["1", "3"], id="node-set-operand"),
+        pytest.param("//p[sum(//q/@n) = 4][2]", ["2"], id="before-position"),
+        pytest.param("//p[last() = count(//q) + 1]", ["1", "2", "3"], id="last"),
+        pytest.param("//p[../p[count(/r/q) = position()]]", ["1", "2", "3"], id="nested"),
+    ],
+)
+def test_predicate_reading_no_context_runs_once(expression: str, expected: list[str]) -> None:
+    document = parse_xml('<r><q n="3"/><p i="1"/><p i="2"/><q n="1"/><p i="3"/></r>')
+    assert [element.attrs["i"] for element in element_list(document.xpath(expression))] == expected
+
+
+def test_hoisted_expression_reads_each_tree_root() -> None:
+    # count(//q) reads no context but the root, which differs between the document's <p> and the detached one's
+    document = parse_xml("<r><q/><q/><p/><s><q/><p/></s></r>")
+    detached = document.select("s")[0]
+    detached.extract()
+    assert element_list(document.xpath("($v | //p)[count(//q) = 1]", v=detached.select("p"))) == detached.select("p")
+    assert element_list(document.xpath("(//p | $v)[count(//q) = 2]", v=detached.select("p"))) == document.select("p")
+
+
+def test_step_with_an_extension_predicate_runs_from_each_node() -> None:
+    document = parse_xml("<r><a/><b/><a/><b/></r>")
+    assert len(node_list(document.xpath("//b[../a[f()]]", extensions={(None, "f"): lambda _context: True}))) == 2
+
+
+def test_kept_step_answers_stay_within_their_allowance(peak_bytes: PeakBytes) -> None:
+    # what ..//c selects from each of the 4,000 nested <a> adds up to 8 million nodes, past what the tables may hold
+    script: Final[str] = (
+        "import tracemalloc\nfrom turbohtml import parse_xml\n"
+        "document = parse_xml('<r>' + '<a><c/>' * 4000 + '</a>' * 4000 + '</r>')\n"
+        "tracemalloc.start()\nassert document.xpath('count(//c[count(..//c) > 0])') == 4000\n"
+        "print(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ()) < 80 << 20
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("//b[../a[last()]/following-sibling::b[1]]", id="sibling"),
+        pytest.param("//b[../@*[. = 'x']]", id="attribute"),
+        pytest.param("//b[../a/@k[../@*[2] = 'y']]", id="attribute-origin"),
+        pytest.param("//b[../a[count(../b) = position()]]", id="positional"),
+        pytest.param("//b[../self::r]", id="self"),
+        pytest.param("//b[../namespace::*]", id="namespace"),
+        pytest.param("//b[(../@k)[1]/parent::r[1]]", id="attribute-parent"),
+    ],
+)
+def test_kept_step_answers_match_the_plain_walk(expression: str) -> None:
+    # an extension that has run keeps the evaluation from keeping step answers, which gives the plain walk to compare
+    document = parse_xml('<r k="x"><a k="1" m="y"/><b/><a k="2"/><b/><a k="3" m="y"/><b/></r>')
+    plain = document.xpath(f"//b[f()][{expression[4:-1]}]", extensions={(None, "f"): lambda _context: True})
+    assert node_list(document.xpath(expression)) == node_list(plain)
 
 
 @pytest.mark.parametrize(

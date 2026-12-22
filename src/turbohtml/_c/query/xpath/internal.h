@@ -73,7 +73,10 @@ typedef struct {
                            inside an offset formula, the expression reads position() */
     uint8_t offsets;    /* XN_STEP: its positional predicates read offsets into shared walks (offset_formula) */
     uint8_t scalar;     /* XN_STEP: its predicates compute with scalars only and run no Python (scalar_expression) */
-    uint8_t revisits;   /* XN_PRED: may be asked about one node again in an evaluation (mark_revisiting_predicates) */
+    uint8_t revisits;   /* XN_PRED: may be asked about one node again in an evaluation (mark_revisiting_predicates);
+                           XN_STEP: may start from one node again, so the evaluator keeps what it selects from each */
+    uint8_t reads;      /* XR_* bits: what the expression's value depends on besides the tree (mark_reads) */
+    uint8_t hoisted;    /* an expression inside a predicate that reads no context: evaluated once per evaluation */
     int32_t first;      /* first child / operand */
     int32_t second;     /* second child */
     int32_t next;       /* sibling chain: steps, predicates, args */
@@ -93,6 +96,17 @@ struct xp_program {
     int32_t root;        /* index of the root expression */
     xp_namespaces bound; /* copied prefixes and borrowed URIs kept by xp_bind_namespaces */
 };
+
+/* What an expression's value depends on, besides the tree and the variables, which stay the same through one
+   evaluation. What a predicate inside it reads is the predicate's own context, which the expression's value
+   determines, so only XR_OPAQUE passes out of a predicate. */
+#define XR_NODE 1     /* the context node */
+#define XR_POSITION 2 /* position() */
+#define XR_SIZE 4     /* last() */
+#define XR_ROOT 8     /* the root of the context node's tree: an absolute path or id() */
+#define XR_OPAQUE 16  /* a function the engine does not implement, which can read anything and edit the tree */
+#define XR_WORK 32    /* not a dependency: the expression walks the tree or calls a function on arguments */
+#define XR_CONTEXT (XR_NODE | XR_POSITION | XR_SIZE | XR_OPAQUE)
 
 /* Append a blank node, returning its index or -1 on OOM. */
 int32_t xn_new(xp_program *prog, enum xn_kind kind);
@@ -205,9 +219,12 @@ int xp_too_deep(int depth);
 #define XP_OPERATION_LIMIT 100000000
 #endif
 
-/* A step is charged an operation per XP_TESTS_PER_OPERATION nodes its axis walk tests, not only per node it selects:
-   //p[../p[../p[count(/html/body/text()) = position()]]] tests every child of <body> for each context and selects
-   none, and on 1,200 <p> ran over 20 seconds before the limit stopped it. */
+/* A step is charged an operation per XP_TESTS_PER_OPERATION nodes its axis walk tests, not only per node it selects.
+   The evaluator keeps what a step selects from each node it can start from again, so it is the walks from distinct
+   nodes that the charge bounds, and walks the tables cannot keep once an extension function has run:
+   //div[count(div/descendant::span) = 0] on a chain of 30,000 nested elements, or
+   //p[f()][../p[../p[count(/html/body/text()) = position()]]] on 1,000 <p> with an extension f, reach the limit after
+   about a second, where one operation per eight tests took one and a half to two and a half. */
 #define XP_TESTS_PER_OPERATION 4
 
 /* The evaluation context: the tree, the current node, its 1-based proximity
@@ -288,6 +305,7 @@ typedef struct {
     xp_name_test_fn name_test;
     void *name_test_ctx;
     int strict_no_ns;
+    int32_t hoisting;     /* one more than the index of the hoisted expression eval_hoisted computes as written */
     xp_root *root;        /* shared by the predicate contexts of one top-level evaluation */
     xp_lang_memo **langs; /* the caller's lang() memo (xp_eval_at), or NULL for the evaluation's own in caches */
 #ifdef XP_OPERATION_LIMIT

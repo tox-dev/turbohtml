@@ -1771,6 +1771,37 @@ typedef struct {
 
 #define XP_PRED_VERDICTS 1024
 
+/* The value of a hoisted expression (eval_hoisted), computed against root when the expression reads it. */
+typedef struct {
+    int kept;
+    struct th_node *root;
+    xp_result value;
+} xp_hoisted_value;
+
+/* What a kept step (step_kept in parser.c) selected from one node, as a stretch of the tables' items. */
+typedef struct {
+    const struct th_node *node;
+    Py_ssize_t attr;
+    int32_t key; /* the step's index, twice, plus one when the walk handed a reverse axis back in document order */
+    Py_ssize_t start;
+    Py_ssize_t len;
+} xp_step_entry;
+
+typedef struct {
+    xp_step_entry *entries;
+    size_t capacity;
+    size_t count;
+    xp_nodeset items;
+} xp_step_tables;
+
+/* What an evaluation keeps while no Python code runs (memo_allowed), allocated on first use. */
+typedef struct {
+    xp_hoisted_value *hoisted; /* by expression index, hoisted_count of them */
+    int32_t hoisted_count;
+    xp_step_tables tables;
+    size_t table_bytes; /* what tables holds, up to XP_MEMO_BYTE_LIMIT */
+} xp_kept;
+
 struct xp_caches {
     xr_cache regex;
     xp_regex_gather regex_gather;
@@ -1806,6 +1837,7 @@ struct xp_caches {
     xp_name_memo names;
     addr_map walk_counted; /* per tree root, how far direct_exists has counted it, see count_tree */
     int tree_counted;
+    xp_kept *kept;
 };
 
 static xp_caches *caches_get(xp_caches **caches) {
@@ -3106,6 +3138,220 @@ double to_number(struct th_tree *tree, const xp_result *value) {
     return number;
 }
 
+/* Whether the evaluation may keep what it computed and use it again: no Python code runs between its steps, and no
+   extension function has run yet, which can edit the tree (a stale string scope, as for kept string-values). */
+static int memo_allowed(const xp_program *prog, const xp_ctx *ctx) {
+    /* GCOVR_EXCL_BR_START: only 3.11, PyPy and free-threaded builds run built-in functions in Python */
+    return !prog->has_python_calls && ctx->live == NULL && ctx->name_test == NULL && !string_scope->stale;
+    /* GCOVR_EXCL_BR_STOP */
+}
+
+static void kept_free(xp_caches *caches) {
+    xp_kept *kept = caches->kept;
+    if (kept == NULL) {
+        return;
+    }
+    for (int32_t index = 0; index < kept->hoisted_count; index++) {
+        if (kept->hoisted[index].kept) {
+            xp_result_free(&kept->hoisted[index].value);
+        }
+    }
+    PyMem_Free(kept->hoisted);
+    PyMem_Free(kept->tables.entries);
+    PyMem_Free(kept->tables.items.items);
+    PyMem_Free(kept);
+    caches->kept = NULL;
+}
+
+/* The evaluation's kept values, or NULL with MemoryError set. */
+static xp_kept *kept_get(xp_ctx *ctx) {
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return NULL;      /* GCOVR_EXCL_LINE */
+    }
+    if (caches->kept == NULL) {
+        caches->kept = PyMem_Calloc(1, sizeof(xp_kept));
+        if (caches->kept == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();       /* GCOVR_EXCL_LINE */
+        }
+    }
+    return caches->kept;
+}
+
+/* Take bytes from the allowance of the step tables, or answer 0 when it has no room left: the step then runs again the
+   next time it starts from that node, and is charged again. */
+static int table_reserve(xp_kept *kept, size_t bytes) {
+    if (bytes > XP_MEMO_BYTE_LIMIT - kept->table_bytes) {
+        return 0;
+    }
+    kept->table_bytes += bytes;
+    return 1;
+}
+
+/* A copy of a kept value. Unlike copy_result it keeps a node-set as its evaluation produced it, without sorting it
+   again. The evaluation keeps values only while no Python code runs, so no node-set holds an attribute snapshot. */
+static int result_clone(const xp_result *src, xp_result *dst) {
+    *dst = *src;
+    if (src->kind == XP_STRING) {
+        dst->string = ucs4_dup(src->string, src->string_len);
+        return dst->string == NULL ? -1 : 0; /* GCOVR_EXCL_BR_LINE: allocation failure */
+    }
+    if (src->kind == XP_NODESET) {
+        dst->nodes = (xp_nodeset){0};
+        if (src->nodes.len > 0) {
+            dst->nodes.items = PyMem_Malloc((size_t)src->nodes.len * sizeof(xp_item));
+            if (dst->nodes.items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                  /* GCOVR_EXCL_LINE */
+            }
+            memcpy(dst->nodes.items, src->nodes.items, (size_t)src->nodes.len * sizeof(xp_item));
+            dst->nodes.len = dst->nodes.cap = src->nodes.len;
+        }
+    }
+    return 0;
+}
+
+static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists);
+
+/* Evaluate a hoisted expression as written, past the check that sends it to eval_hoisted. */
+static int eval_hoisted_as_written(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
+    int32_t outer = ctx->hoisting;
+    ctx->hoisting = idx + 1;
+    int rc = eval_expr_inner(prog, idx, ctx, out, exists);
+    ctx->hoisting = outer;
+    return rc;
+}
+
+/* An expression the parser hoisted (mark_revisiting_predicates): it reads no context, so the value the evaluation
+   computed first stands for every context, as long as the root it read, if any, is the same. Whether a caller only
+   tests the value (exists) is up to the expression's parent, so every evaluation of one expression asks the same.
+   Taking the kept value costs an operation per node and per XP_STRING_CHARS_PER_OPERATION characters it copies. */
+static TH_NOINLINE int eval_hoisted(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
+    if (!memo_allowed(prog, ctx)) {
+        return eval_hoisted_as_written(prog, idx, ctx, out, exists);
+    }
+    xp_kept *kept = kept_get(ctx);
+    if (kept == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    if (kept->hoisted == NULL) {
+        kept->hoisted = PyMem_Calloc((size_t)prog->count, sizeof(xp_hoisted_value));
+        if (kept->hoisted == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();        /* GCOVR_EXCL_LINE */
+            return -1;               /* GCOVR_EXCL_LINE */
+        }
+        kept->hoisted_count = prog->count;
+    }
+    xp_hoisted_value *slot = &kept->hoisted[idx];
+    struct th_node *root = prog->nodes[idx].reads & XR_ROOT ? tree_root(ctx) : NULL;
+    if (slot->kept && slot->root == root) {
+#ifdef XP_OPERATION_LIMIT
+        size_t cost =
+            (size_t)(slot->value.kind == XP_NODESET ? slot->value.nodes.len : 0) +
+            (size_t)(slot->value.kind == XP_STRING ? slot->value.string_len : 0) / XP_STRING_CHARS_PER_OPERATION;
+        if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+            return -3;                  /* GCOVR_EXCL_LINE */
+        }
+#endif
+        return result_clone(&slot->value, out);
+    }
+    int rc = eval_hoisted_as_written(prog, idx, ctx, out, exists);
+    if (rc < 0) {
+        return rc;
+    }
+    if (slot->kept) {
+        xp_result_free(&slot->value);
+        slot->kept = 0;
+    }
+    /* Each hoisted expression keeps one value: a node-set no larger than the tree, or a string no longer than the
+       string-values the evaluation keeps (XP_STRING_KEPT_CHARS); a longer one is built again. */
+    if (out->kind != XP_STRING || out->string_len <= XP_STRING_KEPT_CHARS) {
+        if (result_clone(out, &slot->value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_result_free(out);                   /* GCOVR_EXCL_LINE */
+            return -1;                             /* GCOVR_EXCL_LINE */
+        }
+        *slot = (xp_hoisted_value){1, root, slot->value};
+    }
+    return 0;
+}
+
+/* The slot holding what the step key selected from item, or the empty slot where it goes. One comparison of the three
+   fields, so a probe tests each entry it passes once. */
+static size_t table_slot(const xp_step_tables *tables, int32_t key, xp_item item) {
+    size_t slot =
+        (node_address_hash(item.node) + (uint64_t)key * UINT64_C(0x9E3779B97F4A7C15) + (uint64_t)item.attr + 1) &
+        (tables->capacity - 1);
+    for (const xp_step_entry *entry = &tables->entries[slot];
+         entry->node != NULL && (((uintptr_t)entry->node ^ (uintptr_t)item.node) |
+                                 ((uintptr_t)entry->attr ^ (uintptr_t)item.attr) | (uintptr_t)(entry->key ^ key)) != 0;
+         entry = &tables->entries[slot]) {
+        slot = (slot + 1) & (tables->capacity - 1);
+    }
+    return slot;
+}
+
+/* What a kept step selected from item, or NULL when the tables hold no answer. */
+static const xp_step_entry *table_find(const xp_step_tables *tables, int32_t key, xp_item item) {
+    if (tables->capacity == 0) {
+        return NULL;
+    }
+    const xp_step_entry *entry = &tables->entries[table_slot(tables, key, item)];
+    return entry->node == NULL ? NULL : entry;
+}
+
+/* Keep the nodes from before on, which a kept step selected from item, unless the allowance has no room for the space
+   the tables would grow by. Returns 0, or -1 with MemoryError set. */
+static int table_keep(xp_kept *kept, int32_t key, xp_item item, const xp_nodeset *selected, Py_ssize_t before) {
+    xp_step_tables *tables = &kept->tables;
+    Py_ssize_t len = selected->len - before;
+    size_t slots;
+    size_t room;
+    size_t bytes;
+    /* GCOVR_EXCL_BR_START: the allowance keeps both sizes far from overflow */
+    if (!th_grow_cap((tables->count + 1) * 2, tables->capacity, 64, sizeof(xp_step_entry), &slots, &bytes) ||
+        !th_grow_cap((size_t)(tables->items.len + len), (size_t)tables->items.cap, 64, sizeof(xp_item), &room,
+                     &bytes)) {
+        return 0; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    if (!table_reserve(kept, (slots - tables->capacity) * sizeof(xp_step_entry) +
+                                 (room - (size_t)tables->items.cap) * sizeof(xp_item))) {
+        return 0;
+    }
+    if (slots != tables->capacity) {
+        xp_step_tables wider = {PyMem_Calloc(slots, sizeof(xp_step_entry)), slots, tables->count, tables->items};
+        if (wider.entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();        /* GCOVR_EXCL_LINE */
+            return -1;               /* GCOVR_EXCL_LINE */
+        }
+        for (size_t index = 0; index < tables->capacity; index++) {
+            const xp_step_entry *entry = &tables->entries[index];
+            if (entry->node != NULL) {
+                wider.entries[table_slot(&wider, entry->key, (xp_item){(struct th_node *)entry->node, entry->attr})] =
+                    *entry;
+            }
+        }
+        PyMem_Free(tables->entries);
+        *tables = wider;
+    }
+    if (room != (size_t)tables->items.cap) {
+        xp_item *items = PyMem_Realloc(tables->items.items, room * sizeof(xp_item));
+        if (items == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        tables->items.items = items;
+        tables->items.cap = (Py_ssize_t)room;
+    }
+    if (len > 0) {
+        memcpy(tables->items.items + tables->items.len, selected->items + before, (size_t)len * sizeof(xp_item));
+    }
+    tables->entries[table_slot(tables, key, item)] = (xp_step_entry){item.node, item.attr, key, tables->items.len, len};
+    tables->items.len += len;
+    tables->count++;
+    return 0;
+}
+
 /* The slot of expr's verdict on item: the one stored, or an empty slot (node NULL) for the caller to fill. The table
    grows before it is half full, so the probe always meets one of the two. */
 static xp_pred_verdict *predicate_verdict(xp_ctx *ctx, int32_t expr, xp_item item) {
@@ -3160,6 +3406,84 @@ static xp_pred_verdict *predicate_verdict(xp_ctx *ctx, int32_t expr, xp_item ite
     return &caches->verdicts[slot];
 }
 
+/* The context a predicate runs in for the member of set at index. */
+static xp_ctx predicate_context(const xp_ctx *ctx, const xp_nodeset *set, Py_ssize_t index, int held) {
+    return (xp_ctx){
+        ctx->tree,
+        set->items[index].node,
+        set->items[index].attr,
+        index + 1,
+        set->len,
+        ctx->feature,
+        ctx->vars,
+        ctx->namespaces,
+        ctx->extension,
+        ctx->extension_ctx,
+        ctx->depth + held,
+        ctx->caches,
+        ctx->live,
+        ctx->before_python,
+        ctx->name_test,
+        ctx->name_test_ctx,
+        ctx->strict_no_ns,
+        0,
+        ctx->root,
+        ctx->langs,
+#ifdef XP_OPERATION_LIMIT
+        ctx->operations,
+#endif
+        ctx->names,
+    };
+}
+
+static int calls_nullary(const xn *expr, const char *name, Py_ssize_t length) {
+    return expr->kind == XN_FUNC && expr->first < 0 && ucs4_eq_ascii(expr->str, expr->str_len, name, length);
+}
+
+#define XP_SELECTS_ONE 1
+#define XP_SELECTS_ALL 2
+
+/* Whether a hoisted predicate, or one that compares position() with a hoisted expression, selects from set without
+   running for each member: the predicate computes the hoisted expression once, and a number selects the member at
+   that position, while another type keeps every member or none. Returns XP_SELECTS_ONE with *position set,
+   XP_SELECTS_ALL, 0 when the predicate runs for each member, or a negative error. Out of line, so apply_predicates
+   stays small enough for LTO to inline eval_guarded into it. */
+static TH_NOINLINE int hoisted_selection(const xp_program *prog, int32_t expr, xp_ctx *ctx, const xp_nodeset *set,
+                                         int held, double *position) {
+    const xn *predicate = &prog->nodes[expr];
+    int32_t fixed = expr;
+    if (predicate->kind == XN_EQ && prog->nodes[predicate->second].hoisted &&
+        calls_nullary(&prog->nodes[predicate->first], "position", 8)) {
+        fixed = predicate->second;
+    } else if (predicate->kind == XN_EQ && prog->nodes[predicate->first].hoisted &&
+               calls_nullary(&prog->nodes[predicate->second], "position", 8)) {
+        fixed = predicate->first;
+    } else if (!predicate->hoisted) {
+        return 0;
+    }
+    /* the members of a set from several trees read different roots */
+    if (set->len == 0 || ((prog->nodes[fixed].reads & XR_ROOT) && ctx->root->mixed)) {
+        return 0;
+    }
+    /* eval_held at XP_HELD_DEPTH less checks and charges what eval_guarded would */
+    xp_ctx pctx = predicate_context(ctx, set, 0, held - XP_HELD_DEPTH);
+    xp_result value;
+    int rc = eval_held(prog, fixed, &pctx, &value, fixed == expr);
+    if (rc < 0) {
+        return rc;
+    }
+    rc = XP_SELECTS_ONE;
+    *position = value.number;
+    if (value.kind != XP_NUMBER && fixed != expr) {
+        rc = 0;
+    } else if (value.kind != XP_NUMBER) {
+        *position = 0;
+        rc = to_boolean(ctx->tree, &value) ? XP_SELECTS_ALL : XP_SELECTS_ONE;
+    }
+    xp_result_free(&value);
+    return rc;
+}
+
 /* Apply each predicate in the XN_PRED chain from pred_head up to stop (-1 for the whole chain) to set, in place, in
    proximity order. held is the depth the caller's frames weigh beneath the predicate on top of the level its own
    expression counts. */
@@ -3168,10 +3492,25 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
     for (int32_t pr = pred_head; pr != stop; pr = prog->nodes[pr].next) {
         int32_t expr = prog->nodes[pr].first;
         const xn *predicate = &prog->nodes[expr];
+        double position = 0;
+        int fixed = 0;
+        if (predicate->hoisted || (predicate->kind == XN_EQ &&
+                                   (prog->nodes[predicate->first].hoisted || prog->nodes[predicate->second].hoisted))) {
+            fixed = hoisted_selection(prog, expr, ctx, set, held, &position);
+            if (fixed < 0) {
+                return fixed;
+            }
+            if (fixed == XP_SELECTS_ALL) {
+                continue;
+            }
+        }
         static const Py_UCS4 last[] = {'l', 'a', 's', 't'};
-        if (predicate->kind == XN_NUM || (predicate->kind == XN_FUNC && predicate->first < 0 &&
-                                          predicate->str_len == 4 && memcmp(predicate->str, last, sizeof(last)) == 0)) {
-            double position = predicate->kind == XN_NUM ? predicate->num : (double)set->len;
+        if (fixed == XP_SELECTS_ONE || predicate->kind == XN_NUM ||
+            (predicate->kind == XN_FUNC && predicate->first < 0 && predicate->str_len == 4 &&
+             memcmp(predicate->str, last, sizeof(last)) == 0)) {
+            if (fixed != XP_SELECTS_ONE) {
+                position = predicate->kind == XN_NUM ? predicate->num : (double)set->len;
+            }
             Py_ssize_t selected = position >= 1 && position <= (double)set->len && floor(position) == position
                                       ? (Py_ssize_t)position - 1
                                       : -1;
@@ -3226,6 +3565,7 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
                     ctx->name_test,
                     ctx->name_test_ctx,
                     ctx->strict_no_ns,
+                    0,
                     ctx->root,
                     ctx->langs,
 #ifdef XP_OPERATION_LIMIT
@@ -3532,13 +3872,29 @@ static int eval_steps(const xp_program *prog, int32_t first, xp_ctx *ctx, xp_nod
     return 0;
 }
 
+/* Whether several contexts walk an axis whose walks can meet, which eval_path_step_inner then shares. */
+static inline int walks_overlap(const xn *step, const xp_nodeset *current) {
+    return current->len > 1 && step->axis != AX_CHILD && step->axis != AX_ATTRIBUTE && step->axis != AX_SELF &&
+           step->axis != AX_PARENT && step->axis != AX_NAMESPACE;
+}
+
+/* What eval_kept_step answers when the evaluation may keep nothing now (memo_allowed). */
+#define XP_STEP_NOT_KEPT 1
+
+static int eval_kept_step(const xp_program *prog, const xn *step, const step_match *match, xp_ctx *ctx,
+                          xp_nodeset *current, xp_nodeset *following, xp_seen *seen);
+
 static int eval_path_step(const xp_program *prog, const xn *step, const step_match *match, xp_ctx *ctx,
                           xp_nodeset *current, xp_nodeset *following) {
     xp_seen seen = {0};
-    int rc;
-    if (ctx->live == NULL) {
+    /* A kept step runs its own loop, which leaves the plain walk's code as it was. A step that only asks whether a
+       node exists (match->first) takes eval_first_step, and shared walks keep nothing. */
+    int rc = step->revisits && !match->first && !walks_overlap(step, current)
+                 ? eval_kept_step(prog, step, match, ctx, current, following, &seen)
+                 : XP_STEP_NOT_KEPT;
+    if (rc == XP_STEP_NOT_KEPT && ctx->live == NULL) {
         rc = eval_path_step_inner(prog, step, match, ctx, current, following, NULL, &seen);
-    } else {
+    } else if (rc == XP_STEP_NOT_KEPT) {
         xp_nodeset accepted = {0};
         xp_live_frame frame = {.sets = {current}, .append = &accepted};
         xp_live_enter(ctx, &frame);
@@ -4699,13 +5055,55 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
     return rc;
 }
 
+/* A step the parser marked as kept (step_kept in parser.c), from contexts whose walks do not overlap. What it selects
+   from a node depends on that node alone: the position and size its predicates read are those of what the axis selects
+   from there. Once the step has run from a node, the evaluation takes its answer from the tables. */
+static TH_NOINLINE int eval_kept_step(const xp_program *prog, const xn *step, const step_match *match, xp_ctx *ctx,
+                                      xp_nodeset *current, xp_nodeset *following, xp_seen *seen) {
+    if (!memo_allowed(prog, ctx)) {
+        return XP_STEP_NOT_KEPT;
+    }
+    xp_kept *kept = kept_get(ctx);
+    if (kept == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    int32_t key = (int32_t)(step - prog->nodes) * 2 + match->document_order;
+    for (Py_ssize_t index = 0; index < current->len; index++) {
+        xp_item item = current->items[index];
+        const xp_step_entry *entry = table_find(&kept->tables, key, item);
+        if (entry == NULL) {
+            Py_ssize_t before = following->len;
+            xp_nodeset one = {current->items + index, 1, 0, current->snapshots};
+            int rc = eval_path_step_inner(prog, step, match, ctx, &one, following, NULL, seen);
+            if (rc < 0) {
+                return rc;
+            }
+            if (table_keep(kept, key, item, following, before) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                            /* GCOVR_EXCL_LINE */
+            }
+            continue;
+        }
+        const xp_item *from = kept->tables.items.items + entry->start;
+        for (Py_ssize_t at = 0; at < entry->len; at++) {
+            if (ns_append(following, from[at].node, from[at].attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+                return -1;                                                /* GCOVR_EXCL_LINE */
+            }
+        }
+#ifdef XP_OPERATION_LIMIT
+        if (xp_charge(ctx, 1 + (size_t)entry->len) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                                    /* GCOVR_EXCL_LINE */
+        }
+#endif
+    }
+    return 0;
+}
+
 static int eval_path_step_inner(const xp_program *prog, const xn *step, const step_match *match, xp_ctx *ctx,
                                 xp_nodeset *current, xp_nodeset *following, xp_nodeset *accepted, xp_seen *seen) {
     /* Along the remaining axes several contexts reach the same nodes, and appending those once per context is
        quadratic in time and memory. The contexts share their walks: with no positional predicate each predicate then
        runs once per node, and a positional one reads offsets into the shared walks (eval_positional_overlap). */
-    int overlap = current->len > 1 && step->axis != AX_CHILD && step->axis != AX_ATTRIBUTE && step->axis != AX_SELF &&
-                  step->axis != AX_PARENT && step->axis != AX_NAMESPACE;
+    int overlap = walks_overlap(step, current);
     if (overlap && step->positional) {
         return eval_positional_overlap(prog, step, match, ctx, current, following, accepted, seen);
     }
@@ -6976,6 +7374,9 @@ static int eval_logical(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_
 
 static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
     const xn *expr = &prog->nodes[idx];
+    if (expr->hoisted && ctx->hoisting != idx + 1) {
+        return eval_hoisted(prog, idx, ctx, out, exists);
+    }
     switch (expr->kind) {
     case XN_NUM:
         result_number(out, expr->num);
@@ -7182,6 +7583,7 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     PyMem_Free(caches->walks.entries);
     PyMem_Free(caches->canonical_steps);
     PyMem_Free(caches->verdicts);
+    kept_free(caches);
     xp_lang_memo_free(caches->langs);
     for (xp_index *index = caches->index; index != NULL;) {
         xp_index *next = index->next;
@@ -7226,6 +7628,7 @@ static void xp_caches_clear_transient(xp_caches *caches) {
     caches->verdicts = NULL;
     caches->verdict_capacity = 0;
     caches->verdict_count = 0;
+    kept_free(caches);
     xp_lang_memo_free(caches->langs);
     caches->langs = NULL;
     PyMem_Free(caches->indexes.entries);
@@ -7267,7 +7670,7 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
     xp_root root = {known_root, 0, known_root != NULL, ids, {NULL, NULL}, want_object, 0, 0, 0};
     xp_ctx ctx = {
         tree,        context->node, context->attr, pos,  size, feature, vars, namespaces, extension, extension_ctx,
-        0,           &caches,       NULL,          NULL, NULL, NULL,    0,    &root,      langs,
+        0,           &caches,       NULL,          NULL, NULL, NULL,    0,    0,          &root,     langs,
 #ifdef XP_OPERATION_LIMIT
         &operations,
 #endif
@@ -7339,6 +7742,7 @@ int xp_eval_pattern_at(const xp_program *prog, struct th_tree *tree, struct th_n
         name_test,
         name_test_ctx,
         name_test == NULL,
+        0,
         &root,
         NULL,
 #ifdef XP_OPERATION_LIMIT
@@ -7586,6 +7990,7 @@ static xp_ctx walk_context(xp_pattern_walk *walk, xp_item item, xp_extension_fn 
         walk->name_test,
         walk->name_test_ctx,
         0,
+        0,
         &walk->root,
         NULL,
 #ifdef XP_OPERATION_LIMIT
@@ -7674,8 +8079,8 @@ int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_nod
 #endif
     xp_root root = {0};
     xp_ctx ctx = {
-        tree,        context,       -1,   1,    1, feature, vars, namespaces, extension, extension_ctx, 0, &caches,
-        &live,       before_python, NULL, NULL, 0, &root,   NULL,
+        tree,        context,       -1,   1,    1, feature, vars,  namespaces, extension, extension_ctx, 0, &caches,
+        &live,       before_python, NULL, NULL, 0, 0,       &root, NULL,
 #ifdef XP_OPERATION_LIMIT
         &operations,
 #endif
