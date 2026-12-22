@@ -848,12 +848,13 @@ static void mark_positional_steps(xp_program *prog) {
    those inside another predicate's expression, which runs once for each node of the enclosing set, on a path that can
    reach one node from two of those contexts. A path of child, attribute, self and namespace steps from the context
    reaches disjoint nodes from distinct contexts, so a test like a[@href] keeps no verdicts; an absolute path, a filter
-   primary or any other axis can meet a node again. Walks with a heap stack, as references_position does; an allocation
-   failure marks none, which only turns the memo off. */
-static void mark_revisiting_predicates(xp_program *prog) {
+   primary or any other axis can meet a node again. Walks with a heap stack, as references_position does. Returns -1 on
+   an allocation failure, which fails the compile: without the marks those predicates would run without the verdict
+   memo that bounds their work. */
+static int mark_revisiting_predicates(xp_program *prog) {
     int32_t *pending = PyMem_Malloc((size_t)prog->count * 2 * sizeof(int32_t));
     if (pending == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
-        return;            /* GCOVR_EXCL_LINE */
+        return -1;         /* GCOVR_EXCL_LINE */
     }
     Py_ssize_t top = 0;
     pending[top++] = prog->root;
@@ -896,6 +897,7 @@ static void mark_revisiting_predicates(xp_program *prog) {
         }
     }
     PyMem_Free(pending);
+    return 0;
 }
 
 /* Collapse `descendant-or-self::node()/child::X` (the `//X` abbreviation) into a
@@ -1001,7 +1003,12 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
     }
     optimize_descendant_steps(prog);
     mark_positional_steps(prog);
-    mark_revisiting_predicates(prog);
+    if (mark_revisiting_predicates(prog) < 0) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        snprintf(errbuf, errlen, "out of memory"); /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                          /* GCOVR_EXCL_LINE */
+        xp_free(prog);                             /* GCOVR_EXCL_LINE */
+        return NULL;                               /* GCOVR_EXCL_LINE */
+    }
 #if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
     static const char *const PYTHON_FUNCS[] = {"lower-case", "upper-case", "set:distinct", NULL};
 #endif
