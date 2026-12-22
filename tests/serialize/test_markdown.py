@@ -2901,7 +2901,7 @@ def test_escaping_none(html: str, options: Markdown, expected: str) -> None:
     [
         pytest.param('<a href="http://x.com/a)b">t</a>', "[t](http://x.com/a\\)b)", id="unbalanced-close"),
         pytest.param('<a href="x(y">t</a>', "[t](x\\(y)", id="unclosed-open"),
-        pytest.param('<a href="w/F_(b)">t</a>', r"[t](w/F\_(b))", id="balanced-kept"),
+        pytest.param('<a href="w/F_(b)">t</a>', "[t](w/F_(b))", id="balanced-kept"),
         pytest.param('<a href="x\\">t</a>', "[t](x\\\\)", id="backslash"),
         pytest.param('<a href="x&amp;amp;y">t</a>', "[t](x\\&amp;y)", id="reference-shaped-amp"),
         pytest.param('<a href="?a=1&amp;b=2">t</a>', "[t](?a=1&b=2)", id="query-amp"),
@@ -2979,8 +2979,8 @@ def test_link_title_and_destination_escape_inline_delimiters() -> None:
     assert markdown == r'[word](/\[a\]\` "\`\[b\]")'
 
 
-def test_bare_link_escapes_emphasis_and_image_markers() -> None:
-    assert md('<a href="a*!_">word</a>') == r"[word](a\*\!\_)"
+def test_bare_link_keeps_emphasis_and_image_markers() -> None:
+    assert md('<a href="a*!_">word</a>') == "[word](a*!_)"
 
 
 def test_deep_destination_renders_as_link() -> None:
