@@ -3543,6 +3543,12 @@ def test_minify_css_selector_keeps_comment_delimiters_apart(source: str, expecte
     assert minify_css(expected) == expected
 
 
+def test_minify_css_comment_after_dropped_universal() -> None:
+    assert minify_css("article{*/**/.lead{color:red}}") == "article{.lead{color:red}}"
+
+
+
+
 def test_minify_css_escaped_url_names_do_not_recurse() -> None:
     names = r"u\rl(/*)" * 20000
     source = f"a{{b:{names}"
