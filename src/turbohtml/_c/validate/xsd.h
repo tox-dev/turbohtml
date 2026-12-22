@@ -1419,14 +1419,13 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
     return -1;
 }
 
-/* Whether a name, given by its namespace URI and local part, names a built-in type or a declared one. */
+/* Whether a name, given by its namespace URI and local part, names a built-in type or a declared simple type. */
 static int xsd_names_type(th_schema *schema, const Py_UCS4 *uri, Py_ssize_t uri_len, const Py_UCS4 *local,
-                          Py_ssize_t local_len, int allow_complex) {
+                          Py_ssize_t local_len) {
     if (is_xsd_uri(uri, uri_len)) {
         return xsd_is_builtin_type(local, local_len);
     }
-    return named_find(&schema->simple_types, local, local_len) != NULL ||
-           (allow_complex && named_find(&schema->complex_types, local, local_len) != NULL);
+    return named_find(&schema->simple_types, local, local_len) != NULL;
 }
 
 /* allow_complex matches where the element and attribute validators look a type up. */
@@ -1461,7 +1460,7 @@ static int xsd_require_member(th_schema *schema, th_node *node, const Py_UCS4 *n
     Py_ssize_t local_len = 0, prefix_len = 0, uri_len = 0;
     split_prefix(name, name_len, &local, &local_len, &prefix, &prefix_len);
     resolve_ns(schema->tree_ns, node, prefix, prefix_len, &uri, &uri_len);
-    if (xsd_names_type(schema, uri, uri_len, local, local_len, 0)) {
+    if (xsd_names_type(schema, uri, uri_len, local, local_len)) {
         return 0;
     }
     char buffer[256];
