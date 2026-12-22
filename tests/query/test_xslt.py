@@ -261,6 +261,16 @@ def test_transform_test_of_a_path_grows_linearly(work_steps: WorkSteps) -> None:
     work_steps.assert_within(partial(expensive, source), partial(reference, source), factor=20)
 
 
+def test_key_match_drops_positional_index_between_evaluations() -> None:
+    # an HTML source's key match runs without extensions, so its positional test may read an index, which the source
+    # caches shared across evaluations must not keep
+    sheet = _sheet(
+        """<xsl:key name="k" match="div[descendant::i[2]]" use="'all'"/>"""
+        """<xsl:template match="/"><xsl:value-of select="count(key('k', 'all'))"/></xsl:template>"""
+    )
+    assert transform(sheet, turbohtml.parse("<div><i></i>" * 64)) == "63"
+
+
 def test_transform_reuses_node_order_across_templates(work_steps: WorkSteps) -> None:
     row = '<tr class="x"/>'
     table = f"<table>{row * 10}</table>"
@@ -1212,6 +1222,39 @@ def test_transform_key_over_node_set_is_a_union() -> None:
         "<want>x</want><want>x</want><want>y</want><want>missing</want></r>"
     )
     assert _run(source, body) == "3:0:abc"
+
+
+@pytest.mark.parametrize(
+    ("selects", "expected"),
+    [
+        pytest.param("<xsl:value-of select=\"count(key('k', 'b'))\"/>", "2", id="first-evaluation"),
+        pytest.param(
+            "<xsl:value-of select=\"replace('a', 'a', 'b')\"/><xsl:value-of select=\"count(key('k', 'b'))\"/>",
+            "b2",
+            id="after-an-evaluation-with-caches",
+        ),
+    ],
+)
+def test_transform_key_built_inside_a_select_releases_its_caches(selects: str, expected: str) -> None:
+    # the key's use expression runs a regex, so its build allocates caches while the select is still evaluating
+    tracing = pytest.importorskip("tracemalloc")
+    body = (
+        '<xsl:key name="k" match="item" use="replace(@cat, \'a\', \'b\')"/>'
+        f'<xsl:template match="/">{selects}</xsl:template>'
+    )
+    stylesheet = Transform(_sheet(body))
+    source = parse_xml('<r><item cat="a"/><item cat="a"/></r>')
+    assert stylesheet(source) == expected
+    gc.collect()
+    tracing.start()
+    try:
+        for _ in range(200):
+            stylesheet(source)
+        gc.collect()
+        retained = tracing.get_traced_memory()[0]
+    finally:
+        tracing.stop()
+    assert retained < 100_000
 
 
 @pytest.mark.parametrize(
@@ -8297,12 +8340,20 @@ def test_copy_of_shadowed_prefixes_scales_linearly(work_steps: WorkSteps) -> Non
         pytest.param("<xsl:copy/>", id="copy"),
     ],
 )
-def test_copy_of_repeated_namespaces_has_allowance(instruction: str) -> None:
+@pytest.mark.parametrize(
+    "item",
+    [
+        pytest.param("<item/>", id="siblings"),
+        # each item has a parent of its own, so none reuses the declarations the previous copy collected
+        pytest.param("<s><item/></s>", id="separate-parents"),
+    ],
+)
+def test_copy_of_repeated_namespaces_has_allowance(instruction: str, item: str) -> None:
     body = (
         f'<xsl:template match="/"><out><xsl:for-each select="//item">{instruction}</xsl:for-each></out></xsl:template>'
     )
     with pytest.raises(ValueError, match="copied namespace declarations exceed the allowance"):
-        _run(f'<r xmlns:p="urn:{"p" * 12000}">{"<item/>" * 1000}</r>', body, method="xml")
+        _run(f'<r xmlns:p="urn:{"p" * 12000}">{item * 1000}</r>', body, method="xml")
 
 
 def test_copy_of_namespace_allowance_grows_with_source() -> None:
@@ -10552,6 +10603,12 @@ def test_wildcard_path_matches_below_detached_fragment_wrapper(pattern: str) -> 
     fragment.extract()
     rule = f'<xsl:template match="{pattern}">[<xsl:value-of select="name()"/>]<xsl:apply-templates/></xsl:template>'
     assert transform(_sheet(rule), fragment) == "[ul][li]a"
+
+
+def test_wildcard_node_path_does_not_match_the_document_node() -> None:
+    # the root node has no parent at all, so the path's ancestor step runs out before reaching an element
+    sheet = _sheet('<xsl:template match="*/node()">[<xsl:value-of select="name()"/>]</xsl:template>')
+    assert transform(sheet, parse_xml("<r><a/>t</r>")) == "[a][]"
 
 
 def test_wildcard_path_does_not_treat_the_fragment_document_as_an_element() -> None:

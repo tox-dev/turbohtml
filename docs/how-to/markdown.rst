@@ -214,6 +214,11 @@ outside the returned text, the way it moves outside a ``**`` marker: ``x<u> t </
 ``f"<u>{content}</u>"`` gives ``x <u>t</u> y``. The callable runs inside the same per-tree lock the walk holds, so it
 may read the element's attributes and subtree freely.
 
+A returned line that starts a CommonMark HTML block, such as ``<div>``, ``<pre>`` or ``<!--``, is followed by a blank
+line, so the text after the element stays Markdown instead of joining the raw HTML. The writer cannot close a block the
+converter leaves open: return ``<!--`` without ``-->``, or ``<pre>`` without ``</pre>``, and the rest of the document
+reads as raw HTML.
+
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).
 ``strip`` names tags whose markup is dropped while their text keeps flowing; ``convert`` names the only tags to keep

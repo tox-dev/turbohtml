@@ -1422,6 +1422,30 @@ def test_attributes_after_a_group_are_retained() -> None:
             '<r x="1"/>',
             id="base",
         ),
+        pytest.param(
+            '<xs:complexType name="{}"><xs:all><xs:element name="x" minOccurs="0"/></xs:all></xs:complexType>',
+            '<xs:complexContent><xs:extension base="{}"/></xs:complexContent>',
+            "<r><x/></r>",
+            id="all-base",
+        ),
+        pytest.param(
+            '<xs:complexType name="{}"/>',
+            '<xs:sequence><xs:element name="x" type="{}"/></xs:sequence>',
+            "<r><x/></r>",
+            id="element-complex-type",
+        ),
+        pytest.param(
+            '<xs:simpleType name="{}"><xs:restriction base="xs:string"/></xs:simpleType>',
+            '<xs:sequence><xs:element name="x" type="{}"/></xs:sequence>',
+            "<r><x>v</x></r>",
+            id="element-simple-type",
+        ),
+        pytest.param(
+            '<xs:simpleType name="{}"><xs:restriction base="xs:string"/></xs:simpleType>',
+            '<xs:attribute name="x" type="{}"/>',
+            '<r x="1"/>',
+            id="attribute-type",
+        ),
     ],
 )
 def test_reference_length_does_not_affect_validation(
