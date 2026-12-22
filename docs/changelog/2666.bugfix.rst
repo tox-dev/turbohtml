@@ -1,0 +1,1 @@
+CSS minification keeps whitespace between ``/`` and ``*`` in selectors so it cannot introduce a comment.

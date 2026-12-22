@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import subprocess  # ruff:ignore[suspicious-subprocess-import]  # fixed Python command runs in a child with a small stack
+import sys
 from functools import partial
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Final, TypeAlias
@@ -901,3 +903,65 @@ def test_xpath_selects_the_same_nodes_on_a_default_namespace_feed(selector: str)
         '<entry id="b"><title id="t2">y</title></entry><x xmlns=""><entry id="c"/></x></feed>'
     )
     assert _ids(feed.xpath(css_to_xpath(selector))) == _ids(feed.select(selector))
+
+
+def test_css_to_xpath_long_chain_inside_is() -> None:
+    assert len(css_to_xpath(f":is({'>'.join(['a'] * 75000)})")) > 75000
+
+
+def test_css_to_xpath_nested_lists_with_stack_check() -> None:
+    selector = f"{':is(' * 70}a{')' * 70}"
+    assert css_to_xpath(selector) == f"descendant-or-self::*[{'(' * 140}name() = 'a'{')' * 140}]"
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="small C stack thread")
+def test_css_to_xpath_nested_lists_reject_small_stack() -> None:
+    code = (
+        "import sys\n"
+        "from turbohtml.convert import css_to_xpath\n"
+        "def run():\n"
+        "    try:\n"
+        "        css_to_xpath(':is(' * 120 + 'a' + ')' * 120)\n"
+        "    except RecursionError as error:\n"
+        "        print('C stack' in str(error))\n"
+        "if sys.platform == 'win32':\n"
+        "    import ctypes\n"
+        "    from ctypes import wintypes\n"
+        "    kernel32 = ctypes.WinDLL('kernel32')\n"
+        "    callback_type = ctypes.WINFUNCTYPE(wintypes.DWORD, wintypes.LPVOID)\n"
+        "    kernel32.CreateThread.restype = wintypes.HANDLE\n"
+        "    kernel32.CreateThread.argtypes = [wintypes.LPVOID, ctypes.c_size_t, callback_type, "
+        "wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID]\n"
+        "    @callback_type\n"
+        "    def entry(_):\n"
+        "        run()\n"
+        "        return 0\n"
+        "    handle = kernel32.CreateThread(None, 128 * 1024, entry, None, 0x10000, None)\n"
+        "    kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)\n"
+        "else:\n"
+        "    import threading\n"
+        "    threading.stack_size(128 * 1024)\n"
+        "    worker = threading.Thread(target=run)\n"
+        "    worker.start()\n"
+        "    worker.join()\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # argv is fixed; no shell is used
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "True"), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("combinator", "step"),
+    [
+        (" ", "/descendant::*[name() = 'a']"),
+        (" > ", "/*[name() = 'a']"),
+        (" + ", "/following-sibling::*[1]/self::*[name() = 'a']"),
+        (" ~ ", "/following-sibling::*[name() = 'a']"),
+    ],
+)
+def test_css_to_xpath_chain_output_matches_recursive_translation(combinator: str, step: str) -> None:
+    for length in range(1, 201):
+        assert (
+            css_to_xpath(combinator.join(["a"] * length)) == f"descendant-or-self::*[name() = 'a']{step * (length - 1)}"
+        )
