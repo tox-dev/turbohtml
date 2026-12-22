@@ -205,7 +205,7 @@ static void serialize_node(sbuf *out, th_tree *tree, th_node *root, int depth0) 
 }
 
 Py_UCS4 *th_tree_serialize(th_tree *tree, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     /* a fragment serializes the context root's children; a document serializes
        the document node's children */
     th_node *top = tree->fragment_root != NULL ? tree->fragment_root : tree->document;
@@ -944,7 +944,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
                 return NULL;
             }
             ser_inject_head_meta(out, tree, node, opts);
-            if (is_rawtext_element(node, tree->scripting)) {
+            if (ser_writes_rawtext(out, tree, node)) {
                 ser_put_rawtext(out, tree, node, opts);
                 return NULL;
             }
@@ -1000,7 +1000,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
                 sbuf_putc(out, '\n');
             }
         }
-        if (is_rawtext_element(node, tree->scripting)) {
+        if (ser_writes_rawtext(out, tree, node)) {
             if (opts->markdown != TH_MARKDOWN_HTML_INLINE) {
                 Py_ssize_t content = out->len;
                 ser_put_rawtext(out, tree, node, opts);
@@ -1167,12 +1167,12 @@ SER_NOINLINE void ser_put_rawtext_markup(sbuf *out, th_tree *tree, th_node *elem
     th_node *node = from;
     while (node != NULL) {
         if ((node->type == TH_NODE_TEXT || node->type == TH_NODE_CDATA) &&
-            is_rawtext_element(node->parent, tree->scripting)) {
+            ser_writes_rawtext(out, tree, node->parent)) {
             sbuf_put_rawtext_node(out, tree, node);
             node = ser_markup_next(out, node, element);
         } else if (node->type == TH_NODE_COMMENT && strip_comments) {
             node = ser_markup_next(out, node, element);
-        } else if (node->type == TH_NODE_ELEMENT && is_rawtext_element(node, tree->scripting) &&
+        } else if (node->type == TH_NODE_ELEMENT && ser_writes_rawtext(out, tree, node) &&
                    rawtext_markup_child(node) != NULL) {
             ser_open_tag(out, tree, node, &content);
             sbuf_putc(out, '>');
@@ -1624,8 +1624,7 @@ static th_node *serialize_pretty_step(sbuf *out, th_tree *tree, th_node *node, t
         }
         return pretty_first_item(tree, node->first_child);
     } else if (node->type != TH_NODE_ELEMENT || (node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) ||
-               is_rawtext_element(node, tree->scripting) ||
-               pretty_layout(out, tree, node, opts->policy) == PRETTY_INLINE ||
+               ser_writes_rawtext(out, tree, node) || pretty_layout(out, tree, node, opts->policy) == PRETTY_INLINE ||
                (opts->out->xml && ser_xml_left_out(out, tree, node, opts->out))) {
         /* a leaf, a raw-text or whitespace-significant element, inline content, or an element
            XML leaves out: written verbatim, and treated as a leaf by the walk */
@@ -1747,7 +1746,7 @@ static void collect_text(sbuf *out, th_tree *tree, th_node *root) {
 }
 
 Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_TEXT) {
         sbuf_put_ucs4(&out, need_text(tree, node), node->text_len);
     } else {
@@ -1757,7 +1756,7 @@ Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
 }
 
 Py_UCS4 *th_node_child_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         if (child->type == TH_NODE_TEXT) {
             sbuf_put_ucs4(&out, need_text(tree, child), child->text_len);
@@ -1850,7 +1849,7 @@ Py_UCS4 th_chars_width_bits_long(const void *data, int kind, Py_ssize_t length) 
 
 /* The text of a subtree with several Text nodes, from `first` on: a UCS-4 snapshot whose OR picks the output width. */
 static PyObject *snapshot_text_string(th_tree *tree, th_node *root, th_node *first) {
-    sbuf snapshot = {NULL, 0, 0, 0, 0, NULL};
+    sbuf snapshot = {0};
     Py_UCS4 bits = 0;
     for (th_node *node = first; node != NULL; node = preorder_next(node, root)) {
         if (node->type != TH_NODE_TEXT || node->text_len == 0) {
@@ -2040,7 +2039,7 @@ static void serialize_default_html(sbuf *out, th_tree *tree, th_node *root) {
 }
 
 Py_UCS4 *th_node_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     sbuf_presize_for_root(&out, tree, node);
     serialize_default_html(&out, tree, node);
     return sbuf_finish(&out, out_len);
@@ -2049,7 +2048,7 @@ Py_UCS4 *th_node_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
 /* The html accessor defaults with the CommonMark attribute-name filter, for the HTML Markdown embeds raw. */
 Py_UCS4 *th_node_markdown_html(th_tree *tree, th_node *node, th_markdown_html context, Py_ssize_t *clone_budget,
                                Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, (int)context, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     serialize_compact(&out, tree, node, &opts);
@@ -2058,7 +2057,7 @@ Py_UCS4 *th_node_markdown_html(th_tree *tree, th_node *node, th_markdown_html co
 
 Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_html context, Py_ssize_t *clone_budget,
                                    Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, (int)context, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     ser_open_tag(&out, tree, node, &opts);
@@ -2068,7 +2067,7 @@ Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_htm
 
 Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell_wrap *wrap, Py_ssize_t *clone_budget,
                                      Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, TH_MARKDOWN_HTML_CELL, NULL,
                                     clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
     th_node *current = node;
@@ -2079,12 +2078,12 @@ Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell
 }
 
 Py_UCS4 *th_node_inner_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) {
         return sbuf_finish(&out, out_len);
     }
     /* a clonable shadow root sets the bit that marks a raw-text element */
-    if (node->type == TH_NODE_ELEMENT && is_rawtext_element(node, tree->scripting)) {
+    if (node->type == TH_NODE_ELEMENT && ser_writes_rawtext(&out, tree, node)) {
         ser_put_rawtext(&out, tree, node, &ser_default_opts);
     } else {
         for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
@@ -2101,7 +2100,7 @@ static const th_serialize_opts ser_xml_opts = {TH_FMT_WHATWG, 0,    0,    NULL, 
 /* The children of node as XML. A non-NULL spend has each child of an XML tree carry the namespace declarations it
    inherits, charged to that account; NULL leaves them out. */
 static Py_UCS4 *inner_xml(th_tree *tree, th_node *node, th_xml_ns_spend *spend, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     th_serialize_opts opts = ser_xml_opts;
     th_xml_xlink_walk xlink = {NULL, NULL};
     th_xml_ns_scope scope;
@@ -2135,9 +2134,9 @@ Py_UCS4 *th_node_inner_xml_local(th_tree *tree, th_node *node, Py_ssize_t *out_l
     return inner_xml(tree, node, NULL, out_len);
 }
 
-static int inner_preserves_text(th_tree *tree, th_node *root, const th_serialize_opts *opts) {
+static int inner_preserves_text(sbuf *out, th_tree *tree, th_node *root, const th_serialize_opts *opts) {
     return opts->inner && !opts->xml && root->type == TH_NODE_ELEMENT && root->ns == TH_NS_HTML &&
-           (is_rawtext_element(root, tree->scripting) || root->atom == TH_TAG_PRE || root->atom == TH_TAG_TEXTAREA ||
+           (ser_writes_rawtext(out, tree, root) || root->atom == TH_TAG_PRE || root->atom == TH_TAG_TEXTAREA ||
             root->atom == TH_TAG_LISTING);
 }
 
@@ -2153,7 +2152,7 @@ static ser_opts pretty_options(const th_serialize_opts *opts, const th_indent_op
 
 static void serialize_layout(sbuf *out, th_tree *tree, th_node *node, const th_serialize_opts *opts,
                              const th_indent_opts *indent) {
-    if (indent == NULL || inner_preserves_text(tree, node, opts)) {
+    if (indent == NULL || inner_preserves_text(out, tree, node, opts)) {
         serialize_compact(out, tree, node, opts);
     } else {
         th_pretty_runs runs = {0};
@@ -2165,7 +2164,7 @@ static void serialize_layout(sbuf *out, th_tree *tree, th_node *node, const th_s
 
 Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const th_indent_opts *indent,
                            Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     sbuf_presize_for_markup(&out, tree, node, opts->formatter);
     if (opts->xml) {
         th_serialize_opts context = *opts;
@@ -2206,7 +2205,7 @@ static int chunk_has_room(const sbuf *out, const th_xml_ns_scope *scope) {
 Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts,
                                  const th_indent_opts *indent, th_ser_cursor *cursor, Py_ssize_t *out_len) {
     /* the earlier chunks still fund clone attributes, and the value sets they wrote stay written */
-    sbuf out = {NULL, 0, 0, 0, cursor->clone_credit, cursor->clone_seen};
+    sbuf out = {.clone_credit = cursor->clone_credit, .clone_seen = cursor->clone_seen};
     th_serialize_opts context = *opts;
     th_xml_ns_scope scope;
     ser_xml_ns_scope_init(&scope, opts->inner ? root : root->parent);
@@ -2220,7 +2219,7 @@ Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serializ
        buffer to that up front rather than let the doubling reserve walk 256 -> 8192 on
        every chunk (a node straddling the limit still forces at most one more grow) */
     sbuf_reserve(&out, TH_SERIALIZE_CHUNK);
-    if (indent == NULL || inner_preserves_text(tree, root, opts)) {
+    if (indent == NULL || inner_preserves_text(&out, tree, root, opts)) {
         while (cursor->node != NULL && chunk_has_room(&out, &scope)) {
             cursor->node = serialize_compact_step(&out, tree, cursor->node, root, opts, NULL);
         }

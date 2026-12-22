@@ -84,8 +84,8 @@ static void lossless_put_text(sbuf *out, th_tree *tree, th_node *node) {
 
 /* Whether node, a Text or CDATA node below the walk root, sits in a raw-text element: the walk reaches one only after
    the DOM API gave that element a markup child. */
-static int lossless_in_rawtext(th_tree *tree, const th_node *node, const th_node *root) {
-    return node != root && node->parent->type == TH_NODE_ELEMENT && is_rawtext_element(node->parent, tree->scripting);
+static int lossless_in_rawtext(sbuf *out, th_tree *tree, const th_node *node, const th_node *root) {
+    return node != root && node->parent->type == TH_NODE_ELEMENT && ser_writes_rawtext(out, tree, node->parent);
 }
 
 /* Emit a raw-text element's child: its verbatim source span while it is still the
@@ -255,7 +255,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         if (ser_needs_leading_newline(tree, node)) {
             sbuf_putc(out, '\n'); /* re-emit the newline pre/textarea/listing dropped on read */
         }
-        if (is_rawtext_element(node, tree->scripting)) {
+        if (ser_writes_rawtext(out, tree, node)) {
             descend = lossless_put_rawtext_element(out, tree, node, loc, walk);
             break;
         }
@@ -269,7 +269,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
     }
     case TH_NODE_TEXT:
         /* the parent decides for a span too: its source bytes are literal in a raw-text element, escaped elsewhere */
-        if (lossless_in_rawtext(tree, node, root)) {
+        if (lossless_in_rawtext(out, tree, node, root)) {
             lossless_put_rawtext(out, tree, node);
         } else {
             lossless_put_text(out, tree, node);
@@ -288,7 +288,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         sbuf_put_html_pi(out, node->text, node->text_len);
         break;
     case TH_NODE_CDATA:
-        if (lossless_in_rawtext(tree, node, root)) {
+        if (lossless_in_rawtext(out, tree, node, root)) {
             sbuf_put_ucs4(out, node->text, node->text_len);
         } else if (ucs4_has_gt(node->text, node->text_len)) {
             /* a CDATA section is a Text node, so its escaped text is the one HTML form that holds a ">" */
@@ -325,7 +325,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
 }
 
 Py_UCS4 *th_node_serialize_source(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     sbuf_presize_for_root(&out, tree, node);
     lossless_walk walk = {0, 0, NULL, 0};
     /* a subtree gets the end tags the whole document's walk writes for it, so the count starts above the root */
