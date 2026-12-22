@@ -22,6 +22,7 @@ static int c14n_absolute_uri(const Py_UCS4 *uri, Py_ssize_t len) {
         return 0;
     }
     for (Py_ssize_t index = 1; index < len; index++) {
+        TH_WORK_STEP();
         Py_UCS4 character = uri[index] | 0x20;
         if (character == ':') {
             return 1;

@@ -2865,3 +2865,22 @@ _LONG_LANGUAGE: Final[str] = "a" * (70 * 1024)
 )
 def test_apex_writes_long_inherited_xml_attribute_once(build: Callable[[], Node], expected: str) -> None:
     assert build().canonicalize() == expected.encode()
+
+
+def test_left_out_namespace_scheme_is_checked_once(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda size: _shadowed_namespace(size, size), (100, 400))
+
+
+def _shadowed_namespace(length: int, children: int) -> Callable[[], bytes]:
+    record = parse_xml('<record xmlns="urn:x"/>')
+    assert record.root is not None
+    record.root.append(_one(f'<a"b xmlns:p="x{"." * length}:z"><a"c xmlns:p="urn:x">{"<p>" * children}', "body"))
+    return record.canonicalize
+
+
+def test_shadowed_namespace_does_not_affect_canonical_bytes() -> None:
+    assert (
+        _shadowed_namespace(1000, 2)()
+        == _shadowed_namespace(1, 2)()
+        == (b'<record xmlns="urn:x"><body><p xmlns:p="urn:x"></p><p xmlns:p="urn:x"></p></body></record>')
+    )
