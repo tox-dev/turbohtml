@@ -1234,6 +1234,12 @@ _NOSCRIPT_DOCUMENTS: Final[list[pytest.ParameterSet]] = [
     pytest.param("<p><b>x</p><noscript><a href=/>y</a></noscript>z", id="reconstructed-formatting"),
     pytest.param("<div><noscript><img src=/a.png></noscript></div><frameset><frame src=/b></frameset>", id="frameset"),
     pytest.param("<p>a  b</p><frameset><frame></frameset>", id="frameset-without-noscript"),
+    pytest.param(
+        "<!DOCTYPE html><div></div><body><noscript><i></noscript><frameset><frame></frameset>", id="merged-body"
+    ),
+    pytest.param(
+        "<!DOCTYPE html><body><div></div><noscript><i></noscript><frameset><frame></frameset>", id="explicit-body"
+    ),
     pytest.param("<div><noscript><noscript>a</noscript>b</noscript>c</div><p>d</p>", id="nested"),
     pytest.param("<div><noscript><p>a", id="unclosed-at-end"),
     pytest.param("<select><noscript><option>a</option></noscript></select><noscript><b>b</b></noscript>", id="select"),
@@ -1860,3 +1866,18 @@ def test_minify_preserves_shadow_templates(count: int) -> None:
     assert host.shadow_root is not None
     assert host.shadow_root.serialize() == "<p>Menu</p>"
     assert len(host.select("template")) == count - 1
+
+
+@pytest.mark.parametrize(
+    ("tag", "content"),
+    [
+        pytest.param("script", "// note\nrun()\n", id="script"),
+        pytest.param("style", 'a { content: "a  b" }', id="style"),
+    ],
+)
+def test_minify_preserves_foreign_code(tag: str, content: str) -> None:
+    page = f"<svg><{tag}>{content}</{tag}></svg>"
+    assert minify(page) == page
+    assert parse_xml(page).serialize(Html(layout=Minify())) == page
+    prefixed = f'<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:{tag}>{content}</s:{tag}></s:svg>'
+    assert f"<s:{tag}>{content}</s:{tag}>" in parse_xml(prefixed).serialize(Html(layout=Minify()))
