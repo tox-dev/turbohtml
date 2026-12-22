@@ -396,6 +396,7 @@ typedef struct {
     th_ser_cursor cursor;           /* the walk's resume point between chunks */
     const th_indent_opts *indent;
     uint64_t mutation_version; /* the handle's mutation_version when the stream started */
+    uint64_t data_version;
 } SerializeIterObject;
 
 typedef struct {
