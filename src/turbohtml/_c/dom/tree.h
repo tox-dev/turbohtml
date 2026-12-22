@@ -485,6 +485,11 @@ void th_node_remove_silent(th_tree *tree, th_node *child);
 void th_node_append_child(th_node *parent, th_node *child);
 void th_node_insert_before(th_node *parent, th_node *child, th_node *ref);
 
+static inline th_node *th_unwrap_child(th_node *node) {
+    th_node *child = node->first_child;
+    return child->type == TH_NODE_CONTENT && child->first_child != NULL ? child->first_child : child;
+}
+
 /* The same three edits, but each queues a childList mutation record for the tree's
    MutationObservers (dom/observe.c). The binding layer routes user-driven structural
    edits through these so observation covers the public Node/Element mutation API. */
@@ -600,12 +605,21 @@ th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, c
                                 Py_ssize_t context_len, int positions, int locations, int scripting,
                                 int declarative_shadow);
 
+static inline int th_context_in_form(const th_node *context) {
+    for (const th_node *node = context; node != NULL && node->type == TH_NODE_ELEMENT; node = node->parent) {
+        if (node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* As th_tree_parse_fragment, for a context element that is an HTML integration point: html_integration makes the
    fragment root one, the way insert_foreign marks a parsed annotation-xml. Pass th_annotation_xml_is_html of the
    context node. SVG and MathML text integration points need no flag, since the root takes their namespace and tag. */
 th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length, const char *context,
                                    Py_ssize_t context_len, int positions, int locations, int scripting,
-                                   int declarative_shadow, int html_integration);
+                                   int declarative_shadow, int html_integration, int in_form);
 
 /* Whether node is a MathML annotation-xml whose current encoding attribute makes it an HTML integration point, decided
    as insert_foreign decides a parsed start tag. */
@@ -1129,6 +1143,7 @@ typedef struct {
     Py_ssize_t content; /* just past the start tag */
     Py_ssize_t end;     /* the closing end tag's '<', or -1 when no end tag closed it */
     int stable;
+    int frameset_ok;
     int cut;
     /* the html element, and the body when open, with their attribute counts at the start tag: a later start tag that
        adds attributes to either leaves the minified markup before a cut carrying them too early */
@@ -1152,9 +1167,9 @@ typedef struct {
     Py_ssize_t html_attrs;
     th_node *body;
     Py_ssize_t body_attrs;
-    int frameset_ok;
     int mode;
     Py_ssize_t frameset_span; /* the first span whose content cleared frameset-ok, -1 for none */
+    int has_frameset;
     int failed;
 } th_noscript_track;
 
@@ -1168,6 +1183,7 @@ void th_noscript_track_free(th_noscript_track *track);
 typedef struct {
     const th_noscript_span *spans;
     Py_ssize_t span_count;
+    const th_node *keep_body;
 } th_minify_source;
 
 /* The minification transforms serialize(minify=...) toggles, each round-trip safe
@@ -1288,6 +1304,7 @@ typedef struct {
     PyObject *converters;                                       /* borrowed dict {tag name: callable}; NULL disables */
     PyObject *(*wrap_node)(void *wrap_node_ctx, th_node *node); /* build an Element for a node; new ref or NULL */
     void *wrap_node_ctx;                                        /* opaque, handed to wrap_node */
+    const uint64_t *mutation_version;
 } md_opts;
 
 /* The no-argument baseline configuration (opinionated GitHub-Flavored Markdown). */

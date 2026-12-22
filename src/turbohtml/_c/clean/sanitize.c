@@ -1275,9 +1275,9 @@ static int css_identifier_kind(const Py_UCS4 *value, Py_ssize_t *pos, Py_ssize_t
 }
 
 enum css_token_flag {
-    CSS_TOKEN_BAD = 1,   /* a <bad-string-token>, which invalidates its declaration */
-    CSS_TOKEN_OPEN = 2,  /* a string, comment, or url token the input ended inside */
-    CSS_TOKEN_RANGE = 4, /* the start of a legacy <unicode-range-token>, which tokenizers disagree about */
+    CSS_TOKEN_BAD = 1,       /* a <bad-string-token>, which invalidates its declaration */
+    CSS_TOKEN_OPEN = 2,      /* a string, comment, or url token the input ended inside */
+    CSS_TOKEN_DROP_RULE = 4, /* tokenizers disagree about where this rule starts */
 };
 
 /* CSS Syntax "consume a string token": an unescaped newline ends the string as a <bad-string-token> and stays
@@ -1354,7 +1354,7 @@ static TH_NOINLINE Py_ssize_t css_skip_ident_end(const Py_UCS4 *value, Py_ssize_
             (is_css_hex(value[pos + 1]) || value[pos + 1] == '?')) {
             /* CSS Syntax dropped the legacy unicode-range token, but tokenizers that keep it disagree on where it
                ends. No reading is right for every browser, so the declaration or rule holding one is dropped */
-            *flags |= CSS_TOKEN_BAD | CSS_TOKEN_RANGE;
+            *flags |= CSS_TOKEN_BAD | CSS_TOKEN_DROP_RULE;
             return pos + 1;
         }
         return pos;
@@ -1681,7 +1681,21 @@ static int css_emit_block_declaration(sanitizer *s, const Py_UCS4 *value, Py_ssi
     return 0;
 }
 
-static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len);
+/* Use the unwritten output as a stack of closing delimiters. A run pushes at most one per input character
+   and the scrubber emits it only once the stack is empty. */
+static void css_track_delimiter(Py_UCS4 c, Py_UCS4 *stack, Py_ssize_t *depth) {
+    if (c == '(' || c == '[') {
+        stack[(*depth)++] = c == '(' ? ')' : ']';
+    } else if (*depth > 0) {
+        if (c == '{') {
+            stack[(*depth)++] = '}';
+        } else if (stack[*depth - 1] == c) {
+            (*depth)--;
+        }
+    }
+}
+
+static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len, Py_UCS4 *stack);
 
 /* Scrub a `<style>` body: a stylesheet is a sequence of rules, each a prelude (selector or at-rule head) and a `{...}`
    block. A block's declarations are vetted like a `style` attribute -- only allowlisted, expression()/url-safe
@@ -1697,7 +1711,7 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
     Py_ssize_t out_len = 0;
     Py_ssize_t seg_start = 0;
     Py_ssize_t colon = -1;
-    int depth = 0; /* parenthesis nesting, so a separator inside a function is not a separator */
+    Py_ssize_t depth = 0;
     int brace_depth = 0;
     int flags = 0;
     Py_ssize_t index = 0;
@@ -1708,23 +1722,19 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
             continue;
         }
         Py_UCS4 c = value[index++];
-        if (c == '(') {
-            depth++;
-            continue;
-        }
-        if (c == ')') {
-            depth -= depth > 0;
-            continue;
-        }
+        css_track_delimiter(c, out + out_len, &depth);
         if (depth > 0) {
+            if (c == '{') {
+                flags |= CSS_TOKEN_BAD | CSS_TOKEN_DROP_RULE;
+            }
             continue;
         }
         if (c == '{') {
             /* CSS Nesting drops `color:expression(...){...}` as an invalid selector, but a pre-nesting browser applies
                it as a declaration. A real selector (`a:hover`, `li:nth-child(2n)`) never carries url()/expression(). */
-            if ((flags & CSS_TOKEN_RANGE) ||
+            if ((flags & CSS_TOKEN_DROP_RULE) ||
                 (colon >= 0 && css_value_allowed(s, value, colon + 1, index - 1, 1) == 0)) {
-                index = css_skip_block(value, index, len);
+                index = css_skip_block(value, index, len, out + out_len);
             } else {
                 css_emit_prelude(value, seg_start, index - 1, flags & CSS_TOKEN_BAD, out, &out_len);
                 out[out_len++] = '{';
@@ -1773,10 +1783,10 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
 }
 
 /* The index just past the `}` closing the block whose `{` precedes `start`, or `len` when it is unterminated. Braces
-   inside a token or parentheses do not count, matching scrub_stylesheet's own scan. */
-static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len) {
+   inside a token, parentheses or brackets do not count, matching scrub_stylesheet's own scan. */
+static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len, Py_UCS4 *stack) {
     int brace_depth = 1;
-    int paren_depth = 0;
+    Py_ssize_t depth = 0;
     int flags = 0;
     Py_ssize_t index = start;
     while (index < len) {
@@ -1786,13 +1796,11 @@ static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssiz
             continue;
         }
         Py_UCS4 codepoint = value[index++];
-        if (codepoint == '(') {
-            paren_depth++;
-        } else if (codepoint == ')') {
-            paren_depth -= paren_depth > 0;
-        } else if (paren_depth == 0 && codepoint == '{') {
+        if (depth > 0 || codepoint == '(' || codepoint == '[') {
+            css_track_delimiter(codepoint, stack, &depth);
+        } else if (codepoint == '{') {
             brace_depth++;
-        } else if (paren_depth == 0 && codepoint == '}' && --brace_depth == 0) {
+        } else if (codepoint == '}' && --brace_depth == 0) {
             return index;
         }
     }
@@ -1892,6 +1900,9 @@ static int scrub_css(sanitizer *s, const style_allowlist *styles, int stylesheet
     return 0;
 }
 
+static Py_ssize_t template_start(const Py_UCS4 *data, Py_ssize_t len);
+static Py_ssize_t strip_template_markers(const Py_UCS4 *in, Py_ssize_t len, Py_UCS4 *out, Py_ssize_t start);
+
 /* Scrub the CSS a kept `<style>` element holds. A parsed raw-text element carries its stylesheet as one text child, but
    a built tree or a transformed element can hold several text runs, elements, or comments; the serializer would emit
    those elements as markup inside the raw text. Drop every non-text child, merge the text into the first child, and
@@ -1917,6 +1928,9 @@ static int sanitize_style_body(sanitizer *s, th_node *element) {
     }
     Py_UCS4 *out = NULL;
     Py_ssize_t out_len = 0;
+    if (s->strip_templates) {
+        len = strip_template_markers(body, len, body, template_start(body, len));
+    }
     int status = scrub_css(s, NULL, 1, body, len, &out, &out_len);
     PyMem_Free(body);
     if (status < 0) { /* GCOVR_EXCL_BR_LINE: scrub_css only fails on allocation failure */
@@ -1959,7 +1973,7 @@ static Py_ssize_t template_start(const Py_UCS4 *data, Py_ssize_t len) {
 
 /* Template engines can evaluate markers after sanitization; collapse runs through their nearest close. */
 static Py_ssize_t strip_template_markers(const Py_UCS4 *in, Py_ssize_t len, Py_UCS4 *out, Py_ssize_t start) {
-    memcpy(out, in, (size_t)start * sizeof(Py_UCS4));
+    memmove(out, in, (size_t)start * sizeof(Py_UCS4));
     Py_ssize_t write = start;
     Py_ssize_t read = start;
     while (read < len) {

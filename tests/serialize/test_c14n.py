@@ -2786,3 +2786,22 @@ def test_cloned_attributes_and_namespace_copies_share_allowance() -> None:
     source = f'<x@y xmlns:q="urn:{"u" * 800}"><p q:z><b class="{"c" * 800}">x{"<p>x" * 300}'
     with pytest.raises(ValueError, match="allowance"):
         parse(source).canonicalize()
+
+
+def test_left_out_namespace_scheme_is_checked_once(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda size: _shadowed_namespace(size, size), (100, 400))
+
+
+def _shadowed_namespace(length: int, children: int) -> Callable[[], bytes]:
+    record = parse_xml('<record xmlns="urn:x"/>')
+    assert record.root is not None
+    record.root.append(_one(f'<a"b xmlns:p="x{"." * length}:z"><a"c xmlns:p="urn:x">{"<p>" * children}', "body"))
+    return record.canonicalize
+
+
+def test_shadowed_namespace_does_not_affect_canonical_bytes() -> None:
+    assert (
+        _shadowed_namespace(1000, 2)()
+        == _shadowed_namespace(1, 2)()
+        == (b'<record xmlns="urn:x"><body><p xmlns:p="urn:x"></p><p xmlns:p="urn:x"></p></body></record>')
+    )
