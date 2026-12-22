@@ -794,6 +794,7 @@ typedef struct {
     const Py_UCS4 *name;
     Py_ssize_t len;
     th_node *node;
+    int qualified; /* Attribute declarations use the target namespace or no namespace. */
 } named_node;
 
 typedef struct {
@@ -1205,6 +1206,7 @@ static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py
     }
     vec->items[vec->len].name = name;
     vec->items[vec->len].len = len;
+    vec->items[vec->len].qualified = 0;
     vec->items[vec->len].node = node;
     vec->len++;
     return 0;
@@ -1254,9 +1256,16 @@ static int named_index(th_schema *schema, named_vec *vec) {
         named_node *item = &vec->items[index];
         size_t slot = (size_t)named_hash(item->name, item->len) & (cap - 1);
         while (slots[slot] != NULL) {
+            TH_WORK_STEP();
+            if (slots[slot]->qualified == item->qualified &&
+                u_eq_u(slots[slot]->name, slots[slot]->len, item->name, item->len)) {
+                break;
+            }
             slot = (slot + 1) & (cap - 1);
         }
-        slots[slot] = item;
+        if (slots[slot] == NULL) {
+            slots[slot] = item;
+        }
     }
     vec->slots = slots;
     vec->slot_cap = cap;

@@ -484,7 +484,8 @@ def linkify(text: str | Node, options: Linkify | None = None) -> str:
     """
     Find URLs, email addresses and phone numbers in HTML and wrap them in ``<a>`` links.
 
-    Existing markup is left untouched.
+    Strings are parsed with scripting enabled so ``noscript`` content stays plain text. A node retains
+    the scripting mode it was parsed with.
 
     :param text: the HTML to linkify, or an already parsed node (see :func:`linkify_node`), which skips the parse and
         links a copy so the node is left as it was.
@@ -524,14 +525,17 @@ class Linker:
 
     def linkify(self, text: str | Node) -> str:
         """
-        Linkify HTML, leaving everything but eligible text runs untouched.
+        Linkify HTML in a string or a copy of a node.
+
+        String input treats ``noscript`` as raw text. For nodes, the tree's scripting flag determines whether
+        the contents of ``noscript`` can contain links.
 
         :param text: the HTML to linkify, or an already parsed node (see :meth:`linkify_node`), which skips the parse
             and links a copy so the node is left as it was.
         :returns: the linkified HTML.
         """
         if isinstance(text, str):
-            return self.linkify_node(parse_fragment(text)).inner_html
+            return self.linkify_node(parse_fragment(text, scripting=True)).inner_html
         linked = self.linkify_node(copy.deepcopy(text))
         # the serializer writes a raw-text element's text unescaped, but the returned string is read as plain content
         if isinstance(linked, Element) and linked.tag in {
@@ -665,7 +669,8 @@ def linkify_node(node: _NODE_T, options: Linkify | None = None) -> _NODE_T:
     """
     Find URLs, email addresses and phone numbers in an already parsed subtree and wrap them in ``<a>`` links, in place.
 
-    The tree form for a pipeline that parses once and serializes once; see :meth:`Linker.linkify_node`.
+    The tree's scripting flag determines whether the walk skips ``noscript``. Parse with ``scripting=True`` to
+    keep its contents as raw text.
 
     :param node: the element or document whose text runs to link.
     :param options: the configuration to apply; None uses ``DEFAULT_CALLBACKS`` and detects nothing else.

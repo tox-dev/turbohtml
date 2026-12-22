@@ -172,7 +172,9 @@ def test_element_view_removed_node_retains_document_context(tree: ElementView) -
     def detach() -> tuple[str, ElementView | None]:
         child: Final[ElementView] = tree[0]
         tree.remove(child)
-        return child.getroottree().getroot().tag, child.find("//p")
+        root = child.getroottree().getroot()
+        assert root is not None
+        return root.tag, child.find("//p")
 
     assert detach() == ("html", last)
 
@@ -192,7 +194,8 @@ def test_element_view_root_in_shadow_tree_is_outermost_element(content: str, tar
     assert shadow is not None
     node: Final[Element | None] = shadow.find(target)
     assert node is not None
-    root: Final[ElementView] = ElementView(node).getroottree().getroot()
+    root: Final[ElementView | None] = ElementView(node).getroottree().getroot()
+    assert root is not None
     assert (root.tag, root.getparent(), root.node.parent) == (expected, None, shadow)
     root.attrib["data-marked"] = "1"
     assert root.node.attr("data-marked") == "1"
@@ -206,7 +209,8 @@ def test_element_view_root_in_fragment_is_outermost_element() -> None:
     fragment: Final[DocumentFragment] = boundary.extract_contents()
     bold: Final[Element | None] = fragment.find("b")
     assert bold is not None
-    root: Final[ElementView] = ElementView(bold).getroottree().getroot()
+    root: Final[ElementView | None] = ElementView(bold).getroottree().getroot()
+    assert root is not None
     assert (root.tag, root.getparent()) == ("p", None)
     root.attrib["class"] = "moved"
     assert fragment.html == '<p class="moved"><b>bold</b></p>'
@@ -224,7 +228,7 @@ def test_element_view_removed_from_shadow_tree_is_its_own_root() -> None:
     child: Final[ElementView] = parent[0]
 
     @document_context
-    def detach() -> tuple[ElementView, ElementView | None]:
+    def detach() -> tuple[ElementView | None, ElementView | None]:
         parent.remove(child)
         return child.getroottree().getroot(), child.find("//i")
 
