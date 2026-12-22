@@ -5447,6 +5447,19 @@ def test_nested_positional_predicates_reach_operation_limit() -> None:
         parse("<p>" * 20).xpath(expression)
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "//p[../p[count(/html/body/text()) = position()]]",
+        "//p[../p[count(../text()) = position()]]",
+    ],
+)
+def test_nodes_a_step_tests_count_toward_operation_limit(expression: str) -> None:
+    # each of the million contexts tests the thousand children of <body> and selects none of them
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        parse("<p>" * 1000).xpath(expression)
+
+
 def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:
     article = parse("<article>Sale<section><table><tr><th>Price</table></section></article>").select_one("article")
     assert article is not None

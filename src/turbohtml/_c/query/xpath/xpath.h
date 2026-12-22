@@ -53,6 +53,7 @@ typedef struct {
     Py_ssize_t len;
     Py_ssize_t cap;
     int snapshots;
+    size_t tested; /* the nodes the axis walks that filled the set tested, which the evaluator charges */
 } xp_nodeset;
 
 static inline int xp_is_attribute(Py_ssize_t attr) {

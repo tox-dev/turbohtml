@@ -204,6 +204,11 @@ int xp_too_deep(int depth);
 #define XP_OPERATION_LIMIT 100000000
 #endif
 
+/* A step is charged an operation per XP_TESTS_PER_OPERATION nodes its axis walk tests, not only per node it selects:
+   //p[../p[../p[count(/html/body/text()) = position()]]] tests every child of <body> for each context and selects
+   none, and on 1,200 <p> ran over 20 seconds before the limit stopped it. */
+#define XP_TESTS_PER_OPERATION 4
+
 /* The evaluation context: the tree, the current node, its 1-based proximity
    position and the context size, plus where to report an unimplemented feature. */
 typedef struct {
