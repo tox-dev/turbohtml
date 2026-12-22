@@ -77,6 +77,9 @@ class MicrodataItem:
         Serialize as ``microdata.Item.json`` does: a two-space-indented JSON object of the tree below the item.
 
         :returns: the item serialized as JSON.
+
+        :raises ValueError: if the JSON would exceed 67,108,864 characters, escapes and indentation included.
+        :raises TypeError: if the type, id, a property name, or a text value is not a ``str``.
         """
         return json.dumps(microdata_as_dict(self), indent=2)
 

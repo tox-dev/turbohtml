@@ -352,3 +352,10 @@ def test_minify_xml_writes_prefixed_markup_inside_raw_text() -> None:
     assert node.serialize(Html(xml=True, layout=Minify())) == (
         '<div xmlns:o=urn:o><script><o:p>x</o:p><q:r q:a="1" xmlns:r="urn:r"/></script></div>'
     )
+
+
+def test_escaped_declaration_copies_count_toward_allowance() -> None:
+    declarations = " ".join(f'xmlns:n{index}="{"&amp;" * 300}"' for index in range(5))
+    page = parse(f"<a\x01b {declarations}>{'<i></i>' * 32}</a\x01b>")
+    with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
+        page.serialize(Html(xml=True))

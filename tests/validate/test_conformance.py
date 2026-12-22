@@ -4,14 +4,19 @@ import json
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the conformance oracle runs the installed vnu.jar
 from enum import Enum, auto
+from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Final, NamedTuple, cast
+from timeit import repeat
+from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
 import pytest
 
 from turbohtml import Element, parse
 from turbohtml.conformance import ConformanceMessage, ConformanceReport, check, check_html
+
+if TYPE_CHECKING:
+    from work_steps import WorkSteps
 
 _CLEAN: Final[str] = '<html lang="en"><head><title>Doc</title></head><body><h1>Hi</h1></body></html>'
 
@@ -20,6 +25,89 @@ def test_conformance_clean_document_is_valid() -> None:
     report = check_html(_CLEAN)
     assert report.valid is True
     assert report.messages == ()
+
+
+def test_conformance_checks_reopened_formatting_once() -> None:
+    obsolete = (
+        "align bgcolor background bordercolor cellpadding cellspacing valign hspace vspace nowrap clear compact noshade"
+    )
+    fonts = "".join(f"<font {obsolete} role=x id=a n={index}>" for index in range(16))
+    report = check_html(f"<p>{fonts}{'<p>1' * 2_000}")
+    assert report.valid is False
+    assert sum(message.code == "obsolete-element" for message in report.messages) == 16
+    assert len(report.messages) < 400
+
+
+def test_conformance_checks_attribute_less_reopened_formatting_once() -> None:
+    report = check_html(f"<p>{'<big><font><strike><tt>' * 3}{'<p>1' * 500}")
+    assert report.valid is False
+    assert len(report.messages) < 100
+
+
+@pytest.mark.parametrize("edited_index", [0, 1])
+def test_conformance_checks_attributes_added_to_reopened_formatting(edited_index: int) -> None:
+    document = parse("<p><font><p>x")
+    fonts = document.find_all("font")
+    assert len(fonts) == 2
+    fonts[edited_index].attrs["role"] = "bogus"
+    report = check(document)
+    assert sum(message.code == "obsolete-element" for message in report.messages) == 2
+    assert sum(message.code == "aria-invalid-role" for message in report.messages) == 1
+
+
+@pytest.mark.parametrize(
+    "attributes", [pytest.param("", id="attribute-less"), pytest.param(" class=c", id="attributes")]
+)
+def test_conformance_checks_renamed_reopened_formatting(attributes: str) -> None:
+    document = parse(f"<p><b{attributes}><p>x")
+    document.find_all("b")[1].tag = "img"
+    assert [message.code for message in check(document).messages if message.code == "img-missing-alt"] == [
+        "img-missing-alt"
+    ]
+
+
+@pytest.mark.parametrize("renamed_index", [0, 1])
+def test_conformance_checks_renamed_selectedcontent_copy(renamed_index: int) -> None:
+    document = parse(
+        "<select><button><selectedcontent></selectedcontent></button><option><x-a></x-a></option></select>"
+    )
+    document.find_all("x-a")[renamed_index].tag = "acronym"
+    assert [message.code for message in check(document).messages].count("obsolete-element") == 1
+
+
+def test_conformance_checks_edited_values_of_reopened_formatting() -> None:
+    document = parse("<p><font role=button id=a title=t><p>x<b id=z>")
+    clone = document.find_all("font")[1]
+    clone.attrs["role"] = "bogus"
+    clone.attrs["id"] = "z"
+    codes = [message.code for message in check(document).messages]
+    assert codes.count("aria-invalid-role") == 1
+    assert codes.count("duplicate-id") == 1
+
+
+@pytest.mark.parametrize("kept", [pytest.param({}, id="swapped"), pytest.param({"class": "c"}, id="added")])
+def test_conformance_checks_reopened_formatting_with_changed_attributes(kept: dict[str, str]) -> None:
+    document = parse("<p><b class=c><p>x")
+    clone = document.find_all("b")[1]
+    del clone.attrs["class"]
+    clone.attrs.update(kept)
+    clone.attrs["align"] = "left"
+    assert [message.code for message in check(document).messages].count("obsolete-attribute") == 1
+
+
+def test_duplicate_id_message_quotes_at_most_eighty_characters() -> None:
+    report = check_html(f'<p id="{"x" * 1_000}"></p><p id="{"x" * 1_000}"></p>')
+    message = next(message for message in report.messages if message.code == "duplicate-id")
+    assert "x" * 80 in message.message
+    assert "x" * 81 not in message.message
+
+
+def test_reopened_formatting_and_long_ids_scale_linearly(work_steps: WorkSteps) -> None:
+    def markup(count: int) -> str:
+        fonts = "".join(f'<font id="{"x" * 1_000}" role=x n={index}>' for index in range(count))
+        return f"<p>{fonts}{'<p>text' * count}"
+
+    work_steps.assert_linear(lambda count: partial(check_html, markup(count)), (200, 800))
 
 
 def test_conformance_report_is_truthy_when_valid() -> None:
@@ -310,6 +398,12 @@ def test_conformance_missing_lang(markup: str, *, flagged: bool) -> None:
     assert ("missing-lang" in codes(markup)) is flagged
 
 
+def test_conformance_title_with_a_non_text_child_is_empty() -> None:
+    document = parse('<html lang="en"><title></title></html>')
+    document.select("title")[0].append(Element("span"))
+    assert [message.code for message in check(document).messages] == ["missing-title"]
+
+
 def test_conformance_document_without_html_reports_only_missing_title() -> None:
     document = parse("<title>x</title>")
     html = document.find("html")
@@ -434,6 +528,11 @@ def test_conformance_nested_section_headings_without_heading(depth: int) -> None
     ("inner", "expected"),
     [
         pytest.param(
+            "<section><article><!--text--><svg><title>Title</title></svg></article></section>",
+            ["section-no-heading", "section-no-heading"],
+            id="foreign-title-and-comment",
+        ),
+        pytest.param(
             '<section id="x"><article id="x"></article></section><section><h2>Title</h2></section>',
             ["section-no-heading", "section-no-heading", "duplicate-id"],
             id="sibling-boundary-and-preorder",
@@ -458,3 +557,32 @@ def test_conformance_section_subtree_excludes_outer_heading() -> None:
     root: Final[Element | None] = parse("<section><article></article></section><h2>Outside</h2>").find("section")
     assert isinstance(root, Element)
     assert [message.code for message in check(root).messages] == ["section-no-heading", "section-no-heading"]
+
+
+@pytest.mark.parametrize(
+    "content", [pytest.param(" ", id="empty"), pytest.param("word", id="text"), pytest.param("<img alt=x>", id="image")]
+)
+def test_nested_headings_share_content_scan(content: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda n: partial(check, parse(f"{'<section><h1><b>' * n}{'<p> ' * n}{content}")), (32, 128)
+    )
+
+
+def test_nested_heading_cost_is_independent_of_text_position() -> None:
+    def fastest(text: str) -> float:
+        document = parse(body(f"{'<h1><b>' * 240}{text}"))
+        assert check(document).messages == ()
+        return min(repeat(partial(check, document), repeat=3, number=2))
+
+    paragraphs = "<p> " * 4000
+    assert fastest(f"{paragraphs}text") < 10 * fastest(f"text{paragraphs}")
+
+
+def test_nested_heading_with_content_outside_inner_heading() -> None:
+    assert codes(body("<h1>title<b><h2> </h2></b></h1>")) == ["empty-heading"]
+
+
+def test_heading_scans_stop_before_unrelated_siblings(work_steps: WorkSteps) -> None:
+    document = parse(body(f"<section><h2>Title</h2>{'<p>Text</p>' * 1000}</section>"))
+    assert check(document).messages == ()
+    assert 0 < work_steps(partial(check, document)) < 100
