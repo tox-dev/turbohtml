@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import os
 import re
 import string
@@ -67,6 +68,30 @@ def _sheet(body: str, *, method: str = "text", declare: str = "", prefix: str = 
         f"{output}{body}</{prefix}:stylesheet>"
     )
     return turbohtml.parse_xml(text)
+
+
+def test_stylesheet_expressions_share_namespace_uri() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    uri = f"urn:{'n' * 6000}"
+
+    def measure(prefix: str, declaration: str, source: str) -> tuple[int, str]:
+        selects = "".join(f'<xsl:value-of select="//{prefix}item[position() = {index}]"/>' for index in range(1, 401))
+        body = f'<xsl:template match="/">{selects}</xsl:template>'
+        gc.collect()
+        tracing.start()
+        try:
+            compiled = Transform(_sheet(body, declare=declaration))
+            gc.collect()
+            result = compiled(parse_xml(source))
+            peak = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+        return peak, result
+
+    plain_peak, plain = measure("", "", "<r><item>x</item></r>")
+    prefixed_peak, prefixed = measure("p:", f'xmlns:p="{uri}"', f'<r xmlns:p="{uri}"><p:item>x</p:item></r>')
+    assert plain == prefixed == "x"
+    assert prefixed_peak < plain_peak * 2
 
 
 def test_transform_pattern_with_a_prefixed_positional_predicate_agrees_with_the_plain_walk() -> None:
