@@ -530,6 +530,7 @@ static int sort_sibling_roots(th_node **group, Py_ssize_t group_count) {
     }
     Py_ssize_t position = 0;
     for (th_node *node = parent->first_child; position < group_count; node = node->next_sibling) {
+        TH_WORK_STEP();
         if (th_node_map_find(&selected, node) != 0) {
             group[position++] = node;
         }
@@ -613,15 +614,19 @@ static Py_ssize_t sort_tree_roots(th_node **group, Py_ssize_t group_count) {
     return kept;
 }
 
+static Py_ssize_t order_marked_roots(th_node **group, Py_ssize_t group_count) {
+    int sorted = sort_sibling_roots(group, group_count);
+    if (sorted != 0) {
+        return sorted < 0 ? -1 : group_count; /* GCOVR_EXCL_BR_LINE: allocation failure */
+    }
+    return sort_tree_roots(group, group_count);
+}
+
 /* Put the roots of one tree in document order and drop those inside another root, whose matches that root already
    reports. Returns how many are left, or -1 on allocation failure. */
 static Py_ssize_t sort_roots(th_node **group, Py_ssize_t group_count) {
     if (group_count >= 32) {
-        int sorted = sort_sibling_roots(group, group_count);
-        if (sorted != 0) {
-            return sorted < 0 ? -1 : group_count; /* GCOVR_EXCL_BR_LINE: allocation failure */
-        }
-        return sort_tree_roots(group, group_count);
+        return order_marked_roots(group, group_count);
     }
     if (group_count == 1) {
         return 1;
@@ -638,7 +643,15 @@ static Py_ssize_t sort_roots(th_node **group, Py_ssize_t group_count) {
         th_node *node = group[index];
         Py_ssize_t depth = depths[index];
         Py_ssize_t position = index;
-        while (position > 0 && node_order_at(node, depth, group[position - 1], depths[position - 1]) < 0) {
+        while (position > 0) {
+            int order = node_order_at(node, depth, group[position - 1], depths[position - 1]);
+            if (order == 0) {
+                group[position] = node;
+                return order_marked_roots(group, group_count);
+            }
+            if (order > 0) {
+                break;
+            }
             group[position] = group[position - 1];
             depths[position] = depths[position - 1];
             position--;
@@ -3348,9 +3361,11 @@ static void unwrap_matches(th_tree *tree, const node_snapshot *snapshot, int ite
         th_node *node = snapshot->items[at];
         th_node *parent = node->parent;
         while (node->first_child != NULL) {
-            th_node *child = node->first_child;
+            th_node *child = th_unwrap_child(node);
             query_unlink(tree, child, iterators);
-            th_node_insert_before_live(tree, parent, child, node);
+            if (child->type != TH_NODE_CONTENT) {
+                th_node_insert_before_live(tree, parent, child, node);
+            }
         }
         query_unlink(tree, node, iterators);
     }
