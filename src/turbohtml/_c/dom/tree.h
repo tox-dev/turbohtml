@@ -763,6 +763,10 @@ void th_tree_note_element_edit(th_tree *tree);
    edit that changes slot assignment (see th_tree.slot_cache_valid). */
 int th_tree_slot_cache_valid(const th_tree *tree);
 void th_tree_set_slot_cache(th_tree *tree, int valid);
+/* Whether the handle's radio group index still matches the attributes it read: set by th_tree_set_radio_index_valid,
+   cleared by an attribute edit that can change a radio's group, owner or checked state. */
+int th_tree_radio_index_valid(const th_tree *tree);
+void th_tree_set_radio_index_valid(th_tree *tree);
 
 /* How many times a node has left its parent, in any tree of the process. Every other link only gives a parentless
    node a parent, which keeps each node's ancestors its ancestors, so while the count stands a node's root at some

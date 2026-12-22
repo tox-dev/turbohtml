@@ -627,6 +627,12 @@ static Py_ssize_t node_attr_scan(th_tree *tree, th_node *node, uint32_t atom, co
     return -1;
 }
 
+/* Whether the radio group index reads attributes named atom: the group key, the type, the form owner and the state. */
+static int radio_index_reads(uint32_t atom) {
+    return atom == TH_ATTR_CHECKED || atom == TH_ATTR_NAME || atom == TH_ATTR_TYPE || atom == TH_ATTR_FORM ||
+           atom == TH_ATTR_ID;
+}
+
 /* Shared by both writers. */
 static inline uint32_t node_attr_begin(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len) {
     tree->attr_version++;
@@ -635,6 +641,9 @@ static inline uint32_t node_attr_begin(th_tree *tree, th_node *node, const char 
     tree->id_version += atom == TH_ATTR_ID;
     if (tree->slot_cache_valid) {
         tree->slot_cache_valid = (atom != TH_ATTR_SLOT) & ((atom != TH_ATTR_NAME) | (node->atom != TH_TAG_SLOT));
+    }
+    if (tree->radio_index_valid && radio_index_reads(atom)) {
+        tree->radio_index_valid = 0;
     }
     return atom;
 }
@@ -970,6 +979,9 @@ static void node_attr_drop(th_tree *tree, th_node *node, Py_ssize_t index) {
         const uint32_t atom = node->attrs[index].name_atom;
         tree->slot_cache_valid = (atom != TH_ATTR_SLOT) & ((atom != TH_ATTR_NAME) | (node->atom != TH_TAG_SLOT));
     }
+    if (tree->radio_index_valid && radio_index_reads(node->attrs[index].name_atom)) {
+        tree->radio_index_valid = 0;
+    }
     if (node->attr_capacity_shift & TH_ATTR_INDEXED) {
         node_attr_drop_indexed(tree, node, index);
     } else {
@@ -994,6 +1006,7 @@ int th_node_attr_del(th_tree *tree, th_node *node, const char *name, Py_ssize_t 
 void th_node_attrs_clear(th_tree *tree, th_node *node) {
     tree->attr_version++;
     tree->id_version++;
+    tree->radio_index_valid = 0;
     node->attr_count = 0;
 }
 
