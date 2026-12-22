@@ -64,6 +64,7 @@ typedef struct nameclass {
 struct nsnode {
     const nameclass *name;
     struct nsnode *left, *right;
+    int height;
     Py_ssize_t size; /* nodes in this treap; equal treaps share one node, so one size */
     uint64_t id;     /* creation order, so table probes depend on the input and not on the heap address */
 };
@@ -4069,6 +4070,12 @@ static uint64_t ns_priority(uint64_t key);
 
 /* A wildcard's priority mixes in its sequence number, so classes of one structure do not line up in a list. */
 static uint64_t ns_node_priority(const nameclass *nc) {
+#ifdef TH_COVERAGE_FLUSH
+    /* Equal priorities force a chain without relying on the hash function. */
+    if (coverage_stack_guard == 6) {
+        return 0;
+    }
+#endif
     uint64_t key = ns_key(nc);
     return ns_priority(nc->type == NC_NAME ? key : key ^ (nc->seq * UINT64_C(0x9E3779B97F4A7C15)));
 }
@@ -4237,6 +4244,14 @@ static nsnode *ns_make(th_schema *schema, const nameclass *name, nsnode *left, n
     node->name = name;
     node->left = left;
     node->right = right;
+    const int left_height = left == NULL ? 0 : left->height;
+    const int right_height = right == NULL ? 0 : right->height;
+    node->height = 1 + Py_MAX(left_height, right_height);
+    /* Splitting and merging recurse once per level. */
+    if (node->height > 256) {
+        PyErr_SetString(PyExc_ValueError, "RELAX NG name set exceeds 256 levels");
+        return NULL;
+    }
     node->size = 1 + ns_size(left) + ns_size(right);
     schema->rng_table[slot] = node;
     schema->rng_table_len++;
@@ -4589,31 +4604,13 @@ static int nc_name_order(const void *left, const void *right) {
     return nc_text_order(first->local, first->local_len, second->local, second->local_len);
 }
 
-/* The treap over sorted, distinct names: names[index] with the subtrees at left[index] and right[index]. Each node is
-   made through ns_make, so the result is the canonical treap of the set. */
-static int rng_names_build(th_schema *schema, const nameclass **names, const Py_ssize_t *left, const Py_ssize_t *right,
-                           Py_ssize_t index, nsnode **out) {
-    if (index < 0) {
-        *out = NULL;
-        return 0;
-    }
-    nsnode *below = NULL, *above = NULL;
-    if (rng_names_build(schema, names, left, right, left[index], &below) < 0) { /* GCOVR_EXCL_BR_LINE: deeper build */
-        return -1;                                                              /* GCOVR_EXCL_LINE */
-    }
-    if (rng_names_build(schema, names, left, right, right[index], &above) < 0) { /* GCOVR_EXCL_BR_LINE: deeper build */
-        return -1;                                                               /* GCOVR_EXCL_LINE */
-    }
-    nsnode *node = ns_make(schema, names[index], below, above);
-    if (node == NULL) { /* GCOVR_EXCL_BR_LINE: budget or node cap, see ns_make */
-        return -1;      /* GCOVR_EXCL_LINE */
-    }
-    *out = node;
-    return 0;
-}
+typedef struct rng_name_frame {
+    const nameclass *name;
+    nsnode *left;
+} rng_name_frame;
 
 /* The set of sorted names: one sort and one pass over the names, not one union per name. */
-static int rng_names_sorted(th_schema *schema, const nameclass **names, Py_ssize_t total, Py_ssize_t *links,
+static int rng_names_sorted(th_schema *schema, const nameclass **names, Py_ssize_t total, rng_name_frame *stack,
                             nsnode **root) {
     Py_ssize_t bits = 1;
     for (Py_ssize_t rest = total; rest > 1; rest >>= 1) {
@@ -4632,39 +4629,40 @@ static int rng_names_sorted(th_schema *schema, const nameclass **names, Py_ssize
             names[count++] = names[index];
         }
     }
-    Py_ssize_t *left = links, *right = links + count, *stack = links + 2 * count;
     Py_ssize_t top = 0;
-    for (Py_ssize_t index = 0; index < count; index++) {
-        Py_ssize_t last = -1;
-        left[index] = -1;
-        right[index] = -1;
-        while (top > 0 && ns_node_priority(names[stack[top - 1]]) < ns_node_priority(names[index])) {
-            last = stack[--top];
+    for (Py_ssize_t index = 0; index <= count; index++) {
+        nsnode *subtree = NULL;
+        while (top > 0 && (index == count || ns_node_priority(stack[top - 1].name) < ns_node_priority(names[index]))) {
+            rng_name_frame entry = stack[--top];
+            subtree = ns_make(schema, entry.name, entry.left, subtree);
+            if (subtree == NULL) {
+                return -1;
+            }
         }
-        left[index] = last;
-        if (top > 0) {
-            right[stack[top - 1]] = index;
+        if (index == count) {
+            *root = subtree;
+        } else {
+            stack[top++] = (rng_name_frame){names[index], subtree};
         }
-        stack[top++] = index;
     }
-    return rng_names_build(schema, names, left, right, stack[0], root);
+    return 0;
 }
 
 /* The exact names of a choice of plain names, as one set. */
 static int rng_names_from_choice(th_schema *schema, const nameclass *nc, nsnode **root) {
     Py_ssize_t total = nc_choice_count(nc);
     const nameclass **names = PyMem_Malloc((size_t)total * sizeof(*names));
-    Py_ssize_t *links = PyMem_Malloc(3 * (size_t)total * sizeof(*links));
-    if (names == NULL || links == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+    rng_name_frame *stack = PyMem_Malloc((size_t)total * sizeof(*stack));
+    if (names == NULL || stack == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(names);                /* GCOVR_EXCL_LINE */
-        PyMem_Free(links);                /* GCOVR_EXCL_LINE */
+        PyMem_Free(stack);                /* GCOVR_EXCL_LINE */
         PyErr_NoMemory();                 /* GCOVR_EXCL_LINE */
         return -1;                        /* GCOVR_EXCL_LINE */
     }
     nc_choice_collect(nc, names, 0);
-    int status = rng_names_sorted(schema, names, total, links, root);
+    int status = rng_names_sorted(schema, names, total, stack, root);
     PyMem_Free(names);
-    PyMem_Free(links);
+    PyMem_Free(stack);
     return status;
 }
 
@@ -4710,7 +4708,7 @@ static int rng_names_enter(th_schema *schema, th_node *node, nameset *out, rng_n
             return -1;                            /* GCOVR_EXCL_LINE */
         }
         if (nc_all_named(nc)) {
-            return rng_names_from_choice(schema, nc, &out->names.root) < 0 ? -1 : 0; /* GCOVR_EXCL_BR_LINE: see above */
+            return rng_names_from_choice(schema, nc, &out->names.root);
         }
         nc->hash = nc_struct_hash(nc);
         nc->seq = (uint64_t)schema->rng_nodes;
