@@ -873,12 +873,13 @@ Py_ssize_t th_node_attr_find_atom(th_tree *tree, th_node *node, uint32_t atom) {
     return node_attr_find_exact_indexed(tree, node, atom);
 }
 
-/* th_node_attr_find on an element with ATTR_INDEX_MIN or more attributes: defer the index until a second read
-   or the first write. Return -2 for a scan on the first read or when allocation fails. */
+/* th_node_attr_find on an element with ATTR_INDEX_MIN or more attributes: defer the index until the fourth read or
+   the first write, as the index block is several times the attribute array and a pass that reads a few attributes of
+   every element would keep one per element. Return -2 for a scan before that or when allocation fails. */
 ATTR_INDEX_FN Py_ssize_t node_attr_find_wide(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len,
                                              uint32_t atom) {
-    if (!node->attr_probed && !(node->attr_capacity_shift & TH_ATTR_INDEXED)) {
-        node->attr_probed = 1;
+    if (node->attr_scans < 3 && !(node->attr_capacity_shift & TH_ATTR_INDEXED)) {
+        node->attr_scans++;
         return -2;
     }
     const Py_ssize_t found = node_attr_find_large(tree, node, name, name_len, atom);

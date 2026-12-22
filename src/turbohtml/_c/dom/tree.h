@@ -120,7 +120,9 @@ struct th_node {
     uint8_t css_name_safety;
     /* MathML annotation-xml only: set by insert_foreign from the start tag's encoding attribute. Valid only during
        tree construction: clones and DOM attribute edits do not update it. */
-    uint8_t html_integration;
+    uint8_t html_integration : 1;
+    /* Lookups by name that scanned this element's attributes instead of building their index (node_attr_find_wide). */
+    uint8_t attr_scans : 2;
     /* set once an enabled selectedcontent is reachable below this node, never cleared: the adoption agency only
        lists a moved subtree's targets with a select cache when that subtree sets it (th_node_mark_ancestors) */
     uint8_t reaches_selectedcontent;
@@ -149,7 +151,6 @@ struct th_node {
     uint8_t c14n_default_ns : 2;
     /* On the sanitizer's private copy, an escaped wrapper whose contents need no further policy checks. */
     uint8_t deferred_escape : 1;
-    uint8_t attr_probed : 1;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
        slots, values included, rather than copy them. A value is never written in place, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */
