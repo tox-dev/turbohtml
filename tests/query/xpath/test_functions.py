@@ -467,6 +467,20 @@ def test_namespace_axis(doc: turbohtml.Node) -> None:
     assert doc.xpath("count(//p/@class | //p/namespace::*)") == pytest.approx(4.0)
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(//p[namespace::* = 'http://www.w3.org/XML/1998/namespace'])", 3, id="namespace"),
+        pytest.param("count(//p[@class != 'y'])", 1, id="attribute-unequal"),
+        pytest.param("count(//p[@class < string(1)])", 0, id="attribute-ordered"),
+    ],
+)
+def test_comparison_reads_namespace_and_attribute_values_directly(
+    doc: turbohtml.Node, expression: str, expected: int
+) -> None:
+    assert doc.xpath(expression) == expected
+
+
 # A core function has a fixed arity (XPath 1.0 §4). Too few arguments used to read an
 # uninitialized args[] slot and fault; too many were silently ignored. Both now raise.
 @pytest.mark.parametrize(
@@ -721,9 +735,10 @@ def test_nested_node_set_string_values_have_a_walk_limit(expression: str) -> Non
     assert len(node_list(document.xpath("//note[count(.//ref) > 1]"))) == 1_999
 
 
-@pytest.mark.parametrize("expression", ["//note[.//ref = 'x']", "//note[.//ref > 5]"])
+@pytest.mark.parametrize("expression", ["//note[.//ref = 'x']", "//note[.//ref > 5]", "//note[@id = .//ref]"])
 def test_nested_node_set_comparisons_have_a_walk_limit(expression: str) -> None:
-    document = parse_xml(f"<r>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    opening = "<note id='1'><ref>"
+    document = parse_xml(f"<r>{opening * 2_000}1{'</ref></note>' * 2_000}</r>")
     with pytest.raises(ValueError, match="nested node-set members"):
         document.xpath(expression)
 
@@ -2794,8 +2809,22 @@ def test_regex_large_computed_string_work_stays_bounded(work_steps: WorkSteps) -
     # each reopened link copies its href for string(), so the control copies the same text without searching it
     reopened = parse(f'<p><a href="{"x" * 100_000}">x{"<p>y" * 3_000}')
     searched = partial(reopened.xpath, r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]")
-    copied = partial(reopened.xpath, "//a[string-length(string(@href)) = 0]")
-    work_steps.assert_within(searched, copied, factor=1.5)
+    work_steps.assert_within(searched, partial(reopened.xpath, "//a[string-length(string(@href)) = 0]"), factor=1.5)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//p[re:test(concat(@v, ''), '^a')])", id="test"),
+        pytest.param("count(//p[starts-with(replace(concat(@v, ''), 'b', 'c'), 'a')])", id="replace"),
+        pytest.param("count(//p[re:test(@v, '^a') and re:test(concat(@v, ''), '^a')])", id="attribute-then-computed"),
+    ],
+)
+def test_regex_verdicts_tell_apart_other_texts_on_their_slot(expression: str) -> None:
+    # 1000 texts over the cache's 64 verdict slots land on slots holding a text of another length or, read through
+    # the attribute, the same text without a copy of its own
+    document = parse("".join(f'<p v="{"ab"[index % 2] * (index + 1)}">' for index in range(1000)))
+    assert document.xpath(expression) == 500
 
 
 @pytest.mark.parametrize(
@@ -3053,6 +3082,7 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     [
         pytest.param("<p>" * 4000, "//*", 1100, id="nodes"),
         pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="string"),
+        pytest.param(f"<p>{'x' * 8_500_000}", "string(/)", 3, id="three-strings"),
         pytest.param(f"<p>{'x' * 20_000}", "/", 10_000, id="node-string"),
         pytest.param("<div>" * 500 + "x" * 5200, "str:concat(//div)", 8, id="gathered-string"),
     ],
@@ -3098,7 +3128,7 @@ def test_xpath_concat_node_strings_stay_bounded() -> None:
 def test_xpath_function_takes_one_argument_past_the_allowance(
     markup: str, expression: str, variables: dict[str, str]
 ) -> None:
-    assert parse_xml(f"<r>{markup}</r>").xpath(expression, **variables) == 16_777_217
+    assert parse_xml(f"<r>{markup}</r>").xpath(expression, **variables) == 16_777_217  # ty: ignore[invalid-argument-type]  # variables unpacked as a dict
 
 
 def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> None:
