@@ -10700,3 +10700,22 @@ def test_nested_prefix_restoration_keeps_inner_and_outer_attribute_patterns() ->
     )
     sheet = _sheet(body, declare='xmlns:q="urn:19" xmlns:s="urn:a"')
     assert Transform(sheet)(parse_xml(source)) == "innerouter"
+
+
+def test_copy_shadowed_namespace_prefixes_stays_linear(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet('<xsl:template match="/"><items><xsl:copy-of select="//i"/></items></xsl:template>', method="xml")
+    )
+
+    def build(size: int) -> Callable[[], str]:
+        declarations = " ".join(f'xmlns:{name}="u"' for name in "pqrst")
+        return partial(sheet, parse_xml(f"{f'<a {declarations}>' * size}<x>{'<i/>' * (size * 16)}</x>{'</a>' * size}"))
+
+    assert build(40)().count("<i ") == 640
+    work_steps.assert_linear(build, (372, 744))
+
+
+def test_copy_namespace_scope_cache_changes_with_source_parent() -> None:
+    body = '<xsl:template match="/"><out><xsl:copy-of select="//item"/></out></xsl:template>'
+    source = '<r><a xmlns:p="urn:one"><item/></a><b xmlns:p="urn:two"><item/></b></r>'
+    assert _run(source, body, method="xml") == ('<out><item xmlns:p="urn:one"/><item xmlns:p="urn:two"/></out>')
