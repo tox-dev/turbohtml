@@ -779,6 +779,7 @@ static int url_drops_port(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t col
    in any case counting as a dot (https://url.spec.whatwg.org/#single-dot-path-segment). */
 static int url_path_has_dot_segment(const Py_UCS4 *value, Py_ssize_t from, Py_ssize_t end) {
     for (Py_ssize_t index = from; index + 1 < end && value[index] != '?' && value[index] != '#'; index++) {
+        TH_WORK_STEP();
         if (value[index] != '/') {
             continue;
         }
