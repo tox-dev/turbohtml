@@ -2442,12 +2442,9 @@ void path_positions_free(void *positions) {
 
 /* The slot of node's type, or the free slot it would take, hashed over what sel_same_type compares. */
 static path_type_slot *path_type_find(path_type_slot *slots, size_t capacity, uint64_t seed, const th_node *node) {
-    uint64_t hash = (seed ^ UINT64_C(14695981039346656037) ^ node->ns) * UINT64_C(1099511628211);
-    hash = (hash ^ node->atom) * UINT64_C(1099511628211);
+    uint64_t hash = seed ^ ((uint64_t)node->ns << 32) ^ node->atom;
     if (node->atom == TH_TAG_UNKNOWN) {
-        for (Py_ssize_t index = 0; index < node->text_len; index++) {
-            hash = (hash ^ node->text[index]) * UINT64_C(1099511628211);
-        }
+        hash ^= (uint64_t)th_name_hash(node->text, node->text_len * (Py_ssize_t)sizeof(Py_UCS4)) << 32;
     }
     size_t slot = th_hash_slot(th_fibonacci_hash((uint32_t)(hash >> 32)), capacity);
     while (slots[slot].first != NULL && !sel_same_type(slots[slot].first, node)) {
