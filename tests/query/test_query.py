@@ -76,6 +76,17 @@ def test_find_across_multiple_nodes_deduplicates() -> None:
     assert _tags(divs.find("a")) == ["a"]
 
 
+def test_filter_alternating_documents_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], Query]:
+        left = parse("<p>" * size).select("p")
+        right = parse("<p>" * size).select("p")
+        return partial(
+            Query(node for pair in zip(left, right, strict=True) for node in pair).filter, "p:nth-of-type(odd)"
+        )
+
+    work_steps.assert_linear(build, (500, 2000))
+
+
 def test_find_spaced_roots_walks_siblings_once(work_steps: WorkSteps) -> None:
     nodes = parse("<p><img>" * 5000).select("p")
     roots = nodes[500::450]

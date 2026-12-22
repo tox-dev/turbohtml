@@ -2100,6 +2100,7 @@ static Py_ssize_t sel_position_index(th_node_map *map, const th_node *node, int 
     size_t count = 0;
     for (const th_node *sibling = start; sibling != NULL;
          sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        TH_WORK_STEP();
         count += sibling->type == TH_NODE_ELEMENT;
     }
     /* GCOVR_EXCL_START: needs a 32-bit build and over a billion siblings; the caller keeps its direct walk */
