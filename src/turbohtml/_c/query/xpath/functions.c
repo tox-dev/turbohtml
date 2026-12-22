@@ -423,8 +423,9 @@ static int substring(struct th_tree *tree, xp_result *args, int argc, xp_result 
     }
     double start = xp_round(to_number(tree, &args[1]));
     double last = argc >= 3 ? start + xp_round(to_number(tree, &args[2])) : (double)slen + 1;
-    Py_ssize_t lo = start < 1 ? 0 : (start > (double)slen + 1 ? slen : (Py_ssize_t)start - 1);
-    Py_ssize_t hi = last < 1 ? 0 : (last > (double)slen + 1 ? slen : (Py_ssize_t)last - 1);
+    Py_ssize_t lo = isnan(start) || start < 1 ? 0 : (start > (double)slen + 1 ? slen : (Py_ssize_t)start - 1);
+    Py_ssize_t hi =
+        isnan(start) || isnan(last) || last < 1 ? 0 : (last > (double)slen + 1 ? slen : (Py_ssize_t)last - 1);
     if (hi < lo) {
         hi = lo;
     }
@@ -439,7 +440,7 @@ static int substring(struct th_tree *tree, xp_result *args, int argc, xp_result 
 
 /* concat(s, s, s*): the string-values of every argument joined. Variadic (two or more
    arguments), so the per-argument strings are held in a heap array sized to the call. */
-static int concat(struct th_tree *tree, xp_result *args, int argc, xp_result *out) {
+static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     Py_UCS4 **parts = PyMem_Calloc((size_t)argc, sizeof(Py_UCS4 *));
     Py_ssize_t *lens = PyMem_Calloc((size_t)argc, sizeof(Py_ssize_t));
     if (parts == NULL || lens == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -449,11 +450,37 @@ static int concat(struct th_tree *tree, xp_result *args, int argc, xp_result *ou
     }
     int rc = 0;
     Py_ssize_t total = 0;
+    Py_ssize_t converted = 0;
+    Py_ssize_t largest = 0;
+    xr_cache *cache = NULL;
     for (int index = 0; index < argc; index++) {
-        parts[index] = to_string(tree, &args[index], &lens[index]);
+        parts[index] = to_string(ctx->tree, &args[index], &lens[index]);
         if (parts[index] == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
             rc = -1;                /* GCOVR_EXCL_LINE */
-        } /* GCOVR_EXCL_LINE */
+            break;                  /* GCOVR_EXCL_LINE */
+        }
+        if (args[index].kind == XP_NODESET && lens[index] > 0) {
+            if (cache == NULL) {
+                cache = xp_regex_cache(ctx);
+            }
+            if (cache == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                rc = -1;         /* GCOVR_EXCL_LINE */
+                break;           /* GCOVR_EXCL_LINE */
+            }
+            /* as for held arguments, the largest string-value stays uncharged */
+            Py_ssize_t charge = lens[index];
+            if (charge > largest) {
+                Py_ssize_t spare = largest;
+                largest = charge;
+                charge = spare;
+            }
+            if (xr_charge_held(cache, charge) < 0) {
+                PyErr_SetString(PyExc_ValueError, "xpath: concat arguments exceed the shared 64 MiB allowance");
+                rc = -1;
+                break;
+            }
+            converted += charge;
+        }
         total += lens[index];
     }
     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -474,6 +501,9 @@ static int concat(struct th_tree *tree, xp_result *args, int argc, xp_result *ou
     }
     PyMem_Free(parts);
     PyMem_Free(lens);
+    if (cache != NULL) {
+        cache->held -= converted;
+    }
     return rc;
 }
 
@@ -949,7 +979,6 @@ typedef struct {
     Py_ssize_t reach;       /* how far past top's subtree to look for the next member before comparing positions */
     Py_ssize_t settled;     /* once the set is ranked, the index of its first member out of place; 0 before */
     int unordered;          /* a member came before the one ahead of it, so the walk cannot tell what the rest repeat */
-    Py_ssize_t repeated;    /* characters the members inside one another have repeated so far */
     Py_ssize_t next;        /* the index of the first member the walk has not read */
     const xp_nodeset *kept; /* the members whose text the caller kept, when it keeps only some */
     Py_ssize_t kept_at;     /* how many of the kept members the walk has read */
@@ -1070,14 +1099,16 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
             }
             PyMem_Free(text);
         }
-        if (each > XP_GATHER_ALLOWANCE - seen->repeated) {
+        if (each > XP_GATHER_ALLOWANCE - xp_gather_spent(ctx)) {
             PyErr_Format(PyExc_ValueError,
                          "xpath: node-set members inside one another repeat more than %zd characters (10 MiB) of text; "
                          "select nodes that do not contain one another",
                          XP_GATHER_ALLOWANCE);
             return -1;
         }
-        seen->repeated += each;
+        if (xp_gather_add(ctx, each) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                      /* GCOVR_EXCL_LINE */
+        }
     }
     return 0;
 }
@@ -2354,6 +2385,10 @@ static const xp_func_sig *func_signature(const xn *fn) {
     return NULL;
 }
 
+int xp_builtin(const xn *fn) {
+    return func_signature(fn) != NULL;
+}
+
 /* Numbering uses a fixed source root. Builtins that read external state must remain uncached. */
 int xp_pattern_is_static(const xp_program *prog) {
     for (int32_t index = 0; index < prog->count; index++) {
@@ -2366,12 +2401,14 @@ int xp_pattern_is_static(const xp_program *prog) {
     return 1;
 }
 
-/* Whether the pattern reads a variable or calls a function outside the core set, so its matches can differ between
-   two evaluations over one source. A prefixed name test cannot: its namespace is fixed where the pattern is written. */
+/* Variables, current(), and unknown extensions can change while one numbering site runs. */
 int xp_pattern_reads_call(const xp_program *prog) {
     for (int32_t index = 0; index < prog->count; index++) {
         const xn *node = &prog->nodes[index];
-        if (node->kind == XN_VAR || (node->kind == XN_FUNC && func_signature(node) == NULL)) {
+        if (node->kind == XN_VAR ||
+            (node->kind == XN_FUNC && func_signature(node) == NULL && !func_is(node, "key") &&
+             !func_is(node, "generate-id") && !func_is(node, "format-number") && !func_is(node, "system-property") &&
+             !func_is(node, "function-available") && !func_is(node, "element-available"))) {
             return 1;
         }
     }
@@ -2451,12 +2488,21 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         xp_live_enter(ctx, &frame);
     }
     int filled = 0;
+    Py_ssize_t gather_mark = xp_gather_spent(ctx);
+    xr_cache *held_cache = NULL;
+    Py_ssize_t held = 0;
+    Py_ssize_t largest = 0;
     int condition = func_is(fn, "not") || func_is(fn, "boolean"); /* the argument is only read by to_boolean() */
     for (int32_t arg_node = fn->first; arg_node >= 0; arg_node = prog->nodes[arg_node].next) {
+        Py_ssize_t grown_before = held_cache == NULL ? 0 : held_cache->grown;
         int arg_rc = condition ? eval_held(prog, arg_node, ctx, &args[filled], 1)
                                : eval_held(prog, arg_node, ctx, &args[filled], 0);
         if (arg_rc < 0) {
             xp_live_leave(ctx, &frame);
+            xp_gather_restore(ctx, gather_mark);
+            if (held_cache != NULL) {
+                held_cache->held -= held;
+            }
             for (int cleanup_index = 0; cleanup_index < filled; cleanup_index++) {
                 xp_result_free(&args[cleanup_index]);
             }
@@ -2464,6 +2510,44 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
                 PyMem_Free(args);
             }
             return arg_rc;
+        }
+        Py_ssize_t footprint = args[filled].kind == XP_NODESET
+                                   ? args[filled].nodes.len * (Py_ssize_t)(sizeof(xp_item) / sizeof(Py_UCS4))
+                                   : (args[filled].kind == XP_STRING ? args[filled].string_len : 0);
+        if (footprint > 0) {
+            if (held_cache == NULL) {
+                held_cache = xp_regex_cache(ctx);
+            }
+            /* GCOVR_EXCL_BR_START: cache allocation failure */
+            Py_ssize_t charged = held_cache == NULL ? footprint : footprint - (held_cache->grown - grown_before);
+            /* GCOVR_EXCL_BR_STOP */
+            if (charged < 0) {
+                charged = 0;
+            }
+            /* one copy of an input, such as string(/) of a long document, is what the call reads anyway; the allowance
+               bounds the copies held beside the largest */
+            if (charged > largest) {
+                Py_ssize_t spare = largest;
+                largest = charged;
+                charged = spare;
+            }
+            if (held_cache == NULL || /* GCOVR_EXCL_BR_LINE: allocation failure */
+                xr_charge_held(held_cache, charged) < 0) {
+                xp_result_free(&args[filled]);
+                xp_live_leave(ctx, &frame);
+                xp_gather_restore(ctx, gather_mark);
+                for (int cleanup_index = 0; cleanup_index < filled; cleanup_index++) {
+                    xp_result_free(&args[cleanup_index]);
+                }
+                if (held_cache != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    held_cache->held -= held;
+                }
+                if (argc > 3) {
+                    PyMem_Free(args);
+                }
+                return -1;
+            }
+            held += charged;
         }
         filled++;
         if (ctx->live != NULL) {
@@ -2623,7 +2707,7 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
     } else if (func_is(fn, "date:leap-year")) {
         rc = date_leap_year(ctx->tree, &args[0], out);
     } else if (func_is(fn, "concat")) {
-        rc = concat(ctx->tree, args, argc, out);
+        rc = concat(ctx, args, argc, out);
     } else if (func_is(fn, "starts-with") || func_is(fn, "contains")) {
         Py_ssize_t hl;
         Py_ssize_t nl;
@@ -2713,6 +2797,10 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         rc = raise_unknown_function(fn);
     }
     xp_live_leave(ctx, &frame);
+    xp_gather_restore(ctx, gather_mark);
+    if (held_cache != NULL) {
+        held_cache->held -= held;
+    }
     for (int cleanup_index = 0; cleanup_index < argc; cleanup_index++) {
         xp_result_free(&args[cleanup_index]);
     }
