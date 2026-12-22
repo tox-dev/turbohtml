@@ -317,6 +317,8 @@ def test_minify_css_interleaved_duplicate_shorthand_keeps_longhands() -> None:
         pytest.param("a{width:5000em}", "a{width:5e3em}", id="scientific-when-shorter"),
         pytest.param("a{z-index:1000}", "a{z-index:1000}", id="no-scientific-on-plain-int"),
         pytest.param("a{margin:1px 2px 1px 2px}", "a{margin:1px 2px}", id="collapse-mirrored-box"),
+        pytest.param("a{padding:1% 2% 1%}", "a{padding:1% 2%}", id="collapse-percent-box"),
+        pytest.param("a{margin:] [ ]}", "a{margin:][]}", id="box-keeps-closing-bracket"),
         pytest.param(
             "a{margin-top:1px;margin-right:2px;margin-bottom:3px;margin-left:4px}",
             "a{margin:1px 2px 3px 4px}",
@@ -2030,6 +2032,10 @@ def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> N
         pytest.param("a{background:url('a\x01b')}", "a{background:url('a\x01b')}", id="url-keep-quotes-control-char"),
         pytest.param('a{src:local("123")}', 'a{src:local("123")}', id="local-keep-quotes-non-ident"),
         pytest.param('a{src:local("Arial")}', "a{src:local(Arial)}", id="local-unquote-ident"),
+        pytest.param('a{src:local("url"(x))}', 'a{src:local("url"(x))}', id="local-before-paren"),
+        pytest.param('[a="url"(x)]{b:c}', '[a="url"(x)]{b:c}', id="attribute-before-paren"),
+        pytest.param('[a="x"i]{b:c}', '[a="x"i]{b:c}', id="attribute-before-ident"),
+        pytest.param('[a="url"/**/(x)]{b:c}', '[a="url"(x)]{b:c}', id="attribute-comment-before-paren"),
         pytest.param(
             "a{--Foo:1;--foo:2;color:var(--Foo)}",
             "a{--Foo:1;--foo:2;color:var(--Foo)}",
@@ -2185,7 +2191,7 @@ def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> N
         pytest.param("a{x:1}/* unterminated", "a{x:1}", id="unterminated-comment"),
         pytest.param("@a\\", "@a\ufffd;", id="escaped-at-keyword-backslash-at-eof"),
         pytest.param(r"0}@d\b", "0@d\\b ", id="stray-before-escaped-at-keyword"),
-        pytest.param("0}@d\0\\b", "0@d \0\\b ", id="stray-escaped-at-prelude"),
+        pytest.param("0}@d\0\\b", "0@d\ufffd\\b ", id="stray-escaped-at-prelude"),
         pytest.param("x{}#a\\", "#a\ufffd", id="escaped-hash-backslash-at-eof"),
         pytest.param("a{x:1!important/*c*/}", "a{x:1!important}", id="important-trailing-comment"),
         pytest.param("a{x:1 !/*c*/important}", "a{x:1!important}", id="important-comment-between-bang"),
@@ -2449,6 +2455,8 @@ def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> N
         pytest.param("a{--d:)}", "a{--d:)}", id="custom-property-keep-stray-close-paren"),
         pytest.param("a{b:c([x)y])}", "a{b:c([x)y])}", id="paren-inside-bracket-in-function"),
         pytest.param("a{b:[]\x00;c:d}", "a{b:[]\x00;c:d}", id="null-after-closed-bracket"),
+        pytest.param("a{b:\x00 url(x)}", "a{b:\x00 url(x)}", id="null-separated-url"),
+        pytest.param("@media\x00,all{a{b:c}}", "@media\x00 ,all{a{b:c}}", id="null-in-at-keyword"),
         pytest.param("a{--d:]", "a{--d:]}", id="custom-property-keep-stray-close-bracket"),
         # a "!important" inside a block still open at the end of the input is block content (CSS Syntax 3 §5.4.4 reads
         # the last two component values, and the open block is one), so the closer goes after it
@@ -3549,6 +3557,38 @@ def test_minify_css_millisecond_count_with_unconvertible_exponent(number: str) -
 
 def test_minify_css_comment_after_dropped_universal() -> None:
     assert minify_css("article{*/**/.lead{color:red}}") == "article{.lead{color:red}}"
+
+
+
+
+def test_minify_css_escaped_url_names_do_not_recurse() -> None:
+    names = r"u\rl(/*)" * 20000
+    source = f"a{{b:{names}"
+    assert minify_css(source) == f"a{{b:{'url(/*)' * 20000}}}"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(r"u\rl", id="simple-escape"),
+        pytest.param(r"u\72 l", id="hex-escape"),
+    ],
+)
+def test_minify_css_escaped_url_name(name: str) -> None:
+    assert minify_css(f"a{{b:{name}(foo)}}") == "a{b:url(foo)}"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(r"a{b:u\rl(", "a{b:url()}", id="empty"),
+        pytest.param(r"a{b:\75rl(x", "a{b:url(x)}", id="hex-escape"),
+        pytest.param(r"a{b:u\rl(x/*", "a{b:url(x/*)}", id="comment-opener"),
+        pytest.param(r"p { b : c ; d : u\rl( e.png", "p{b:c;d:url(e.png)}", id="after-declaration"),
+    ],
+)
+def test_minify_css_closes_escaped_url_at_eof(source: str, expected: str) -> None:
+    assert minify_css(source) == expected
 
 
 # A rewrite that a calc() or color fold enables applies in the same call: the color fold reads the folded arguments,

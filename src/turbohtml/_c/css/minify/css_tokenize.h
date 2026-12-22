@@ -385,7 +385,7 @@ CSS_NOINLINE static void css_bang_push(token_vec *vec, const css_char *text, Py_
 #define CSS_CM_HEX 8
 
 static const unsigned char css_charmask[128] = {
-    0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  1, 0, 1, 1, 0, 0, /* 0x00: \t \n \f \r */
+    4,  0,  0,  0,  0,  0,  0,  0,  0,  1,  1, 0, 1, 1, 0, 0, /* 0x00: NUL reads as U+FFFD, \t \n \f \r */
     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, /* 0x10 */
     1,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, 0, 0, 4, 0, 0, /* 0x20: space, '-' */
     14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 0, 0, 0, 0, 0, 0, /* 0x30: 0-9 */
@@ -581,6 +581,42 @@ static inline Py_ssize_t css_scan_ident(const css_char *source, Py_ssize_t scan,
             scan++;
         }
     }
+}
+
+static int css_is_url_name(const css_char *source, Py_ssize_t start, Py_ssize_t end) {
+    static const css_char url[] = {'u', 'r', 'l'};
+    int letters = 0;
+    for (Py_ssize_t index = start; index < end; letters++) {
+        if (letters == 3) {
+            return 0;
+        }
+        uint32_t value = source[index++];
+        if (value == '\\') {
+            if (index == end) { /* GCOVR_EXCL_BR_LINE: a trailing escape cannot precede a function opener */
+                return 0;       /* GCOVR_EXCL_LINE: tokenizer keeps the escaped character in the name */
+            }
+            value = source[index++];
+            if (css_is_hex(value)) {
+                value = 0;
+                int digits = 0;
+                index--;
+                while (index < end && digits < 6 && css_is_hex(source[index])) {
+                    css_char hex = source[index++];
+                    value = value * 16 + (hex <= '9' ? (uint32_t)(hex - '0') : (uint32_t)((hex | 0x20) - 'a' + 10));
+                    digits++;
+                }
+                if (index < end && css_is_ws(source[index])) {
+                    /* GCOVR_EXCL_BR_START: an ident ending at CR cannot be a URL function name */
+                    index += source[index] == '\r' && index + 1 < end && source[index + 1] == '\n' ? 2 : 1;
+                    /* GCOVR_EXCL_BR_STOP */
+                }
+            }
+        }
+        if (value > 0x7F || css_lower((css_char)value) != url[letters]) {
+            return 0;
+        }
+    }
+    return letters == 3;
 }
 
 /* The end of a unit whose ASCII letters run from after_number to scan, where an ident code point stops them: the rest
@@ -870,11 +906,7 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
                 continue;
             }
             Py_ssize_t scan = css_scan_ident(source, pos, length, &vec->escaped);
-            /* U+0000 reads as U+FFFD (CSS Syntax 3 §3.3), a name code point: a `url(` right after one is the end of a
-               longer function name, so it starts no url and its arguments are ordinary tokens */
-            int is_url = scan - pos == 3 && css_lower(source[pos]) == 'u' && css_lower(source[pos + 1]) == 'r' &&
-                         css_lower(source[pos + 2]) == 'l' && scan < length && source[scan] == '(' &&
-                         (pos == 0 || source[pos - 1] != 0);
+            int is_url = scan < length && css_is_url_name(source, pos, scan) && source[scan] == '(';
             Py_ssize_t end = is_url ? css_scan_url(source, scan + 1, length, &token, vec) : -1;
             if (end >= 0) {
                 token.text = &source[pos];

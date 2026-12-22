@@ -190,6 +190,10 @@ receives the :class:`~turbohtml.Element` and the already-converted Markdown of i
 for that element. A registered tag's built-in rendering is replaced; every other tag is untouched, and the hook costs
 nothing when the mapping is omitted.
 
+A converter may change attributes. Adding, removing or moving elements invalidates the saved positions of nodes and
+table cells, so :meth:`~turbohtml.Node.to_markdown` raises :exc:`RuntimeError` if a converter changes the tree
+structure.
+
 .. testcode::
 
     html = '<p>Watch <video src="/clip.mp4">a clip</video> and <abbr title="Markdown">MD</abbr>.</p>'
