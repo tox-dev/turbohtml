@@ -4472,3 +4472,17 @@ def test_multistep_path_starting_with_self() -> None:
 def test_multistep_path_from_attribute_keeps_its_context() -> None:
     document = parse_xml('<r a="x"><child/></r>')
     assert document.xpath("//@a[.//child]") == []
+
+
+@pytest.mark.parametrize(
+    ("rest", "expected"),
+    [
+        pytest.param("following::c", 1, id="following"),
+        pytest.param("ancestor::a", 1, id="ancestor"),
+        pytest.param("following-sibling::b", 0, id="following-sibling"),
+        pytest.param("preceding-sibling::b", 0, id="preceding-sibling"),
+    ],
+)
+def test_attribute_context_path_rest_keeps_attribute_axes(rest: str, expected: int) -> None:
+    document = parse_xml('<r><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"count(//@x[descendant-or-self::node()/{rest}])") == expected
