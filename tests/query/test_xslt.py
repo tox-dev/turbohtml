@@ -10222,3 +10222,23 @@ def test_transform_repeated_runs_keep_namespace_memos_separate() -> None:
     assert len(set(results)) == 1
     assert results[0].endswith(">v</r>")
     del convert
+
+
+def test_dispatch_cache_peak_across_modes(peak_bytes: PeakBytes) -> None:
+    script = """
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+calls = ''.join(f'<xsl:apply-templates select="//a" mode="m{i}"/>' for i in range(32))
+rules = ''.join(f'<xsl:template match="b" mode="m{i}"/>' * 16 for i in range(32))
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:template match="/">{calls}</xsl:template>{rules}</xsl:stylesheet>'
+))
+source = parse_xml("<r>" + "<a/>" * 1000 + "</r>")
+tracemalloc.start()
+convert(source)
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ()) < 1_500_000
