@@ -2611,6 +2611,11 @@ static unsigned renest_flags(const th_node *node) {
 /* Whether a subtree holds a start tag that would close an element above it, with no scope boundary in between. armed
    holds the families with such an element open above node. */
 static int renest_subtree(const th_node *node, unsigned armed) {
+    if (node->type == TH_NODE_ELEMENT &&
+        ((node->atom == TH_TAG_FORM && node->ns != TH_NS_HTML) ||
+         (node->ns == TH_NS_HTML && (node->atom == TH_TAG_MGLYPH || node->atom == TH_TAG_MALIGNMARK)))) {
+        return 1;
+    }
     unsigned flags = node->type == TH_NODE_ELEMENT ? renest_flags(node) : 0;
     if (armed & (flags >> RENEST_FAMILIES) & RENEST_ALL) {
         return 1;
