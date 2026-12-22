@@ -2467,14 +2467,43 @@ static int sel_nth_matches(int a, int b, int index) {
    optionally, document white space: any element child or a text child holding a
    non-whitespace code point makes it non-empty, while comments, processing
    instructions, and whitespace-only text do not count. Level 3 rejected
-   whitespace-only elements; Level 4 changed that, so `<p> </p>` now matches. */
-static int sel_is_empty(const th_node *node, th_tree *tree) {
+   whitespace-only elements; Level 4 changed that, so `<p> </p>` now matches. A scan that reaches
+   SEL_EMPTY_MEMO_MIN_RUN children keeps its answer in the call's value memo, so a long run of comments is read once
+   per call however many rules and descendants test it (GHSA-fhxv-hvrw-594f); shorter scans skip the probe. */
+#define SEL_EMPTY_MEMO_MIN_RUN 32
+
+/* The rest of an :empty scan that skipped SEL_EMPTY_MEMO_MIN_RUN children, from child on. Out of line, so the short
+   scans of ordinary markup keep the plain loop. */
+static TH_NOINLINE int sel_is_empty_run(const th_node *node, const th_node *child, const sel_simple *simple,
+                                        const sel_ctx *ctx) {
+    int empty = 1;
+    if (sel_memo_get(ctx->value_memo, simple, node, &empty)) {
+        return empty;
+    }
+    for (; child != NULL; child = child->next_sibling) {
+        TH_WORK_STEP();
+        if (child->type == TH_NODE_ELEMENT ||
+            (child->type == TH_NODE_TEXT && !th_node_text_is_blank(ctx->tree, child))) {
+            empty = 0;
+            break;
+        }
+    }
+    sel_memo_renew(ctx->value_memo, simple, node, empty);
+    return empty;
+}
+
+static int sel_is_empty(const th_node *node, const sel_simple *simple, const sel_ctx *ctx) {
+    int skipped = 0;
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
+        TH_WORK_STEP();
         if (child->type == TH_NODE_ELEMENT) {
             return 0;
         }
-        if (child->type == TH_NODE_TEXT && !th_node_text_is_blank(tree, child)) {
+        if (child->type == TH_NODE_TEXT && !th_node_text_is_blank(ctx->tree, child)) {
             return 0;
+        }
+        if (++skipped == SEL_EMPTY_MEMO_MIN_RUN) {
+            return sel_is_empty_run(node, child->next_sibling, simple, ctx);
         }
     }
     return 1;
@@ -3095,7 +3124,7 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
            is no root */
         return node->parent != NULL && node->parent->type != TH_NODE_ELEMENT;
     case PSEUDO_EMPTY:
-        return sel_is_empty(node, ctx->tree);
+        return sel_is_empty(node, simple, ctx);
     case PSEUDO_FIRST_CHILD:
         return sel_no_sibling(node, 0, 0);
     case PSEUDO_LAST_CHILD:

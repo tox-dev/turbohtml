@@ -2759,6 +2759,24 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     ]
 
 
+def test_computed_style_reads_leading_comments_of_empty_once(work_steps: WorkSteps) -> None:
+    rules = f"{':empty *{}' * 1600}p{{color:blue}}"
+    nested = "<div>" * 320
+
+    def style(before: str, after: str) -> Callable[[], object]:
+        node = parse(f"<style>{rules}</style><div>{before}{nested}<p>hello</p>{after}</div>").select("p")[0]
+        return partial(computed_style, node)
+
+    work_steps.assert_within(style("<!>" * 10000, ""), style("", "<!>" * 10000), factor=2)
+
+
+def test_computed_style_empty_past_the_value_memo_limit() -> None:
+    # 1001 :empty tests on each of 1600 runs of 32 comments keep more answers than the cascade's value memo holds
+    runs = f"<div>{'<!>' * 32}</div><p></p>" * 1600
+    document = parse(f"<style>{':empty + *{}' * 1000}:empty + p{{color:red}}</style>{runs}")
+    assert [computed_style(node)["color"] for node in document.select("p")] == ["red"] * 1600
+
+
 def test_computed_style_lang_past_the_value_memo_limit() -> None:
     # 40 :lang() rules keep an answer for each of 40,000 elements nested past the walk threshold: more answers than
     # the cascade's value memo holds
