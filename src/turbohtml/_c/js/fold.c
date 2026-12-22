@@ -1277,6 +1277,7 @@ static void fold_if_return_chain(F *folder, int32_t first) {
    declaration, which a block around it would scope to the block instead (a function also stops hoisting to the
    body). A var hoists out of any block. */
 static int binds_in_body(const jm_program *prog, int32_t stmt) {
+    TH_WORK_STEP();
     const jm_node *node = &prog->nodes[stmt];
     switch (node->kind) {
     case JN_VAR:
@@ -1300,7 +1301,15 @@ static int binds_in_body(const jm_program *prog, int32_t stmt) {
    folded. jump_kind is JN_RETURN (function body) or JN_CONTINUE (loop body). */
 static void fold_guard_jump(F *folder, int32_t first, int jump_kind) {
     jm_program *prog = folder->prog;
-    for (int32_t idx = first; idx >= 0; idx = prog->nodes[idx].next) {
+    Py_ssize_t last_binding = -1;
+    Py_ssize_t position = 0;
+    for (int32_t stmt = first; stmt >= 0; stmt = prog->nodes[stmt].next, position++) {
+        if (binds_in_body(prog, stmt)) {
+            last_binding = position;
+        }
+    }
+    position = 0;
+    for (int32_t idx = first; idx >= 0; idx = prog->nodes[idx].next, position++) {
         if (prog->nodes[idx].kind != JN_IF || prog->nodes[idx].c >= 0) {
             continue;
         }
@@ -1312,14 +1321,7 @@ static void fold_guard_jump(F *folder, int32_t first, int jump_kind) {
         if (jump_kind == JN_RETURN ? prog->nodes[then].a >= 0 : prog->nodes[then].str != NULL) {
             continue; /* a valued return or a labeled continue is not a plain skip-the-rest */
         }
-        int movable = 1;
-        for (int32_t stmt = rest; stmt >= 0; stmt = prog->nodes[stmt].next) {
-            if (binds_in_body(prog, stmt)) {
-                movable = 0;
-                break;
-            }
-        }
-        if (!movable) {
+        if (position < last_binding) {
             continue;
         }
         if (folder->deepest >= prog->rewrite_limit) { /* GCOVR_EXCL_BR_LINE: the parser caps the input tree */
@@ -1751,12 +1753,12 @@ static int concat_begin(F *folder, concat_run *run) {
     if (!concat_reserve(folder, run, operand->str_len)) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
         return 0;                                         /* GCOVR_EXCL_LINE */
     }
-    Py_ssize_t len = jm_str_decode(operand->str, operand->str_len, run->value);
+    Py_ssize_t len = jm_str_decode(operand->str, operand->str_len, run->value + run->len);
     if (len < 0) { /* an operand with an escape that has no value is left as written */
         run->open = 0;
         return 0;
     }
-    run->len = len;
+    run->len += len;
     run->started = 1;
     return 1;
 }
@@ -1907,6 +1909,46 @@ static void walk_plus_chain(F *folder, int32_t idx, int32_t depth, concat_run *r
     } else {
         walk(folder, child_a, depth + 1);
         concat_start(folder, run, child_a);
+    }
+    /* A constant branch can hide a right-hand sum. Selecting it after walking both branches would
+       encode the entire nested string before its parent could lend it the buffer. */
+    const jm_node *right = &folder->prog->nodes[child_b];
+    if (run->open && right->kind == JN_LOGICAL && right->op == JT_NULLISH) {
+        if (is_nullish(folder, right->a)) {
+            replace_with(folder, child_b, right->b);
+        }
+    } else if (run->open && (right->kind == JN_COND || right->kind == JN_LOGICAL)) {
+        int truth = pure_truthy(folder, right->a);
+        if (truth >= 0) {
+            if (right->kind == JN_COND) {
+                replace_with(folder, child_b, truth ? right->b : right->c);
+            } else if (truth == (right->op == JT_AND)) {
+                replace_with(folder, child_b, right->b);
+            }
+        }
+    }
+    if (run->open && is_plus(folder, child_b) && (run->started || concat_begin(folder, run))) {
+        /* A nested right operand borrows the end of the outer buffer. Only a complete string sum can
+           join its parent: a partial prefix must stay inside its own parentheses. */
+        concat_run nested = {run->value, run->len, run->cap, 0, -1, -1, folder->prog->owned_count, 1, 0, -1};
+        note_depth(folder, depth + 1);
+        walk_plus_chain(folder, child_b, depth + 1, &nested);
+        run->value = nested.value;
+        run->cap = nested.cap;
+        if (nested.join == child_b) {
+            run->len = nested.len;
+            run->join = idx;
+            run->boundary = nested.boundary;
+        } else {
+            if (nested.join >= 0) {
+                nested.value += run->len;
+                nested.len -= run->len;
+                concat_commit(folder, &nested);
+            }
+            fold_arithmetic(folder, child_b);
+            run->open = 0;
+        }
+        return;
     }
     walk(folder, child_b, depth + 1);
     concat_join(folder, run, idx, child_b);

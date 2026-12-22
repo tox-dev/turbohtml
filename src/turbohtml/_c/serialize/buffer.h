@@ -31,6 +31,8 @@ typedef struct {
     Py_ssize_t clone_credit;
     /* the value sets this output has already written a clone of, allocated by the first clone that needs one */
     struct th_clone_seen *clone_seen;
+    const struct th_node *rawtext_parent;
+    int rawtext_blocked;
 } sbuf;
 
 /* Grow the buffer so at least extra more code points fit, doubling so a run of

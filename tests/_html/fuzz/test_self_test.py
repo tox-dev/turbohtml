@@ -768,6 +768,18 @@ def _validate_ignoring_limit(schema: RelaxNG, document: turbohtml.Document) -> N
             id="relaxng-compile-pattern",
         ),
         pytest.param(
+            lambda pair: pair[0].validate(pair[1]),
+            lambda: (
+                RelaxNG(
+                    '<element xmlns="http://relaxng.org/ns/structure/1.0" name="r">'
+                    '<optional><element name="v"><empty/></element></optional>'
+                    '<optional><element name="v"><empty/></element></optional></element>'
+                ),
+                parse_xml("<r><v/></r>"),
+            ),
+            id="relaxng-validate-optional-group",
+        ),
+        pytest.param(
             lambda pair: _validate_ignoring_limit(*pair),
             lambda: (RelaxNG(_CHOICE_LIMIT), parse_xml("<r><v/><v/><v/></r>")),
             id="relaxng-validate-choice-limit",
