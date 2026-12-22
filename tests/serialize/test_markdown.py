@@ -3174,6 +3174,14 @@ def test_link_in_link_keeps_outer_destination_and_title() -> None:
     assert rendered.select("script") == []
 
 
+@pytest.mark.parametrize("title", [pytest.param("`", id="backtick"), pytest.param("x", id="plain")])
+def test_atx_heading_does_not_wrap_inside_link(title: str) -> None:
+    page = parse(f'<h2><a href="/" title="{title}">a long link</a> <code>&lt;i&gt;</code></h2><p>one two three</p>')
+    markdown = page.to_markdown(Markdown(wrapping=Markdown.Wrapping(width=8)))
+    assert markdown.splitlines()[1:] == ["", "one two", "three"]
+    assert "<code>&lt;i&gt;</code></h2>" in MarkdownIt("commonmark").render(markdown)
+
+
 def test_atx_closed_heading_keeps_trailing_hash() -> None:
     config: Final[Markdown] = Markdown(headings=Markdown.Headings(style="atx_closed"))
     assert parse("<h1>a #</h1>").to_markdown(config) == "# a # #"
