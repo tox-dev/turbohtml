@@ -599,8 +599,7 @@ static int scheme_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len) {
     return s->allow_relative && authority_allowed(value, start, len) ? hidden_scheme_allowed(s, value, len) : 0;
 }
 
-/* Check the URL of each candidate the browser keeps (core/srcset.h): an internal comma belongs to the URL, and a
-   candidate with an invalid descriptor is not loaded, so its scheme is not checked. */
+/* A browser may round a negative density to zero. Never let a descriptor exempt its URL from the policy. */
 static int srcset_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len) {
     Py_ssize_t pos = 0;
     while (pos < len) {
@@ -618,9 +617,8 @@ static int srcset_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len) {
         while (value[end - 1] == ',') {
             end--;
         }
-        int valid = end < pos || srcset_descriptors_valid(value, len, &pos);
-        if (!valid) {
-            continue;
+        if (end == pos) {
+            (void)srcset_descriptors_valid(value, len, &pos);
         }
         int ok = scheme_allowed(s, value + start, end - start);
         if (ok < 0) {  /* GCOVR_EXCL_BR_LINE: scheme_allowed only fails on allocation failure */
