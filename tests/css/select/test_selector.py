@@ -3054,6 +3054,35 @@ def test_long_selector_chain_raises_recursion_error_on_a_small_stack(setup: str)
     assert (result.returncode, "C stack" in result.stdout) == (0, True), result.stderr
 
 
+def test_lang_inherited_result_is_reused_across_descendants(work_steps: WorkSteps) -> None:
+    def query(depth: int) -> Callable[[], object]:
+        return partial(parse(f"<div lang=en>{'<div>' * depth}<p>").select, ":lang(*-z)")
+
+    work_steps.assert_linear(query, (50, 150))
+
+
+@pytest.mark.parametrize(
+    "children",
+    [pytest.param("<p>" * 400, id="flat"), pytest.param("<section><p></p></section>" * 200, id="nested")],
+)
+def test_lang_long_ranges_filter_once_per_declaration(children: str, work_steps: WorkSteps) -> None:
+    selector = f":lang({','.join(['*-z'] * 200)})"
+    tag = f"en{'-b1' * 200}"
+
+    def query(html: str) -> Callable[[], object]:
+        return partial(parse(html).select, selector)
+
+    work_steps.assert_within(
+        query(f"<div lang={tag}>{children}</div>"), query(f"<div lang={tag}></div>{children}"), factor=2
+    )
+
+
+def test_lang_inherited_mismatch_past_memo_threshold() -> None:
+    document = parse(f"<div lang=fr>{'<div>' * 50}<p>")
+    assert len(document.select("p:lang(fr)")) == 1
+    assert document.select("p:lang(en)") == []
+
+
 def test_short_nested_sibling_selector_fits_on_a_small_stack() -> None:
     code = (
         f"{_SMALL_STACK_THREAD}"
@@ -3121,6 +3150,20 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        pytest.param("", ["d"], id="comments-only"),
+        pytest.param(" \n", ["d"], id="blank-text"),
+        pytest.param("x", [], id="text"),
+        pytest.param("<b></b>", [], id="element"),
+    ],
+)
+def test_empty_after_a_long_comment_run(tail: str, expected: list[str]) -> None:
+    document = parse(f"<div id=d>{'<!---->' * 40}{tail}</div>")
+    assert [node.attrs["id"] for node in document.select("div:empty")] == expected
 
 
 def test_matches_bounds_repeated_scoped_sibling_walks() -> None:
