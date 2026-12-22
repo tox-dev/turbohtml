@@ -347,8 +347,32 @@ _SETEXT: Final[Markdown.Headings] = Markdown.Headings(style="setext")
         pytest.param(
             f"<h1>a<i>{_PRE}</i></h1>",
             Markdown(headings=_SETEXT, converters={"i": lambda _element, text: text}),
-            "a<pre>b</pre>\n=============",
+            f"a{_LINE_START_SPAN}\n{'=' * 39}",
             id="setext-around-converter",
+        ),
+        pytest.param(
+            f"<h1>News<div>{_PRE} &lt;i&gt;</div></h1>",
+            Markdown(converters={"div": lambda _element, text: text}),
+            f"# News\n\n{_LINE_START_SPAN} \\<i>",
+            id="block-converter",
+        ),
+        pytest.param(
+            f"<h1>News<div>z{_PRE} &lt;i&gt;</div></h1>",
+            Markdown(converters={"div": lambda _element, text: text}),
+            f"# News\n\nz{_LINE_START_SPAN} \\<i>",
+            id="block-converter-after-text",
+        ),
+        pytest.param(
+            f"<h1>News<i>{_PRE} &lt;i&gt;</i></h1>",
+            Markdown(converters={"i": lambda _element, text: f"\n{text}"}),
+            f"# News\n{_LINE_START_SPAN} \\<i>",
+            id="converter-prepends-line-feed",
+        ),
+        pytest.param(
+            f"<h1><i>{_PRE} &lt;i&gt;</i></h1>",
+            Markdown(headings=_SETEXT, converters={"i": lambda _element, text: text}),
+            f"{_LINE_START_SPAN} \\<i>\n{'=' * 43}",
+            id="converter-starts-setext-heading",
         ),
         pytest.param(
             f'<a href="/t">a<br><x-c>b</x-c>{_PRE}&lt;i&gt;</a>',

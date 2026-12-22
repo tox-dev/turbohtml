@@ -218,7 +218,8 @@ typedef struct {
 
 struct th_tokenizer {
     enum state state;
-    int oom;                /* an allocation failed; reported once as TH_STEP_ERROR */
+    int oom; /* an allocation failed; reported once as TH_STEP_ERROR */
+    int flush_before_cdata;
     int cdata_ok;           /* the adjusted current node is foreign, so <![CDATA[ opens a
                                real CDATA section instead of a bogus comment */
     int resolve_references; /* fold references into text (1) or split them into
@@ -521,8 +522,9 @@ enum th_initial_state th_tok_content_model(const th_tokenizer *self, const th_bu
     return (enum th_initial_state)models[self->state];
 }
 
-void th_tok_set_cdata(th_tokenizer *self, int allowed) {
+void th_tok_set_cdata(th_tokenizer *self, int allowed, int flush_before_cdata) {
     self->cdata_ok = allowed;
+    self->flush_before_cdata = flush_before_cdata;
 }
 
 void th_tok_widen_input(th_tokenizer *self, int kind) {

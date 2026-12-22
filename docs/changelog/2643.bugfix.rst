@@ -1,0 +1,1 @@
+With ``strip_template_markers=True``, the sanitizer drops attributes with template markers in their names.

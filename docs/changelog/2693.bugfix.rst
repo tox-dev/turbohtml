@@ -1,0 +1,1 @@
+CSS minification recognizes URLs immediately after ``<!--`` and preserves comment markers inside those URLs.
