@@ -209,7 +209,9 @@ typedef struct {
     int work_limited;
 } sel_memo;
 
-enum { SEL_MEMO_LIMIT_REACHED = 2 };
+/* SEL_MEMO_RESTARTED: a renewing store started over a table that other stores had filled, so it grows again while
+   the query still reports the memo allowance. */
+enum { SEL_MEMO_LIMIT_REACHED = 2, SEL_MEMO_RESTARTED = 3 };
 
 typedef struct {
     sel_memo table;

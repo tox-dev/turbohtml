@@ -3872,6 +3872,13 @@ def _keep_content(_element: Element, content: str) -> str:
         pytest.param("<a href=/x>a<mark><p>p</p></mark>b</a>", "[apb](/x)", id="link"),
         pytest.param("<h1>a<mark><p>p</p></mark>b</h1>", "# apb", id="heading"),
         pytest.param("<table><tr><td>a<mark><p>p</p></mark>b</td></tr></table>", "| apb |\n| --- |", id="cell"),
+        pytest.param("<a href=/x>a<mark><pre>&lt;i&gt;</pre></mark>b</a>", "[a`<i>`b](/x)", id="link-code"),
+        pytest.param("<h1>a<mark><pre>&lt;i&gt;</pre></mark>b</h1>", "# a`<i>`b", id="heading-code"),
+        pytest.param(
+            "<table><tr><td>a<mark><pre>&lt;i&gt;</pre></mark>b</td></tr></table>",
+            "| a`<i>`b |\n| --- |",
+            id="cell-code",
+        ),
     ],
 )
 def test_converted_block_stays_inline_where_no_block_opens(html: str, expected: str) -> None:

@@ -223,6 +223,21 @@ def test_linkify_noscript_follows_scripting_flag(
     assert linkify_node(root, Linkify(callbacks=_no_callbacks())).inner_html == expected
 
 
+@pytest.mark.parametrize(
+    ("scripting", "expected"),
+    [
+        pytest.param(True, "<noscript>http://x.com</noscript>", id="scripting-raw-text"),
+        pytest.param(False, '<noscript><a href="http://x.com">http://x.com</a></noscript>', id="no-scripting-markup"),
+    ],
+)
+def test_linkify_node_copy_keeps_scripting_flag(
+    scripting: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value
+    expected: str,
+) -> None:
+    root = parse_fragment("<noscript>http://x.com</noscript>", scripting=scripting)
+    assert linkify(root, Linkify(callbacks=_no_callbacks())) == expected
+
+
 def test_linkify_links_svg_title() -> None:
     html = "<svg><title>http://x.com</title></svg>"
     expected = '<svg><title><a href="http://x.com">http://x.com</a></title></svg>'
