@@ -2582,6 +2582,13 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
     assert all("bottom" in entry[4] for entry in captured)
 
 
+@pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])
+def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> None:
+    assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
+        '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
+    )
+
+
 @pytest.mark.parametrize("tag", ["hr", "option", "optgroup"])
 @pytest.mark.parametrize("depth", [0, 80])
 def test_select_fragment_respects_scope_boundaries(tag: str, depth: int) -> None:
