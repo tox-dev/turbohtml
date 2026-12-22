@@ -1222,6 +1222,17 @@ def test_pattern_facets_of_each_derivation_step_all_apply(
     assert schema.validate(parse_xml(f"<v>{value}</v>")).valid is valid
 
 
+def test_pattern_lookup_does_not_reread_the_facet() -> None:
+    document = parse_xml("<v/>")
+
+    def fastest(length: int) -> float:
+        schema = XMLSchema(restricted(f'<xs:pattern value="[{"b" * length}]"/>'))
+        assert not schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=500, repeat=3))
+
+    assert fastest(320_000) < 10 * fastest(1)
+
+
 def test_regex_many_patterns_compile_in_linear_steps(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda count: lambda: XMLSchema(restricted(_many_pattern_facets(count))), (150, 600))
 

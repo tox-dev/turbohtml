@@ -261,6 +261,15 @@ def test_data_param_facets() -> None:
     assert not check(schema, "<s>AB</s>").valid  # pattern
 
 
+def test_pattern_in_referenced_data() -> None:
+    schema = grammar(
+        '<start><element name="s"><ref name="word"/></element></start>'
+        '<define name="word"><data type="string"><param name="pattern">[a-z]+</param></data></define>',
+        attrs=f'datatypeLibrary="{_DT}"',
+    )
+    assert [check(schema, f"<s>{value}</s>").valid for value in ("abc", "12")] == [True, False]
+
+
 def test_data_param_repeated_patterns() -> None:
     # equal pattern texts compile once, and each param that repeats one finds that compiled form
     def data(*patterns: str) -> str:

@@ -1349,7 +1349,7 @@ static th_node *rng_build_next(th_schema *schema, rng_build_frame *frame) {
             Py_ssize_t vlen = 0;
             const Py_UCS4 *value = element_text_raw(schema->tree, child, &vlen);
             if (pname != NULL) {
-                facet_add(&schema->mem, frame->made->facets, pname->value, pname->value_len, value, vlen);
+                facet_add(schema, frame->made->facets, pname->value, pname->value_len, value, vlen);
             }
         } else if (is_schema_el(schema, child, RNG_NS, "except")) {
             frame->next = child->next_sibling;
@@ -1930,7 +1930,7 @@ static int rng_datatype_ok(th_schema *schema, int datatype_id, facetset *facets,
         }
     }
     for (Py_ssize_t index = 0; index < facets->pattern_count; index++) {
-        if (!regex_full_match(schema, facets->patterns[index].ptr, facets->patterns[index].len, norm, norm_len)) {
+        if (!regex_full_match(schema, facets->patterns[index].compiled, norm, norm_len)) {
             return 0;
         }
     }
