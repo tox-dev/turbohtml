@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Final, cast
 import pytest
 
 import turbohtml
-from turbohtml import Document, Element, RdfaItem, StructuredData, Text, parse
+from turbohtml import Document, Element, Range, RdfaItem, StructuredData, Text, parse
 from turbohtml.extract import MicrodataItem, OpenGraph, microdata, opengraph
 
 if TYPE_CHECKING:
@@ -1670,6 +1670,20 @@ def test_rdfa_limits_expanded_type_records(scope: str, term: str) -> None:
     names = " ".join(f"{term}{index}" for index in range(60_000))
     with pytest.raises(MemoryError, match="allowance"):
         parse(f'<b {scope} typeof="{names}">').rdfa()
+
+
+def test_rdfa_limits_type_records_repeated_by_dom_copies() -> None:
+    # copies within one tree share the typeof value and add no input, so each reuses the cached expansion and charges
+    # its records again
+    types = " ".join(f"t{index}" for index in range(800))
+    document = parse(f'<b typeof="{types}"></b>')
+    body = document.select_one("body")
+    assert body is not None
+    span = Range(body, 0)
+    span.set_end(body, 1)
+    body.extend(span.clone_contents() for _ in range(6000))
+    with pytest.raises(MemoryError, match="allowance"):
+        document.rdfa()
 
 
 def test_rdfa_expands_many_types_from_a_long_vocabulary() -> None:
