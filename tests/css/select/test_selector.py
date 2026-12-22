@@ -3123,6 +3123,45 @@ def _long_values_nested(groups: int) -> Document:
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
 
 
+def test_query_closest_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"{'<div>' * size}<span class=title></span>{'</div>' * size}").select("div")).closest,
+            "div:has(.title)",
+        ),
+        (100, 400),
+    )
+
+
+def test_query_filter_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"{'<div>' * size}<span class=title></span>{'</div>' * size}").select("div")).filter,
+            "div:has(.title)",
+        ),
+        (100, 400),
+    )
+
+
+def test_element_closest_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    def lookup(size: int) -> Callable[[], None]:
+        span = parse(f"{'<div>' * size}<span></span>{'</div>' * size}").select_one("span")
+        assert span is not None
+
+        def call() -> None:
+            assert span.closest("div:has(.title)") is None
+
+        return call
+
+    work_steps.assert_linear(lookup, (100, 400))
+
+
+def test_query_has_returns_matching_ancestors() -> None:
+    document = parse("<div id=outer><div id=inner><span class=title></span></div></div>")
+    assert [node.attrs["id"] for node in Query(document.select("div")).filter("div:has(.title)")] == ["outer", "inner"]
+    assert [node.attrs["id"] for node in Query(document.select("div")).closest("div:has(.title)")] == ["outer", "inner"]
+
+
 def test_matches_bounds_repeated_sibling_checks() -> None:
     count = 3000
     document = parse_xml(f"<r><div/>{'<span/>' * count}</r>")
