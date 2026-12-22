@@ -2764,3 +2764,22 @@ def test_computed_style_nth_of_scope_matches_like_query(rule: str) -> None:
     items = "<li class=x><li class=y><li><li class='x y'><li class=x><ul><li class=x><li><li class=y></ul>"
     nodes = parse(f"<style>li{{color:blue}}{rule}{{color:red}}</style><ul>{items * 3}</ul>").select("li")[::-1]
     assert [computed_style(node)["color"] for node in nodes] == [("blue", "red")[node.matches(rule)] for node in nodes]
+
+
+def test_computed_style_bounds_nth_child_count_maps() -> None:
+    rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
+    document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")
+    with pytest.raises(ValueError, match="exceed the allowance"):
+        computed_style(document.select("p")[-1])
+
+
+def test_computed_style_nth_child_count_maps_use_bounded_memory() -> None:
+    tracemalloc = pytest.importorskip("tracemalloc")
+    rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
+    document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")
+    tracemalloc.start()
+    with pytest.raises(ValueError, match="exceed the allowance"):
+        computed_style(document.select("p")[-1])
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 80 * 1024 * 1024

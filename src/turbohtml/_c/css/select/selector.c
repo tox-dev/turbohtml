@@ -4236,6 +4236,8 @@ static sel_deep_kept *sel_deep_kept_of(sel_deep_memo *memo) {
         if (memo->kept != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             memo->kept->lists.limit = memo->limit;
             memo->kept->scoped.limit = memo->limit;
+            memo->kept->lists.budget = memo;
+            memo->kept->scoped.budget = memo;
             memo->kept->subject_scope = memo->subject_scope;
         }
     }
@@ -4436,6 +4438,12 @@ static int sel_deep_count(th_node *node, int direction, const sel_simple *simple
         TH_WORK_STEP();
         if (sibling->type != TH_NODE_ELEMENT) {
             continue;
+        }
+        if (!sel_deep_reserve(memo, 3 * sizeof(th_node_map_entry))) {
+            memo->over = 1;
+            memo->failed = 1;
+            kept->subject_scope = subject_scope;
+            return 0;
         }
         if (th_node_map_insert(&counts->map, sibling, index) < 0) {     /* GCOVR_EXCL_BR_LINE */
             index = sel_nth_of_index(node, direction < 0, simple, ctx); /* GCOVR_EXCL_LINE */
@@ -4802,7 +4810,7 @@ int sel_deep_matches_alt(th_node *node, const sel_complex *complex, const sel_ct
 }
 
 static int sel_deep_alts(th_node *node, const sel_complex *alts, int count, const sel_ctx *ctx, sel_deep_memo *memo) {
-    for (int index = 0; index < count; index++) {
+    for (int index = 0; index < count && !memo->over; index++) {
         if (sel_deep_matches_alt(node, &alts[index], ctx, memo)) {
             return 1;
         }
@@ -5652,6 +5660,9 @@ static void sel_sweep_count(sel_sweep *sweep, unsigned need, unsigned deny, int 
 
 /* Whether the predicate q holds with the anchor at position. */
 static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int position) {
+    if (q->block > sweep->n - position) {
+        return 0;
+    }
     const sel_compound *compounds = q->complex->compounds;
     if (q->scope >= 0) {
         th_node *node = sweep->nodes[position];
@@ -5667,7 +5678,6 @@ static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int positio
         }
     }
     for (int at = 1; at <= q->block; at++) {
-        /* the spans that name q leave room for its block before the sibling they were read at */
         if (!sel_deep_compound(sweep->nodes[position + at], &compounds[q->scope + at], sweep->ctx, sweep->memo)) {
             return 0;
         }
@@ -6009,7 +6019,10 @@ int selector_matches(th_node *node, const sel_compiled *compiled, th_node *scope
 TH_NOINLINE int selector_matches_deep(th_node *node, sel_compiled *compiled, th_node *scope) {
     sel_deep_query deep;
     const int matched = selector_matches(node, sel_deep_wrap(compiled, &deep), scope, NULL);
-    sel_deep_leave(&deep);
+    if (sel_deep_leave(&deep)) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        return -1;
+    }
     return matched;
 }
 
