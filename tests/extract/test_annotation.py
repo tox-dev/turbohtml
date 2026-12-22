@@ -200,7 +200,7 @@ def test_annotation_tags_owns_generator_labels(count: int) -> None:
             "<a>ab</a><b>cd</b>",
             id="adjacent-spans-close-before-open",
         ),
-        pytest.param("x", [(0, 1, "")], "<>x</>", id="empty-label"),
+        pytest.param("<a&b>", [(1, 4, "tag")], "&lt;<tag>a&amp;b</tag>&gt;", id="escape-text"),
     ],
 )
 def test_tags_weave_spans(text: str, spans: list[tuple[int, int, str]], expected: str) -> None:
@@ -220,3 +220,12 @@ def test_non_ascii_label_widens_ascii_text() -> None:
 def test_round_trips_nested_annotations_to_well_formed_markup() -> None:
     text, spans = parse("<p>a <b><i>both</i></b> c</p>").to_annotated_text({"b": ["bold"], "i": ["italic"]})
     assert annotation_tags(text, spans) == "a <italic><bold>both</bold></italic> c"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [pytest.param("", id="empty"), pytest.param("1x", id="digit"), pytest.param("x>y", id="angle")],
+)
+def test_annotation_tags_rejects_invalid_xml_names(label: str) -> None:
+    with pytest.raises(ValueError, match="annotation label must be an XML name"):
+        annotation_tags("abc", [(0, 1, label)])

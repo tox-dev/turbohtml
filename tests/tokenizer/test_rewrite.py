@@ -4144,3 +4144,14 @@ def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
 def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
     source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
     assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<math><mi><span><b>x</span></b> <mglyph></mglyph></mi></math>", id="formatting"),
+        pytest.param("<form><svg><desc></form></desc></svg><form>", id="form"),
+    ],
+)
+def test_foreign_end_tag_can_change_parser_without_popping_elements(tail: str) -> None:
+    assert rewrite(f"<script>x</script>{tail}", elements=[("script", _remove)]) == tail
