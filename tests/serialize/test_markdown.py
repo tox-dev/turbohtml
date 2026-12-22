@@ -2072,8 +2072,7 @@ def test_quote_after_converter_table_in_tight_item() -> None:
     ],
 )
 def test_converter_lone_tag_line_ends_before_a_tight_quote(result: str, expected: str) -> None:
-    page = parse(_TIGHT_ITEM_THEN_QUOTE)
-    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    markdown = parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
     assert markdown == expected
     assert "&lt;i&gt;" in MarkdownIt("commonmark", {"html": True}).render(markdown)
 
