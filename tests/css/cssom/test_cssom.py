@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from bench.operations import INPUTS, Case
 
-from turbohtml import DocumentFragment, Element, Text, parse, parse_xml
+from turbohtml import Comment, DocumentFragment, Element, Text, parse, parse_xml
 from turbohtml.build import E
 from turbohtml.cssom import ComputedStyle, RuleList, StyleDeclaration, StyleRule, StyleSheet, computed_style
 
@@ -277,6 +277,16 @@ def test_computed_style_later_source_order_wins_on_a_tie() -> None:
     assert _style("<p></p>", css="p { color: red } p { color: blue }", tag="p")["color"] == "blue"
 
 
+def test_computed_style_shares_values_across_elements() -> None:
+    value = "a" * 9000
+    paragraphs = "".join(f'<p style="width:{i}px">' for i in range(300))
+    document = parse(f"<style>p{{color:{value}}}</style>{paragraphs}")
+    styles = [computed_style(p) for p in document.select("p")]
+    assert styles[0]["color"] == value
+    assert styles[0]["color"] is styles[-1]["color"]
+    assert [style["width"] for style in styles] == [f"{i}px" for i in range(300)]
+
+
 def test_computed_style_has_rule_is_answered_for_each_element_of_one_tree() -> None:
     document = parse("<style>div:has(b) { color: red }</style><div><b>x</b></div><div>y</div><div><b>z</b></div>")
     first, middle, last = (computed_style(div)["color"] for div in document.select("div"))
@@ -294,6 +304,49 @@ def test_computed_style_long_class_value_refreshes_after_change() -> None:
     before: Final[list[str]] = [computed_style(item)["color"] for item in items]
     document.select("ol")[0].attrs["class"] = pad
     assert (before, [computed_style(item)["color"] for item in items]) == (["red", "red"], ["blue", "blue"])
+
+
+@pytest.mark.parametrize("many_rules", [False, True])
+def test_computed_style_repeated_declarations_in_linear_time(work_steps: WorkSteps, *, many_rules: bool) -> None:
+    def styles(size: int) -> Callable[[], object]:
+        rules = "p{all:unset}" * size if many_rules else f"p{{{'all:unset;' * size}}}"
+        items = parse(f"<style>{rules}p:nth-child(odd){{color:blue}}</style>{'<p>' * size}").select("p")
+        return lambda: [computed_style(item) for item in items]
+
+    work_steps.assert_linear(styles, (250, 1000))
+
+
+def test_computed_style_repeated_selector_at_eof() -> None:
+    assert _style("<div></div>", css="div{color:red}div{color:blue")["color"] == "blue"
+
+
+def test_computed_style_alternates_between_rule_rankings(work_steps: WorkSteps) -> None:
+    def styles(markup: str) -> Callable[[], list[str]]:
+        rules = "p{all:unset}p.odd{top:0}" * 200
+        items = parse(f"<style>{rules}</style>{markup}").select("p")
+        return lambda: [computed_style(item)["top"] for item in items]
+
+    assert styles("<p class=odd><p>" * 2)() == ["0", "auto", "0", "auto"]
+    work_steps.assert_within(
+        styles("<p class=odd><p>" * 200), styles(f"{'<p class=odd>' * 200}{'<p>' * 200}"), factor=1.3
+    )
+
+
+def test_computed_style_specificity_with_ancestor_direction() -> None:
+    document = parse(
+        "<style>:invalid-pseudo{color:red}.x,.x.y,div.x,div.x.y,.x.y,#target,.x{color:blue}"
+        "div.x.y,:dir(ltr) div{color:red}:dir(ltr) div{width:47px}</style><div class='x y' id='target' style></div>"
+    )
+    style = computed_style(document.select("div")[0])
+    assert (style["color"], style["width"]) == ("blue", "47px")
+
+
+def test_computed_style_reuses_only_matching_specificities() -> None:
+    document = parse(
+        "<style>p,#x{color:blue!important}p,#x{color:red}p.a{color:green!important}</style>"
+        '<p class="a"><p class="a" id="x"><p class="a" style="color:orange!important"><p class="a">'
+    )
+    assert [computed_style(p)["color"] for p in document.select("p")] == ["green", "blue", "orange", "green"]
 
 
 def test_computed_style_under_long_class_value_in_linear_time(work_steps: WorkSteps) -> None:
@@ -1341,6 +1394,39 @@ def test_computed_style_rebuilds_specificity_after_selector_change() -> None:
     assert isinstance(text, Text)
     text.data = "#target{color:red}div.hit{color:blue}"
     assert (before, computed_style(node)["color"]) == ("blue", "red")
+
+
+def test_computed_style_keeps_ancestors_across_text_edits(work_steps: WorkSteps) -> None:
+    def styles(size: int) -> Callable[[], None]:
+        paragraphs = parse(f"<style>div{{color:red}}</style>{'<div>' * size}{'<p>a  b' * size}").select("p")
+
+        def edit() -> None:
+            for paragraph in paragraphs:
+                assert computed_style(paragraph)["color"] == "red"
+                text = paragraph.children[0]
+                assert isinstance(text, Text)
+                text.data = "a b"
+
+        return edit
+
+    work_steps.assert_linear(styles, (80, 320))
+
+
+def test_computed_style_rereads_empty_after_text_change() -> None:
+    paragraph = parse("<style>p{color:red}p:empty{color:blue}</style><p> <!--x-->").select("p")[0]
+    text, comment = paragraph.children
+    assert isinstance(text, Text)
+    assert isinstance(comment, Comment)
+    text.data = "123"
+    assert computed_style(paragraph)["color"] == "red"
+    comment.data = "changed"
+    text.data = " "
+    text.data = ""
+    assert computed_style(paragraph)["color"] == "blue"
+    text.data = " \n"
+    assert computed_style(paragraph)["color"] == "blue"
+    text.data = "123"
+    assert computed_style(paragraph)["color"] == "red"
 
 
 def test_computed_style_rereads_dir_auto_after_text_change() -> None:
@@ -2671,3 +2757,171 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     assert [computed_style(node)["color"] for node in nodes] == [
         "red" if any(node.matches(rule) for rule in rules) else "blue" for node in nodes
     ]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        pytest.param(":nth-child(n of p)", id="type"),
+        pytest.param(":nth-child(n of :is(p,:scope))", id="scope-in-is"),
+        pytest.param(":nth-last-child(n of :scope, :where(p))", id="scope-alternative-last"),
+    ],
+)
+def test_computed_style_nth_of_s_reuses_each_rule_position(work_steps: WorkSteps, rule: str) -> None:
+    def build(size: int) -> Callable[[], list[str]]:
+        document = parse(f"<style>{f'{rule}{{color:red}}' * 30}</style>{'<p></p>' * size}")
+        return lambda: [computed_style(node)["color"] for node in document.select("p")]
+
+    work_steps.assert_linear(build, (100, 400))
+    assert build(4)() == ["red"] * 4
+
+
+@pytest.mark.parametrize(
+    "of",
+    [
+        pytest.param(".item", id="class"),
+        pytest.param(":is(.item,:scope)", id="scope-in-is"),
+        pytest.param(":scope, .item", id="scope-alternative"),
+    ],
+)
+def test_computed_style_nth_of_s_shuffled_order(of: str) -> None:
+    document = parse(
+        f"<style>li{{color:blue}}li:nth-child(2n of {of}){{color:red}}</style><ul>{'<li class=item>x' * 12000}</ul>"
+    )
+    nodes = document.select("li")
+    positions = [(index * 7919) % len(nodes) for index in range(len(nodes))]
+    assert [computed_style(nodes[index])["color"] for index in positions] == [
+        ("blue", "red")[index % 2] for index in positions
+    ]
+
+
+def test_computed_style_nth_of_s_across_parents() -> None:
+    document = parse(
+        "<style>li{color:blue}li:nth-last-child(2 of .item){color:red}</style>"
+        "<ul><li class=item></li><!-- gap --><li></li><li class=item></li></ul>"
+        "<ul><li class=item></li><li class=item></li><!-- gap --><li class=item></li></ul>"
+    )
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (0, 2, 3, 5, 4, 1)] == [
+        "red",
+        "blue",
+        "blue",
+        "blue",
+        "red",
+        "blue",
+    ]
+    document = parse(
+        "<style>li{color:blue}li:nth-child(2 of .item){color:red}</style>"
+        "<ul><li class=item></li><!-- gap --><li class=item></li><li class=item></li></ul>"
+    )
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (1, 2, 0)] == ["red", "blue", "blue"]
+    document = parse("<style>li{color:blue}li:nth-child(2){color:red}</style><ul><li></li><li></li><li></li></ul>")
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (0, 2, 1)] == ["blue", "blue", "red"]
+
+
+def test_computed_style_nth_of_s_many_rule_slots() -> None:
+    rules = "".join(f"p:nth-child({index} of p){{color:red}}" for index in range(1, 81))
+    document = parse(f"<style>p{{color:blue}}{rules}</style>{'<p></p>' * 81}")
+    assert [computed_style(node)["color"] for node in document.select("p")] == ["red"] * 80 + ["blue"]
+
+
+def test_computed_style_nth_of_scope_rebinds_each_element() -> None:
+    document = parse("<style>p:nth-child(1 of :scope){color:red}</style><p></p><p></p>")
+    assert [computed_style(node)["color"] for node in document.select("p")] == ["red", "red"]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        pytest.param("li:nth-last-child(2 of :scope, .x) + li:has(+ li:has(+ li))", id="scope-before"),
+        pytest.param("li:nth-last-child(odd of .y, :scope) + li:has(+ li:has(+ li))", id="scope-before-matching"),
+        pytest.param("li:nth-child(2n of .x, :scope) + li:has(+ li:has(+ li))", id="scope-after"),
+        pytest.param("li:nth-child(odd of :scope, .x) > ul > li:has(+ li:has(+ li))", id="scope-in-other-list"),
+        pytest.param("li:nth-child(odd of :where(.y, :is(:scope, .x)))", id="scope-in-nested-list"),
+        pytest.param("li:nth-child(odd of :scope.x, .y)", id="scope-in-compound"),
+        pytest.param("li:nth-child(odd of :scope + li, .y):has(+ li:has(+ li))", id="scope-with-combinator"),
+        pytest.param("li:nth-child(odd of :is(:scope.x), .y)", id="scope-in-nested-compound"),
+        pytest.param("li:nth-child(odd of :not(:scope), .y)", id="scope-negated"),
+    ],
+)
+def test_computed_style_nth_of_scope_matches_like_query(rule: str) -> None:
+    items = "<li class=x><li class=y><li><li class='x y'><li class=x><ul><li class=x><li><li class=y></ul>"
+    nodes = parse(f"<style>li{{color:blue}}{rule}{{color:red}}</style><ul>{items * 3}</ul>").select("li")[::-1]
+    assert [computed_style(node)["color"] for node in nodes] == [("blue", "red")[node.matches(rule)] for node in nodes]
+
+
+def test_computed_style_bounds_nth_child_count_maps() -> None:
+    rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
+    document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")
+    with pytest.raises(ValueError, match="exceed the allowance"):
+        computed_style(document.select("p")[-1])
+
+
+def test_computed_style_nth_child_count_maps_use_bounded_memory() -> None:
+    tracemalloc = pytest.importorskip("tracemalloc")
+    rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
+    document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")
+    tracemalloc.start()
+    with pytest.raises(ValueError, match="exceed the allowance"):
+        computed_style(document.select("p")[-1])
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 80 * 1024 * 1024
+
+
+def test_computed_style_descendant_rule_reuses_ancestor_results(work_steps: WorkSteps) -> None:
+    def build(combinator: str) -> Callable[[], list[str]]:
+        document = parse(f"<style>{f'x{combinator}p{{color:red}}' * 500}</style>{'<div>' * 100}{'<p></p>' * 300}")
+        return lambda: [computed_style(node)["color"] for node in document.select("p")]
+
+    work_steps.assert_within(build(" "), build(">"), factor=3)
+    assert build(" ")() == ["canvastext"] * 300
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div p", id="type"),
+        pytest.param("#outer p", id="id"),
+        pytest.param(".foo p", id="class"),
+        pytest.param("[data-x] p", id="attribute"),
+    ],
+)
+def test_computed_style_descendant_rule_matches_simple_ancestor(selector: str) -> None:
+    document = parse(f"<style>{selector}{{color:red}}</style><div id=outer class=foo data-x><p></p></div>")
+    paragraph = document.select_one("p")
+    assert isinstance(paragraph, Element)
+    assert computed_style(paragraph)["color"] == "red"
+
+
+def test_computed_style_descendant_rules_share_equal_left_tests() -> None:
+    lefts = [left for index in range(200) for left in (f".c{index}", f"#i{index}", f"x-{index}", f"[data-a{index}]")]
+    rules = "".join(f"{left} p{{color:red}}{left} b{{color:blue}}" for left in lefts)
+    body = "<x-7 class=c3><p></p></x-7><div data-a5><b></b></div><span><p></p><b></b></span>"
+    document = parse(f"<style>{rules}</style>{body}")
+    assert [computed_style(node)["color"] for node in document.select("p, b")] == [
+        "red",
+        "blue",
+        "canvastext",
+        "canvastext",
+    ]
+
+
+def test_computed_style_sibling_has_chain_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], ComputedStyle]:
+        document = parse(f"<style>hr:has(~p~p~p~p~p~b){{color:red}}</style><hr>{'<p></p>' * size}")
+        return partial(computed_style, document.select("hr")[0])
+
+    work_steps.assert_linear(build, (50, 200))
+    assert build(100)()["color"] == "canvastext"
+
+
+def test_computed_style_nested_has_uses_deep_matcher(work_steps: WorkSteps) -> None:
+    def build(levels: int) -> Callable[[], ComputedStyle]:
+        rules = f"{':nth-child(n of ' * levels}p{')' * levels},x:has(~x:has(~x)){{color:red}}"
+        return partial(computed_style, parse(f"<style>{rules}</style><div>{'<p></p>' * 100}</div>").select("p")[-1])
+
+    work_steps.assert_within(build(6), build(4), factor=5)
+    assert build(6)()["color"] == "red"

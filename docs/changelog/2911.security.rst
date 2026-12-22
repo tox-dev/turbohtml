@@ -1,0 +1,1 @@
+RDFa extraction now rejects expanded type records that exceed its memory allowance.

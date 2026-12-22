@@ -1389,6 +1389,13 @@ static enum run_result TH_NAME(run)(th_tokenizer *self) {
             }
             match = TH_NAME(match_kw)(self, "[CDATA[", 7, 0);
             if (match == 2) {
+                /* Pending text may reopen an HTML formatting element and change the CDATA decision. */
+                if (self->flush_before_cdata) {
+                    flush_text(self);
+                    if (self->queue_len != 0) {
+                        return RUN_EMITTED;
+                    }
+                }
                 self->pos += 7;
                 self->col += 7;
                 if (self->cdata_ok) {

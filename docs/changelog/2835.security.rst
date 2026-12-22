@@ -1,0 +1,1 @@
+XSLT numbering with a ``from`` pattern now counts elements correctly when the pattern begins after the current node.

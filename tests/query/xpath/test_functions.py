@@ -8,6 +8,7 @@ import string
 import struct
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
 import sys
+import time
 from contextlib import contextmanager
 from functools import partial
 from string import ascii_lowercase, ascii_uppercase
@@ -125,6 +126,10 @@ def doc() -> turbohtml.Node:
         pytest.param("substring('12345', 1.5, 2.6)", "234", id="substring-rounded-args"),
         pytest.param("substring('abcdef', 0.5 - 1 div 18014398509481984, 2)", "a", id="substring-start-below-half"),
         pytest.param("substring('hello', 3, -1)", "", id="substring-empty"),
+        pytest.param("substring('abcdef', 0 div 0)", "", id="substring-nan-start"),
+        pytest.param("substring('abcdef', 2, 0 div 0)", "", id="substring-nan-length"),
+        pytest.param("substring('abcdef', -1 div 0, 1 div 0)", "", id="substring-infinite-arithmetic"),
+        pytest.param("substring(., @missing)", "", id="substring-missing-attribute"),
         pytest.param("substring('', 1, 1)", "", id="substring-of-empty"),
         pytest.param("substring-before('a/b/c', '/')", "a", id="substring-before"),
         pytest.param("substring-after('a/b/c', '/')", "b/c", id="substring-after"),
@@ -2634,6 +2639,266 @@ def test_regex_matching_budget_is_shared_by_the_evaluation(mocker: MockerFixture
             parse_xml(f"<r>{paragraph * 2}</r>").xpath(expression)
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param(r"//a[re:test(@href, '[a-z]{1,40}\.pdf')]", id="test"),
+        pytest.param(r"//a[replace(@href, '[a-z]{1,40}\.pdf', '') = 'z']", id="replace"),
+        pytest.param(r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]", id="string"),
+        pytest.param(r"//a[re:test(normalize-space(@href), '[a-z]{1,40}\.pdf')]", id="normalize-space"),
+        pytest.param(r"//a[re:test(concat(@href, ''), '[a-z]{1,40}\.pdf')]", id="concat"),
+        pytest.param(r"//a[replace(string(@href), '[a-z]{1,40}\.pdf', '') = 'z']", id="replace-string"),
+    ],
+)
+def test_regex_reuses_shared_attribute_value(expression: str) -> None:
+    opening = f'<p><a href="{"x" * 12_000}">x'
+    closed = parse(f"{opening}</a>{'<p>y' * 3_000}")
+    reopened = parse(f"{opening}{'<p>y' * 3_000}")
+    assert closed.xpath(expression) == []
+    started = time.process_time()
+    assert reopened.xpath(expression) == []
+    assert time.process_time() - started < 1
+
+
+def test_regex_shared_attribute_work_stays_bounded(work_steps: WorkSteps) -> None:
+    opening = f'<p><a href="{"x" * 12_000}">x'
+    closed = parse(f"{opening}</a>{'<p>y' * 3_000}")
+    reopened = parse(f"{opening}{'<p>y' * 3_000}")
+    expression = r"//a[re:test(@href, '[a-z]{1,40}\.pdf')]"
+    work_steps.assert_within(partial(reopened.xpath, expression), partial(closed.xpath, expression), factor=5)
+
+
+def test_regex_computed_string_cache_checks_collisions() -> None:
+    document = parse_xml('<r><a href="0"/><a href="p"/></r>')
+    assert document.xpath("count(//a[re:test(string(@href), '^0$')])") == 1
+    assert document.xpath("count(//a[replace(string(@href), '^0$', 'x') = 'x'])") == 1
+
+
+def test_regex_computed_cache_distinguishes_shared_slots() -> None:
+    document = parse_xml('<r a="x"/>')
+    calls = " or ".join(f"re:test('{chr(0x400 + index)}', 'Z')" for index in range(64))
+    assert document.xpath(f"re:test(/r/@a, 'Z') or {calls}") is False
+    calls = " or ".join(f"replace('{chr(0x400 + index)}', 'Z', '') = 'Z'" for index in range(64))
+    assert document.xpath(f"replace(/r/@a, 'Z', '') = 'Z' or {calls}") is False
+
+
+def test_regex_computed_cache_checks_lengths() -> None:
+    document = parse_xml("<r/>")
+    calls = " or ".join(f"re:test('A{chr(0x400 + index)}', 'Z')" for index in range(64))
+    assert document.xpath(f"re:test('0', 'Z') or {calls}") is False
+    calls = " or ".join(f"replace('A{chr(0x400 + index)}', 'Z', '') = 'Z'" for index in range(64))
+    assert document.xpath(f"replace('0', 'Z', '') = 'Z' or {calls}") is False
+
+
+@pytest.mark.parametrize("href_length", [100_000, 200_000])
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param(r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]", id="test"),
+        pytest.param(r"//a[replace(string(@href), 'x+', 'y') = 'z']", id="replace"),
+    ],
+)
+def test_regex_reuses_large_computed_strings(expression: str, href_length: int) -> None:
+    opening = f'<p><a href="{"x" * href_length}">x'
+    assert parse(f"{opening}{'<p>y' * 3_000}").xpath(expression) == []
+
+
+def test_regex_large_computed_string_work_stays_bounded(work_steps: WorkSteps) -> None:
+    opening = f'<p><a href="{"x" * 100_000}">x'
+    closed = parse(f"{opening}</a>{'<p>y' * 3_000}")
+    reopened = parse(f"{opening}{'<p>y' * 3_000}")
+    expression = r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]"
+    work_steps.assert_within(partial(reopened.xpath, expression), partial(closed.xpath, expression), factor=5)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//p[matches($v, 'zz')])", id="matches"),
+        pytest.param("count(//p[replace($v, 'y+', 'z') = 'y'])", id="replace"),
+    ],
+)
+def test_regex_reuses_long_variable_per_context(expression: str) -> None:
+    document = parse_xml(f"<r>{'<p>x</p>' * 3_000}</r>")
+    assert document.xpath(expression, v="y" * 20_000) == 0
+
+
+def test_regex_nested_computed_strings_follow_short_one() -> None:
+    opening = '<div id="s">'
+    document = parse_xml(f"<r>{opening * 12}{'word ' * 40_000}needle{'</div>' * 12}</r>")
+    expression = "count(//div[re:test(string(@id), '^s') and matches(normalize-space(.), 'needle')])"
+    assert document.xpath(expression) == 12
+
+
+def test_regex_computed_copies_evict_past_growth_allowance() -> None:
+    document = parse_xml("<r><p/><p/></r>")
+    expression = "count(//p[matches($a, 'q') or matches($b, 'q')])"
+    assert document.xpath(expression, a="x" * 9_000_000, b="y" * 9_000_000) == 0
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//p[matches($v, 'q')])", id="matches"),
+        pytest.param("count(//p[replace($v, 'x+', '') != ''])", id="replace"),
+    ],
+)
+def test_regex_skips_copies_past_growth_allowance(expression: str) -> None:
+    assert parse_xml("<r><p/><p/></r>").xpath(expression, v="x" * 16_777_217) == 0
+
+
+def test_regex_distinct_attribute_values_keep_their_budget() -> None:
+    link = f'<a href="{"a" * 4_000}"/>'
+    expression = "count(//a[replace(@href, 'a(?:a|x)*c|a', '') != ''])"
+    assert parse_xml(f"<r>{link}</r>").xpath(expression) == 0
+    with pytest.raises(ValueError, match="regular expression needs more than 10800000 matching steps"):
+        parse_xml(f"<r>{link}{link}</r>").xpath(expression)
+
+
+@pytest.mark.parametrize("expression", ["count(//p[matches(., '')])", "count(//p[replace(., '', '')])"])
+def test_regex_nested_element_strings_use_gathering_allowance(expression: str) -> None:
+    document = parse_xml("<p>" * 4000 + "x" * 4000 + "</p>" * 4000)
+    with pytest.raises(ValueError, match="10 MiB"):
+        document.xpath(expression)
+
+
+def test_regex_distinct_element_strings_do_not_use_gathering_allowance() -> None:
+    paragraph = f"<p>{'x' * 4000}</p>"
+    document = parse_xml(f"<r>{paragraph * 3000}</r>")
+    assert document.xpath("count(//p[matches(., '')])") == 3000
+
+
+def test_regex_text_nodes_do_not_use_element_gathering() -> None:
+    document = parse_xml("<p>text</p>")
+    assert document.xpath("matches(/p/text(), 'text')") is True
+    assert document.xpath("replace(/p/text(), 'text', 'new')") == "new"
+
+
+def test_regex_element_gathering_rechecks_after_edit() -> None:
+    paragraph = parse_xml("<r><p>x</p></r>").select("p")[0]
+
+    def append(_context: SimpleNamespace) -> str:
+        paragraph.append(Element("x"))
+        return ""
+
+    result = paragraph.xpath("concat(matches(., ''), append(), matches(., ''))", extensions={(None, "append"): append})
+    assert result == "truetrue"
+
+
+def test_regex_element_gathering_rechecks_after_other_tree_unlink() -> None:
+    paragraph = parse_xml("<r><p>x</p></r>").select("p")[0]
+    other = parse_xml("<r><x/></r>")
+
+    def unlink(_context: SimpleNamespace) -> str:
+        other.select("x")[0].extract()
+        return ""
+
+    result = paragraph.xpath("concat(matches(., ''), unlink(), matches(., ''))", extensions={(None, "unlink"): unlink})
+    assert result == "truetrue"
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param(
+            "concat(string(re:test(@href, 'x')), change(), string(re:test(@href, 'x')))", "truefalse", id="test"
+        ),
+        pytest.param("concat(replace(@href, 'x', 'z'), change(), replace(@href, 'x', 'z'))", "zy", id="replace"),
+    ],
+)
+def test_regex_forgets_attribute_verdict_after_edit(expression: str, expected: str) -> None:
+    anchor = parse_xml('<a href="x"/>').select("a")[0]
+
+    def change(_context: SimpleNamespace) -> str:
+        anchor.attrs["href"] = "y"
+        return ""
+
+    assert anchor.xpath(expression, extensions={(None, "change"): change}) == expected
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        pytest.param("string(re:test(@x, 'p{index}'))", "false", id="test"),
+        pytest.param("replace(@x, 'p{index}', 'z')", "value", id="replace"),
+    ],
+)
+def test_regex_program_cache_eviction_keeps_attribute_result(call: str, expected: str) -> None:
+    anchor = parse_xml('<a x="value"/>').select("a")[0]
+    expression = f"concat({','.join(call.format(index=index) for index in range(128))})"
+    assert anchor.xpath(expression) == expected * 128
+
+
+def test_regex_program_cache_reuses_earlier_pattern() -> None:
+    anchor = parse_xml('<a x="a"/>').select("a")[0]
+    assert anchor.xpath("concat(matches(@x, 'a'), matches(@x, 'b'), matches(@x, 'a'))") == "truefalsetrue"
+
+
+def test_regex_program_cache_handles_colliding_patterns() -> None:
+    expression = "concat({})".format(",".join(f"matches('a', '{index:02d}')" for index in range(65)))
+    assert parse_xml("<r/>").xpath(expression) == "false" * 65
+
+
+def test_regex_program_cache_handles_colliding_flags() -> None:
+    assert parse_xml("<r/>").xpath("concat(matches('A', 'a', 'i'), matches('A', 'z'))") == "truefalse"
+
+
+@pytest.mark.parametrize(
+    ("call", "values"),
+    [
+        pytest.param("matches(@a{index}, '1')", ("false", "true"), id="test"),
+        pytest.param("replace(@a{index}, '1', 'x')", ("0", "x"), id="replace"),
+    ],
+)
+def test_regex_result_cache_handles_colliding_attributes(call: str, values: tuple[str, str]) -> None:
+    markup = "<r {} />".format(" ".join(f'a{index}="{index % 2}"' for index in range(65)))
+    expression = "concat({})".format(", ".join(call.format(index=index) for index in range(65)))
+    assert parse_xml(markup).select("r")[0].xpath(expression) == "".join(values[index % 2] for index in range(65))
+
+
+def test_regex_calls_accept_empty_attribute_sets() -> None:
+    anchor = parse_xml("<r/>")
+    assert anchor.xpath("matches(//@absent, 'a')") is False
+    assert not anchor.xpath("replace(//@absent, 'a', 'b')")
+
+
+def test_regex_replacement_skips_large_cache_values() -> None:
+    anchor = parse_xml('<r x="a"/>').select("r")[0]
+    replacement = "z" * 16385
+    assert anchor.xpath(
+        "concat(replace(@x, 'a', $replacement), replace(@x, 'a', $replacement))", replacement=replacement
+    ) == (replacement * 2)
+
+
+def test_regex_replacement_skips_large_output_cache_values() -> None:
+    value = "a" * 16385
+    anchor = parse_xml(f'<r x="{value}"/>').select("r")[0]
+    assert anchor.xpath("concat(replace(@x, 'a', 'a'), replace(@x, 'a', 'a'))") == value * 2
+
+
+def test_regex_replacement_caches_empty_output() -> None:
+    anchor = parse_xml('<r x="a"/>').select("r")[0]
+    assert not anchor.xpath("concat(replace(@x, 'a', ''), replace(@x, 'a', ''))")
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("concat(replace(@x, 'a', 'zz'), replace(@x, 'a', 'zz'))", "zzzzzzzz", id="growth"),
+        pytest.param("concat(replace(@x, 'a', 'z'), re:replace(@x, 'a', '', 'z'))", "zzza", id="syntax"),
+        pytest.param("concat(re:replace(@x, 'a', 'g', 'z'), re:replace(@x, 'a', '', 'z'))", "zzza", id="first-only"),
+        pytest.param(
+            "concat(replace(@x, 'a', 'ah'), replace(@x, 'a', 'ba'), replace(@x, 'a', 'ah'))",
+            "ahahbabaahah",
+            id="replacement-hash-collision",
+        ),
+        pytest.param("concat(replace(@x, 'a', 'a'), replace(@x, 'a', 'cv'))", "aacvcv", id="replacement-length"),
+    ],
+)
+def test_regex_replacement_cache_keeps_call_semantics(expression: str, expected: str) -> None:
+    assert parse_xml('<a x="aa"/>').select("a")[0].xpath(expression) == expected
+
+
 _NEAR_CAP: Final[str] = "(?:(?:a?){500}){640}"  # 640,000 of the 655,360 instructions one program may have
 _MANY_GROUPS: Final[str] = "(a?)" * 260  # about 8 MiB of capture slots once a replace runs it
 _TAILS: Final[str] = string.ascii_letters  # each ends a pattern in a cache slot of its own
@@ -2694,6 +2959,90 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
         finally:
             tracing.stop()
     assert peak < limit << 20
+
+
+@pytest.mark.parametrize(
+    ("markup", "argument", "count"),
+    [
+        pytest.param("<p>" * 4000, "//*", 1100, id="nodes"),
+        pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="string"),
+        pytest.param(f"<p>{'x' * 20_000}", "/", 10_000, id="node-string"),
+        pytest.param("<div>" * 500 + "x" * 5200, "str:concat(//div)", 8, id="gathered-string"),
+    ],
+)
+def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: str, count: int) -> None:
+    expression = f"concat({','.join([argument] * count)})"
+    with pytest.raises(ValueError, match="64 MiB"):
+        turbohtml.parse(markup).xpath(expression)
+
+
+def test_xpath_concat_many_short_arguments() -> None:
+    argument = "'x'"
+    expression = f"concat({','.join([argument] * 15000)})"
+    assert turbohtml.parse("").xpath(expression) == "x" * 15000
+
+
+def test_xpath_concat_empty_node_set_keeps_scalar() -> None:
+    assert parse_xml("<r/>").xpath("concat(/missing, 'x')") == "x"
+
+
+def test_xpath_concat_node_strings_stay_bounded() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    expression = f"concat({','.join(['/'] * 10_000)})"
+    document = turbohtml.parse(f"<p>{'x' * 20_000}")
+    tracing.start()
+    try:
+        with pytest.raises(ValueError, match="64 MiB"):
+            document.xpath(expression)
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert peak < 200 << 20
+
+
+@pytest.mark.parametrize(
+    ("markup", "expression", "variables"),
+    [
+        pytest.param("", "string-length($text)", {"text": "a" * 16_777_217}, id="variable"),
+        pytest.param("a" * 16_777_217, "string-length(string(/))", {}, id="document-string"),
+        pytest.param("a" * 16_777_217, "string-length(concat(/, ''))", {}, id="document-node"),
+    ],
+)
+def test_xpath_function_takes_one_argument_past_the_allowance(
+    markup: str, expression: str, variables: dict[str, str]
+) -> None:
+    assert parse_xml(f"<r>{markup}</r>").xpath(expression, **variables) == 16_777_217
+
+
+def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    members = "replace(str:padding(100000, 'a'), 'a', str:padding(166, 'k'))"
+    expression = f"count(//p[matches('', concat('[', {members}, ']', position()))])"
+    with _forbid_python_re(mocker):
+        tracing.start()
+        try:
+            assert turbohtml.parse("<p>" * 16).xpath(expression) == 0
+            peak: Final[int] = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+    assert peak < 500 << 20
+
+
+def test_regex_class_ranges_at_capacity() -> None:
+    document = parse_xml("<r/>")
+    assert document.xpath("matches('A', '[ACEGIKMOQSUWYace]')") is True
+    assert document.xpath("matches('B', '[ACEGIKMOQSUWYace]')") is False
+
+
+def test_regex_compilation_has_a_step_budget() -> None:
+    pattern = f"(?:a{'(?:)' * 2000}){{600000}}"
+    with pytest.raises(ValueError, match=r"needs more than \d+ compiling steps \(10000000 plus 100 per pattern"):
+        turbohtml.parse("<p>a</p>").xpath("//p[matches(., $search)]", search=pattern)
+
+
+def test_regex_compilation_budget_grows_with_the_programs_compiled() -> None:
+    expression = "count(//p[matches(., concat('[0-9]{1,10000}', position()))])"
+    assert turbohtml.parse("<p></p>" * 5000).xpath(expression) == 0
 
 
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
@@ -2875,6 +3224,7 @@ def test_alternation_capture_priority(pattern: str, expected: str) -> None:
     [
         pytest.param(("a", "b", "a", "b"), ("i", "i", "i", "i"), ["0", "2"], id="changing-pattern"),
         pytest.param(("a", "a", "a", "a"), ("i", "", "i", ""), ["0", "2"], id="changing-flags"),
+        pytest.param((":", "a", ":"), ("", "i", ""), ["1"], id="colliding-pattern-flags"),
         pytest.param(("a", "aa", "aaa", "a"), ("i", "i", "i", "i"), ["0", "3"], id="changing-length"),
     ],
 )
@@ -2895,12 +3245,40 @@ def test_regex_patterns_within_query(patterns: tuple[str, ...], flags: tuple[str
 
 
 _PADDING: Final[str] = "str:padding(99000, 'x')"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("replace(str:padding(90000, 'a'), '(x)?a', str:padding(2000, '$1'))", id="xpath"),
+        pytest.param("replace(str:padding(90000, 'a'), '', str:padding(2000, '$0'))", id="empty-match"),
+        pytest.param("re:replace(str:padding(90000, 'a'), '(x)?a', 'g', str:padding(2000, '\\1'))", id="exslt"),
+    ],
+)
+def test_replace_empty_group_references_consume_budget(expression: str) -> None:
+    with pytest.raises(ValueError, match="matching steps"):
+        turbohtml.parse("").xpath(expression)
+
+
+def test_replace_short_replacement_stays_within_budget() -> None:
+    result = turbohtml.parse("").xpath("replace(str:padding(90000, 'a'), '(x)?a', '$1')")
+    assert isinstance(result, str)
+    assert not result
+
+
 _GROWTH_REFUSED: Final[re.Pattern[str]] = re.compile(
     re.escape(
         "replacing, joining and padding add more than 16777216 characters (64 MiB) to their inputs in this XPath"
         " evaluation; shorten the replacement, separator or padding, or replace fewer matches or join fewer items"
     )
 )
+
+
+def test_cached_regex_replacement_counts_each_growth() -> None:
+    expression = " and ".join(["starts-with(replace(@x, 'a', $replacement), 'b')"] * 1100)
+    anchor = parse_xml('<a x="a"/>').select("a")[0]
+    with pytest.raises(ValueError, match=_GROWTH_REFUSED):
+        anchor.xpath(expression, replacement="b" * 16000)
 
 
 @pytest.mark.parametrize(
@@ -2950,16 +3328,18 @@ def test_growth_past_the_allowance_raises(markup: str, expression: str) -> None:
             16_700_000.0,
             id="exslt-regex",
         ),
-        pytest.param(
-            "",
-            f"string-length(concat({', '.join([_PADDING] * 169)}))",
-            16_731_000.0,
-            id="padding",
-        ),
+        pytest.param("", f"string-length(concat({', '.join([_PADDING] * 169)}))", 16_731_000.0, id="padding"),
     ],
 )
 def test_growth_within_the_allowance(markup: str, expression: str, expected: float) -> None:
     assert parse_xml(f"<r>{markup}</r>").xpath(expression) == expected
+
+
+def test_held_function_arguments_share_growth_allowance() -> None:
+    with pytest.raises(ValueError, match=_GROWTH_REFUSED):
+        parse_xml(f"<r>{'a' * 5_000_000}{'<p/>' * 121}</r>").xpath(
+            "concat(string(/), string(/), string-join(//p, str:padding(100000, 'a')))"
+        )
 
 
 @pytest.mark.parametrize(
@@ -2970,7 +3350,7 @@ def test_growth_within_the_allowance(markup: str, expression: str, expected: flo
     ],
 )
 def test_replace_growth_at_the_allowance_is_allowed(expression: str) -> None:
-    assert parse_xml("<r/>").xpath(expression, text="a" * 4_096, replacement="b" * 4_097) == 16_781_312
+    assert parse_xml("<r/>").xpath(expression, text="a" * 4_096, replacement="b" * 4_095) == 16_773_120
 
 
 @pytest.mark.parametrize(
