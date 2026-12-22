@@ -655,13 +655,27 @@ static inline int node_climb_to_siblings(th_node **left, Py_ssize_t left_depth, 
     return 0;
 }
 
-/* The tree order of two different nodes whose depths the caller already knows: -1 when left comes first, else 1. */
+/* Return -1 when left comes first, 1 when right comes first, or 0 for distant siblings. */
 static inline int node_order_at(th_node *left, Py_ssize_t left_depth, th_node *right, Py_ssize_t right_depth) {
     int order = node_climb_to_siblings(&left, left_depth, &right, right_depth);
     if (order != 0) {
         return order;
     }
-    return node_index(left) < node_index(right) ? -1 : 1;
+    /* Nearby roots need only the distance between them, even at the end of a long child list. */
+    th_node *before = left;
+    th_node *after = left;
+    for (int distance = 0; distance < 32; distance++) {
+        TH_WORK_STEP();
+        before = before->prev_sibling;
+        after = after->next_sibling;
+        if (before == NULL || after == right) {
+            return -1;
+        }
+        if (after == NULL || before == right) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* Walk back in document order from current past origin's ancestors, which keeps the preceding axis disjoint from the
