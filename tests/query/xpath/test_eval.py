@@ -10,7 +10,6 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
-from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -166,21 +165,24 @@ def test_indexed_predicate_spans_detached_trees() -> None:
     assert document.xpath("$roots[boolean(descendant::d)]", roots=roots) == roots
 
 
-def test_positional_index_lookup_across_many_detached_trees() -> None:
-    document = parse_xml(f"<r>{'<x><d/><d/></x>' * 64000}</r>")
-    roots = document.select("x")
-    for root in roots:
-        root.extract()
-    start = process_time()
-    assert document.xpath("count($roots[descendant::d[2]])", roots=roots) == len(roots)
-    assert process_time() - start < 1
+def test_positional_index_lookup_across_many_detached_trees(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        document: Final[Document] = parse_xml(f"<r>{'<x><d/><d/></x>' * size}</r>")
+        roots = document.select("x")
+        for root in roots:
+            root.extract()
+        return partial(document.xpath, "count($roots[descendant::d[2]])", roots=roots)
+
+    assert build(64)() == 64
+    work_steps.assert_linear(build, (4000, 16000))
 
 
-def test_deep_predicate_index_lookup_stays_bounded() -> None:
-    document = parse_xml(f"<r>{'<d><e/>' * 64000}{'</d>' * 64000}</r>")
-    start = process_time()
-    assert document.xpath("count(//d[descendant::e[2]])") == 63999
-    assert process_time() - start < 0.5
+def test_deep_predicate_index_lookup_stays_bounded(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse_xml(f"<r>{'<d><e/>' * size}{'</d>' * size}</r>").xpath, "count(//d[descendant::e[2]])")
+
+    assert build(64)() == 63
+    work_steps.assert_linear(build, (16000, 64000))
 
 
 @pytest.mark.parametrize(

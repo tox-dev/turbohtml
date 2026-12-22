@@ -1,1 +1,0 @@
-XPath queries on detached XML fragments now return the requested nodes without reading outside the fragment tree.
