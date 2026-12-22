@@ -157,43 +157,6 @@ def test_find_across_reversed_nested_roots_keeps_document_order() -> None:
     assert [element.attrs["id"] for element in Query([inner, outer]).find("*")] == ["before", "inner", "link", "after"]
 
 
-@pytest.mark.parametrize("order", ["sorted", "reversed"])
-@pytest.mark.parametrize(
-    ("selector", "expected"),
-    [
-        (":scope > .x ~ .y", ["c", "d"]),
-        (":scope > p", ["a", "b", "c", "d"]),
-        (":scope p", ["a", "b", "c", "d"]),
-        ("section > p", ["b", "c"]),
-    ],
-)
-def test_find_scoped_from_nested_roots_matches_each_root(order: str, selector: str, expected: list[str]) -> None:
-    document = parse(
-        '<div id="outer"><p id="a" class="x"></p>'
-        '<section id="inner"><p id="b" class="x"></p><p id="c" class="y"></p></section>'
-        '<p id="d" class="y"></p></div>'
-    )
-    roots = _reorder(document.select("#outer, #inner"), order)
-    assert [element.attrs["id"] for element in Query(roots).find(selector)] == expected
-
-
-@pytest.mark.parametrize(
-    ("markup", "selector", "message"),
-    [
-        (
-            f"<main>{'<p>' * 8000}</main><main></main>",
-            ":has(~:is(:scope~p~p).x~:is(:scope~p~p))",
-            "walk allowance",
-        ),
-        ("<p>" * 5500, f":scope > :has(~x{',~x' * 5500})", "memo allowance"),
-    ],
-)
-def test_find_scoped_from_nested_roots_keeps_allowances(markup: str, selector: str, message: str) -> None:
-    roots = parse(markup).select("body, body > *")
-    with pytest.raises(ValueError, match=message):
-        Query(roots).find(selector)
-
-
 def test_find_across_documents_keeps_first_document_order() -> None:
     first = parse('<main id="first"><p id="a"></p></main>').select_one("main")
     second = parse('<main id="second"><p id="b"></p></main>').select_one("main")
@@ -954,6 +917,44 @@ def _reorder(nodes: list[Element], order: str) -> list[Element]:
     return nodes[::2] + nodes[1::2] if order == "shuffled" else nodes
 
 
+@pytest.mark.parametrize("order", ["sorted", "reversed"])
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        pytest.param(":scope > .x ~ .y", ["c", "d"], id="sibling"),
+        pytest.param(":scope > p", ["a", "b", "c", "d"], id="child"),
+        pytest.param(":scope p", ["a", "b", "c", "d"], id="descendant"),
+        pytest.param("section > p", ["b", "c"], id="unscoped"),
+    ],
+)
+def test_find_scoped_from_nested_roots_matches_each_root(order: str, selector: str, expected: list[str]) -> None:
+    document = parse(
+        '<div id="outer"><p id="a" class="x"></p>'
+        '<section id="inner"><p id="b" class="x"></p><p id="c" class="y"></p></section>'
+        '<p id="d" class="y"></p></div>'
+    )
+    roots = _reorder(document.select("#outer, #inner"), order)
+    assert [element.attrs["id"] for element in Query(roots).find(selector)] == expected
+
+
+@pytest.mark.parametrize(
+    ("markup", "selector", "message"),
+    [
+        pytest.param(
+            f"<main>{'<p>' * 8000}</main><main></main>",
+            ":has(~:is(:scope~p~p).x~:is(:scope~p~p))",
+            "walk allowance",
+            id="walk",
+        ),
+        pytest.param("<p>" * 5500, f":scope > :has(~x{',~x' * 5500})", "memo allowance", id="memo"),
+    ],
+)
+def test_find_scoped_from_nested_roots_keeps_allowances(markup: str, selector: str, message: str) -> None:
+    roots = parse(markup).select("body, body > *")
+    with pytest.raises(ValueError, match=message):
+        Query(roots).find(selector)
+
+
 @pytest.mark.parametrize(
     ("kind", "prefix"),
     [pytest.param("css", "html > body > ", id="css"), pytest.param("xpath", "/html/body/", id="xpath")],
@@ -1081,8 +1082,12 @@ def test_find_many_roots_shares_sibling_walks(work_steps: WorkSteps) -> None:
     ("markup", "selector"),
     [
         # 1,000 sibling walks from each of 1,700 siblings keep more answers than the memo the roots share holds
-        (f"<main>{'<b></b>' * 1700}</main><main></main>", ",".join(f".t{index} ~ b" for index in range(1000))),
-        (f"<main>{'<p>' * 5500}</main><main></main>", f":has(~x{',~x' * 5500})"),
+        pytest.param(
+            f"<main>{'<b></b>' * 1700}</main><main></main>",
+            ",".join(f".t{index} ~ b" for index in range(1000)),
+            id="sibling-walks",
+        ),
+        pytest.param(f"<main>{'<p>' * 5500}</main><main></main>", f":has(~x{',~x' * 5500})", id="has"),
     ],
 )
 def test_find_many_roots_limits_sibling_memo(markup: str, selector: str) -> None:
