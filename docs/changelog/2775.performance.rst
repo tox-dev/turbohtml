@@ -1,0 +1,1 @@
+RELAX NG checks a shared element or attribute name class once per start tag or attribute.
