@@ -1245,6 +1245,11 @@ _NOSCRIPT_DOCUMENTS: Final[list[pytest.ParameterSet]] = [
     pytest.param("<select><noscript><option>a</option></noscript></select><noscript><b>b</b></noscript>", id="select"),
     pytest.param("<p>a\r\n<noscript>\r\n<img src=/x.png>\r\n</noscript>\r\nb", id="crlf"),
     pytest.param(
+        "<!DOCTYPE html><select><textarea></textarea><button><selectedcontent></selectedcontent></button>"
+        "<noscript><option selected><i>x</i></option></noscript></select>",
+        id="selected-option-in-noscript",
+    ),
+    pytest.param(
         "<head>\r\n<noscript><img src=/x.png></noscript>\r\n<link rel=a href=b></head><body>c", id="crlf-head"
     ),
     pytest.param("<p>€<noscript>€<img alt=€></noscript><p>€", id="two-byte"),
@@ -1326,6 +1331,13 @@ def _reparsed(markup: str, layout: Minify, *, scripting: bool) -> str:
             "<p>a<noscript>  <img  src=/x.png>  </noscript>  b",
             "<p>a<noscript>  <img  src=/x.png>  </noscript> b",
             id="content-copied",
+        ),
+        pytest.param(
+            "<div>one  two</div><noscript><option>a</option><option>b</option></noscript>"
+            "<select><selectedcontent></selectedcontent><option>x</option></select>",
+            "<div>one two</div><noscript><option>a</option><option>b</option></noscript>"
+            "<select><selectedcontent></selectedcontent><option>x</option></select>",
+            id="later-selectedcontent",
         ),
         pytest.param(
             "<p>x  y</p><div><noscript><i>a</noscript></div>  <p>b  c</p>",
