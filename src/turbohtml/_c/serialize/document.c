@@ -1845,23 +1845,32 @@ int th_node_doctype_ids(th_node *node, const Py_UCS4 **public_id, Py_ssize_t *pu
     return 1;
 }
 
-static void collect_text(sbuf *out, th_tree *tree, th_node *root) {
+static size_t collect_text(sbuf *out, th_tree *tree, th_node *root) {
+    size_t walked = 0;
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
         TH_WORK_STEP();
+        walked++;
         if (node->type == TH_NODE_TEXT) {
             sbuf_put_ucs4(out, need_text(tree, node), node->text_len);
         }
     }
+    return walked;
 }
 
-Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
+Py_UCS4 *th_node_text_walked(th_tree *tree, th_node *node, Py_ssize_t *out_len, size_t *walked) {
     sbuf out = {0};
+    *walked = 0;
     if (node->type == TH_NODE_TEXT) {
         sbuf_put_ucs4(&out, need_text(tree, node), node->text_len);
     } else {
-        collect_text(&out, tree, node);
+        *walked = collect_text(&out, tree, node);
     }
     return sbuf_finish(&out, out_len);
+}
+
+Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
+    size_t walked;
+    return th_node_text_walked(tree, node, out_len, &walked);
 }
 
 Py_UCS4 *th_node_child_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {

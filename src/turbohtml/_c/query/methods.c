@@ -203,9 +203,10 @@ PyObject *turbohtml_register_xpath_depth_error(PyObject *module, PyObject *type)
     Py_RETURN_NONE;
 }
 
+/* siblings, when not NULL, is the caller's sibling memo, which outlives this root; NULL keeps one for the root. */
 static int append_selected(PyObject *out, module_state *state, PyObject *handle, th_node *origin,
                            sel_compiled *compiled, Py_ssize_t limit, const sel_simple *single,
-                           sel_position_memo *positions) {
+                           sel_position_memo *positions, sel_sibling_memo *siblings) {
     int error = 0;
     sel_nth_memo nth_memo = {0};
     sel_default_memo default_memo = {0};
@@ -218,7 +219,7 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
                    selector_uses_has_memo(compiled) ? &memo.table : NULL,
                    &nth_memo,
                    &default_memo,
-                   &memo,
+                   siblings != NULL ? siblings : &memo,
                    &memo.table,
                    positions,
                    &memo.table};
@@ -300,7 +301,7 @@ retry:;
             error = out == NULL;
         } else {
             sel_position_memo positions = {0};
-            error = append_selected(out, state, handle, origin, compiled, limit, single, &positions);
+            error = append_selected(out, state, handle, origin, compiled, limit, single, &positions, NULL);
             sel_position_memo_free(&positions);
         }
         if (sel_deep_leave(&deep)) {
@@ -821,7 +822,7 @@ static int append_nested_scoped(PyObject *out, module_state *state, PyObject *ha
         sel_deep_query deep;
         sel_compiled *matcher = sel_deep_enter(compiled, &deep);
         const int append_error = append_selected(found, state, handle, roots[member - 1].node->node, matcher, 0,
-                                                 sel_single_simple(matcher), positions);
+                                                 sel_single_simple(matcher), positions, NULL);
         error = sel_deep_leave(&deep) || append_error < 0;
     }
     th_node_map seen = {0};
@@ -975,17 +976,21 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
                 }
                 batches[tree_first].offset = PyList_GET_SIZE(out);
                 sel_position_memo positions = {0};
+                /* Without :scope a sibling walk's answer holds for every root, so the roots share them: each root
+                   repeating the walk up a long run of siblings above it made the search quadratic. */
+                sel_sibling_memo siblings = {.table = {.limit = QUERY_MEMO_LIMIT}};
                 if (group_count < member_count && selector_uses_scope(compiled)) {
                     error = append_nested_scoped(out, state, anchor->handle, roots, head, group, group_count, compiled,
                                                  &positions) < 0;
                 } else {
+                    sel_sibling_memo *shared = selector_uses_scope(compiled) ? NULL : &siblings;
                     for (Py_ssize_t index = 0; index < group_count; index++) {
                         th_node *origin = group[index];
                         /* each root is its own :scope, so each takes a stand-in of its own */
                         sel_deep_query deep;
                         sel_compiled *matcher = sel_deep_enter(compiled, &deep);
                         int append_error = append_selected(out, state, anchor->handle, origin, matcher, 0,
-                                                           sel_single_simple(matcher), &positions);
+                                                           sel_single_simple(matcher), &positions, shared);
                         if (sel_deep_leave(&deep)) {
                             error = 1;
                             break;
@@ -995,6 +1000,11 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
                             break;              /* GCOVR_EXCL_LINE */
                         }
                     }
+                }
+                sel_memo_free(&siblings.table);
+                if (!error && siblings.table.failed) {
+                    PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+                    error = 1;
                 }
                 sel_position_memo_free(&positions);
                 batches[tree_first].size = PyList_GET_SIZE(out) - batches[tree_first].offset;
