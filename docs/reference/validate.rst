@@ -100,6 +100,11 @@ more than 1,000 member checks. Each atomic member costs at least one check. Each
 restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions count too. A nested list or
 single-member union adds one check.
 
+Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
+a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,
+plus 512 for each child in the models it matches. Exhausting this budget raises :class:`ValueError`. Reduce nested
+repeats whose alternatives consume different numbers of children.
+
 .. autoclass:: XMLSchema
     :members:
     :inherited-members:

@@ -463,13 +463,10 @@ static int posset_add(posset *set, Py_ssize_t index) {
     return 1;
 }
 
-/* Returns whether `into` gained a position. */
-static int posset_or(posset *into, const posset *from) {
-    int gained = 0;
+static void posset_or(posset *into, const posset *from) {
     for (Py_ssize_t index = 0; index < from->count; index++) {
-        gained |= posset_add(into, from->items[index]);
+        posset_add(into, from->items[index]);
     }
-    return gained;
 }
 
 static void posset_clear(posset *set) {
@@ -484,10 +481,7 @@ static void posset_copy(posset *into, const posset *from) {
     posset_or(into, from);
 }
 
-static int posset_same(const posset *left, const posset *right) {
-    if (left->count != right->count) {
-        return 0;
-    }
+static int posset_subset(const posset *left, const posset *right) {
     for (Py_ssize_t index = 0; index < left->count; index++) {
         if (!right->member[left->items[index]]) {
             return 0;
@@ -610,30 +604,27 @@ static th_node **xsd_wild_claims(th_schema *schema, size_t count) {
     return schema->wild_claims;
 }
 
-/* Applies the term minOccurs times, leaving the positions after the last repetition in cur. An empty repetition still
-   counts, so the count stops early only once a repetition leaves the set unchanged: every later one would too. */
-static int xsd_match_min_repeats(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, int min,
-                                 posset *cur, posset *next) {
-    for (int count = 0; count < min; count++) {
-        xsd_match_once(schema, inst, particle, children, cur, next);
-        if (posset_empty(next)) {
-            return 0;
+/* Positions also in the preceding round have already contributed their successors to the result. */
+static void posset_remove_overlap(posset *current, const posset *previous) {
+    Py_ssize_t kept = 0;
+    for (Py_ssize_t i = 0; i < current->count; i++) {
+        const Py_ssize_t pos = current->items[i];
+        if (previous->member[pos]) {
+            current->member[pos] = 0;
+        } else {
+            current->items[kept++] = pos;
         }
-        if (posset_same(cur, next)) {
-            return 1;
-        }
-        posset spare = *cur;
-        *cur = *next;
-        *next = spare;
     }
-    return 1;
+    current->count = kept;
 }
 
-/* A bounded particle takes minOccurs repetitions, then steps one repetition at a time up to maxOccurs, stopping once a
-   repetition reaches no position the result lacks: every later one then reaches only positions it already holds. */
-static void xsd_match_bounded(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
-                              int min, int max, posset *out) {
-    if (min > max) { /* the compiler keeps an inverted occurs range, and no child count satisfies it */
+static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
+                             posset *out) {
+    posset_clear(out);
+    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
+    int min = own->minimum;
+    const int max = own->maximum;
+    if (max >= 0 && min > max) {
         return;
     }
     posset cur = posset_alloc(schema, in->size);
@@ -642,37 +633,28 @@ static void xsd_match_bounded(th_schema *schema, th_tree *inst, th_node *particl
         return;                        /* GCOVR_EXCL_LINE */
     }
     posset_copy(&cur, in);
-    if (xsd_match_min_repeats(schema, inst, particle, children, min, &cur, &next)) {
-        posset_copy(out, &cur);
-        for (int count = min; count < max; count++) {
-            xsd_match_once(schema, inst, particle, children, &cur, &next);
-            if (!posset_or(out, &next)) {
-                break;
-            }
+    if (min == 0) {
+        posset_copy(out, in);
+    }
+    for (int count = 0; count != max && !posset_empty(&cur); count++) {
+        xsd_match_once(schema, inst, particle, children, &cur, &next);
+        /* Only an empty match can preserve the earliest input position. Empty matches can fill any remaining
+           minimum, so every position reached so far already qualifies. */
+        if (count < min && posset_subset(&cur, &next)) {
+            min = count;
+            posset_copy(out, &cur);
+        }
+        if (count < min) {
             posset spare = cur;
             cur = next;
             next = spare;
-        }
-    }
-    posset_free(schema, &next);
-    posset_free(schema, &cur);
-}
-
-/* An unbounded particle reaches its minOccurs-th set of positions, then closes it under one more repetition. The
-   closure steps only from the positions each round adds, so a position is stepped from once however many repetitions
-   reach it. */
-static void xsd_match_unbounded(th_schema *schema, th_tree *inst, th_node *particle, th_node **children,
-                                const posset *in, int min, posset *out) {
-    posset cur = posset_alloc(schema, in->size);
-    posset next = posset_alloc(schema, in->size);
-    if (!cur.member || !next.member) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return;                        /* GCOVR_EXCL_LINE */
-    }
-    posset_copy(&cur, in);
-    if (xsd_match_min_repeats(schema, inst, particle, children, min, &cur, &next)) {
-        posset_copy(out, &cur);
-        while (!posset_empty(&cur)) {
-            xsd_match_once(schema, inst, particle, children, &cur, &next);
+            if (count + 1 == min) {
+                posset_copy(out, &cur);
+                if (min != max) {
+                    posset_remove_overlap(&cur, &next);
+                }
+            }
+        } else {
             posset_clear(&cur);
             for (Py_ssize_t index = 0; index < next.count; index++) {
                 if (posset_add(out, next.items[index])) {
@@ -685,25 +667,21 @@ static void xsd_match_unbounded(th_schema *schema, th_tree *inst, th_node *parti
     posset_free(schema, &cur);
 }
 
-/* Apply the particle's minOccurs/maxOccurs, accumulating every reachable position. */
-static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
-                             posset *out) {
-    posset_clear(out);
-    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
-    const int min = own->minimum, max = own->maximum;
-    if (max < 0) {
-        xsd_match_unbounded(schema, inst, particle, children, in, min, out);
-    } else {
-        xsd_match_bounded(schema, inst, particle, children, in, min, max, out);
-    }
-}
-
 static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
                            posset *out) {
+    posset_clear(out);
+    /* From one position the walk is deterministic and visits each particle once per child it consumes, which no budget
+       needs to bound. Only a set of positions, which an ambiguous model builds, draws on it. */
+    if (in->count > 1) {
+        if (schema->xsd_steps < in->count) {
+            schema->xsd_steps = -1;
+            return;
+        }
+        schema->xsd_steps -= in->count;
+    }
     if (schema_stack_low(schema)) {
         return;
     }
-    posset_clear(out);
     /* xsd_cache_facets classified the particle at compile time, so a visit reads its kind rather than comparing
        names */
     const int kind = xsd_xnode(schema, schema_node_qname(schema, particle))->kind;
@@ -2801,6 +2779,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
         return;
     }
 
+    schema->xsd_steps += (int64_t)nchildren * 512;
     th_node **claims = xsd_wild_claims(schema, (size_t)nchildren + 1);
     if (claims == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return;           /* GCOVR_EXCL_LINE */
@@ -2867,6 +2846,9 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
 /* The next queued child that a declaration types, with that declaration in *decl, or NULL once the element's
    children are done. A child the content model does not name has no type to validate against and is passed over. */
 static th_node *xsd_frame_next(valctx *ctx, xsd_frame *frame, th_node **decl) {
+    if (ctx->schema->xsd_steps < 0) {
+        return NULL;
+    }
     while (frame->next < frame->nchildren) {
         const Py_ssize_t position = frame->next++;
         th_node *child = frame->children[position];
@@ -3774,7 +3756,13 @@ static void xsd_validate_root(valctx *ctx, th_node *root) {
         report(ctx, root, "structure", "document root is in the wrong namespace");
         return;
     }
+    schema->xsd_steps = 1000000;
     xsd_validate_tree(ctx, root, decl, 0);
+    if (schema->xsd_steps < 0) {
+        ctx->failed = 1;
+        PyErr_SetString(PyExc_ValueError, "XML Schema content model too ambiguous to validate");
+        return;
+    }
     xsd_check_identities(ctx, root);
 }
 
