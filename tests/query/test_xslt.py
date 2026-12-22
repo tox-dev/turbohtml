@@ -10614,3 +10614,45 @@ def test_copy_of_an_html_source_ignores_a_declared_foreign_namespace() -> None:
     page = turbohtml.parse('<div xmlns="http://www.w3.org/2000/svg"><style>a < b</style></div>')
     body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
     assert "<style>a < b</style>" in Transform(_sheet(body, method="html"))(page)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "phase"),
+    [
+        pytest.param("<xsl:text>x</xsl:text><xsl:text>y</xsl:text>", "applying the stylesheet", id="body"),
+        pytest.param('<xsl:call-template name="repeat"/>', "calling a template", id="call"),
+        pytest.param('<xsl:for-each select="*"/>', "iterating selected nodes", id="for-each"),
+        pytest.param("<xsl:apply-templates/>", "applying templates", id="apply"),
+    ],
+)
+def test_xslt_operation_limit(instruction: str, phase: str) -> None:
+    sheet = _sheet(f'<xsl:template match="/" name="repeat">{instruction}</xsl:template>')
+    with pytest.raises(ValueError, match=f"{phase} exceeded the operation limit of 2"):
+        Transform(sheet, operation_limit=2)(parse_xml("<r/>"))
+
+
+def test_transform_forwards_operation_limit() -> None:
+    sheet = _sheet('<xsl:template match="/">ok</xsl:template>')
+    source = parse_xml("<r/>")
+    with pytest.raises(ValueError, match="operation limit of 1"):
+        transform(sheet, source, operation_limit=1)
+    assert transform(sheet, source, operation_limit=0) == "ok"
+
+
+def test_default_operation_limit_allows_large_transforms() -> None:
+    sheet = _sheet(
+        '<xsl:template match="/"><xsl:for-each select="r/i">'
+        '<xsl:for-each select="/r/i"/>x</xsl:for-each></xsl:template>'
+    )
+    assert transform(sheet, parse_xml(f"<r>{'<i/>' * 3200}</r>")) == "x" * 3200
+
+
+def test_xslt_operation_limit_resets_between_runs() -> None:
+    sheet = _sheet('<xsl:template match="/"><xsl:for-each select="//a"/>ok</xsl:template>')
+    convert = Transform(sheet, operation_limit=3)
+    with pytest.raises(ValueError, match="operation limit"):
+        convert(parse_xml("<r><a/><a/></r>"))
+    assert convert(parse_xml("<r/>")) == "ok"
+    assert Transform(sheet, operation_limit=0)(parse_xml("<r><a/><a/></r>")) == "ok"
+    with pytest.raises(ValueError, match="operation_limit must be non-negative"):
+        Transform(sheet, operation_limit=-1)

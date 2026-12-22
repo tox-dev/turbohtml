@@ -1226,9 +1226,8 @@ typedef struct engine {
     /* compile_expression's error text for the handlers that recurse: here, not on their frames, which every nesting
        level repeats */
     char errbuf[256];
-#ifdef TH_OPERATION_LIMIT
-    size_t operations; /* stylesheet elements compiled, then instructions applied in one run */
-#endif
+    size_t operations;
+    size_t operation_limit;
 } engine;
 
 typedef struct {
@@ -1463,18 +1462,13 @@ static int fail_py(engine *eng) {
     return -1;
 }
 
-#ifdef TH_OPERATION_LIMIT
-/* Fuzz builds pass -DTH_OPERATION_LIMIT so a super-linear stylesheet stops with a ValueError instead of a timeout that
-   hides other findings. libxslt charges each parsed instruction (xslt.c xsltParseSequenceConstructor) and each
-   instantiated one (transform.c xsltApplySequenceConstructor) the same way; release builds compile none of this. */
 static int charge_operation(engine *eng, const char *phase) {
-    if (++eng->operations <= TH_OPERATION_LIMIT) {
+    if (eng->operation_limit == 0 || ++eng->operations <= eng->operation_limit) {
         return 0;
     }
-    PyErr_Format(PyExc_ValueError, "xslt: %s exceeded the operation limit of %d", phase, TH_OPERATION_LIMIT);
+    PyErr_Format(PyExc_ValueError, "xslt: %s exceeded the operation limit of %zu", phase, eng->operation_limit);
     return fail_py(eng);
 }
-#endif
 
 /* ---- compile a match pattern to an equivalent absolute expression --------- */
 
@@ -6646,6 +6640,9 @@ static int copy_result_value(const xp_result *src, xp_result *dst) {
 /* ---- call-template -------------------------------------------------------- */
 
 static int do_call_template(engine *eng, th_node *instruction, th_node *out_parent) {
+    if (charge_operation(eng, "calling a template") < 0) {
+        return -1;
+    }
     Py_ssize_t name_len = 0;
     const Py_UCS4 *name = attr_lookup(eng->sheet_tree, instruction, "name", 4, &name_len);
     if (name == NULL) {
@@ -6726,6 +6723,9 @@ static int do_for_each(engine *eng, th_node *instruction, th_node *out_parent) {
     Py_ssize_t saved_size = eng->ctx_size;
     int rc = 0;
     for (Py_ssize_t index = 0; index < value.nodes.len && rc == 0; index++) {
+        if ((rc = charge_operation(eng, "iterating selected nodes")) < 0) {
+            break;
+        }
         eng->cur_node = value.nodes.items[index].node;
         eng->cur_attr = value.nodes.items[index].attr;
         eng->ctx_pos = index + 1;
@@ -6749,6 +6749,9 @@ static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_U
 
 static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t size, const Py_UCS4 *mode,
                          Py_ssize_t mode_len, param_pass *passes, int npasses, th_node *out_parent) {
+    if (charge_operation(eng, "applying templates") < 0) {
+        return -1;
+    }
     xslt_rule *rule = best_rule(eng, item.node, item.attr, mode, mode_len);
     if (rule == NULL && eng->py_error) {
         return -1;
@@ -7629,11 +7632,9 @@ static int instantiate_body(engine *eng, th_node *body, th_node *out_parent) {
                 continue;
             }
         }
-#ifdef TH_OPERATION_LIMIT
         if ((rc = charge_operation(eng, "applying the stylesheet")) < 0) {
             break;
         }
-#endif
         rc = instantiate_child(eng, child, kind, out_parent);
     }
     scope_drop(eng, scope_mark); /* local xsl:variable bindings fall out of scope */
@@ -8665,9 +8666,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
 #ifdef TH_STACK_FLOOR
     eng->stack_floor = 0; /* the model may have been compiled on another thread */
 #endif
-#ifdef TH_OPERATION_LIMIT
     eng->operations = 0;
-#endif
     eng->number_sites = (xslt_number_sites){0};
     eng->number_namespaces = -1;
     eng->current_number_node = NULL;
@@ -9866,13 +9865,18 @@ static int copy_imports(PyObject *module, xslt_compiled *compiled, PyObject *imp
 TH_NODE_API(, PyObject *, turbohtml_xslt_compile, (PyObject * module, PyObject *args), (module, args),
             (PyObject * module, PyObject *args), node_argument(PyModule_GetState(module), args, NULL, 0, NULL), NULL) {
     PyObject *stylesheet_obj;
-    PyObject *imports_obj = Py_None;
+    PyObject *imports_obj;
+    Py_ssize_t operation_limit;
     /* The typed facade fixes this private signature. */
     /* GCOVR_EXCL_BR_START */
-    if (!PyArg_ParseTuple(args, "O|O:_xslt_compile", &stylesheet_obj, &imports_obj)) {
+    if (!PyArg_ParseTuple(args, "OOn:_xslt_compile", &stylesheet_obj, &imports_obj, &operation_limit)) {
         return NULL; /* GCOVR_EXCL_LINE: private typed boundary */
     }
     /* GCOVR_EXCL_BR_STOP */
+    if (operation_limit < 0) {
+        PyErr_SetString(PyExc_ValueError, "operation_limit must be non-negative");
+        return NULL;
+    }
     th_tree *sheet_tree;
     th_node *sheet_node;
     /* _xslt_resolve_imports validates this facade argument first. */
@@ -9886,6 +9890,12 @@ TH_NODE_API(, PyObject *, turbohtml_xslt_compile, (PyObject * module, PyObject *
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
     }
     compiled->model.module = module;
+    compiled->model.operation_limit = (size_t)operation_limit;
+#ifdef TH_OPERATION_LIMIT
+    if (operation_limit == 0 || operation_limit > TH_OPERATION_LIMIT) {
+        compiled->model.operation_limit = TH_OPERATION_LIMIT;
+    }
+#endif
     compiled->model.output_method = OUT_XML;
     compiled->model.cur_attr = -1;
     compiled->model.owns_model = 1;
