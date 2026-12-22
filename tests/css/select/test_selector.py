@@ -3069,6 +3069,11 @@ def _long_values_nested(groups: int) -> Document:
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
 
 
+def test_has_sibling_sweep_bounds_nested_negation() -> None:
+    document = parse(f"<div>{'<p></p>' * 100}</div>")
+    assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []
+
+
 @pytest.mark.parametrize(
     "selector",
     [
