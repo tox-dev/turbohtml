@@ -2840,6 +2840,39 @@ def test_left_out_apex_joined_base_allowance(build: Callable[[], Node]) -> None:
         build().canonicalize(Canonical(version="1.1"))
 
 
+_CLONED_FORMATTING: Final[str] = "<p><b>x</p>y</b>" * 5
+_SHORT_LANGUAGE: Final[str] = "a" * 1000
+
+
+def _xml_left_out_apex_with_clones() -> Node:
+    holder = parse_xml(f'<r xmlns:p="urn:p" xml:lang="{_SHORT_LANGUAGE}"><s/></r>').select_one("s")
+    assert holder is not None
+    holder.append(_one(f'<x"y id=content>{_CLONED_FORMATTING}', "#content"))
+    return holder.children[0]
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+@pytest.mark.parametrize(
+    ("build", "declared"),
+    [
+        pytest.param(
+            lambda: _one(f'<x"y id=content xml:lang="{_SHORT_LANGUAGE}">{_CLONED_FORMATTING}', "#content"),
+            "",
+            id="html",
+        ),
+        pytest.param(_xml_left_out_apex_with_clones, ' xmlns:p="urn:p"', id="xml"),
+    ],
+)
+def test_left_out_apex_charges_inherited_xml_attribute_of_a_clone_once(
+    build: Callable[[], Node], declared: str, version: Literal["1.0", "1.1"]
+) -> None:
+    # each reopened <b> is a parser clone standing in for the left-out apex: its inherited xml:lang is charged to the
+    # namespace allowance, so charging it again as cloned output refused this small document
+    language = f'xml:lang="{_SHORT_LANGUAGE}"'
+    expected = f"<p{declared} {language}><b>x</b></p><b{declared} {language}>y</b>" * 5
+    assert build().canonicalize(Canonical(version=version)) == expected.encode()
+
+
 _LONG_LANGUAGE: Final[str] = "a" * (70 * 1024)
 
 
