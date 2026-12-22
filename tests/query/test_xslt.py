@@ -10453,3 +10453,85 @@ def test_repeated_counts_respect_namespace_and_from(numbers: str) -> None:
         declare='xmlns:p="urn:p"',
     )
     assert transform(sheet, parse_xml('<r xmlns:p="urn:p"><p:b/></r>')) == "1"
+
+
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_copy_foreign_style(tag: str) -> None:
+    page = turbohtml.parse(f"<{tag}><style>a &lt; b &lt;/style&gt;</style></{tag}>")
+    body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
+    assert "<style>a &lt; b &lt;/style&gt;</style>" in Transform(_sheet(body, method="html"))(page)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            '<svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg>',
+            "<svg><style>a &lt; b</style></svg>",
+            id="literal",
+        ),
+        pytest.param(
+            '<xsl:element name="script" namespace="http://www.w3.org/1998/Math/MathML">a &lt; b</xsl:element>',
+            "<script>a &lt; b</script>",
+            id="computed",
+        ),
+        pytest.param(
+            '<svg:style xmlns:svg="http://www.w3.org/2000/svg">a &lt; b</svg:style>',
+            "<svg:style>a &lt; b</svg:style>",
+            id="prefixed",
+        ),
+        pytest.param("<style>a &lt; b</style>", "<style>a < b</style>", id="html"),
+    ],
+)
+def test_html_output_respects_result_namespace(body: str, expected: str) -> None:
+    assert _run("<r/>", f'<xsl:template match="/">{body}</xsl:template>', method="html") == expected
+
+
+def test_html_output_respects_default_namespace_alias() -> None:
+    body = (
+        '<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="s"/>'
+        '<xsl:template match="/"><style>a &lt; b</style></xsl:template>'
+    )
+    sheet = _sheet(body, method="html", declare='xmlns:s="http://www.w3.org/2000/svg"')
+    assert transform(sheet, parse_xml("<r/>")) == "<style>a &lt; b</style>"
+
+
+def test_html_output_without_output_method_respects_result_namespace() -> None:
+    page = '<html><svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg></html>'
+    assert _run("<r/>", f'<xsl:template match="/">{page}</xsl:template>', method="") == page
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            '<svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg>',
+            id="svg",
+        ),
+        pytest.param(
+            '<math xmlns="http://www.w3.org/1998/Math/MathML"><script>a &lt; b</script></math>',
+            '<math xmlns="http://www.w3.org/1998/Math/MathML"><script>a &lt; b</script></math>',
+            id="math",
+        ),
+        pytest.param(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g xmlns=""><style>a &lt; b</style></g></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><g xmlns=""><style>a < b</style></g></svg>',
+            id="undeclared",
+        ),
+        pytest.param(
+            '<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:x"><s:style>a &lt; b</s:style></s:svg>',
+            '<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:x"><s:style>a &lt; b</s:style></s:svg>',
+            id="prefixed",
+        ),
+    ],
+)
+def test_copy_keeps_foreign_namespace_of_an_xml_source(source: str, expected: str) -> None:
+    copy = '<xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy>'
+    assert _run(source, f'<xsl:template match="@*|node()">{copy}</xsl:template>', method="html") == expected
+
+
+def test_copy_of_an_html_source_ignores_a_declared_foreign_namespace() -> None:
+    page = turbohtml.parse('<div xmlns="http://www.w3.org/2000/svg"><style>a < b</style></div>')
+    body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
+    assert "<style>a < b</style>" in Transform(_sheet(body, method="html"))(page)

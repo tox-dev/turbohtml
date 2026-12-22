@@ -1165,7 +1165,7 @@ typedef struct engine {
     /* Whether a non-empty default namespace is in scope at the output parent, which a no-namespace result element
        must undeclare. */
     int default_bound;
-    th_node_map src_namespaced; /* source node -> 1 when its nearest default declaration is non-empty, 2 otherwise */
+    th_node_map src_namespaced; /* source node -> one plus what source_namespaced answers for it */
     xslt_scope_memo src_scope;
     /* The source element whose copy is the output parent's nearest result element, when every namespace node of that
        element is already in scope there. A copy of one of its children then checks only its own declarations. */
@@ -2947,9 +2947,17 @@ static const th_node_attr *sheet_default_decl(engine *eng, const th_node *elemen
     return eng->defaults[element->seq];
 }
 
-/* Whether the nearest default namespace declaration on source node `node` or an ancestor is non-empty. A walk stops at
-   a node an earlier walk answered and records its answer for the nodes it passed, so a run answers each node once
-   rather than rewalking a deep ancestor chain for every copy. Returns -1 when the memo cannot grow. */
+static enum th_ns result_namespace(const Py_UCS4 *uri, Py_ssize_t length) {
+    if (ucs4_ascii_eq(uri, length, XP_SVG_NS_URI)) {
+        return TH_NS_SVG;
+    }
+    return ucs4_ascii_eq(uri, length, XP_MATHML_NS_URI) ? TH_NS_MATHML : TH_NS_HTML;
+}
+
+/* Whether the nearest default namespace declaration on source node `node` or an ancestor is non-empty: 0 when it is
+   not, else one plus the node kind of its URI per result_namespace. A walk stops at a node an earlier walk answered and
+   records its answer for the nodes it passed, so a run answers each node once rather than rewalking a deep ancestor
+   chain for every copy. Returns -1 when the memo cannot grow. */
 static int source_namespaced(engine *eng, const th_node *node) {
     const th_node *stop = node;
     int namespaced = 0;
@@ -2957,18 +2965,18 @@ static int source_namespaced(engine *eng, const th_node *node) {
         TH_WORK_STEP();
         Py_ssize_t known = th_node_map_find(&eng->src_namespaced, stop);
         if (known != 0) {
-            namespaced = known == 1;
+            namespaced = (int)known - 1;
             break;
         }
         const th_node_attr *decl = xmlns_decl(eng->src_tree, stop);
         if (decl != NULL) {
-            namespaced = decl->value_len > 0;
+            namespaced = decl->value_len > 0 ? 1 + (int)result_namespace(decl->value, decl->value_len) : 0;
             break;
         }
     }
     for (const th_node *walk = node; walk != stop; walk = walk->parent) {
-        if (th_node_map_insert(&eng->src_namespaced, walk, namespaced ? 1 : 2) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                                /* GCOVR_EXCL_LINE */
+        if (th_node_map_insert(&eng->src_namespaced, walk, namespaced + 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                                            /* GCOVR_EXCL_LINE */
         }
     }
     return namespaced;
@@ -3664,6 +3672,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
         xb_free(&qname);                   /* GCOVR_EXCL_LINE */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
+    element->ns = result_namespace(uri, uri_len);
     th_node_append_child(out_parent, element);
     int rc = 0;
     if (uri_len == 0) {
@@ -3998,6 +4007,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
+        element->ns = node->ns;
         th_node_append_child(out_parent, element);
         if (number_has_namespaces(eng)) {
             if (copy_namespaces(eng, out_parent, element, node, 0) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -4011,6 +4021,10 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         }
         if (namespaced) {
             bound = 1;
+            /* An XML parse marks no element foreign, so its default namespace declaration decides. */
+            if (th_tree_is_xml(eng->src_tree) && !name_is_prefixed(node->text, node->text_len)) {
+                element->ns = (enum th_ns)(namespaced - 1);
+            }
         } else if (!name_is_prefixed(node->text, node->text_len)) {
             if (bound && undeclare_default(eng, element) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 return -1;                                      /* GCOVR_EXCL_LINE */
@@ -7169,6 +7183,19 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
     th_node *copy = th_tree_make_element(eng->out_tree, element->text, element->text_len, atom, 0);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    /* Without a method from xsl:output, the html method can still be picked once the result's root element is known. */
+    if ((eng->output_method == OUT_HTML || !eng->method_seen) && !name_is_prefixed(element->text, element->text_len)) {
+        Py_ssize_t length = 0;
+        const Py_UCS4 *uri = alias_result_uri(eng, "#default", 8, &length);
+        if (uri == NULL) {
+            const th_node_attr *decl = sheet_default_decl(eng, element);
+            if (decl != NULL) {
+                uri = decl->value;
+                length = decl->value_len;
+            }
+        }
+        copy->ns = result_namespace(uri, length);
     }
     if (copy_namespace_decls(eng, element, copy, out_parent) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;                                                  /* GCOVR_EXCL_LINE */
