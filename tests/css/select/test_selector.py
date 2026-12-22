@@ -3067,3 +3067,17 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        pytest.param("", ["d"], id="comments-only"),
+        pytest.param(" \n", ["d"], id="blank-text"),
+        pytest.param("x", [], id="text"),
+        pytest.param("<b></b>", [], id="element"),
+    ],
+)
+def test_empty_after_a_long_comment_run(tail: str, expected: list[str]) -> None:
+    document = parse(f"<div id=d>{'<!---->' * 40}{tail}</div>")
+    assert [node.attrs["id"] for node in document.select("div:empty")] == expected

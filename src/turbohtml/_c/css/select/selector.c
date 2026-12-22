@@ -1841,6 +1841,7 @@ static int sel_matches_alts(th_node *node, const sel_complex *alts, int count, c
 static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, const sel_ctx *ctx);
 static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result);
+static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result);
 
 int sel_eq(const Py_UCS4 *left, Py_ssize_t alen, const Py_UCS4 *right, Py_ssize_t blen, int ci) {
     if (alen != blen) {
@@ -2291,15 +2292,43 @@ static int sel_nth_matches(int a, int b, int index) {
    optionally, document white space: any element child or a text child holding a
    non-whitespace code point makes it non-empty, while comments, processing
    instructions, and whitespace-only text do not count. Level 3 rejected
-   whitespace-only elements; Level 4 changed that, so `<p> </p>` now matches. */
-static int sel_is_empty(const th_node *node, th_tree *tree) {
+   whitespace-only elements; Level 4 changed that, so `<p> </p>` now matches. A scan that reaches
+   SEL_EMPTY_MEMO_MIN_RUN children keeps its answer in the call's value memo, so a long run of comments is read once
+   per call however many rules and descendants test it (GHSA-fhxv-hvrw-594f); shorter scans skip the probe. */
+#define SEL_EMPTY_MEMO_MIN_RUN 32
+
+/* The rest of an :empty scan that skipped SEL_EMPTY_MEMO_MIN_RUN children, from child on. Out of line, so the short
+   scans of ordinary markup keep the plain loop. */
+static TH_NOINLINE int sel_is_empty_run(const th_node *node, const th_node *child, const sel_simple *simple,
+                                        const sel_ctx *ctx) {
+    int empty = 1;
+    if (sel_memo_get(ctx->value_memo, simple, node, &empty)) {
+        return empty;
+    }
+    for (; child != NULL; child = child->next_sibling) {
+        TH_WORK_STEP();
+        if (child->type == TH_NODE_ELEMENT ||
+            (child->type == TH_NODE_TEXT && !th_node_text_is_blank(ctx->tree, child))) {
+            empty = 0;
+            break;
+        }
+    }
+    sel_memo_renew(ctx->value_memo, simple, node, empty);
+    return empty;
+}
+
+static int sel_is_empty(const th_node *node, const sel_simple *simple, const sel_ctx *ctx) {
+    int skipped = 0;
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         TH_WORK_STEP();
         if (child->type == TH_NODE_ELEMENT) {
             return 0;
         }
-        if (child->type == TH_NODE_TEXT && !th_node_text_is_blank(tree, child)) {
+        if (child->type == TH_NODE_TEXT && !th_node_text_is_blank(ctx->tree, child)) {
             return 0;
+        }
+        if (++skipped == SEL_EMPTY_MEMO_MIN_RUN) {
+            return sel_is_empty_run(node, child->next_sibling, simple, ctx);
         }
     }
     return 1;
@@ -2643,9 +2672,6 @@ static SEL_LANG_ATTR_INLINE const th_node_attr *sel_lang_attr(th_tree *tree, th_
 /* :lang(): the element's language is the one the nearest self-or-ancestor element
    declares; it matches when any comma-separated range in the argument matches. With
    none, or an empty one, the language is not tagged and only a quoted empty range matches. */
-static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
-static void sel_memo_store(sel_memo *memo, const void *key, const void *node, uint32_t seq, int result);
-
 static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple) {
     const Py_UCS4 *tag = NULL;
     Py_ssize_t tag_len = 0;
@@ -2896,15 +2922,8 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
            detached subtree (a built, extracted or replaced element) has no parent and
            is no root */
         return node->parent != NULL && node->parent->type != TH_NODE_ELEMENT;
-    case PSEUDO_EMPTY: {
-        int cached;
-        if (sel_memo_get(ctx->value_memo, simple, node, &cached)) {
-            return cached;
-        }
-        int empty = sel_is_empty(node, ctx->tree);
-        sel_memo_store(ctx->value_memo, simple, node, node->seq, empty);
-        return empty;
-    }
+    case PSEUDO_EMPTY:
+        return sel_is_empty(node, simple, ctx);
     case PSEUDO_FIRST_CHILD:
         return sel_no_sibling(node, 0, 0);
     case PSEUDO_LAST_CHILD:
@@ -3417,6 +3436,15 @@ static void sel_memo_store(sel_memo *memo, const void *key, const void *node, ui
 
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result) {
     sel_memo_store(memo, key, node, node->seq, result);
+}
+
+/* Cache an answer whose recomputation costs what the page sets. Past its limit the table starts over rather than
+   staying off: each restart follows a full table of stores, which paid for the answers it drops. */
+static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result) {
+    if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
+        memo->failed = 0;
+    }
+    sel_memo_put(memo, key, node, result);
 }
 
 int sel_value_memo_get(const sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int *out) {

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import statistics
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs a fixed argv in a child interpreter
 import sys
-import time
 from functools import partial
 from typing import TYPE_CHECKING, Final
 
@@ -2675,16 +2673,19 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     ]
 
 
-def test_computed_style_reuses_empty_result() -> None:
-    rules = f"{':empty *{}' * 1000}p{{color:blue}}"
-    comments = "<!>" * 10000
-    nested = "<div>" * 100
-    before = [parse(f"<style>{rules}</style><div>{comments}{nested}<p></div>").select("p")[0] for _ in range(3)]
-    after = [parse(f"<style>{rules}</style><div>{nested}<p>{comments}</div>").select("p")[0] for _ in range(3)]
+def test_computed_style_reads_leading_comments_of_empty_once(work_steps: WorkSteps) -> None:
+    rules = f"{':empty *{}' * 1600}p{{color:blue}}"
+    nested = "<div>" * 320
 
-    def elapsed(node: Element) -> int:
-        start = time.thread_time_ns()
-        assert computed_style(node)["color"] == "blue"
-        return time.thread_time_ns() - start
+    def style(before: str, after: str) -> Callable[[], object]:
+        node = parse(f"<style>{rules}</style><div>{before}{nested}<p>hello</p>{after}</div>").select("p")[0]
+        return partial(computed_style, node)
 
-    assert statistics.median(elapsed(node) for node in before) <= 3 * statistics.median(elapsed(node) for node in after)
+    work_steps.assert_within(style("<!>" * 10000, ""), style("", "<!>" * 10000), factor=2)
+
+
+def test_computed_style_empty_past_the_value_memo_limit() -> None:
+    # 1001 :empty tests on each of 1600 runs of 32 comments keep more answers than the cascade's value memo holds
+    runs = f"<div>{'<!>' * 32}</div><p></p>" * 1600
+    document = parse(f"<style>{':empty + *{}' * 1000}:empty + p{{color:red}}</style>{runs}")
+    assert [computed_style(node)["color"] for node in document.select("p")] == ["red"] * 1600
