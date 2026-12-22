@@ -5,6 +5,8 @@ import string
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
 import time
 from functools import partial
+from time import thread_time
+from timeit import timeit
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -542,6 +544,21 @@ def _catch_var_redeclarations(count: int) -> str:
     return f"function f(){{var {_locals(count)};try{{h()}}catch(c){{var c=1{',c=2' * count}}}}}"
 
 
+def test_closure_reads_do_not_rescan_large_initializers() -> None:
+    source = _closure_reads(4000)
+    control = source.replace("a=[", "b=g(),a=[").replace("],b=g(),", "],")
+    assert minify_js(source).count("a()") == 1
+    # The old scan counted no work steps. Compare CPU time on this thread with the same call moved before the array.
+    baseline = timeit(partial(minify_js, control), timer=thread_time, number=4)
+    assert timeit(partial(minify_js, source), timer=thread_time, number=4) < 8 * baseline + 0.1
+
+
+def _closure_reads(count: int) -> str:
+    names = [f"v{index}" for index in range(count)]
+    constants = ",".join(f"{name}=1" for name in names)
+    return f"function f(g){{let a=[{',' * (count * 8)}],b=g(),{constants};return ()=>[{','.join(names)}]}}"
+
+
 def _arguments_reads(count: int) -> str:
     return f"function f(){{var {_locals(count)};return[{'arguments,' * count}arguments]}}"
 
@@ -551,6 +568,7 @@ def _arguments_reads(count: int) -> str:
     [
         pytest.param(_catch_var_redeclarations, id="catch-var-redeclarations"),
         pytest.param(_arguments_reads, id="arguments-reads"),
+        pytest.param(_closure_reads, id="closure-reads"),
     ],
 )
 def test_scope_analysis_of_many_bindings_stays_linear(build: Callable[[int], str], work_steps: WorkSteps) -> None:
