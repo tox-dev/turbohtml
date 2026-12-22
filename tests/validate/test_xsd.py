@@ -1366,6 +1366,45 @@ def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outc
     assert result.stdout in outcomes, result.stderr
 
 
+@pytest.mark.parametrize(
+    ("declaration", "use", "xml"),
+    [
+        pytest.param(
+            '<xs:group name="{}"><xs:sequence><xs:element name="x"/></xs:sequence></xs:group>',
+            '<xs:group ref="{}"/>',
+            "<r><x/></r>",
+            id="group",
+        ),
+        pytest.param(
+            '<xs:attributeGroup name="{}"><xs:attribute name="x"/></xs:attributeGroup>',
+            '<xs:attributeGroup ref="{}"/>',
+            '<r x="1"/>',
+            id="attributes",
+        ),
+        pytest.param(
+            '<xs:complexType name="{}"><xs:attribute name="x"/></xs:complexType>',
+            '<xs:complexContent><xs:extension base="{}"/></xs:complexContent>',
+            '<r x="1"/>',
+            id="base",
+        ),
+    ],
+)
+def test_reference_length_does_not_affect_validation(
+    declaration: str, use: str, xml: str, work_steps: WorkSteps
+) -> None:
+    document = parse_xml(xml)
+
+    def validate(name: str) -> Callable[[], bool]:
+        schema = XMLSchema(
+            f'<xs:schema {_XS}>{declaration.format(name)}<xs:element name="r"><xs:complexType>'
+            f"{use.format(name)}</xs:complexType></xs:element></xs:schema>"
+        )
+        assert schema.is_valid(document)
+        return partial(schema.is_valid, document)
+
+    work_steps.assert_within(validate("g" * 100_000), validate("g"), factor=2)
+
+
 def test_sequence_and_occurs() -> None:
     schema = (
         f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence>'

@@ -273,6 +273,7 @@ typedef struct xnode {
        itself), and for an attribute its own use. want.decl stays NULL until then. */
     edecl want;
     uint64_t hash; /* named_hash of want.local, for an attribute */
+    th_node *reference;
     int minimum, maximum;
     int use;
 } xnode;
@@ -310,16 +311,8 @@ static th_node *xsd_child(const th_schema *schema, th_node *node, int kind) {
 
 /* The named group a group ref particle resolves to, or NULL for a group without ref, which has no model group. */
 static th_node *xsd_group_target(th_schema *schema, th_node *group_ref) {
-    Py_ssize_t ref_len = 0;
-    const Py_UCS4 *ref = xsd_attr(schema->tree, group_ref, "ref", &ref_len);
-    if (ref == NULL) { /* compile accepts a group without ref, which has no model group to resolve */
-        return NULL;
-    }
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-    /* xsd_compile has already rejected a group ref that resolves to nothing */
-    return named_find(&schema->groups, local, local_len);
+    TH_WORK_STEP();
+    return xsd_xnode(schema, schema_node_qname(schema, group_ref))->reference;
 }
 
 /* The model group of a group ref particle, found by scanning the group's children. The compile walks ask before the
@@ -1381,6 +1374,8 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
 }
 
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required) {
+    xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+    own->reference = NULL;
     Py_ssize_t ref_len = 0;
     const Py_UCS4 *ref = xsd_attr(schema->tree, node, "ref", &ref_len);
     if (ref == NULL) {
@@ -1393,7 +1388,8 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
     const Py_UCS4 *local, *prefix;
     Py_ssize_t local_len = 0, prefix_len = 0;
     split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-    if (named_find(table, local, local_len) != NULL) {
+    own->reference = named_find(table, local, local_len);
+    if (own->reference != NULL) {
         return 0;
     }
     char buffer[256];
@@ -1488,6 +1484,8 @@ static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t loca
 }
 
 static int xsd_require_base(th_schema *schema, th_node *node) {
+    xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+    own->reference = NULL;
     th_tree *tree = schema->tree;
     Py_ssize_t base_len = 0;
     const Py_UCS4 *base = xsd_attr(tree, node, "base", &base_len);
@@ -1504,11 +1502,10 @@ static int xsd_require_base(th_schema *schema, th_node *node) {
     int found;
     if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {
         found = named_find(&schema->simple_types, local, local_len) != NULL;
-    } else if (is_schema_el(schema, parent, XSD_NS, "simpleContent")) {
-        found = named_find(&schema->simple_types, local, local_len) != NULL ||
-                named_find(&schema->complex_types, local, local_len) != NULL;
     } else {
-        found = named_find(&schema->complex_types, local, local_len) != NULL;
+        own->reference = named_find(&schema->complex_types, local, local_len);
+        found = own->reference != NULL || (is_schema_el(schema, parent, XSD_NS, "simpleContent") &&
+                                           named_find(&schema->simple_types, local, local_len) != NULL);
     }
     if (found) {
         return 0;
@@ -2369,7 +2366,6 @@ static th_node *xsd_type_content(const th_schema *schema, th_node *ctype) {
 static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared, xattr_index *attrs,
                               edecl_vec *wilds) {
     th_schema *schema = ctx->schema;
-    th_tree *tree = schema->tree;
     /* Only a complexType has a base. An attribute group or a derivation holds attributes and attribute group refs, so
        from there the walk follows nothing but the refs the attribute group cycle check covers. */
     const xchild_entry *children = xsd_child_entry(schema, scope);
@@ -2393,15 +2389,9 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
                 edecl_push(schema, declared, &use->want);
             }
         } else if (kind == XSD_ATTRIBUTE_GROUP) {
-            Py_ssize_t ref_len = 0;
-            const Py_UCS4 *ref = xsd_attr(tree, child, "ref", &ref_len);
-            if (ref != NULL) {
-                const Py_UCS4 *local, *prefix;
-                Py_ssize_t local_len = 0, prefix_len = 0;
-                split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-                /* xsd_compile has already rejected an attributeGroup ref that resolves to nothing */
-                xsd_collect_attrs(ctx, instance, named_find(&schema->attr_groups, local, local_len), declared, attrs,
-                                  wilds);
+            th_node *group = children->attrs[index].own->reference;
+            if (group != NULL) {
+                xsd_collect_attrs(ctx, instance, group, declared, attrs, wilds);
             }
         } else if (kind == XSD_ANY_ATTRIBUTE) {
             edecl item = {NULL, 0, NULL, 0, child};
@@ -2412,16 +2402,9 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
                 derivation = xsd_child(schema, child, XSD_RESTRICTION);
             }
             if (derivation != NULL) {
-                Py_ssize_t base_len = 0;
-                const Py_UCS4 *base = xsd_attr(tree, derivation, "base", &base_len);
-                if (base != NULL) {
-                    const qname written = schema_node_entry(schema, derivation)->base;
-                    const Py_UCS4 *local = written.local;
-                    Py_ssize_t local_len = written.local_len;
-                    th_node *base_type = named_find(&schema->complex_types, local, local_len);
-                    if (base_type != NULL) {
-                        xsd_collect_attrs(ctx, instance, base_type, declared, attrs, wilds);
-                    }
+                th_node *base_type = xsd_xnode(schema, schema_node_qname(schema, derivation))->reference;
+                if (base_type != NULL) {
+                    xsd_collect_attrs(ctx, instance, base_type, declared, attrs, wilds);
                 }
                 xsd_collect_attrs(ctx, instance, derivation, declared, attrs, wilds);
             }
@@ -2608,7 +2591,6 @@ static TH_NOINLINE th_node *xsd_inherited_model(th_schema *schema, th_node *ctyp
    inherited along the whole base chain are counted in *base_count and, when base_models is not NULL, stored there
    root-most type first. A restriction restates its content, which ends the climb. */
 static th_node *xsd_effective_model(th_schema *schema, th_node *ctype, th_node **base_models, Py_ssize_t *base_count) {
-    th_tree *tree = schema->tree;
     th_node *complex_content = xsd_child(schema, ctype, XSD_COMPLEX_CONTENT);
     if (complex_content != NULL) {
         th_node *extension = xsd_child(schema, complex_content, XSD_EXTENSION);
@@ -2617,15 +2599,9 @@ static th_node *xsd_effective_model(th_schema *schema, th_node *ctype, th_node *
             return NULL;
         }
         if (extension != NULL) {
-            Py_ssize_t base_len = 0;
-            const Py_UCS4 *base = xsd_attr(tree, derivation, "base", &base_len);
-            if (base != NULL) {
-                const Py_UCS4 *local, *prefix;
-                Py_ssize_t local_len = 0, prefix_len = 0;
-                split_prefix(base, base_len, &local, &local_len, &prefix, &prefix_len);
-                th_node *base_type = named_find(&schema->complex_types, local, local_len);
-                th_node *base_model =
-                    base_type != NULL ? xsd_effective_model(schema, base_type, base_models, base_count) : NULL;
+            th_node *base_type = xsd_xnode(schema, schema_node_qname(schema, extension))->reference;
+            if (base_type != NULL) {
+                th_node *base_model = xsd_effective_model(schema, base_type, base_models, base_count);
                 if (base_model != NULL) {
                     if (base_models != NULL) {
                         base_models[*base_count] = base_model;
