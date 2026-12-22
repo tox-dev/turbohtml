@@ -1846,6 +1846,56 @@ def test_ordered_list_ordinals(html: str, expected: str) -> None:
     assert md(html) == expected
 
 
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param(f"{'<ul><li>' * 9}x{'</li></ul>' * 9}", id="ul"),
+        pytest.param(f"{'<menu><li>' * 9}x{'</li></menu>' * 9}", id="menu"),
+        pytest.param(f"{'<blockquote>' * 18}x{'</blockquote>' * 18}", id="quote"),
+    ],
+)
+def test_deep_raw_container_ends_before_text(markup: str) -> None:
+    markdown = parse(f"{markup}<ul><li>&lt;i&gt;</li></ul>").to_markdown()
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_suffix_after_raw_list() -> None:
+    nested = f"{'<ol><li>' * 9}x{'</li></ol>' * 9}"
+    markdown = parse(f"<i>x{nested}</i>&lt;i&gt;").to_markdown(Markdown(converters={"i": wrap("_")}))
+    assert "&lt;i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_replacing_raw_list_keeps_text_inline() -> None:
+    page = parse(f"<i>x{'<ol><li>' * 9}x{'</li></ol>' * 9}</i>z")
+    assert page.to_markdown(Markdown(converters={"i": lambda _element, _text: "Q"})) == "Qz"
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        pytest.param("ol", id="ordered"),
+        pytest.param("ul", id="unordered"),
+        pytest.param("menu", id="menu"),
+        pytest.param("blockquote", id="quote"),
+    ],
+)
+def test_converter_returns_a_raw_block(tag: str) -> None:
+    page = parse("<p><u>items</u>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: f"<{tag}>{text}</{tag}>"}))
+    assert markdown == f"<{tag}>items</{tag}>\n\n\\<i>"
+
+
+def test_quote_after_raw_list_in_tight_item() -> None:
+    markdown = md("<ul><li><ol reversed><li>a</li></ol><blockquote>b</blockquote></li></ul>")
+    assert parse(_render(markdown)).select("li blockquote")[0].text.strip() == "b"
+
+
+def test_quote_after_converter_table_in_tight_item() -> None:
+    page = parse("<ul><li><u>x</u><blockquote>b</blockquote></li></ul>")
+    options = Markdown(converters={"u": lambda _, text: f"<table><tr><td>{text}</td></tr></table>"})
+    assert parse(_render(page.to_markdown(options))).select("li blockquote")[0].text.strip() == "b"
+
+
 def test_ordered_list_carriage_return_stays_inside_html_block() -> None:
     root: Final[Element] = Element("ol", {"reversed": ""}, [Element("li", children=[Text("a\rb")])])
     assert root.to_markdown() == '<ol reversed=""><li>a&#13;b</li></ol>'
