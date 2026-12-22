@@ -2050,6 +2050,21 @@ def test_attribute_name_index_is_rebuilt_for_each_element() -> None:
     assert [error.message for error in undeclared.errors] == ["attribute 'a0' is not declared"]
 
 
+@pytest.mark.parametrize(
+    ("globals_", "qualified"),
+    [
+        pytest.param("", '<xs:attribute name="x" form="qualified"/>', id="local-qualified"),
+        pytest.param('<xs:attribute name="x"/>', '<xs:attribute ref="t:x"/>', id="global-ref"),
+    ],
+)
+def test_attribute_index_keeps_local_and_qualified_names(globals_: str, qualified: str) -> None:
+    schema = (
+        f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t">{globals_}<xs:element name="r"><xs:complexType>'
+        f'{_WIDE_ATTRIBUTES}<xs:attribute name="x"/>{qualified}</xs:complexType></xs:element></xs:schema>'
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t" {_EMPTY_ATTRIBUTES} x="1" t:x="2"/>').valid
+
+
 _OPTIONAL_A: Final[str] = '<xs:element name="a" minOccurs="0"/>'
 _OPTIONAL_PAIR: Final[str] = f'<xs:sequence minOccurs="0">{_A_ELEMENT * 2}</xs:sequence>'
 _EMPTIABLE_BODIES: Final[list[pytest.ParameterSet]] = [

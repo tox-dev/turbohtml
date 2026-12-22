@@ -1255,7 +1255,8 @@ static int named_index(th_schema *schema, named_vec *vec) {
         size_t slot = (size_t)named_hash(item->name, item->len) & (cap - 1);
         while (slots[slot] != NULL) {
             TH_WORK_STEP();
-            if (u_eq_u(slots[slot]->name, slots[slot]->len, item->name, item->len)) {
+            /* only repeats of one node collapse: an attribute index holds one local name in two namespaces */
+            if (slots[slot]->node == item->node && u_eq_u(slots[slot]->name, slots[slot]->len, item->name, item->len)) {
                 break;
             }
             slot = (slot + 1) & (cap - 1);
