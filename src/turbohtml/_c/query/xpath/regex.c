@@ -120,7 +120,9 @@ struct xr_program {
     xr_inst *code;
     int32_t code_count;
     xr_class *classes;
+    int32_t class_cap;
     xr_range *ranges;
+    int32_t range_cap;
     PyObject *names; /* a dict of group name to number, NULL when the pattern names none */
     int32_t groups;
     int32_t slots;     /* capture slots, 2 per group plus the whole match */
@@ -337,7 +339,20 @@ typedef struct {
     PyObject *names; /* a dict of group name to number, so a pattern of many names still parses in linear time */
     int backrefs;
     xr_error *error;
+    xr_cache *cache;
 } xr_parser;
+
+static int xr_compile_charge(xr_cache *cache) {
+    if (--cache->compile_budget >= 0) {
+        return 0;
+    }
+    PyErr_Format(PyExc_ValueError,
+                 "regular expression needs more than %lld compiling steps (10000000 plus 100 per pattern character "
+                 "and 1 per instruction compiled in this XPath evaluation); simplify the pattern or lower its "
+                 "repetition counts",
+                 cache->compile_allowance);
+    return -1;
+}
 
 static int32_t xr_fail(xr_parser *parser, const char *message, Py_ssize_t position) {
     parser->error->pattern_error = 1;
@@ -352,6 +367,9 @@ static int32_t xr_unsupported(const char *construct, const char *remedy) {
 }
 
 static int32_t xr_node_new(xr_parser *parser, int kind) {
+    if (xr_compile_charge(parser->cache) < 0) { /* GCOVR_EXCL_BR_LINE: 10m parsed nodes */
+        return -1;                              /* GCOVR_EXCL_LINE */
+    }
     /* GCOVR_EXCL_BR_START: allocation failure */
     if (xr_grow((void **)&parser->nodes, &parser->node_cap, parser->node_count + 1, sizeof(xr_node)) < 0) {
         return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -1153,6 +1171,8 @@ typedef struct {
     int failed;
     xr_task *tasks;
     int32_t task_count, task_cap;
+    xr_cache *cache;
+    unsigned ticks;
 } xr_compiler;
 
 static int32_t xr_emit(xr_compiler *compiler, int op, int32_t arg) {
@@ -1176,6 +1196,10 @@ static int32_t xr_emit(xr_compiler *compiler, int op, int32_t arg) {
     /* GCOVR_EXCL_BR_STOP */
     compiler->code = (xr_inst *)base + 1;
     compiler->code[compiler->count] = (xr_inst){(uint8_t)op, arg, compiler->count + 1, -1};
+    /* Each instruction refunds a charge, so only a walk that emits little for its steps, such as repeated empty
+       groups, spends the budget. */
+    compiler->cache->compile_allowance++;
+    compiler->cache->compile_budget++;
     return compiler->count++;
 }
 
@@ -1378,6 +1402,11 @@ static void xr_step_alternation(xr_compiler *compiler, xr_task *task) {
 static void xr_compile_tree(xr_compiler *compiler, int32_t root) {
     xr_push(compiler, root);
     while (compiler->task_count > 0 && !compiler->failed) {
+        if (++compiler->ticks == 8 && xr_compile_charge(compiler->cache) < 0) {
+            compiler->failed = 1;
+            break;
+        }
+        compiler->ticks &= 7;
         xr_task *task = &compiler->tasks[compiler->task_count - 1];
         const xr_node *node = &compiler->nodes[task->node];
         switch (node->kind) {
@@ -1482,6 +1511,7 @@ static int xr_first_chars(xr_program *program) {
 
 static xr_program *xr_assemble(xr_parser *parser, int32_t root, int flags) {
     xr_compiler compiler = {0};
+    compiler.cache = parser->cache;
     compiler.nodes = parser->nodes;
     compiler.slot_base = 2 * (parser->groups + 1);
     compiler.code = PyMem_Malloc(16 * sizeof(xr_inst));
@@ -1512,13 +1542,26 @@ static xr_program *xr_assemble(xr_parser *parser, int32_t root, int flags) {
         return NULL;                          /* GCOVR_EXCL_LINE */
     }
     memcpy(pattern, parser->pattern, (size_t)parser->len * sizeof(Py_UCS4));
+    if (parser->range_count == 0) {
+        PyMem_Free(parser->ranges);
+        parser->ranges = NULL;
+        parser->range_cap = 0;
+    } else if (parser->range_count < parser->range_cap) {
+        xr_range *ranges = PyMem_Realloc(parser->ranges, (size_t)parser->range_count * sizeof(xr_range));
+        if (ranges != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            parser->ranges = ranges;
+            parser->range_cap = parser->range_count;
+        }
+    }
     program->pattern = pattern;
     program->pattern_len = parser->len;
     program->flags = flags;
     program->code = compiler.code;
     program->code_count = compiler.count;
     program->classes = parser->classes;
+    program->class_cap = parser->class_cap;
     program->ranges = parser->ranges;
+    program->range_cap = parser->range_cap;
     program->names = parser->names;
     parser->classes = NULL;
     parser->ranges = NULL;
@@ -1539,12 +1582,19 @@ static xr_program *xr_assemble(xr_parser *parser, int32_t root, int flags) {
     return program;
 }
 
-static xr_program *xr_compile(const Py_UCS4 *pattern, Py_ssize_t len, int flags, xr_error *error) {
+static xr_program *xr_compile(const Py_UCS4 *pattern, Py_ssize_t len, int flags, xr_error *error, xr_cache *cache) {
     xr_parser parser = {0};
     parser.pattern = pattern;
     parser.len = len;
     parser.flags = flags;
     parser.error = error;
+    parser.cache = cache;
+    if (cache->compile_allowance == 0) {
+        cache->compile_allowance = XR_BUDGET_BASE;
+        cache->compile_budget = XR_BUDGET_BASE;
+    }
+    cache->compile_allowance += len * XR_BUDGET_PER_CHAR;
+    cache->compile_budget += len * XR_BUDGET_PER_CHAR;
     xr_program *program = NULL;
     int32_t root = xr_parse(&parser);
     if (root >= 0 && parser.pos < parser.len) {
@@ -1955,7 +2005,9 @@ void xr_cache_clear(xr_cache *cache) {
 static size_t xr_program_bytes(const xr_program *program) {
     size_t count = (size_t)program->code_count;
     size_t bytes = count * (sizeof(xr_inst) + sizeof(xr_frame) + 6 * sizeof(int32_t)) +
-                   (size_t)program->trail_cap * sizeof(xr_frame);
+                   (size_t)program->trail_cap * sizeof(xr_frame) +
+                   ((size_t)program->pattern_len + 1) * sizeof(Py_UCS4) +
+                   (size_t)program->class_cap * sizeof(xr_class) + (size_t)program->range_cap * sizeof(xr_range);
     if (program->cells != NULL) {
         bytes += (2 * count + 1) * (size_t)program->slots * sizeof(Py_ssize_t);
     }
@@ -1968,6 +2020,10 @@ static size_t xr_program_bytes(const xr_program *program) {
 #define XR_CACHE_BYTES                                                                                                 \
     (4 * ((size_t)XR_MAX_CODE * (sizeof(xr_inst) + sizeof(xr_frame) + 6 * sizeof(int32_t)) + 2 * XR_MAX_BYTES))
 
+static size_t xr_cache_slot(const Py_UCS4 *pattern, Py_ssize_t len, int flags) {
+    return (xr_hash(pattern, len) ^ (uint64_t)(unsigned)flags) & (XR_CACHE_SLOTS - 1);
+}
+
 /* Keep the program in use compiled in its slot when it fits beside the others, and free it when not. Only the program
    in use grows, so the rest are counted as it stops being used. Keeping the ones already in rather than making room
    means an expression cycling through more large patterns than fit compiles only the extra ones again. */
@@ -1978,7 +2034,7 @@ static void xr_cache_release(xr_cache *cache) {
         cache->rest += bytes;
         return;
     }
-    cache->programs[xr_hash(program->pattern, program->pattern_len) & (XR_CACHE_SLOTS - 1)] = NULL;
+    cache->programs[xr_cache_slot(program->pattern, program->pattern_len, program->flags)] = NULL;
     xr_program_free(program);
 }
 
@@ -1998,13 +2054,13 @@ static xr_program *xr_cache_get(xr_cache *cache, const Py_UCS4 *pattern, Py_ssiz
         memcmp(program->pattern, pattern, (size_t)len * sizeof(Py_UCS4)) == 0) {
         return program;
     }
-    xr_program **slot = &cache->programs[xr_hash(pattern, len) & (XR_CACHE_SLOTS - 1)];
+    xr_program **slot = &cache->programs[xr_cache_slot(pattern, len, flags)];
     program = *slot;
     if (program != NULL && program->flags == flags && program->pattern_len == len &&
         memcmp(program->pattern, pattern, (size_t)len * sizeof(Py_UCS4)) == 0) {
         cache->rest -= xr_program_bytes(program);
     } else {
-        program = xr_compile(pattern, len, flags, error);
+        program = xr_compile(pattern, len, flags, error, cache);
         if (program == NULL) {
             return NULL;
         }
@@ -2312,7 +2368,16 @@ static int xr_template_parse(xr_template *template, const xr_program *program, c
     return xr_template_part(template, -1);
 }
 
-static int xr_expand(xr_buffer *buffer, const xr_template *template, const Py_UCS4 *text, const Py_ssize_t *spans) {
+static int xr_expand(xr_cache *cache, xr_buffer *buffer, const xr_template *template, const Py_UCS4 *text,
+                     const Py_ssize_t *spans) {
+    cache->budget -= 1 + template->count / 8;
+    if (cache->budget < 0) {
+        PyErr_Format(PyExc_ValueError,
+                     "regular expression needs more than %lld matching steps (10000000 plus 100 per character "
+                     "searched in this XPath evaluation); simplify the pattern or search a shorter string",
+                     cache->allowance);
+        return -1;
+    }
     for (int32_t index = 0; index < template->count; index++) {
         const xr_part *part = &template->parts[index];
         int rc;
@@ -2356,7 +2421,7 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
             break;
         }
         if (xr_append(&buffer, text + last, spans[0] - last) < 0 || /* GCOVR_EXCL_BR_LINE: prefix allocation failure */
-            xr_expand(&buffer, &template, text, spans) < 0) {
+            xr_expand(cache, &buffer, &template, text, spans) < 0) {
             rc = -1;
             break;
         }

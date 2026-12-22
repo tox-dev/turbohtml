@@ -21,6 +21,12 @@
 #endif
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define TH_STACK_UNUSED __attribute__((unused))
+#else
+#define TH_STACK_UNUSED
+#endif
+
 #if defined(_MSC_VER)
 #include <intrin.h>
 #define TH_FRAME_ADDRESS() ((uintptr_t)_AddressOfReturnAddress())
@@ -62,7 +68,7 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(th_ulong_ptr *l
 /* The lowest address a checked frame may run at on the calling thread: the low end of its stack plus TH_STACK_MARGIN,
    or plus half the stack when that is less; 1 when the stack has no limit to keep under. A thread's stack never
    moves, and glibc reads /proc/self/maps to answer for the main thread, so each thread asks once. */
-static TH_NOINLINE uintptr_t th_stack_floor(void) {
+static TH_NOINLINE TH_STACK_UNUSED uintptr_t th_stack_floor(void) {
     static TH_STACK_THREAD_LOCAL uintptr_t known;
     if (known != 0) {
         return known;
