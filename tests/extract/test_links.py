@@ -8,6 +8,7 @@ from urllib.parse import urljoin
 import pytest
 
 from turbohtml import Element, Link, Text, parse, parse_fragment
+from turbohtml.clean import Policy, sanitize_node
 from turbohtml.extract import UrlCleaning, extract_links
 from turbohtml.mutations import MutationObserver
 
@@ -200,6 +201,11 @@ def test_external_only_attributes_backslash_authority_to_the_real_host() -> None
     assert extract_links(html, "http://good.example/", external_only=True) == {"http://evil.example/@good.example/"}
 
 
+def test_external_only_keeps_space_after_scheme_in_the_path() -> None:
+    html = '<a href="http: //other.example/%2e/login">a</a><a href="//other.example/news">b</a>'
+    assert extract_links(html, "http://news.example/story", external_only=True) == {"http://other.example/news"}
+
+
 def test_external_only_follows_a_same_scheme_base_href_ending_in_colon() -> None:
     # an empty port makes the base name other.test, so a browser sends the page's relative links there
     html: Final[str] = '<base href="https://other.test:"><a href="/login">x</a><a href="reset">y</a>'
@@ -353,6 +359,11 @@ def test_meta_refresh_with_valueless_content_has_no_link() -> None:
         pytest.param("@import 'a.css'", ["a.css"], id="import-single"),
         pytest.param('@import "a.css"', ["a.css"], id="import-double"),
         pytest.param("@import url(a.css)", ["a.css"], id="import-url-form"),
+        pytest.param("<!--@import 'a.css'", ["a.css"], id="cdo-import"),
+        pytest.param(r"<!--u\72l(a)", ["a"], id="cdo-escaped-url"),
+        pytest.param("color:<!--url(a/*);background:url(b.png?*/url(c.png))", ["a/*"], id="cdo-url"),
+        pytest.param("-->url(a)", ["a"], id="cdc-url"),
+        pytest.param("<url(a)", ["a"], id="less-than-before-url"),
         pytest.param("@import ", [], id="import-no-target"),
         pytest.param("@import ''", [], id="import-empty-string"),
         pytest.param("@import 'unclosed", ["unclosed"], id="import-unclosed-string-runs-to-end"),
@@ -403,6 +414,14 @@ def test_meta_refresh_with_valueless_content_has_no_link() -> None:
 )
 def test_style_element_css_parsing(css: str, expected: list[str]) -> None:
     assert _urls(f"<style>{css}</style>") == expected
+
+
+def test_resolve_sanitized_style_preserves_quoted_text() -> None:
+    style = r'''font-family:<!--url(a/*),"*/url('\22;position:static;\22')"'''
+    policy = Policy(tags=frozenset({"p"}), attributes={"p": frozenset({"style"})})
+    root = sanitize_node(parse_fragment(f'<p style="{escape(style)}">hello</p>'), policy)
+    root.resolve_links(_BASE)
+    assert root.select("p")[0].attr("style") == style.replace("a/*", f"{_BASE}a/*")
 
 
 @pytest.mark.parametrize(
@@ -1452,6 +1471,7 @@ def test_resolve_links_special_urls_match_whatwg(href: str, expected: str) -> No
         pytest.param("../a b", "https://example.com/a%20b", id="parent-relative-path"),
         pytest.param("//h/a b", "https://h/a%20b", id="scheme-relative"),
         pytest.param("https:h/a b", "https://example.com/dir/h/a%20b", id="same-scheme-without-slashes"),
+        pytest.param("https: //h/%2e/x", "https://example.com/dir/%20//h/x", id="space-before-slashes"),
         pytest.param("a/ü", "https://example.com/dir/a/%C3%BC", id="relative-non-ascii"),
         pytest.param("#a b", "https://example.com/dir/#a%20b", id="fragment-only"),
         pytest.param("?q x", "https://example.com/dir/?q%20x", id="query-only"),
