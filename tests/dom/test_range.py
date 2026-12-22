@@ -1672,3 +1672,28 @@ def test_range_moves_child_after_external_edit() -> None:
     parent.append(last)
     boundary.insert_node(last)
     assert (parent[0], boundary.end_offset) == (last, 1)
+
+
+def _surround_each(body: Element) -> None:
+    for text in [child for child in body.children if isinstance(child, Text)]:
+        span = Range(text, 0)
+        span.set_end(text, 1)
+        span.surround_contents(Element("mark"))
+
+
+def _wrap_each_under_held_range(body: Element) -> None:
+    held = Range(body, 0)
+    held.set_end(body, len(body))
+    for text in [child for child in body.children if isinstance(child, Text)]:
+        text.wrap(Element("mark"))
+    assert (held.start_offset, held.end_offset) == (0, len(body))
+
+
+@pytest.mark.parametrize("wrap", [_surround_each, _wrap_each_under_held_range])
+def test_wrapping_every_text_of_one_parent_takes_linear_steps(
+    wrap: Callable[[Element], None], work_steps: WorkSteps
+) -> None:
+    def build(count: int) -> Callable[[], None]:
+        return partial(wrap, _found(parse("7<!>" * count), "body"))
+
+    work_steps.assert_linear(build, (300, 1200))
