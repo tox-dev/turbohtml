@@ -147,8 +147,7 @@ typedef struct {
     /* 1 when a match walks ancestors, as far as the tree nests: a descendant combinator, :lang() or :dir() somewhere;
        2 when a match walks ancestors from each ancestor such a walk passes, a square of how far the tree nests */
     int climbs;
-    /* the most compounds a match recurses through: one complex selector's compounds plus the longest chain of a
-       functional pseudo-class list nested in them (sel_alts_chain) */
+    /* Maximum stack estimate in KiB, including nested pseudo-classes (sel_alts_chain). */
     Py_ssize_t chain;
 } sel_compiled;
 
@@ -158,9 +157,9 @@ typedef struct {
 
 /* One memoized bit: key names the question (a :has() argument, or the compound a general
    sibling combinator looks for) and node is the element it was answered for, or for a class
-   or attribute test on a long value, the value buffer. seq, the element's seq or
-   th_node_values_seq for a value, picks the home slot and lets the table rehash without
-   reading node. key == NULL marks an empty slot. */
+   or attribute test on a long value, the value buffer. seq, the element's seq or for a value
+   th_node_values_seq mixed with the buffer address, picks the home slot and lets the table
+   rehash without reading node. key == NULL marks an empty slot. */
 typedef struct {
     const void *key;
     const void *node;
@@ -267,8 +266,9 @@ typedef struct {
     int depth;              /* nesting level of the functional-pseudo lists being parsed */
     Py_ssize_t err_pos;     /* the position the failing token starts at, for the error message */
     const char *err_reason; /* a human-readable reason for the failure */
-    Py_ssize_t compounds;   /* every compound parsed, nested lists included: no chain is longer than this */
+    Py_ssize_t compounds;   /* every compound parsed, nested lists included */
     int scoped;             /* a :scope was parsed, nested lists included */
+    int max_depth;
 } sel_parser;
 
 /* The deepest functional-pseudo nesting (:is()/:where()/:has()/:not(), and the 'of S'
@@ -440,6 +440,7 @@ static inline void sel_deep_leave(sel_deep_query *deep) {
         sel_deep_memo_free(&deep->memo);
     }
 }
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len);
 void sel_free_alts(sel_complex *alts, int count);
 int sel_parse_alts(sel_parser *parser, sel_complex **out_alts, int *out_count, int nested, int relative, int forgiving);
 
