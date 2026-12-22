@@ -1017,26 +1017,6 @@ static PyObject *view_findall(PyObject *self, PyObject *path) {
     return result;
 }
 
-static PyObject *view_find(PyObject *self, PyObject *path) {
-    PyObject *items = view_findall(self, path);
-    if (items == NULL) {
-        return NULL;
-    }
-    PyObject *result = Py_NewRef(PyList_GET_SIZE(items) ? PyList_GET_ITEM(items, 0) : Py_None);
-    Py_DECREF(items);
-    return result;
-}
-
-static PyObject *view_iterfind(PyObject *self, PyObject *path) {
-    PyObject *items = view_findall(self, path);
-    if (items == NULL) {
-        return NULL;
-    }
-    PyObject *result = PyObject_GetIter(items);
-    Py_DECREF(items);
-    return result;
-}
-
 static PyGetSetDef view_xpath_getset[] = {
     {"path", view_xpath_path, NULL, NULL, NULL},
     {NULL, NULL, NULL, NULL, NULL},
@@ -1498,13 +1478,22 @@ static PyObject *view_iter_next_locked(PyObject *self) {
         }
         return NULL;
     }
-    PyObject *node = PyIter_Next(iterator->iterator);
-    if (node == NULL) {
-        return NULL;
+    for (;;) {
+        PyObject *node = PyIter_Next(iterator->iterator);
+        if (node == NULL) {
+            return NULL;
+        }
+        int matches = view_matches(node, iterator->filter);
+        if (matches > 0) {
+            PyObject *result = view_wrap(state, node);
+            Py_DECREF(node);
+            return result;
+        }
+        Py_DECREF(node);
+        if (matches < 0) { /* GCOVR_EXCL_BR_LINE: native tag allocation; filters contain exact strings */
+            return NULL;   /* GCOVR_EXCL_LINE: allocation failure */
+        }
     }
-    PyObject *result = view_wrap(state, node);
-    Py_DECREF(node);
-    return result;
 }
 
 static PyObject *view_iter_next(PyObject *self) {
@@ -1650,6 +1639,100 @@ static PyObject *view_axis_iterator(PyObject *self, PyObject *args, int axis, in
     result->filter = filter;
     result->axis = axis;
     return (PyObject *)result;
+}
+
+TH_NODE_API(static, int, view_needs_namespaces, (NodeObject * owner), (owner), (NodeObject * owner), owner, NULL) {
+    int result;
+    Py_BEGIN_CRITICAL_SECTION(owner->handle);
+    result = th_tree_has_xml_ns(tree_of((PyObject *)owner));
+    Py_END_CRITICAL_SECTION();
+    return result;
+}
+
+/* iter_elements matches a known tag by its atom, so the SVG foreignObject element, whose atom is foreignobject, also
+   answers to "foreignobject". Each candidate is checked against its exact tag, as findall does. */
+static PyObject *view_descendants_by_tag(PyObject *self, PyObject *args) {
+    ViewIterator *result = (ViewIterator *)view_descendants(self, args);
+    PyObject *filter = result == NULL ? NULL : view_filter(args); /* GCOVR_EXCL_BR_LINE: allocation failure */
+    if (filter == NULL) {                                         /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_XDECREF(result);                                       /* GCOVR_EXCL_LINE: allocation failure */
+        return NULL;                                              /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    Py_SETREF(result->filter, filter);
+    return (PyObject *)result;
+}
+
+/* Whether a descendant search for tag must go through findall: the atom match never yields an element for a name
+   that only differs in case from a known tag, such as foreignObject. */
+static int view_name_folds_to_known_tag(PyObject *tag) {
+    PyObject *lower = PyObject_CallMethod(tag, "lower", NULL);
+    if (lower == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    int folds = 0;
+    if (PyUnicode_Compare(lower, tag) != 0) {
+        Py_ssize_t length = 0;
+        const char *name = PyUnicode_AsUTF8AndSize(lower, &length);
+        folds = name == NULL ? -1 : th_tag_lookup(name, length) != TH_TAG_UNKNOWN; /* GCOVR_EXCL_BR_LINE: OOM */
+    }
+    Py_DECREF(lower);
+    return folds;
+}
+
+static PyObject *view_iterfind(PyObject *self, PyObject *path) {
+    if (PyUnicode_Check(path) && !view_needs_namespaces(((ElementView *)self)->node)) {
+        Py_UCS4 *text = PyUnicode_AsUCS4Copy(path);
+        if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return NULL;    /* GCOVR_EXCL_LINE */
+        }
+        Py_ssize_t len = PyUnicode_GET_LENGTH(path);
+        Py_ssize_t offset = len >= 2 && text[0] == '.' && text[1] == '/' ? 2 : 0;
+        if (offset == 2 && text[2] == '/') {
+            offset++;
+        }
+        int simple = xp_is_plain_name(text + offset, len - offset) || (len == offset + 1 && text[offset] == '*');
+        PyMem_Free(text);
+        PyObject *tag = simple ? PyUnicode_Substring(path, offset, len) : NULL;
+        if (simple && tag == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return NULL;             /* GCOVR_EXCL_LINE */
+        }
+        int folds = tag != NULL && offset == 3 ? view_name_folds_to_known_tag(tag) : 0;
+        if (folds < 0) {    /* GCOVR_EXCL_BR_LINE: allocation failure */
+            Py_DECREF(tag); /* GCOVR_EXCL_LINE */
+            return NULL;    /* GCOVR_EXCL_LINE */
+        }
+        if (tag != NULL && !folds) {
+            PyObject *args = PyTuple_Pack(1, tag);
+            Py_DECREF(tag);
+            if (args == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return NULL;    /* GCOVR_EXCL_LINE */
+            }
+            PyObject *result = offset == 3 ? view_descendants_by_tag(self, args) : view_axis_iterator(self, args, 1, 1);
+            Py_DECREF(args);
+            return result;
+        }
+        Py_XDECREF(tag);
+    }
+    PyObject *items = view_findall(self, path);
+    if (items == NULL) {
+        return NULL;
+    }
+    PyObject *result = PyObject_GetIter(items);
+    Py_DECREF(items);
+    return result;
+}
+
+static PyObject *view_find(PyObject *self, PyObject *path) {
+    PyObject *iterator = view_iterfind(self, path);
+    if (iterator == NULL) {
+        return NULL;
+    }
+    PyObject *result = PyIter_Next(iterator);
+    Py_DECREF(iterator);
+    if (result == NULL && !PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_RETURN_NONE;
+    }
+    return result;
 }
 
 static PyObject *view_children_iter(PyObject *self) {
