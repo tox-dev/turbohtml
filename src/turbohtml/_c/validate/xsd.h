@@ -280,6 +280,9 @@ typedef struct xnode {
     uint64_t hash; /* named_hash of want.local, for an attribute */
     xwild *wild;
     th_node *reference;
+    /* The declared types an xs:element or xs:attribute type= outside the XSD namespace names, resolved once so
+       validation does not hash the name for each instance. */
+    th_node *complex_type, *simple_type;
     int minimum, maximum;
     int use;
 } xnode;
@@ -1434,8 +1437,17 @@ static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex)
         return 0;
     }
     const qname written = schema_node_entry(schema, node)->type;
-    if (xsd_names_type(schema, written.uri, written.uri_len, written.local, written.local_len, allow_complex)) {
-        return 0;
+    if (is_xsd_uri(written.uri, written.uri_len)) {
+        if (xsd_is_builtin_type(written.local, written.local_len)) {
+            return 0;
+        }
+    } else {
+        xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+        own->complex_type = allow_complex ? named_find(&schema->complex_types, written.local, written.local_len) : NULL;
+        own->simple_type = named_find(&schema->simple_types, written.local, written.local_len);
+        if (own->complex_type != NULL || own->simple_type != NULL) {
+            return 0;
+        }
     }
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "type '%s' does not resolve to a declared type",
@@ -2259,7 +2271,7 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
         if (is_xsd_uri(uri, uri_len)) {
             base_id = xsd_builtin_id(local, local_len);
         } else {
-            named = named_find(&schema->simple_types, local, local_len);
+            named = xsd_xnode(schema, schema_node_qname(schema, effective))->simple_type;
         }
     } else {
         named = xsd_child(schema, effective, XSD_SIMPLE_TYPE);
@@ -2597,20 +2609,13 @@ static th_node *xsd_content_model(const th_schema *schema, th_node *scope) {
     return NULL;
 }
 
-/* The complexType a complexContent extension of ctype derives from, or NULL when it names none. */
+/* The complexType a complexContent extension of ctype derives from, or NULL when it names none; xsd_require_base
+   resolved it when the schema compiled. */
 static th_node *xsd_extension_base(th_schema *schema, th_node *ctype) {
     th_node *complex_content = first_schema_child(schema, ctype, XSD_NS, "complexContent");
     th_node *extension =
         complex_content != NULL ? first_schema_child(schema, complex_content, XSD_NS, "extension") : NULL;
-    Py_ssize_t base_len = 0;
-    const Py_UCS4 *base = extension != NULL ? xsd_attr(schema->tree, extension, "base", &base_len) : NULL;
-    if (base == NULL) {
-        return NULL;
-    }
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(base, base_len, &local, &local_len, &prefix, &prefix_len);
-    return named_find(&schema->complex_types, local, local_len);
+    return extension != NULL ? xsd_xnode(schema, schema_node_qname(schema, extension))->reference : NULL;
 }
 
 /* The content model a complexType declares, or else the one nearest to it along its extension chain. */
@@ -2963,11 +2968,12 @@ static void xsd_validate_element(valctx *ctx, th_node *instance, th_node *decl, 
         const Py_UCS4 *local = written.local, *uri = written.uri;
         Py_ssize_t local_len = written.local_len, uri_len = written.uri_len;
         int is_xsd_ns = is_xsd_uri(uri, uri_len);
-        th_node *complex = is_xsd_ns ? NULL : named_find(&schema->complex_types, local, local_len);
+        const xnode *typed = xsd_xnode(schema, schema_node_qname(schema, decl));
+        th_node *complex = is_xsd_ns ? NULL : typed->complex_type;
         if (complex != NULL) {
             xsd_validate_complex(ctx, instance, decl, complex, frame);
         } else {
-            th_node *simple = is_xsd_ns ? NULL : named_find(&schema->simple_types, local, local_len);
+            th_node *simple = is_xsd_ns ? NULL : typed->simple_type;
             if (instance->attr_count > 0) {
                 xsd_check_simple_attrs(ctx, instance);
             }
