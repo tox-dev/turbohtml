@@ -5502,6 +5502,19 @@ def test_nested_positional_predicates_reach_operation_limit() -> None:
 @pytest.mark.parametrize(
     "expression",
     [
+        "//p[../p[count(/html/body/text()) = position()]]",
+        "//p[../p[count(../text()) = position()]]",
+    ],
+)
+def test_nodes_a_step_tests_count_toward_operation_limit(expression: str) -> None:
+    # each of the million contexts tests the thousand children of <body> and selects none of them
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        parse("<p>" * 1000).xpath(expression)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
         "//p[string(..) = 'x']",
         "//p[normalize-space(..) = 'x']",
         "//p[number(..) = 1]",

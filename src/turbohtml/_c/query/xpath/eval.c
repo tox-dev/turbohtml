@@ -932,6 +932,7 @@ static TH_NOINLINE void reverse_items(xp_nodeset *out, Py_ssize_t from) {
    failure (which cannot be forced from a test). */
 static int emit_if_match(xp_nodeset *out, struct th_node *node, const xn *step, const step_match *match) {
     TH_WORK_STEP();
+    out->tested++;
     int matched = node_test_matches(node, step, match);
     if (matched <= 0) {
         return matched;
@@ -1232,12 +1233,14 @@ static TH_NOINLINE int eval_first_step(const xn *step, const step_match *match, 
                                        xp_nodeset *following) {
     (void)ctx; /* only the operation limit of a fuzz build reads it */
     for (Py_ssize_t index = 0; index < current->len && following->len == 0; index++) {
+        size_t tested = following->tested;
         if (apply_first_step(following, current->items[index], step, match) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                                                             /* GCOVR_EXCL_LINE */
         }
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1 + (size_t)following->len) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
-            return -3;                                        /* GCOVR_EXCL_LINE */
+        size_t cost = 1 + (size_t)following->len + (following->tested - tested) / XP_TESTS_PER_OPERATION;
+        if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+            return -3;                  /* GCOVR_EXCL_LINE */
         }
 #endif
     }
@@ -4731,6 +4734,7 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
     }
     for (Py_ssize_t index = 0; index < current->len; index++) {
         Py_ssize_t before = following->len;
+        size_t tested = following->tested;
         xp_item item = current->items[index];
         int stepped;
         if (skip_nested && item.attr == -1) {
@@ -4749,8 +4753,9 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
             return -1;     /* GCOVR_EXCL_LINE */
         }
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1 + (size_t)(following->len - before)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-            return -3;                                                   /* GCOVR_EXCL_LINE */
+        size_t cost = 1 + (size_t)(following->len - before) + (following->tested - tested) / XP_TESTS_PER_OPERATION;
+        if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                  /* GCOVR_EXCL_LINE */
         }
 #endif
         if (step->first >= 0) {
