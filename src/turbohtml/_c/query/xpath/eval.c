@@ -2720,20 +2720,137 @@ Py_UCS4 *ucs4_from_utf8(const char *src, Py_ssize_t length, Py_ssize_t *len) {
     return buffer;
 }
 
+/* Building a string-value walks the node's subtree and copies its text, which can cost far more than the one
+   operation the call that asked for it was charged, and a predicate that reads the position builds the same
+   string-value again for every context: //p[../p[../p[string-length(/) = position()]]] on 1,200 <p> ran for 30 seconds
+   before the limit stopped it. Building each string-value twice costs at most two walks of every subtree, no more than
+   a query that reads the string-value of every element twice, so the first two builds of a subtree of
+   XP_STRING_TRACKED_WALK nodes or more are free, and the second keeps the text while the evaluation keeps fewer than
+   XP_STRING_KEPT_CHARS characters. Every other build costs an operation per node walked, and every build or copy of
+   kept text one per XP_STRING_CHARS_PER_OPERATION characters, which take about as long to copy as one operation. */
+#define XP_STRING_TRACKED_WALK 64
+#define XP_STRING_CHARS_PER_OPERATION 1024
+#define XP_STRING_KEPT_CHARS ((Py_ssize_t)1 << 22)
+
+typedef struct {
+    Py_ssize_t len;
+    Py_UCS4 text[];
+} xp_kept_string;
+
+/* The string-value reads of one top-level evaluation. item_string's callers hold the tree rather than the evaluation
+   context, so the evaluation entry points publish it through a per-thread pointer. built maps each tracked node whose
+   string-value was built to XP_STRING_BUILT, or to its xp_kept_string. */
+typedef struct {
+    size_t *operations;
+    size_t chars; /* copied characters short of a whole operation */
+    int stale;    /* an extension function ran, which can edit the tree, so kept text no longer stands */
+    Py_ssize_t kept;
+    th_node_map built;
+} xp_string_scope;
+
+#define XP_STRING_BUILT 1
+
+static _Thread_local xp_string_scope *string_scope;
+
+static xp_string_scope *string_scope_enter(xp_string_scope *scope) {
+    xp_string_scope *outer = string_scope;
+    string_scope = scope;
+    return outer;
+}
+
+static void string_scope_leave(xp_string_scope *scope, xp_string_scope *outer) {
+    for (size_t index = 0; index < scope->built.capacity; index++) {
+        if (scope->built.entries[index].node != NULL && scope->built.entries[index].value != XP_STRING_BUILT) {
+            PyMem_Free((xp_kept_string *)(uintptr_t)scope->built.entries[index].value);
+        }
+    }
+    PyMem_Free(scope->built.entries);
+    string_scope = outer;
+}
+
+void xp_string_forget(void) {
+    string_scope->stale = 1;
+}
+
+/* item_string cannot fail the evaluation, so the charge saturates at the limit and the next xp_charge raises. */
+static void charge_string(xp_string_scope *scope, size_t walked, Py_ssize_t len) {
+    scope->chars += (size_t)len;
+    size_t cost = walked + scope->chars / XP_STRING_CHARS_PER_OPERATION;
+    scope->chars %= XP_STRING_CHARS_PER_OPERATION;
+    size_t room = XP_OPERATION_LIMIT - *scope->operations;
+    *scope->operations += cost < room ? cost : room;
+}
+
+/* Keep the text of a string-value built the second time, unless the evaluation went stale or has no room for it. */
+static int string_keep(xp_string_scope *scope, th_node_map_entry *entry, const Py_UCS4 *text, Py_ssize_t len) {
+    if (scope->stale || len > XP_STRING_KEPT_CHARS - scope->kept) {
+        return 0;
+    }
+    xp_kept_string *kept = PyMem_Malloc(sizeof(xp_kept_string) + (size_t)len * sizeof(Py_UCS4));
+    if (kept == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure leaves the build charged */
+        return 0;       /* GCOVR_EXCL_LINE */
+    }
+    kept->len = len;
+    memcpy(kept->text, text, (size_t)len * sizeof(Py_UCS4));
+    scope->kept += len;
+    entry->value = (Py_ssize_t)(uintptr_t)kept;
+    return 1;
+}
+
+static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, struct th_node *node, Py_ssize_t *len) {
+    th_node_map_entry *entry = NULL;
+    if (scope->built.capacity != 0) {
+        entry = &scope->built.entries[th_node_map_slot(&scope->built, node)];
+        if (entry->node == NULL) {
+            entry = NULL;
+        } else if (entry->value != XP_STRING_BUILT && !scope->stale) {
+            const xp_kept_string *kept = (const xp_kept_string *)(uintptr_t)entry->value;
+            *len = kept->len;
+            TH_WORK_STEPS_ADD(*len);
+            charge_string(scope, 0, *len);
+            return ucs4_dup(kept->text, *len);
+        }
+    }
+    size_t walked;
+    Py_UCS4 *text = th_node_text_walked(tree, node, len, &walked);
+    if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    if (walked < XP_STRING_TRACKED_WALK) {
+        charge_string(scope, walked, *len);
+    } else if (entry == NULL) {
+        /* Without the record the next build is free too, as every build was before the evaluation charged them. */
+        (void)th_node_map_insert(&scope->built, node, XP_STRING_BUILT);
+        charge_string(scope, 0, *len);
+    } else if (!string_keep(scope, entry, text, *len)) {
+        charge_string(scope, walked, *len);
+    } else {
+        charge_string(scope, 0, *len);
+    }
+    return text;
+}
+
 Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
     if (item.attr == -2) {
         return ucs4_from_ascii(XP_XML_NS_URI, sizeof(XP_XML_NS_URI) - 1, len);
     }
+    xp_string_scope *scope = string_scope;
     if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr_record = xp_item_attribute(tree, item);
         *len = attr_record->value == NULL ? 0 : attr_record->value_len;
         TH_WORK_STEPS_ADD(*len);
+        if (scope != NULL) {
+            charge_string(scope, 0, *len);
+        }
         return ucs4_dup(attr_record->value, *len);
     }
     if (item.node->type == TH_NODE_TEXT || item.node->type == TH_NODE_COMMENT) {
+        if (scope != NULL) {
+            charge_string(scope, 0, item.node->text_len);
+        }
         return th_node_data(tree, item.node, len);
     }
-    return th_node_text(tree, item.node, len);
+    return scope != NULL ? element_string(scope, tree, item.node, len) : th_node_text(tree, item.node, len);
 }
 
 /* Clinger's fast path: a digit run whose mantissa fits 2^53 with at most 22 digits after the point is
@@ -7141,7 +7258,10 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
 #endif
         names,
     };
+    xp_string_scope strings = {.operations = ctx.operations};
+    xp_string_scope *outer = string_scope_enter(&strings);
     int rc = eval_guarded(prog, prog->root, &ctx, out, exists);
+    string_scope_leave(&strings, outer);
     if (shared_caches != NULL) {
         *shared_caches = caches;
         if (caches != NULL) {
@@ -7206,7 +7326,10 @@ int xp_eval_pattern_at(const xp_program *prog, struct th_tree *tree, struct th_n
 #endif
         NULL,
     };
+    xp_string_scope strings = {.operations = ctx.operations};
+    xp_string_scope *outer = string_scope_enter(&strings);
     int rc = eval_expr(prog, prog->root, &ctx, out);
+    string_scope_leave(&strings, outer);
     if (caches != NULL) {
         xp_caches_free(caches);
     }
@@ -7508,7 +7631,11 @@ int xp_pattern_walk_start(const xp_program *prog, struct th_tree *tree, struct t
 int xp_pattern_match(xp_pattern_walk *walk, xp_item item, xp_extension_fn extension, void *extension_ctx,
                      const char **feature) {
     xp_ctx ctx = walk_context(walk, item, extension, extension_ctx, feature);
-    return walk_member(walk->prog, walk, &ctx, walk->count, item);
+    xp_string_scope strings = {.operations = ctx.operations};
+    xp_string_scope *outer = string_scope_enter(&strings);
+    int rc = walk_member(walk->prog, walk, &ctx, walk->count, item);
+    string_scope_leave(&strings, outer);
+    return rc;
 }
 
 int xp_eval_object(const xp_program *prog, struct th_tree *tree, struct th_node *context, const xp_bindings *vars,
@@ -7536,7 +7663,10 @@ int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_nod
     };
     xp_live_frame frame = {.node = context, .vars = vars};
     xp_live_enter(&ctx, &frame);
+    xp_string_scope strings = {.operations = ctx.operations};
+    xp_string_scope *outer = string_scope_enter(&strings);
     int rc = eval_expr(prog, prog->root, &ctx, out);
+    string_scope_leave(&strings, outer);
     if (caches != NULL) {
         xp_caches_free(caches);
     }

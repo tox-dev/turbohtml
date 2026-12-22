@@ -48,6 +48,11 @@ def test_transform_value_of_reads_string_value() -> None:
     assert result == "Hi World"
 
 
+def test_transform_value_of_text_nodes_reads_the_first() -> None:
+    body = '<xsl:template match="/"><xsl:value-of select="//text()"/></xsl:template>'
+    assert _run("<r>a<i>b</i></r>", body) == "a"
+
+
 def _run(source: str, body: str, *, method: str = "text", prefix: str = "xsl", **params: str) -> str:
     # Parse a source document and body stylesheet and return the transform result.
     return Transform(_sheet(body, method=method, prefix=prefix))(turbohtml.parse_xml(source), **params)

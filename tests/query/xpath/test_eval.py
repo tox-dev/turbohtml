@@ -5447,6 +5447,53 @@ def test_nested_positional_predicates_reach_operation_limit() -> None:
         parse("<p>" * 20).xpath(expression)
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "//p[string(..) = 'x']",
+        "//p[normalize-space(..) = 'x']",
+        "//p[number(..) = 1]",
+        "//p[contains(.., 'x')]",
+        "//p[string-length(..) = 1]",
+        "//p[sum(..) = 1]",
+        "//p[id(..)]",
+        "//p[matches(.., 'x')]",
+    ],
+)
+def test_string_value_every_member_reads_is_built_once(expression: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda size: partial(parse("<p>" * size).xpath, expression), (500, 2000))
+
+
+def test_document_string_value_read_per_context_answers() -> None:
+    assert parse("<p>" * 800).xpath("//p[../p[string-length(/) = position()]]") == []
+
+
+def test_reading_every_nested_string_value_twice_stays_within_operation_limit() -> None:
+    # the two reads of each <a> walk 122 million nodes, more operations than the limit allows
+    level = f"{'<b/>' * 60}<a>"
+    document = parse_xml(f"<a>{level * 2000}{'</a>' * 2001}")
+    assert document.xpath("count(//a[contains(., 'x') or starts-with(., 'y')])") == 0
+
+
+def test_string_values_built_after_python_ran_count_toward_operation_limit() -> None:
+    expression = "ext() and count(//p[../p[string-length(/html/body) = position()]]) >= 0"
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        parse("<p>" * 1000).xpath(expression, extensions={(None, "ext"): lambda _context: True})
+
+
+def test_string_value_follows_an_edit_made_mid_evaluation() -> None:
+    document = parse_xml(f"<r><d>{'<i/>' * 70}</d></r>")
+    target = document.select_one("d")
+    assert target is not None
+
+    def grow(_context: SimpleNamespace) -> bool:
+        target.append(Text("x"))
+        return True
+
+    expression = "concat(string(/r/d), string(/r/d), grow(), string(/r/d))"
+    assert document.xpath(expression, extensions={(None, "grow"): grow}) == "truex"
+
+
 def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:
     article = parse("<article>Sale<section><table><tr><th>Price</table></section></article>").select_one("article")
     assert article is not None

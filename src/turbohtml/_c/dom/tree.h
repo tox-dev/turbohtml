@@ -869,6 +869,8 @@ Py_UCS4 *th_node_data(th_tree *tree, th_node *node, Py_ssize_t *out_len);
 /* The concatenated character data of every Text descendant of node, in document
    order. PyMem-allocated; *out_len receives the length. NULL on failure. */
 Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len);
+/* th_node_text that also stores in *walked how many descendants it visited, so a caller can charge the walk. */
+Py_UCS4 *th_node_text_walked(th_tree *tree, th_node *node, Py_ssize_t *out_len, size_t *walked);
 /* The concatenated character data of node's Text children only, in order (the
    DOM "child text content"). Every Text node has one parent, so reading it for
    each element of a walk stays linear, where th_node_text on nested elements
