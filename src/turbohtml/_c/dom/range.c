@@ -72,17 +72,16 @@ static void cursor_store(HandleObject *handle, struct sibling_cursor *slot, th_n
 
 /* The index of node, which has a parent, among its siblings. The walk goes back toward the first child and, in step,
    both ways toward the children the cursors hold for that parent, and ends at whichever it meets first. A first child
-   needs no cursor, which keeps the common short child lists off the cursor bookkeeping. */
-static Py_ssize_t sibling_index(HandleObject *handle, th_node *node) {
+   needs no cursor. During insertion, a cursor after the new child still holds its old index. */
+static Py_ssize_t cursor_index(struct sibling_cursor *cursors, unsigned *next, th_node *node, int inserted) {
     if (node->prev_sibling == NULL) {
         return 0;
     }
-    cursors_refresh(handle);
     struct sibling_cursor *known[SIBLING_CURSORS];
     size_t known_count = 0;
     for (size_t slot = 0; slot < SIBLING_CURSORS; slot++) {
-        if (handle->sibling_cursors[slot].parent == node->parent) {
-            known[known_count++] = &handle->sibling_cursors[slot];
+        if (cursors[slot].parent == node->parent) {
+            known[known_count++] = &cursors[slot];
         }
     }
     th_node *before = node;
@@ -90,11 +89,11 @@ static Py_ssize_t sibling_index(HandleObject *handle, th_node *node) {
     for (Py_ssize_t steps = 0;; steps++) {
         for (size_t slot = 0; slot < known_count; slot++) {
             Py_ssize_t index = known[slot]->child == before  ? known[slot]->index + steps
-                               : known[slot]->child == after ? known[slot]->index - steps
+                               : known[slot]->child == after ? known[slot]->index - steps + inserted
                                                              : -1;
             if (index >= 0) {
                 if (steps > 0) {
-                    cursor_store(handle, known[slot], node->parent, node, index);
+                    *known[slot] = (struct sibling_cursor){node->parent, node, index};
                 }
                 return index;
             }
@@ -102,13 +101,18 @@ static Py_ssize_t sibling_index(HandleObject *handle, th_node *node) {
         TH_WORK_STEP();
         before = before->prev_sibling;
         if (before == NULL) {
-            cursor_store(handle, NULL, node->parent, node, steps);
+            cursors[(*next)++ % SIBLING_CURSORS] = (struct sibling_cursor){node->parent, node, steps};
             return steps;
         }
         if (after != NULL) {
             after = after->next_sibling;
         }
     }
+}
+
+static Py_ssize_t sibling_index(HandleObject *handle, th_node *node) {
+    cursors_refresh(handle);
+    return cursor_index(handle->sibling_cursors, &handle->sibling_cursor_next, node, 0);
 }
 
 /* The child of parent at index, or NULL past the last child, walked from whichever of the first child, the last child
@@ -166,11 +170,10 @@ static Py_ssize_t node_length(HandleObject *handle, th_node *node) {
 /* Link child into parent before ref (NULL appends), moving the cursors of parent past it. A cursor whose child is not
    next to the new one cannot tell which side it is on and is dropped. Stale cursors move too, which is harmless: the
    next lookup empties them. */
-static void range_insert_before(HandleObject *handle, th_node *parent, th_node *child, th_node *ref) {
-    th_node_insert_before_live(handle->tree, parent, child, ref);
+static void cursors_inserted(struct sibling_cursor *cursors, th_node *parent, th_node *child) {
     for (size_t slot = 0; slot < SIBLING_CURSORS; slot++) {
-        struct sibling_cursor *cursor = &handle->sibling_cursors[slot];
-        if (cursor->parent != parent) {
+        struct sibling_cursor *cursor = &cursors[slot];
+        if (cursor->parent != parent || cursor->child == child) {
             continue;
         }
         if (child->next_sibling == cursor->child || child->prev_sibling == NULL) {
@@ -181,12 +184,16 @@ static void range_insert_before(HandleObject *handle, th_node *parent, th_node *
     }
 }
 
+static void range_insert_before(HandleObject *handle, th_node *parent, th_node *child, th_node *ref) {
+    th_node_insert_before_live(handle->tree, parent, child, ref);
+    cursors_inserted(handle->sibling_cursors, parent, child);
+}
+
 /* Unlink child from its parent, if any, moving the cursors of that parent as range_insert_before does. */
-static void range_remove(HandleObject *handle, th_node *child) {
+static void cursors_removed(struct sibling_cursor *cursors, th_node *child) {
     th_node *parent = child->parent;
-    int current = parent != NULL && cursors_current(handle);
-    for (size_t slot = 0; current && slot < SIBLING_CURSORS; slot++) {
-        struct sibling_cursor *cursor = &handle->sibling_cursors[slot];
+    for (size_t slot = 0; slot < SIBLING_CURSORS; slot++) {
+        struct sibling_cursor *cursor = &cursors[slot];
         if (cursor->parent != parent) {
             continue;
         }
@@ -203,6 +210,13 @@ static void range_remove(HandleObject *handle, th_node *child) {
         } else if (child->prev_sibling != cursor->child && child->next_sibling != NULL) {
             cursor->parent = NULL;
         }
+    }
+}
+
+static void range_remove(HandleObject *handle, th_node *child) {
+    int current = child->parent != NULL && cursors_current(handle);
+    if (current) {
+        cursors_removed(handle->sibling_cursors, child);
     }
     th_node_remove_silent(handle->tree, child);
     if (current) {
@@ -685,12 +699,17 @@ static void live_untrack(RangeObject *range) {
     range->live_next = NULL;
 }
 
-static void live_track(RangeObject *range, th_tree *tree) {
+static void live_track(RangeObject *range, HandleObject *handle) {
+    th_tree *tree = handle->tree;
     if (range->live_tree == tree) {
         return;
     }
     live_untrack(range);
     struct th_live_range **head = th_tree_live_ranges_ptr(tree);
+    if (*head == NULL) {
+        cursors_refresh(handle);
+        memcpy(handle->live_cursors, handle->sibling_cursors, sizeof(handle->live_cursors));
+    }
     range->live_tree = tree;
     range->live_next = *head;
     if (*head != NULL) {
@@ -699,12 +718,8 @@ static void live_track(RangeObject *range, th_tree *tree) {
     *head = range;
 }
 
-static Py_ssize_t index_in_parent(const th_node *child) {
-    Py_ssize_t index = 0;
-    for (const th_node *sibling = child->prev_sibling; sibling != NULL; sibling = sibling->prev_sibling) {
-        index++;
-    }
-    return index;
+static Py_ssize_t live_index(HandleObject *handle, th_node *child) {
+    return cursor_index(handle->live_cursors, &handle->live_cursor_next, child, 0);
 }
 
 static int is_inclusive_descendant(const th_node *node, const th_node *ancestor) {
@@ -729,16 +744,17 @@ static Py_ssize_t replaced_offset(Py_ssize_t position, Py_ssize_t offset, Py_ssi
 }
 
 /* The index of child is looked up only once a boundary needs it, so an edit no Range points into costs nothing. */
-static void removal_point(th_node **container, Py_ssize_t *offset, th_node *child, Py_ssize_t *index) {
+static void removal_point(HandleObject *handle, th_node **container, Py_ssize_t *offset, th_node *child,
+                          Py_ssize_t *index) {
     if (is_inclusive_descendant(*container, child)) {
         if (*index < 0) {
-            *index = index_in_parent(child);
+            *index = live_index(handle, child);
         }
         *container = child->parent;
         *offset = *index;
     } else if (*container == child->parent) {
         if (*index < 0) {
-            *index = index_in_parent(child);
+            *index = live_index(handle, child);
         }
         if (*offset > *index) {
             *offset -= 1;
@@ -761,21 +777,24 @@ void th_live_removed(th_tree *tree, th_node *child) {
     if (child->parent == NULL) {
         return;
     }
+    HandleObject *handle = (HandleObject *)(*th_tree_live_ranges_ptr(tree))->start_handle;
     Py_ssize_t index = -1;
     for (RangeObject *range = *th_tree_live_ranges_ptr(tree); range != NULL; range = range->live_next) {
-        removal_point(&range->start_node, &range->start_offset, child, &index);
-        removal_point(&range->end_node, &range->end_offset, child, &index);
+        removal_point(handle, &range->start_node, &range->start_offset, child, &index);
+        removal_point(handle, &range->end_node, &range->end_offset, child, &index);
     }
+    cursors_removed(handle->live_cursors, child);
 }
 
 /* Called once child is linked, so its index is its count of earlier siblings. */
 void th_live_inserted(th_tree *tree, th_node *child) {
+    HandleObject *handle = (HandleObject *)(*th_tree_live_ranges_ptr(tree))->start_handle;
     th_node *parent = child->parent;
     Py_ssize_t index = -1;
     for (RangeObject *range = *th_tree_live_ranges_ptr(tree); range != NULL; range = range->live_next) {
         if (range->start_node == parent) {
             if (index < 0) {
-                index = index_in_parent(child);
+                index = cursor_index(handle->live_cursors, &handle->live_cursor_next, child, 1);
             }
             if (range->start_offset > index) {
                 range->start_offset += 1;
@@ -783,13 +802,14 @@ void th_live_inserted(th_tree *tree, th_node *child) {
         }
         if (range->end_node == parent) {
             if (index < 0) {
-                index = index_in_parent(child);
+                index = cursor_index(handle->live_cursors, &handle->live_cursor_next, child, 1);
             }
             if (range->end_offset > index) {
                 range->end_offset += 1;
             }
         }
     }
+    cursors_inserted(handle->live_cursors, parent, child);
 }
 
 /* The splitText rules after tail, the new node, is linked after node. The insertion rules have already moved the
@@ -797,7 +817,7 @@ void th_live_inserted(th_tree *tree, th_node *child) {
    node moves into tail. */
 void th_live_split(th_tree *tree, th_node *node, Py_ssize_t offset, th_node *tail) {
     th_node *parent = tail->parent;
-    Py_ssize_t index = index_in_parent(tail);
+    Py_ssize_t index = -1;
     for (RangeObject *range = *th_tree_live_ranges_ptr(tree); range != NULL; range = range->live_next) {
         if (range->start_node == node && range->start_offset > offset) {
             range->start_node = tail;
@@ -806,6 +826,9 @@ void th_live_split(th_tree *tree, th_node *node, Py_ssize_t offset, th_node *tai
         if (range->end_node == node && range->end_offset > offset) {
             range->end_node = tail;
             range->end_offset -= offset;
+        }
+        if (index < 0 && (range->start_node == parent || range->end_node == parent)) {
+            index = live_index((HandleObject *)range->start_handle, tail);
         }
         if (range->start_node == parent && range->start_offset == index) {
             range->start_offset += 1;
@@ -818,14 +841,14 @@ void th_live_split(th_tree *tree, th_node *node, Py_ssize_t offset, th_node *tai
 
 /* The normalize merge for one boundary: a point in part moves to the same point in into, and a point on part's parent
    at part's index moves to the end of into, where the merged text now sits. */
-static void merged_point(th_node **container, Py_ssize_t *position, th_node *part, th_node *into, Py_ssize_t offset,
-                         Py_ssize_t *index) {
+static void merged_point(HandleObject *handle, th_node **container, Py_ssize_t *position, th_node *part, th_node *into,
+                         Py_ssize_t offset, Py_ssize_t *index) {
     if (*container == part) {
         *container = into;
         *position += offset;
     } else if (*container == part->parent) {
         if (*index < 0) {
-            *index = index_in_parent(part);
+            *index = live_index(handle, part);
         }
         if (*position == *index) {
             *container = into;
@@ -838,8 +861,10 @@ static void merged_point(th_node **container, Py_ssize_t *position, th_node *par
 void th_live_merged(th_tree *tree, th_node *part, th_node *into, Py_ssize_t offset) {
     Py_ssize_t index = -1;
     for (RangeObject *range = *th_tree_live_ranges_ptr(tree); range != NULL; range = range->live_next) {
-        merged_point(&range->start_node, &range->start_offset, part, into, offset, &index);
-        merged_point(&range->end_node, &range->end_offset, part, into, offset, &index);
+        merged_point((HandleObject *)range->start_handle, &range->start_node, &range->start_offset, part, into, offset,
+                     &index);
+        merged_point((HandleObject *)range->start_handle, &range->end_node, &range->end_offset, part, into, offset,
+                     &index);
     }
 }
 
@@ -864,7 +889,7 @@ static int range_is_collapsed(RangeObject *self) {
 }
 
 static void store_start(RangeObject *self, PyObject *handle, th_node *node, Py_ssize_t offset) {
-    live_track(self, ((HandleObject *)handle)->tree);
+    live_track(self, (HandleObject *)handle);
     Py_SETREF(self->start_handle, Py_NewRef(handle));
     self->start_node = node;
     self->start_offset = offset;
@@ -927,7 +952,7 @@ TH_NODE_API(static, PyObject *, range_new, (PyTypeObject * type, PyObject *args,
     self->end_node = node;
     self->start_offset = offset;
     self->end_offset = offset;
-    live_track(self, ((HandleObject *)handle)->tree);
+    live_track(self, (HandleObject *)handle);
     return (PyObject *)self;
 }
 
@@ -1585,7 +1610,7 @@ static PyObject *range_clone_range(PyObject *self, PyObject *Py_UNUSED(ignored))
     copy->end_node = range->end_node;
     copy->start_offset = range->start_offset;
     copy->end_offset = range->end_offset;
-    live_track(copy, ((HandleObject *)range->start_handle)->tree);
+    live_track(copy, (HandleObject *)range->start_handle);
     return (PyObject *)copy;
 }
 
