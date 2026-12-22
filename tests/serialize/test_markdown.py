@@ -4446,6 +4446,77 @@ def test_nested_converter_can_replace_itself() -> None:
     assert parse("<u>a<u>b</u></u><u>c</u>").to_markdown(Markdown(converters=converters)) == "**a**b****_c_"
 
 
+@pytest.mark.parametrize(
+    ("html", "result", "expected", "rendered"),
+    [
+        pytest.param(
+            "<p>x <u>a</u>http://y.example)</p>",
+            "[a](",
+            "x [a](http://y.example\\)",
+            "<p>x [a](http://y.example)</p>",
+            id="link-destination",
+        ),
+        pytest.param(
+            '<p>x <u>a</u>"y")</p>', "[a](b ", 'x [a](b "y"\\)', "<p>x [a](b &quot;y&quot;)</p>", id="link-title"
+        ),
+        pytest.param(
+            "<p>x <u>a</u>(http://y.example)</p>",
+            "[a]",
+            "x [a]\\(http://y.example)",
+            "<p>x [a](http://y.example)</p>",
+            id="link-text",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>y.png)</p>", "![a](", "x ![a](y.png\\)", "<p>x ![a](y.png)</p>", id="image-destination"
+        ),
+        pytest.param(
+            "<p><u>a</u>: http://y.example</p>",
+            "[a]",
+            "[a]\\: http://y.example",
+            "<p>[a]: http://y.example</p>",
+            id="link-reference-definition",
+        ),
+        pytest.param("<p>x <u>a</u>y`z</p>", "`", "x `y&#96;z", "<p>x `y`z</p>", id="code-span"),
+        pytest.param("<p>x <u>a</u>y``z</p>", "``", "x ``y&#96;&#96;z", "<p>x ``y``z</p>", id="code-span-double"),
+        pytest.param("<p>x <u>a</u>lt;y</p>", "&", "x \\&lt;y", "<p>x &amp;lt;y</p>", id="entity-name"),
+        pytest.param("<p>x <u>a</u>60;y</p>", "&#", "x \\&#60;y", "<p>x &amp;#60;y</p>", id="entity-number"),
+        pytest.param("<p>x <u>a</u>amp;</p>", "a&", "x a\\&amp;", "<p>x a&amp;amp;</p>", id="entity-after-text"),
+        pytest.param(
+            "<p>x <u>a</u>c)</p>", "[a](b)", "x [a](b)c\\)", '<p>x <a href="b">a</a>c)</p>', id="finished-link"
+        ),
+        pytest.param("<p>x <u>a</u>`b</p>", "`a`", "x `a`&#96;b", "<p>x <code>a</code>`b</p>", id="finished-code-span"),
+        pytest.param(
+            "<p>x <u>a</u>z</p><p>y)`</p>",
+            "[a](`",
+            "x [a](`z\n\ny)\\`",
+            "<p>x [a](`z</p>\n<p>y)`</p>",
+            id="next-paragraph",
+        ),
+        pytest.param("<p>x <u>a</u> (c)</p>", "[a]", "x [a] (c)", "<p>x [a] (c)</p>", id="space-after-bracket"),
+        pytest.param("<p><u>a</u>(c)</p>", "]", "]\\(c)", "<p>](c)</p>", id="bracket-starts-the-output"),
+        pytest.param("<p>x <u>a</u>(c)</p>", "[a\\]", "x [a\\](c)", "<p>x [a](c)</p>", id="escaped-bracket"),
+    ],
+)
+def test_converter_result_left_unfinished_keeps_following_text(
+    html: str, result: str, expected: str, rendered: str
+) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    assert MarkdownIt("commonmark").render(markdown).strip() == rendered
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param("<p>x <u>a</u>b)`c</p>", "[a](", "x [a](b)`c", id="link-destination"),
+        pytest.param("<p>x <u>a</u>(b)</p>", "[a]", "x [a](b)", id="link-text"),
+    ],
+)
+def test_converter_result_left_unfinished_is_kept_without_escaping(html: str, result: str, expected: str) -> None:
+    options = Markdown(converters={"u": lambda _element, _text: result}, escaping=Markdown.Escaping(mode="none"))
+    assert parse(html).to_markdown(options) == expected
+
+
 def test_nested_converter_failure_stops_outer_converter() -> None:
     def fail(_element: Element, _content: str) -> str:
         msg = "nested converter failed"
