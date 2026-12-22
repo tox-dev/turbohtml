@@ -1301,6 +1301,48 @@ def test_transform_namespace_axis_walks_deep_tree_linearly(work_steps: WorkSteps
     work_steps.assert_linear(build, (10, 40))
 
 
+@pytest.mark.parametrize("root", ["volume", "xml:volume"])
+def test_transform_number_from_starts_index_before_current_node(root: str) -> None:
+    source = f"<{root}><chapter><figure/><figure/></chapter><appendix><figure/></appendix></{root}>"
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//appendix/figure">'
+        '<xsl:number level="any" from="book/appendix"/>'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run(source, body) == "3"
+
+
+@pytest.mark.parametrize("root", ["r", "xml:r"])
+@pytest.mark.parametrize(
+    ("level", "from_pattern"),
+    [
+        pytest.param("any", "q/b", id="parent-step"),
+        pytest.param("single", "q/b[current()]", id="current-single"),
+        pytest.param("any", "q/b[current()]", id="current-any"),
+        pytest.param("multiple", "q/b[current()]", id="current-multiple"),
+    ],
+)
+def test_transform_number_from_keeps_default_name_index_complete(root: str, level: str, from_pattern: str) -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="/*/b[3]">'
+        f'<xsl:number level="{level}" from="{from_pattern}"/>'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run(f"<{root}><b/><b/><b/></{root}>", body) == "3"
+
+
+@pytest.mark.parametrize("root", ["r", "xml:r"])
+@pytest.mark.parametrize("level", ["single", "any", "multiple"])
+def test_transform_number_from_key_keeps_default_name_index_complete(root: str, level: str) -> None:
+    body = (
+        '<xsl:key name="k" match="/xml:r[self::node()]" use="\'x\'"/>'
+        '<xsl:template match="/"><xsl:for-each select="/*/b[3]">'
+        f"<xsl:number level=\"{level}\" from=\"*[key('k', 'no')]\"/>"
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run(f"<{root}><b/><b/><b/></{root}>", body) == "3"
+
+
 @pytest.mark.parametrize(
     ("match", "use", "wanted", "source", "expected"),
     [
