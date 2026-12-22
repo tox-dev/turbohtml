@@ -5387,9 +5387,8 @@ static md_frame *md_unstarted_setext(md_ctx *ctx) {
    (CommonMark 4.6, start condition 1): it interrupts a paragraph and takes its whole line as raw HTML, the escaped
    text after </pre> included. A setext heading that has written nothing is written as an ATX one, as an empty one is,
    and a hard break just written is spelled <br> and the line goes on, as in a cell. A heading holds no hard break, and
-   a cell or converter starts with no record, so a break written to another output never matches. Converter output
-   that ends in a line feed leaves the fragment at a line start, so it is returned as a span: a span is not an HTML
-   block start. */
+   a cell or converter starts with no record, so a break written to another output never matches. A converter can
+   move any fragment to the start of a line, where only the span form keeps the following escapes intact. */
 static int md_before_inline_pre(md_ctx *ctx) {
     ctx->no_wrap++;
     md_before_visible(ctx);
@@ -5410,7 +5409,7 @@ static int md_before_inline_pre(md_ctx *ctx) {
         ctx->break_end = -1; /* the record is spent: what is written next may reach its old end again */
         sbuf_puts(&ctx->out, "<br>");
     }
-    return ctx->out.len > 0 && ctx->out.data[ctx->out.len - 1] == '\n';
+    return ctx->converting || (ctx->out.len > 0 && ctx->out.data[ctx->out.len - 1] == '\n');
 }
 
 static int md_render_whitespace(md_ctx *ctx, th_node *node, int inherited) {
@@ -5494,8 +5493,8 @@ done:
     }
     ctx->out.failed |= text.failed;
     if (ctx->in_cell || ctx->inline_only || ctx->in_heading) {
-        int at_line_start = md_before_inline_pre(ctx);
-        sbuf_puts(&ctx->out, at_line_start ? "<span style=\"white-space:pre\">" : "<pre>");
+        int use_span = md_before_inline_pre(ctx);
+        sbuf_puts(&ctx->out, use_span ? "<span style=\"white-space:pre\">" : "<pre>");
         for (Py_ssize_t index = 0; index < text.len; index++) {
             Py_UCS4 character = text.data[index];
             if (is_space(character) || md_is_ascii_punct(character)) {
@@ -5506,7 +5505,7 @@ done:
                 sbuf_putc(&ctx->out, character);
             }
         }
-        sbuf_puts(&ctx->out, at_line_start ? "</span>" : "</pre>");
+        sbuf_puts(&ctx->out, use_span ? "</span>" : "</pre>");
         ctx->line_has_content = 1;
     } else {
         static const Py_UCS4 empty_language[] = {0};
