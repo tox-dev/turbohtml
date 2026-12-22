@@ -2284,51 +2284,60 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
     while (depth > 0) {
         xattr_frame *frame = &stack[depth - 1];
         const xchild_entry *children = frame->children;
-        if (frame->next == children->attr_count) {
-            depth--;
-            continue;
+        size_t index = frame->next;
+        /* A nested scope may have filled the list since this one last reserved, so each resume reserves again. */
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (edecl_reserve(schema, declared, declared->count + (Py_ssize_t)(children->attr_count - index)) < 0) {
+            break; /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
         th_node *nested[2];
         size_t count = 0;
-        const size_t index = frame->next++;
-        th_node *child = children->attrs[index].node;
-        const int kind = children->attrs[index].kind;
-        if (kind == XSD_ATTRIBUTE) {
-            const xnode *use = children->attrs[index].own;
-            xsd_validate_attr_decl(ctx, instance, use, attrs);
-            if (use->want.local != NULL) {
-                edecl_push(schema, declared, &use->want);
-            }
-        } else if (kind == XSD_ATTRIBUTE_GROUP) {
-            Py_ssize_t ref_len = 0;
-            const Py_UCS4 *ref = xsd_attr(tree, child, "ref", &ref_len);
-            if (ref != NULL) {
-                const Py_UCS4 *local, *prefix;
-                Py_ssize_t local_len = 0, prefix_len = 0;
-                split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-                /* xsd_compile has already rejected an attributeGroup ref that resolves to nothing */
-                nested[count++] = named_find(&schema->attr_groups, local, local_len);
-            }
-        } else if (kind == XSD_ANY_ATTRIBUTE) {
-            edecl item = {NULL, 0, NULL, 0, child};
-            edecl_push(schema, wilds, &item);
-        } else if (child == frame->content) {
-            th_node *derivation = xsd_child(schema, child, XSD_EXTENSION);
-            if (derivation == NULL) {
-                derivation = xsd_child(schema, child, XSD_RESTRICTION);
-            }
-            if (derivation != NULL) {
-                /* Push the derivation first so its base contributes attributes before it does. */
-                nested[count++] = derivation;
-                Py_ssize_t base_len = 0;
-                if (xsd_attr(tree, derivation, "base", &base_len) != NULL) {
-                    const qname written = schema_node_entry(schema, derivation)->base;
-                    th_node *base_type = named_find(&schema->complex_types, written.local, written.local_len);
-                    if (base_type != NULL) {
-                        nested[count++] = base_type;
+        while (count == 0 && index < children->attr_count) {
+            const xchild *entry = &children->attrs[index++];
+            th_node *child = entry->node;
+            const int kind = entry->kind;
+            if (kind == XSD_ATTRIBUTE) {
+                const xnode *use = entry->own;
+                xsd_validate_attr_decl(ctx, instance, use, attrs);
+                if (use->want.local != NULL) {
+                    declared->items[declared->count++] = use->want;
+                }
+            } else if (kind == XSD_ATTRIBUTE_GROUP) {
+                Py_ssize_t ref_len = 0;
+                const Py_UCS4 *ref = xsd_attr(tree, child, "ref", &ref_len);
+                if (ref != NULL) {
+                    const Py_UCS4 *local, *prefix;
+                    Py_ssize_t local_len = 0, prefix_len = 0;
+                    split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
+                    /* xsd_compile has already rejected an attributeGroup ref that resolves to nothing */
+                    nested[count++] = named_find(&schema->attr_groups, local, local_len);
+                }
+            } else if (kind == XSD_ANY_ATTRIBUTE) {
+                edecl item = {NULL, 0, NULL, 0, child};
+                edecl_push(schema, wilds, &item);
+            } else if (child == frame->content) {
+                th_node *derivation = xsd_child(schema, child, XSD_EXTENSION);
+                if (derivation == NULL) {
+                    derivation = xsd_child(schema, child, XSD_RESTRICTION);
+                }
+                if (derivation != NULL) {
+                    /* Push the derivation first so its base contributes attributes before it does. */
+                    nested[count++] = derivation;
+                    Py_ssize_t base_len = 0;
+                    if (xsd_attr(tree, derivation, "base", &base_len) != NULL) {
+                        const qname written = schema_node_entry(schema, derivation)->base;
+                        th_node *base_type = named_find(&schema->complex_types, written.local, written.local_len);
+                        if (base_type != NULL) {
+                            nested[count++] = base_type;
+                        }
                     }
                 }
             }
+        }
+        frame->next = index;
+        if (count == 0) {
+            depth--;
         }
         for (size_t next = 0; next < count; next++) {
             xattr_frame *grown = walk_reserve(stack, frames, depth, &capacity, sizeof(*stack));

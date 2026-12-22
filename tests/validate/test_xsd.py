@@ -1336,15 +1336,17 @@ def test_inherited_attribute_groups_fit_a_small_stack() -> None:
 
 
 def test_attributes_after_a_group_are_retained() -> None:
-    group = "".join(f'<xs:attribute name="g{index}"/>' for index in range(32))
-    own = "".join(f'<xs:attribute name="a{index}"/>' for index in range(8))
+    # the group fills the list the type sized for its own children, so the last of these used to overwrite the wildcard
+    group = "".join(f'<xs:attribute name="g{index}"/>' for index in range(3))
+    own = "".join(f'<xs:attribute name="a{index}"/>' for index in range(6))
     schema = XMLSchema(
-        f'<xs:schema {_XS}><xs:attributeGroup name="g">{group}</xs:attributeGroup>'
+        f'<xs:schema {_XS}><xs:attributeGroup name="g">{group}'
+        '<xs:anyAttribute namespace="##other" processContents="skip"/></xs:attributeGroup>'
         f'<xs:element name="r"><xs:complexType><xs:attributeGroup ref="g"/>{own}'
         "</xs:complexType></xs:element></xs:schema>"
     )
-    assert schema.is_valid(parse_xml('<r g31="1" a7="2"/>'))
-    assert not schema.is_valid(parse_xml('<r g31="1" a8="2"/>'))
+    assert schema.is_valid(parse_xml('<r xmlns:o="urn:o" g2="1" a5="2" o:z="3"/>'))
+    assert not schema.is_valid(parse_xml('<r g2="1" a6="2"/>'))
 
 
 def test_sequence_and_occurs() -> None:
