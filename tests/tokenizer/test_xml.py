@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import gc
+import itertools
+import string
 from functools import partial
 from typing import TYPE_CHECKING, Final, cast
 
@@ -877,6 +879,73 @@ def _long_uri_many_elements(count: int) -> str:
 )
 def test_xml_long_namespace_uri_is_read_in_linear_steps(markup: Callable[[int], str], work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda count: partial(parse_xml, markup(count)), (500, 2000))
+
+
+def test_many_expanded_names_with_long_uri_are_linear(work_steps: WorkSteps) -> None:
+    def parse_attributes(count: int) -> None:
+        uri = "u" * 10_000
+        attributes = " ".join(f'p:n{index}="x"' for index in range(count))
+        parse_xml(f'<r xmlns:p="{uri}" {attributes}/>')
+
+    work_steps.assert_linear(lambda count: partial(parse_attributes, count), (128, 512))
+
+
+def test_colliding_expanded_names_under_every_salt_guess_are_linear(work_steps: WorkSteps) -> None:
+    names = _colliding_xml_names()
+    steps = [
+        max(work_steps(partial(parse_xml, _colliding_xml(names, size, guess))) for guess in range(128))
+        for size in (25_000, 50_000)
+    ]
+    assert steps[1] <= steps[0] * 2.5
+
+
+def _colliding_xml_names() -> list[str]:
+    prime = 1099511628211
+    reached: dict[str, int] = {}
+    for prefix in itertools.product(
+        string.ascii_letters, string.ascii_letters + string.digits, string.ascii_letters + string.digits
+    ):
+        state = _fnv_xml(0, "".join(prefix))
+        if (last := chr(state % 128)) in string.ascii_letters + string.digits:
+            reached["".join(prefix) + last] = _fnv_xml(state, last)
+
+    def join(heads: dict[str, int], tails: dict[str, int], bits: int) -> dict[str, int]:
+        by_low: dict[int, list[str]] = {}
+        for tail, state in tails.items():
+            by_low.setdefault(state % 2**bits, []).append(tail)
+        length = len(next(iter(tails)))
+        joined: dict[str, int] = {}
+        for head, state in heads.items():
+            carried = state * pow(prime, length, 2**64) % 2**64
+            for tail in by_low.get(-carried % 2**bits, ()):
+                joined[head + tail] = (carried + tails[tail]) % 2**64
+        return joined
+
+    pairs = join(reached, reached, 23)
+    quads = join(pairs, pairs, 39)
+    names = list(join(quads, quads, 64))
+    assert names
+    assert all(_fnv_xml(0, name) == 0 for name in names)
+    return names
+
+
+def _fnv_xml(state: int, value: str) -> int:
+    for character in value:
+        state = ((state ^ ord(character)) * 1099511628211) % 2**64
+    return state
+
+
+def _colliding_xml(names: list[str], size: int, guess: int) -> str:
+    padding = "a" * (size // 3)
+    after_padding = _fnv_xml(guess ^ 14695981039346656037, padding)
+    ending = next(
+        first + second
+        for first, second in itertools.product(string.ascii_lowercase, repeat=2)
+        if _fnv_xml(after_padding, f"{first}{second}:") % 128 == 0
+    )
+    start = f'<r xmlns:p="{padding}{ending}"'
+    attributes = [f' p:{name}=""' for name in names]
+    return f"{start}{''.join(attributes[: (size - len(start) - len('/>')) // len(attributes[0])])}/>"
 
 
 @pytest.mark.parametrize(

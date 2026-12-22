@@ -1,0 +1,1 @@
+XML Schema and RELAX NG pattern checks now reuse the compiled expression without comparing the pattern text again.
