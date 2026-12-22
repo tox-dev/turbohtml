@@ -990,7 +990,7 @@ static void md_before_visible(md_ctx *ctx) {
 
 /* What each ASCII character means to running text, as bits, so one lookup answers
    both whether it escapes under the options (md_ctx.escape_mask) and whether it ends
-   a bulk-copied run (md_ctx.run_stop). Leading line markers (#, >, -, +, =) are
+   a bulk-copied run (md_ctx.run_stop). Leading line markers (#, >, -, +, =, |, :) are
    handled separately, only at the very start of a line. */
 enum {
     MD_CH_ESCAPE = 1,     /* always escaped; GFM strikes through text between tildes */
@@ -1110,8 +1110,9 @@ static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
             return;
         }
     }
-    int line_start_marker =
-        !ctx->line_has_content && (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=') && ctx->escape_prose;
+    int line_start_marker = !ctx->line_has_content &&
+                            (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=' || ch == '|' || ch == ':') &&
+                            ctx->escape_prose;
     if (escape || line_start_marker || (ctx->in_cell && ch == '|')) {
         sbuf_putc(&ctx->out, '\\');
     }
