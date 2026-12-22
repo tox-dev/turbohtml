@@ -3669,6 +3669,11 @@ static int is_select_fragment(const th_tree *tree) {
     return tree->fragment_root != NULL && tree->fragment_root->ns == TH_NS_HTML && tree->ctx_atom == TH_TAG_SELECT;
 }
 
+static int select_in_scope(th_tree *tree) {
+    /* The fragment root carries the html atom on the stack. */
+    return has_in_scope(tree, TH_TAG_SELECT) || (is_select_fragment(tree) && has_in_scope(tree, TH_TAG_HTML));
+}
+
 /* Start tags that close an open <p> in button scope before being inserted. */
 static int is_p_closing_block(uint16_t atom) {
     switch (atom) {
@@ -4812,7 +4817,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         }
         if (atom == TH_TAG_HR) {
             close_p_in_button_scope(tree);
-            if (has_in_scope(tree, TH_TAG_SELECT) || is_select_fragment(tree)) {
+            if (select_in_scope(tree)) {
                 /* in a select (or a select-context fragment) close the open option/optgroup
                    first, so the hr lands at select level rather than inside the option */
                 generate_implied_end_tags(tree, TH_TAG_UNKNOWN);
@@ -4832,7 +4837,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         }
         if (atom == TH_TAG_OPTION || atom == TH_TAG_OPTGROUP) {
             tree->reparse_hazard = 1; /* nested option markup can reopen as elements after serialization */
-            if (has_in_scope(tree, TH_TAG_SELECT) || is_select_fragment(tree)) {
+            if (select_in_scope(tree)) {
                 /* inside a select (or a select-context fragment, where no select node
                    is on the stack), implied end tags close open option and (for an
                    optgroup start) optgroup elements */

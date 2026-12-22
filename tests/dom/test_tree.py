@@ -2933,3 +2933,12 @@ def test_end_tag_can_cross_obsolete_elements(tag: str) -> None:
     assert parse_fragment(f"<span><{tag}><svg></span><title>x</title>").inner_html == (
         f"<span><{tag}><svg></svg></{tag}></span><title>x</title>"
     )
+
+
+@pytest.mark.parametrize("tag", ["hr", "option", "optgroup"])
+@pytest.mark.parametrize("depth", [0, 80])
+def test_select_fragment_respects_scope_boundaries(tag: str, depth: int) -> None:
+    markup = f"{'<span>' * depth}<svg><desc><li><{tag}></desc>t</li></desc></svg>"
+    select = parse(f"<select>{markup}").find("select")
+    assert select is not None
+    assert parse_fragment(markup, "select").html == select.html
