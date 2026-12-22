@@ -3439,8 +3439,12 @@ TH_NODE_API(, PyObject *, node_reduce, (PyObject * self, PyObject *ignored), (se
         Py_DECREF(reconstruct); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    /* the xml flag rebuilds a document, fragment, or element under XML naming rules */
-    PyObject *result = Py_BuildValue("(O(Ni))", reconstruct, records, th_tree_is_xml(tree_of(self)));
+    /* the xml flag rebuilds a document, fragment, or element under XML naming rules; the scripting flag keeps noscript
+       content raw text, and is left out when off so such a pickle still loads on a release without it */
+    int xml = th_tree_is_xml(tree_of(self));
+    int scripting = th_tree_scripting(tree_of(self));
+    PyObject *result = scripting ? Py_BuildValue("(O(Nii))", reconstruct, records, xml, scripting)
+                                 : Py_BuildValue("(O(Ni))", reconstruct, records, xml);
     Py_DECREF(reconstruct);
     return result;
 }
@@ -3676,7 +3680,8 @@ typedef struct {
 PyObject *turbohtml_reconstruct_tree(PyObject *module, PyObject *args) {
     PyObject *records;
     int xml;
-    if (!PyArg_ParseTuple(args, "O!i", &PyList_Type, &records, &xml)) {
+    int scripting = 0; /* absent from a pickle of a tree without it, and from one made before it was recorded */
+    if (!PyArg_ParseTuple(args, "O!i|p", &PyList_Type, &records, &xml, &scripting)) {
         return NULL;
     }
     module_state *state = PyModule_GetState(module);
@@ -3740,6 +3745,8 @@ PyObject *turbohtml_reconstruct_tree(PyObject *module, PyObject *args) {
     if (!PyErr_Occurred() && (root == NULL || index != total)) {
         PyErr_SetString(PyExc_ValueError, "pickled records do not form one tree");
         Py_CLEAR(root);
+    } else if (root != NULL) {
+        th_tree_set_scripting(tree_of(root), scripting);
     }
     for (Py_ssize_t level = 0; level < open; level++) {
         Py_DECREF(frames[level].node);
