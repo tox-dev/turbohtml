@@ -1711,6 +1711,8 @@ def test_every_url_attribute_is_scheme_checked(attr: str) -> None:
         pytest.param("https://a/ /x", "<a>x</a>", id="relative"),
         pytest.param("https://a/\thttp://b/", "<a>x</a>", id="scheme"),
         pytest.param("https://a/ https://b/", '<a ping="https://a/ https://b/">x</a>', id="both-allowed"),
+        pytest.param("", "<a>x</a>", id="empty"),
+        pytest.param("   ", "<a>x</a>", id="blank"),
     ],
 )
 def test_ping_checks_each_url(value: str, expected: str) -> None:

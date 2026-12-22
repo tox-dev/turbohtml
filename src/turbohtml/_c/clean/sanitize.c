@@ -2169,19 +2169,19 @@ static int url_bearing(sanitizer *s, th_node *element, PyObject *tag, int custom
     return attr_name_is(name, name_len, "content") ? is_refresh_meta(s, element, tag, custom) : 0;
 }
 
-/* The URL checks of one form of a URL-bearing value: an href-like attribute's scheme, through bleach's check when
-   `bleach_attr` is set, plus a media src's host; each srcset candidate's scheme; a refresh meta's target scheme.
+/* The URL checks of one form of a URL-bearing value: the scheme of each URL a ping lists; an href-like attribute's
+   scheme, through bleach's check when `bleach_attr` is set, plus a media src's host; each srcset candidate's scheme; a
+   refresh meta's target scheme.
    Returns 1 keep, 0 drop, -1 on error. */
 static int url_form_allowed(sanitizer *s, th_node *element, th_node_attr *bleach_attr, const char *name,
                             Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t len) {
     if (attr_name_is(name, name_len, "ping")) {
-        Py_ssize_t pos = 0;
+        Py_ssize_t pos = skip_space(value, 0, len);
+        if (pos == len) {
+            return scheme_allowed(s, value, len); /* no URL to split: judged whole, as an empty href is */
+        }
         while (pos < len) {
-            if (is_space(value[pos])) {
-                pos++;
-                continue;
-            }
-            Py_ssize_t start = pos++;
+            Py_ssize_t start = pos;
             while (pos < len && !is_space(value[pos])) {
                 pos++;
             }
@@ -2189,6 +2189,7 @@ static int url_form_allowed(sanitizer *s, th_node *element, th_node_attr *bleach
             if (allowed != 1) {
                 return allowed;
             }
+            pos = skip_space(value, pos, len);
         }
         return 1;
     }
