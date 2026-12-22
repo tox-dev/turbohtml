@@ -1044,20 +1044,12 @@ static int gather_repeats(xp_gather *seen, Py_ssize_t index) {
     return 0;
 }
 
-/* What one call may gather of the text its members repeat: 10 MiB, the ceiling the regex engine puts on its buffers.
-   The text that the members of a set do not share is no longer than the document, so a call holds at most that plus
-   the allowance. The allowance is per call and not per evaluation: the result is a string or a set of existing nodes,
-   never members for another gathering call, so calls cannot multiply one another, and a predicate that gathers a
-   little for each of many candidates frees it between them. */
+/* The text allowance is per gathering call. Subtree visits have an evaluation-wide allowance because predicates can
+   repeat small calls for many context nodes. */
 #define XP_GATHER_ALLOWANCE (((Py_ssize_t)10 << 20) / (Py_ssize_t)sizeof(Py_UCS4))
 
-/* Count len characters against the allowance when the member at index of set repeats text; -1 with ValueError past
-   it, or with MemoryError. A caller only starts once it holds more than the allowance in all, since members cannot
-   repeat more than the call holds, which keeps the walk off every call that gathers less, and from then on calls for
-   each member it keeps. The first of those calls passes start, which sets seen up, so the callers' loops neither set
-   it up nor test whether it is. The members up to index the walk has not read yet are read here first, each
-   repeating one charged its string-value; when kept is not NULL it lists the members whose text the caller kept,
-   ending with the one at index, as set:distinct keeps only the first of equal values, and only those are charged. */
+/* Charge repeated text and subtree visits. set:distinct charges text only for retained members, but every member
+   charges visits because each string-value was read. */
 static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_nodeset *set, const xp_nodeset *kept,
                                        Py_ssize_t index, Py_ssize_t len, int start) {
     if (start) {
@@ -1066,13 +1058,26 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
     struct th_tree *tree = ctx->tree;
     for (; seen->next <= index; seen->next++) {
         xp_item item = seen->set->items[seen->next];
-        int counted = seen->kept == NULL || xp_item_equal(seen->kept->items[seen->kept_at], item);
-        seen->kept_at += counted; /* unread when kept is NULL */
+        int counted = seen->kept == NULL || seen->kept_at < seen->kept->len;
+        seen->kept_at += counted;
         int repeats = gather_repeats(seen, seen->next);
         if (repeats < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;     /* GCOVR_EXCL_LINE */
         }
-        if (!repeats || !counted) {
+        if (!repeats) {
+            continue;
+        }
+        if (item.attr == -1) { /* GCOVR_EXCL_BR_LINE: repeated attributes cannot reach this walk */
+            Py_ssize_t limit = xp_nested_walk_limit(ctx);
+            for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
+                TH_WORK_STEP();
+                if (ctx->root->nested_walked == limit && (limit = xp_nested_walk_widen(ctx, item.node)) < 0) {
+                    return -1;
+                }
+                ctx->root->nested_walked++;
+            }
+        }
+        if (!counted) {
             continue;
         }
         Py_ssize_t each = len;
@@ -1147,13 +1152,12 @@ static TH_NOINLINE int eval_id(xp_ctx *ctx, xp_result *arg, xp_result *out) {
                 PyMem_Free(list); /* GCOVR_EXCL_LINE */
                 return -1;        /* GCOVR_EXCL_LINE */
             }
-            /* an overflow is past the allowance too, so the common short list checks once; >= counts the separator */
+            if (charge_repeated(&seen, ctx, &arg->nodes, NULL, index, each, index == 0) < 0) {
+                PyMem_Free(text);
+                PyMem_Free(list);
+                return -1;
+            }
             if (each >= XP_GATHER_ALLOWANCE - list_len) {
-                if (charge_repeated(&seen, ctx, &arg->nodes, NULL, index, each, list_len <= XP_GATHER_ALLOWANCE) < 0) {
-                    PyMem_Free(text);
-                    PyMem_Free(list);
-                    return -1;
-                }
                 const size_t limit = (size_t)PY_SSIZE_T_MAX / sizeof(Py_UCS4);
                 if ((size_t)each + 1 > limit - (size_t)list_len) { /* GCOVR_EXCL_BR_LINE: alloc */
                     PyMem_Free(text);                              /* GCOVR_EXCL_LINE */
@@ -1451,19 +1455,16 @@ static int string_join(xp_ctx *ctx, xp_result *args, xp_result *out) {
     }
     int rc = 0;
     Py_ssize_t total = count > 0 ? sep_len * (count - 1) : 0;
-    Py_ssize_t text_total = 0;
     xp_gather seen;
     for (Py_ssize_t index = 0; index < count; index++) {
         parts[index] = is_set ? item_string(tree, args[0].nodes.items[index], &lens[index])
                               : to_string(tree, &args[0], &lens[index]);
         if (parts[index] == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
             rc = -1;                /* GCOVR_EXCL_LINE */
-        } /* GCOVR_EXCL_LINE */
+            break;                  /* GCOVR_EXCL_LINE */
+        }
         total += lens[index];
-        text_total += lens[index];
-        if (is_set && text_total > XP_GATHER_ALLOWANCE &&
-            charge_repeated(&seen, ctx, &args[0].nodes, NULL, index, lens[index],
-                            text_total - lens[index] <= XP_GATHER_ALLOWANCE) < 0) {
+        if (is_set && charge_repeated(&seen, ctx, &args[0].nodes, NULL, index, lens[index], index == 0) < 0) {
             rc = -1;
             break;
         }
@@ -1745,7 +1746,6 @@ static int set_distinct(xp_ctx *ctx, const xp_result *arg, xp_result *out) {
     struct th_tree *tree = ctx->tree;
     int rc = 0;
     xp_gather walk;
-    Py_ssize_t spare = XP_GATHER_ALLOWANCE;
     for (Py_ssize_t index = 0; index < nodes->len; index++) {
         Py_ssize_t candidate_len;
         Py_UCS4 *owned;
@@ -1768,13 +1768,10 @@ static int set_distinct(xp_ctx *ctx, const xp_result *arg, xp_result *out) {
                 rc = -1;                                              /* GCOVR_EXCL_LINE */
                 break;                                                /* GCOVR_EXCL_LINE: allocation failure */
             } /* GCOVR_EXCL_LINE: brace of the never-taken alloc-failure branch */
-            /* the set keeps each distinct value until the end, so those of nested members add up as well */
-            spare -= candidate_len;
-            if (spare < 0 &&
-                charge_repeated(&walk, ctx, nodes, &out->nodes, index, candidate_len, spare + candidate_len >= 0) < 0) {
-                rc = -1;
-                break;
-            }
+        }
+        if (charge_repeated(&walk, ctx, nodes, &out->nodes, index, candidate_len, index == 0) < 0) {
+            rc = -1;
+            break;
         }
     }
     PyMem_Free(seen.slots);
@@ -1890,13 +1887,12 @@ static int str_concat(xp_ctx *ctx, const xp_result *arg, xp_result *out) {
             PyMem_Free(buf);                                                             /* GCOVR_EXCL_LINE */
             return -1;                                                                   /* GCOVR_EXCL_LINE */
         }
-        /* an overflow is past the allowance too, so the common short total checks once */
+        if (charge_repeated(&seen, ctx, nodes, NULL, index, part_len, index == 0) < 0) {
+            PyMem_Free(owned);
+            PyMem_Free(buf);
+            return -1;
+        }
         if (part_len > XP_GATHER_ALLOWANCE - total) {
-            if (charge_repeated(&seen, ctx, nodes, NULL, index, part_len, total <= XP_GATHER_ALLOWANCE) < 0) {
-                PyMem_Free(owned);
-                PyMem_Free(buf);
-                return -1;
-            }
             const size_t limit = (size_t)PY_SSIZE_T_MAX / sizeof(Py_UCS4);
             if ((size_t)part_len > limit - (size_t)total) { /* GCOVR_EXCL_BR_LINE: alloc */
                 PyMem_Free(owned);                          /* GCOVR_EXCL_LINE */
@@ -2202,18 +2198,23 @@ static int str_align(struct th_tree *tree, const xp_result *args, int argc, xp_r
 
 /* math:min / math:max over a node-set's numeric string-values. An empty node-set or
    any non-numeric member yields NaN, matching EXSLT. */
-static int math_extreme(struct th_tree *tree, const xp_result *arg, int want_max, xp_result *out) {
+static int math_extreme(xp_ctx *ctx, const xp_result *arg, int want_max, xp_result *out) {
     const xp_nodeset *nodes = &arg->nodes;
     if (nodes->len == 0) {
         result_number(out, (double)NAN);
         return 0;
     }
     double extreme = want_max ? -INFINITY : INFINITY;
+    xp_gather seen;
     for (Py_ssize_t index = 0; index < nodes->len; index++) {
         Py_ssize_t length;
-        Py_UCS4 *text = item_string(tree, nodes->items[index], &length);
+        Py_UCS4 *text = item_string(ctx->tree, nodes->items[index], &length);
         if (text == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;      /* GCOVR_EXCL_LINE */
+        }
+        if (charge_repeated(&seen, ctx, nodes, NULL, index, length, index == 0) < 0) {
+            PyMem_Free(text);
+            return -1;
         }
         double value = parse_number(text, length);
         PyMem_Free(text);
@@ -2232,7 +2233,7 @@ static int math_extreme(struct th_tree *tree, const xp_result *arg, int want_max
 /* math:highest / math:lowest: the members whose numeric value is the maximum
    (`want_max`) or minimum. Any non-numeric member, or an empty node-set, yields an
    empty node-set. */
-static int math_select(struct th_tree *tree, const xp_result *arg, int want_max, xp_result *out) {
+static int math_select(xp_ctx *ctx, const xp_result *arg, int want_max, xp_result *out) {
     memset(out, 0, sizeof(*out));
     out->kind = XP_NODESET;
     const xp_nodeset *nodes = &arg->nodes;
@@ -2245,12 +2246,18 @@ static int math_select(struct th_tree *tree, const xp_result *arg, int want_max,
     }
     double extreme = want_max ? -INFINITY : INFINITY;
     int numeric = 1;
+    xp_gather seen;
     for (Py_ssize_t index = 0; index < nodes->len; index++) {
         Py_ssize_t length;
-        Py_UCS4 *text = item_string(tree, nodes->items[index], &length);
+        Py_UCS4 *text = item_string(ctx->tree, nodes->items[index], &length);
         if (text == NULL) {     /* GCOVR_EXCL_BR_LINE: alloc */
             PyMem_Free(values); /* GCOVR_EXCL_LINE */
             return -1;          /* GCOVR_EXCL_LINE */
+        }
+        if (charge_repeated(&seen, ctx, nodes, NULL, index, length, index == 0) < 0) {
+            PyMem_Free(text);
+            PyMem_Free(values);
+            return -1;
         }
         values[index] = parse_number(text, length);
         PyMem_Free(text);
@@ -2638,12 +2645,18 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             rc = -4;
         } else {
             double total = 0;
+            xp_gather seen;
             for (Py_ssize_t index = 0; index < args[0].nodes.len; index++) {
                 Py_ssize_t length;
                 Py_UCS4 *text = item_string(ctx->tree, args[0].nodes.items[index], &length);
                 if (text == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
                     rc = -1;        /* GCOVR_EXCL_LINE */
                     break;          /* GCOVR_EXCL_LINE */
+                }
+                if (charge_repeated(&seen, ctx, &args[0].nodes, NULL, index, length, index == 0) < 0) {
+                    PyMem_Free(text);
+                    rc = -1;
+                    break;
                 }
                 total += parse_number(text, length);
                 PyMem_Free(text);
@@ -2741,9 +2754,9 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             *ctx->feature = "a math: function on a non-node-set";
             rc = -4;
         } else if (func_is(fn, "math:min") || func_is(fn, "math:max")) {
-            rc = math_extreme(ctx->tree, &args[0], func_is(fn, "math:max"), out);
+            rc = math_extreme(ctx, &args[0], func_is(fn, "math:max"), out);
         } else {
-            rc = math_select(ctx->tree, &args[0], func_is(fn, "math:highest"), out);
+            rc = math_select(ctx, &args[0], func_is(fn, "math:highest"), out);
         }
     } else if (func_is(fn, "math:abs")) {
         result_number(out, fabs(to_number(ctx->tree, &args[0])));

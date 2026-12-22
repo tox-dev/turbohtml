@@ -702,6 +702,89 @@ def test_id_string_value(ids: turbohtml.Node) -> None:
     assert ids.xpath("string(id('b'))") == "two"
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "//note[id(.//ref)]",
+        "//note[sum(.//ref) > 5]",
+        "//note[math:max(.//ref) > 5]",
+        "//note[math:highest(.//ref)]",
+        "//note[string-length(string-join(.//ref, ',')) > 5]",
+        "//note[string-length(str:concat(.//ref)) > 5]",
+        "//note[count(set:distinct(.//ref)) > 5]",
+    ],
+)
+def test_nested_node_set_string_values_have_a_walk_limit(expression: str) -> None:
+    document = parse_xml(f"<r>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    with pytest.raises(ValueError, match="nested node-set members"):
+        document.xpath(expression)
+    assert len(node_list(document.xpath("//note[count(.//ref) > 1]"))) == 1_999
+
+
+@pytest.mark.parametrize("expression", ["//note[.//ref = 'x']", "//note[.//ref > 5]"])
+def test_nested_node_set_comparisons_have_a_walk_limit(expression: str) -> None:
+    document = parse_xml(f"<r>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    with pytest.raises(ValueError, match="nested node-set members"):
+        document.xpath(expression)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "//note[.//ref = /r/item]",
+        "//note[/r/item = .//ref]",
+        "//note[.//ref != .//ref]",
+        "//note[.//ref > .//ref]",
+    ],
+)
+def test_nested_node_set_pairwise_comparisons_have_a_walk_limit(expression: str) -> None:
+    document = parse_xml(f"<r><item>x</item>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    with pytest.raises(ValueError, match="nested node-set members"):
+        document.xpath(expression)
+
+
+def test_nested_node_set_equality_uses_the_walk_limit() -> None:
+    document = parse_xml(f"<r>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}{'<other>' * 20}2{'</other>' * 20}</r>")
+    with pytest.raises(ValueError, match="nested node-set members"):
+        document.xpath("//note[.//ref = //other]")
+
+
+def test_moved_nested_node_set_strings_have_a_walk_limit() -> None:
+    nested = parse_xml(f"<r>{'<a/>' * 20_000}{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    document = parse_xml("<host/>")
+    document.select("host")[0].append(nested.select("r")[0])
+    with pytest.raises(ValueError, match="nested node-set members"):
+        document.xpath("//note[sum(.//ref) > 5]")
+
+
+def test_balanced_node_set_strings_keep_their_values() -> None:
+    markup = "<div>x</div>"
+    for _ in range(14):
+        markup = f"<div>{markup}{markup}</div>"
+    document = turbohtml.parse(markup)
+    assert document.xpath("count(//div[sum(.//div) >= 0])") == 16_384
+    assert document.xpath("count(//div[string-length(string-join(.//div, '')) > 0])") == 16_383
+    assert document.xpath("count(//div[.//div = 'y'])") == 0
+
+
+def test_moved_balanced_node_set_strings_keep_their_values() -> None:
+    markup = "<div>x</div>"
+    for _ in range(14):
+        markup = f"<div>{markup}{markup}</div>"
+    # The host's 13-character source cannot size the allowance; the node count of its tree has to.
+    host = turbohtml.parse("<main></main>")
+    host.select("main")[0].append(turbohtml.parse(markup).select("div")[0])
+    assert host.xpath("count(//div[sum(.//div) >= 0])") == 16_384
+    assert host.xpath("count(//div[string-length(string-join(.//div, '')) > 0])") == 16_383
+    assert host.xpath("count(//div[.//div = 'y'])") == 0
+
+
+def test_flat_id_and_sum_node_sets_keep_their_values() -> None:
+    document = parse_xml('<r><item id="a"/><ref>a</ref><price>2</price><price>3</price></r>')
+    assert document.xpath("id(//ref)/@id") == ["a"]
+    assert document.xpath("sum(//price)") == 5
+
+
 @pytest.mark.parametrize("lookup", _ID_LOOKUPS)
 def test_id_hash_collisions_keep_document_order(lookup: str) -> None:
     document = turbohtml.parse(f"<p id=a></p><div id=ba></div><span id=q></span><i id=x></i>{_ID_PADDING}")
