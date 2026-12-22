@@ -5828,6 +5828,18 @@ def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, inv
     assert not check(schema, f"<r>{invalid}</r>").valid
 
 
+def test_rng_repeated_group_memory(peak_bytes: PeakBytes) -> None:
+    optional: Final[str] = '<optional><element name="a"><data type="string"/></element></optional>'
+    source: Final[str] = wrap(f'<oneOrMore><element name="g">{optional * 80}</element></oneOrMore>')
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import RelaxNG\n"
+        "schema = RelaxNG(sys.argv[1])\n"
+        "document = parse_xml('<doc>' + ('<g>' + '<a/>' * 10 + '</g>') * 40 + '</doc>')\n"
+        "tracemalloc.start()\nassert schema.is_valid(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (source,)) < 3_000_000
+
+
 def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> None:
     shared = "u" * 8000
     choices = f"<choice>{'<nsName/>' * 400}</choice>"

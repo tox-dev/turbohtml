@@ -1808,38 +1808,33 @@ static int rng_covers_tail(th_schema *schema, pattern *rest, const pattern *tail
 }
 
 typedef struct rng_cover {
-    const pattern *content;
-    struct rng_cover *next;
+    const pattern **slots;
+    size_t mask;
 } rng_cover;
 
-static int rng_cover_has(const rng_cover *covers, const pattern *content) {
-    for (const rng_cover *cover = covers; cover != NULL; cover = cover->next) {
-        if (cover->content == content) {
-            return 1;
-        }
+static size_t rng_cover_slot(const rng_cover *covers, const pattern *content) {
+    size_t slot = ((size_t)content->seq * UINT32_C(2654435761)) & covers->mask;
+    while (covers->slots[slot] != NULL && covers->slots[slot] != content) {
+        slot = (slot + 1) & covers->mask;
     }
-    return 0;
+    return slot;
+}
+
+static int rng_cover_has(const rng_cover *covers, const pattern *content) {
+    return content != NULL && covers->slots[rng_cover_slot(covers, content)] != NULL;
 }
 
 /* Records the content of each start-tag leaf of `p` that covers `tail`, once per content. */
-static void rng_gather_covers(th_schema *schema, pattern *p, const pattern *tail, rng_cover **covers,
-                              Py_ssize_t *work) {
+static void rng_gather_covers(th_schema *schema, pattern *p, const pattern *tail, rng_cover *covers, Py_ssize_t *work) {
     if (p->type == P_CHOICE) {
         rng_gather_covers(schema, p->p1, tail, covers, work);
         rng_gather_covers(schema, p->p2, tail, covers, work);
         return;
     }
     ++*work;
-    if (p->type != P_AFTER || !rng_covers_tail(schema, p->p2, tail) || rng_cover_has(*covers, p->p1)) {
-        return;
+    if (p->type == P_AFTER && rng_covers_tail(schema, p->p2, tail)) {
+        covers->slots[rng_cover_slot(covers, p->p1)] = p->p1;
     }
-    rng_cover *cover = arena_alloc(&schema->mem, sizeof(*cover));
-    if (cover == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return;          /* GCOVR_EXCL_LINE: without the cover the right leaf stays, which is sound */
-    }
-    cover->content = p->p1;
-    cover->next = *covers;
-    *covers = cover;
 }
 
 /* `p` without its start-tag leaves whose content a cover holds; a leaf keeps its place in the choice otherwise. */
@@ -1865,16 +1860,26 @@ static pattern *rng_group_choice(th_schema *schema, pattern *left, pattern *tail
         return pat_choice(schema, left, rng_start_tag_open(schema, tail, name));
     }
     pattern *uniform = rng_uniform_of(schema, tail, 0);
-    rng_cover *covers = NULL;
+    size_t capacity = 4;
+    while (capacity / 2 < (size_t)trie_size(left)) {
+        capacity *= 2;
+    }
+    rng_cover covers = {PyMem_Calloc(capacity, sizeof(*covers.slots)), capacity - 1};
+    if (covers.slots == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure */
+        schema->mem.no_memory = 1;   /* GCOVR_EXCL_LINE */
+        return schema->p_notallowed; /* GCOVR_EXCL_LINE */
+    }
     Py_ssize_t work = 0;
     rng_gather_covers(schema, left, tail, &covers, &work);
     (void)rng_event_spend(schema, work);
-    if (uniform == RNG_UNIFORM_NONE || rng_cover_has(covers, uniform)) {
+    if (uniform == RNG_UNIFORM_NONE || rng_cover_has(&covers, uniform)) {
+        PyMem_Free(covers.slots);
         return left;
     }
     pattern *right = rng_start_tag_open(schema, tail, name);
     Py_ssize_t filter = 0;
-    right = rng_choice_without(schema, right, covers, &filter);
+    right = rng_choice_without(schema, right, &covers, &filter);
+    PyMem_Free(covers.slots);
     (void)rng_event_spend(schema, filter);
     return pat_choice(schema, left, right);
 }
