@@ -1,0 +1,1 @@
+``minify()`` returns the source when a detached ``noscript`` prevents copying the rest of the page.

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import Html, Indent, parse, parse_xml
+from turbohtml import Html, Indent, parse, parse_fragment, parse_xml
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -460,3 +460,16 @@ def test_xml_chunked_inner_stops_after_out_of_proportion_bindings() -> None:
 def test_xml_subtree_inherited_binding_has_no_allowance() -> None:
     node = parse_xml(f'<root xmlns:p="{"u" * 100000}"><p:child/></root>').select("*")[-1]
     assert node.serialize(Html(xml=True)) == f'<p:child xmlns:p="{"u" * 100000}"/>'
+
+
+def test_unwrapped_and_inherited_copies_share_allowance() -> None:
+    description = parse_xml(f'<rss><description xmlns:p="urn:{"p" * 5000}"/></rss>').select_one("description")
+    assert description is not None
+    description.extend(parse_fragment(f'<a"b xmlns:q="urn:{"q" * 5000}">{"<p p:y>" * 300}').children)
+    with pytest.raises(ValueError, match="allowance"):
+        _ = description.inner_xml
+
+
+def test_large_ordinary_xml_output_keeps_all_content() -> None:
+    source = f"<r>{'x' * 1_000_000}</r>"
+    assert parse_xml(source).serialize(Html(xml=True)) == source
