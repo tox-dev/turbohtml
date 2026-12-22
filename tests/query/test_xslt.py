@@ -1397,6 +1397,56 @@ def test_transform_number_attribute_context(number: str, expected: str) -> None:
     assert _run('<doc lang="en" dir="ltr"/>', body) == expected
 
 
+def test_transform_namespace_axis_builtin_rule_outputs_nothing() -> None:
+    body = '<xsl:template match="/"><xsl:apply-templates select="//a/namespace::*"/>done</xsl:template>'
+    assert _run("<a>t<a>u</a></a>", body) == "done"
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        '<xsl:copy-of select="//a/namespace::*"/>',
+        '<xsl:for-each select="//a/namespace::*"><xsl:copy/></xsl:for-each>',
+    ],
+)
+def test_transform_namespace_axis_copy_declares_prefix(copy: str) -> None:
+    body = f'<xsl:template match="/"><out>{copy}</out></xsl:template>'
+    assert _run("<a/>", body, method="xml") == '<out xmlns:xml="http://www.w3.org/XML/1998/namespace"/>'
+
+
+def test_transform_namespace_axis_copy_at_root_is_dropped() -> None:
+    body = '<xsl:template match="/"><xsl:copy-of select="//a/namespace::*"/>done</xsl:template>'
+    assert _run("<a/>", body) == "done"
+
+
+def test_transform_namespace_axis_default_children_are_empty() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//a/namespace::*">'
+        "<xsl:apply-templates/></xsl:for-each>done</xsl:template>"
+    )
+    assert _run("<a/>", body) == "done"
+
+
+def test_transform_namespace_axis_number_counts_namespace() -> None:
+    body = '<xsl:template match="/"><xsl:for-each select="//a/namespace::*"><xsl:number/></xsl:for-each></xsl:template>'
+    assert _run("<a/>", body) == "1"
+
+
+def test_transform_namespace_axis_walks_deep_tree_linearly(work_steps: WorkSteps) -> None:
+    stylesheet = parse_xml(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+        '<xsl:output method="text"/>'
+        '<xsl:template match="*"><xsl:apply-templates select="namespace::*|@*|*"/></xsl:template>'
+        '<xsl:template match="@*|text()"/>'
+        "</xsl:stylesheet>"
+    )
+
+    def build(depth: int) -> Callable[[], str]:
+        return partial(transform, stylesheet, parse_xml(f"{'<a>' * depth}{'</a>' * depth}"))
+
+    work_steps.assert_linear(build, (10, 40))
+
+
 @pytest.mark.parametrize("root", ["volume", "xml:volume"])
 def test_transform_number_from_starts_index_before_current_node(root: str) -> None:
     source = f"<{root}><chapter><figure/><figure/></chapter><appendix><figure/></appendix></{root}>"
