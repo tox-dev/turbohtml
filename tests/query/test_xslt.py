@@ -7,6 +7,7 @@ import string
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs the fixed interpreter on in-repository stylesheets
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
@@ -68,6 +69,82 @@ def _sheet(body: str, *, method: str = "text", declare: str = "", prefix: str = 
         f"{output}{body}</{prefix}:stylesheet>"
     )
     return turbohtml.parse_xml(text)
+
+
+def test_transform_long_name_test_resolves_once(work_steps: WorkSteps) -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 2_000}</r>')
+
+    def stylesheet(uri: str) -> Transform:
+        return Transform(
+            parse_xml(
+                f'<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" '
+                f'xmlns:p="{uri}"><xsl:template match="/"><xsl:value-of select="count(//*[p:x])"/>'
+                "</xsl:template></xsl:stylesheet>"
+            )
+        )
+
+    short = stylesheet("u")
+    long = stylesheet("u" * 8_000)
+    assert short(source).strip().endswith("0")
+    assert long(source).strip().endswith("0")
+    work_steps.assert_within(partial(long, source), partial(short, source), factor=5)
+
+
+def test_transform_reuses_name_test_across_contexts() -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 1_000}</r>')
+    expression = "|".join(["self::p:x"] * 100)
+    stylesheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//a">'
+            f'<xsl:value-of select="count({expression})"/>'
+            "</xsl:for-each></xsl:template>",
+            declare=f'xmlns:p="{"u" * 16_000}"',
+        )
+    )
+    started = time.process_time()
+    assert stylesheet(source) == "0" * 1_000
+    assert time.process_time() - started < 1
+
+
+def test_transform_keeps_name_tests_of_alternating_expressions(work_steps: WorkSteps) -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 2_000}</r>')
+
+    def stylesheet(uri: str) -> Transform:
+        first = "|".join(["self::p:x"] * 10)
+        second = "|".join(["self::p:y"] * 10)
+        return Transform(
+            _sheet(
+                '<xsl:template match="/"><xsl:for-each select="//a">'
+                f'<xsl:value-of select="count({first})"/><xsl:value-of select="count({second})"/>'
+                "</xsl:for-each></xsl:template>",
+                declare=f'xmlns:p="{uri}"',
+            )
+        )
+
+    short = stylesheet("u")
+    long = stylesheet("u" * 2_000)
+    assert long(source) == short(source) == "00" * 2_000
+    work_steps.assert_within(partial(long, source), partial(short, source), factor=5)
+
+
+def test_transform_keeps_name_tests_of_many_expressions() -> None:
+    names = [f"{'n' * 64}{index}" for index in range(100)]
+    body = "".join(f'<xsl:value-of select="count({name})"/>' for name in names)
+    children = "".join(f"<{name}/>" for name in names[::2])
+    source = parse_xml(f"<r>{children}</r>")
+    assert Transform(_sheet(f'<xsl:template match="/r">{body}</xsl:template>'))(source) == "10" * 50
+
+
+def test_transform_parameter_expressions_resolve_their_own_names() -> None:
+    names = [letter * (70 + 9 * index) for index, letter in enumerate("abcdef")]
+    params = "".join(f'<xsl:param name="p{index}"/>' for index in range(len(names)))
+    joined = ", ',', ".join(f"$p{index}" for index in range(len(names)))
+    body = f'{params}<xsl:template match="/"><xsl:value-of select="concat({joined})"/></xsl:template>'
+    stylesheet = Transform(_sheet(body))
+    children = "".join(f"<{name}/>" * (index + 1) for index, name in enumerate(names))
+    source = parse_xml(f"<r>{children}</r>")
+    supplied = {f"p{index}": f"count(/descendant::{name})" for index, name in enumerate(names)}
+    assert stylesheet(source, **supplied) == "1,2,3,4,5,6"
 
 
 def test_stylesheet_expressions_share_namespace_uri() -> None:
@@ -1395,6 +1472,56 @@ def test_transform_key_union_keeps_attribute_items_in_document_order() -> None:
 def test_transform_number_attribute_context(number: str, expected: str) -> None:
     body = f'<xsl:template match="/"><xsl:for-each select="doc/@*">{number},</xsl:for-each></xsl:template>'
     assert _run('<doc lang="en" dir="ltr"/>', body) == expected
+
+
+def test_transform_namespace_axis_builtin_rule_outputs_nothing() -> None:
+    body = '<xsl:template match="/"><xsl:apply-templates select="//a/namespace::*"/>done</xsl:template>'
+    assert _run("<a>t<a>u</a></a>", body) == "done"
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        '<xsl:copy-of select="//a/namespace::*"/>',
+        '<xsl:for-each select="//a/namespace::*"><xsl:copy/></xsl:for-each>',
+    ],
+)
+def test_transform_namespace_axis_copy_declares_prefix(copy: str) -> None:
+    body = f'<xsl:template match="/"><out>{copy}</out></xsl:template>'
+    assert _run("<a/>", body, method="xml") == '<out xmlns:xml="http://www.w3.org/XML/1998/namespace"/>'
+
+
+def test_transform_namespace_axis_copy_at_root_is_dropped() -> None:
+    body = '<xsl:template match="/"><xsl:copy-of select="//a/namespace::*"/>done</xsl:template>'
+    assert _run("<a/>", body) == "done"
+
+
+def test_transform_namespace_axis_default_children_are_empty() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//a/namespace::*">'
+        "<xsl:apply-templates/></xsl:for-each>done</xsl:template>"
+    )
+    assert _run("<a/>", body) == "done"
+
+
+def test_transform_namespace_axis_number_counts_namespace() -> None:
+    body = '<xsl:template match="/"><xsl:for-each select="//a/namespace::*"><xsl:number/></xsl:for-each></xsl:template>'
+    assert _run("<a/>", body) == "1"
+
+
+def test_transform_namespace_axis_walks_deep_tree_linearly(work_steps: WorkSteps) -> None:
+    stylesheet = parse_xml(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+        '<xsl:output method="text"/>'
+        '<xsl:template match="*"><xsl:apply-templates select="namespace::*|@*|*"/></xsl:template>'
+        '<xsl:template match="@*|text()"/>'
+        "</xsl:stylesheet>"
+    )
+
+    def build(depth: int) -> Callable[[], str]:
+        return partial(transform, stylesheet, parse_xml(f"{'<a>' * depth}{'</a>' * depth}"))
+
+    work_steps.assert_linear(build, (10, 40))
 
 
 @pytest.mark.parametrize("root", ["volume", "xml:volume"])
@@ -8145,6 +8272,57 @@ def _nested_xml(inner: str) -> str:
     return "<x>" * levels + inner + "</x>" * levels
 
 
+def test_copy_of_shadowed_prefixes_scales_linearly(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:template match="/"><xsl:for-each select="//item"><xsl:copy-of select="."/>'
+            "</xsl:for-each></xsl:template></xsl:stylesheet>"
+        )
+    )
+
+    def build(depth: int) -> Callable[[], object]:
+        opening = "".join(
+            f'<a xmlns:p0="urn:{index}" xmlns:p1="urn:{index}" xmlns:p2="urn:{index}">' for index in range(depth)
+        )
+        return partial(sheet, parse_xml(f"{opening}<item/>{'</a>' * depth}"))
+
+    work_steps.assert_linear(build, (100, 400))
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        pytest.param('<xsl:copy-of select="."/>', id="copy-of"),
+        pytest.param("<xsl:copy/>", id="copy"),
+    ],
+)
+def test_copy_of_repeated_namespaces_has_allowance(instruction: str) -> None:
+    body = (
+        f'<xsl:template match="/"><out><xsl:for-each select="//item">{instruction}</xsl:for-each></out></xsl:template>'
+    )
+    with pytest.raises(ValueError, match="copied namespace declarations exceed the allowance"):
+        _run(f'<r xmlns:p="urn:{"p" * 12000}">{"<item/>" * 1000}</r>', body, method="xml")
+
+
+def test_copy_of_namespace_allowance_grows_with_source() -> None:
+    uri = f"urn:{'p' * 12000}"
+    text = "x" * 300
+    source_item = f"<item>{text}</item>"
+    copied_item = f'<item xmlns:p="{uri}">{text}</item>'
+    body = '<xsl:template match="/"><out><xsl:copy-of select="/r/item"/></out></xsl:template>'
+    assert (
+        _run(f'<r xmlns:p="{uri}">{source_item * 1000}</r>', body, method="xml") == f"<out>{copied_item * 1000}</out>"
+    )
+
+
+def test_copy_of_few_namespaces_preserves_declarations() -> None:
+    body = '<xsl:template match="/"><out><xsl:copy-of select="/r/item"/></out></xsl:template>'
+    assert _run('<r xmlns:p="urn:p"><item/><item/></r>', body, method="xml") == (
+        '<out><item xmlns:p="urn:p"/><item xmlns:p="urn:p"/></out>'
+    )
+
+
 def test_transform_cdata_conversion_reaches_deep_descendants() -> None:
     source = parse_xml(_nested_xml("<leaf>bottom</leaf>"))
     stylesheet = parse_xml(
@@ -10242,6 +10420,130 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+def test_copy_output_namespace_lookup_scales_with_depth(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:call-template name="nest">'
+            '<xsl:with-param name="n" select="80"/></xsl:call-template></xsl:template>'
+            '<xsl:template name="nest"><xsl:param name="n"/><div><xsl:attribute name="a">v</xsl:attribute>'
+            '<xsl:choose><xsl:when test="$n &gt; 0"><xsl:call-template name="nest">'
+            '<xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:when>'
+            '<xsl:otherwise><xsl:copy-of select="/r/item"/></xsl:otherwise></xsl:choose>'
+            "</div></xsl:template>",
+            method="xml",
+        )
+    )
+    flat = Transform(
+        _sheet('<xsl:template match="/"><div><xsl:copy-of select="/r/item"/></div></xsl:template>', method="xml")
+    )
+    declarations = " ".join(f'xmlns:p{index}="urn:x"' for index in range(40))
+    attributes = " ".join(f'p{index}:x{index}="y"' for index in range(40))
+    source = parse_xml(f"<r {declarations}>{f'<item {attributes}/>' * 100}</r>")
+    work_steps.assert_within(partial(sheet, source), partial(flat, source), factor=2)
+
+
+def test_copy_output_namespace_lookup_survives_generated_declarations(work_steps: WorkSteps) -> None:
+    # each copy is followed by an attribute in a new namespace, which declares a fresh prefix on the parent
+    copies = (
+        '<xsl:for-each select="/r/item"><xsl:copy-of select="."/>'
+        '<xsl:attribute name="z:k{position()}" namespace="urn:{position()}">1</xsl:attribute></xsl:for-each>'
+    )
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:call-template name="nest">'
+            '<xsl:with-param name="n" select="80"/></xsl:call-template></xsl:template>'
+            '<xsl:template name="nest"><xsl:param name="n"/><div>'
+            '<xsl:choose><xsl:when test="$n &gt; 0"><xsl:call-template name="nest">'
+            '<xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:when>'
+            f"<xsl:otherwise>{copies}</xsl:otherwise></xsl:choose>"
+            "</div></xsl:template>",
+            method="xml",
+        )
+    )
+    flat = Transform(_sheet(f'<xsl:template match="/"><div>{copies}</div></xsl:template>', method="xml"))
+    declarations = " ".join(f'xmlns:p{index}="urn:x"' for index in range(40))
+    source = parse_xml(f"<r {declarations}>{'<item/>' * 100}</r>")
+    work_steps.assert_within(partial(sheet, source), partial(flat, source), factor=2)
+
+
+def test_copy_output_namespace_sees_a_prefix_declared_after_children() -> None:
+    body = (
+        '<xsl:template match="/"><out><first><xsl:copy-of select="r/item[1]"/></first><xsl:copy-of select="r/item[1]"/>'
+        '<xsl:attribute name="p:x" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="r/item[2]"/></out>'
+        "</xsl:template>"
+    )
+    result = _run('<r xmlns:ns_1="urn:x"><item ns_1:a="1"/><item ns_1:a="2"/></r>', body, method="xml")
+    assert result.endswith('<item ns_1:a="2"/></out>')
+
+
+def test_copy_output_namespace_lookup_after_attributes_stays_linear(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><out><first/><xsl:for-each select="//item">'
+            '<xsl:attribute name="a{position()}">v</xsl:attribute><xsl:copy-of select="."/>'
+            "</xsl:for-each></out></xsl:template>",
+            method="xml",
+        )
+    )
+
+    def build(size: int) -> Callable[[], str]:
+        return partial(sheet, parse_xml(f"""<r xmlns:p="urn:x">{'<item p:x="1"/>' * size}</r>"""))
+
+    assert build(100)().count("<item") == 100
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_transform_new_default_namespace_ignores_other_attributes() -> None:
+    body = (
+        '<xsl:template match="/"><out a="x" style="x">'
+        '<xsl:element name="child" namespace="urn:child"/></out></xsl:template>'
+    )
+    assert '<child xmlns="urn:child"/>' in _run("<r/>", body, method="xml")
+
+
+def test_transform_copy_default_namespace_after_many_attributes() -> None:
+    attributes = " ".join(f'a{index}="{index}"' for index in range(12))
+    body = f'<xsl:template match="/"><out {attributes}><xsl:copy-of select="/*"/></out></xsl:template>'
+    assert '<r xmlns="urn:source"/>' in _run('<r xmlns="urn:source"/>', body, method="xml")
+
+
+def test_copied_default_namespace_below_many_output_attributes() -> None:
+    attrs = " ".join(f'a{index}="v"' for index in range(32))
+    body = f'<xsl:template match="/"><out {attrs}><xsl:copy-of select="/*"/></out></xsl:template>'
+    result = _run('<r xmlns="urn:a"/>', body, method="xml")
+    assert result.endswith('<r xmlns="urn:a"/></out>')
+
+
+def test_template_dispatch_skips_unrelated_modes(work_steps: WorkSteps) -> None:
+    unused = "".join(f'<xsl:template match="a" mode="m{index}">bad</xsl:template>' for index in range(600))
+    source = parse_xml(f"<r>{'<a/>' * 500}</r>")
+    body = '<xsl:template match="a">ok</xsl:template>'
+    convert = Transform(_sheet(f"{body}{unused}"))
+    assert convert(source) == "ok" * 500
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)
+
+
+def test_unused_modes_do_not_enable_a_per_node_dispatch_cache(peak_bytes: PeakBytes) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+unused = "".join(f'<xsl:template match="a" mode="m{index}">bad</xsl:template>' for index in range(int(sys.argv[1])))
+source = parse_xml("<r>" + "<a/>" * 5000 + "</r>")
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    '<xsl:output method="text"/><xsl:template match="a">ok</xsl:template>'
+    f'{unused}</xsl:stylesheet>'
+))
+tracemalloc.start()
+assert convert(source) == "ok" * 5000
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ("32",)) < peak_bytes(script, ("0",)) * 1.25
 
 
 @pytest.mark.parametrize("pattern", ["*/*", "*[true()]/*"])

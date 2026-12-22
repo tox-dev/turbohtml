@@ -978,6 +978,7 @@ typedef struct th_schema {
     /* Position sets released by the matcher, grouped by the power of two they can hold. */
     struct posset_spare *posset_spares[sizeof(size_t) * CHAR_BIT];
     /* the xs:any particle that consumed each child of the complex element a validate() call matches */
+    int64_t xsd_steps;
     th_node **wild_claims;
     size_t wild_claim_cap;
     /* the resolved names of the children of the complex element a validate() call matches, by position */
@@ -1296,6 +1297,7 @@ static th_node *named_find(const named_vec *vec, const Py_UCS4 *name, Py_ssize_t
 
 /* The XSD cycle checks key per-definition state by index, so they need the slot, not only its node. */
 static Py_ssize_t named_find_index(const named_vec *vec, const Py_UCS4 *name, Py_ssize_t len) {
+    TH_WORK_STEPS_ADD(len);
     if (vec->slots == NULL) {
         for (Py_ssize_t index = 0; index < vec->len; index++) {
             if (u_eq_u(vec->items[index].name, vec->items[index].len, name, len)) {

@@ -374,24 +374,15 @@ static void memo_reset(patmemo *memo) {
 
 static RNG_NOINLINE void rng_routing_event(th_schema *schema, pattern *root);
 
-/* An event that stays within its free steps never reads the memo, so the memo is emptied only when it is needed.
-   `root` is the pattern the event derives. */
+/* An element or attribute with a name class that walks its names uses the memo before a derivative runs out of free
+   steps (see nc_walks). */
 static void memo_begin_event(th_schema *schema, pattern *root) {
     if (schema->memo_free - schema->memo_budget > RNG_ROUTE_STEPS) {
         rng_routing_event(schema, root);
     }
+    memo_reset(schema->memo);
     schema->memo_budget = schema->memo_free;
     rng_begin_work(schema);
-}
-
-/* Every derivative call takes one step off the budget, so only the first call past the free steps sees -1. The memo
-   still holds an earlier event's entries until then; nullability holds across events, the other entries do not. A list
-   token engages only the token memo, so the text that holds the list keeps its entries; each token empties the token
-   memo before it starts. */
-static void memo_engage(th_schema *schema) {
-    if (schema->memo_budget == -1) {
-        memo_reset(schema->memo);
-    }
 }
 
 /* Slots come from the low bits, which a multiply computes from the input's low bits alone. Arena addresses have
@@ -1064,6 +1055,7 @@ static int nc_contains(const nameclass *nc, const qname *name) {
     case NC_CHOICE:
         /* rng_build_nameclass builds a left-leaning chain as long as the name list, so walk that spine */
         for (; nc->type == NC_CHOICE; nc = nc->a) {
+            TH_WORK_STEP();
             if (nc_contains(nc->b, name)) {
                 return 1;
             }
@@ -1075,6 +1067,12 @@ static int nc_contains(const nameclass *nc, const qname *name) {
         }
         return !nc_contains(nc->b, name);
     }
+}
+
+/* A class that nc_contains answers by walking its names. An element or attribute pattern with one is memoized for the
+   event, so a class that many alternatives reach is walked once per start tag or attribute. */
+static RNG_FORCEINLINE int nc_walks(const nameclass *nc) {
+    return nc->type == NC_CHOICE || nc->type == NC_EXCEPT;
 }
 
 static int rng_datatype_id(th_schema *schema, th_node *node, int default_datatype) {
@@ -2072,7 +2070,6 @@ static RNG_NOINLINE pattern *rng_list_deriv(th_schema *schema, pattern *p, const
     }
     schema->memo = schema->event_memo;
     schema->event_work = text_work + (tokens > 0 ? work / tokens : 0);
-    /* Stopping at 0 lets the text's next step see -1 and empty the memo of an earlier event. */
     schema->memo_budget = budget < 0 ? budget : spent < budget ? budget - spent : 0;
     return rng_nullable(schema, derived) ? schema->p_empty : schema->p_notallowed;
 }
@@ -2145,7 +2142,10 @@ static RNG_FORCEINLINE pattern *rng_start_tag_open(th_schema *schema, pattern *p
         return schema->p_notallowed;
     }
     if (p->type == P_ELEMENT) {
-        return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        if (!nc_walks(p->nc)) {
+            return nc_contains(p->nc, name) ? pat_after(schema, p->p1, schema->p_empty) : schema->p_notallowed;
+        }
+        return rng_start_tag_open_memo(schema, p, name);
     }
     return rng_start_tag_open_walk(schema, p, name);
 }
@@ -2245,6 +2245,9 @@ static RNG_FORCEINLINE pattern *rng_att_deriv(th_schema *schema, pattern *p, con
                                               Py_ssize_t len) {
     if ((RNG_ATT_REJECTS >> p->type) & 1) {
         return schema->p_notallowed;
+    }
+    if (p->type == P_ATTRIBUTE && nc_walks(p->nc)) {
+        return rng_att_memo(schema, p, name, value, len);
     }
     return rng_att_walk(schema, p, name, value, len);
 }
@@ -2371,7 +2374,6 @@ static RNG_FORCEINLINE pattern *rng_start_tag_close_step(th_schema *schema, patt
 
 /* Nullability is no pattern, so the memo stores it as Empty or NotAllowed. */
 static RNG_NOINLINE int rng_nullable_memo(th_schema *schema, pattern *p) {
-    memo_engage(schema);
     pattern *found = memo_find(schema->memo, MEMO_NULLABLE, p, NULL, 0, NULL);
     if (found != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */
@@ -2383,7 +2385,6 @@ static RNG_NOINLINE int rng_nullable_memo(th_schema *schema, pattern *p) {
 }
 
 static RNG_NOINLINE pattern *rng_text_memo(th_schema *schema, pattern *p, const Py_UCS4 *value, Py_ssize_t len) {
-    memo_engage(schema);
     pattern *derived = memo_find(schema->memo, MEMO_TEXT, p, value, len, NULL);
     if (derived != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */
@@ -2395,7 +2396,6 @@ static RNG_NOINLINE pattern *rng_text_memo(th_schema *schema, pattern *p, const 
 }
 
 static RNG_NOINLINE pattern *rng_start_tag_open_memo(th_schema *schema, pattern *p, const qname *name) {
-    memo_engage(schema);
     pattern *derived = memo_find(schema->memo, MEMO_OPEN, p, NULL, 0, name->local);
     if (derived != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */
@@ -2408,7 +2408,6 @@ static RNG_NOINLINE pattern *rng_start_tag_open_memo(th_schema *schema, pattern 
 
 static RNG_NOINLINE pattern *rng_att_memo(th_schema *schema, pattern *p, const qname *name, const Py_UCS4 *value,
                                           Py_ssize_t len) {
-    memo_engage(schema);
     pattern *derived = memo_find(schema->memo, MEMO_ATT, p, value, len, name->local);
     if (derived != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */
@@ -2420,7 +2419,6 @@ static RNG_NOINLINE pattern *rng_att_memo(th_schema *schema, pattern *p, const q
 }
 
 static RNG_NOINLINE pattern *rng_start_tag_close_memo(th_schema *schema, pattern *p) {
-    memo_engage(schema);
     pattern *derived = memo_find(schema->memo, MEMO_CLOSE, p, NULL, 0, NULL);
     if (derived != NULL) {
         schema->memo_free = MEMO_FREE_STEPS; /* a memo hit is a revisit: keep the budget */

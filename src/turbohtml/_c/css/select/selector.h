@@ -210,11 +210,27 @@ typedef struct {
     sel_sibling_record last_walks[SEL_SIBLING_RECORDS];
 } sel_sibling_memo;
 
+/* The cascade's count of one 'of S' clause: map takes each element sibling it counted to its 1-based order in the
+   counting direction, and counts holds at that order twice the number of earlier siblings that match S without
+   :scope, plus one when the sibling itself does. */
 typedef struct {
+    th_node_map map;
+    uint32_t *counts;
+} sel_nth_counts;
+
+typedef struct sel_nth_memo {
     th_node *node;
     th_node *scope;
     const sel_simple *simple;
     int index;
+    sel_nth_counts *positions;
+    struct sel_nth_memo *slots;
+    size_t capacity;
+    size_t count;
+    size_t position_count;
+    uint64_t work_limit;
+    uint64_t work_spent;
+    int over;
 } sel_nth_memo;
 
 typedef struct {
@@ -358,13 +374,14 @@ typedef struct {
 
 typedef struct sel_deep_kept sel_deep_kept;
 
-typedef struct {
+typedef struct sel_deep_memo {
     sel_deep_key *keys; /* open addressing by key, NULL until the first store */
     size_t mask;        /* capacity - 1 */
     size_t count;       /* keys stored */
     sel_deep_key *last; /* the slot of the key looked up last, valid until the table grows */
     size_t bytes;       /* bytes of pages and page directories allocated */
     size_t limit;       /* the most bytes of pages and directories a caller sets */
+    struct sel_deep_memo *budget;
     int failed;         /* past the limit or out of memory: the matcher walks directly */
     int subject_scope;  /* the driver binds :scope to the element it tests, copied into kept when it is allocated */
     sel_deep_run *runs; /* open addressing by key and parent, NULL until a walk keeps a record */
@@ -437,10 +454,13 @@ static inline sel_compiled *sel_deep_enter(sel_compiled *compiled, sel_deep_quer
     return compiled->climbs != 0 && sel_climbs_deep(compiled) ? sel_deep_wrap(compiled, deep) : compiled;
 }
 
-static inline void sel_deep_leave(sel_deep_query *deep) {
+static inline int sel_deep_leave(sel_deep_query *deep) {
     if (deep->compiled.alts != NULL) {
+        const int over = deep->memo.over;
         sel_deep_memo_free(&deep->memo);
+        return over;
     }
+    return 0;
 }
 int sel_text_state(const Py_UCS4 *text, Py_ssize_t len);
 void sel_free_alts(sel_complex *alts, int count);

@@ -197,6 +197,8 @@ void xp_id_cache_clear(xp_id_cache *cache);
 /* The language each node a deep lang() climb passed inherits (eval.c). */
 typedef struct xp_lang_memo xp_lang_memo;
 void xp_lang_memo_free(xp_lang_memo *memo);
+typedef struct xp_name_memo xp_name_memo;
+void xp_name_memo_free(xp_name_memo *memo);
 
 /* Like xp_eval_object, but seeds the context item, position and size instead of the node with 1/1. context is a node,
    or an attribute or namespace node of one (context->attr, see xp_item). The XSLT engine reuses this so
@@ -213,7 +215,7 @@ void xp_lang_memo_free(xp_lang_memo *memo);
 int xp_eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *context, struct th_node *known_root,
                Py_ssize_t pos, Py_ssize_t size, const xp_bindings *vars, const xp_namespaces *namespaces,
                xp_extension_fn extension, void *extension_ctx, xp_lang_memo **langs, xp_id_cache *ids,
-               xp_caches **shared_caches, xp_result *out, const char **feature);
+               xp_caches **shared_caches, xp_result *out, const char **feature, xp_name_memo **names);
 
 /* xp_eval_at for an expression the caller only converts to a boolean, as the test of xsl:if and xsl:when is: a
    location path stops at the first node it selects rather than collecting them all, so a node-set in *out is empty
@@ -222,7 +224,7 @@ int xp_eval_condition_at(const xp_program *prog, struct th_tree *tree, const xp_
                          struct th_node *known_root, Py_ssize_t pos, Py_ssize_t size, const xp_bindings *vars,
                          const xp_namespaces *namespaces, xp_extension_fn extension, void *extension_ctx,
                          xp_lang_memo **langs, xp_id_cache *ids, xp_caches **shared_caches, xp_result *out,
-                         const char **feature);
+                         const char **feature, xp_name_memo **names);
 
 void xp_shared_caches_free(xp_caches *caches);
 

@@ -336,6 +336,11 @@ static Py_UCS4 *mini_style_attr_css(sbuf *out, const Py_UCS4 *value, Py_ssize_t 
     Py_ssize_t css_len;
     unsigned char *result = mini_css_bytes(value, len, 1, baseline, &css_len);
     *out_len = 0;
+    if (css_len < 0) { /* GCOVR_EXCL_BR_LINE: malformed token vectors cannot come from CSS input */
+        PyErr_SetString(PyExc_ValueError, "CSS raw span exceeds the input"); /* GCOVR_EXCL_LINE */
+        out->failed = 1;                                                     /* GCOVR_EXCL_LINE */
+        return NULL;                                                         /* GCOVR_EXCL_LINE */
+    }
     if (result == NULL && css_len != 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         out->failed = 1;                  /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;                      /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -910,6 +915,11 @@ static TH_NOINLINE int mini_emit_style_css(sbuf *out, th_tree *tree, th_node *no
     Py_ssize_t css_len;
     unsigned char *result = mini_css_bytes(src, total, 0, baseline, &css_len);
     PyMem_Free(src);
+    if (css_len < 0) { /* GCOVR_EXCL_BR_LINE: malformed token vectors cannot come from CSS input */
+        PyErr_SetString(PyExc_ValueError, "CSS raw span exceeds the input"); /* GCOVR_EXCL_LINE */
+        out->failed = 1;                                                     /* GCOVR_EXCL_LINE */
+        return 1;                                                            /* GCOVR_EXCL_LINE */
+    }
     if (result == NULL && css_len != 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         out->failed = 1;                  /* GCOVR_EXCL_LINE: allocation-failure path */
         return 1;                         /* GCOVR_EXCL_LINE */
@@ -926,10 +936,10 @@ static TH_NOINLINE int mini_emit_style_css(sbuf *out, th_tree *tree, th_node *no
     return 1;
 }
 
-/* Whether the minified bytes reparse in quirks mode: the source tree was parsed in
+/* Whether the serialized bytes reparse in quirks mode: the source tree was parsed in
    it (ser_put_html_doctype keeps it so), or a document's doctype is quirky or missing.
    An API-built tree defaults to no-quirks, but its doctype decides the reparse. */
-static int mini_reparses_quirks(th_tree *tree, th_node *root) {
+int ser_reparses_quirks(th_tree *tree, th_node *root) {
     if (th_tree_quirks(tree)) {
         return 1;
     }
@@ -1046,7 +1056,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
     int formatting = 0;
     int last_was_space =
         0; /* whether the last byte emitted is a folded space, so a space across a stripped comment is dropped */
-    int quirks = mini_reparses_quirks(tree, root);
+    int quirks = ser_reparses_quirks(tree, root);
     /* The parser reads everything after a <plaintext> start tag as its text, so a
        parsed plaintext element ends the document: its end tag, and every ancestor's
        after it, would reparse as literal text. EOF closes them all instead. */
@@ -1109,7 +1119,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 }
                 break;
             }
-            if (node->first_child != NULL) {
+            if (node->first_child != NULL && !(node->option_copy && ser_option_refused(out, tree, node))) {
                 if (mini_is_preserve_atom(tree, node)) {
                     preserve++;
                 }
@@ -1148,7 +1158,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
         case TH_NODE_COMMENT:
             if (!opts->strip_comments) {
                 sbuf_puts(out, "<!--");
-                sbuf_put_comment(out, node->text, node->text_len);
+                sbuf_put_comment(out, node);
                 sbuf_puts(out, "-->");
                 last_was_space = 0;
             }
@@ -1159,7 +1169,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             break;
         case TH_NODE_PI:
             last_was_space = 0;
-            sbuf_put_html_pi(out, node->text, node->text_len);
+            sbuf_put_html_pi(out, node);
             break;
         case TH_NODE_CONTENT:
         case TH_NODE_DOCUMENT:

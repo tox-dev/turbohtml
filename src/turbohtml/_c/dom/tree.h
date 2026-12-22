@@ -150,6 +150,7 @@ struct th_node {
     uint8_t c14n_default_ns : 2;
     /* On the sanitizer's private copy, an escaped wrapper whose contents need no further policy checks. */
     uint8_t deferred_escape : 1;
+    uint8_t option_copy : 1;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
        slots, values included, rather than copy them. Shared values are never overwritten, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */
@@ -167,6 +168,8 @@ struct th_node {
     uint8_t xml_name_class : 2;
     uint8_t path_types_valid : 1;
     uint8_t path_children_valid : 1;
+    /* Lookups by name that scanned this element's attributes instead of building their index (node_attr_find_wide). */
+    uint8_t attr_scans : 2;
     /* The origin seq for shared attribute values or an attribute-less parser clone, so checks can identify copies of
        one authored element. th_node_values_seq reads it only for shared attribute values. */
     uint32_t values_seq;
@@ -760,6 +763,7 @@ th_node *th_tree_document(th_tree *tree);
    cached compiled selector whose attribute atoms were resolved against the tree. */
 uint32_t th_tree_attr_generation(const th_tree *tree);
 uint64_t th_tree_attr_version(const th_tree *tree);
+uint64_t th_tree_data_version(const th_tree *tree);
 /* Moves on every write or delete of an id attribute and on edits that can add, drop or reorder
    elements with ids, so a cache of the tree's elements by id holds while it stands. */
 uint64_t th_tree_id_version(const th_tree *tree);
@@ -1064,6 +1068,12 @@ void th_clone_seen_free(struct th_clone_seen *seen);
  * the table cannot grow. */
 int th_clone_seen_add(struct th_clone_seen **seen_slot, uint32_t values_seq);
 
+/* The elements an output's comment checks have walked, owned by the output that allocated it (serialize/internal.h). */
+struct th_text_only_seen;
+
+/* Free a walked-elements memo; NULL is a no-op. */
+void th_text_only_seen_free(struct th_text_only_seen *seen);
+
 /* The namespace declarations in scope where a subtree is cut out of an XML tree (serialize/internal.h). */
 typedef struct th_xml_ns_scope th_xml_ns_scope;
 
@@ -1139,8 +1149,10 @@ typedef struct {
     int depth;
     th_xml_xlink_walk xlink;
     th_xml_ns_spend xml_ns;
-    Py_ssize_t clone_credit;          /* sbuf clone_credit of the next chunk: what the earlier chunks funded and kept */
+    Py_ssize_t clone_credit; /* sbuf clone_credit of the next chunk: what the earlier chunks funded and kept */
+    Py_ssize_t clone_copied;
     struct th_clone_seen *clone_seen; /* the value sets the earlier chunks wrote a clone of */
+    struct th_text_only_seen *text_only_seen; /* the elements the earlier chunks' comment checks walked */
     th_xml_unwrap unwrap;
     th_pretty_runs pretty_runs;
 } th_ser_cursor;

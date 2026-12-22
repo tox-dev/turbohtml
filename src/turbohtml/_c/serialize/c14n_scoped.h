@@ -78,6 +78,10 @@ struct c14n_ns {
     Py_ssize_t copied; /* code points of declarations written on an element that does not carry them */
 };
 
+static Py_ssize_t c14n_ns_copied(const c14n_ns *scope) {
+    return scope->copied;
+}
+
 static int c14n_ns_name_cmp(const char *left, Py_ssize_t left_len, const char *right, Py_ssize_t right_len) {
     Py_ssize_t common = left_len < right_len ? left_len : right_len;
     int order = memcmp(left, right, (size_t)common);
@@ -517,7 +521,12 @@ static int c14n_ns_put_decl(sbuf *out, c14n_ns *scope, const th_node *node, Py_s
     c14n_put_attr(out, decl->uri, decl->uri_len);
     sbuf_putc(out, '"');
     if (copy) {
+        if (!c14n_ns_copy_funded_at(out, scope->copied, out->len - start, start)) {
+            return -1;
+        }
         scope->copied += out->len - start; /* what was written: escaping can lengthen the URI */
+        out->clone_credit -= 2 * (out->len - start);
+        out->namespace_copied += out->len - start;
     }
     return 0;
 }
@@ -587,8 +596,8 @@ static th_node *c14n_scoped_step(sbuf *out, th_tree *tree, th_node *node, const 
             out->failed = 1;
             return NULL;
         }
-        c14n_open_tag_as(out, tree, node, is_apex, c14n_parent_ns(node, is_apex, left_out), opts, xlink_binding, scope,
-                         count);
+        c14n_open_tag_as(out, tree, node, apex, is_apex, c14n_parent_ns(node, is_apex, left_out), opts, xlink_binding,
+                         scope, count);
         if (out->failed) {
             return NULL;
         }

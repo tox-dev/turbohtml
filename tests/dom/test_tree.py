@@ -889,6 +889,7 @@ def test_template_column_group_keeps_whitespace_after_ignored_characters() -> No
         pytest.param("<table>\x00 ", "<table> </table>", id="nul-then-space"),
         pytest.param("<table> \x00 ", "<table>  </table>", id="space-nul-space"),
         pytest.param("<table> \x00", "<table> </table>", id="space-then-nul"),
+        pytest.param("<table>\x00", "<table></table>", id="nul-only"),
         # control: a real non-whitespace char still foster-parents the run out of the table
         pytest.param("<table>x\x00 ", "x <table></table>", id="nonspace-fosters"),
     ],
@@ -932,6 +933,21 @@ def test_fostered_whitespace_reopens_active_formatting(text: str, expected: str)
     assert parse_fragment(f"<table><ul><h1><b>x</h1>{text}").inner_html == (
         f"<ul><h1><b>x</b></h1>{expected}</ul><table></table>"
     )
+
+
+@pytest.mark.parametrize(
+    "text", [pytest.param(" ", id="ascii"), pytest.param("Ω", id="wide"), pytest.param("𝄞", id="astral")]
+)
+def test_text_reopens_formatting_before_cdata(text: str) -> None:
+    fragment = parse_fragment(f'<math><mi><span><b>A</span>{text}<![CDATA[><a title="]]>">m</a>')
+    assert fragment.inner_html == (
+        f'<math><mi><span><b>A</b></span><b>{text}<!--[CDATA[--><a title="]]&gt;">m</a></b></mi></math>'
+    )
+
+
+def test_nulls_do_not_reopen_formatting_before_cdata() -> None:
+    fragment = parse_fragment("<math><mi><span><b>A</span>\0\0<![CDATA[hello]]>")
+    assert fragment.inner_html == "<math><mi><span><b>A</b></span><b>hello</b></mi></math>"
 
 
 @pytest.mark.parametrize(
@@ -2871,6 +2887,25 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param("doc.to_markdown()", id="markdown"),
+        pytest.param(
+            "[(b.attrs.get('style'), b.attrs.get('class'), b.attrs.get('id')) for b in bs]", id="three-lookups"
+        ),
+    ],
+)
+def test_reading_wide_elements_builds_no_attribute_index(peak_bytes: PeakBytes, read: str) -> None:
+    script = (
+        "import sys, tracemalloc\nfrom turbohtml import parse\n"
+        "names = ' '.join(f'a{i}' for i in range(int(sys.argv[1])))\n"
+        "doc = parse(f'<b {names}>x</b>' * 2000)\nbs = doc.select('b')\n"
+        f"tracemalloc.start()\n{read}\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ("32",)) < 2 * peak_bytes(script, ("31",))
 
 
 @pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])

@@ -886,6 +886,7 @@ int th_node_set_data(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize
     if (replace_char_data(tree, node, data, len) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    tree->data_version++;
     if (tree->live_ranges != NULL) {
         th_live_replace_data(tree, node, 0, old_len, len);
     }
@@ -898,6 +899,7 @@ int th_node_delete_data(th_tree *tree, th_node *node, Py_ssize_t from, Py_ssize_
     if (delete_char_data(tree, node, from, to) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    tree->data_version++;
     th_live_replace_data(tree, node, from, to - from, 0);
     return 0;
 }
@@ -912,10 +914,15 @@ Py_ssize_t th_node_attr_find_atom(th_tree *tree, th_node *node, uint32_t atom) {
     return node_attr_find_exact_indexed(tree, node, atom);
 }
 
-/* th_node_attr_find on an element with ATTR_INDEX_MIN or more attributes: node_attr_find_large, or -2 with no error set
-   when the index could not be allocated, so the reader falls back to scanning. */
+/* th_node_attr_find on an element with ATTR_INDEX_MIN or more attributes: defer the index until the fourth read or
+   the first write, as the index block is several times the attribute array and a pass that reads a few attributes of
+   every element would keep one per element. Return -2 for a scan before that or when allocation fails. */
 ATTR_INDEX_FN Py_ssize_t node_attr_find_wide(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len,
                                              uint32_t atom) {
+    if (node->attr_scans < 3 && !(node->attr_capacity_shift & TH_ATTR_INDEXED)) {
+        node->attr_scans++;
+        return -2;
+    }
     const Py_ssize_t found = node_attr_find_large(tree, node, name, name_len, atom);
     if (found < -1) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         /* GCOVR_EXCL_START: allocation-failure path */
@@ -2239,6 +2246,7 @@ static th_node *copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node
     node->atom = src_node->atom;
     node->ns = src_node->ns;
     node->tag_flags = src_node->tag_flags;
+    node->option_copy = src_node->option_copy;
     node->text = (Py_UCS4 *)th_empty_text;
     if (src_node->text_len > 0) {
         const Py_UCS4 *text = need_text(src, src_node);

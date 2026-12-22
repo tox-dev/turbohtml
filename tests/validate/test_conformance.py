@@ -7,6 +7,7 @@ from enum import Enum, auto
 from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
+from timeit import repeat
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
 import pytest
@@ -397,6 +398,12 @@ def test_conformance_missing_lang(markup: str, *, flagged: bool) -> None:
     assert ("missing-lang" in codes(markup)) is flagged
 
 
+def test_conformance_title_with_a_non_text_child_is_empty() -> None:
+    document = parse('<html lang="en"><title></title></html>')
+    document.select("title")[0].append(Element("span"))
+    assert [message.code for message in check(document).messages] == ["missing-title"]
+
+
 def test_conformance_document_without_html_reports_only_missing_title() -> None:
     document = parse("<title>x</title>")
     html = document.find("html")
@@ -521,6 +528,11 @@ def test_conformance_nested_section_headings_without_heading(depth: int) -> None
     ("inner", "expected"),
     [
         pytest.param(
+            "<section><article><!--text--><svg><title>Title</title></svg></article></section>",
+            ["section-no-heading", "section-no-heading"],
+            id="foreign-title-and-comment",
+        ),
+        pytest.param(
             '<section id="x"><article id="x"></article></section><section><h2>Title</h2></section>',
             ["section-no-heading", "section-no-heading", "duplicate-id"],
             id="sibling-boundary-and-preorder",
@@ -545,3 +557,32 @@ def test_conformance_section_subtree_excludes_outer_heading() -> None:
     root: Final[Element | None] = parse("<section><article></article></section><h2>Outside</h2>").find("section")
     assert isinstance(root, Element)
     assert [message.code for message in check(root).messages] == ["section-no-heading", "section-no-heading"]
+
+
+@pytest.mark.parametrize(
+    "content", [pytest.param(" ", id="empty"), pytest.param("word", id="text"), pytest.param("<img alt=x>", id="image")]
+)
+def test_nested_headings_share_content_scan(content: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda n: partial(check, parse(f"{'<section><h1><b>' * n}{'<p> ' * n}{content}")), (32, 128)
+    )
+
+
+def test_nested_heading_cost_is_independent_of_text_position() -> None:
+    def fastest(text: str) -> float:
+        document = parse(body(f"{'<h1><b>' * 240}{text}"))
+        assert check(document).messages == ()
+        return min(repeat(partial(check, document), repeat=3, number=2))
+
+    paragraphs = "<p> " * 4000
+    assert fastest(f"{paragraphs}text") < 10 * fastest(f"text{paragraphs}")
+
+
+def test_nested_heading_with_content_outside_inner_heading() -> None:
+    assert codes(body("<h1>title<b><h2> </h2></b></h1>")) == ["empty-heading"]
+
+
+def test_heading_scans_stop_before_unrelated_siblings(work_steps: WorkSteps) -> None:
+    document = parse(body(f"<section><h2>Title</h2>{'<p>Text</p>' * 1000}</section>"))
+    assert check(document).messages == ()
+    assert 0 < work_steps(partial(check, document)) < 100

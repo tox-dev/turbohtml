@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
     from types import ModuleType, SimpleNamespace
 
+    from traced_bytes import PeakBytes
     from work_steps import WorkSteps
 
 
@@ -850,8 +851,7 @@ def test_step_from_many_contexts_holds_each_node_once(depth: int, expression: st
 
 @pytest.mark.parametrize("axis", ["following", "preceding"])
 def test_step_from_unordered_contexts_holds_each_node_once(axis: str) -> None:
-    # an extension function hands the contexts over in reverse, so no walk passes the next one and each context gets a
-    # walk of its own; the nodes a walk repeats are dropped as it ends instead of held until the sort (8 MB here)
+    # Keeping each reversed context's overlapping axis until the final sort would take 8 MB here.
     tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
     document: Final[Document] = parse(f"<div>{'<b></b>' * 1000}</div>")
     tracing.start()
@@ -864,6 +864,48 @@ def test_step_from_unordered_contexts_holds_each_node_once(axis: str) -> None:
         tracing.stop()
     assert len(found) == 999
     assert peak < 1_000_000, f"{axis} peaked at {peak} bytes"
+
+
+def test_repeated_extension_parents_share_one_child_walk() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse(f"<ul>{'<li>x' * 500}</ul>")
+    parent = one(document, "//ul")
+    tracing.start()
+    try:
+        found = document.xpath("lists()/li", extensions={(None, "lists"): lambda _: [parent] * 500})
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found == document.select("li")
+    assert peak < 1_000_000
+
+
+def test_path_deduplicates_extension_results_before_running_predicates() -> None:
+    document = parse("<ul><li>a<li>b</ul>")
+    parent = document.select_one("ul")
+    assert parent is not None
+    visits: list[Element] = []
+
+    def visit(context: SimpleNamespace) -> bool:
+        visits.append(context.context_node)
+        return True
+
+    extensions: XPathExtensions = {(None, "lists"): lambda _: [parent, parent], (None, "visit"): visit}
+    assert document.xpath("lists()/li[visit()]", extensions=extensions) == visits == document.select("li")
+
+
+@pytest.mark.parametrize(("axis", "tag"), [("preceding", "a"), ("following", "c")])
+def test_axis_on_contexts_in_separate_trees(axis: str, tag: str) -> None:
+    document = parse_xml("<r><a/><b/><c/><top><a/><b/><c/></top></r>")
+    detached = one(document, "//top")
+    detached.extract()
+    result = document.xpath(f"(//b | $other/b)/{axis}::*", other=detached)
+    assert set(node_list(result)) == {one(document, f"//{tag}"), one(detached, tag)}
+
+
+def test_xpath_attribute_snapshots_survive_further_steps() -> None:
+    document = parse_xml("<r id='x'><child/></r>")
+    assert document.xpath("//@id[matches(., 'x')]/../child") == [one(document, "//child")]
 
 
 def test_error_in_a_predicate_of_a_shared_document_step_propagates() -> None:
@@ -1857,6 +1899,33 @@ def test_xml_name_test_climbs_scale_linearly(work_steps: WorkSteps) -> None:
 def _deep_default_namespace(depth: int) -> Callable[[], object]:
     document = parse_xml(f'<r xmlns="urn:a">{"<x>" * depth}{"</x>" * depth}</r>')
     return partial(document.xpath, "//a:x", namespaces={"a": "urn:a"})
+
+
+def test_long_xml_name_test_resolves_once(work_steps: WorkSteps) -> None:
+    document = parse_xml(f'<r xmlns:z="z">{"<a/>" * 500}</r>')
+    long_expression = f"count(//*[../*[{'m' * 8_000}]])"
+    short_expression = "count(//*[../*[missing]])"
+    assert document.xpath(short_expression) == 0
+    assert document.xpath(long_expression) == 0
+    work_steps.assert_within(
+        partial(document.xpath, long_expression),
+        partial(document.xpath, short_expression),
+        factor=5,
+    )
+
+
+def test_long_name_test_resolves_again_after_a_callback_detaches_a_node() -> None:
+    name = "m" * 70
+    document = parse_xml(f"<r><a><{name}/></a><a><{name}/></a><a><{name}/></a><b/><b/><b/></r>")
+    spare = node_list(document.xpath("//b"))
+
+    def detach(_context: SimpleNamespace) -> bool:
+        element = spare.pop()
+        assert isinstance(element, Element)
+        element.extract()
+        return True
+
+    assert document.xpath(f"count(//a[detach() and {name}])", extensions={(None, "detach"): detach}) == 3
 
 
 def test_xml_name_test_resolves_many_prefixes() -> None:
@@ -4963,6 +5032,59 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_nested_parent_predicates_reuse_verdicts() -> None:
+    expression = f"//p{'[../p' * 8}[@x]{']' * 8}"
+    assert parse("<p>" * 20).xpath(expression) == []
+
+
+def test_nested_parent_predicates_keep_verdicts_past_table_growth() -> None:
+    expression = f"//p{'[../p' * 4}[@x]{']' * 4}"
+    assert parse("<p>" * 200).xpath(expression) == []
+
+
+def test_nested_parent_predicates_reuse_document_string_verdicts() -> None:
+    document = parse("<p>" * 1200 + "x" * 100_000)
+    assert document.xpath("//p[../p[../p[string-length(/) = 1]]]") == []
+
+
+def test_attribute_predicate_verdicts_keep_distinct_ordinals() -> None:
+    root = Element("r", {f"p{index}": "target" if index == 1024 else "other" for index in range(1025)})
+    assert root.xpath("@*[ancestor-or-self::node()[. = 'target']]") == ["target"]
+
+
+def test_predicate_verdicts_keep_distinct_expressions() -> None:
+    root = parse_xml('<r><a x="yes"/></r>')
+    assert root.xpath(f"//r[//a[@x][@z{' or false()' * 510}]]") == []
+
+
+def test_nested_predicates_beside_a_python_call_skip_verdicts() -> None:
+    # a Python call can move nodes mid-evaluation, so a kept verdict could describe a node that has since moved
+    document = parse("<p>a</p><p x>b</p>")
+    assert [element.text for element in document.xpath("//p[../p[@x] and re:test(., 'a')]")] == ["a"]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("//div[a[@x]]", id="nested-child"),
+        pytest.param("//div[@x]", id="top-level"),
+    ],
+)
+def test_predicates_that_meet_each_node_once_keep_no_verdicts(expression: str, peak_bytes: PeakBytes) -> None:
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse\n"
+        "document = parse(('<div>' + '<a></a>' * 10 + '</div>') * 4000)\n"
+        "tracemalloc.start()\ndocument.xpath(sys.argv[1])\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (expression,)) < 64 * 4000
+
+
+def test_nested_positional_predicates_reach_operation_limit() -> None:
+    expression = f"//p{'[../p' * 8}[position()=0]{']' * 8}"
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        parse("<p>" * 20).xpath(expression)
 
 
 def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:

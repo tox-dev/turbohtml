@@ -191,6 +191,11 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
     css_token_vec_free(&tokens);
     cbuf_free(&pool);
     css_free(owned_view);
+    if (oom == CSS_INVALID_SPAN) { /* GCOVR_EXCL_BR_LINE: malformed token vectors cannot come from CSS input */
+        cbuf_free(&out);           /* GCOVR_EXCL_LINE */
+        *out_len = -1;             /* GCOVR_EXCL_LINE */
+        return NULL;               /* GCOVR_EXCL_LINE */
+    }
     if (oom) {           /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         cbuf_free(&out); /* GCOVR_EXCL_LINE: allocation-failure path */
         *out_len = 1;    /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
@@ -477,6 +482,10 @@ static PyObject *css_minify_entry(PyObject *args, int inline_mode) {
     }
     Py_ssize_t out_len = 0;
     css_char *data = th_minify_css_bytes((const css_char *)utf8, length, inline_mode, baseline, &out_len);
+    if (out_len < 0) { /* GCOVR_EXCL_BR_LINE: malformed token vectors cannot come from CSS input */
+        PyErr_SetString(PyExc_ValueError, "CSS raw span exceeds the input"); /* GCOVR_EXCL_LINE */
+        return NULL;                                                         /* GCOVR_EXCL_LINE */
+    }
     if (data == NULL && out_len != 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return PyErr_NoMemory();        /* GCOVR_EXCL_LINE */
     }

@@ -5,7 +5,20 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import CData, Comment, Document, Element, Html, Indent, Minify, ShadowRoot, Text, parse, parse_fragment
+from turbohtml import (
+    CData,
+    Comment,
+    Document,
+    Element,
+    Html,
+    Indent,
+    Minify,
+    ShadowRoot,
+    Text,
+    parse,
+    parse_fragment,
+    parse_xml,
+)
 from turbohtml.clean import CSSMinify, JSMinify, linkify, minify
 
 if TYPE_CHECKING:
@@ -254,3 +267,56 @@ def test_sibling_styles_share_the_ancestor_walk(work_steps: WorkSteps) -> None:
 
     assert build(3)().count("<style>a<b</style>") == 3
     work_steps.assert_linear(build, (60, 240))
+
+
+@pytest.mark.parametrize(
+    "tag", ["title", "style", "textarea", "script", "noscript", "noembed", "iframe", "xmp", "noframes"]
+)
+@pytest.mark.parametrize("child", [pytest.param("<!--{}-->", id="comment"), pytest.param("<?pi {}?>", id="pi")])
+@pytest.mark.parametrize("wrapper", [pytest.param("{}", id="direct"), pytest.param("<span>{}</span>", id="nested")])
+def test_xml_comment_cannot_close_html_text_parent(tag: str, child: str, wrapper: str) -> None:
+    content = child.format(f"</{tag}><b>comment</b>")
+    document = parse_xml(f"<html><head><{tag}>Chapter{wrapper.format(content)}</{tag}></head><body/></html>")
+    assert not parse(document.serialize(), scripting=True).select("b")
+    assert not parse(document.to_source(), scripting=True).select("b")
+    assert not parse(document.serialize(Html(layout=Minify(strip_comments=False))), scripting=True).select("b")
+
+
+@pytest.mark.parametrize("tag", [pytest.param("custom-tag", id="long"), pytest.param("Ŵitle", id="non-ascii")])
+def test_xml_comment_in_ordinary_element_keeps_end_tag_text(tag: str) -> None:
+    page = f"<{tag}><!--</{tag}>--></{tag}>"
+    assert parse_xml(page).serialize() == page
+
+
+def test_standalone_comment_serializes_without_a_text_parent() -> None:
+    assert Comment("</title>").serialize() == "<!--</title>-->"
+
+
+def test_svg_title_preserves_comments() -> None:
+    page = "<svg><title><!--</title>--></title></svg>"
+    assert parse_fragment(page).inner_html == page
+
+
+def test_xml_comments_escape_only_inside_text_parent() -> None:
+    inner = "<!--</title><b>in</b>-->"
+    page = f"<r><a><!--</title>--><title>C<span>{inner}{inner}</span></title><!--</title>--></a></r>"
+    output = parse_xml(page).serialize()
+    assert output.count("<!--</title>-->") == 2
+    assert not parse(output).select("b")
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(Document.serialize, id="serialize"),
+        pytest.param(Document.to_source, id="to_source"),
+        pytest.param(lambda document: document.serialize(Html(layout=Minify(strip_comments=False))), id="minify"),
+        pytest.param(lambda document: "".join(document.serialize_iter()), id="serialize_iter"),
+    ],
+)
+def test_xml_comments_in_deep_tree_steps_grow_linearly(write: Callable[[Document], str], work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], str]:
+        document = parse_xml(f"{'<a><!--</x-->' * depth}{'</a>' * depth}")
+        return lambda: write(document)
+
+    work_steps.assert_linear(build, (1000, 4000))

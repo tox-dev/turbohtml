@@ -1197,7 +1197,18 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
     for (int alt = 0; alt < count; alt++) {
         const sel_complex *complex = &alts[alt];
         int walked_from = 0; /* the compounds left of this one are tested along a walk */
+        /* The deep matcher reuses subtree results for a :has() argument made only of descendant and child steps; with
+           a sibling step anywhere in the argument its work grows exponentially with the number of steps. */
+        int descends = relative;
         for (int index = 0; index < complex->count; index++) {
+            descends = descends &&
+                       (complex->compounds[index].combinator == ' ' || complex->compounds[index].combinator == '>');
+        }
+        for (int index = 0; index < complex->count; index++) {
+            if (descends && index > 0 &&
+                (complex->compounds[0].combinator == ' ' || complex->compounds[index].combinator == ' ')) {
+                return 2;
+            }
             if (!relative && complex->compounds[index].combinator == '~' && sel_alts_write_scope(complex, 1)) {
                 return 2;
             }
@@ -1215,6 +1226,9 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
                     simple_climbs = 1;
                 } else if (simple->kind == ':' && simple->sub != NULL) {
                     simple_climbs = sel_alts_climb(simple->sub, simple->sub_count, simple->pseudo == PSEUDO_HAS);
+                }
+                if (descends && simple_climbs > 0) {
+                    return 2;
                 }
                 if (simple_climbs > 1 || (simple_climbs == 1 && index < walked_from)) {
                     return 2;
@@ -2160,6 +2174,11 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     for (th_node *sibling = from_end ? node->next_sibling : node->prev_sibling; sibling != NULL;
          sibling = from_end ? sibling->next_sibling : sibling->prev_sibling) {
         TH_WORK_STEP();
+        if (ctx->nth_memo != NULL && ctx->nth_memo->work_limit != 0 &&
+            ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+            ctx->nth_memo->over = 1;                                    /* GCOVR_EXCL_LINE: work allowance */
+            return 0;                                                   /* GCOVR_EXCL_LINE: work allowance */
+        }
         if (sibling->type == TH_NODE_ELEMENT && sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx)) {
             index++;
         }
@@ -2167,14 +2186,181 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     return index;
 }
 
+static sel_nth_memo *sel_nth_slot(sel_nth_memo *table, const sel_simple *simple) {
+    if (table->slots == NULL || table->count * 4 >= table->capacity * 3) {
+        size_t capacity = table->slots == NULL ? 64 : table->capacity * 2;
+        sel_nth_memo *slots = PyMem_Calloc(capacity, sizeof(sel_nth_memo));
+        if (slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return NULL;     /* GCOVR_EXCL_LINE: retain the table's work allowance */
+        }
+        for (size_t index = 0; index < table->capacity && table->slots != NULL; index++) {
+            sel_nth_memo *old = &table->slots[index];
+            if (old->simple != NULL) {
+                size_t at = ((uintptr_t)old->simple >> 4) & (capacity - 1);
+                while (slots[at].simple != NULL) {
+                    at = (at + 1) & (capacity - 1);
+                }
+                slots[at] = *old;
+            }
+        }
+        PyMem_Free(table->slots);
+        table->slots = slots;
+        table->capacity = capacity;
+    }
+    size_t at = ((uintptr_t)simple >> 4) & (table->capacity - 1);
+    while (table->slots[at].simple != NULL && table->slots[at].simple != simple) {
+        at = (at + 1) & (table->capacity - 1);
+    }
+    if (table->slots[at].simple == NULL) {
+        table->slots[at].simple = simple;
+        table->count++;
+    }
+    return &table->slots[at];
+}
+
+#define SEL_NTH_POSITION_LIMIT ((size_t)4 << 20)
+
+/* Whether each :scope in alts is an alternative of its own, or of a lone :is() or :where() that is one, so an element
+   other than the scope element matches alts exactly when the alternatives without :scope match it, and the scope
+   element always does. */
+static int sel_alts_scope_alone(const sel_complex *alts, int count) {
+    for (int alt = 0; alt < count; alt++) {
+        if (!sel_alts_write_scope(&alts[alt], 1)) {
+            continue;
+        }
+        if (alts[alt].count != 1 || alts[alt].compounds[0].count != 1) {
+            return 0;
+        }
+        const sel_simple *simple = &alts[alt].compounds[0].simples[0];
+        if (simple->pseudo != PSEUDO_SCOPE && ((simple->pseudo != PSEUDO_IS && simple->pseudo != PSEUDO_WHERE) ||
+                                               !sel_alts_scope_alone(simple->sub, simple->sub_count))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Whether node matches the alternatives of alts that sel_alts_scope_alone keeps apart from :scope. */
+static int sel_matches_scope_free(th_node *node, const sel_complex *alts, int count, const sel_ctx *ctx) {
+    for (int alt = 0; alt < count; alt++) {
+        if (!sel_alts_write_scope(&alts[alt], 1)) {
+            if (sel_matches_alts(node, &alts[alt], 1, ctx)) {
+                return 1;
+            }
+            continue;
+        }
+        const sel_simple *simple = &alts[alt].compounds[0].simples[0];
+        if (simple->sub != NULL && sel_matches_scope_free(node, simple->sub, simple->sub_count, ctx)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Add the element siblings of node, in the counting direction, to positions after the ones it holds, and return the
+   order node takes, or 0 when they would pass SEL_NTH_POSITION_LIMIT, allocation fails or the work allowance runs
+   out. Matching S can reach another clause, whose slot may move the table, so the caller's slot is not used here. */
+static Py_ssize_t sel_nth_count_siblings(th_node *node, int from_end, const sel_simple *simple, const sel_ctx *ctx,
+                                         sel_nth_counts *positions) {
+    sel_nth_memo *table = ctx->nth_memo;
+    th_node *first = node;
+    while (from_end ? first->next_sibling != NULL : first->prev_sibling != NULL) {
+        first = from_end ? first->next_sibling : first->prev_sibling;
+    }
+    size_t elements = 0;
+    for (th_node *sibling = first; sibling != NULL;
+         sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        elements += sibling->type == TH_NODE_ELEMENT;
+    }
+    if (elements > SEL_NTH_POSITION_LIMIT - table->position_count) { /* GCOVR_EXCL_BR_LINE: >4m positions */
+        return 0;                                                    /* GCOVR_EXCL_LINE: >4m positions */
+    }
+    Py_ssize_t order = (Py_ssize_t)positions->map.count;
+    if (th_node_map_reserve(&positions->map, positions->map.count + elements) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+        return 0;                                                                    /* GCOVR_EXCL_LINE: OOM */
+    }
+    uint32_t *counts = PyMem_Realloc(positions->counts, (positions->map.count + elements + 1) * sizeof(uint32_t));
+    if (counts == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;         /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    counts[0] = 1; /* order 0 is an unmapped scope, which then adds nothing to a position */
+    positions->counts = counts;
+    table->position_count += elements;
+    uint32_t before = 0;
+    for (th_node *sibling = first; sibling != NULL;
+         sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        TH_WORK_STEP();
+        if (table->work_limit != 0 && table->work_spent++ >= table->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+            table->over = 1;                                                      /* GCOVR_EXCL_LINE: >67m steps */
+            return 0;                                                             /* GCOVR_EXCL_LINE: >67m steps */
+        }
+        if (sibling->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        const uint32_t matched = sibling == ctx->scope
+                                     ? (uint32_t)sel_matches_scope_free(sibling, simple->sub, simple->sub_count, ctx)
+                                     : (uint32_t)sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx);
+        counts[++order] = before << 1 | matched;
+        before += matched;
+        (void)th_node_map_insert(&positions->map, sibling, order);
+    }
+    return th_node_map_find(&positions->map, node);
+}
+
+/* The position of node, which matches S, from the clause's counts: one plus the earlier siblings that match S without
+   :scope, plus the scope element when it is an earlier sibling that only :scope matches. Where S writes :scope alone
+   (sel_alts_scope_alone) that is S under any scope, so one count of a sibling list serves every element the cascade
+   binds the scope to. */
+static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simple, const sel_ctx *ctx) {
+    const int scoped = sel_alts_write_scope(simple->sub, simple->sub_count);
+    if (scoped && !sel_alts_scope_alone(simple->sub, simple->sub_count)) {
+        return 0;
+    }
+    sel_nth_memo *slot = sel_nth_slot(ctx->nth_memo, simple);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;       /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    if (slot->positions == NULL) {
+        slot->positions = PyMem_Calloc(1, sizeof(sel_nth_counts));
+        if (slot->positions == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return 0;                  /* GCOVR_EXCL_LINE: allocation failure */
+        }
+    }
+    sel_nth_counts *positions = slot->positions;
+    Py_ssize_t order = th_node_map_find(&positions->map, node);
+    if (order == 0) {
+        order = sel_nth_count_siblings(node, from_end, simple, ctx, positions);
+        if (order == 0) { /* GCOVR_EXCL_BR_LINE: >4m positions, work allowance or allocation failure */
+            return 0;     /* GCOVR_EXCL_LINE: >4m positions, work allowance or allocation failure */
+        }
+    }
+    int position = (int)(positions->counts[order] >> 1) + 1;
+    const th_node *scope = ctx->scope;
+    if (scoped && scope != node && scope->parent == node->parent) {
+        const Py_ssize_t scope_order = th_node_map_find(&positions->map, scope);
+        position += scope_order < order && (positions->counts[scope_order] & 1) == 0;
+    }
+    return position;
+}
+
 /* Recounting sibling positions makes wide-tree traversal quadratic. */
 static int sel_nth_index(th_node *node, int direction, int of_type, const sel_simple *simple, const sel_ctx *ctx) {
     if (simple->sub != NULL && !sel_matches_alts(node, simple->sub, simple->sub_count, ctx)) {
         return 0;
     }
-    if (ctx->nth_memo != NULL) {
-        sel_nth_memo *previous = ctx->nth_memo;
-        if (previous->simple == simple && (simple->sub == NULL || previous->scope == ctx->scope) &&
+    sel_nth_memo *previous =
+        ctx->nth_memo != NULL && ctx->nth_memo->capacity != 0 ? sel_nth_slot(ctx->nth_memo, simple) : ctx->nth_memo;
+    if (simple->sub != NULL && ctx->nth_memo != NULL && ctx->nth_memo->capacity != 0) {
+        const int position = sel_nth_positions(node, direction < 0, simple, ctx);
+        if (position != 0) {
+            return position;
+        }
+        previous = sel_nth_slot(ctx->nth_memo, simple);
+    }
+    if (previous != NULL) {
+        if (previous->node != NULL && previous->simple == simple &&
+            (simple->sub == NULL || previous->scope == ctx->scope ||
+             !sel_alts_write_scope(simple->sub, simple->sub_count)) &&
             (!of_type || sel_same_type(previous->node, node))) {
             /* Only a sibling of node's type, or the previous candidate, stops these walks, so
                past SEL_POSITION_MEMO_MIN_RUN siblings sel_sibling_index takes over and answers
@@ -2184,6 +2370,11 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             th_node *before = node->prev_sibling;
             while (before != NULL && before != previous->node &&
                    (before->type != TH_NODE_ELEMENT || (of_type && !sel_same_type(node, before)))) {
+                if (ctx->nth_memo->work_limit != 0 && /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+                    ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+                    ctx->nth_memo->over = 1;                                    /* GCOVR_EXCL_LINE: work allowance */
+                    return 0;                                                   /* GCOVR_EXCL_LINE: work allowance */
+                }
                 if (++walked == walk_limit) {
                     goto walk;
                 }
@@ -2191,8 +2382,8 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             }
             if (previous->node == before) {
                 const int index = previous->index + direction;
-                ctx->nth_memo->node = node;
-                ctx->nth_memo->index = index;
+                previous->node = node;
+                previous->index = index;
                 return index;
             }
             th_node *after = node->next_sibling;
@@ -2205,8 +2396,8 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             }
             if (previous->node == after) {
                 const int index = previous->index - direction;
-                ctx->nth_memo->node = node;
-                ctx->nth_memo->index = index;
+                previous->node = node;
+                previous->index = index;
                 return index;
             }
             if (previous->node->parent == node->parent) {
@@ -2217,6 +2408,11 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                 int distance = 0;
                 for (th_node *sibling = previous->node->next_sibling; sibling != NULL;
                      sibling = sibling->next_sibling) {
+                    if (ctx->nth_memo->work_limit != 0 && /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+                        ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+                        ctx->nth_memo->over = 1; /* GCOVR_EXCL_LINE: work allowance */
+                        return 0;                /* GCOVR_EXCL_LINE: work allowance */
+                    }
                     if (++walked == walk_limit) {
                         goto walk;
                     }
@@ -2226,7 +2422,15 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                     }
                     if (sibling == node) {
                         const int index = previous_index + (direction < 0 ? -distance : distance);
-                        *ctx->nth_memo = (sel_nth_memo){node, ctx->scope, simple, index};
+                        if (ctx->nth_memo->capacity != 0) {
+                            previous = sel_nth_slot(ctx->nth_memo, simple);
+                        }
+                        if (previous != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                            previous->node = node;
+                            previous->scope = ctx->scope;
+                            previous->simple = simple;
+                            previous->index = index;
+                        }
                         return index;
                     }
                 }
@@ -2236,8 +2440,14 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
 walk:;
     const int index = simple->sub == NULL ? sel_sibling_index(node, direction < 0, of_type, ctx)
                                           : sel_nth_of_index(node, direction < 0, simple, ctx);
-    if (ctx->nth_memo != NULL) {
-        *ctx->nth_memo = (sel_nth_memo){node, ctx->scope, simple, index};
+    if (previous != NULL && ctx->nth_memo->capacity != 0) {
+        previous = sel_nth_slot(ctx->nth_memo, simple);
+    }
+    if (previous != NULL) {
+        previous->node = node;
+        previous->scope = ctx->scope;
+        previous->simple = simple;
+        previous->index = index;
     }
     return index;
 }
@@ -4013,6 +4223,8 @@ static sel_deep_kept *sel_deep_kept_of(sel_deep_memo *memo) {
         if (memo->kept != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             memo->kept->lists.limit = memo->limit;
             memo->kept->scoped.limit = memo->limit;
+            memo->kept->lists.budget = memo;
+            memo->kept->scoped.budget = memo;
             memo->kept->subject_scope = memo->subject_scope;
         }
     }
@@ -4213,6 +4425,12 @@ static int sel_deep_count(th_node *node, int direction, const sel_simple *simple
         TH_WORK_STEP();
         if (sibling->type != TH_NODE_ELEMENT) {
             continue;
+        }
+        if (!sel_deep_reserve(memo, 3 * sizeof(th_node_map_entry))) {
+            memo->over = 1;
+            memo->failed = 1;
+            kept->subject_scope = subject_scope;
+            return 0;
         }
         if (th_node_map_insert(&counts->map, sibling, index) < 0) {     /* GCOVR_EXCL_BR_LINE */
             index = sel_nth_of_index(node, direction < 0, simple, ctx); /* GCOVR_EXCL_LINE */
@@ -4578,7 +4796,7 @@ int sel_deep_matches_alt(th_node *node, const sel_complex *complex, const sel_ct
 }
 
 static int sel_deep_alts(th_node *node, const sel_complex *alts, int count, const sel_ctx *ctx, sel_deep_memo *memo) {
-    for (int index = 0; index < count; index++) {
+    for (int index = 0; index < count && !memo->over; index++) {
         if (sel_deep_matches_alt(node, &alts[index], ctx, memo)) {
             return 1;
         }
@@ -5783,7 +6001,10 @@ int selector_matches(th_node *node, const sel_compiled *compiled, th_node *scope
 TH_NOINLINE int selector_matches_deep(th_node *node, sel_compiled *compiled, th_node *scope) {
     sel_deep_query deep;
     const int matched = selector_matches(node, sel_deep_wrap(compiled, &deep), scope, NULL);
-    sel_deep_leave(&deep);
+    if (sel_deep_leave(&deep)) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        return -1;
+    }
     return matched;
 }
 

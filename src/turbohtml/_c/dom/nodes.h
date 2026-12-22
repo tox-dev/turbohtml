@@ -142,6 +142,7 @@ typedef struct {
        and always 0, when encoding is None. */
     int encoding_certain;
     int index_built;
+    int index_wanted;
     sel_cache_entry *sel_cache;
     int sel_cache_len;
     xpath_cache_entry *xpath_cache;
@@ -396,6 +397,7 @@ typedef struct {
     th_ser_cursor cursor;           /* the walk's resume point between chunks */
     const th_indent_opts *indent;
     uint64_t mutation_version; /* the handle's mutation_version when the stream started */
+    uint64_t data_version;
 } SerializeIterObject;
 
 typedef struct {
@@ -799,6 +801,7 @@ static inline int handle_build_index(HandleObject *handle) {
     }
     Py_ssize_t total = 0;
     for (th_node *node = document->first_child; node != NULL; node = preorder_next(node, document)) {
+        TH_WORK_STEP();
         if (node->type == TH_NODE_ELEMENT) {
             offsets[node->atom + 1]++;
             total++;
@@ -822,6 +825,7 @@ static inline int handle_build_index(HandleObject *handle) {
         cursor[atom] = offsets[atom];
     }
     for (th_node *node = document->first_child; node != NULL; node = preorder_next(node, document)) {
+        TH_WORK_STEP();
         if (node->type == TH_NODE_ELEMENT) {
             nodes[cursor[node->atom]++] = node;
         }
@@ -840,19 +844,9 @@ static inline int handle_index_usable(HandleObject *handle, th_node *origin) {
     return origin == th_tree_document(handle->tree);
 }
 
-/* Whether an eligible query (a known subject tag, rooted at the document) can read
-   the whole-tree atom index, building it on the first such query and reusing it
-   after. Returns 0 when the query is ineligible, the origin is a subtree, or a
-   build fails (out of memory); the caller then falls back to a pre-order walk. */
-static inline int handle_use_index(HandleObject *handle, th_node *origin, int eligible) {
-    if (!eligible || !handle_index_usable(handle, origin)) {
-        return 0;
-    }
-    if (handle->index_built) {
-        return 1;
-    }
-    return handle_build_index(handle) ==
-           0; /* GCOVR_EXCL_BR_LINE: an index build only fails on unforceable allocation */
+/* A limited query often stops near the root. Defer indexing until the next lookup after a long document walk. */
+static inline void handle_note_walk(HandleObject *handle, th_node *origin, Py_ssize_t walked) {
+    handle->index_wanted |= walked > 64 && handle_index_usable(handle, origin);
 }
 
 static inline PyObject *node_wrap_indexed(module_state *state, PyObject *handle, uint16_t tag, Py_ssize_t limit) {

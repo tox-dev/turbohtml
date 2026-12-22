@@ -1343,9 +1343,11 @@ def test_regex_first_invalid_pattern_in_document_order_is_reported(patterns: tup
     ],
 )
 def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outcomes: tuple[str, ...]) -> None:
-    # compiling and matching both walk these patterns without recursing per piece, so they fit the 128 KiB thread
-    # stack uv's musl CPython starts threads with; a subprocess turns a regression into a clean failure instead of a
-    # killed worker, and the input goes in on stdin because Linux caps a single command-line argument at 128 KiB
+    _check_small_stack(restricted(f'<xs:pattern value="{pattern}"/>'), f"<v>{value}</v>", outcomes)
+
+
+def _check_small_stack(schema: str, xml: str, outcomes: tuple[str, ...]) -> None:
+    # A subprocess isolates stack failures. Linux caps a single command-line argument at 128 KiB.
     code = (
         "import json, sys, threading\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import XMLSchema\n"
         "data = json.load(sys.stdin)\nthreading.stack_size(128 * 1024)\n"
@@ -1356,7 +1358,7 @@ def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outc
     )
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # argv is a fixed list, so no shell is involved
         [sys.executable, "-c", code],
-        input=json.dumps({"schema": restricted(f'<xs:pattern value="{pattern}"/>'), "xml": f"<v>{value}</v>"}),
+        input=json.dumps({"schema": schema, "xml": xml}),
         capture_output=True,
         text=True,
         timeout=120,
@@ -1364,6 +1366,78 @@ def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outc
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout in outcomes, result.stderr
+
+
+def test_inherited_attribute_groups_fit_a_small_stack() -> None:
+    groups = "".join(
+        f'<xs:attributeGroup name="g{level}"><xs:attributeGroup ref="g{level - 1}"/></xs:attributeGroup>'
+        for level in range(1, 100)
+    )
+    types = "".join(
+        f'<xs:complexType name="t{level}"><xs:simpleContent><xs:extension base="t{level - 1}"/>'
+        "</xs:simpleContent></xs:complexType>"
+        for level in range(1, 100)
+    )
+    schema = (
+        f'<xs:schema {_XS}><xs:attributeGroup name="g0"><xs:attribute name="x" use="required"/></xs:attributeGroup>'
+        f'{groups}<xs:complexType name="t0"><xs:simpleContent><xs:extension base="xs:string">'
+        '<xs:attributeGroup ref="g99"/></xs:extension></xs:simpleContent></xs:complexType>'
+        f'{types}<xs:element name="r" type="t99"/></xs:schema>'
+    )
+    _check_small_stack(schema, '<r x="yes"/>', ("True\n",))
+
+
+def test_attributes_after_a_group_are_retained() -> None:
+    # the group fills the list the type sized for its own children, so the last of these used to overwrite the wildcard
+    group = "".join(f'<xs:attribute name="g{index}"/>' for index in range(3))
+    own = "".join(f'<xs:attribute name="a{index}"/>' for index in range(6))
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:attributeGroup name="g">{group}'
+        '<xs:anyAttribute namespace="##other" processContents="skip"/></xs:attributeGroup>'
+        f'<xs:element name="r"><xs:complexType><xs:attributeGroup ref="g"/>{own}'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml('<r xmlns:o="urn:o" g2="1" a5="2" o:z="3"/>'))
+    assert not schema.is_valid(parse_xml('<r g2="1" a6="2"/>'))
+
+
+@pytest.mark.parametrize(
+    ("declaration", "use", "xml"),
+    [
+        pytest.param(
+            '<xs:group name="{}"><xs:sequence><xs:element name="x"/></xs:sequence></xs:group>',
+            '<xs:group ref="{}"/>',
+            "<r><x/></r>",
+            id="group",
+        ),
+        pytest.param(
+            '<xs:attributeGroup name="{}"><xs:attribute name="x"/></xs:attributeGroup>',
+            '<xs:attributeGroup ref="{}"/>',
+            '<r x="1"/>',
+            id="attributes",
+        ),
+        pytest.param(
+            '<xs:complexType name="{}"><xs:attribute name="x"/></xs:complexType>',
+            '<xs:complexContent><xs:extension base="{}"/></xs:complexContent>',
+            '<r x="1"/>',
+            id="base",
+        ),
+    ],
+)
+def test_reference_length_does_not_affect_validation(
+    declaration: str, use: str, xml: str, work_steps: WorkSteps
+) -> None:
+    document = parse_xml(xml)
+
+    def validate(name: str) -> Callable[[], bool]:
+        schema = XMLSchema(
+            f'<xs:schema {_XS}>{declaration.format(name)}<xs:element name="r"><xs:complexType>'
+            f"{use.format(name)}</xs:complexType></xs:element></xs:schema>"
+        )
+        assert schema.is_valid(document)
+        return partial(schema.is_valid, document)
+
+    work_steps.assert_within(validate("g" * 100_000), validate("g"), factor=2)
 
 
 def test_sequence_and_occurs() -> None:
@@ -1909,6 +1983,100 @@ def _repeated_schema(model: str) -> str:
     return f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element></xs:schema>'
 
 
+def test_wildcard_namespace_list_matches_last_uri_and_local_names() -> None:
+    names = " ".join(f"urn:{i}" for i in range(1000))
+    model = (
+        f'<xs:sequence><xs:any namespace="{names} ##targetNamespace" processContents="skip"/></xs:sequence>'
+        f'<xs:anyAttribute namespace="{names} ##local" processContents="skip"/>'
+    )
+    schema = XMLSchema(_repeated_schema(model))
+    assert schema.is_valid(parse_xml('<r xmlns:n="urn:999" n:a="1"><n:x/></r>'))
+    assert schema.is_valid(parse_xml('<r a="1"><x/></r>'))
+    assert not schema.is_valid(parse_xml('<r xmlns:n="urn:1000" n:a="1"><x/></r>'))
+
+
+def test_repeated_wildcard_namespaces_compile_linearly(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], XMLSchema]:
+        model = f'<xs:anyAttribute namespace="{"urn:a " * count}urn:b" processContents="skip"/>'
+        return partial(XMLSchema, _repeated_schema(model))
+
+    work_steps.assert_linear(build, (200, 800))
+    assert build(800)().is_valid(parse_xml('<r xmlns:n="urn:b" n:a="1"/>'))
+
+
+def test_wildcard_validation_does_not_rescan_namespaces() -> None:
+    document = parse_xml(f"<r>{'<x/>' * 200}</r>")
+
+    def fastest(names: str) -> float:
+        model = f'<xs:sequence><xs:any namespace="{names}" processContents="skip" maxOccurs="200"/></xs:sequence>'
+        schema = XMLSchema(_repeated_schema(model))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=5, repeat=3))
+
+    uris = " ".join(f"urn:{index}" for index in range(2000))
+    assert fastest(f"{uris} ##local") < 20 * fastest(f"##local {uris}")
+
+
+@pytest.mark.parametrize(
+    ("minimum", "document"),
+    [pytest.param("0", "<r/>", id="nullable"), pytest.param("1", f"<r>{'<x/>' * 20}</r>", id="required")],
+)
+def test_nested_repeats_scale_linearly(work_steps: WorkSteps, minimum: str, document: str) -> None:
+    def build(depth: int) -> Callable[[], bool]:
+        opening = '<xs:sequence maxOccurs="unbounded">'
+        model = f'{opening * depth}<xs:element name="x" minOccurs="{minimum}"/>{"</xs:sequence>" * depth}'
+        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml(document))
+
+    work_steps.assert_linear(build, (5, 15))
+    assert build(20)()
+
+
+def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence minOccurs="1000" maxOccurs="1000"><xs:element name="x" minOccurs="0"/></xs:sequence>'
+        )
+    )
+
+    def build(count: int) -> Callable[[], bool]:
+        return partial(schema.is_valid, parse_xml(f"<r>{'<x/>' * count}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+    assert build(1000)()
+    assert not build(1001)()
+
+
+def test_occurrence_minimum_above_maximum_matches_nothing() -> None:
+    schema = XMLSchema(
+        _repeated_schema('<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>')
+    )
+    assert not schema.is_valid(parse_xml("<r><x/></r>"))
+
+
+@pytest.mark.parametrize("maximum", [pytest.param("100", id="bounded"), pytest.param("unbounded", id="unbounded")])
+def test_nullable_repeat_preserves_strict_wildcard(maximum: str) -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            f'<xs:choice maxOccurs="{maximum}"><xs:any minOccurs="0" processContents="skip"/>'
+            '<xs:any processContents="strict"/></xs:choice>'
+        )
+    )
+    assert not schema.is_valid(parse_xml("<r><x/><y/></r>"))
+
+
+def test_nested_ambiguous_repeats_exhaust_document_budget() -> None:
+    opening = '<xs:sequence minOccurs="3" maxOccurs="3">'
+    schema = XMLSchema(_repeated_schema(f'{opening * 7}<xs:element name="x" maxOccurs="2"/>{"</xs:sequence>" * 7}'))
+    with pytest.raises(ValueError, match="XML Schema content model too ambiguous"):
+        schema.is_valid(parse_xml(f"<r>{'<x/>' * 3300}</r>"))
+
+
+def test_large_choice_stays_within_document_budget() -> None:
+    alternatives = "".join(f'<xs:element name="e{index}"/>' for index in range(1000))
+    schema = XMLSchema(_repeated_schema(f'<xs:choice maxOccurs="unbounded">{alternatives}</xs:choice>'))
+    assert schema.is_valid(parse_xml(f"<r>{'<e999/>' * 3000}</r>"))
+
+
 @pytest.mark.parametrize("one", ["+1", "1 ", "  +001 "])
 def test_occurrence_bounds_allow_sign_and_whitespace(one: str) -> None:
     model = f'<xs:sequence><xs:element name="x" minOccurs="{one}" maxOccurs="{one}"/></xs:sequence>'
@@ -2160,6 +2328,21 @@ def test_attribute_name_index_is_rebuilt_for_each_element() -> None:
     assert check(schema, f"<r><a {attributes_a}/><b {attributes_b}/></r>").valid
     undeclared: Final[ValidationResult] = check(schema, f'<r><a {attributes_a}/><b {attributes_b} a0=""/></r>')
     assert [error.message for error in undeclared.errors] == ["attribute 'a0' is not declared"]
+
+
+@pytest.mark.parametrize(
+    ("globals_", "qualified"),
+    [
+        pytest.param("", '<xs:attribute name="x" form="qualified"/>', id="local-qualified"),
+        pytest.param('<xs:attribute name="x"/>', '<xs:attribute ref="t:x"/>', id="global-ref"),
+    ],
+)
+def test_attribute_index_keeps_local_and_qualified_names(globals_: str, qualified: str) -> None:
+    schema = (
+        f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t">{globals_}<xs:element name="r"><xs:complexType>'
+        f'{_WIDE_ATTRIBUTES}<xs:attribute name="x"/>{qualified}</xs:complexType></xs:element></xs:schema>'
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t" {_EMPTY_ATTRIBUTES} x="1" t:x="2"/>').valid
 
 
 _OPTIONAL_A: Final[str] = '<xs:element name="a" minOccurs="0"/>'

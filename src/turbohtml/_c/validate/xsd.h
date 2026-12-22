@@ -262,6 +262,11 @@ typedef struct xchild_entry {
     size_t attr_count, attr_cap;
 } xchild_entry;
 
+typedef struct {
+    named_vec names;
+    int local, target, other;
+} xwild;
+
 /* A schema element as xsd_cache_facets classified it on its visit, so its children read the kind instead of asking
    again. */
 typedef struct xnode {
@@ -273,6 +278,8 @@ typedef struct xnode {
        itself), and for an attribute its own use. want.decl stays NULL until then. */
     edecl want;
     uint64_t hash; /* named_hash of want.local, for an attribute */
+    xwild *wild;
+    th_node *reference;
     int minimum, maximum;
     int use;
 } xnode;
@@ -310,16 +317,8 @@ static th_node *xsd_child(const th_schema *schema, th_node *node, int kind) {
 
 /* The named group a group ref particle resolves to, or NULL for a group without ref, which has no model group. */
 static th_node *xsd_group_target(th_schema *schema, th_node *group_ref) {
-    Py_ssize_t ref_len = 0;
-    const Py_UCS4 *ref = xsd_attr(schema->tree, group_ref, "ref", &ref_len);
-    if (ref == NULL) { /* compile accepts a group without ref, which has no model group to resolve */
-        return NULL;
-    }
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-    /* xsd_compile has already rejected a group ref that resolves to nothing */
-    return named_find(&schema->groups, local, local_len);
+    TH_WORK_STEP();
+    return xsd_xnode(schema, schema_node_qname(schema, group_ref))->reference;
 }
 
 /* The model group of a group ref particle, found by scanning the group's children. The compile walks ask before the
@@ -463,13 +462,10 @@ static int posset_add(posset *set, Py_ssize_t index) {
     return 1;
 }
 
-/* Returns whether `into` gained a position. */
-static int posset_or(posset *into, const posset *from) {
-    int gained = 0;
+static void posset_or(posset *into, const posset *from) {
     for (Py_ssize_t index = 0; index < from->count; index++) {
-        gained |= posset_add(into, from->items[index]);
+        posset_add(into, from->items[index]);
     }
-    return gained;
 }
 
 static void posset_clear(posset *set) {
@@ -484,10 +480,7 @@ static void posset_copy(posset *into, const posset *from) {
     posset_or(into, from);
 }
 
-static int posset_same(const posset *left, const posset *right) {
-    if (left->count != right->count) {
-        return 0;
-    }
+static int posset_subset(const posset *left, const posset *right) {
     for (Py_ssize_t index = 0; index < left->count; index++) {
         if (!right->member[left->items[index]]) {
             return 0;
@@ -544,51 +537,58 @@ static int xsd_process_contents(th_schema *schema, th_node *wild) {
     return value != NULL && u_eq_ascii(value, len, "lax") ? WILD_LAX : WILD_STRICT;
 }
 
-static int xsd_namespace_equal(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *right, Py_ssize_t right_len) {
-    return left_len == right_len && (left_len == 0 || memcmp(left, right, (size_t)left_len * sizeof(Py_UCS4)) == 0);
-}
-
-static int xsd_token_admits(const th_schema *schema, const Py_UCS4 *token, Py_ssize_t len, const Py_UCS4 *uri,
-                            Py_ssize_t uri_len) {
-    const int in_target = xsd_namespace_equal(uri, uri_len, schema->target_ns, schema->target_ns_len);
-    if (u_eq_ascii(token, len, "##any")) {
-        return 1;
-    }
-    if (u_eq_ascii(token, len, "##other")) {
-        return uri_len > 0 && !in_target;
-    }
-    if (u_eq_ascii(token, len, "##local")) {
-        return uri_len == 0;
-    }
-    if (u_eq_ascii(token, len, "##targetNamespace")) {
-        return in_target;
-    }
-    return xsd_namespace_equal(uri, uri_len, token, len);
-}
-
-/* Whether a wildcard's namespace attribute admits a name in `uri`; the absent namespace has a length of 0. */
-static int xsd_wild_admits(const th_schema *schema, th_node *wild, const Py_UCS4 *uri, Py_ssize_t uri_len) {
+static int xsd_compile_wild(th_schema *schema, th_node *wild, xnode *own) {
+    own->wild = NULL;
     Py_ssize_t spec_len = 0;
     const Py_UCS4 *spec = xsd_attr(schema->tree, wild, "namespace", &spec_len);
     if (spec == NULL) {
-        return 1;
+        return 0;
     }
+    xwild *rule = arena_alloc(&schema->mem, sizeof(xwild));
+    if (rule == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    *rule = (xwild){0};
     Py_ssize_t at = 0;
     for (;;) {
         while (at < spec_len && is_xml_space(spec[at])) {
             at++;
         }
         if (at == spec_len) {
-            return 0;
+            own->wild = rule;
+            return named_index(schema, &rule->names);
         }
-        const Py_ssize_t start = at;
+        const Py_UCS4 *token = spec + at;
         while (at < spec_len && !is_xml_space(spec[at])) {
             at++;
         }
-        if (xsd_token_admits(schema, spec + start, at - start, uri, uri_len)) {
-            return 1;
+        const Py_ssize_t len = spec + at - token;
+        if (u_eq_ascii(token, len, "##any")) {
+            return 0;
+        }
+        if (u_eq_ascii(token, len, "##other")) {
+            rule->other = 1;
+        } else if (u_eq_ascii(token, len, "##local")) {
+            rule->local = 1;
+        } else if (u_eq_ascii(token, len, "##targetNamespace")) {
+            rule->target = 1;
+        } else if (named_push(schema, &rule->names, token, len, wild) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+            return -1;                                                       /* GCOVR_EXCL_LINE */
         }
     }
+}
+
+static int xsd_wild_admits(const th_schema *schema, th_node *wild, const Py_UCS4 *uri, Py_ssize_t uri_len) {
+    TH_WORK_STEP();
+    const xwild *rule = xsd_xnode(schema, schema_node_qname(schema, wild))->wild;
+    if (rule == NULL) {
+        return 1;
+    }
+    if (uri_len == 0) {
+        return rule->local || (rule->target && schema->target_ns_len == 0);
+    }
+    const int target = u_eq_u(uri, uri_len, schema->target_ns, schema->target_ns_len);
+    return (target ? rule->target : rule->other) || named_find(&rule->names, uri, uri_len) != NULL;
 }
 
 /* The claims of one complex element's children: the wildcard that consumed each child in the match. */
@@ -610,30 +610,27 @@ static th_node **xsd_wild_claims(th_schema *schema, size_t count) {
     return schema->wild_claims;
 }
 
-/* Applies the term minOccurs times, leaving the positions after the last repetition in cur. An empty repetition still
-   counts, so the count stops early only once a repetition leaves the set unchanged: every later one would too. */
-static int xsd_match_min_repeats(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, int min,
-                                 posset *cur, posset *next) {
-    for (int count = 0; count < min; count++) {
-        xsd_match_once(schema, inst, particle, children, cur, next);
-        if (posset_empty(next)) {
-            return 0;
+/* Positions also in the preceding round have already contributed their successors to the result. */
+static void posset_remove_overlap(posset *current, const posset *previous) {
+    Py_ssize_t kept = 0;
+    for (Py_ssize_t i = 0; i < current->count; i++) {
+        const Py_ssize_t pos = current->items[i];
+        if (previous->member[pos]) {
+            current->member[pos] = 0;
+        } else {
+            current->items[kept++] = pos;
         }
-        if (posset_same(cur, next)) {
-            return 1;
-        }
-        posset spare = *cur;
-        *cur = *next;
-        *next = spare;
     }
-    return 1;
+    current->count = kept;
 }
 
-/* A bounded particle takes minOccurs repetitions, then steps one repetition at a time up to maxOccurs, stopping once a
-   repetition reaches no position the result lacks: every later one then reaches only positions it already holds. */
-static void xsd_match_bounded(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
-                              int min, int max, posset *out) {
-    if (min > max) { /* the compiler keeps an inverted occurs range, and no child count satisfies it */
+static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
+                             posset *out) {
+    posset_clear(out);
+    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
+    int min = own->minimum;
+    const int max = own->maximum;
+    if (max >= 0 && min > max) {
         return;
     }
     posset cur = posset_alloc(schema, in->size);
@@ -642,37 +639,28 @@ static void xsd_match_bounded(th_schema *schema, th_tree *inst, th_node *particl
         return;                        /* GCOVR_EXCL_LINE */
     }
     posset_copy(&cur, in);
-    if (xsd_match_min_repeats(schema, inst, particle, children, min, &cur, &next)) {
-        posset_copy(out, &cur);
-        for (int count = min; count < max; count++) {
-            xsd_match_once(schema, inst, particle, children, &cur, &next);
-            if (!posset_or(out, &next)) {
-                break;
-            }
+    if (min == 0) {
+        posset_copy(out, in);
+    }
+    for (int count = 0; count != max && !posset_empty(&cur); count++) {
+        xsd_match_once(schema, inst, particle, children, &cur, &next);
+        /* Only an empty match can preserve the earliest input position. Empty matches can fill any remaining
+           minimum, so every position reached so far already qualifies. */
+        if (count < min && posset_subset(&cur, &next)) {
+            min = count;
+            posset_copy(out, &cur);
+        }
+        if (count < min) {
             posset spare = cur;
             cur = next;
             next = spare;
-        }
-    }
-    posset_free(schema, &next);
-    posset_free(schema, &cur);
-}
-
-/* An unbounded particle reaches its minOccurs-th set of positions, then closes it under one more repetition. The
-   closure steps only from the positions each round adds, so a position is stepped from once however many repetitions
-   reach it. */
-static void xsd_match_unbounded(th_schema *schema, th_tree *inst, th_node *particle, th_node **children,
-                                const posset *in, int min, posset *out) {
-    posset cur = posset_alloc(schema, in->size);
-    posset next = posset_alloc(schema, in->size);
-    if (!cur.member || !next.member) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return;                        /* GCOVR_EXCL_LINE */
-    }
-    posset_copy(&cur, in);
-    if (xsd_match_min_repeats(schema, inst, particle, children, min, &cur, &next)) {
-        posset_copy(out, &cur);
-        while (!posset_empty(&cur)) {
-            xsd_match_once(schema, inst, particle, children, &cur, &next);
+            if (count + 1 == min) {
+                posset_copy(out, &cur);
+                if (min != max) {
+                    posset_remove_overlap(&cur, &next);
+                }
+            }
+        } else {
             posset_clear(&cur);
             for (Py_ssize_t index = 0; index < next.count; index++) {
                 if (posset_add(out, next.items[index])) {
@@ -685,25 +673,21 @@ static void xsd_match_unbounded(th_schema *schema, th_tree *inst, th_node *parti
     posset_free(schema, &cur);
 }
 
-/* Apply the particle's minOccurs/maxOccurs, accumulating every reachable position. */
-static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
-                             posset *out) {
-    posset_clear(out);
-    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
-    const int min = own->minimum, max = own->maximum;
-    if (max < 0) {
-        xsd_match_unbounded(schema, inst, particle, children, in, min, out);
-    } else {
-        xsd_match_bounded(schema, inst, particle, children, in, min, max, out);
-    }
-}
-
 static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
                            posset *out) {
+    posset_clear(out);
+    /* From one position the walk is deterministic and visits each particle once per child it consumes, which no budget
+       needs to bound. Only a set of positions, which an ambiguous model builds, draws on it. */
+    if (in->count > 1) {
+        if (schema->xsd_steps < in->count) {
+            schema->xsd_steps = -1;
+            return;
+        }
+        schema->xsd_steps -= in->count;
+    }
     if (schema_stack_low(schema)) {
         return;
     }
-    posset_clear(out);
     /* xsd_cache_facets classified the particle at compile time, so a visit reads its kind rather than comparing
        names */
     const int kind = xsd_xnode(schema, schema_node_qname(schema, particle))->kind;
@@ -1283,6 +1267,11 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     own->kind = kind;
     own->children = XSD_NO_ENTRY;
     own->up = parent;
+    if (kind == XSD_ANY || kind == XSD_ANY_ATTRIBUTE) {
+        if (xsd_compile_wild(schema, node, own) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+            return NULL;                               /* GCOVR_EXCL_LINE */
+        }
+    }
     if (kind >= XSD_SEQUENCE && kind <= XSD_ANY) {
         if (xsd_read_occurs(schema->tree, node, 0, &own->minimum) < 0 ||
             xsd_read_occurs(schema->tree, node, 1, &own->maximum) < 0) {
@@ -1403,6 +1392,8 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
 }
 
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required) {
+    xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+    own->reference = NULL;
     Py_ssize_t ref_len = 0;
     const Py_UCS4 *ref = xsd_attr(schema->tree, node, "ref", &ref_len);
     if (ref == NULL) {
@@ -1415,7 +1406,8 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
     const Py_UCS4 *local, *prefix;
     Py_ssize_t local_len = 0, prefix_len = 0;
     split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-    if (named_find(table, local, local_len) != NULL) {
+    own->reference = named_find(table, local, local_len);
+    if (own->reference != NULL) {
         return 0;
     }
     char buffer[256];
@@ -1510,6 +1502,8 @@ static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t loca
 }
 
 static int xsd_require_base(th_schema *schema, th_node *node) {
+    xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+    own->reference = NULL;
     th_tree *tree = schema->tree;
     Py_ssize_t base_len = 0;
     const Py_UCS4 *base = xsd_attr(tree, node, "base", &base_len);
@@ -1526,11 +1520,10 @@ static int xsd_require_base(th_schema *schema, th_node *node) {
     int found;
     if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {
         found = named_find(&schema->simple_types, local, local_len) != NULL;
-    } else if (is_schema_el(schema, parent, XSD_NS, "simpleContent")) {
-        found = named_find(&schema->simple_types, local, local_len) != NULL ||
-                named_find(&schema->complex_types, local, local_len) != NULL;
     } else {
-        found = named_find(&schema->complex_types, local, local_len) != NULL;
+        own->reference = named_find(&schema->complex_types, local, local_len);
+        found = own->reference != NULL || (is_schema_el(schema, parent, XSD_NS, "simpleContent") &&
+                                           named_find(&schema->simple_types, local, local_len) != NULL);
     }
     if (found) {
         return 0;
@@ -2388,67 +2381,89 @@ static th_node *xsd_type_content(const th_schema *schema, th_node *ctype) {
     return content != NULL ? content : first_schema_child(schema, ctype, XSD_NS, "simpleContent");
 }
 
-static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared, xattr_index *attrs,
-                              edecl_vec *wilds) {
-    th_schema *schema = ctx->schema;
-    th_tree *tree = schema->tree;
-    /* Only a complexType has a base. An attribute group or a derivation holds attributes and attribute group refs, so
-       from there the walk follows nothing but the refs the attribute group cycle check covers. */
+typedef struct {
+    const xchild_entry *children;
+    th_node *content;
+    size_t next;
+} xattr_frame;
+
+static xattr_frame xsd_attr_frame(th_schema *schema, th_node *scope) {
     const xchild_entry *children = xsd_child_entry(schema, scope);
     th_node *content = NULL;
-    if (is_schema_el(schema, scope, XSD_NS, "complexType")) { /* the one xsd_type_content picks */
+    if (is_schema_el(schema, scope, XSD_NS, "complexType")) {
         content = children->first[XSD_COMPLEX_CONTENT] != NULL ? children->first[XSD_COMPLEX_CONTENT]
                                                                : children->first[XSD_SIMPLE_CONTENT];
     }
-    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (edecl_reserve(schema, declared, declared->count + (Py_ssize_t)children->attr_count) < 0) {
-        return; /* GCOVR_EXCL_LINE */
-    }
-    /* GCOVR_EXCL_BR_STOP */
-    for (size_t index = 0; index < children->attr_count; index++) {
-        th_node *child = children->attrs[index].node;
-        const int kind = children->attrs[index].kind;
-        if (kind == XSD_ATTRIBUTE) {
-            const xnode *use = children->attrs[index].own;
-            xsd_validate_attr_decl(ctx, instance, use, attrs);
-            if (use->want.local != NULL) {
-                edecl_push(schema, declared, &use->want);
-            }
-        } else if (kind == XSD_ATTRIBUTE_GROUP) {
-            Py_ssize_t ref_len = 0;
-            const Py_UCS4 *ref = xsd_attr(tree, child, "ref", &ref_len);
-            if (ref != NULL) {
-                const Py_UCS4 *local, *prefix;
-                Py_ssize_t local_len = 0, prefix_len = 0;
-                split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-                /* xsd_compile has already rejected an attributeGroup ref that resolves to nothing */
-                xsd_collect_attrs(ctx, instance, named_find(&schema->attr_groups, local, local_len), declared, attrs,
-                                  wilds);
-            }
-        } else if (kind == XSD_ANY_ATTRIBUTE) {
-            edecl item = {NULL, 0, NULL, 0, child};
-            edecl_push_wild(schema, wilds, &item);
-        } else if (child == content) {
-            th_node *derivation = xsd_child(schema, child, XSD_EXTENSION);
-            if (derivation == NULL) {
-                derivation = xsd_child(schema, child, XSD_RESTRICTION);
-            }
-            if (derivation != NULL) {
-                Py_ssize_t base_len = 0;
-                const Py_UCS4 *base = xsd_attr(tree, derivation, "base", &base_len);
-                if (base != NULL) {
-                    const qname written = schema_node_entry(schema, derivation)->base;
-                    const Py_UCS4 *local = written.local;
-                    Py_ssize_t local_len = written.local_len;
-                    th_node *base_type = named_find(&schema->complex_types, local, local_len);
+    return (xattr_frame){children, content, 0};
+}
+
+static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared, xattr_index *attrs,
+                              edecl_vec *wilds) {
+    th_schema *schema = ctx->schema;
+    xattr_frame frames[8], *stack = frames;
+    Py_ssize_t depth = 1, capacity = 8;
+    stack[0] = xsd_attr_frame(schema, scope);
+    while (depth > 0) {
+        xattr_frame *frame = &stack[depth - 1];
+        const xchild_entry *children = frame->children;
+        size_t index = frame->next;
+        /* A nested scope may have filled the list since this one last reserved, so each resume reserves again. */
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (edecl_reserve(schema, declared, declared->count + (Py_ssize_t)(children->attr_count - index)) < 0) {
+            break; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        th_node *nested[2];
+        size_t count = 0;
+        while (count == 0 && index < children->attr_count) {
+            const xchild *entry = &children->attrs[index++];
+            th_node *child = entry->node;
+            const int kind = entry->kind;
+            if (kind == XSD_ATTRIBUTE) {
+                const xnode *use = entry->own;
+                xsd_validate_attr_decl(ctx, instance, use, attrs);
+                if (use->want.local != NULL) {
+                    edecl_push(schema, declared, &use->want);
+                }
+            } else if (kind == XSD_ATTRIBUTE_GROUP) {
+                th_node *group = entry->own->reference;
+                if (group != NULL) {
+                    nested[count++] = group;
+                }
+            } else if (kind == XSD_ANY_ATTRIBUTE) {
+                edecl item = {NULL, 0, NULL, 0, child};
+                edecl_push_wild(schema, wilds, &item);
+            } else if (child == frame->content) {
+                th_node *derivation = xsd_child(schema, child, XSD_EXTENSION);
+                if (derivation == NULL) {
+                    derivation = xsd_child(schema, child, XSD_RESTRICTION);
+                }
+                if (derivation != NULL) {
+                    /* Push the derivation first so its base contributes attributes before it does. */
+                    nested[count++] = derivation;
+                    th_node *base_type = xsd_xnode(schema, schema_node_qname(schema, derivation))->reference;
                     if (base_type != NULL) {
-                        xsd_collect_attrs(ctx, instance, base_type, declared, attrs, wilds);
+                        nested[count++] = base_type;
                     }
                 }
-                xsd_collect_attrs(ctx, instance, derivation, declared, attrs, wilds);
             }
         }
+        frame->next = index;
+        if (count == 0) {
+            depth--;
+        }
+        for (size_t next = 0; next < count; next++) {
+            xattr_frame *grown = walk_reserve(stack, frames, depth, &capacity, sizeof(*stack));
+            if (grown == NULL) {             /* GCOVR_EXCL_BR_LINE: allocation failure */
+                walk_release(stack, frames); /* GCOVR_EXCL_LINE */
+                ctx->failed = 1;             /* GCOVR_EXCL_LINE */
+                return;                      /* GCOVR_EXCL_LINE */
+            }
+            stack = grown;
+            stack[depth++] = xsd_attr_frame(schema, nested[next]);
+        }
     }
+    walk_release(stack, frames);
 }
 
 /* An attribute an xs:anyAttribute admits without a declaration. A global attribute declaration is in the target
@@ -2630,7 +2645,6 @@ static TH_NOINLINE th_node *xsd_inherited_model(th_schema *schema, th_node *ctyp
    inherited along the whole base chain are counted in *base_count and, when base_models is not NULL, stored there
    root-most type first. A restriction restates its content, which ends the climb. */
 static th_node *xsd_effective_model(th_schema *schema, th_node *ctype, th_node **base_models, Py_ssize_t *base_count) {
-    th_tree *tree = schema->tree;
     th_node *complex_content = xsd_child(schema, ctype, XSD_COMPLEX_CONTENT);
     if (complex_content != NULL) {
         th_node *extension = xsd_child(schema, complex_content, XSD_EXTENSION);
@@ -2639,15 +2653,9 @@ static th_node *xsd_effective_model(th_schema *schema, th_node *ctype, th_node *
             return NULL;
         }
         if (extension != NULL) {
-            Py_ssize_t base_len = 0;
-            const Py_UCS4 *base = xsd_attr(tree, derivation, "base", &base_len);
-            if (base != NULL) {
-                const Py_UCS4 *local, *prefix;
-                Py_ssize_t local_len = 0, prefix_len = 0;
-                split_prefix(base, base_len, &local, &local_len, &prefix, &prefix_len);
-                th_node *base_type = named_find(&schema->complex_types, local, local_len);
-                th_node *base_model =
-                    base_type != NULL ? xsd_effective_model(schema, base_type, base_models, base_count) : NULL;
+            th_node *base_type = xsd_xnode(schema, schema_node_qname(schema, extension))->reference;
+            if (base_type != NULL) {
+                th_node *base_model = xsd_effective_model(schema, base_type, base_models, base_count);
                 if (base_model != NULL) {
                     if (base_models != NULL) {
                         base_models[*base_count] = base_model;
@@ -2801,6 +2809,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
         return;
     }
 
+    schema->xsd_steps += (int64_t)nchildren * 512;
     th_node **claims = xsd_wild_claims(schema, (size_t)nchildren + 1);
     if (claims == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return;           /* GCOVR_EXCL_LINE */
@@ -2867,6 +2876,9 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
 /* The next queued child that a declaration types, with that declaration in *decl, or NULL once the element's
    children are done. A child the content model does not name has no type to validate against and is passed over. */
 static th_node *xsd_frame_next(valctx *ctx, xsd_frame *frame, th_node **decl) {
+    if (ctx->schema->xsd_steps < 0) {
+        return NULL;
+    }
     while (frame->next < frame->nchildren) {
         const Py_ssize_t position = frame->next++;
         th_node *child = frame->children[position];
@@ -3774,7 +3786,13 @@ static void xsd_validate_root(valctx *ctx, th_node *root) {
         report(ctx, root, "structure", "document root is in the wrong namespace");
         return;
     }
+    schema->xsd_steps = 1000000;
     xsd_validate_tree(ctx, root, decl, 0);
+    if (schema->xsd_steps < 0) {
+        ctx->failed = 1;
+        PyErr_SetString(PyExc_ValueError, "XML Schema content model too ambiguous to validate");
+        return;
+    }
     xsd_check_identities(ctx, root);
 }
 
