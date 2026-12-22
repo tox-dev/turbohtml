@@ -642,7 +642,8 @@ static PyObject *domain_to_ascii(PyObject *host, int checked) {
     if (PyUnicode_IS_ASCII(host)) {
         return PyObject_CallMethod(host, "lower", NULL);
     }
-    PyObject *encoded = th_url_to_ascii(host);
+    int too_long;
+    PyObject *encoded = th_url_to_ascii(host, &too_long);
     if (encoded != NULL) {
         if (PyUnicode_GET_LENGTH(encoded) == 0) {
             Py_DECREF(encoded);
@@ -654,7 +655,7 @@ static PyObject *domain_to_ascii(PyObject *host, int checked) {
     if (!PyErr_ExceptionMatches(PyExc_ValueError)) { /* GCOVR_EXCL_BR_LINE: ToASCII raises nothing else */
         return NULL;                                 /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    if (checked) {
+    if (checked || too_long) {
         return NULL;
     }
     PyErr_Clear();
@@ -944,7 +945,8 @@ int th_url_split(PyObject *arg, th_url_parts *out, int host_brackets_only) {
     for (Py_ssize_t index = 0; index < scheme_end; index++) {
         work[index] |= 0x20; /* scheme chars are ASCII; |0x20 lowercases a letter and is identity on a digit or +-. */
     }
-    int special = scheme_end > 0 && url_scheme_special(work, 0, scheme_end);
+    int network_path = scheme_end < 0 && len >= 2 && url_slash(work[0], 1) && url_slash(work[1], 1);
+    int special = network_path || (scheme_end > 0 && url_scheme_special(work, 0, scheme_end));
     int file_scheme = special && scheme_end == 4 && work[0] == 'f';
     Py_ssize_t body = scheme_end >= 0 ? scheme_end + 1 : 0;
     Py_ssize_t netloc_start = body;
@@ -1435,18 +1437,11 @@ static int url_authority_port_fixed(const Py_UCS4 *buf, Py_ssize_t start, Py_ssi
     if (def < 0) {
         return 0;
     }
-    Py_ssize_t host_start = start;
-    for (Py_ssize_t index = start; index < end; index++) {
-        if (buf[index] == '@') {
-            host_start = index + 1;
-        }
-    }
-    Py_ssize_t digits = end;
-    /* the byte before host_start is a slash, a backslash or '@', so the digit run stops there */
-    while ((Py_UCS4)(buf[digits - 1] - '0') < 10) {
-        digits--;
-    }
-    int has_port = buf[digits - 1] == ':';
+    th_authority authority;
+    th_url_authority(buf, start, end, &authority);
+    Py_ssize_t host_start = authority.host_start - (authority.kind == TH_HOST_IPV6);
+    Py_ssize_t digits = authority.port_start;
+    int has_port = authority.has_port;
     Py_ssize_t host_end = has_port ? digits - 1 : end;
     if (host_end == host_start) {
         return 0;
@@ -1463,6 +1458,9 @@ static int url_authority_port_fixed(const Py_UCS4 *buf, Py_ssize_t start, Py_ssi
     } else if (has_port) {
         zeros = end - digits > 1 && buf[digits] == '0';
         for (Py_ssize_t index = digits; index < end; index++) {
+            if (!is_ascii_digit(buf[index])) {
+                return 0;
+            }
             port = port * 10 + (buf[index] - '0');
             if (port > 65535) {
                 port = 65536;
@@ -1486,7 +1484,15 @@ static int url_authority_port_fixed(const Py_UCS4 *buf, Py_ssize_t start, Py_ssi
     if (!upper && !drop && !zeros && host_text == NULL) {
         return 0;
     }
-    Py_UCS4 *fixed = PyMem_Malloc((size_t)(end - start + 16) * sizeof(Py_UCS4));
+    Py_ssize_t host_length = host_text != NULL ? PyUnicode_GET_LENGTH(host_text) : host_end - host_start;
+    /* GCOVR_EXCL_BR_START: Python strings cannot approach this allocation size */
+    if (host_length > (Py_ssize_t)(SIZE_MAX >> 1) / (Py_ssize_t)sizeof(Py_UCS4) - (host_start - start) - 8) {
+        Py_XDECREF(host_text); /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();      /* GCOVR_EXCL_LINE */
+        return -1;             /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    Py_UCS4 *fixed = PyMem_Malloc((size_t)(host_start - start + host_length + 8) * sizeof(Py_UCS4));
     if (fixed == NULL) {       /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         Py_XDECREF(host_text); /* GCOVR_EXCL_LINE: allocation-failure path */
         PyErr_NoMemory();      /* GCOVR_EXCL_LINE: allocation-failure path */
