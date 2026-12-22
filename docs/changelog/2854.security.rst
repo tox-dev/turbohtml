@@ -1,2 +1,2 @@
-Limit repeated copies of long attributes from reopened HTML formatting elements so readers cannot exhaust worker memory.
-Copies past the allowance keep their tags without attributes.
+Parsing no longer exhausts memory copying long attributes onto reopened HTML formatting elements; copies past the
+allowance keep their tags without attributes.
