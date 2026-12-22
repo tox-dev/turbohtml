@@ -3127,3 +3127,42 @@ def test_select_bounds_nth_count_maps_before_direct_fallback() -> None:
 def test_has_sibling_sweep_bounds_nested_negation() -> None:
     document = parse(f"<div>{'<p></p>' * 100}</div>")
     assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div:has(figure p)", id="descendant"),
+        pytest.param("div:has(:is(figure p))", id="nested-is"),
+        pytest.param("div:has(figure > p)", id="child"),
+    ],
+)
+def test_has_descendant_chain_reuses_subtree_results(selector: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(parse(f"{'<div>' * size}<figure><p></p></figure>{'</div>' * size}").select, selector),
+        (100, 400),
+    )
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param("div:has(figure p)", id="descendant"),
+        pytest.param("div:has(:is(figure p))", id="nested-is"),
+        pytest.param("div:has(figure > p)", id="child"),
+    ],
+)
+def test_has_descendant_chain_matches_ancestors(selector: str) -> None:
+    document = parse("<div id=outer><div id=inner><figure><p></p></figure></div></div>")
+    assert [node.attrs["id"] for node in document.select(selector)] == ["outer", "inner"]
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<b></b><c><div id=x><d></d></div></c>", [], id="chain-outside"),
+        pytest.param("<div id=x><b></b><c><d></d></c></div>", ["x"], id="chain-inside"),
+    ],
+)
+def test_has_sibling_chain_with_descendant_tail_stays_inside_anchor(html: str, expected: list[str]) -> None:
+    assert [node.attrs["id"] for node in parse(html).select("div:has(b ~ c d)")] == expected
