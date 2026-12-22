@@ -256,6 +256,14 @@ typedef struct {
     Py_ssize_t *valued; /* node seq of a property element -> 1-based index into values, once itemref is in play */
     PyObject *values;   /* list of those values: each a str, or None for a property microdata_text leaves out */
     Py_ssize_t value_repeats_left;
+    PyObject *named_by_value;
+    struct micro_named_cache *named_cache;
+    Py_ssize_t named_cache_len;
+    Py_ssize_t named_cache_cap;
+    th_node_map local_first;
+    th_node_map local_past;
+    node_stack local_claims;
+    Py_ssize_t local_walk_left;
 } micro_ctx;
 
 static PyObject *build_item(micro_ctx *ctx, th_node *element);
@@ -700,6 +708,11 @@ typedef struct micro_run {
     Py_ssize_t past;
 } micro_run;
 
+typedef struct micro_named_cache {
+    micro_run *runs;
+    Py_ssize_t count;
+} micro_named_cache;
+
 typedef struct {
     Py_ssize_t rank;
     th_node *node;
@@ -738,9 +751,14 @@ static int sort_properties(const micro_prop_index *index, node_stack *results) {
 }
 
 /* Without itemref, preorder visits each property once in tree order, so no visited set or sort is needed. */
-static int crawl_local_properties(th_node *root, node_stack *results) {
+static int crawl_local_properties(micro_ctx *ctx, th_node *root, node_stack *results) {
     th_node *current = root->first_child;
     while (current != NULL) {
+        TH_WORK_STEP();
+        if (--ctx->local_walk_left < 0) { /* GCOVR_EXCL_BR_LINE: each root is crawled once */
+            PyErr_SetString(PyExc_RecursionError, "microdata() property walk exceeds allowance"); /* GCOVR_EXCL_LINE */
+            return -1;                                                                            /* GCOVR_EXCL_LINE */
+        }
         if (current->type == TH_NODE_ELEMENT) {
             const th_node_attr *const itemprop = find_node_attr(current, TH_ATTR_ITEMPROP);
             if (itemprop != NULL && itemprop->value != NULL) {
@@ -757,6 +775,28 @@ static int crawl_local_properties(th_node *root, node_stack *results) {
             current = current->parent;
         }
         current = current == root ? NULL : current->next_sibling;
+    }
+    return 0;
+}
+
+static int cached_local_properties(micro_ctx *ctx, th_node *root, node_stack *results) {
+    Py_ssize_t first = th_node_map_find(&ctx->local_first, root);
+    if (first == 0) {
+        first = ctx->local_claims.len + 1;
+        /* GCOVR_EXCL_BR_START: cache insertion fails only on allocation */
+        if (crawl_local_properties(ctx, root, &ctx->local_claims) < 0 ||
+            th_node_map_insert(&ctx->local_first, root, first) < 0 ||
+            th_node_map_insert(&ctx->local_past, root, ctx->local_claims.len + 1) <
+                0) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+    }
+    Py_ssize_t past = th_node_map_find(&ctx->local_past, root);
+    for (Py_ssize_t at = first - 1; at < past - 1; at++) {
+        if (node_stack_push(results, ctx->local_claims.items[at]) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                                   /* GCOVR_EXCL_LINE */
+        }
     }
     return 0;
 }
@@ -816,7 +856,39 @@ static int resolve_named_runs(micro_ctx *ctx, const th_node_attr *itemref) {
             }
         }
     }
-    PyMem_Free(ctx->named_runs);
+    if (ctx->named_cache_len == ctx->named_cache_cap) {
+        size_t capacity, bytes;
+        /* GCOVR_EXCL_BR_START: cache size cannot approach SIZE_MAX */
+        if (!th_grow_cap((size_t)ctx->named_cache_len + 1, (size_t)ctx->named_cache_cap, 8, sizeof(micro_named_cache),
+                         &capacity, &bytes)) { /* GCOVR_EXCL_BR_LINE: cache size cannot approach SIZE_MAX */
+            PyErr_NoMemory();                  /* GCOVR_EXCL_LINE: unforceable capacity overflow */
+            goto done;                         /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        micro_named_cache *grown = PyMem_Realloc(ctx->named_cache, bytes);
+        if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
+            goto done;        /* GCOVR_EXCL_LINE */
+        }
+        ctx->named_cache = grown;
+        ctx->named_cache_cap = (Py_ssize_t)capacity;
+    }
+    if (ctx->named_by_value == NULL) {
+        ctx->named_by_value = PyDict_New();
+    }
+    PyObject *key = PyLong_FromVoidPtr((void *)itemref->value);
+    PyObject *position = PyLong_FromSsize_t(ctx->named_cache_len + 1);
+    /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
+    int stored = ctx->named_by_value == NULL || key == NULL || position == NULL
+                     ? -1
+                     : PyDict_SetItem(ctx->named_by_value, key, position); /* GCOVR_EXCL_BR_LINE: allocation failure */
+    /* GCOVR_EXCL_BR_STOP */
+    Py_XDECREF(key);
+    Py_XDECREF(position);
+    if (stored < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        goto done;    /* GCOVR_EXCL_LINE */
+    }
+    ctx->named_cache[ctx->named_cache_len++] = (micro_named_cache){runs, merged};
     ctx->named_runs = runs;
     ctx->named_count = merged;
     ctx->named_value = itemref->value;
@@ -1008,14 +1080,33 @@ static int crawl_item_properties(micro_ctx *ctx, th_node *root, const th_node_at
         ctx->walk_budget = -1;
         results->len = 0;
     }
-    if (crawl_local_properties(root, results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-        return -1;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (cached_local_properties(ctx, root, results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* a value buffer is allocated once with its length and not rewritten during the call, so its address alone
        names the value */
     if (itemref->value != ctx->named_value) {
-        if (resolve_named_runs(ctx, itemref) < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-            return -1;                              /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_ssize_t cached = 0;
+        if (ctx->named_by_value != NULL) {
+            PyObject *key = PyLong_FromVoidPtr((void *)itemref->value);
+            if (key == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;     /* GCOVR_EXCL_LINE */
+            }
+            PyObject *position = PyDict_GetItemWithError(ctx->named_by_value, key);
+            Py_DECREF(key);
+            if (position == NULL && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: dict lookup failure */
+                return -1;                              /* GCOVR_EXCL_LINE */
+            }
+            if (position != NULL) {
+                cached = PyLong_AsSsize_t(position);
+            }
+        }
+        if (cached != 0) {
+            ctx->named_value = itemref->value;
+            ctx->named_runs = ctx->named_cache[cached - 1].runs;
+            ctx->named_count = ctx->named_cache[cached - 1].count;
+        } else if (resolve_named_runs(ctx, itemref) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
     if (ctx->named_count == 0) {
@@ -1090,8 +1181,8 @@ static int collect_properties(micro_ctx *ctx, th_node *element, PyObject *proper
     int status = -1;
     const Py_ssize_t itemref = th_node_attr_find(ctx->tree, element, "itemref", 7);
     if (itemref < 0 || element->attrs[itemref].value == NULL) {
-        if (crawl_local_properties(element, &results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-            goto done;                                       /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (cached_local_properties(ctx, element, &results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            goto done;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     } else {
         const int crawled = crawl_item_properties(ctx, element, &element->attrs[itemref], &results);
@@ -1367,7 +1458,15 @@ static PyObject *gather_microdata(PyObject *self, PyObject *base) {
                      0,
                      NULL,
                      NULL,
-                     STRUCTURED_DATA_MAX_VALUE_REPEATS};
+                     STRUCTURED_DATA_MAX_VALUE_REPEATS,
+                     NULL,
+                     NULL,
+                     0,
+                     0,
+                     {NULL, 0, 0},
+                     {NULL, 0, 0},
+                     {NULL, 0, 0},
+                     STRUCTURED_DATA_WALK_BUDGET_PER_NODE * (Py_ssize_t)th_tree_node_count(tree)};
     int failed = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
@@ -1393,7 +1492,14 @@ static PyObject *gather_microdata(PyObject *self, PyObject *base) {
     PyMem_Free(ctx.props.claims.items);
     PyMem_Free(ctx.props.first.entries);
     PyMem_Free(ctx.props.past.entries);
-    PyMem_Free(ctx.named_runs);
+    for (Py_ssize_t at = 0; at < ctx.named_cache_len; at++) {
+        PyMem_Free(ctx.named_cache[at].runs);
+    }
+    PyMem_Free(ctx.named_cache);
+    Py_XDECREF(ctx.named_by_value);
+    PyMem_Free(ctx.local_first.entries);
+    PyMem_Free(ctx.local_past.entries);
+    PyMem_Free(ctx.local_claims.items);
     PyMem_Free(ctx.valued);
     Py_XDECREF(ctx.values);
     PyMem_Free(ctx.active_items.items);
@@ -2435,10 +2541,45 @@ static PyObject *gather_dublin_core(PyObject *self) {
     return result;
 }
 
+static Py_ssize_t microdata_json_text_size(PyObject *value, Py_ssize_t limit) {
+    if (!PyUnicode_Check(value)) {
+        PyErr_SetString(PyExc_TypeError, "microdata JSON fields must be strings");
+        return -1;
+    }
+    Py_ssize_t total = 2;
+    int kind = PyUnicode_KIND(value);
+    void *data = PyUnicode_DATA(value);
+    for (Py_ssize_t index = 0; index < PyUnicode_GET_LENGTH(value); index++) {
+        Py_UCS4 ch = PyUnicode_READ(kind, data, index);
+        Py_ssize_t size;
+        if (ch > 0xffff) {
+            size = 12;
+        } else if (ch >= 0x7f) {
+            size = 6;
+        } else if (ch == '"' || ch == '\\' || ch == '\b' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r') {
+            size = 2;
+        } else {
+            size = ch < 0x20 ? 6 : 1;
+        }
+        if (size > limit - total) {
+            return limit + 1;
+        }
+        total += size;
+    }
+    return total;
+}
+
 /* Render one Microdata item as nested plain dicts: `type` whitespace-split, `id`, and every property recursively.
    A property value is either a string, which passes through, or a nested item, which shapes the same way. The engine
    behind MicrodataItem.json(). */
-static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type) {
+static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize_t *allowance, Py_ssize_t depth) {
+    /* json.dumps(indent=2) nests an item three levels (properties, list, item) below its parent, so every line it
+       writes is indented six spaces per depth: three lines of its own, two for the type list and two per property */
+    if (*allowance < 64 + depth * 24) {
+        PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+        return NULL;
+    }
+    *allowance -= 64 + depth * 24;
     PyObject *kind = PyObject_GetAttrString(item, "type");
     PyObject *identifier = PyObject_GetAttrString(item, "id");
     PyObject *properties = PyObject_GetAttrString(item, "properties");
@@ -2451,14 +2592,46 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type) {
     }
     /* GCOVR_EXCL_BR_STOP */
     if (kind != Py_None) { /* itemtype is a space-separated list of types, the way microdata.Item.json writes it */
+        if (!PyUnicode_Check(kind)) {
+            PyErr_SetString(PyExc_TypeError, "microdata JSON fields must be strings");
+            goto fail;
+        }
         PyObject *split = PyObject_CallMethod(kind, "split", NULL);
-        int stored = split == NULL ? -1 : PyDict_SetItemString(result, "type", split); /* GCOVR_EXCL_BR_LINE */
-        Py_XDECREF(split);
+        if (split == NULL) { /* GCOVR_EXCL_BR_LINE: str.split cannot fail here */
+            goto fail;       /* GCOVR_EXCL_LINE */
+        }
+        Py_ssize_t per_type = 16 + depth * 8;
+        if (PyList_GET_SIZE(split) + 2 > *allowance / per_type) {
+            Py_DECREF(split);
+            PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+            goto fail;
+        }
+        *allowance -= (PyList_GET_SIZE(split) + 2) * per_type;
+        for (Py_ssize_t index = 0; index < PyList_GET_SIZE(split); index++) {
+            Py_ssize_t size = microdata_json_text_size(PyList_GET_ITEM(split, index), *allowance);
+            if (size > *allowance) {
+                Py_DECREF(split);
+                PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+                goto fail;
+            }
+            *allowance -= size;
+        }
+        int stored = PyDict_SetItemString(result, "type", split);
+        Py_DECREF(split);
         if (stored < 0) { /* GCOVR_EXCL_BR_LINE: str.split and the insert cannot fail */
             goto fail;    /* GCOVR_EXCL_LINE */
         }
     }
     if (identifier != Py_None) {
+        Py_ssize_t size = microdata_json_text_size(identifier, *allowance);
+        if (size < 0) {
+            goto fail;
+        }
+        if (size > *allowance - (16 + depth * 8)) {
+            PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+            goto fail;
+        }
+        *allowance -= size + 16 + depth * 8;
         if (PyDict_SetItemString(result, "id", identifier) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
             goto fail;                                            /* GCOVR_EXCL_LINE */
         }
@@ -2467,6 +2640,15 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type) {
     PyObject *name;
     PyObject *values;
     while (PyDict_Next(properties, &position, &name, &values)) {
+        Py_ssize_t name_length = microdata_json_text_size(name, *allowance);
+        if (name_length < 0) {
+            goto fail;
+        }
+        if (name_length > *allowance - (16 + depth * 16)) {
+            PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+            goto fail;
+        }
+        *allowance -= name_length + 16 + depth * 16;
         rendered = PyList_New(0);
         if (rendered == NULL) { /* GCOVR_EXCL_BR_LINE: list allocation cannot be forced */
             goto fail;          /* GCOVR_EXCL_LINE */
@@ -2475,7 +2657,18 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type) {
             PyObject *value = PyList_GET_ITEM(values, index);
             /* a value is either the property's text, which passes through, or a nested item, which shapes the same */
             int nested = PyObject_TypeCheck(value, (PyTypeObject *)item_type);
-            PyObject *entry = nested ? microdata_as_dict(value, item_type) : Py_NewRef(value);
+            if (!nested) {
+                Py_ssize_t value_length = microdata_json_text_size(value, *allowance);
+                if (value_length < 0) {
+                    goto fail;
+                }
+                if (value_length > *allowance - (16 + depth * 8)) {
+                    PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+                    goto fail;
+                }
+                *allowance -= value_length + 16 + depth * 8;
+            }
+            PyObject *entry = nested ? microdata_as_dict(value, item_type, allowance, depth + 1) : Py_NewRef(value);
             int added = entry == NULL ? -1 : PyList_Append(rendered, entry); /* GCOVR_EXCL_BR_LINE: allocation */
             Py_XDECREF(entry);
             if (added < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
@@ -2521,7 +2714,8 @@ PyObject *turbohtml_microdata_as_dict(PyObject *Py_UNUSED(module), PyObject *ite
         return NULL;
     }
     Py_DECREF(properties);
-    return microdata_as_dict(item, (PyObject *)Py_TYPE(item));
+    Py_ssize_t allowance = 67108864;
+    return microdata_as_dict(item, (PyObject *)Py_TYPE(item), &allowance, 0);
 }
 
 static int json_ld_nesting_exceeds_cap(PyObject *block);

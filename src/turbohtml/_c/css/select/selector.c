@@ -733,6 +733,9 @@ static void sel_pseudo(sel_parser *parser, sel_simple *simple) {
                 return;
             }
             parser->depth++;
+            if (parser->depth > parser->max_depth) {
+                parser->max_depth = parser->depth;
+            }
             sel_parse_alts(parser, &simple->sub, &simple->sub_count, 1, 0, 0);
             parser->depth--;
             return;
@@ -757,6 +760,9 @@ static void sel_pseudo(sel_parser *parser, sel_simple *simple) {
             return;
         }
         parser->depth++;
+        if (parser->depth > parser->max_depth) {
+            parser->max_depth = parser->depth;
+        }
         sel_parse_alts(parser, &simple->sub, &simple->sub_count, 1, listy == PSEUDO_HAS, forgiving);
         parser->depth--;
     } else if (langdir != PSEUDO_NONE) {
@@ -1219,6 +1225,7 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
 static int sel_alts_write_scope(const sel_complex *alts, int count) {
     for (int alt = 0; alt < count; alt++) {
         for (int index = 0; index < alts[alt].count; index++) {
+            TH_WORK_STEP();
             const sel_compound *compound = &alts[alt].compounds[index];
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
@@ -1357,9 +1364,12 @@ static int sel_compound_scope_confined(const sel_compound *compound) {
         }
         for (int alt = 0; alt < simple->sub_count; alt++) {
             const sel_complex *nested = &simple->sub[alt];
+            if (!sel_alts_write_scope(nested, 1)) {
+                continue;
+            }
             for (int index = 0; index < nested->count; index++) {
                 if ((index > 0 && nested->compounds[index].combinator != '+' &&
-                     nested->compounds[index].combinator != '~' && sel_alts_write_scope(nested, 1)) ||
+                     nested->compounds[index].combinator != '~') ||
                     !sel_compound_scope_confined(&nested->compounds[index])) {
                     return 0;
                 }
@@ -1804,7 +1814,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->quirks = th_tree_quirks(tree);
     compiled->tree = tree;
     sel_parser parser = {
-        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0};
+        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0, 0};
     if (sel_parse_alts(&parser, &compiled->alts, &compiled->count, 0, 0, 0) < 0) {
         sel_raise(selector_error, selector_str, &parser);
         PyMem_Free(compiled->source);
@@ -2090,6 +2100,7 @@ static Py_ssize_t sel_position_index(th_node_map *map, const th_node *node, int 
     size_t count = 0;
     for (const th_node *sibling = start; sibling != NULL;
          sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        TH_WORK_STEP();
         count += sibling->type == TH_NODE_ELEMENT;
     }
     /* GCOVR_EXCL_START: needs a 32-bit build and over a billion siblings; the caller keeps its direct walk */
@@ -2403,6 +2414,8 @@ static int sel_fieldset_disables(th_node *node, sel_memo *memo) {
     return disabled;
 }
 
+static _Thread_local sel_memo sel_single_test_memo;
+
 /* Whether node is actually disabled: its own disabled attribute, an option whose
    optgroup is disabled, or a control inside a disabled fieldset (HTML "disabled"). */
 static int sel_is_disabled(th_node *node, sel_memo *memo) {
@@ -2420,6 +2433,9 @@ static int sel_is_disabled(th_node *node, sel_memo *memo) {
     }
     if (node->atom == TH_TAG_OPTGROUP || node->atom == TH_TAG_FIELDSET) {
         return 0; /* an optgroup/fieldset is disabled only by its own attribute */
+    }
+    if (memo == NULL) {               /* GCOVR_EXCL_BR_LINE: current matcher drivers pass a legend table */
+        memo = &sel_single_test_memo; /* GCOVR_EXCL_LINE: retain a fallback for later drivers */
     }
     return sel_fieldset_disables(node, memo);
 }
@@ -2513,22 +2529,15 @@ static th_node *sel_form_owner(th_node *node) {
     return NULL;
 }
 
-/* The first submit control under root in tree order, or NULL. */
-static th_node *sel_first_submit(th_node *root) {
-    for (th_node *child = root->first_child; child != NULL; child = child->next_sibling) {
+/* The caller already found a submit control under root. Only earlier controls can displace it. */
+static th_node *sel_first_submit(th_node *root, th_node *submit) {
+    for (th_node *child = root->first_child; child != submit; child = preorder_next(child, root)) {
         TH_WORK_STEP();
-        if (child->type != TH_NODE_ELEMENT) {
-            continue;
-        }
-        if (sel_is_submit_control(child)) {
+        if (child->type == TH_NODE_ELEMENT && sel_is_submit_control(child)) {
             return child;
         }
-        th_node *deeper = sel_first_submit(child);
-        if (deeper != NULL) {
-            return deeper;
-        }
     }
-    return NULL;
+    return submit;
 }
 
 /* :default: a default-checked checkbox/radio, a default-selected option, or a
@@ -2552,11 +2561,11 @@ static int sel_is_default(th_node *node, sel_default_memo *memo) {
             return 1;
         }
         if (memo == NULL) {
-            return sel_first_submit(form) == node;
+            return sel_first_submit(form, node) == node;
         }
         if (memo->form != form) {
             memo->form = form;
-            memo->first = sel_first_submit(form);
+            memo->first = sel_first_submit(form, node);
         }
         return memo->first == node;
     }
@@ -2712,6 +2721,16 @@ static int sel_first_strong_dir(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
+/* Outside a stylesheet only :empty and :dir() observe text. Distinguish blank text from neutral text. */
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (!is_space(text[index])) {
+            return 1 + sel_first_strong_dir(text + index, len - index);
+        }
+    }
+    return 0;
+}
+
 /* Key a node's first strong direction in a sel_memo; no selector object shares either
    address. A memo bit holds two answers, so ltr and "none strong" add the none key, and
    write it before the rtl key every read starts from: a table that stops growing
@@ -2793,7 +2812,6 @@ static int sel_subtree_dir(th_tree *tree, th_node *root, sel_memo *memo) {
    needs no table of its own. Only this per-thread table outlives such a context, so the
    matcher binds it on the first dir=auto read rather than every caller setting up and
    freeing one; binding empties what the previous context left. */
-static _Thread_local sel_memo sel_single_test_memo;
 
 /* The direction a dir=auto element resolves to (HTML "the directionality of an
    element"): an input element resolves from its value attribute, every other element
@@ -5455,6 +5473,9 @@ static void sel_sweep_count(sel_sweep *sweep, unsigned need, unsigned deny, int 
 
 /* Whether the predicate q holds with the anchor at position. */
 static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int position) {
+    if (q->block > sweep->n - position) {
+        return 0;
+    }
     const sel_compound *compounds = q->complex->compounds;
     if (q->scope >= 0) {
         th_node *node = sweep->nodes[position];
@@ -5470,7 +5491,6 @@ static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int positio
         }
     }
     for (int at = 1; at <= q->block; at++) {
-        /* the spans that name q leave room for its block before the sibling they were read at */
         if (!sel_deep_compound(sweep->nodes[position + at], &compounds[q->scope + at], sweep->ctx, sweep->memo)) {
             return 0;
         }
