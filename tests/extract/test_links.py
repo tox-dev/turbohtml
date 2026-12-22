@@ -8,6 +8,7 @@ from urllib.parse import urljoin
 import pytest
 
 from turbohtml import Element, Link, Text, parse, parse_fragment
+from turbohtml.clean import Policy, sanitize_node
 from turbohtml.extract import UrlCleaning, extract_links
 from turbohtml.mutations import MutationObserver
 
@@ -358,6 +359,11 @@ def test_meta_refresh_with_valueless_content_has_no_link() -> None:
         pytest.param("@import 'a.css'", ["a.css"], id="import-single"),
         pytest.param('@import "a.css"', ["a.css"], id="import-double"),
         pytest.param("@import url(a.css)", ["a.css"], id="import-url-form"),
+        pytest.param("<!--@import 'a.css'", ["a.css"], id="cdo-import"),
+        pytest.param(r"<!--u\72l(a)", ["a"], id="cdo-escaped-url"),
+        pytest.param("color:<!--url(a/*);background:url(b.png?*/url(c.png))", ["a/*"], id="cdo-url"),
+        pytest.param("-->url(a)", ["a"], id="cdc-url"),
+        pytest.param("<url(a)", ["a"], id="less-than-before-url"),
         pytest.param("@import ", [], id="import-no-target"),
         pytest.param("@import ''", [], id="import-empty-string"),
         pytest.param("@import 'unclosed", ["unclosed"], id="import-unclosed-string-runs-to-end"),
@@ -408,6 +414,14 @@ def test_meta_refresh_with_valueless_content_has_no_link() -> None:
 )
 def test_style_element_css_parsing(css: str, expected: list[str]) -> None:
     assert _urls(f"<style>{css}</style>") == expected
+
+
+def test_resolve_sanitized_style_preserves_quoted_text() -> None:
+    style = r'''font-family:<!--url(a/*),"*/url('\22;position:static;\22')"'''
+    policy = Policy(tags=frozenset({"p"}), attributes={"p": frozenset({"style"})})
+    root = sanitize_node(parse_fragment(f'<p style="{escape(style)}">hello</p>'), policy)
+    root.resolve_links(_BASE)
+    assert root.select("p")[0].attr("style") == style.replace("a/*", f"{_BASE}a/*")
 
 
 @pytest.mark.parametrize(
