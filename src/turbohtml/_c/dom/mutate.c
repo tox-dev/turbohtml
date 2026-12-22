@@ -48,6 +48,10 @@ void th_tree_set_quirks(th_tree *tree, int quirks) {
     tree->quirks = quirks;
 }
 
+void th_tree_set_scripting(th_tree *tree, int scripting) {
+    tree->scripting = scripting;
+}
+
 int th_tree_is_xml(const th_tree *tree) {
     return tree->xml;
 }
