@@ -2376,6 +2376,14 @@ static TH_WALK_INLINE int attribute_name_kept(sanitizer *s, PyObject *tag, const
     if (is_event_attribute(name, name_len)) {
         return 0;
     }
+    if (s->strip_templates) {
+        for (Py_ssize_t index = 1; index < name_len; index++) {
+            if ((name[index] == '{' && (name[index - 1] == '{' || name[index - 1] == '$')) ||
+                (name[index] == '%' && name[index - 1] == '<')) {
+                return 0;
+            }
+        }
+    }
     int keep = attr_allowed(s, tag, attr->name_atom, name, name_len);
     if (keep == 0 && custom && s->custom_attribute_check != Py_None) {
         PyObject *attribute = PyUnicode_DecodeUTF8(name, name_len, "surrogatepass");

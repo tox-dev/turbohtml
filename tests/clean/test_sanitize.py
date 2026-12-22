@@ -5444,6 +5444,15 @@ def test_templates_attribute_value(value: str, expected: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "marker",
+    [pytest.param("{{x}}", id="braces"), pytest.param("${x}", id="dollar"), pytest.param("<%x%", id="percent")],
+)
+def test_templates_in_attribute_names(marker: str) -> None:
+    policy = Policy(attribute_prefixes=frozenset({"data-"}), strip_template_markers=True)
+    assert sanitize(f'<b data-{marker}="x" data-{{%="y">ok</b>', policy) == '<b data-{%="y">ok</b>'
+
+
 def test_templates_valueless_attribute_survives() -> None:
     assert sanitize("<input disabled>", _SANITIZER_TEMPLATES_ON) == '<input disabled="">'
 
