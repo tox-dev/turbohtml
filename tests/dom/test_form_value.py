@@ -7,6 +7,35 @@ from turbohtml.build import E
 
 
 @pytest.mark.parametrize(
+    ("select_attrs", "option_attrs"),
+    [pytest.param("", "", id="single"), pytest.param(" multiple", " selected", id="multiple")],
+)
+def test_form_data_bounds_nested_select_text(select_attrs: str, option_attrs: str) -> None:
+    markup = f"<form><select>{'<selectedcontent></selectedcontent>' * 16}"
+    markup += f"<option><object>{f'<select{select_attrs} name=a><option{option_attrs}><object>' * 168}{'x' * 5000}"
+    form = parse(markup).find("form")
+    assert form is not None
+    with pytest.raises(ValueError, match="allowance"):
+        form.form_data()
+
+
+def test_form_data_bounds_text_repeated_by_selectedcontent() -> None:
+    markup = f"<form><select>{'<selectedcontent></selectedcontent>' * 16}"
+    markup += f"<option><object>{'<select name=a><option><object>' * 10}{'x' * 10_000}"
+    form = parse(markup).find("form")
+    assert form is not None
+    with pytest.raises(ValueError, match="allowance"):
+        form.form_data()
+
+
+def test_form_data_returns_option_text_added_after_parsing() -> None:
+    form = parse("<form></form>").find("form")
+    assert form is not None
+    form.set_inner_html(f"<select name=a><option>{'x' * 2_000_000}</option></select>")
+    assert form.form_data() == [("a", "x" * 2_000_000)]
+
+
+@pytest.mark.parametrize(
     ("attrs", "expected"),
     [
         pytest.param('value="a&#10;b&#13;c"', "abc", id="text-strips-newlines"),

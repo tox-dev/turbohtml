@@ -125,6 +125,10 @@ def doc() -> turbohtml.Node:
         pytest.param("substring('12345', 1.5, 2.6)", "234", id="substring-rounded-args"),
         pytest.param("substring('abcdef', 0.5 - 1 div 18014398509481984, 2)", "a", id="substring-start-below-half"),
         pytest.param("substring('hello', 3, -1)", "", id="substring-empty"),
+        pytest.param("substring('abcdef', 0 div 0)", "", id="substring-nan-start"),
+        pytest.param("substring('abcdef', 2, 0 div 0)", "", id="substring-nan-length"),
+        pytest.param("substring('abcdef', -1 div 0, 1 div 0)", "", id="substring-infinite-arithmetic"),
+        pytest.param("substring(., @missing)", "", id="substring-missing-attribute"),
         pytest.param("substring('', 1, 1)", "", id="substring-of-empty"),
         pytest.param("substring-before('a/b/c', '/')", "a", id="substring-before"),
         pytest.param("substring-after('a/b/c', '/')", "b/c", id="substring-after"),
@@ -2696,6 +2700,26 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     assert peak < limit << 20
 
 
+def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    members = "replace(str:padding(100000, 'a'), 'a', str:padding(166, 'k'))"
+    expression = f"count(//p[matches('', concat('[', {members}, ']', position()))])"
+    with _forbid_python_re(mocker):
+        tracing.start()
+        try:
+            assert turbohtml.parse("<p>" * 16).xpath(expression) == 0
+            peak: Final[int] = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+    assert peak < 500 << 20
+
+
+def test_regex_class_ranges_at_capacity() -> None:
+    document = parse_xml("<r/>")
+    assert document.xpath("matches('A', '[ACEGIKMOQSUWYace]')") is True
+    assert document.xpath("matches('B', '[ACEGIKMOQSUWYace]')") is False
+
+
 def test_regex_compilation_has_a_step_budget() -> None:
     pattern = f"(?:a{'(?:)' * 2000}){{600000}}"
     with pytest.raises(ValueError, match=r"needs more than \d+ compiling steps \(10000000 plus 100 per pattern"):
@@ -2907,6 +2931,27 @@ def test_regex_patterns_within_query(patterns: tuple[str, ...], flags: tuple[str
 
 
 _PADDING: Final[str] = "str:padding(99000, 'x')"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("replace(str:padding(90000, 'a'), '(x)?a', str:padding(2000, '$1'))", id="xpath"),
+        pytest.param("replace(str:padding(90000, 'a'), '', str:padding(2000, '$0'))", id="empty-match"),
+        pytest.param("re:replace(str:padding(90000, 'a'), '(x)?a', 'g', str:padding(2000, '\\1'))", id="exslt"),
+    ],
+)
+def test_replace_empty_group_references_consume_budget(expression: str) -> None:
+    with pytest.raises(ValueError, match="matching steps"):
+        turbohtml.parse("").xpath(expression)
+
+
+def test_replace_short_replacement_stays_within_budget() -> None:
+    result = turbohtml.parse("").xpath("replace(str:padding(90000, 'a'), '(x)?a', '$1')")
+    assert isinstance(result, str)
+    assert not result
+
+
 _GROWTH_REFUSED: Final[re.Pattern[str]] = re.compile(
     re.escape(
         "replacing, joining and padding add more than 16777216 characters (64 MiB) to their inputs in this XPath"

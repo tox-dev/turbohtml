@@ -152,6 +152,7 @@ typedef struct {
     Py_ssize_t shadowed; /* the binding of the same prefix this one hides until it closes, or -1 */
     Py_ssize_t outer;    /* the binding of the prefix on the nearest written ancestor of ns.owner, or -1 */
     Py_ssize_t uri_rank; /* c14n_xml_uri_rank of a long ns.uri, -1 until an attribute needs it */
+    int absolute;
 } c14n_xml_binding;
 
 /* An element whose name XML cannot spell, which the canonical form leaves out as serialize(xml) does, while the walk
@@ -195,15 +196,9 @@ typedef struct {
     Py_ssize_t copied; /* code points of declarations written on an element that does not carry them */
 } c14n_xml_scope;
 
-/* Salted FNV-1a under a splitmix64 finalizer, the hash the XML parser keys its own prefix table with. */
 static uint64_t c14n_xml_prefix_hash(const c14n_xml_scope *scope, const char *name, Py_ssize_t name_len) {
-    uint64_t hash = scope->hash_seed ^ UINT64_C(14695981039346656037);
-    for (Py_ssize_t offset = 0; offset < name_len; offset++) {
-        hash = (hash ^ (unsigned char)name[offset]) * UINT64_C(1099511628211);
-    }
-    hash = (hash ^ (hash >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-    hash = (hash ^ (hash >> 27)) * UINT64_C(0x94D049BB133111EB);
-    return hash ^ (hash >> 31);
+    (void)scope;
+    return th_name_hash(name, name_len);
 }
 
 /* The slot holding prefix [name, name+name_len), or the free slot it would take. */
@@ -331,6 +326,7 @@ static int c14n_xml_scope_declare(c14n_xml_scope *scope, th_tree *tree, const th
         binding->shadowed = scope->prefixes[record].binding;
         binding->outer = binding->shadowed >= chain ? scope->bindings[binding->shadowed].outer : binding->shadowed;
         binding->uri_rank = -1;
+        binding->absolute = c14n_absolute_uri(binding->ns.uri, binding->ns.uri_len);
         scope->prefixes[record].binding = scope->bindings_len++;
     }
     return 0;
@@ -513,8 +509,8 @@ static int c14n_xml_ns_render(c14n_xml_uris *uris, const c14n_xml_ns *namespace,
     return namespace->prefix_len > 0 || namespace->uri_len > 0 || reset_default;
 }
 
-static int c14n_xml_relative_uri(const c14n_xml_ns *namespace) {
-    if (c14n_absolute_uri(namespace->uri, namespace->uri_len)) {
+static int c14n_xml_relative_uri(const c14n_xml_binding *binding) {
+    if (binding->absolute) {
         return 0;
     }
     PyErr_SetString(PyExc_ValueError, "relative namespace URI cannot be canonicalized");
@@ -538,7 +534,7 @@ static Py_ssize_t c14n_xml_ns_collect(const c14n_xml_scope *scope, int is_apex, 
                 continue;
             }
             const c14n_xml_ns *namespace = &scope->bindings[prefix->binding].ns;
-            if (c14n_xml_relative_uri(namespace)) {
+            if (c14n_xml_relative_uri(&scope->bindings[prefix->binding])) {
                 return -1;
             }
             if (prefix->forced && c14n_xml_ns_render(scope->uris, namespace, 0, NULL)) {
@@ -549,7 +545,7 @@ static Py_ssize_t c14n_xml_ns_collect(const c14n_xml_scope *scope, int is_apex, 
         for (Py_ssize_t index = own_bindings; index < scope->bindings_len; index++) {
             TH_WORK_STEP();
             const c14n_xml_binding *binding = &scope->bindings[index];
-            if (c14n_xml_relative_uri(&binding->ns)) {
+            if (c14n_xml_relative_uri(binding)) {
                 return -1;
             }
             if (scope->prefixes[binding->prefix].binding != index) {
