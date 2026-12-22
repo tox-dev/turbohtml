@@ -535,6 +535,8 @@ static const char *prescan_charset_in_content(const char *content, Py_ssize_t *l
     return NULL;
 }
 
+static const th_encoding_entry *xml_declaration_encoding(const unsigned char *buf, Py_ssize_t len);
+
 /* Prescan the input for a usable <meta> encoding. Per the WHATWG "prescan a byte
    stream to determine its encoding" algorithm only the first 1024 bytes are examined,
    so a <meta> whose end reaches past that is not honored. A utf-16 label in this meta
@@ -545,6 +547,14 @@ static const th_encoding_entry *th_encoding_prescan(const unsigned char *buf, Py
     /* the spec caps nothing but the 1024-byte prescan window, so a value can fill it; a smaller buffer would drop the
        "charset=" of a long content attribute and silently fall back to windows-1252 */
     char value[1025];
+    if (len >= 6) {
+        if (memcmp(buf, "<\0?\0x\0", 6) == 0) {
+            return th_encoding_lookup("utf-16le", 8);
+        }
+        if (memcmp(buf, "\0<\0?\0x", 6) == 0) {
+            return th_encoding_lookup("utf-16be", 8);
+        }
+    }
     if (len > 1024) {
         len = 1024;
     }
@@ -595,6 +605,9 @@ static const th_encoding_entry *th_encoding_prescan(const unsigned char *buf, Py
                     charset_entry = th_encoding_lookup(value, (Py_ssize_t)strlen(value));
                 }
             }
+            if (pos == len) {
+                break;
+            }
             /* a charset that names no encoding does not end the meta: the tree-construction rule then tries content */
             if (charset_entry != NULL) {
                 return th_encoding_declared(charset_entry);
@@ -625,7 +638,52 @@ static const th_encoding_entry *th_encoding_prescan(const unsigned char *buf, Py
             pos++;
         }
     }
-    return NULL;
+    return xml_declaration_encoding(buf, len);
+}
+
+static const th_encoding_entry *xml_declaration_encoding(const unsigned char *buf, Py_ssize_t len) {
+    if (len < 5 || memcmp(buf, "<?xml", 5) != 0) {
+        return NULL;
+    }
+    const unsigned char *end = memchr(buf, '>', (size_t)len);
+    if (end == NULL) {
+        return NULL;
+    }
+    const unsigned char *pos = buf + 5;
+    while (end - pos >= 8 && memcmp(pos, "encoding", 8) != 0) {
+        pos++;
+    }
+    if (end - pos < 8) {
+        return NULL;
+    }
+    pos += 8;
+    while (*pos <= ' ') {
+        pos++;
+    }
+    if (*pos++ != '=') {
+        return NULL;
+    }
+    while (*pos <= ' ') {
+        pos++;
+    }
+    unsigned char quote = *pos++;
+    if (quote != '"' && quote != '\'') {
+        return NULL;
+    }
+    const unsigned char *start = pos;
+    while (pos < end && *pos != quote) {
+        if (*pos++ <= ' ') {
+            return NULL;
+        }
+    }
+    if (pos == end) {
+        return NULL;
+    }
+    const th_encoding_entry *entry = th_encoding_lookup((const char *)start, pos - start);
+    if (entry != NULL && (entry->kind == TH_DEC_UTF16LE || entry->kind == TH_DEC_UTF16BE)) {
+        return th_encoding_lookup("utf-8", 5);
+    }
+    return entry;
 }
 
 #endif /* TURBOHTML_ENCODING_H */
