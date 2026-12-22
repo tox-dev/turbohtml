@@ -265,6 +265,7 @@ def test_xml_output_resolves_namespaces_in_scope(
 
 def test_xml_output_resolves_namespaces_above_an_element_root() -> None:
     root = parse_xml('<r xmlns:s="http://www.w3.org/2000/svg"><s:g/></r>').find("r")
+    assert root is not None
     assert sanitize(root, Policy(tags=frozenset({"s:g"}), allow_svg=False, xml=True)) == "&lt;s:g&gt;"
 
 

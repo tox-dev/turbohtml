@@ -1384,7 +1384,7 @@ def test_query_scoped_closest_limits_many_has_alternatives() -> None:
 def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
     first = parse("<p>x" * 2000).find_all("p")[0].children[0]
     with pytest.raises(ValueError, match="memo allowance"):
-        Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")
+        Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")  # ty: ignore[invalid-argument-type]  # the C walk takes text
 
 
 def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:

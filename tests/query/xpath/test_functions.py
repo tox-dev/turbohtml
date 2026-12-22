@@ -3093,7 +3093,7 @@ def test_xpath_concat_node_strings_stay_bounded() -> None:
 def test_xpath_function_takes_one_argument_past_the_allowance(
     markup: str, expression: str, variables: dict[str, str]
 ) -> None:
-    assert parse_xml(f"<r>{markup}</r>").xpath(expression, **variables) == 16_777_217
+    assert parse_xml(f"<r>{markup}</r>").xpath(expression, **variables) == 16_777_217  # ty: ignore[invalid-argument-type]  # variables unpacked as a dict
 
 
 def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> None:

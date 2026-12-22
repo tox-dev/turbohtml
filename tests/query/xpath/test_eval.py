@@ -1986,12 +1986,10 @@ def test_long_xml_name_test_resolves_once(work_steps: WorkSteps) -> None:
 def test_long_name_test_resolves_again_after_a_callback_detaches_a_node() -> None:
     name = "m" * 70
     document = parse_xml(f"<r><a><{name}/></a><a><{name}/></a><a><{name}/></a><b/><b/><b/></r>")
-    spare = node_list(document.xpath("//b"))
+    spare = element_list(document.xpath("//b"))
 
     def detach(_context: SimpleNamespace) -> bool:
-        element = spare.pop()
-        assert isinstance(element, Element)
-        element.extract()
+        spare.pop().extract()
         return True
 
     assert document.xpath(f"count(//a[detach() and {name}])", extensions={(None, "detach"): detach}) == 3
@@ -2441,7 +2439,7 @@ def _chain_with_b_at_bottom(size: int) -> turbohtml.Node:
     return parse_xml(f"<r>{'<a>' * size}<b><c/></b>{'</a>' * size}</r>")
 
 
-def _siblings(size: int) -> turbohtml.Node:
+def _a_siblings(size: int) -> turbohtml.Node:
     return parse_xml(f"<r>{'<a/>' * size}</r>")
 
 
@@ -2606,10 +2604,10 @@ def test_existence_test_without_walks_matches_the_positional_form(
         pytest.param("//a[ancestor::b[c]]", _nested_chain, id="ancestor-predicate"),
         pytest.param("//a[not(ancestor::b)]", _nested_chain, id="not-ancestor"),
         pytest.param("//a[count(ancestor::b) = 0]", _nested_chain, id="count-ancestor"),
-        pytest.param("//a[preceding::b]", _siblings, id="preceding-none"),
+        pytest.param("//a[preceding::b]", _a_siblings, id="preceding-none"),
         pytest.param("//a[preceding::b]", _b_then_siblings, id="preceding-far"),
-        pytest.param("//a[count(preceding::b) = 0]", _siblings, id="count-preceding"),
-        pytest.param("//a[following::b]", _siblings, id="following-none"),
+        pytest.param("//a[count(preceding::b) = 0]", _a_siblings, id="count-preceding"),
+        pytest.param("//a[following::b]", _a_siblings, id="following-none"),
         pytest.param("//a[following::b]", _siblings_then_b, id="following-far"),
         pytest.param("//a[preceding-sibling::b]", _b_then_siblings, id="preceding-sibling-far"),
         pytest.param("//a[following-sibling::b]", _siblings_then_b, id="following-sibling-far"),
@@ -2618,20 +2616,20 @@ def test_existence_test_without_walks_matches_the_positional_form(
         pytest.param("//a[ancestor::b[c][1]]", _nested_chain, id="ancestor-predicate-nearest"),
         pytest.param("//a[ancestor-or-self::b[c][1]]", _nested_chain, id="ancestor-or-self-predicate-nearest"),
         pytest.param("//a[count(ancestor::b[c][1]) = 0]", _nested_chain, id="count-ancestor-predicate-nearest"),
-        pytest.param("//a[preceding::b[c][1]]", _siblings, id="preceding-predicate-nearest-none"),
+        pytest.param("//a[preceding::b[c][1]]", _a_siblings, id="preceding-predicate-nearest-none"),
         pytest.param("//a[preceding::b[1]/c]", _b_then_siblings, id="preceding-nearest-then-child"),
         pytest.param("//a[following::b[c][1]]", _siblings_then_b, id="following-predicate-nearest-far"),
         pytest.param("//a[preceding-sibling::b[c][1]]", _b_then_siblings, id="preceding-sibling-predicate-nearest"),
-        pytest.param("//a[following-sibling::b[c][1]]", _siblings, id="following-sibling-predicate-none"),
+        pytest.param("//a[following-sibling::b[c][1]]", _a_siblings, id="following-sibling-predicate-none"),
         pytest.param("//a[following-sibling::b[1]/c]", _siblings_then_b, id="following-sibling-nearest-then-child"),
         pytest.param("//a[ancestor::b[last()]]", _nested_chain, id="ancestor-last"),
         pytest.param("//a[ancestor::b[2]]", _chain_under_b, id="ancestor-second-far"),
         pytest.param("//a[ancestor-or-self::b[last()]/c]", _chain_under_b, id="ancestor-or-self-last-then-child"),
-        pytest.param("//a[preceding::b[2]]", _siblings, id="preceding-second-none"),
+        pytest.param("//a[preceding::b[2]]", _a_siblings, id="preceding-second-none"),
         pytest.param("//a[preceding::b[last()]]", _b_then_siblings, id="preceding-last-far"),
         pytest.param("//a[preceding::b[position() = 2]/c]", _b_then_siblings, id="preceding-position-then-child"),
         pytest.param("//a[following::b[2]]", _siblings_then_b, id="following-second-far"),
-        pytest.param("//a[following::b[last()]]", _siblings, id="following-last-none"),
+        pytest.param("//a[following::b[last()]]", _a_siblings, id="following-last-none"),
         pytest.param("//a[preceding-sibling::b[2]]", _b_then_siblings, id="preceding-sibling-second"),
         pytest.param("//a[following-sibling::b[last()]]", _siblings_then_b, id="following-sibling-last"),
         pytest.param("//a[descendant::b]", _nested_chain, id="descendant-none"),
@@ -2646,7 +2644,7 @@ def test_existence_test_without_walks_matches_the_positional_form(
         pytest.param("//a[ancestor-or-self::b[1][c]]", _nested_chain, id="ancestor-or-self-nearest-then-predicate"),
         pytest.param("//a[ancestor::b[2][c]]", _nested_chain, id="ancestor-second-then-predicate"),
         pytest.param("//a[ancestor::b[1][2]]", _nested_chain, id="ancestor-nearest-then-position"),
-        pytest.param("//a[preceding::b[1][c]]", _siblings, id="preceding-nearest-then-predicate-none"),
+        pytest.param("//a[preceding::b[1][c]]", _a_siblings, id="preceding-nearest-then-predicate-none"),
         pytest.param("//a[preceding::b[1][c]]", _b_then_siblings, id="preceding-nearest-then-predicate-far"),
         pytest.param("//a[following::b[1][c]]", _siblings_then_b, id="following-nearest-then-predicate-far"),
         pytest.param(
@@ -2658,8 +2656,10 @@ def test_existence_test_without_walks_matches_the_positional_form(
         pytest.param(
             "//a[ancestor-or-self::b[1][c]]", _chain_under_b, id="ancestor-or-self-nearest-then-predicate-far"
         ),
-        pytest.param("//a[following::b[1][c]]", _siblings, id="following-nearest-then-predicate-none"),
-        pytest.param("//a[following-sibling::b[1][c]]", _siblings, id="following-sibling-nearest-then-predicate-none"),
+        pytest.param("//a[following::b[1][c]]", _a_siblings, id="following-nearest-then-predicate-none"),
+        pytest.param(
+            "//a[following-sibling::b[1][c]]", _a_siblings, id="following-sibling-nearest-then-predicate-none"
+        ),
         pytest.param("//a[descendant::b[1][c]]", _chain_with_b_at_bottom, id="descendant-nearest-then-predicate"),
         *(
             pytest.param(f"//a[{axis}::b{sel}]", build, id=f"{axis}{sel}")
@@ -3406,10 +3406,9 @@ def test_document_order_beside_a_python_call_grows_linearly(
     document: Final[Document] = _siblings(4000)
     children: Final[list[Element]] = element_list(document.xpath("/r/c"))
     pinned: Final[list[Element]] = [children[1], children[-1]]
+    extensions: Final[XPathExtensions] = {(None, "allowed"): lambda _context: "yes"}
     work_steps.assert_within(
-        partial(
-            document.xpath, f"//c[{predicate}]", extensions={(None, "allowed"): lambda _context: "yes"}, pinned=pinned
-        ),
+        partial(document.xpath, f"//c[{predicate}]", extensions=extensions, pinned=pinned),
         partial(document.xpath, f"//c[{control}]", pinned=pinned),
         factor=20,
     )
@@ -3477,11 +3476,11 @@ def test_small_scoped_union_does_not_rank_whole_tree(work_steps: WorkSteps) -> N
 
 
 def test_scoped_union_sort_does_not_rank_whole_tree(work_steps: WorkSteps) -> None:
-    def build(groups: int) -> Callable[[], object]:
+    def build(groups: int) -> Callable[[], XPathResult]:
         group_xml = f"<g>{'<a/><b/>' * 40}</g>"
         group = node_list(parse_xml(f"<r>{group_xml * groups}</r>").xpath("//g"))[0]
         assert isinstance(group, Element)
-        return partial(group.xpath, "$nodes | b", nodes=list(group.children)[::-1])
+        return partial(group.xpath, "$nodes | b", nodes=element_list(group.xpath("*"))[::-1])
 
     assert len(node_list(build(1)())) == 80
     work_steps.assert_within(build(1000), build(1), factor=2)
@@ -5422,7 +5421,7 @@ def test_predicate_verdicts_keep_distinct_expressions() -> None:
 def test_nested_predicates_beside_a_python_call_skip_verdicts() -> None:
     # a Python call can move nodes mid-evaluation, so a kept verdict could describe a node that has since moved
     document = parse("<p>a</p><p x>b</p>")
-    assert [element.text for element in document.xpath("//p[../p[@x] and re:test(., 'a')]")] == ["a"]
+    assert [element.text for element in element_list(document.xpath("//p[../p[@x] and re:test(., 'a')]"))] == ["a"]
 
 
 @pytest.mark.parametrize(
