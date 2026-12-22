@@ -823,6 +823,7 @@ int th_tree_depth_capped(const th_tree *tree);
    raw-text element); programmatic trees default to off. innerHTML fragment parsing
    reads it so a scripting-parsed subtree keeps building noscript as raw text. */
 int th_tree_scripting(const th_tree *tree);
+void th_tree_set_scripting(th_tree *tree, int scripting);
 
 /* The descent below a :has() anchor at which the subtree memo starts to pay. */
 #define TH_HAS_MEMO_DEPTH 24
