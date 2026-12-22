@@ -986,6 +986,7 @@ static dt_decimal dt_decimal_of(const Py_UCS4 *value, Py_ssize_t len) {
 /* The order of two digit runs read from the left, where a run that ends first sorts before a longer one it starts. */
 static int dt_digits_cmp(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *right, Py_ssize_t right_len) {
     for (Py_ssize_t index = 0; index < left_len && index < right_len; index++) {
+        TH_WORK_STEP();
         if (left[index] != right[index]) {
             return left[index] < right[index] ? -1 : 1;
         }
@@ -1036,7 +1037,8 @@ static double dt_month_days(double months) {
 }
 
 /* A date, dateTime or time on the timeline: its whole seconds, in UTC when the value carries a timezone, and the
-   digits of its fraction of a second, which the double has no bits left for once it holds a date. */
+   digits of its fraction of a second, which the double has no bits left for once it holds a date. The fraction drops
+   its trailing zeros, so a comparison stops within the shorter of two fractions. */
 typedef struct {
     double seconds;
     const Py_UCS4 *fraction;
@@ -1097,6 +1099,7 @@ static dt_moment dt_partial_moment_of(int id, const Py_UCS4 *value, Py_ssize_t l
 
 /* `value` has passed dt_check_lexical for `id`, which fixes where each field sits. */
 static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
+    TH_WORK_STEPS_ADD(len);
     if (dt_is_partial(id)) {
         return dt_partial_moment_of(id, value, len);
     }
@@ -1121,6 +1124,9 @@ static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
                 at++;
             }
             moment.fraction_len = value + at - moment.fraction;
+            while (moment.fraction_len > 0 && moment.fraction[moment.fraction_len - 1] == '0') {
+                moment.fraction_len--;
+            }
         }
     }
     dt_moment_zone(&moment, value, at, len);
@@ -1129,19 +1135,13 @@ static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
 
 /* How `left`, moved by `shift` seconds, stands to `right`. */
 static int dt_moment_cmp(const dt_moment *left, double shift, const dt_moment *right) {
-    int order = dt_cmp(left->seconds + shift, right->seconds);
-    const Py_ssize_t digits = left->fraction_len > right->fraction_len ? left->fraction_len : right->fraction_len;
-    for (Py_ssize_t index = 0; index < digits && order == 0; index++) {
-        const Py_UCS4 ours = index < left->fraction_len ? left->fraction[index] : '0';
-        const Py_UCS4 theirs = index < right->fraction_len ? right->fraction[index] : '0';
-        order = (ours > theirs) - (ours < theirs);
-    }
-    return order;
+    const int order = dt_cmp(left->seconds + shift, right->seconds);
+    return order != 0 ? order : dt_digits_cmp(left->fraction, left->fraction_len, right->fraction, right->fraction_len);
 }
 
 /* A duration as the months and the seconds it adds. The seconds' fraction stays as written, because a double cannot
-   hold every decimal fraction: `fraction` points at the digits after the point, and `fraction_sign` is -1, 0 or 1 for
-   a fraction that is negative, zero or positive. */
+   hold every decimal fraction: `fraction` points at the digits after the point without their trailing zeros, and
+   `fraction_sign` is -1, 0 or 1 for a fraction that is negative, zero or positive. */
 typedef struct {
     double months;
     double seconds;
@@ -1169,6 +1169,9 @@ static dt_span dt_span_of(const Py_UCS4 *value, Py_ssize_t len) {
                 at++;
             }
             span.fraction_len = value + at - span.fraction;
+            while (span.fraction_len > 0 && span.fraction[span.fraction_len - 1] == '0') {
+                span.fraction_len--;
+            }
         }
         if (in_time) {
             span.seconds += count * (value[at] == 'H' ? 3600 : (value[at] == 'M' ? 60 : 1));
@@ -1186,19 +1189,13 @@ static dt_span dt_span_of(const Py_UCS4 *value, Py_ssize_t len) {
     return span;
 }
 
-/* How the fractions of two durations' seconds stand. The digits compare as written, padded with zeros. */
+/* How the fractions of two durations' seconds stand. The digits compare as written. */
 static int dt_fraction_cmp(const dt_span *left, const dt_span *right) {
     if (left->fraction_sign != right->fraction_sign) {
         return (left->fraction_sign > right->fraction_sign) - (left->fraction_sign < right->fraction_sign);
     }
-    const Py_ssize_t digits = left->fraction_len > right->fraction_len ? left->fraction_len : right->fraction_len;
-    int order = 0;
-    for (Py_ssize_t index = 0; index < digits && order == 0; index++) {
-        const Py_UCS4 ours = index < left->fraction_len ? left->fraction[index] : '0';
-        const Py_UCS4 theirs = index < right->fraction_len ? right->fraction[index] : '0';
-        order = (ours > theirs) - (ours < theirs);
-    }
-    return left->fraction_sign * order;
+    return left->fraction_sign *
+           dt_digits_cmp(left->fraction, left->fraction_len, right->fraction, right->fraction_len);
 }
 
 /* XSD 1.0 part 2 section 3.2.6.2: a month has no fixed length, so one duration is below another only when adding
