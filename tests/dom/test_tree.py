@@ -797,9 +797,36 @@ def test_nul_in_table_text_keeps_whitespace_inside(html: str, expected: str) -> 
     assert body.inner_html == expected
 
 
-def test_fostered_whitespace_reopens_active_formatting() -> None:
-    assert parse_fragment("<table><ul><h1><b>x</h1>\n").inner_html == (
-        "<ul><h1><b>x</b></h1><b>\n</b></ul><table></table>"
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("\x00", "", id="nul"),
+        pytest.param("\x00\x00", "", id="multiple-nuls"),
+        pytest.param("\x00 ", "<b> </b>", id="space"),
+        pytest.param("\x00y\x00", "<b>y</b>", id="letter"),
+    ],
+)
+def test_only_non_nul_text_reopens_formatting(text: str, expected: str) -> None:
+    assert parse_fragment(f"<p><b></p>{text}").inner_html == f"<p><b></b></p>{expected}"
+
+
+def test_nul_keeps_following_text_outside_svg_desc() -> None:
+    assert parse_fragment("<svg><desc><p><b></p>\x00</desc>x</svg>").inner_html == (
+        "<svg><desc><p><b></b></p></desc>x</svg>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("\n", "<b>\n</b>", id="newline"),
+        pytest.param("\x00", "", id="nul"),
+        pytest.param("\x00 ", "<b> </b>", id="nul-then-space"),
+    ],
+)
+def test_fostered_whitespace_reopens_active_formatting(text: str, expected: str) -> None:
+    assert parse_fragment(f"<table><ul><h1><b>x</h1>{text}").inner_html == (
+        f"<ul><h1><b>x</b></h1>{expected}</ul><table></table>"
     )
 
 
