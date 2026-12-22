@@ -2477,12 +2477,12 @@ def test_computed_style_inherited_sibling_values(order: tuple[int, ...], expecte
     ("html", "expected"),
     [
         pytest.param(
-            "<math><style>p{color:<mi>teal</mi>}</style></math><p></p>",
+            "<svg><style>p{color:<text>teal</text>}</style></svg><p></p>",
             {"color": "canvastext"},
             id="child-element-text-not-sheet",
         ),
         pytest.param(
-            "<math><style><style>p</style>{font-style:italic}</style></math><p></p>",
+            "<svg><style><style>p</style>{font-style:italic}</style></svg><p></p>",
             {"font-style": "normal"},
             id="inner-style-text-not-outer-declaration",
         ),
@@ -2494,6 +2494,22 @@ def test_computed_style_foreign_style_sheet_is_its_own_text(html: str, expected:
     assert {name: style[name] for name in expected} == expected
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<math><style>p{color:red}</style></math><p></p>", "canvastext", id="mathml-style"),
+        pytest.param(
+            "<math><style><mtext><style>p{color:red}</style></mtext></style></math><p></p>",
+            "red",
+            id="html-style-inside-mathml-style",
+        ),
+        pytest.param("<math><mtext><style>p{color:red}</style></mtext></math><p></p>", "red", id="html-style-in-math"),
+    ],
+)
+def test_computed_style_mathml_style_is_not_a_sheet(html: str, expected: str) -> None:
+    assert computed_style(parse(html).select("p")[0])["color"] == expected
+
+
 def test_computed_style_style_staircase_stays_within_memory_budget(
     peak_bytes: PeakBytes,
 ) -> None:
@@ -2502,7 +2518,7 @@ def test_computed_style_style_staircase_stays_within_memory_budget(
         "from turbohtml import parse\n"
         "from turbohtml.cssom import computed_style\n"
         "staircase = ''.join('<style>p{z-index:%d}' % index for index in range(270))\n"
-        "document = parse('<p></p><math>' + staircase + '</math>')\n"
+        "document = parse('<p></p><svg>' + staircase + '</svg>')\n"
         "tracemalloc.start()\n"
         "computed_style(document.select('p')[0])\n"
         "print(tracemalloc.get_traced_memory()[1])\n",
