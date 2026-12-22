@@ -201,6 +201,7 @@ static inline void cbuf_free(css_buf *buffer) {
 typedef enum {
     CSS_WS,
     CSS_COMMENT,
+    CSS_CDO,
     CSS_STR,
     CSS_AT,
     CSS_HASH,
@@ -251,6 +252,7 @@ typedef struct {
     /* closers[index], once set above zero, is css_match_paren's answer for the `(` at index with the whole vector to
        scan; NULL until a call first meets a nested `(`, as a value without nested functions never asks twice. */
     Py_ssize_t *closers;
+    struct calc_result **calcs;
 } token_vec;
 
 enum { CSS_INVALID_SPAN = -1 };
@@ -317,6 +319,12 @@ static void css_put_bang(css_buf *out, token_vec *vec, Py_ssize_t index) {
 }
 
 static void css_token_vec_free(token_vec *vec) {
+    if (vec->calcs != NULL) {
+        for (Py_ssize_t index = 0; index < vec->len; index++) {
+            css_free(vec->calcs[index]);
+        }
+        css_free(vec->calcs);
+    }
     css_free(vec->items);
     css_free(vec->bangs);
     css_free(vec->closers);
@@ -802,6 +810,12 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
             token.text_len = 1;
             token_vec_push(vec, token);
             pos = scan;
+        } else if (character == '<' && length - pos >= 4 && memcmp(source + pos, "<!--", 4) == 0) {
+            token.kind = CSS_CDO;
+            token.text = source + pos;
+            token.text_len = 4;
+            token_vec_push(vec, token);
+            pos += 4;
         } else if (character == '/' && pos + 1 < length && source[pos + 1] == '*') {
             Py_ssize_t scan = pos + 2;
             Py_ssize_t end = length; /* an unterminated comment runs to EOF */
@@ -865,8 +879,7 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
             token.text_len = scan - pos;
             token_vec_push(vec, token);
             pos = scan;
-        } else if (character == '@' && pos + 1 < length && css_is_ident(source[pos + 1]) &&
-                   !css_is_bad_escape(source, pos + 1, length)) {
+        } else if (character == '@' && pos + 1 < length && css_starts_ident(source, pos + 1, length)) {
             Py_ssize_t scan = css_scan_ident(source, pos + 1, length, &vec->escaped);
             token.kind = CSS_AT;
             token.text = &source[pos];

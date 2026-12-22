@@ -1394,7 +1394,7 @@ _ESCAPED_NAME: Final[list[pytest.ParameterSet]] = [
     pytest.param(".\\31  a{x:1}", ".\\31  a{x:1}", id="descendant-after-escape-space"),
     pytest.param("a{e:\\31/**/a}", "a{e:\\31  a}", id="comment-after-escape"),
     pytest.param('@ch\\61rset "x";a{b:c}', '@ch\\61rset"x";a{b:c}', id="charset"),
-    pytest.param("@1\\78;a{b:c}", "@1\\78;a{b:c}", id="at-keyword-not-an-ident"),
+    pytest.param("@1\\78;a{b:c}", "", id="at-before-dimension"),
     pytest.param("a{e:x\\\ny}", "", id="escaped-newline"),
 ]
 
@@ -1412,18 +1412,23 @@ def test_minify_css_decoded_name_is_a_fixed_point(source: str, expected: str) ->
 _HEX_ESCAPE_END: Final[list[pytest.ParameterSet]] = [
     pytest.param("a{b:calc((\\e", "a{b:calc((\\e ))}", "a{b:calc((\\e ))}", id="calc-closed-at-end"),
     pytest.param("5{b:b({\\3", "5{b:b({\\3 })}", "5{b:b({\\3 })}", id="function-block-closed-at-end"),
-    pytest.param("@b(@0\\0", "@b(@0\\0 );", "@b(@0\\0 )", id="prelude-closed-at-end"),
+    pytest.param("@b(@0\\0", "@b(@ 0\ufffd);", "@b(@ 0\ufffd)", id="prelude-closed-at-end"),
     pytest.param("@m (x:\\e)", "@m(x:\\e );", "@m(x:\\e )", id="prelude-paren"),
     pytest.param("@m (\\ )", "@m(\\ );", "@m(\\ )", id="prelude-paren-after-escaped-space"),
     pytest.param("%;@F \\e:", "%@f \\e :", "@f \\e :", id="prelude-colon-after-stray"),
     pytest.param(");@c(\\7", ")@c(\\7 )", "@c(\\7 )", id="prelude-paren-after-stray"),
     pytest.param("t{x:@\\1  x", "t{x:@\\1  x}", "t{x:@\\1  x}", id="at-keyword-value-then-space"),
     pytest.param("1;@\\a:", "1@\\a  :", "@\\a  :", id="at-keyword-colon-after-stray"),
-    pytest.param("@9\\b:", "@9\\b  :;", "@9\\b  :", id="non-ident-at-keyword-colon"),
-    pytest.param("@1\\78{}", "@1\\78{}", "@1\\78{}", id="non-ident-at-keyword-block"),
-    pytest.param("a{@1\\78}", "a{@1\\78}", "a{@1\\78}", id="non-ident-at-keyword-block-end"),
-    pytest.param("@3\\1!", "@3\\1  !;", "@3\\1  !", id="non-ident-at-keyword-bang"),
-    pytest.param("@->\\2c  \\31", "@- >\\, \\31 ;", "@- >\\, \\31 ", id="escaped-comma-then-space"),
+    pytest.param("@charse\\74:", "@charse\\74  :;", "@charse\\74  :", id="escaped-charset-colon"),
+    pytest.param("@charse\\74{}", "@charse\\74{}", "@charse\\74{}", id="escaped-charset-block"),
+    pytest.param("a{@charse\\74}", "a{@charse\\74}", "a{@charse\\74}", id="escaped-charset-block-end"),
+    pytest.param("@charse\\74;", "@charse\\74;", "@charse\\74", id="escaped-charset-semicolon"),
+    pytest.param("=@charse\\74;b", "=@charse\\74  b", "", id="escaped-charset-stray-join"),
+    pytest.param("@9\\b:", "@9\\b :", "", id="at-before-dimension-colon"),
+    pytest.param("@1\\78{}", "", "@1x{}", id="at-before-dimension-block"),
+    pytest.param("a{@1\\78}", "", "a{}", id="at-before-dimension-block-end"),
+    pytest.param("@3\\1!", "@3\\1 !", "", id="at-before-dimension-bang"),
+    pytest.param("@->\\2c  \\31", "@->\\, \\31 ", "", id="escaped-comma-then-space"),
     pytest.param("/{x:b(\\ +1.5", "/{x:b(\\  1.5)}", "/{x:b(\\  1.5)}", id="escaped-space-before-number"),
     pytest.param("3}@\\1;m", "3@\\1  m", "", id="stray-join-after-hex-escape"),
     pytest.param("=@9\\a;^", "=@9\\a ^", "", id="stray-join-after-unclosed-hex-escape"),
@@ -1433,8 +1438,9 @@ _HEX_ESCAPE_END: Final[list[pytest.ParameterSet]] = [
     pytest.param("5;@\\2d\\2d}x", "5@\\-- x", "@\\--", id="stray-join-after-escaped-double-hyphen"),
     pytest.param("5;@a-}x", "5@a-x", "@a-", id="stray-join-after-hyphen"),
     pytest.param("5;@--}x", "5@--x", "@--", id="stray-join-after-double-hyphen"),
-    pytest.param("~;@-}\\\\", "~@- \\\\", "@-", id="stray-join-hyphen-before-escape"),
-    pytest.param("+;@- u+}0--\\1", "+@- u+ 0--\\1 ", "@- u+", id="stray-join-number-before-escaped-unit"),
+    pytest.param("~;@-}\\\\", "~@- \\\\", "", id="stray-join-hyphen-before-escape"),
+    pytest.param("+;@- u+}0--\\1", "+@- u+ 0--\\1 ", "", id="stray-join-number-before-escaped-unit"),
+    pytest.param("+;@x u+}0--\\1", "+@x u+ 0--\\1 ", "@x u+", id="at-rule-join-number-before-escaped-unit"),
     pytest.param("5;@\\2d\\2d}\\", "5@\\-- \ufffd", "@\\--", id="stray-join-after-escaped-hyphens"),
     pytest.param("0}@d );\\31", "0@d )\\31 ", "", id="stray-join-respells-without-merge"),
     pytest.param('""{--:9\\feff/**/r', '""{--:9\\feff /**/r}', '""{--:9\\feff /**/r}', id="comment-after-hex-escape"),
@@ -1449,8 +1455,9 @@ _HEX_ESCAPE_END: Final[list[pytest.ParameterSet]] = [
     pytest.param("\\1+ -1{c:d}", "\\1+-1{c:d}", "\\1+-1{c:d}", id="plus-before-signed-number-after-hex-escape"),
     pytest.param("+{b:\\1}", "+{b:\\1 }", "+{b:\\1 }", id="leading-combinator-after-escaped-body"),
     pytest.param(",,{b:\\f", ",,{b:\\f }", ",,{b:\\f }", id="leading-comma-after-escaped-body"),
-    pytest.param("a{b:@1\\1\r\n\nx}", "a{b:@1\\1\r\n x}", "a{b:@1\\1\r\n x}", id="crlf-closes-hex-escape"),
-    pytest.param("a{b:@1\\78/**/f}", "a{b:@1\\78  f}", "a{b:@1\\78  f}", id="comment-after-at-keyword-hex-escape"),
+    pytest.param("a{b:@1\\1\r\n\nx}", "a{b:@ 1\\1  x}", "a{b:@ 1\\1  x}", id="crlf-closes-hex-escape"),
+    pytest.param("a{b:@charse\\74\r\n\nx}", "a{b:@charse\\74\r\n x}", "a{b:@charse\\74\r\n x}", id="charset-crlf"),
+    pytest.param("a{b:@1\\78/**/f}", "a{b:@ 1x f}", "a{b:@ 1x f}", id="comment-after-dimension-hex-escape"),
     pytest.param(".\\31{b:f(a, b)}", ".\\31{b:f(a,b)}", ".\\31{b:f(a,b)}", id="escaped-selector-function-comma"),
     pytest.param("a{b:\\1}/**/+c{d:e}", "a{b:\\1 }+c{d:e}", "a{b:\\1 }", id="comment-before-leading-combinator"),
     pytest.param("{b:c((\\\\00004a", "", "{b:c((\\\\00004a))}", id="escaped-backslash-before-six-hex-digits"),
@@ -1844,6 +1851,19 @@ def test_minify_css_leading_combinator_keeps_every_rule(seed: int) -> None:
     assert minify_css(canonical) == canonical
 
 
+def test_minify_css_avoids_reparsing_nested_merge_target() -> None:
+    inner = "".join(f"r{index}{{p{index}:v}}" for index in range(50))
+    first = f"a{{@media x{{{inner}}}}}"
+    later = "a{--long-property:example}"
+    assert minify_css(first + later * 100) == first + later
+
+
+def test_minify_css_search_stops_at_long_selector() -> None:
+    selector = "x" * 12000
+    source = f"a{{--x:0}}{selector}{{--z:0}}a{{--y:0}}"
+    assert minify_css(source) == source
+
+
 def test_minify_css_same_selector_merge_is_bounded() -> None:
     # folding a whole same-selector run into one rule re-renders a body that grows per rule, O(rules^2) in time and
     # arena memory; the capped merge keeps the largest output rule the same size however many rules come in
@@ -2009,6 +2029,13 @@ def test_minify_css_live_rule_search_is_bounded(count: int, first_rule: str, las
 )
 def test_minify_css_live_rule_search_unlinks_dropped_rules(group: str, expected: str) -> None:
     assert (minify_css(group), minify_css(expected)) == (expected, expected)
+
+
+def test_unfoldable_nested_calc_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], str]:
+        return partial(minify_css, f"a{{width:{'calc(' * depth}1{'*1' * (depth * 10)}*x{')' * depth}}}")
+
+    work_steps.assert_linear(build, (16, 64))
 
 
 def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> None:
@@ -2373,6 +2400,9 @@ def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> N
         pytest.param('@namespace url("" e);', '@namespace url("" e);', id="namespace-url-modifier-kept"),
         pytest.param("@import url('a.css' x);", "@import url('a.css' x);", id="import-url-modifier-single-quote-kept"),
         pytest.param("@import url(a b);", "@import url(a b);", id="import-bare-url-modifier-kept"),
+        pytest.param("@import url(a\x01b);", "@import url(a\x01b);", id="import-control"),
+        pytest.param("@import url(a\x00b);", '@import"a\x00b";', id="import-nul"),
+        pytest.param("@import url(a\x7fb);", "@import url(a\x7fb);", id="import-delete"),
         pytest.param('@import url("a.css");', '@import"a.css";', id="import-url-no-modifier-unwrapped"),
         pytest.param("@import url(a.css);", '@import"a.css";', id="import-bare-url-unwrapped"),
         pytest.param("@import url();", '@import"";', id="import-empty-url-unwrapped"),
@@ -2455,6 +2485,13 @@ def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> N
         pytest.param("a{--d:)}", "a{--d:)}", id="custom-property-keep-stray-close-paren"),
         pytest.param("a{b:c([x)y])}", "a{b:c([x)y])}", id="paren-inside-bracket-in-function"),
         pytest.param("a{b:[]\x00;c:d}", "a{b:[]\x00;c:d}", id="null-after-closed-bracket"),
+        pytest.param(
+            r'a{b:<!--u\rl(x/*);c:"*/);d:e;f:"}', 'a{b:<!-- url(x/*);c:"*/);d:e;f:"}', id="cdo-before-escaped-url"
+        ),
+        pytest.param(
+            r'a{b:<!--\75rl(x/*);c:"*/);d:e;f:"}', 'a{b:<!-- url(x/*);c:"*/);d:e;f:"}', id="cdo-before-hex-url"
+        ),
+        pytest.param("a{b:<!--url(x/*);c:d}", "a{b:<!-- url(x/*);c:d}", id="cdo-before-url"),
         pytest.param("a{b:\x00 url(x)}", "a{b:\x00 url(x)}", id="null-separated-url"),
         pytest.param("@media\x00,all{a{b:c}}", "@media\x00 ,all{a{b:c}}", id="null-in-at-keyword"),
         pytest.param("a{--d:]", "a{--d:]}", id="custom-property-keep-stray-close-bracket"),
@@ -2514,6 +2551,10 @@ def test_minify_css_closes_nested_blocks_at_eof(source: str, expected: str) -> N
         pytest.param('[x="foo" "i"] { c : d }', '[x=foo "i"]{c:d}', id="trailing-string-after-string"),
         pytest.param('[x = /**/ "foo"] { c : d }', "[x=foo]{c:d}", id="value-after-trivia"),
         pytest.param('[svg|x~="foo"] { c : d }', "[svg|x~=foo]{c:d}", id="qualified-attribute-value"),
+        pytest.param("[x/ *=a]{color:red}", "[x/ *=a]{color:red}", id="attribute-comment-opener"),
+        pytest.param("[x* /a]{color:red}", "[x* /a]{color:red}", id="attribute-comment-closer"),
+        pytest.param("[x//**/*=a]{color:red}", "[x/ *=a]{color:red}", id="attribute-comment-gap"),
+        pytest.param("*.a[x/ *=a] { color: red }", ".a[x/ *=a]{color:red}", id="dropped-leading-universal"),
         pytest.param("svg|*.a { c : d }", "svg|*.a{c:d}", id="qualified-universal"),
         pytest.param("*|*.a { c : d }", "*|*.a{c:d}", id="any-namespace-universal"),
         pytest.param("|*.a { c : d }", "|*.a{c:d}", id="empty-namespace-universal"),
@@ -2701,6 +2742,8 @@ def test_minify_css_inline_custom_property_block(source: str, expected: str) -> 
         pytest.param("@x a}b;c:d", "@x a;c:d", id="stray-brace-after-at-statement"),
         pytest.param("--x:{a}b;color:red", "--x:{a}b;color:red", id="custom-property-keeps-block"),
         pytest.param("@x{}position:fixed", "@x{};position:fixed", id="at-rule-ends-at-block"),
+        pytest.param("@5{}position:fixed;color:red", "@5{};color:red", id="at-before-digit"),
+        pytest.param("@-5{}position:fixed;color:red", "@-5{};color:red", id="at-before-negative-number"),
         pytest.param("a{b{c:d}e:f}g:h;i:j", "a{b{c:d};e:f};i:j", id="nested-level-keeps-rules"),
     ],
 )
@@ -3148,12 +3191,13 @@ _STRAY_BRACKET: Final[list[pytest.ParameterSet]] = [
     pytest.param("x;@a b;c(", "x@a b c(", "@a b", id="ident-after-at-statement-then-open-paren"),
     pytest.param("a{b:calc(calc(1", "a{b:1}", "a{b:1}", id="nested-calc-open-at-eof"),
     pytest.param("a{b:calc((1", "a{b:1}", "a{b:1}", id="nested-paren-calc-open-at-eof"),
-    pytest.param("a{b:(<!--\\2d", "a{b:(<!--\\2d )}", "a{b:(<!--\\2d )}", id="hex-escape-before-closer"),
-    pytest.param("a{b:[<!--\\2d", "a{b:[<!--\\2d ]}", "a{b:[<!--\\2d ]}", id="hex-escape-before-bracket-closer"),
-    pytest.param("a:(<!--\\2d", "a:(<!--\\2d", "a:(<!--\\2d )", id="declaration-hex-escape-before-closer"),
-    pytest.param("@1\\2d}x", "@1\\2d  }x;", "@1\\2d", id="hex-escape-at-keyword-before-brace"),
-    pytest.param("@1\\2d }x", "@1\\2d  }x;", "@1\\2d ", id="hex-escape-at-keyword-then-space-before-brace"),
-    pytest.param("@1\\2d}@b", "@1\\2d  }@b;", "@1\\2d", id="hex-escape-at-keyword-before-brace-and-at-rule"),
+    pytest.param("a{b:(<!--\\2d", "a{b:(<!-- \\-)}", "a{b:(<!-- \\-)}", id="hex-escape-before-closer"),
+    pytest.param("a{b:[<!--\\2d", "a{b:[<!-- \\-]}", "a{b:[<!-- \\-]}", id="hex-escape-before-bracket-closer"),
+    pytest.param("a:(<!--\\2d", "a:(<!--\\-", "a:(<!-- \\-)", id="declaration-hex-escape-before-closer"),
+    pytest.param("@1\\2d}x", "@1\\- x", "", id="hex-escape-dimension-before-brace"),
+    pytest.param("@charse\\74}x", "@charse\\74  }x;", "@charse\\74", id="escaped-charset-before-brace"),
+    pytest.param("@1\\2d }x", "@1\\- x", "", id="hex-escape-dimension-then-space-before-brace"),
+    pytest.param("@1\\2d}@b", "@1\\-@b", "", id="hex-escape-dimension-before-brace-and-at-rule"),
     pytest.param("<!--;<!--}}@b", ";<!--;@b;", "", id="cdo-behind-delimiter-before-at-rule"),
     pytest.param(";;<!--}}@b", ";<!--;@b;", "", id="cdo-behind-empty-delimiter-before-at-rule"),
     pytest.param(";;-->}}@b", ";-->;@b;", "", id="cdc-behind-empty-delimiter-before-at-rule"),
@@ -3225,8 +3269,8 @@ _TOP_LEVEL_STATEMENT: Final[list[pytest.ParameterSet]] = [
     pytest.param("<!---->@import 'm';z", "@import'm';z", id="cdo-and-cdc-as-one-name"),
     pytest.param("<!-- -->q{color:red}", "q{color:red}", id="cdo-and-cdc-before-rule"),
     pytest.param("<!-->", ">", id="cdo-then-greater-than"),
-    pytest.param("<!----z", "<!----z", id="cdo-before-dashed-name"),
-    pytest.param("<!----;", "<!----", id="cdo-before-dashes"),
+    pytest.param("<!----z", "--z", id="cdo-before-dashed-name"),
+    pytest.param("<!----;", "--", id="cdo-before-dashes"),
     pytest.param("<!z;-->", "<!z -->", id="bang-before-name"),
     pytest.param("<a;-->", "<a -->", id="less-than-before-name"),
     pytest.param("--;-->", "-- -->", id="dashes-before-delimiter"),
@@ -3252,10 +3296,10 @@ _TOP_LEVEL_STATEMENT: Final[list[pytest.ParameterSet]] = [
         id="nested-cdc-between-same-media",
     ),
     pytest.param("<!-\\--->@import 'm';", "<!-\\--->@import 'm'", id="name-spelling-cdo-and-cdc"),
-    pytest.param("<!--\\--z;@import 'm'", "<!--\\--z@import'm'", id="escaped-dashes-after-cdo"),
+    pytest.param("<!--\\--z;@import 'm'", "--z@import'm'", id="escaped-dashes-after-cdo"),
     pytest.param("<!\\--z", "<!\\--z", id="escaped-dash-after-bang"),
-    pytest.param("<!--\\31 z", "<!--\\31 z", id="hex-escape-after-cdo"),
-    pytest.param("a<!--\\--z", "a<!--\\--z", id="escaped-dashes-after-name"),
+    pytest.param("<!--\\31 z", "\\31z", id="hex-escape-after-cdo"),
+    pytest.param("a<!--\\--z", "a<!----z", id="escaped-dashes-after-name"),
     pytest.param("<!\\-", "<!\\-", id="single-escaped-dash"),
     pytest.param("<!\\2d z", "<!-z", id="escaped-dash-before-name"),
     pytest.param("!\\--z", "!--z", id="escaped-dashes-after-bang"),
@@ -3268,7 +3312,7 @@ _TOP_LEVEL_STATEMENT: Final[list[pytest.ParameterSet]] = [
     pytest.param("-- z", "-- z", id="dashes-before-name"),
     pytest.param("<", "<", id="less-than-alone"),
     pytest.param("<!", "<!", id="less-than-and-bang-alone"),
-    pytest.param("<!---- z", "<!---- z", id="cdo-and-dashes-before-name"),
+    pytest.param("<!---- z", "-- z", id="cdo-and-dashes-before-name"),
 ]
 
 

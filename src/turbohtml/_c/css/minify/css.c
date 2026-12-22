@@ -126,8 +126,8 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
         tokens.cap = token_guess;
         css_tokenize(view, length, &tokens);
         css_buf spelled = {NULL, 0, 0, &oom};
-        int changed = tokens.len > 0 && tokens.items[tokens.len - 1].kind == CSS_URL && tokens.escaped &&
-                      css_spell_names(&tokens, view, length, &spelled);
+        /* An escaped function name after a CDO can resolve to url(), changing where the final token ends. */
+        int changed = tokens.escaped && css_spell_names(&tokens, view, length, &spelled);
         if (!changed) {
             spelled.len = 0;
         }
@@ -138,9 +138,6 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
              tokens.items[tokens.len - 1].kind == CSS_COMMENT) &&
             css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled);
         changed |= eof_changed;
-        if (!changed && tokens.escaped) {
-            changed = css_spell_names(&tokens, view, length, &spelled);
-        }
         if (!changed) {
             cbuf_free(&spelled);
             break;
@@ -298,7 +295,7 @@ static void css_decode_name(const css_char *name, Py_ssize_t len, css_buf *decod
             }
             continue;
         }
-        byte = name[pos];
+        byte = pos == len ? 0 : name[pos];
         if (!css_is_hex(byte)) {
             /* a non-ASCII code point's continuation bytes follow as plain bytes */
             if (byte == 0) {
@@ -406,8 +403,7 @@ static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssi
         int starts_ident = css_starts_ident(name, 0, name_len);
         decoded.len = 0;
         css_decode_name(name, name_len, &decoded);
-        if ((!starts_ident && token->kind != CSS_HASH) ||
-            (token->kind == CSS_AT && decoded.len == 7 && memcmp(decoded.data, "charset", 7) == 0) ||
+        if ((token->kind == CSS_AT && decoded.len == 7 && memcmp(decoded.data, "charset", 7) == 0) ||
             css_follows_cdo_start(tokens, index, &decoded)) {
             /* a name kept as written still gets the space closing a hex escape at its end, as a spelled one does,
                unless a `;`, `{`, `}` or the end of the input follows it, where no output can put whitespace after it */

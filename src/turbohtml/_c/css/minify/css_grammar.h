@@ -552,7 +552,7 @@ static int css_url_keeps_function(const css_char *text, Py_ssize_t start, Py_ssi
     }
     for (Py_ssize_t index = start; index < end; index++) {
         css_char character = text[index];
-        if (css_is_ws(character) || character == '(') {
+        if ((character > 0 && character <= ' ') || character == 0x7F || character == '(') {
             return 1;
         }
     }
@@ -1020,6 +1020,10 @@ typedef struct {
     unsigned repeatable : 1;
     /* a bang comment css_hoist_bangs wrote: rules merge across it, since a comment takes no part in the cascade */
     unsigned bang : 1;
+    unsigned selector_checked : 1;
+    unsigned selector_safe : 1;
+    unsigned body_checked : 1;
+    unsigned body_expensive : 1;
 } rule_item;
 
 typedef struct {
@@ -1253,6 +1257,7 @@ static void css_merge_rule_bodies(css_buf *pool, rule_item *prev, const rule_ite
     pool->len = scratch;
     prev->body_off = pool_run(pool, body.data, body.len);
     prev->body_len = body.len;
+    prev->body_checked = 0;
     css_token_vec_free(&tokens);
     css_free(decls.items);
     cbuf_free(&body);
@@ -1360,7 +1365,7 @@ static int css_merge_known_pseudo(const css_char *name, Py_ssize_t len, int elem
 }
 
 /* Ordinary selector lists are unforgiving, so merge only selectors this subset can validate. */
-static int css_selector_merge_safe(const css_buf *pool, const rule_item *rule) {
+static int css_check_selector(const css_buf *pool, const rule_item *rule) {
     const css_char *selector = pool->data + rule->sel_off;
     if ((rule->sel_len == 1 && css_is_name_start(selector[0])) ||
         (rule->sel_len == 2 && (selector[0] == '.' || selector[0] == '#') && css_is_name_start(selector[1]))) {
@@ -1489,6 +1494,30 @@ static int css_selector_merge_safe(const css_buf *pool, const rule_item *rule) {
         return 0;
     }
     return arm && !combinator;
+}
+
+static int css_selector_merge_safe(const css_buf *pool, rule_item *rule) {
+    if (!rule->selector_checked) {
+        TH_WORK_STEPS_ADD(rule->sel_len);
+        rule->selector_safe = (unsigned)css_check_selector(pool, rule);
+        rule->selector_checked = 1;
+    }
+    return rule->selector_safe;
+}
+
+static int css_nested_merge_expensive(const css_buf *pool, rule_item *rule) {
+    if (!rule->body_checked) {
+        /* Each nested block can trigger another backward search when the target is parsed again. */
+        Py_ssize_t cost = rule->body_len;
+        for (Py_ssize_t offset = 0; offset < rule->body_len; offset++) {
+            if (pool->data[rule->body_off + offset] == '{') {
+                cost += CSS_MAX_MERGE_REACH;
+            }
+        }
+        rule->body_expensive = cost > CSS_MAX_MERGED_RUN_LENGTH;
+        rule->body_checked = 1;
+    }
+    return rule->body_expensive;
 }
 
 typedef struct {
@@ -1663,6 +1692,7 @@ static Py_ssize_t css_merge_back(css_buf *pool, rule_vec *items, Py_ssize_t inde
     *rewritten = 0;
     const int nested_body = memchr(pool->data + it->body_off, '{', (size_t)it->body_len) != NULL;
     Py_ssize_t reach = 0;
+    Py_ssize_t remaining = CSS_MAX_MERGED_RUN_LENGTH;
     Py_ssize_t *link = &it->prev_live;
     for (Py_ssize_t back = *link; back >= 0; back = *link) {
         TH_WORK_STEP();
@@ -1680,9 +1710,12 @@ static Py_ssize_t css_merge_back(css_buf *pool, rule_vec *items, Py_ssize_t inde
         if (!target->is_rule) {
             break;
         }
+        remaining -= target->sel_len + target->body_len;
+        if (remaining < 0) {
+            break;
+        }
         if (rule_run_eq(pool, target->sel_off, target->sel_len, it->sel_off, it->sel_len)) {
-            if (target->body_len >= CSS_MAX_MERGED_RUN_LENGTH ||
-                target->body_len / CSS_MAX_MERGE_RATIO > it->body_len) {
+            if (target->body_len / CSS_MAX_MERGE_RATIO > it->body_len || css_nested_merge_expensive(pool, target)) {
                 break;
             }
             /* only plain declarations merge to themselves: a nested block or a block-less at-rule is kept twice */
@@ -1701,9 +1734,6 @@ static Py_ssize_t css_merge_back(css_buf *pool, rule_vec *items, Py_ssize_t inde
         if (rule_run_eq(pool, target->body_off, target->body_len, it->body_off, it->body_len) &&
             css_selector_merge_safe(pool, it) && css_selector_merge_safe(pool, target)) {
             Py_ssize_t length = target->sel_len + 1 + it->sel_len;
-            if (target->sel_len >= CSS_MAX_MERGED_RUN_LENGTH) {
-                break;
-            }
             Py_ssize_t stop = index + 1;
             Py_ssize_t between = index - 1;
             while (items->items[between].bang) {
@@ -1744,6 +1774,7 @@ static Py_ssize_t css_merge_back(css_buf *pool, rule_vec *items, Py_ssize_t inde
             }
             target->sel_off = pool_run(pool, selector.data, selector.len);
             target->sel_len = selector.len;
+            target->selector_checked = 0;
             cbuf_free(&selector);
             *rewritten = 1;
             return back;
@@ -1982,30 +2013,16 @@ static int css_is_empty_conditional_atrule(const css_char *text, Py_ssize_t len)
            css_run_ieq(text + 1, keyword - 1, "container");
 }
 
-static int css_delim_at(const token_vec *vec, Py_ssize_t index, css_char delim) {
-    return index < vec->len && vec->items[index].kind == CSS_DELIM && vec->items[index].delim == delim;
-}
-
-/* Whether token is a name of count unescaped dashes, count at most 4. */
-static int css_is_dashes(const css_token *token, Py_ssize_t count) {
-    return token->kind == CSS_IDENT && token->text_len == count && memcmp(token->text, "----", (size_t)count) == 0;
-}
-
-/* The number of tokens at index that spell a `-->`, a `<!--`, or a `<!---->` whose dashes the tokenizer reads as one
-   name; 0 when they spell none. Whitespace and comments are tokens too, so consecutive tokens touch. The top level
-   skips these (CSS Syntax 3 §5.4.1), so an at-rule after them opens a statement, not stray text. */
+/* CSS Syntax 3 §5.4.1 skips CDO and CDC only at the top level. */
 CSS_NOINLINE static Py_ssize_t css_comment_delim_tokens(const token_vec *vec, Py_ssize_t index) {
-    if (css_is_dashes(&vec->items[index], 2)) {
-        return css_delim_at(vec, index + 1, '>') ? 2 : 0;
+    const css_token *token = &vec->items[index];
+    if (token->kind == CSS_CDO) {
+        return 1;
     }
-    if (!css_delim_at(vec, index, '<') || !css_delim_at(vec, index + 1, '!') || index + 2 == vec->len) {
-        return 0;
-    }
-    const css_token *dashes = &vec->items[index + 2];
-    if (css_is_dashes(dashes, 2)) {
-        return 3;
-    }
-    return css_is_dashes(dashes, 4) && css_delim_at(vec, index + 3, '>') ? 4 : 0;
+    return css_is_dashes_name(token) && token->text_len == 2 && index + 1 < vec->len &&
+                   vec->items[index + 1].delim == '>'
+               ? 2
+               : 0;
 }
 
 /* Just past an @media block's '}', test whether the next node is another @media with the same query. out holds the
@@ -2327,7 +2344,7 @@ static void css_parse_rules(css_buf *pool, cursor *cur, int top, int keyframe, i
             goto step_end;
         }
         if (top && !cur->no_top_block &&
-            (token->kind == CSS_DELIM ? token->delim == '<' : token->kind == CSS_IDENT && token->text[0] == '-')) {
+            (token->kind == CSS_CDO || (token->kind == CSS_IDENT && token->text[0] == '-'))) {
             Py_ssize_t skipped = css_comment_delim_tokens(cur->vec, cur->index);
             if (skipped > 0) {
                 cur->index += skipped;
