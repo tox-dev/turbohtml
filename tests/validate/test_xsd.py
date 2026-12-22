@@ -5086,6 +5086,49 @@ def _union_chain(count: int, *, reverse: bool = False) -> str:
     return "".join(reversed(types) if reverse else types)
 
 
+@pytest.mark.parametrize(
+    ("members", "count"),
+    [
+        pytest.param("base", 501, id="base"),
+        pytest.param("derived", 251, id="derived"),
+        pytest.param("items", 501, id="items"),
+        pytest.param("wrapped", 501, id="wrapped"),
+        pytest.param("codes", 501, id="second-batch"),
+    ],
+)
+def test_union_charges_member_checks(facet_schema: Callable[[str], XMLSchema], members: str, count: int) -> None:
+    codes = '<xs:enumeration value="x"/>' * 21
+    facets = '<xs:enumeration value="a"/><xs:pattern value="a"/>'
+    declarations = (
+        f'<xs:simpleType name="codes"><xs:restriction base="xs:string">{codes}</xs:restriction></xs:simpleType>'
+        f'<xs:simpleType name="base"><xs:restriction base="xs:string">{facets}</xs:restriction></xs:simpleType>'
+        f'<xs:simpleType name="derived"><xs:restriction base="base">{facets}</xs:restriction></xs:simpleType>'
+        '<xs:simpleType name="items"><xs:list itemType="xs:string"/></xs:simpleType>'
+        '<xs:simpleType name="wrapped"><xs:union memberTypes="xs:string"/></xs:simpleType>'
+    )
+    names = " ".join([members] * count)
+    with pytest.raises(ValueError, match="more than 1000 list or union member checks"):
+        facet_schema(f'{declarations}<xs:simpleType name="u"><xs:union memberTypes="{names}"/></xs:simpleType>')
+
+
+@pytest.mark.parametrize(
+    ("variety", "count", "value"),
+    [
+        pytest.param('<xs:list itemType="codes"/>', 1500, "0 1499", id="list"),
+        pytest.param('<xs:union memberTypes="codes xs:string"/>', 1500, "free text", id="fallback"),
+        pytest.param('<xs:union memberTypes="codes codes"/>', 600, "599", id="two-code-lists"),
+        pytest.param(f'<xs:union memberTypes="{"xs:int " * 1000}"/>', 0, "42", id="plain-members"),
+    ],
+)
+def test_large_code_lists(facet_schema: Callable[[str], XMLSchema], variety: str, count: int, value: str) -> None:
+    codes = "".join(f'<xs:enumeration value="{index}"/>' for index in range(count))
+    schema = facet_schema(
+        f'<xs:simpleType name="codes"><xs:restriction base="xs:string">{codes}</xs:restriction></xs:simpleType>'
+        f'<xs:element name="v"><xs:simpleType>{variety}</xs:simpleType></xs:element>'
+    )
+    assert schema.is_valid(parse_xml(f"<v>{value}</v>"))
+
+
 def _union_ladder(rungs: int) -> str:
     rungs_xml: Final[str] = "".join(
         f'<xs:simpleType name="u{rung}"><xs:union memberTypes="u{rung - 1} u{rung - 1}"/></xs:simpleType>'
@@ -5170,7 +5213,7 @@ _NESTED_TOO_DEEP: Final[str] = "simple type nests xs:list and xs:union definitio
         pytest.param(_union_chain(101, reverse=True), _NESTED_TOO_DEEP, id="chain-of-101-measured-from-its-end"),
         pytest.param(
             _union_ladder(9),
-            "simple type tries a value against more than 1000 union member types",
+            "simple type tries a value against more than 1000 list or union member checks",
             id="ladder-of-1024",
         ),
     ],
