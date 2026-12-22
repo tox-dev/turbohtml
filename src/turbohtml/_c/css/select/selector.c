@@ -5455,6 +5455,9 @@ static void sel_sweep_count(sel_sweep *sweep, unsigned need, unsigned deny, int 
 
 /* Whether the predicate q holds with the anchor at position. */
 static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int position) {
+    if (q->block > sweep->n - position) {
+        return 0;
+    }
     const sel_compound *compounds = q->complex->compounds;
     if (q->scope >= 0) {
         th_node *node = sweep->nodes[position];
@@ -5470,7 +5473,6 @@ static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int positio
         }
     }
     for (int at = 1; at <= q->block; at++) {
-        /* the spans that name q leave room for its block before the sibling they were read at */
         if (!sel_deep_compound(sweep->nodes[position + at], &compounds[q->scope + at], sweep->ctx, sweep->memo)) {
             return 0;
         }

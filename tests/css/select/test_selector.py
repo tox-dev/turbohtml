@@ -3091,3 +3091,8 @@ def test_query_closest_flat_xml_tags_avoid_memo_allocation() -> None:
     finally:
         tracemalloc.stop()
     assert peak < 1024 * 1024
+
+
+def test_has_sibling_sweep_bounds_nested_negation() -> None:
+    document = parse(f"<div>{'<p></p>' * 100}</div>")
+    assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []
