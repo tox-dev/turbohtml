@@ -150,6 +150,7 @@ struct th_node {
     uint8_t c14n_default_ns : 2;
     /* On the sanitizer's private copy, an escaped wrapper whose contents need no further policy checks. */
     uint8_t deferred_escape : 1;
+    uint8_t option_copy : 1;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
        slots, values included, rather than copy them. Shared values are never overwritten, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */

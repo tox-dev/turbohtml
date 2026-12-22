@@ -2622,6 +2622,7 @@ static void replace_target_children(th_tree *tree, th_select_cache *cache, th_no
         while (target->first_child != NULL) {
             node_remove(target->first_child);
         }
+        target->option_copy = 1;
         if (!deep_copy_children(tree, option, target)) {
             while (target->first_child != NULL) {
                 node_remove(target->first_child);

@@ -1790,8 +1790,12 @@ static inline int ser_clone_first(sbuf *out, const th_node *node) {
     return added;
 }
 
+static inline Py_ssize_t ser_clone_budget(const sbuf *out) {
+    return TH_CLONE_ALLOWANCE + out->clone_credit + out->len;
+}
+
 static inline int ser_clone_fits(const sbuf *out, Py_ssize_t start, Py_ssize_t cost) {
-    return cost <= TH_CLONE_ALLOWANCE + out->clone_credit + out->len - 2 * (out->len - start);
+    return cost <= ser_clone_budget(out) - 2 * (out->len - start);
 }
 
 static inline int ser_clone_admit(sbuf *out, Py_ssize_t start, const th_node *node, Py_ssize_t cost) {
@@ -1822,6 +1826,8 @@ static inline Py_ssize_t ser_clone_attrs_cost(th_tree *tree, const th_node *node
     }
     return cost;
 }
+
+int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target);
 
 /* Whether the XML output leaves an attribute out: a name XML cannot hold, a namespace binding that would not reparse,
    or a name whose prefix nothing binds. */
