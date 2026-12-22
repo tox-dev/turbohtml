@@ -4546,7 +4546,7 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
                         .seen = seen,
                         .tests = step->first,
                         .trailing = -1,
-                        .each = !step->offsets || ctx->live != NULL,
+                        .each = !step->offsets || (ctx->live != NULL && !step->scalar),
                         .spent = &caches->overlap_spent};
     while (!prog->nodes[state.tests].positional) {
         state.tests = prog->nodes[state.tests].next;

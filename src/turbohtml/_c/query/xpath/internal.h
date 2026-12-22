@@ -72,6 +72,7 @@ typedef struct {
     uint8_t positional; /* XN_STEP and XN_PRED: a predicate may depend on the context's position, see parser.c;
                            inside an offset formula, the expression reads position() */
     uint8_t offsets;    /* XN_STEP: its positional predicates read offsets into shared walks (offset_formula) */
+    uint8_t scalar;     /* XN_STEP: its predicates compute with scalars only and run no Python (scalar_expression) */
     uint8_t revisits;   /* XN_PRED: may be asked about one node again in an evaluation (mark_revisiting_predicates) */
     int32_t first;      /* first child / operand */
     int32_t second;     /* second child */
