@@ -2370,7 +2370,8 @@ def test_concat_chain_frees_the_lexemes_it_supersedes(operand: str) -> None:
         pytest.param('x="a"+(0?"x":"b"+"c")', 'x="abc"', id="right-conditional"),
         pytest.param('x="a"+(1||("b"+"c"))', 'x="a"+1', id="right-short-circuit"),
         pytest.param('x="a"+(b&&("c"+"d"))', 'x="a"+(b&&"cd")', id="right-unknown"),
-        pytest.param('x="a"+(b??("c"+"d"))', 'x="a"+(b??"cd")', id="right-nullish"),
+        pytest.param('x="a"+(null??("b"+"c"))', 'x="abc"', id="right-nullish"),
+        pytest.param('x="a"+(b??("c"+"d"))', 'x="a"+(b??"cd")', id="right-nullish-unknown"),
         pytest.param('x="a"+("b"+("c"+"d"))', 'x="abcd"', id="right-nested-strings"),
         pytest.param('x="a"+"b"+("c"+"d"+y)', 'x="ab"+("cd"+y)', id="right-nested-prefix"),
         pytest.param('x="a"+(1+2)', 'x="a"+3', id="right-nested-number"),
@@ -2404,6 +2405,7 @@ def test_concat_chain_nested_on_the_right_in_linear_steps(work_steps: WorkSteps)
         ('""+(0||', ")"),
         ('""+(1?', ":0)"),
         ('""+(0?0:', ")"),
+        ('""+(null??', ")"),
     ],
 )
 def test_concat_chain_in_static_branches_in_linear_steps(start: str, end: str, work_steps: WorkSteps) -> None:

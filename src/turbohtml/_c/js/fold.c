@@ -1900,7 +1900,11 @@ static void walk_plus_chain(F *folder, int32_t idx, int32_t depth, concat_run *r
     /* A constant branch can hide a right-hand sum. Selecting it after walking both branches would
        encode the entire nested string before its parent could lend it the buffer. */
     const jm_node *right = &folder->prog->nodes[child_b];
-    if (run->open && (right->kind == JN_COND || (right->kind == JN_LOGICAL && right->op != JT_NULLISH))) {
+    if (run->open && right->kind == JN_LOGICAL && right->op == JT_NULLISH) {
+        if (is_nullish(folder, right->a)) {
+            replace_with(folder, child_b, right->b);
+        }
+    } else if (run->open && (right->kind == JN_COND || right->kind == JN_LOGICAL)) {
         int truth = pure_truthy(folder, right->a);
         if (truth >= 0) {
             if (right->kind == JN_COND) {
