@@ -555,14 +555,13 @@ static PyObject *url_join_encoded_dot_segments(PyObject *base, PyObject *target,
                            PyUnicode_FindChar(target, '#', 0, encoded_dot, 1) < 0;
     Py_ssize_t colon = path_encoded_dot ? url_same_scheme_colon(base, target) : -1;
     if (colon >= 0 && th_url_web_authority(target) == TH_URL_WEB_AUTHORITY_NONE) {
-        /* The remainder is a relative reference, so no scheme scan may read it again; "./" keeps a first segment that
-           holds a colon a path (RFC 3986 section 4.2). */
+        /* A second parse must not strip leading controls or treat a colon in the first segment as a scheme. */
         PyObject *relative = PyUnicode_Substring(target, colon + 1, target_len);
         if (relative == NULL) {          /* GCOVR_EXCL_BR_LINE: only allocation can fail */
             Py_XDECREF(normalized_base); /* GCOVR_EXCL_LINE: allocation-failure path */
             return NULL;                 /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        if (url_first_segment_colon(relative)) {
+        if (PyUnicode_READ_CHAR(relative, 0) <= ' ' || url_first_segment_colon(relative)) {
             Py_SETREF(relative, th_str_format("./%U", relative));
             if (relative == NULL) {          /* GCOVR_EXCL_BR_LINE: only allocation can fail */
                 Py_XDECREF(normalized_base); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -1704,6 +1703,7 @@ static void handle_dealloc(PyObject *self) {
     th_copy_memo_free(&handle->copies);
     handle_drop_slots(handle);
     th_markdown_ordinals_free(handle->md_ordinals);
+    Py_XDECREF(handle->article_meta);
     th_tree_free(handle->tree);
     Py_XDECREF(handle->source);
     Py_XDECREF(handle->encoding);
