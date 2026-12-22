@@ -2030,6 +2030,10 @@ def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> N
         pytest.param("a{background:url('a\x01b')}", "a{background:url('a\x01b')}", id="url-keep-quotes-control-char"),
         pytest.param('a{src:local("123")}', 'a{src:local("123")}', id="local-keep-quotes-non-ident"),
         pytest.param('a{src:local("Arial")}', "a{src:local(Arial)}", id="local-unquote-ident"),
+        pytest.param('a{src:local("url"(x))}', 'a{src:local("url"(x))}', id="local-before-paren"),
+        pytest.param('[a="url"(x)]{b:c}', '[a="url"(x)]{b:c}', id="attribute-before-paren"),
+        pytest.param('[a="x"i]{b:c}', '[a="x"i]{b:c}', id="attribute-before-ident"),
+        pytest.param('[a="url"/**/(x)]{b:c}', '[a="url"(x)]{b:c}', id="attribute-comment-before-paren"),
         pytest.param(
             "a{--Foo:1;--foo:2;color:var(--Foo)}",
             "a{--Foo:1;--foo:2;color:var(--Foo)}",
