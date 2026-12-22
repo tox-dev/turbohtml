@@ -250,6 +250,7 @@ typedef struct {
     /* closers[index], once set above zero, is css_match_paren's answer for the `(` at index with the whole vector to
        scan; NULL until a call first meets a nested `(`, as a value without nested functions never asks twice. */
     Py_ssize_t *closers;
+    struct calc_result **calcs;
 } token_vec;
 
 /* The text every bang comment token points at. An empty comment spells nothing, so the placeholder keeps the token
@@ -299,6 +300,12 @@ static void css_put_bang(css_buf *out, token_vec *vec, Py_ssize_t index) {
 }
 
 static void css_token_vec_free(token_vec *vec) {
+    if (vec->calcs != NULL) {
+        for (Py_ssize_t index = 0; index < vec->len; index++) {
+            css_free(vec->calcs[index]);
+        }
+        css_free(vec->calcs);
+    }
     css_free(vec->items);
     css_free(vec->bangs);
     css_free(vec->closers);
@@ -816,8 +823,7 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
             token.text_len = scan - pos;
             token_vec_push(vec, token);
             pos = scan;
-        } else if (character == '@' && pos + 1 < length && css_is_ident(source[pos + 1]) &&
-                   !css_is_bad_escape(source, pos + 1, length)) {
+        } else if (character == '@' && pos + 1 < length && css_starts_ident(source, pos + 1, length)) {
             Py_ssize_t scan = css_scan_ident(source, pos + 1, length, &vec->escaped);
             token.kind = CSS_AT;
             token.text = &source[pos];

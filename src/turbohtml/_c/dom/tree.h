@@ -674,9 +674,10 @@ int th_shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs, Py_
    its decoded text. Returns 0, or -1 on allocation failure. */
 int th_shadow_step(th_shadow *shadow, th_token *token);
 
-/* Whether the token th_shadow_step read last built a node. A start tag the tree builder ignores builds none, while a
-   void element it inserts and closes at once builds one that is no longer open. */
-int th_shadow_built(const th_shadow *shadow);
+/* Whether the token th_shadow_step read last left the tree builder as it was: it built no node, and an end tag also
+   left the stack, the active formatting list, the form pointer and the insertion mode alone. An end tag can clear a
+   formatting entry or the form pointer without closing an element. */
+int th_shadow_ignored(const th_shadow *shadow);
 
 /* Whether the token th_shadow_step read last detached the body, which a frameset does when it replaces one. */
 int th_shadow_discarded(const th_shadow *shadow);

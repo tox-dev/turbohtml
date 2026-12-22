@@ -1029,6 +1029,16 @@ def test_style_double_quoted_css_string() -> None:
         pytest.param("width: EXPRESSION(alert(1))", False, id="expression-uppercase"),
         pytest.param("width: expression (alert(1))", False, id="expression-space-before-paren"),
         pytest.param("color: url(javascript:alert(1))", False, id="url-javascript"),
+        pytest.param("color: image-set('javascript:x' 1x)", False, id="image-string"),
+        pytest.param("color: -WEBKIT-IMAGE-SET(url(x), 'javascript:x' 2x)", False, id="webkit-image-string"),
+        pytest.param(r"color: image-\73 et('java\73 c\72 ipt:x')", False, id="escaped-image-string"),
+        pytest.param("color: image-set('x' type('javascript:x'))", True, id="image-type"),
+        pytest.param("color: image-set(image-set('x'))", False, id="nested-image-set"),
+        pytest.param("color: image-set('x') 'javascript:x'", True, id="string-after-image-set"),
+        pytest.param("color: image-set", True, id="image-set-name"),
+        pytest.param("color: image-set x", True, id="image-set-not-function"),
+        pytest.param("color: var(--foreground-tone)", True, id="seventeen-character-name"),
+        pytest.param("color: var(--foreground-color)", True, id="longer-than-function-name"),
         pytest.param("color: url('javascript:alert(1)')", False, id="url-javascript-single-quote"),
         pytest.param("color: url( javascript:x )", False, id="url-javascript-spaced"),
         pytest.param("color: url/* c */(javascript:x)", False, id="url-comment-before-paren"),
@@ -1068,6 +1078,18 @@ def test_style_value_rejects_expression_and_bad_url_scheme(style: str, kept: boo
     # a kept property still has its value scrubbed: expression() and url(disallowed-scheme) drop the whole declaration
     out = sanitize(f'<p style="{style}">x</p>', _style_policy())
     assert ("style=" in out) is kept
+
+
+def test_image_set_obeys_custom_scheme_policy() -> None:
+    policy = Policy(
+        tags=frozenset({"p"}),
+        attributes={"p": frozenset({"style"})},
+        css_properties=frozenset({"background-image"}),
+        url_schemes=frozenset({"cid"}),
+        allow_relative_urls=False,
+    )
+    html = """<p style='background-image:image-set("cid:x" 1x, "https://example.org/img" 2x)'>x</p>"""
+    assert sanitize(html, policy) == "<p>x</p>"
 
 
 @pytest.mark.parametrize(
@@ -1316,6 +1338,7 @@ def test_allowed_styles_empty_is_a_noop() -> None:
         pytest.param("p{color:expression(a)}", "p{}", id="expression-value-dropped"),
         pytest.param("p{color:url(javascript:x)}", "p{}", id="url-bad-scheme-dropped"),
         pytest.param("p{color:url(http://ok)}", "p{color:url(http://ok);}", id="url-allowed-scheme-kept"),
+        pytest.param("p{color:image-set('x'){width:1px}}", "p{}", id="image-string-in-prelude"),
         pytest.param("p{color:rgb(1,2,3)}", "p{color:rgb(1,2,3);}", id="parenthesised-value-kept"),
         pytest.param("p{color:red", "p{color:red;}", id="unclosed-block-balanced"),
         pytest.param("}p{color:red}", "p{color:red;}", id="stray-close-brace-dropped"),

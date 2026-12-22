@@ -369,8 +369,7 @@ static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssi
         int starts_ident = css_starts_ident(name, 0, name_len);
         decoded.len = 0;
         css_decode_name(name, name_len, &decoded);
-        if ((!starts_ident && token->kind != CSS_HASH) ||
-            (token->kind == CSS_AT && decoded.len == 7 && memcmp(decoded.data, "charset", 7) == 0) ||
+        if ((token->kind == CSS_AT && decoded.len == 7 && memcmp(decoded.data, "charset", 7) == 0) ||
             css_follows_cdo_start(tokens, index, &decoded)) {
             /* a name kept as written still gets the space closing a hex escape at its end, as a spelled one does,
                unless a `;`, `{`, `}` or the end of the input follows it, where no output can put whitespace after it */

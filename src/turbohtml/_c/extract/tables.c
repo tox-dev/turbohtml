@@ -211,6 +211,10 @@ static int fill_row(th_tree *tree, table_grid *grid, Py_ssize_t row_index, th_no
                 return -1;
             }
             for (Py_ssize_t col_offset = 0; col_offset < colspan; col_offset++) {
+                /* Width accounts for each slot once. An overlapping span pays again for the overwrite. */
+                if (target->cells[column + col_offset] != NULL && spend_slots(spare, 1) < 0) {
+                    return -1;
+                }
                 target->cells[column + col_offset] = text;
             }
         }
