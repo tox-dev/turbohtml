@@ -3,6 +3,7 @@ from __future__ import annotations
 import operator
 import sys
 from functools import partial
+from random import Random
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 import pytest
@@ -652,6 +653,55 @@ def test_the_query_facade_still_composes() -> None:
     assert query.add_class("z").has_class("z") is True
     assert query.attr("class") == "a z"
     assert query.remove_class("a").attr("class") == "z"
+
+
+def test_scoped_sibling_filter_work_stays_linear(work_steps: WorkSteps) -> None:
+    selector = ":is(h1, h2, h3, h4, h5, h6) ~ :scope"
+
+    def candidates(count: int) -> list[Element]:
+        return parse(f"<h1></h1>{'<p></p>' * count}").select("p")
+
+    assert len(Query(candidates(20)).filter(selector)) == 20
+    work_steps.assert_linear(lambda count: partial(Query(candidates(count)).filter, selector), (250, 1000))
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param(":is(h1, h2, h3, h4, h5, h6) ~ :scope", id="tags"),
+        pytest.param(f":is({','.join(f'.c{index}' for index in range(1000))}) ~ :scope", id="classes"),
+    ],
+)
+def test_scoped_sibling_filter_and_closest_keep_results(selector: str, work_steps: WorkSteps) -> None:
+    def candidates(count: int) -> list[Element]:
+        return parse(f"<h1 class=c999></h1>{'<p></p>' * count}").select("p")
+
+    nodes = candidates(20)
+    assert list(Query(nodes).filter(selector)) == [node for node in nodes if node.matches(selector)]
+    assert list(Query(nodes).closest(selector)) == [node.closest(selector) for node in nodes]
+    work_steps.assert_linear(lambda count: partial(Query(candidates(count)).filter, selector), (250, 1000))
+    work_steps.assert_linear(lambda count: partial(Query(candidates(count)).closest, selector), (250, 1000))
+
+
+@pytest.mark.parametrize("seed", [pytest.param(index, id=str(index)) for index in range(20)])
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param(":is(h1, h2) ~ :scope", id="tag-list"),
+        pytest.param(":is(.c0, .c1) ~ :scope", id="class-list"),
+        pytest.param("h1 ~ p ~ :scope", id="chain"),
+        pytest.param(":not(h1) ~ :scope", id="negated"),
+        pytest.param(":is(h1, h2) ~ :scope.c2", id="scoped-class"),
+        pytest.param("h1:has(+ p) ~ :scope", id="nested-has"),
+    ],
+)
+def test_scoped_sibling_queries_match_each_element_on_mixed_runs(seed: int, selector: str) -> None:
+    rng = Random(seed)  # ruff:ignore[suspicious-non-cryptographic-random-usage]  # deterministic test data
+    children = "".join(f'<{rng.choice(("h1", "h2", "p"))} class="c{rng.randrange(3)}"/>' for _ in range(12))
+    nodes = turbohtml.parse_xml(f"<r>{children}</r>").select("r > *")
+    assert list(Query(nodes).filter(selector)) == [node for node in nodes if node.matches(selector)]
+    expected = [node.closest(selector) for node in nodes]
+    assert list(Query(nodes).closest(selector)) == list(dict.fromkeys(node for node in expected if node is not None))
 
 
 def test_query_text_bounds_nested_subtree_copies() -> None:
