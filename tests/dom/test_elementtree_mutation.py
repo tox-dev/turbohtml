@@ -409,3 +409,28 @@ def test_drop_tree_keeps_text_when_no_tail_follows() -> None:
     tree = fromstring("<div>abc<br></div>")
     tree[0].drop_tree()
     assert tree.text == "abc"
+
+
+@pytest.mark.parametrize(
+    "unwrap",
+    [
+        pytest.param(lambda div: div.select("template")[0].unwrap(), id="element"),
+        pytest.param(lambda div: etree.ElementView(div.select("template")[0]).drop_tag(), id="view"),
+        pytest.param(lambda div: div.strip_tags("template"), id="node-strip"),
+        pytest.param(lambda div: strip_tags(etree.ElementView(div), "template"), id="view-strip"),
+    ],
+)
+def test_unwrap_template_moves_its_contents(unwrap: Callable[[Element], object]) -> None:
+    div = parse("<div><template><b>x</b><script>y</script></template></div>").select("div")[0]
+    unwrap(div)
+    assert len(div) == 2
+    strip_elements(etree.ElementView(div), "script")
+    assert div.inner_html == "<b>x</b>"
+
+
+@pytest.mark.parametrize("tag", ["b", "template"])
+def test_drop_tag_merges_moved_text_with_its_neighbours(tag: str) -> None:
+    div = parse(f"<div>x<{tag}>a<i></i>b</{tag}>c</div>").select("div")[0]
+    etree.ElementView(div.select(tag)[0]).drop_tag()
+    first, _, last = div.children
+    assert (cast("Text", first).data, cast("Text", last).data) == ("xa", "bc")

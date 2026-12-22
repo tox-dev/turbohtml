@@ -1299,7 +1299,7 @@ def test_corpus_preserves_generated_bindings(tmp_path: Path) -> None:
         pytest.param(b"p{e:c(\\3  x)}", "p{e:c(\\3  x)}", id="function-hex-escape"),
         pytest.param(b"p{e:c(d\\, url(x))}", "p{e:c(d\\, url(x))}", id="function-escaped-delimiter"),
         pytest.param(b"0}@d\\b", "0@d\\b ", id="stray-escaped-at-keyword"),
-        pytest.param(b"0}@d\0\\b", "0@d \0\\b ", id="stray-escaped-at-prelude"),
+        pytest.param(b"0}@d\0\\b", "0@d\ufffd\\b ", id="stray-escaped-at-prelude"),
     ],
 )
 def test_stylesheet_consumer_exact_source(source: bytes, expected: str) -> None:

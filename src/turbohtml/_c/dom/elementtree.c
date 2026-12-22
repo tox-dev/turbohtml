@@ -380,6 +380,9 @@ TH_NODE_API(static, int, view_drop, (PyObject * self, int unwrap), (self, unwrap
     Py_BEGIN_CRITICAL_SECTION(owner->handle);
     th_node *previous = owner->node->prev_sibling;
     th_node *last = unwrap ? owner->node->last_child : NULL;
+    if (last != NULL && last->type == TH_NODE_CONTENT) {
+        last = last->last_child; /* a template's children move out of its content, which stays behind */
+    }
     status = view_discard(unwrap ? node_unwrap(self, NULL) : node_extract(self, NULL));
     /* GCOVR_EXCL_BR_START: allocation failure */
     if (status == 0 &&
@@ -2165,9 +2168,11 @@ static void view_strip_edit(th_tree *tree, const strip_targets *targets, int unw
         if (unwrap) {
             th_node *parent = node->parent;
             while (node->first_child != NULL) {
-                th_node *child = node->first_child;
+                th_node *child = th_unwrap_child(node);
                 th_node_remove_observed(tree, child);
-                th_node_insert_before_observed(tree, parent, child, node);
+                if (child->type != TH_NODE_CONTENT) {
+                    th_node_insert_before_observed(tree, parent, child, node);
+                }
             }
             th_node_remove_observed(tree, node);
             continue;

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final, assert_type, cast
 import pytest
 from bench.operations import INPUTS
 
-from turbohtml import Comment, Document, DocumentFragment, Element, parse, parse_fragment, parse_xml
+from turbohtml import Comment, Document, DocumentFragment, Element, Namespace, parse, parse_fragment, parse_xml
 from turbohtml.build import E
 from turbohtml.clean import (
     DEFAULT_ATTRIBUTES,
@@ -1305,6 +1305,14 @@ def test_allowed_styles_empty_is_a_noop() -> None:
         pytest.param("a{color:red}b{width:5px}", "a{color:red;}b{width:5px;}", id="two-rules"),
         pytest.param("@media screen{p{color:red;position:fixed}}", "@media screen{p{color:red;}}", id="nested-at-rule"),
         pytest.param('@import "evil";p{color:red}', "p{color:red;}", id="at-statement-dropped"),
+        pytest.param('@import "x.css" all,[{}', "", id="import-open-bracket"),
+        pytest.param('@import "x.css" all,(]{}', "", id="mismatched-paren"),
+        pytest.param('@import "x.css" all,[){}', "", id="mismatched-bracket"),
+        pytest.param('@import "x.css" all,([)]{}', "", id="crossed-brackets"),
+        pytest.param("a:is([href]){color:red}", "a:is([href]){color:red;}", id="nested-brackets"),
+        pytest.param("u+a{(]}p{color:red}", "", id="skip-unclosed-paren"),
+        pytest.param("p[{}]{color:red}", "", id="braces-inside-brackets"),
+        pytest.param("u+a{[}]p{color:red}}b{color:red}", "b{color:red;}", id="skip-brackets-in-dropped-block"),
         pytest.param("p{color:expression(a)}", "p{}", id="expression-value-dropped"),
         pytest.param("p{color:url(javascript:x)}", "p{}", id="url-bad-scheme-dropped"),
         pytest.param("p{color:url(http://ok)}", "p{color:url(http://ok);}", id="url-allowed-scheme-kept"),
@@ -1471,7 +1479,7 @@ def test_style_element_transformed_from_text_keeps_end_tag_inert() -> None:
         pytest.param("a{color:red;content:x((", "a{color:red;}", id="open-parens-after-declaration"),
         pytest.param("@media screen{a{color:red(", "@media screen{a{}}", id="open-paren-in-nested-block"),
         pytest.param("a{color:red(;}b{color:red}", "a{}", id="open-paren-swallows-later-rules"),
-        pytest.param("a{color:red[", "a{color:red[;}", id="open-bracket"),
+        pytest.param("a{color:red[", "a{}", id="open-bracket"),
         pytest.param("a{color:red{", "a{color:red{}}", id="open-brace"),
     ],
 )
@@ -1582,6 +1590,24 @@ def test_style_element_at_parsed_integration_point_is_kept() -> None:
     svg = parse_fragment(html).select_one("svg")
     assert svg is not None
     assert sanitize_node(svg, policy).html == html
+
+
+@pytest.mark.parametrize("tag", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_sanitize_fragment_retains_foreign_context(tag: str) -> None:
+    policy = Policy(tags=frozenset({"style"}))
+    element = Element(tag)
+    source = "<style>p{color:red}</style>"
+    element.set_inner_html(source)
+    assert sanitize_node(parse_fragment(source, context=tag), policy).html == sanitize_node(element, policy).html
+
+
+@pytest.mark.parametrize(("tag", "child"), [("svg", "circle"), ("math", "mi")])
+def test_sanitize_named_html_fragment(tag: str, child: str) -> None:
+    source = f"<{child}>x</{child}>"
+    fragment = parse_fragment(source, context=tag)
+    assert fragment.namespace is Namespace.HTML
+    policy = Policy(tags=frozenset({tag, child}))
+    assert sanitize_node(fragment, policy).html == f"<{tag}>{source}</{tag}>"
 
 
 _STYLE_IN_SELECT: Final[str] = "<style></select><br></style>"
@@ -5329,6 +5355,19 @@ def test_templates_attribute_value(value: str, expected: str) -> None:
 
 def test_templates_valueless_attribute_survives() -> None:
     assert sanitize("<input disabled>", _SANITIZER_TEMPLATES_ON) == '<input disabled="">'
+
+
+@pytest.mark.parametrize(
+    ("css", "expected"),
+    [
+        ('<%/*%>@import "x";/* */p{color:red}', "/* */p{color:red;}"),
+        ("p$ {color:red}", "p "),
+        ("a{ {color:red}}", "a "),
+    ],
+)
+def test_templates_in_stylesheets(css: str, expected: str) -> None:
+    policy = Policy(tags=frozenset({"style"}), css_properties=frozenset({"color"}), strip_template_markers=True)
+    assert sanitize(f"<style>{css}</style>", policy) == f"<style>{expected}</style>"
 
 
 def test_templates_off_by_default_keeps_markers() -> None:
