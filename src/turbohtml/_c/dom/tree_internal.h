@@ -106,19 +106,26 @@ typedef struct {
 
 typedef struct th_attr_names th_attr_names;
 
+typedef struct {
+    th_node *parent;
+    th_node *before;
+    uint64_t unlinks;
+} th_cap_scan;
+
 struct xp_ns_index;
 void xp_ns_index_free(struct xp_ns_index *index);
 
-/* What a search of the open-element stack reads about entry i and the entries below it. Each link is the nearest
-   such entry at or below i, or -1 when there is none, so a search answers from the links of the top entry. */
+/* A boundary link names the nearest matching node at or below the entry, so moving another entry need not relink the
+   suffix above it. */
 typedef struct {
-    Py_ssize_t special; /* an element of the special category: any other end tag stops there */
-    Py_ssize_t scope;   /* a default scope boundary */
-    Py_ssize_t barrier; /* a special element other than address, div and p: the li, dd and dt walks stop there */
-    Py_ssize_t html;    /* an HTML element: a foreign end tag hands over to the insertion mode there */
-    Py_ssize_t same;    /* the next entry below with the same name, strictly below i */
-    uint32_t hash;      /* where the name table places an entry it holds */
-    uint8_t named;      /* held by the name table: an HTML element without an atom, or a foreign element */
+    th_node *special; /* an element of the special category: any other end tag stops there */
+    th_node *scope;   /* a default scope boundary */
+    th_node *barrier; /* a special element other than address, div and p: the li, dd and dt walks stop there */
+    th_node *html;    /* an HTML element: a foreign end tag hands over to the insertion mode there */
+    th_node *same;
+    th_node *above;
+    uint32_t hash; /* where the name table places an entry it holds */
+    uint8_t named; /* held by the name table: an HTML element without an atom, or a foreign element */
 } th_stack_link;
 
 /* The stack index, built once the stack passes STACK_LAZY_INDEX entries. Every push and pop keeps it, so the scope
@@ -127,12 +134,13 @@ typedef struct {
 typedef struct {
     th_stack_link *links; /* one per open entry */
     Py_ssize_t link_cap;
-    Py_ssize_t tops[TH_TAG_XMP + 1]; /* per atom, the topmost HTML element with it */
+    th_node *tops[TH_TAG_XMP + 1];
     /* An HTML element without an atom matches an end tag by its name, and a foreign element by its ASCII-lowercased
-       name: open addressing from that name to the topmost entry holding it. -1 marks an empty slot and -2 one whose
-       entries all left, which stays taken until the table grows. */
-    Py_ssize_t *names;
+       name: open addressing from that name to the topmost entry holding it. NULL marks an empty slot; NAME_GONE marks
+       one whose entries all left, which stays taken until the table grows. */
+    th_node **names;
     Py_ssize_t name_cap, name_used, name_live;
+    th_node_map positions;
 } th_stack_index;
 
 struct th_tree {
@@ -162,6 +170,7 @@ struct th_tree {
     uint64_t *afe_hashes;
     size_t afe_hash_count, afe_hash_capacity;
     uint8_t afe_hash_valid;
+    uint8_t afe_hash_keyed;
     uint8_t seq_wrapped; /* node_seq has wrapped to 0: a seq no longer numbers one node of the tree */
     int8_t source_ascii; /* data[0:length] is ASCII (1) or not (-1); 0 until a text read first needs it */
     uint32_t node_seq;   /* next value for node_new to stamp onto th_node::seq; fills the
@@ -202,7 +211,12 @@ struct th_tree {
     /* attribute slots copied onto formatting-element clones so far, which clone_formatting bounds; it fills the
        padding before data, so th_tree stays at 512 bytes */
     uint32_t clone_attr_slots;
+    th_cap_scan *cap_scans;
+    Py_ssize_t cap_scan_capacity;
+    uint32_t clone_nodes;
     uint64_t clone_attr_chars;
+    /* Adoption leaves holes until a pop reaches them to avoid copying a tall suffix for each formatting end tag. */
+    Py_ssize_t open_holes;
     const void *data;
     void *owned_data; /* normalized one-shot input retained when source spans need it */
     Py_ssize_t length;
@@ -217,10 +231,14 @@ struct th_tree {
     uint32_t attr_rec_cap;
     uint32_t *attr_slots; /* slot -> record index + 1; 0 marks an empty slot */
     uint64_t attr_version;
+    uint64_t xmlns_version;
     uint64_t id_version;
     /* set while the handle keeps a slot cache, cleared by a write or removal of slot=, or of name= on a <slot>: the
        attribute edits that change slot assignment */
-    int slot_cache_valid;
+    uint16_t slot_cache_valid;
+    /* set while the handle keeps a radio group index, cleared by a write or removal of an attribute it reads (checked,
+       name, type, form or id); shares the int slot_cache_valid had so th_tree stays at 512 bytes */
+    uint16_t radio_index_valid;
     uint32_t attr_slot_mask;
     /* attr_slots while the name table is on FNV-1a; NULL while it is not built and once it has moved to
        th_name_hash for good, so the one test the lookup made for an unbuilt table also sends a keyed one
@@ -516,6 +534,8 @@ void th_node_mark_ancestors(th_node *node);
    call there once tree.c grows. node_append leaves the choice to the inliner, as the XML builder runs faster with
    its appends out of line. */
 static TH_TREE_INLINE void node_append_inline(th_node *parent, th_node *child) {
+    parent->path_types_valid = parent->path_children_valid = 0;
+    parent->child_count++;
     child->parent = parent;
     child->prev_sibling = parent->last_child;
     child->next_sibling = NULL;
@@ -559,6 +579,8 @@ static inline void node_remove(th_node *child) {
     } else {
         parent->last_child = child->prev_sibling;
     }
+    parent->path_types_valid = parent->path_children_valid = 0;
+    parent->child_count--;
     child->parent = NULL;
     child->prev_sibling = NULL;
     child->next_sibling = NULL;
@@ -571,6 +593,8 @@ static inline void node_insert_before(th_node *parent, th_node *child, th_node *
         node_append_inline(parent, child);
         return;
     }
+    parent->path_types_valid = parent->path_children_valid = 0;
+    parent->child_count++;
     child->parent = parent;
     child->next_sibling = ref;
     child->prev_sibling = ref->prev_sibling;
