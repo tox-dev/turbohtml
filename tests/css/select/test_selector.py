@@ -3098,3 +3098,8 @@ def test_select_bounds_nth_count_maps_before_direct_fallback() -> None:
         0,
         ["selector query exceeds memo allowance"] * 11,
     ), result.stderr
+
+
+def test_has_sibling_sweep_bounds_nested_negation() -> None:
+    document = parse(f"<div>{'<p></p>' * 100}</div>")
+    assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []
