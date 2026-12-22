@@ -1219,6 +1219,7 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
 static int sel_alts_write_scope(const sel_complex *alts, int count) {
     for (int alt = 0; alt < count; alt++) {
         for (int index = 0; index < alts[alt].count; index++) {
+            TH_WORK_STEP();
             const sel_compound *compound = &alts[alt].compounds[index];
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
@@ -1357,9 +1358,12 @@ static int sel_compound_scope_confined(const sel_compound *compound) {
         }
         for (int alt = 0; alt < simple->sub_count; alt++) {
             const sel_complex *nested = &simple->sub[alt];
+            if (!sel_alts_write_scope(nested, 1)) {
+                continue;
+            }
             for (int index = 0; index < nested->count; index++) {
                 if ((index > 0 && nested->compounds[index].combinator != '+' &&
-                     nested->compounds[index].combinator != '~' && sel_alts_write_scope(nested, 1)) ||
+                     nested->compounds[index].combinator != '~') ||
                     !sel_compound_scope_confined(&nested->compounds[index])) {
                     return 0;
                 }
@@ -2513,22 +2517,15 @@ static th_node *sel_form_owner(th_node *node) {
     return NULL;
 }
 
-/* The first submit control under root in tree order, or NULL. */
-static th_node *sel_first_submit(th_node *root) {
-    for (th_node *child = root->first_child; child != NULL; child = child->next_sibling) {
+/* The caller already found a submit control under root. Only earlier controls can displace it. */
+static th_node *sel_first_submit(th_node *root, th_node *submit) {
+    for (th_node *child = root->first_child; child != submit; child = preorder_next(child, root)) {
         TH_WORK_STEP();
-        if (child->type != TH_NODE_ELEMENT) {
-            continue;
-        }
-        if (sel_is_submit_control(child)) {
+        if (child->type == TH_NODE_ELEMENT && sel_is_submit_control(child)) {
             return child;
         }
-        th_node *deeper = sel_first_submit(child);
-        if (deeper != NULL) {
-            return deeper;
-        }
     }
-    return NULL;
+    return submit;
 }
 
 /* :default: a default-checked checkbox/radio, a default-selected option, or a
@@ -2552,11 +2549,11 @@ static int sel_is_default(th_node *node, sel_default_memo *memo) {
             return 1;
         }
         if (memo == NULL) {
-            return sel_first_submit(form) == node;
+            return sel_first_submit(form, node) == node;
         }
         if (memo->form != form) {
             memo->form = form;
-            memo->first = sel_first_submit(form);
+            memo->first = sel_first_submit(form, node);
         }
         return memo->first == node;
     }

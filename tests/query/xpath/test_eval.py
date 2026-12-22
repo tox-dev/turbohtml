@@ -4461,3 +4461,12 @@ def test_nested_positional_predicates_reach_operation_limit() -> None:
     expression = f"//p{'[../p' * 8}[position()=0]{']' * 8}"
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
         parse("<p>" * 20).xpath(expression)
+
+
+def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
+        return partial(document.xpath, "//node()/ancestor::chapter[1][@lang = 'en' or matches(@lang, '^en-')]")
+
+    assert len(node_list(build(2)())) == 1
+    work_steps.assert_linear(build, (100, 400))
