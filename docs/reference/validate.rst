@@ -93,9 +93,10 @@ for an ``xs:list`` without exactly one item type, an ``xs:union`` without a memb
 to itself through its item or member types, one that nests such types more than 100 deep, and one that lets a value try
 more than 1,000 member types.
 
-Matching an XSD content model can leave several possible positions for the next child. One validation call allows
-1,000,000 checks of a particle at a position, plus 512 for each child in the models it matches. Exhausting this budget
-raises :class:`ValueError`. Reduce nested repeats whose alternatives consume different numbers of children.
+Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
+a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,
+plus 512 for each child in the models it matches. Exhausting this budget raises :class:`ValueError`. Reduce nested
+repeats whose alternatives consume different numbers of children.
 
 .. autoclass:: XMLSchema
     :members:

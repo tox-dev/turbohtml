@@ -1911,6 +1911,12 @@ def test_nested_ambiguous_repeats_exhaust_document_budget() -> None:
         schema.is_valid(parse_xml(f"<r>{'<x/>' * 3300}</r>"))
 
 
+def test_large_choice_stays_within_document_budget() -> None:
+    alternatives = "".join(f'<xs:element name="e{index}"/>' for index in range(1000))
+    schema = XMLSchema(_repeated_schema(f'<xs:choice maxOccurs="unbounded">{alternatives}</xs:choice>'))
+    assert schema.is_valid(parse_xml(f"<r>{'<e999/>' * 3000}</r>"))
+
+
 @pytest.mark.parametrize("model", _REPEATED_MODELS)
 def test_repeated_particle_peak_memory_is_linear(model: str, peak_bytes: PeakBytes) -> None:
     # the position sets of every repetition are reused, so the peak must not grow with the number of children

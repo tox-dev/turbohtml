@@ -653,11 +653,15 @@ static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle
 static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
                            posset *out) {
     posset_clear(out);
-    if (schema->xsd_steps < in->count) {
-        schema->xsd_steps = -1;
-        return;
+    /* From one position the walk is deterministic and visits each particle once per child it consumes, which no budget
+       needs to bound. Only a set of positions, which an ambiguous model builds, draws on it. */
+    if (in->count > 1) {
+        if (schema->xsd_steps < in->count) {
+            schema->xsd_steps = -1;
+            return;
+        }
+        schema->xsd_steps -= in->count;
     }
-    schema->xsd_steps -= in->count;
     if (schema_stack_low(schema)) {
         return;
     }
