@@ -254,7 +254,9 @@ static int element_walk_matches(th_node *node, ElementWalkerObject *walker) {
     if (walker->tags == NULL) {
         return 1;
     }
-    if (node->atom != TH_TAG_UNKNOWN) {
+    /* an HTML element with a builtin atom is spelled as that atom; a foreign one keeps the case the tree builder gave
+       it, so the SVG element spelled foreignObject holds the foreignobject atom and only its spelling can decide */
+    if (node->atom != TH_TAG_UNKNOWN && node->ns == TH_NS_HTML) {
         return (walker->tag_atoms[node->atom >> 6] & ((uint64_t)1 << (node->atom & 63))) != 0;
     }
     PyObject *tags = walker->tags;
