@@ -244,6 +244,12 @@ def test_microdata_json_bounds_reopened_types_at_depth() -> None:
         microdata(html)[0].json()
 
 
+def test_microdata_json_bounds_indentation_of_deep_items() -> None:
+    html = f"<div itemscope>{'<div itemprop=p itemscope>' * 398}{'<span itemprop=q itemscope></span>' * 10_000}"
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        microdata(html)[0].json()
+
+
 def test_microdata_json_bounds_escaped_text() -> None:
     item = MicrodataItem(type=None, id=None, properties={"p": ["\x01" * 11_200_000]})
     with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):

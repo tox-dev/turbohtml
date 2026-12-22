@@ -2452,11 +2452,13 @@ static Py_ssize_t microdata_json_text_size(PyObject *value, Py_ssize_t limit) {
    A property value is either a string, which passes through, or a nested item, which shapes the same way. The engine
    behind MicrodataItem.json(). */
 static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize_t *allowance, Py_ssize_t depth) {
-    if (*allowance < 64 + depth * 8) {
+    /* json.dumps(indent=2) nests an item three levels (properties, list, item) below its parent, so every line it
+       writes is indented six spaces per depth: three lines of its own, two for the type list and two per property */
+    if (*allowance < 64 + depth * 24) {
         PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
         return NULL;
     }
-    *allowance -= 64 + depth * 8;
+    *allowance -= 64 + depth * 24;
     PyObject *kind = PyObject_GetAttrString(item, "type");
     PyObject *identifier = PyObject_GetAttrString(item, "id");
     PyObject *properties = PyObject_GetAttrString(item, "properties");
@@ -2478,12 +2480,12 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
             goto fail;       /* GCOVR_EXCL_LINE */
         }
         Py_ssize_t per_type = 16 + depth * 8;
-        if (PyList_GET_SIZE(split) > *allowance / per_type) {
+        if (PyList_GET_SIZE(split) + 2 > *allowance / per_type) {
             Py_DECREF(split);
             PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
             goto fail;
         }
-        *allowance -= PyList_GET_SIZE(split) * per_type;
+        *allowance -= (PyList_GET_SIZE(split) + 2) * per_type;
         for (Py_ssize_t index = 0; index < PyList_GET_SIZE(split); index++) {
             Py_ssize_t size = microdata_json_text_size(PyList_GET_ITEM(split, index), *allowance);
             if (size > *allowance) {
@@ -2504,11 +2506,11 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
         if (size < 0) {
             goto fail;
         }
-        if (size > *allowance) {
+        if (size > *allowance - (16 + depth * 8)) {
             PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
             goto fail;
         }
-        *allowance -= size;
+        *allowance -= size + 16 + depth * 8;
         if (PyDict_SetItemString(result, "id", identifier) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
             goto fail;                                            /* GCOVR_EXCL_LINE */
         }
@@ -2521,11 +2523,11 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
         if (name_length < 0) {
             goto fail;
         }
-        if (name_length > *allowance - (16 + depth * 8)) {
+        if (name_length > *allowance - (16 + depth * 16)) {
             PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
             goto fail;
         }
-        *allowance -= name_length + 16 + depth * 8;
+        *allowance -= name_length + 16 + depth * 16;
         rendered = PyList_New(0);
         if (rendered == NULL) { /* GCOVR_EXCL_BR_LINE: list allocation cannot be forced */
             goto fail;          /* GCOVR_EXCL_LINE */
