@@ -3997,13 +3997,16 @@ static enum mode reset_insertion_mode(th_tree *tree) {
 
 /* The frameset modes keep a text token's whitespace characters and drop the
    rest (per-character, not per-token); compacts in place and inserts. */
-static void insert_whitespace_only(th_tree *tree, Py_UCS4 *text, Py_ssize_t len) {
+static void insert_whitespace_only(th_tree *tree, Py_UCS4 *text, Py_ssize_t len, int in_body) {
     Py_ssize_t write_pos = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
         Py_UCS4 character = text[index];
         if (is_space(character)) {
             text[write_pos++] = character;
         }
+    }
+    if (in_body && write_pos > 0) {
+        reconstruct_afe(tree);
     }
     insert_text(tree, text, write_pos);
 }
@@ -4539,7 +4542,7 @@ static enum th_drain drain_in_frameset(th_tree *tree, th_token *tok, th_insert *
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 0);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_COMMENT || tok->kind == TH_PI) {
@@ -4587,7 +4590,7 @@ static enum th_drain drain_after_frameset(th_tree *tree, th_token *tok, th_inser
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 0);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_COMMENT || tok->kind == TH_PI) {
@@ -5348,7 +5351,7 @@ static enum th_drain drain_in_column_group(th_tree *tree, th_token *tok, th_inse
         if (current_node(tree)->atom != TH_TAG_COLGROUP) {
             /* a fragment or template root ignores each non-whitespace character and stays in this mode, so the
                whitespace after it is still inserted */
-            insert_whitespace_only(tree, text, len);
+            insert_whitespace_only(tree, text, len, 0);
             return TH_DRAIN_NEXT;
         }
         Py_ssize_t ws = 0;
@@ -5627,7 +5630,7 @@ static enum th_drain drain_after_after_frameset(th_tree *tree, th_token *tok, th
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 1);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_START_TAG) {
