@@ -863,6 +863,32 @@ def test_transform_namespaced_attribute_reuses_prefix_bound_on_parent(
     assert result == expected.format(attributes=f"{padding} {copied}", rebound=f'{padding} xmlns:a="urn:y"')
 
 
+@pytest.mark.parametrize(
+    "fillers", [pytest.param(0, id="few"), pytest.param(31, id="at-index-threshold"), pytest.param(40, id="indexed")]
+)
+@pytest.mark.parametrize(
+    "rebound",
+    [
+        pytest.param("urn:xy", id="longer"),
+        pytest.param("urn:z", id="same-length"),
+        pytest.param("urn:", id="shorter"),
+    ],
+)
+def test_transform_namespaced_attribute_skips_prefix_rebound_twice(fillers: int, rebound: str) -> None:
+    padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
+    body: Final[str] = (
+        '<xsl:template match="/"><xsl:for-each select="r/bag"><set><xsl:copy-of select="@*"/>'
+        '<xsl:copy-of select="../one/@*"/><xsl:attribute name="k" namespace="urn:x">1</xsl:attribute>'
+        '<xsl:copy-of select="../two/@*"/><xsl:attribute name="m" namespace="urn:x">2</xsl:attribute>'
+        "</set></xsl:for-each></xsl:template>"
+    )
+    source: Final[turbohtml.Document] = parse_xml(
+        f'<r><bag{padding} xmlns:a="urn:w"/><one xmlns:a="urn:x"/><two xmlns:a="{rebound}"/></r>'
+    )
+    result: Final[str] = Transform(_sheet(body, method="xml"))(source)
+    assert result == f'<set{padding} xmlns:a="{rebound}" a:k="1" xmlns:ns_1="urn:x" ns_1:m="2"/>'
+
+
 @pytest.mark.parametrize("fillers", [pytest.param(0, id="few"), pytest.param(40, id="indexed")])
 @pytest.mark.parametrize("empty", [pytest.param("", id="empty"), pytest.param(None, id="valueless")])
 def test_transform_namespaced_attribute_skips_empty_declaration_on_parent(fillers: int, empty: str | None) -> None:
