@@ -1,0 +1,1 @@
+Repeated pattern checks no longer replenish the step budget of an XML Schema or RELAX NG validation call.
