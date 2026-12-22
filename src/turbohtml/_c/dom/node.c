@@ -2749,7 +2749,8 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
     const th_noscript_span *unstable = first_unstable(&track);
     PyObject *result;
     /* a node the cap moved has no minified form that reparses to the same tree, so the markup comes back as written */
-    if ((unstable != NULL && !unstable->cut) || th_tree_depth_capped(tree)) {
+    if ((unstable != NULL && (!unstable->cut || !cursor_reaches_root(unstable->node, th_tree_document(tree)))) ||
+        th_tree_depth_capped(tree)) {
         result = Py_NewRef(html);
     } else {
         /* A body tag keeps a frameset copied in the tail from replacing the body on reparse. */

@@ -1885,6 +1885,22 @@ def test_minify_preserves_paragraph_before_form_beyond_parse_depth() -> None:
 
 
 @pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param('<div><noscript><span title="</noscript>"></noscript><frameset></frameset>', id="frameset"),
+        pytest.param(
+            '<select><button><selectedcontent><noscript><span title="</noscript>"></noscript>'
+            "</selectedcontent></button><option>x</option></select>",
+            id="selectedcontent",
+        ),
+    ],
+)
+def test_minify_retains_source_for_detached_noscript(page: str) -> None:
+    assert minify(page) == page
+    assert parse(minify(page), scripting=True).serialize() == parse(page, scripting=True).serialize()
+
+
+@pytest.mark.parametrize(
     ("tag", "content"),
     [
         pytest.param("script", "// note\nrun()\n", id="script"),
