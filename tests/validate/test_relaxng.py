@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the tests run a fixed command in a subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import cache, partial
@@ -113,6 +114,23 @@ def test_rng_interleaves_wide_name_set() -> None:
     schema = _interleaved_names(10_000)
     assert schema.is_valid(parse_xml("<r><n9999/><z/></r>"))
     assert not schema.is_valid(parse_xml("<r><n10000/><z/></r>"))
+
+
+def test_rng_builds_name_chain_on_small_stack(
+    schema_stack_guard: Callable[[int | str], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    def compile_chain() -> RelaxNG:
+        schema_stack_guard(6)
+        return _interleaved_names(20_000)
+
+    previous = threading.stack_size(256 * 1024)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            outcome = executor.submit(compile_chain)
+    finally:
+        threading.stack_size(previous)
+    with pytest.raises(ValueError, match="name set exceeds 256 levels"):
+        outcome.result()
 
 
 def test_interleave_any_order() -> None:
