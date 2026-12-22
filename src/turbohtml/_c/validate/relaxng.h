@@ -4007,9 +4007,9 @@ static RNG_FORCEINLINE int nodevec_push(nodevec *vec, th_node *node) {
 #define RNG_INTERLEAVE_WORK_LIMIT (1 << 25)
 #define RNG_INTERLEAVE_NODE_LIMIT (1 << 21)
 
-static int nc_overlap(const nameclass *left, const nameclass *right, Py_ssize_t *work);
+static int nc_overlap(th_schema *schema, const nameclass *left, const nameclass *right);
 static int nc_name_eq(const nameclass *left, const nameclass *right);
-static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *work);
+static int nc_holds(th_schema *schema, const nameclass *nc, const nameclass *probe);
 static nameclass *rng_pattern_nameclass(th_schema *schema, th_node *node, int is_attr);
 static int rng_names_node(th_schema *schema, th_node *node, nameset *out);
 static int rng_names_define(th_schema *schema, def_entry *entry, nameset *out);
@@ -4342,12 +4342,7 @@ static int ns_wild_holds_visit(th_schema *schema, const nsnode *node, void *cont
     if (rng_spend(schema, nc_size(node->name) + nc_size(probe->nc)) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int holds = nc_holds(node->name, probe->nc, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return holds;
+    return nc_holds(schema, node->name, probe->nc);
 }
 
 static int ns_exact_holds_visit(th_schema *schema, const nsnode *node, void *context) {
@@ -4355,12 +4350,7 @@ static int ns_exact_holds_visit(th_schema *schema, const nsnode *node, void *con
     if (rng_spend(schema, nc_size(probe->nc) + nc_size(node->name)) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int holds = nc_holds(probe->nc, node->name, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return holds;
+    return nc_holds(schema, probe->nc, node->name);
 }
 
 static int ns_wild_pair_visit(th_schema *schema, const nsnode *node, void *context) {
@@ -4369,12 +4359,7 @@ static int ns_wild_pair_visit(th_schema *schema, const nsnode *node, void *conte
     if (rng_spend(schema, size * size / 2) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int overlap = nc_overlap(probe->nc, node->name, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return overlap;
+    return nc_overlap(schema, probe->nc, node->name);
 }
 
 /* An exact name of the smaller side against the larger side: the same name, or a wildcard that holds it. */
@@ -5381,7 +5366,7 @@ static int nc_name_eq(const nameclass *left, const nameclass *right) {
 /* Whether `nc` holds the name leaf `probe` stands for: its own name for a <name>, a name nothing mentions in its
    namespace for an <nsName>, and a name in a namespace nothing mentions for an <anyName>. Loops down the left spine,
    which is as long as a <choice> has names. */
-static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *work) {
+static int nc_holds(th_schema *schema, const nameclass *nc, const nameclass *probe) {
     TH_WORK_STEP();
     for (;; nc = nc->a) {
         switch (nc->type) {
@@ -5391,46 +5376,46 @@ static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *wor
             if (probe->type != NC_NAME || nc->hash != probe->hash) {
                 return 0;
             }
-            *work += probe->local_len + probe->uri_len;
+            if (rng_spend(schema, probe->local_len + probe->uri_len) < 0) { /* GCOVR_EXCL_BR_LINE: exact name budget */
+                return -1;                                                  /* GCOVR_EXCL_LINE */
+            }
             return nc_name_eq(nc, probe);
         case NC_NS:
             if (probe->type == NC_ANY) {
                 return 0;
             }
-            if (nc->uri_len == probe->uri_len) {
-                *work += nc->uri_len;
+            if (nc->uri_len == probe->uri_len && rng_spend(schema, nc->uri_len) < 0) {
+                return -1;
             }
             return u_eq_u(nc->uri, nc->uri_len, probe->uri, probe->uri_len);
-        case NC_CHOICE:
-            if (nc_holds(nc->b, probe, work)) {
-                return 1;
+        default: { /* NC_CHOICE or NC_EXCEPT */
+            int holds = nc_holds(schema, nc->b, probe);
+            if (holds != 0) {
+                return holds < 0 ? -1 : nc->type == NC_CHOICE;
             }
             break;
-        default: /* NC_EXCEPT */
-            if (nc_holds(nc->b, probe, work)) {
-                return 0;
-            }
-            break;
+        }
         }
     }
 }
 
 /* Whether both classes hold the name some leaf under `part` stands for. */
-static int nc_overlap_at(const nameclass *part, const nameclass *left, const nameclass *right, Py_ssize_t *work) {
+static int nc_overlap_at(th_schema *schema, const nameclass *part, const nameclass *left, const nameclass *right) {
     for (; part->type == NC_CHOICE || part->type == NC_EXCEPT; part = part->a) {
-        if (nc_overlap_at(part->b, left, right, work)) {
-            return 1;
+        int overlap = nc_overlap_at(schema, part->b, left, right);
+        if (overlap != 0) {
+            return overlap;
         }
     }
-    return nc_holds(left, part, work) && nc_holds(right, part, work);
+    int holds = nc_holds(schema, left, part);
+    return holds > 0 ? nc_holds(schema, right, part) : holds;
 }
 
-/* Whether some name belongs to both classes. Membership only changes at a name or namespace that one of them mentions,
-   so testing one representative per leaf decides it, as jing's OverlapDetector does. The comparisons read names, and
-   their length is added to `work`. */
-static int nc_overlap(const nameclass *left, const nameclass *right, Py_ssize_t *work) {
+/* Membership only changes at a name or namespace that one of the classes mentions. */
+static int nc_overlap(th_schema *schema, const nameclass *left, const nameclass *right) {
     TH_WORK_STEP();
-    return nc_overlap_at(left, left, right, work) | nc_overlap_at(right, left, right, work);
+    int overlap = nc_overlap_at(schema, left, left, right);
+    return overlap != 0 ? overlap : nc_overlap_at(schema, right, left, right);
 }
 
 static void rng_validate_root(valctx *ctx, th_node *root) {

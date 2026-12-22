@@ -5657,3 +5657,18 @@ def test_rng_routing_stack_limit(
     values = "".join(f"<value>v{index}</value>" for index in range(100))
     with pytest.raises(RecursionError, match="schema validation needs more C stack"):
         check(wrap(f"<list><choice>{values}</choice><value>a</value><value>b</value></list>"), "<doc>v5 a b</doc>")
+
+
+def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> None:
+    shared = "u" * 8000
+    choices = f"<choice>{'<nsName/>' * 400}</choice>"
+    schema = wrap(
+        f'<interleave><element ns="{shared}x">{choices}<empty/></element>'
+        f'<element ns="{shared}y">{choices}<empty/></element></interleave>'
+    )
+
+    def compile_schema() -> None:
+        with pytest.raises(ValueError, match="too large to check interleave"):
+            RelaxNG(schema)
+
+    assert 0 < work_steps(compile_schema) < 100_000
