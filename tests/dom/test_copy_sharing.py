@@ -73,6 +73,29 @@ def _peak(action: Callable[[], object]) -> int:
         tracing.stop()
 
 
+def test_removing_classes_releases_previous_values() -> None:
+    names = [f"item-{index}" for index in range(1000)]
+    element = _found(parse(f'<p class="{" ".join(names)}">'), "p")
+
+    def remove_classes() -> None:
+        for name in names[1:]:
+            element.remove_class(name)
+
+    assert _peak(remove_classes) < 1_000_000
+    assert element.attrs["class"] == [names[0]]
+
+
+def test_growing_attribute_bounds_peak_memory() -> None:
+    element = Element("p")
+
+    def grow() -> None:
+        for length in range(1, 2001):
+            element.attrs["title"] = "x" * length
+
+    assert _peak(grow) < 1_000_000
+    assert element.attrs["title"] == "x" * 2000
+
+
 @pytest.mark.parametrize(
     "insert",
     [

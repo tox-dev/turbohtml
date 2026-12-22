@@ -823,8 +823,9 @@ typedef struct {
 } xslt_ns_decl;
 
 /* One xmlns:prefix attribute of a large result element, keyed by the element and the URI it bound when recorded.
-   position stays valid because result attributes are never removed; uri is the value buffer that was there then, so
-   a later write that rebinds the prefix leaves a different buffer at position and marks the entry stale. */
+   position stays valid because result attributes are never removed; uri is the value buffer that was there then. A
+   later write that rebinds the prefix either leaves a different buffer or length at position, which marks the entry
+   stale, or rewrites the buffer in place at the same length, which the lookup's comparison of the text rejects. */
 typedef struct {
     const th_node *element; /* NULL marks a free slot */
     const Py_UCS4 *uri;
@@ -3732,7 +3733,8 @@ static xslt_out_binding *out_binding_slot(const engine *eng, const th_node *elem
 }
 
 static int out_binding_current(const th_node *element, const xslt_out_binding *entry) {
-    return element->attrs[entry->position].value == entry->uri;
+    const th_node_attr *attr = &element->attrs[entry->position];
+    return (attr->value == entry->uri) & (attr->value_len == entry->uri_len);
 }
 
 static int out_bindings_reserve(engine *eng) {
