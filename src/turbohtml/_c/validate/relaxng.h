@@ -1884,6 +1884,9 @@ static int rng_datatype_ok(th_schema *schema, int datatype_id, facetset *facets,
         return 0;
     }
     const Py_ssize_t units = dt_is_list(datatype_id) ? dt_list_count(norm, norm_len) : norm_len;
+    if (facet_size_errors(facets, norm, norm_len, units)) {
+        return 0;
+    }
     if (facets->has_min_length && units < facets->limits->min_length) {
         return 0;
     }
