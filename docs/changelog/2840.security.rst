@@ -1,0 +1,1 @@
+CSS minification no longer crashes when an escaped ``url(`` name repeats many times.

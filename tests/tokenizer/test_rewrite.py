@@ -31,6 +31,52 @@ from typing import Final, NamedTuple
 _Read = str | bool | None | tuple[tuple[str, str | None], ...]
 
 
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_deep_foreign_pairing_does_not_crash(tag: str) -> None:
+    source = f"<p>{'<q>' * 511}<{tag}><p>"
+    code = "import sys; from turbohtml.rewrite import rewrite; print(rewrite(sys.stdin.read()))"
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
+        [sys.executable, "-c", code], input=source, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == source
+
+
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_deep_foreign_pairing_runs_trailing_script_handler(tag: str) -> None:
+    source = f"<p>{'<q>' * 511}{f'<{tag}>' * 520}<script>x</script>"
+    assert rewrite(source, elements=[("script", lambda element: element.remove())]) == source.removesuffix(
+        "<script>x</script>"
+    )
+
+
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_deep_foreign_pairing_stays_linear(tag: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda count: partial(
+            rewrite,
+            f"<p>{'<q>' * 511}{f'<{tag}>' * count}<script>x</script>",
+            elements=[("script", lambda element: element.remove())],
+        ),
+        (600, 2400),
+    )
+
+
+@pytest.mark.parametrize("count", [73, 86])
+def test_frameset_body_offset_excludes_discarded_end_tags(count: int) -> None:
+    def spoiler(element: Element) -> None:
+        element.before("<details><summary>spoiler</summary>", html=True)
+        element.after("</details>", html=True)
+
+    handlers = [(".spoiler", spoiler)]
+    harmless = f'{"<p>" * 32}<frameset class="spoiler">'
+    expected = rewrite(harmless, elements=handlers)
+    rewrite("token=9b2e61c07fd4", elements=handlers)
+    actual = rewrite("</>" * count + harmless, elements=handlers)
+    assert actual == expected
+    assert "token=9b2e61c07fd4" not in actual
+
+
 def test_rewrite_noop_returns_input_unchanged() -> None:
     src = '<!DOCTYPE html><html><body><?pi data?><p class=x>Hi &amp; bye</p><img src="a.png"></body></html>'
     assert rewrite(src) == src
@@ -3778,6 +3824,20 @@ def test_rewrite_follows_the_tree_builder_through_a_long_document(prefix: str) -
     assert _misread(prefix + mixed * 3000) == []
 
 
+_ADOPTION_HOLES: Final[str] = f"{'<div>' * 70}<b><i><s><u><a>{'<x><ul>' * 10}{'<z>' * 20}</a></u>"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(f"{_ADOPTION_HOLES}<svg><p>w", id="paired"),
+        pytest.param(f"<svg><foreignObject>{_ADOPTION_HOLES}{'<p>x</p>' * 40_000}", id="compacted"),
+    ],
+)
+def test_rewrite_follows_the_tree_builder_past_elements_the_adoption_agency_moved(source: str) -> None:
+    assert rewrite(source) == source
+
+
 @pytest.mark.parametrize(
     "prefix",
     [
@@ -4071,9 +4131,10 @@ def test_stray_end_tags_under_open_elements_scan_in_linear_time(work_steps: Work
     )
 
 
-def test_stray_end_tags_under_open_foreign_elements_scan_in_linear_time(work_steps: WorkSteps) -> None:
+@pytest.mark.parametrize("tag", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_stray_end_tags_under_open_foreign_elements_scan_in_linear_time(work_steps: WorkSteps, tag: str) -> None:
     work_steps.assert_linear(
-        lambda count: partial(rewrite, f"<svg>{'<x-open>' * count}{'</x-stray>' * count}", elements=[("p", _mark)]),
+        lambda count: partial(rewrite, f"<{tag}>{'<x-open>' * count}{'</x-stray>' * count}", elements=[("p", _mark)]),
         (500, 4000),
     )
 
@@ -4138,3 +4199,20 @@ def test_custom_names_opened_after_the_counts_are_built_grow_the_table() -> None
 def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     source = f"<b>{'</q>' * 100}</b></x-after>"
     assert rewrite(source, elements=[("p", _mark)]) == source
+
+
+@pytest.mark.parametrize("count", [65535, 65536])
+def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
+    source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
+    assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<math><mi><span><b>x</span></b> <mglyph></mglyph></mi></math>", id="formatting"),
+        pytest.param("<form><svg><desc></form></desc></svg><form>", id="form"),
+    ],
+)
+def test_foreign_end_tag_can_change_parser_without_popping_elements(tail: str) -> None:
+    assert rewrite(f"<script>x</script>{tail}", elements=[("script", _remove)]) == tail
