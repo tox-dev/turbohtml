@@ -250,8 +250,8 @@ def test_linkify_node_pickled_keeps_scripting_flag(
     scripting: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value
     expected: str,
 ) -> None:
-    root = parse_fragment("<noscript>http://x.com</noscript>", scripting=scripting)
-    clone = pickle.loads(pickle.dumps(root))  # ruff:ignore[suspicious-pickle-usage]  # our own trusted payload
+    payload = pickle.dumps(parse_fragment("<noscript>http://x.com</noscript>", scripting=scripting))
+    clone = pickle.loads(payload)  # ruff:ignore[suspicious-pickle-usage]  # our own trusted payload
     assert linkify_node(clone, Linkify(callbacks=_no_callbacks())).inner_html == expected
 
 
