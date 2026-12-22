@@ -193,6 +193,7 @@ TH_NODE_API(static, int, node_set_data, (PyObject * self, PyObject *value, void 
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     handle_css_data_edit((HandleObject *)((NodeObject *)self)->handle, ((NodeObject *)self)->node, points, len);
     rc = th_node_set_data(tree_of(self), ((NodeObject *)self)->node, points, len);
+    Py_CLEAR(((HandleObject *)((NodeObject *)self)->handle)->article_meta);
     Py_END_CRITICAL_SECTION();
     PyMem_Free(points);
     return rc < 0 ? -1 : 0; /* GCOVR_EXCL_BR_LINE: th_node_set_data only fails on OOM */
