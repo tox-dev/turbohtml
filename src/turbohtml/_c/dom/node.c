@@ -1273,6 +1273,7 @@ static PyObject *node_markdown_render(PyObject *self, PyObject *spec) {
        its own once the converters are unpacked, so the walk and the elements it wraps stay on the tree it started in */
     PyObject *handle = Py_NewRef(((NodeObject *)self)->handle);
     wrap_ctx.handle = handle;
+    opt.mutation_version = &((HandleObject *)handle)->mutation_version;
     Py_ssize_t out_len;
     Py_UCS4 *data;
     Py_BEGIN_CRITICAL_SECTION(handle);
@@ -2730,7 +2731,9 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
     if ((unstable != NULL && !unstable->cut) || th_tree_depth_capped(tree)) {
         result = Py_NewRef(html);
     } else {
-        th_minify_source source = {track.spans, track.count};
+        /* A body tag keeps a frameset copied in the tail from replacing the body on reparse. */
+        const th_node *body = unstable != NULL && track.has_frameset && !unstable->frameset_ok ? unstable->body : NULL;
+        th_minify_source source = {track.spans, track.count, body};
         minify_opts.source = track.count > 0 ? &source : NULL; /* with no noscript, the walk skips the source checks */
         th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0};
         Py_ssize_t out_len;
