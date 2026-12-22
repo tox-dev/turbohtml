@@ -13,6 +13,7 @@
    read. */
 
 #include "core/common.h"
+#include "tokenizer/xml_names.h"
 
 #include <stdlib.h>
 
@@ -197,6 +198,18 @@ static Py_ssize_t annotation_write_tag(PyObject *out, Py_ssize_t written, PyObje
     return written;
 }
 
+static int annotation_label_valid(PyObject *label) {
+    if (PyUnicode_GET_LENGTH(label) == 0 || !is_name_start(PyUnicode_READ_CHAR(label, 0))) {
+        return 0;
+    }
+    for (Py_ssize_t index = 1; index < PyUnicode_GET_LENGTH(label); index++) {
+        if (!is_name_char(PyUnicode_READ_CHAR(label, index))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 PyObject *turbohtml_annotation_tags(PyObject *Py_UNUSED(module), PyObject *args) {
     PyObject *text, *spans;
     if (!PyArg_ParseTuple(args, "UO:annotation_tags", &text, &spans)) {
@@ -214,8 +227,18 @@ PyObject *turbohtml_annotation_tags(PyObject *Py_UNUSED(module), PyObject *args)
         return PyErr_NoMemory();             /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     Py_ssize_t out_len = text_len;
+    for (Py_ssize_t index = 0; index < text_len; index++) {
+        Py_UCS4 ch = PyUnicode_READ_CHAR(text, index);
+        out_len += ch == '&' ? 4 : (ch == '<' || ch == '>') ? 3 : 0;
+    }
     Py_UCS4 maxchar = PyUnicode_MAX_CHAR_VALUE(text);
     for (Py_ssize_t index = 0; index < count; index++) {
+        if (!annotation_label_valid(items[index].label)) {
+            PyErr_SetString(PyExc_ValueError, "annotation label must be an XML name");
+            PyMem_Free(events);
+            annotation_free_spans(items, count);
+            return NULL;
+        }
         Py_ssize_t label_len = PyUnicode_GET_LENGTH(items[index].label);
         out_len += 2 * label_len + 5; /* "<label>" adds label_len + 2, "</label>" adds label_len + 3 */
         Py_UCS4 label_max = PyUnicode_MAX_CHAR_VALUE(items[index].label);
@@ -232,17 +255,28 @@ PyObject *turbohtml_annotation_tags(PyObject *Py_UNUSED(module), PyObject *args)
         annotation_free_spans(items, count); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    Py_ssize_t cursor = 0, written = 0;
-    for (Py_ssize_t index = 0; index < 2 * count; index++) {
-        if (events[index].pos > cursor) {
-            th_copy_characters(out, written, text, cursor, events[index].pos - cursor);
-            written += events[index].pos - cursor;
-            cursor = events[index].pos;
+    Py_ssize_t written = 0;
+    Py_ssize_t event = 0;
+    int kind = PyUnicode_KIND(out);
+    void *data = PyUnicode_DATA(out);
+    for (Py_ssize_t cursor = 0;; cursor++) {
+        while (event < 2 * count && events[event].pos == cursor) {
+            written = annotation_write_tag(out, written, events[event].label, events[event].is_open);
+            event++;
         }
-        written = annotation_write_tag(out, written, events[index].label, events[index].is_open);
-    }
-    if (text_len > cursor) {
-        th_copy_characters(out, written, text, cursor, text_len - cursor);
+        if (cursor == text_len) {
+            break;
+        }
+        Py_UCS4 ch = PyUnicode_READ_CHAR(text, cursor);
+        if (ch == '&' || ch == '<' || ch == '>') {
+            const char *escape = ch == '&' ? "&amp;" : ch == '<' ? "&lt;" : "&gt;";
+            while (*escape != '\0') {
+                PyUnicode_WRITE(kind, data, written++, (unsigned char)*escape);
+                escape++;
+            }
+        } else {
+            PyUnicode_WRITE(kind, data, written++, ch);
+        }
     }
     PyMem_Free(events);
     annotation_free_spans(items, count);
