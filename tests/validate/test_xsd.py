@@ -6223,6 +6223,13 @@ def test_pattern_budget_is_shared_across_repeated_checks() -> None:
         schema.is_valid(parse_xml(f"<r>{'y ' * 30_000}</r>"))
 
 
+def test_subtracted_classes_charge_each_level() -> None:
+    nested = f"[a{'-[a' * 16}{']' * 17}"
+    schema = XMLSchema(restricted(f'<xs:pattern value="({nested}?){{40000}}"/>'))
+    with pytest.raises(ValueError, match="schema patterns need more than 100000000 NFA steps"):
+        schema.is_valid(parse_xml(f"<v>{'a' * 200}</v>"))
+
+
 _COUNTED_REPEAT_SCHEMA: Final[str] = (
     f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence>'
     '<xs:element name="v" maxOccurs="unbounded"><xs:simpleType><xs:restriction base="xs:string">'
