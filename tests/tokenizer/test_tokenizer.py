@@ -1591,3 +1591,12 @@ def test_tokenize_cdata_section_text_in_each_storage_width(width_prefix: str, so
     # the prefix sets the input's storage width, so each width's copy of the tokenizer reads the section
     texts = [token.data for token in tokenize(width_prefix + source) if token.type is TokenType.TEXT]
     assert texts == [text for text in (width_prefix, data) if text]
+
+
+def test_cdata_source_excludes_adjacent_text(width_prefix: str) -> None:
+    tokens = tokenize(f"<svg>{width_prefix}y<![CDATA[z]]>w</svg>", capture_source=True)
+    assert [(token.data, token.source) for token in tokens if token.type is TokenType.TEXT] == [
+        (f"{width_prefix}y", None),
+        ("z", "<![CDATA[z]]>"),
+        ("w", None),
+    ]

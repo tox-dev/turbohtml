@@ -1,0 +1,1 @@
+XPath element name tests run faster between ordinary attribute edits on XML documents with namespaces.
