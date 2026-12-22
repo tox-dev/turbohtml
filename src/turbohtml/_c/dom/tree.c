@@ -3738,9 +3738,16 @@ static int all_whitespace(const Py_UCS4 *text, Py_ssize_t len) {
     return 1;
 }
 
-/* Like all_whitespace, but a U+0000 counts as ignorable: in "in table text" a NUL is
-   a parse error that is dropped, so an otherwise-whitespace run is still inserted in
-   the table rather than foster-parented out of it. */
+static int has_non_nul(const Py_UCS4 *text, Py_ssize_t len) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (text[index] != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* In table text, dropping NULs leaves a whitespace run inside the table instead of foster-parenting it. */
 static int all_whitespace_or_nul(const Py_UCS4 *text, Py_ssize_t len) {
     for (Py_ssize_t index = 0; index < len; index++) {
         Py_UCS4 character = text[index];
@@ -4375,11 +4382,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
             len--;
         }
         tree->drop_newline = 0;
-        while (len > 0 && *text == 0) {
-            text++;
-            len--;
-        }
-        if (len == 0) {
+        if (!has_non_nul(text, len)) {
             return TH_DRAIN_NEXT;
         }
         reconstruct_afe(tree);
@@ -4878,7 +4881,7 @@ static enum th_drain drain_in_table(th_tree *tree, th_token *tok, th_insert *dc)
         }
         tree->drop_newline = 0;
         if (all_whitespace_or_nul(text, len)) {
-            if (tree->afe_len > 0) {
+            if (tree->afe_len > 0 && has_non_nul(text, len)) {
                 uint16_t atom = current_node(tree)->atom;
                 if (atom != TH_TAG_TABLE && atom != TH_TAG_TBODY && atom != TH_TAG_TEMPLATE && atom != TH_TAG_TFOOT &&
                     atom != TH_TAG_THEAD && atom != TH_TAG_TR) {
