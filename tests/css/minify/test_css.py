@@ -3547,6 +3547,10 @@ def test_minify_css_millisecond_count_with_unconvertible_exponent(number: str) -
     assert minify_css(f"a{{transition:color {number}ms}}") == f"a{{transition:color {number}ms}}"
 
 
+def test_minify_css_comment_after_dropped_universal() -> None:
+    assert minify_css("article{*/**/.lead{color:red}}") == "article{.lead{color:red}}"
+
+
 # A rewrite that a calc() or color fold enables applies in the same call: the color fold reads the folded arguments,
 # the shorthand handlers see a folded hex, number or dimension as such, and a comment (no token, CSS Syntax 3 §4.3.2)
 # does not hide a legacy pseudo-element.
