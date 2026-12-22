@@ -842,6 +842,63 @@ static void mark_positional_steps(xp_program *prog) {
     }
 }
 
+#define XP_INSIDE_PREDICATE 1
+#define XP_REVISITING_PATH 2
+
+/* Mark the predicates an evaluation can ask about one node again, the ones worth a verdict memo (apply_predicates):
+   those inside another predicate's expression, which runs once for each node of the enclosing set, on a path that can
+   reach one node from two of those contexts. A path of child, attribute, self and namespace steps from the context
+   reaches disjoint nodes from distinct contexts, so a test like a[@href] keeps no verdicts; an absolute path, a filter
+   primary or any other axis can meet a node again. Walks with a heap stack, as references_position does; an allocation
+   failure marks none, which only turns the memo off. */
+static void mark_revisiting_predicates(xp_program *prog) {
+    int32_t *pending = PyMem_Malloc((size_t)prog->count * 2 * sizeof(int32_t));
+    if (pending == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        return;            /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t top = 0;
+    pending[top++] = prog->root;
+    pending[top++] = 0;
+    while (top > 0) {
+        int32_t flags = pending[--top];
+        xn *node = &prog->nodes[pending[--top]];
+        int32_t inside = flags & XP_INSIDE_PREDICATE;
+        int32_t following = flags; /* the next step, predicate or argument shares the node's context */
+        int32_t first = inside;
+        int32_t second = inside;
+        switch (node->kind) {
+        case XN_PATH:
+            first = inside | (node->absolute || node->second >= 0 ? XP_REVISITING_PATH : 0);
+            break;
+        case XN_STEP:
+            if (node->axis != AX_CHILD && node->axis != AX_ATTRIBUTE && node->axis != AX_SELF &&
+                node->axis != AX_NAMESPACE) {
+                following = flags | XP_REVISITING_PATH;
+            }
+            first = following;
+            break;
+        case XN_PRED:
+            node->revisits = (uint8_t)(flags == (XP_INSIDE_PREDICATE | XP_REVISITING_PATH));
+            first = XP_INSIDE_PREDICATE;
+            break;
+        case XN_FILTER:
+            second = inside | XP_REVISITING_PATH;
+            break;
+        default:
+            break;
+        }
+        const int32_t children[] = {node->next, node->second, node->first};
+        const int32_t within[] = {following, second, first};
+        for (size_t child = 0; child < sizeof(children) / sizeof(children[0]); child++) {
+            if (children[child] >= 0) {
+                pending[top++] = children[child];
+                pending[top++] = within[child];
+            }
+        }
+    }
+    PyMem_Free(pending);
+}
+
 /* Collapse `descendant-or-self::node()/child::X` (the `//X` abbreviation) into a
    single `descendant::X` step, so `//a` is one descendant walk testing for a rather
    than materializing every node and then filtering its children. The two forms are
@@ -945,6 +1002,7 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
     }
     optimize_descendant_steps(prog);
     mark_positional_steps(prog);
+    mark_revisiting_predicates(prog);
     static const char *const PYTHON_FUNCS[] = {"re:test",    "matches",    "re:replace",   "replace",
 #if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
                                                "lower-case", "upper-case", "set:distinct",

@@ -2679,6 +2679,8 @@ double to_number(struct th_tree *tree, const xp_result *value) {
     return number;
 }
 
+/* The slot of expr's verdict on item: the one stored, or an empty slot (node NULL) for the caller to fill. The table
+   grows before it is half full, so the probe always meets one of the two. */
 static xp_pred_verdict *predicate_verdict(xp_ctx *ctx, int32_t expr, xp_item item) {
     xp_caches *caches = caches_get(ctx->caches);
     if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -2763,18 +2765,18 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
         }
         Py_ssize_t size = set->len;
         Py_ssize_t write_pos = 0;
+        int memo = prog->nodes[pr].revisits && !prog->nodes[pr].positional && !prog->has_python_calls &&
+                   ctx->extension == NULL;
         for (Py_ssize_t index = 0; index < set->len; index++) {
             xp_pred_verdict *verdict = NULL;
-            if (!prog->nodes[pr].positional && !prog->has_python_calls && ctx->extension == NULL &&
-                ctx->before_python == NULL && ctx->name_test == NULL) { /* GCOVR_EXCL_BR_LINE: custom name tests */
+            if (memo && ctx->before_python == NULL && ctx->name_test == NULL) { /* GCOVR_EXCL_BR_LINE: name tests */
                 verdict = predicate_verdict(ctx, expr, set->items[index]);
                 if (verdict == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     return -1;         /* GCOVR_EXCL_LINE */
                 }
             }
             int keep;
-            if (verdict != NULL && verdict->node == set->items[index].node && verdict->attr == set->items[index].attr &&
-                verdict->expr == expr) {
+            if (verdict != NULL && verdict->node != NULL) {
                 keep = verdict->keep;
             } else {
                 xp_ctx pctx = {

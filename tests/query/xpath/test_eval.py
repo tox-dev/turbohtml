@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
     from types import ModuleType, SimpleNamespace
 
+    from traced_bytes import PeakBytes
     from work_steps import WorkSteps
 
 
@@ -4426,12 +4427,34 @@ def test_nested_parent_predicates_reuse_document_string_verdicts() -> None:
 
 def test_attribute_predicate_verdicts_keep_distinct_ordinals() -> None:
     root = Element("r", {f"p{index}": "target" if index == 1024 else "other" for index in range(1025)})
-    assert root.xpath("@*[.='target']") == ["target"]
+    assert root.xpath("@*[ancestor-or-self::node()[. = 'target']]") == ["target"]
 
 
 def test_predicate_verdicts_keep_distinct_expressions() -> None:
     root = parse_xml('<r><a x="yes"/></r>')
-    assert root.xpath(f"//a[@x][@z{' or false()' * 510}]") == []
+    assert root.xpath(f"//r[//a[@x][@z{' or false()' * 510}]]") == []
+
+
+def test_nested_predicates_beside_a_python_call_skip_verdicts() -> None:
+    # a Python call can move nodes mid-evaluation, so a kept verdict could describe a node that has since moved
+    document = parse("<p>a</p><p x>b</p>")
+    assert [element.text for element in document.xpath("//p[../p[@x] and re:test(., 'a')]")] == ["a"]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("//div[a[@x]]", id="nested-child"),
+        pytest.param("//div[@x]", id="top-level"),
+    ],
+)
+def test_predicates_that_meet_each_node_once_keep_no_verdicts(expression: str, peak_bytes: PeakBytes) -> None:
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse\n"
+        "document = parse(('<div>' + '<a></a>' * 10 + '</div>') * 4000)\n"
+        "tracemalloc.start()\ndocument.xpath(sys.argv[1])\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (expression,)) < 64 * 4000
 
 
 def test_nested_positional_predicates_reach_operation_limit() -> None:
