@@ -3827,17 +3827,13 @@ static Py_ssize_t other_end_tag_match(th_tree *tree, uint16_t atom, const th_tok
 static int foreign_end_tag_indexed(th_tree *tree, const th_token *token) {
     Py_ssize_t html = stack_position(tree, top_link(tree)->html);
     Py_ssize_t found = names_top(tree, token, 1);
-    if (found > html) {
-        /* a foreign context root: its own end tag is ignored, never popped */
-        if (tree->open[found] != tree->fragment_root) {
-            while (tree->open_len > found) {
-                stack_pop(tree);
-            }
+    if (found > html && tree->open[found] != tree->fragment_root) {
+        while (tree->open_len > found) {
+            stack_pop(tree);
         }
         return 1;
     }
-    /* no HTML element below means a foreign fragment root ends the walk */
-    return html < 0;
+    return tree->open_len == 1;
 }
 
 /* Pop to the match after implied end tags, or ignore the end tag. */
