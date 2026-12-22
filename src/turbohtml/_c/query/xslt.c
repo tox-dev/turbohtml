@@ -816,13 +816,6 @@ static int key_append(const xslt_key *key, const nodevec *bucket, xp_nodeset *ou
 }
 
 typedef struct {
-    Py_UCS4 *name;
-    Py_ssize_t name_len;
-    xp_result value;
-    th_node *rtf;
-} var_bind;
-
-typedef struct {
     const char *name;
     Py_ssize_t name_len;
     const Py_UCS4 *value;
@@ -1179,7 +1172,8 @@ typedef struct engine {
     Py_ssize_t nstripped;
     Py_ssize_t stripped_cap;
 
-    var_bind *scope;
+    xp_binding *scope;
+    Py_ssize_t *scope_heads;
     Py_ssize_t scope_len;
     Py_ssize_t scope_cap;
 
@@ -1641,42 +1635,55 @@ static xp_program *compile_pattern_new(engine *eng, const Py_UCS4 *src, Py_ssize
 
 /* ---- the XPath variable scope --------------------------------------------- */
 
+static xp_bindings scope_bindings(const engine *eng) {
+    return (xp_bindings){eng->scope, eng->scope_len, eng->scope_heads, (size_t)eng->scope_cap - 1};
+}
+
+static void scope_link(engine *eng, Py_ssize_t index) {
+    xp_binding *binding = &eng->scope[index];
+    size_t slot = str_slot_hash(binding->name, binding->name_len) & ((size_t)eng->scope_cap - 1);
+    binding->previous = eng->scope_heads[slot];
+    eng->scope_heads[slot] = index + 1;
+}
+
 /* Each binding owns its value; the output tree owns its result tree fragment. */
 static int scope_push(engine *eng, const Py_UCS4 *name, Py_ssize_t name_len, xp_result value, th_node *rtf) {
     if (eng->scope_len == eng->scope_cap) {
         Py_ssize_t cap = eng->scope_cap == 0 ? TH_INITIAL_CAPACITY(8) : eng->scope_cap * 2;
-        var_bind *grown = PyMem_Realloc(eng->scope, (size_t)cap * sizeof(var_bind));
+        xp_binding *grown = PyMem_Realloc(eng->scope, (size_t)cap * sizeof(xp_binding));
         if (grown == NULL) {        /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
             xp_result_free(&value); /* GCOVR_EXCL_LINE */
             return -1;              /* GCOVR_EXCL_LINE */
         }
         eng->scope = grown;
+        Py_ssize_t *heads = PyMem_Calloc((size_t)cap, sizeof(*heads));
+        if (heads == NULL) {        /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_result_free(&value); /* GCOVR_EXCL_LINE */
+            return -1;              /* GCOVR_EXCL_LINE */
+        }
+        PyMem_Free(eng->scope_heads);
+        eng->scope_heads = heads;
         eng->scope_cap = cap;
+        for (Py_ssize_t index = 0; index < eng->scope_len; index++) {
+            scope_link(eng, index);
+        }
     }
-    var_bind *binding = &eng->scope[eng->scope_len++];
-    binding->name = (Py_UCS4 *)name;
+    xp_binding *binding = &eng->scope[eng->scope_len++];
+    binding->name = name;
     binding->name_len = name_len;
     binding->value = value;
     binding->rtf = rtf;
+    scope_link(eng, eng->scope_len - 1);
     return 0;
 }
 
 static void scope_drop(engine *eng, Py_ssize_t mark) {
     while (eng->scope_len > mark) {
-        xp_result_free(&eng->scope[--eng->scope_len].value);
+        xp_binding *binding = &eng->scope[--eng->scope_len];
+        size_t slot = str_slot_hash(binding->name, binding->name_len) & ((size_t)eng->scope_cap - 1);
+        eng->scope_heads[slot] = binding->previous;
+        xp_result_free(&binding->value);
     }
-}
-
-/* XPath resolves the first match, so expose the innermost binding first. */
-static void scope_bindings(engine *eng, xp_binding *storage, xp_bindings *out) {
-    for (Py_ssize_t index = 0; index < eng->scope_len; index++) {
-        const var_bind *binding = &eng->scope[eng->scope_len - index - 1];
-        storage[index].name = binding->name;
-        storage[index].name_len = binding->name_len;
-        storage[index].value = binding->value;
-    }
-    out->items = storage;
-    out->len = eng->scope_len;
 }
 
 /* ---- the XSLT extension functions ----------------------------------------- */
@@ -2082,28 +2089,12 @@ done:
    boolean (xp_eval_condition_at). */
 static int eval_program_as(engine *eng, const xp_program *prog, const xp_item *context, Py_ssize_t pos, Py_ssize_t size,
                            xp_result *out, int condition) {
-    xp_binding storage[16];
-    xp_binding *bindings = storage;
-    if (prog->has_variables && eng->scope_len > 16) {
-        bindings = PyMem_Malloc((size_t)eng->scope_len * sizeof(xp_binding));
-        if (bindings == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
-            fail_py(eng);       /* GCOVR_EXCL_LINE */
-            PyErr_NoMemory();   /* GCOVR_EXCL_LINE */
-            return -1;          /* GCOVR_EXCL_LINE */
-        }
-    }
-    xp_bindings vars = {0};
-    if (prog->has_variables) {
-        scope_bindings(eng, bindings, &vars);
-    }
+    xp_bindings vars = scope_bindings(eng);
     const char *feature = NULL;
     int status = condition ? xp_eval_condition_at(prog, eng->src_tree, context, eng->src_root, pos, size, &vars, NULL,
                                                   xslt_extension, eng, &eng->src_langs, &eng->src_ids, out, &feature)
                            : xp_eval_at(prog, eng->src_tree, context, eng->src_root, pos, size, &vars, NULL,
                                         xslt_extension, eng, &eng->src_langs, &eng->src_ids, out, &feature);
-    if (bindings != storage) {
-        PyMem_Free(bindings); /* GCOVR_EXCL_LINE: only the >64-binding path allocates */
-    }
     if (status < 0 && !PyErr_Occurred()) {
         if (status == -1) {             /* GCOVR_EXCL_BR_LINE: allocation failure */
             PyErr_NoMemory();           /* GCOVR_EXCL_LINE */
@@ -3230,24 +3221,23 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
     /* A lone $var that is a result tree fragment copies the fragment's children. */
     if (prog->nodes[prog->root].kind == XN_VAR) {
         const xn *var = &prog->nodes[prog->root];
-        for (Py_ssize_t index = eng->scope_len - 1; index >= 0; index--) {
-            if (str_eq(eng->scope[index].name, eng->scope[index].name_len, var->str, var->str_len) &&
-                eng->scope[index].rtf != NULL) {
-                for (th_node *child = eng->scope[index].rtf->first_child; child != NULL; child = child->next_sibling) {
-                    th_node *copy = th_tree_copy_node(eng->out_tree, eng->out_tree, child);
-                    if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
-                        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-                    }
-                    if (eng->default_bound && child->type == TH_NODE_ELEMENT &&
-                        !name_is_prefixed(child->text, child->text_len) && xmlns_decl(eng->out_tree, copy) == NULL) {
-                        if (undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                            return -1;                          /* GCOVR_EXCL_LINE */
-                        }
-                    }
-                    th_node_append_child(out_parent, copy);
+        xp_bindings vars = scope_bindings(eng);
+        const xp_binding *binding = xp_binding_find(&vars, var->str, var->str_len);
+        if (binding != NULL && binding->rtf != NULL) {
+            for (th_node *child = binding->rtf->first_child; child != NULL; child = child->next_sibling) {
+                th_node *copy = th_tree_copy_node(eng->out_tree, eng->out_tree, child);
+                if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+                    return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
-                return 0;
+                if (eng->default_bound && child->type == TH_NODE_ELEMENT &&
+                    !name_is_prefixed(child->text, child->text_len) && xmlns_decl(eng->out_tree, copy) == NULL) {
+                    if (undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                        return -1;                          /* GCOVR_EXCL_LINE */
+                    }
+                }
+                th_node_append_child(out_parent, copy);
             }
+            return 0;
         }
     }
     xp_result value;
@@ -8490,6 +8480,7 @@ static void engine_clear(engine *eng) {
     PyMem_Free(eng->stripped);
     scope_drop(eng, 0);
     PyMem_Free(eng->scope);
+    PyMem_Free(eng->scope_heads);
     PyMem_Free(eng->ns_decls);
     PyMem_Free(eng->out_bindings);
     PyMem_Free(eng->out_bindings_seen.entries);
@@ -8535,6 +8526,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->nstripped = 0;
     eng->stripped_cap = 0;
     eng->scope = NULL;
+    eng->scope_heads = NULL;
     eng->scope_len = 0;
     eng->scope_cap = 0;
     eng->error = NULL;

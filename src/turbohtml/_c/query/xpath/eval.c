@@ -6167,18 +6167,13 @@ static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
         return 0;
     }
     case XN_VAR: {
-        const xp_binding *binding = ctx->vars == NULL ? NULL : ctx->vars->items;
-        const xp_binding *end = ctx->vars == NULL ? NULL : binding + ctx->vars->len;
-        while (binding != end && (binding->name_len != expr->str_len ||
-                                  memcmp(binding->name, expr->str, (size_t)expr->str_len * sizeof(Py_UCS4)) != 0)) {
-            binding++;
+        const xp_binding *binding = xp_binding_find(ctx->vars, expr->str, expr->str_len);
+        if (binding != NULL) {
+            ctx->root->mixed |= binding->value.kind == XP_NODESET;
+            return copy_result(ctx, &binding->value, out);
         }
-        if (binding == end) {
-            *ctx->feature = "a reference to an unbound variable";
-            return -3;
-        }
-        ctx->root->mixed |= binding->value.kind == XP_NODESET; /* the caller's nodes, under any root */
-        return copy_result(ctx, &binding->value, out);
+        *ctx->feature = "a reference to an unbound variable";
+        return -3;
     }
     case XN_PATH: {
         xp_nodeset ns = {0};
@@ -6779,4 +6774,23 @@ int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_nod
         xp_id_cache_clear(&root.own);
     }
     return rc;
+}
+
+const xp_binding *xp_binding_find(const xp_bindings *vars, const Py_UCS4 *name, Py_ssize_t length) {
+    if (vars == NULL) {
+        return NULL;
+    }
+    Py_ssize_t index = vars->len;
+    if (vars->heads != NULL) {
+        index = vars->heads[th_name_hash(name, length * (Py_ssize_t)sizeof(Py_UCS4)) & vars->mask];
+    }
+    while (index != 0) {
+        TH_WORK_STEP();
+        const xp_binding *binding = &vars->items[index - 1];
+        if (binding->name_len == length && memcmp(binding->name, name, (size_t)length * sizeof(Py_UCS4)) == 0) {
+            return binding;
+        }
+        index = binding->previous;
+    }
+    return NULL;
 }

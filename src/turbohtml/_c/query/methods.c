@@ -2360,6 +2360,7 @@ static int build_xpath_vars(PyObject *self, PyObject *kwds, int reserve_options,
         }
         items[count].name = name;
         items[count].name_len = PyUnicode_GET_LENGTH(key);
+        items[count].previous = count;
         count++;
     }
     int moved = !node_owned_by((NodeObject *)self, reference_handle);
@@ -2414,7 +2415,7 @@ static PyObject *xpath_eval_with_vars(PyObject *self, PyObject *args, PyObject *
         free_xpath_namespaces(ns_items, ns_len);
         return NULL;
     }
-    xp_bindings vars = {items, len};
+    xp_bindings vars = {.items = items, .len = len};
     xp_namespaces namespaces = {.items = ns_items, .len = ns_len};
     PyObject *result = xpath_eval_object(self, expr_obj, len == 0 ? NULL : &vars, ns_len == 0 ? NULL : &namespaces,
                                          smart_strings, extensions);
@@ -2561,7 +2562,7 @@ TH_NODE_API(static, PyObject *, xpath_compiled_call, (PyObject * self, PyObject 
     if (build_xpath_vars(node_obj, kwds, 0, &items, &len) < 0) {
         return NULL;
     }
-    xp_bindings vars = {items, len};
+    xp_bindings vars = {.items = items, .len = len};
     PyObject *handle = ((NodeObject *)node_obj)->handle;
     th_node *origin = ((NodeObject *)node_obj)->node;
     PyObject *result = xpath_run_program(state, handle, origin, compiled->prog, len == 0 ? NULL : &vars,
