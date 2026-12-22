@@ -4682,6 +4682,15 @@ def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]
     assert evaluate(document) == []
 
 
+def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:
+    article = parse("<article>Sale<section><table><tr><th>Price</table></section></article>").select_one("article")
+    assert article is not None
+    text = article.children[0]
+    text.extract()
+    query = "matches(., '^Sale') and $article//section[.//table[.//tr[th[. = 'Price']]]]"
+    assert text.xpath(query, article=article) is True
+
+
 def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], XPathResult]:
         document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
