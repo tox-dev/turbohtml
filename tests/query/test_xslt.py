@@ -10313,3 +10313,20 @@ convert(source)
 print(tracemalloc.get_traced_memory()[1])
 """
     assert peak_bytes(script, ()) < 1_500_000
+
+
+def test_number_any_on_detached_fragment_root() -> None:
+    fragment = parse_fragment("<ul><li>a<li>b</ul>")
+    fragment.extract()
+    body = '<xsl:template match="/"><xsl:for-each select="//li"><xsl:number level="any"/></xsl:for-each></xsl:template>'
+    assert Transform(_sheet(body))(fragment) == "12"
+
+
+def test_detached_fragment_keeps_wrapper_in_identity_transform() -> None:
+    fragment = parse_fragment("<ul><li>a</li></ul>")
+    fragment.extract()
+    sheet = _sheet(
+        '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>',
+        method="xml",
+    )
+    assert transform(sheet, fragment) == "<div><ul><li>a</li></ul></div>"

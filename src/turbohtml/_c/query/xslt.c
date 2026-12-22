@@ -8574,7 +8574,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     while (root->parent != NULL) {
         root = root->parent;
     }
-    if (root != eng->src_root || root->type == TH_NODE_CONTENT) {
+    if (root != eng->src_root || root->type != TH_NODE_DOCUMENT) {
         eng->source_snapshot = th_tree_new_rooted(TH_NODE_DOCUMENT, th_tree_is_xml(src_tree), th_tree_quirks(src_tree));
         if (eng->source_snapshot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
             return -1;                      /* GCOVR_EXCL_LINE */
