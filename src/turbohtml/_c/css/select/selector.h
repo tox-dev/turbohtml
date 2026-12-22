@@ -209,18 +209,26 @@ typedef struct {
     sel_sibling_record last_walks[SEL_SIBLING_RECORDS];
 } sel_sibling_memo;
 
+/* The cascade's count of one 'of S' clause: map takes each element sibling it counted to its 1-based order in the
+   counting direction, and counts holds at that order twice the number of earlier siblings that match S without
+   :scope, plus one when the sibling itself does. */
+typedef struct {
+    th_node_map map;
+    uint32_t *counts;
+} sel_nth_counts;
+
 typedef struct sel_nth_memo {
     th_node *node;
     th_node *scope;
     const sel_simple *simple;
     int index;
-    th_node_map *positions;
+    sel_nth_counts *positions;
     struct sel_nth_memo *slots;
     size_t capacity;
     size_t count;
     size_t position_count;
-    size_t work_limit;
-    size_t work_spent;
+    uint64_t work_limit;
+    uint64_t work_spent;
     int over;
 } sel_nth_memo;
 

@@ -2242,21 +2242,49 @@ static sel_nth_memo *sel_nth_slot(sel_nth_memo *table, const sel_simple *simple)
 
 #define SEL_NTH_POSITION_LIMIT ((size_t)4 << 20)
 
-static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simple, const sel_ctx *ctx) {
-    sel_nth_memo *table = ctx->nth_memo;
-    sel_nth_memo *slot = sel_nth_slot(table, simple);
-    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return 0;       /* GCOVR_EXCL_LINE: allocation failure */
-    }
-    if (sel_alts_write_scope(simple->sub, simple->sub_count)) {
-        return 0;
-    }
-    if (slot->positions != NULL) {
-        const int position = (int)th_node_map_find(slot->positions, node);
-        if (position != 0) {
-            return position;
+/* Whether each :scope in alts is an alternative of its own, or of a lone :is() or :where() that is one, so an element
+   other than the scope element matches alts exactly when the alternatives without :scope match it, and the scope
+   element always does. */
+static int sel_alts_scope_alone(const sel_complex *alts, int count) {
+    for (int alt = 0; alt < count; alt++) {
+        if (!sel_alts_write_scope(&alts[alt], 1)) {
+            continue;
+        }
+        if (alts[alt].count != 1 || alts[alt].compounds[0].count != 1) {
+            return 0;
+        }
+        const sel_simple *simple = &alts[alt].compounds[0].simples[0];
+        if (simple->pseudo != PSEUDO_SCOPE && ((simple->pseudo != PSEUDO_IS && simple->pseudo != PSEUDO_WHERE) ||
+                                               !sel_alts_scope_alone(simple->sub, simple->sub_count))) {
+            return 0;
         }
     }
+    return 1;
+}
+
+/* Whether node matches the alternatives of alts that sel_alts_scope_alone keeps apart from :scope. */
+static int sel_matches_scope_free(th_node *node, const sel_complex *alts, int count, const sel_ctx *ctx) {
+    for (int alt = 0; alt < count; alt++) {
+        if (!sel_alts_write_scope(&alts[alt], 1)) {
+            if (sel_matches_alts(node, &alts[alt], 1, ctx)) {
+                return 1;
+            }
+            continue;
+        }
+        const sel_simple *simple = &alts[alt].compounds[0].simples[0];
+        if (simple->sub != NULL && sel_matches_scope_free(node, simple->sub, simple->sub_count, ctx)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Add the element siblings of node, in the counting direction, to positions after the ones it holds, and return the
+   order node takes, or 0 when they would pass SEL_NTH_POSITION_LIMIT, allocation fails or the work allowance runs
+   out. Matching S can reach another clause, whose slot may move the table, so the caller's slot is not used here. */
+static Py_ssize_t sel_nth_count_siblings(th_node *node, int from_end, const sel_simple *simple, const sel_ctx *ctx,
+                                         sel_nth_counts *positions) {
+    sel_nth_memo *table = ctx->nth_memo;
     th_node *first = node;
     while (from_end ? first->next_sibling != NULL : first->prev_sibling != NULL) {
         first = from_end ? first->next_sibling : first->prev_sibling;
@@ -2269,19 +2297,18 @@ static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simp
     if (elements > SEL_NTH_POSITION_LIMIT - table->position_count) { /* GCOVR_EXCL_BR_LINE: >4m positions */
         return 0;                                                    /* GCOVR_EXCL_LINE: >4m positions */
     }
-    th_node_map *positions = slot->positions;
-    if (positions == NULL) {
-        positions = PyMem_Calloc(1, sizeof(th_node_map));
-        if (positions == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return 0;            /* GCOVR_EXCL_LINE: allocation failure */
-        }
-        slot->positions = positions;
+    Py_ssize_t order = (Py_ssize_t)positions->map.count;
+    if (th_node_map_reserve(&positions->map, positions->map.count + elements) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+        return 0;                                                                    /* GCOVR_EXCL_LINE: OOM */
     }
-    if (th_node_map_reserve(positions, positions->count + elements) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return 0;                                                          /* GCOVR_EXCL_LINE: allocation failure */
+    uint32_t *counts = PyMem_Realloc(positions->counts, (positions->map.count + elements + 1) * sizeof(uint32_t));
+    if (counts == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;         /* GCOVR_EXCL_LINE: allocation failure */
     }
+    counts[0] = 1; /* order 0 is an unmapped scope, which then adds nothing to a position */
+    positions->counts = counts;
     table->position_count += elements;
-    int index = 0;
+    uint32_t before = 0;
     for (th_node *sibling = first; sibling != NULL;
          sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
         TH_WORK_STEP();
@@ -2289,12 +2316,53 @@ static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simp
             table->over = 1;                                                      /* GCOVR_EXCL_LINE: >67m steps */
             return 0;                                                             /* GCOVR_EXCL_LINE: >67m steps */
         }
-        if (sibling->type == TH_NODE_ELEMENT && sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx)) {
-            index++;
-            (void)th_node_map_insert(positions, sibling, index);
+        if (sibling->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        const uint32_t matched = sibling == ctx->scope
+                                     ? (uint32_t)sel_matches_scope_free(sibling, simple->sub, simple->sub_count, ctx)
+                                     : (uint32_t)sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx);
+        counts[++order] = before << 1 | matched;
+        before += matched;
+        (void)th_node_map_insert(&positions->map, sibling, order);
+    }
+    return th_node_map_find(&positions->map, node);
+}
+
+/* The position of node, which matches S, from the clause's counts: one plus the earlier siblings that match S without
+   :scope, plus the scope element when it is an earlier sibling that only :scope matches. Where S writes :scope alone
+   (sel_alts_scope_alone) that is S under any scope, so one count of a sibling list serves every element the cascade
+   binds the scope to. */
+static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simple, const sel_ctx *ctx) {
+    const int scoped = sel_alts_write_scope(simple->sub, simple->sub_count);
+    if (scoped && !sel_alts_scope_alone(simple->sub, simple->sub_count)) {
+        return 0;
+    }
+    sel_nth_memo *slot = sel_nth_slot(ctx->nth_memo, simple);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;       /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    if (slot->positions == NULL) {
+        slot->positions = PyMem_Calloc(1, sizeof(sel_nth_counts));
+        if (slot->positions == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return 0;                  /* GCOVR_EXCL_LINE: allocation failure */
         }
     }
-    return (int)th_node_map_find(positions, node);
+    sel_nth_counts *positions = slot->positions;
+    Py_ssize_t order = th_node_map_find(&positions->map, node);
+    if (order == 0) {
+        order = sel_nth_count_siblings(node, from_end, simple, ctx, positions);
+        if (order == 0) { /* GCOVR_EXCL_BR_LINE: >4m positions, work allowance or allocation failure */
+            return 0;     /* GCOVR_EXCL_LINE: >4m positions, work allowance or allocation failure */
+        }
+    }
+    int position = (int)(positions->counts[order] >> 1) + 1;
+    const th_node *scope = ctx->scope;
+    if (scoped && scope != node && scope->parent == node->parent) {
+        const Py_ssize_t scope_order = th_node_map_find(&positions->map, scope);
+        position += scope_order < order && (positions->counts[scope_order] & 1) == 0;
+    }
+    return position;
 }
 
 /* Recounting sibling positions makes wide-tree traversal quadratic. */

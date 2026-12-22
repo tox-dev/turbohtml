@@ -1796,9 +1796,10 @@ static void css_free_computed(HandleObject *handle) {
         PyMem_Free(cache->entry_index.entries);
         if (cache->nth_memo.slots != NULL) {
             for (size_t index = 0; index < cache->nth_memo.capacity; index++) {
-                th_node_map *positions = cache->nth_memo.slots[index].positions;
+                sel_nth_counts *positions = cache->nth_memo.slots[index].positions;
                 if (positions != NULL) {
-                    PyMem_Free(positions->entries);
+                    PyMem_Free(positions->map.entries);
+                    PyMem_Free(positions->counts);
                     PyMem_Free(positions);
                 }
             }
@@ -2269,7 +2270,8 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
         const size_t nodes = th_tree_node_count(handle->tree);
         cache->deep_memo.limit = th_css_deep_memo_limit(rules, nodes);
         cache->deep_memo.allowance = css_walk_allowance(nodes, selector_chars);
-        cache->nth_memo.work_limit = css_walk_allowance(nodes, selector_chars);
+        /* room for one clause that no position count serves to walk the earlier siblings of every node */
+        cache->nth_memo.work_limit = (uint64_t)css_walk_allowance(nodes, selector_chars) + (uint64_t)nodes * nodes / 2;
     }
     if (cache->path_len > 0 && cache->path[cache->path_len - 1]->node == element) {
         return css_copy_map(out, cache->path[cache->path_len - 1]->values);
