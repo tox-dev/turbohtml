@@ -4144,3 +4144,14 @@ def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
 def test_edit_after_implied_body_preserves_template_textarea(prefix: str) -> None:
     template = "<template><textarea></template><b>text</b></textarea></template>"
     assert rewrite(f"{prefix}<a></a>{template}", elements=[("a", _remove)]) == f"{prefix}{template}"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<math><mi><span><b>x</span></b> <mglyph></mglyph></mi></math>", id="formatting"),
+        pytest.param("<form><svg><desc></form></desc></svg><form>", id="form"),
+    ],
+)
+def test_foreign_end_tag_can_change_parser_without_popping_elements(tail: str) -> None:
+    assert rewrite(f"<script>x</script>{tail}", elements=[("script", _remove)]) == tail
