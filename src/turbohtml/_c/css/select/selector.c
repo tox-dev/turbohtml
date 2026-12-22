@@ -2474,7 +2474,7 @@ static int sel_nth_matches(int a, int b, int index) {
 
 /* The rest of an :empty scan that skipped SEL_EMPTY_MEMO_MIN_RUN children, from child on. Out of line, so the short
    scans of ordinary markup keep the plain loop. */
-static TH_NOINLINE int sel_is_empty_run(const th_node *node, const th_node *child, const sel_simple *simple,
+static TH_NOINLINE int sel_is_empty_run(const th_node *node, th_node *child, const sel_simple *simple,
                                         const sel_ctx *ctx) {
     int empty = 1;
     if (sel_memo_get(ctx->value_memo, simple, node, &empty)) {
