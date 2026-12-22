@@ -72,7 +72,6 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:base64Binary", "aGVsbG8=", id="base64Binary"),
         pytest.param("xs:anySimpleType", "éè", id="anySimpleType-unicode"),
         pytest.param("xs:ID", "abc", id="ID"),
-        pytest.param("xs:IDREF", "_x-1.y", id="IDREF"),
         pytest.param("xs:ENTITY", "a.b", id="ENTITY"),
         pytest.param("xs:NOTATION", "xs:foo", id="NOTATION"),
         pytest.param("xs:gYear", "-0044Z", id="gYear-bce-tz"),
@@ -257,6 +256,11 @@ def test_builtin_date_calendar_day(type_name: str, value: str, *, valid: bool) -
             True,
             id="nan-min-and-max-inclusive",
         ),
+        pytest.param('<xs:totalDigits value="6"/>', "xs:decimal", "123456.0", True, id="totalDigits-zero"),
+        pytest.param('<xs:fractionDigits value="2"/>', "xs:decimal", "1.500", True, id="fractionDigits-zero"),
+        pytest.param('<xs:totalDigits value="1"/>', "xs:string", "", True, id="empty-string"),
+        pytest.param('<xs:totalDigits value="2"/>', "xs:string", "abcd", True, id="totalDigits-string-letters"),
+        pytest.param('<xs:fractionDigits value="1"/>', "xs:float", "1.25", False, id="fractionDigits-float"),
         pytest.param('<xs:totalDigits value="3"/>', "xs:decimal", "1234", False, id="totalDigits-bad"),
         pytest.param('<xs:fractionDigits value="1"/>', "xs:decimal", "1.23", False, id="fractionDigits-bad"),
         pytest.param('<xs:fractionDigits value="2"/>', "xs:decimal", "1.2", True, id="fractionDigits-ok"),
@@ -296,7 +300,12 @@ def test_builtin_date_calendar_day(type_name: str, value: str, *, valid: bool) -
         ),
     ],
 )
-def test_facets(facets: str, base: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_facets(
+    facets: str,
+    base: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(restricted(facets, base), f"<v>{value}</v>").valid is ok
 
 
@@ -305,6 +314,27 @@ def restricted(facets: str, base: str = "xs:string") -> str:
         f'<xs:schema {_XS}><xs:element name="v"><xs:simpleType>'
         f'<xs:restriction base="{base}">{facets}</xs:restriction></xs:simpleType></xs:element></xs:schema>'
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "bound", "value"),
+    [
+        pytest.param("duration", "P{}9Y", "P1Y", id="duration"),
+        pytest.param("duration", "PT1.1{}1S", "PT1.1S", id="duration-fraction"),
+        pytest.param("dateTime", "2026-01-01T00:00:00.1{}", "2026-01-01T00:00:00", id="date-time"),
+        pytest.param("dateTime", "2026-01-01T00:00:00.1{}1", "2026-01-01T00:00:00.1", id="date-time-fraction"),
+    ],
+)
+def test_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps, kind: str, bound: str, value: str) -> None:
+    document = parse_xml(f"<v>{value}</v>")
+
+    def validate(padding: int) -> Callable[[], bool]:
+        minimum = bound.format("0" * padding)
+        schema = XMLSchema(restricted(f'<xs:minInclusive value="{minimum}"/>', f"xs:{kind}"))
+        assert not schema.is_valid(document)
+        return partial(schema.is_valid, document)
+
+    work_steps.assert_within(validate(40_000), validate(0), factor=2)
 
 
 @pytest.mark.parametrize(
@@ -490,7 +520,13 @@ def restricted(facets: str, base: str = "xs:string") -> str:
         pytest.param("xs:gMonth", "maxInclusive", "--13", "--01", False, id="gMonth-bound-not-a-gMonth"),
     ],
 )
-def test_ordered_range_facets(base: str, facet: str, bound: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_ordered_range_facets(
+    base: str,
+    facet: str,
+    bound: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(restricted(f'<xs:{facet} value="{bound}"/>', base), f"<v>{value}</v>").valid is ok
 
 
@@ -690,7 +726,11 @@ def test_ordered_range_facets_inherited(value: str, messages: list[str]) -> None
         pytest.param("a{1,}b{1,2}", "aabb", True, id="repeat-from-one"),
     ],
 )
-def test_regex_pattern(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_regex_pattern(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(restricted(f'<xs:pattern value="{pattern}"/>'), f"<v>{value}</v>").valid is ok
 
 
@@ -1203,6 +1243,17 @@ def test_pattern_facets_of_each_derivation_step_all_apply(
     assert schema.validate(parse_xml(f"<v>{value}</v>")).valid is valid
 
 
+def test_pattern_lookup_does_not_reread_the_facet() -> None:
+    document = parse_xml("<v/>")
+
+    def fastest(length: int) -> float:
+        schema = XMLSchema(restricted(f'<xs:pattern value="[{"b" * length}]"/>'))
+        assert not schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=500, repeat=3))
+
+    assert fastest(320_000) < 10 * fastest(1)
+
+
 def test_regex_many_patterns_compile_in_linear_steps(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda count: lambda: XMLSchema(restricted(_many_pattern_facets(count))), (150, 600))
 
@@ -1313,6 +1364,45 @@ def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outc
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout in outcomes, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("declaration", "use", "xml"),
+    [
+        pytest.param(
+            '<xs:group name="{}"><xs:sequence><xs:element name="x"/></xs:sequence></xs:group>',
+            '<xs:group ref="{}"/>',
+            "<r><x/></r>",
+            id="group",
+        ),
+        pytest.param(
+            '<xs:attributeGroup name="{}"><xs:attribute name="x"/></xs:attributeGroup>',
+            '<xs:attributeGroup ref="{}"/>',
+            '<r x="1"/>',
+            id="attributes",
+        ),
+        pytest.param(
+            '<xs:complexType name="{}"><xs:attribute name="x"/></xs:complexType>',
+            '<xs:complexContent><xs:extension base="{}"/></xs:complexContent>',
+            '<r x="1"/>',
+            id="base",
+        ),
+    ],
+)
+def test_reference_length_does_not_affect_validation(
+    declaration: str, use: str, xml: str, work_steps: WorkSteps
+) -> None:
+    document = parse_xml(xml)
+
+    def validate(name: str) -> Callable[[], bool]:
+        schema = XMLSchema(
+            f'<xs:schema {_XS}>{declaration.format(name)}<xs:element name="r"><xs:complexType>'
+            f"{use.format(name)}</xs:complexType></xs:element></xs:schema>"
+        )
+        assert schema.is_valid(document)
+        return partial(schema.is_valid, document)
+
+    work_steps.assert_within(validate("g" * 100_000), validate("g"), factor=2)
 
 
 def test_sequence_and_occurs() -> None:
@@ -1858,6 +1948,140 @@ def _repeated_schema(model: str) -> str:
     return f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element></xs:schema>'
 
 
+def test_wildcard_namespace_list_matches_last_uri_and_local_names() -> None:
+    names = " ".join(f"urn:{i}" for i in range(1000))
+    model = (
+        f'<xs:sequence><xs:any namespace="{names} ##targetNamespace" processContents="skip"/></xs:sequence>'
+        f'<xs:anyAttribute namespace="{names} ##local" processContents="skip"/>'
+    )
+    schema = XMLSchema(_repeated_schema(model))
+    assert schema.is_valid(parse_xml('<r xmlns:n="urn:999" n:a="1"><n:x/></r>'))
+    assert schema.is_valid(parse_xml('<r a="1"><x/></r>'))
+    assert not schema.is_valid(parse_xml('<r xmlns:n="urn:1000" n:a="1"><x/></r>'))
+
+
+def test_repeated_wildcard_namespaces_compile_linearly(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], XMLSchema]:
+        model = f'<xs:anyAttribute namespace="{"urn:a " * count}urn:b" processContents="skip"/>'
+        return partial(XMLSchema, _repeated_schema(model))
+
+    work_steps.assert_linear(build, (200, 800))
+    assert build(800)().is_valid(parse_xml('<r xmlns:n="urn:b" n:a="1"/>'))
+
+
+def test_wildcard_validation_does_not_rescan_namespaces() -> None:
+    document = parse_xml(f"<r>{'<x/>' * 200}</r>")
+
+    def fastest(names: str) -> float:
+        model = f'<xs:sequence><xs:any namespace="{names}" processContents="skip" maxOccurs="200"/></xs:sequence>'
+        schema = XMLSchema(_repeated_schema(model))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=5, repeat=3))
+
+    uris = " ".join(f"urn:{index}" for index in range(2000))
+    assert fastest(f"{uris} ##local") < 20 * fastest(f"##local {uris}")
+
+
+@pytest.mark.parametrize(
+    ("minimum", "document"),
+    [pytest.param("0", "<r/>", id="nullable"), pytest.param("1", f"<r>{'<x/>' * 20}</r>", id="required")],
+)
+def test_nested_repeats_scale_linearly(work_steps: WorkSteps, minimum: str, document: str) -> None:
+    def build(depth: int) -> Callable[[], bool]:
+        opening = '<xs:sequence maxOccurs="unbounded">'
+        model = f'{opening * depth}<xs:element name="x" minOccurs="{minimum}"/>{"</xs:sequence>" * depth}'
+        return partial(XMLSchema(_repeated_schema(model)).is_valid, parse_xml(document))
+
+    work_steps.assert_linear(build, (5, 15))
+    assert build(20)()
+
+
+def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence minOccurs="1000" maxOccurs="1000"><xs:element name="x" minOccurs="0"/></xs:sequence>'
+        )
+    )
+
+    def build(count: int) -> Callable[[], bool]:
+        return partial(schema.is_valid, parse_xml(f"<r>{'<x/>' * count}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+    assert build(1000)()
+    assert not build(1001)()
+
+
+def test_occurrence_minimum_above_maximum_matches_nothing() -> None:
+    schema = XMLSchema(
+        _repeated_schema('<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>')
+    )
+    assert not schema.is_valid(parse_xml("<r><x/></r>"))
+
+
+@pytest.mark.parametrize("maximum", [pytest.param("100", id="bounded"), pytest.param("unbounded", id="unbounded")])
+def test_nullable_repeat_preserves_strict_wildcard(maximum: str) -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            f'<xs:choice maxOccurs="{maximum}"><xs:any minOccurs="0" processContents="skip"/>'
+            '<xs:any processContents="strict"/></xs:choice>'
+        )
+    )
+    assert not schema.is_valid(parse_xml("<r><x/><y/></r>"))
+
+
+def test_nested_ambiguous_repeats_exhaust_document_budget() -> None:
+    opening = '<xs:sequence minOccurs="3" maxOccurs="3">'
+    schema = XMLSchema(_repeated_schema(f'{opening * 7}<xs:element name="x" maxOccurs="2"/>{"</xs:sequence>" * 7}'))
+    with pytest.raises(ValueError, match="XML Schema content model too ambiguous"):
+        schema.is_valid(parse_xml(f"<r>{'<x/>' * 3300}</r>"))
+
+
+def test_large_choice_stays_within_document_budget() -> None:
+    alternatives = "".join(f'<xs:element name="e{index}"/>' for index in range(1000))
+    schema = XMLSchema(_repeated_schema(f'<xs:choice maxOccurs="unbounded">{alternatives}</xs:choice>'))
+    assert schema.is_valid(parse_xml(f"<r>{'<e999/>' * 3000}</r>"))
+
+
+@pytest.mark.parametrize("one", ["+1", "1 ", "  +001 "])
+def test_occurrence_bounds_allow_sign_and_whitespace(one: str) -> None:
+    model = f'<xs:sequence><xs:element name="x" minOccurs="{one}" maxOccurs="{one}"/></xs:sequence>'
+    schema = XMLSchema(_repeated_schema(model))
+    assert [schema.is_valid(parse_xml(f"<r>{'<x/>' * count}</r>")) for count in range(3)] == [False, True, False]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("minOccurs", "unbounded"), ("minOccurs", "-1"), ("maxOccurs", ""), ("maxOccurs", "1x")]
+)
+def test_invalid_occurrence_bound(name: str, value: str) -> None:
+    with pytest.raises(ValueError, match=f"invalid {name} value"):
+        XMLSchema(_repeated_schema(f'<xs:sequence {name}="{value}"/>'))
+
+
+def test_oversized_occurrence_bound_does_not_wrap() -> None:
+    schema = XMLSchema(_repeated_schema('<xs:sequence maxOccurs="4294967296"><xs:element name="x"/></xs:sequence>'))
+    assert schema.is_valid(parse_xml("<r><x/></r>"))
+
+
+def test_occurrence_bounds_accept_negative_zero() -> None:
+    schema = XMLSchema(
+        _repeated_schema('<xs:sequence><xs:element name="x" minOccurs="-0" maxOccurs="-00"/></xs:sequence>')
+    )
+    assert schema.is_valid(parse_xml("<r/>"))
+    assert not schema.is_valid(parse_xml("<r><x/></r>"))
+
+
+def test_padded_occurrence_bound_is_not_rescanned() -> None:
+    document = parse_xml("<r><x/></r>")
+
+    def fastest(count: int) -> float:
+        model = f'<xs:sequence><xs:element name="x" minOccurs="{"0" * count}" maxOccurs="unbounded"/></xs:sequence>'
+        schema = XMLSchema(_repeated_schema(model))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=100, repeat=3))
+
+    assert fastest(80_000) < 20 * fastest(1)
+
+
 @pytest.mark.parametrize("model", _REPEATED_MODELS)
 def test_repeated_particle_peak_memory_is_linear(model: str, peak_bytes: PeakBytes) -> None:
     # the position sets of every repetition are reused, so the peak must not grow with the number of children
@@ -1868,6 +2092,32 @@ def test_repeated_particle_peak_memory_is_linear(model: str, peak_bytes: PeakByt
     )
     document: Final[str] = f"<r>{'<a/>' * 3000}</r>"
     assert peak_bytes(script, (_repeated_schema(model), document)) < 64 * len(document)
+
+
+@pytest.mark.parametrize("count", [pytest.param(7, id="full"), pytest.param(8, id="grow"), pytest.param(9, id="spare")])
+def test_position_set_keeps_the_final_match(count: int) -> None:
+    model = f'<xs:sequence><xs:element name="a" minOccurs="{count}" maxOccurs="{count}"/></xs:sequence>'
+    schema = XMLSchema(_repeated_schema(model))
+    children = "<a/>" * count
+    assert schema.is_valid(parse_xml(f"<r>{children}</r>"))
+    assert not schema.is_valid(parse_xml(f"<r>{children}<a/></r>"))
+
+
+def test_position_sets_reused_across_child_counts(peak_bytes: PeakBytes) -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="a" type="t"/><xs:complexType name="t">{"<xs:sequence>" * 30}'
+        f'<xs:element ref="a" minOccurs="0" maxOccurs="unbounded"/>{"</xs:sequence>" * 30}</xs:complexType></xs:schema>'
+    )
+    alternating = "<a><a/>" * 30 + "</a>" * 30
+    grouped = "<a>" * 30 + "<a/></a>" * 30
+    script = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import XMLSchema\n"
+        "schema = XMLSchema(sys.argv[1])\ndocument = parse_xml(sys.argv[2])\n"
+        "tracemalloc.start()\nassert schema.is_valid(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (schema, f"<a>{alternating * 10}</a>")) < 3 * peak_bytes(
+        script, (schema, f"<a>{grouped * 10}</a>")
+    )
 
 
 _A_ELEMENT: Final[str] = '<xs:element name="a"/>'
@@ -2043,6 +2293,21 @@ def test_attribute_name_index_is_rebuilt_for_each_element() -> None:
     assert check(schema, f"<r><a {attributes_a}/><b {attributes_b}/></r>").valid
     undeclared: Final[ValidationResult] = check(schema, f'<r><a {attributes_a}/><b {attributes_b} a0=""/></r>')
     assert [error.message for error in undeclared.errors] == ["attribute 'a0' is not declared"]
+
+
+@pytest.mark.parametrize(
+    ("globals_", "qualified"),
+    [
+        pytest.param("", '<xs:attribute name="x" form="qualified"/>', id="local-qualified"),
+        pytest.param('<xs:attribute name="x"/>', '<xs:attribute ref="t:x"/>', id="global-ref"),
+    ],
+)
+def test_attribute_index_keeps_local_and_qualified_names(globals_: str, qualified: str) -> None:
+    schema = (
+        f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t">{globals_}<xs:element name="r"><xs:complexType>'
+        f'{_WIDE_ATTRIBUTES}<xs:attribute name="x"/>{qualified}</xs:complexType></xs:element></xs:schema>'
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t" {_EMPTY_ATTRIBUTES} x="1" t:x="2"/>').valid
 
 
 _OPTIONAL_A: Final[str] = '<xs:element name="a" minOccurs="0"/>'
@@ -2812,6 +3077,105 @@ def test_attribute_group_and_ref() -> None:
     assert not check(schema, "<r/>").valid
 
 
+@pytest.mark.parametrize("count", [12, 200])
+@pytest.mark.parametrize(
+    ("base", "declarations"),
+    [
+        pytest.param("", "{ref}{own}", id="type"),
+        pytest.param(
+            '<xs:attributeGroup name="nested">{ref}{own}</xs:attributeGroup>',
+            '<xs:attributeGroup ref="nested"/>',
+            id="group",
+        ),
+        pytest.param(
+            '<xs:complexType name="base"/>',
+            '<xs:complexContent><xs:extension base="base">{ref}{own}</xs:extension></xs:complexContent>',
+            id="extension",
+        ),
+        pytest.param(
+            '<xs:complexType name="base">{grouped}</xs:complexType>',
+            '<xs:complexContent><xs:extension base="base"/></xs:complexContent>{own}',
+            id="complex-content",
+        ),
+        pytest.param(
+            '<xs:simpleType name="base"><xs:restriction base="xs:string"/></xs:simpleType>',
+            '<xs:simpleContent><xs:extension base="base">{ref}</xs:extension></xs:simpleContent>{own}',
+            id="simple-content",
+        ),
+    ],
+)
+def test_attribute_group_before_own_attributes(count: int, base: str, declarations: str) -> None:
+    grouped = "".join(f'<xs:attribute name="g{index}"/>' for index in range(count))
+    own = "".join(f'<xs:attribute name="a{index}"/>' for index in range(count))
+    ref = '<xs:attributeGroup ref="ag"/>'
+    schema = (
+        f'<xs:schema {_XS}><xs:attributeGroup name="ag">{grouped}</xs:attributeGroup>'
+        f"{base.format(grouped=grouped, own=own, ref=ref)}"
+        f'<xs:element name="r"><xs:complexType>{declarations.format(grouped=grouped, own=own, ref=ref)}'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r a0="x"/>').valid
+    assert [error.message for error in check(schema, '<r extra="x"/>').errors] == ["attribute 'extra' is not declared"]
+
+
+def test_attribute_group_before_lax_wildcard() -> None:
+    grouped = "".join(f'<xs:attribute name="g{index}"/>' for index in range(7))
+    schema = (
+        f'<xs:schema {_XS}><xs:attributeGroup name="ag">{grouped}'
+        '<xs:anyAttribute processContents="lax"/></xs:attributeGroup>'
+        '<xs:element name="r"><xs:complexType><xs:attributeGroup ref="ag"/>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r extra="1"/>').valid
+
+
+def test_many_attribute_group_wildcards() -> None:
+    groups = "".join(
+        f'<xs:attributeGroup name="g{index}"><xs:anyAttribute processContents="lax"/></xs:attributeGroup>'
+        for index in range(9)
+    )
+    refs = "".join(f'<xs:attributeGroup ref="g{index}"/>' for index in range(9))
+    schema = (
+        f'<xs:schema {_XS}>{groups}<xs:element name="r"><xs:complexType>{refs}'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r extra="1"/>').valid
+
+
+def test_recursive_type_keeps_declared_attribute_with_wildcard() -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:complexType name="T"><xs:sequence>'
+        '<xs:element name="r" type="T" minOccurs="0"/></xs:sequence>'
+        '<xs:attribute name="a0"/><xs:anyAttribute namespace="##other"/>'
+        '</xs:complexType><xs:element name="r" type="T"/></xs:schema>'
+    )
+    assert check(schema, '<r><r a0="1"/></r>').valid
+    assert check(schema, '<r a0="1"><r a0="1"><r a0="1"/></r></r>').valid
+
+
+def test_attribute_wildcards_cost_no_memory_per_instance() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    wildcards = '<xs:anyAttribute processContents="skip"/>' * 30
+    group_refs = '<xs:attributeGroup ref="g"/>' * 30
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:attributeGroup name="g">'
+        f"{wildcards}"
+        '</xs:attributeGroup><xs:complexType name="t">'
+        f"{group_refs}"
+        '</xs:complexType><xs:element name="r"><xs:complexType><xs:sequence>'
+        '<xs:element name="e" type="t" maxOccurs="unbounded"/>'
+        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    document = parse_xml(f"<r>{'<e/>' * 100}</r>")
+    tracing.start()
+    try:
+        assert schema.validate(document).valid
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert peak < 1_000_000, f"validating 100 instances peaked at {peak} bytes"
+
+
 @pytest.mark.parametrize("namespaces", [pytest.param(False, id="attributes"), pytest.param(True, id="namespaces")])
 @pytest.mark.parametrize("count", [pytest.param(0, id="none"), pytest.param(3, id="few"), pytest.param(40, id="many")])
 def test_declaration_is_read_among_ignored_attributes(count: int, *, namespaces: bool) -> None:
@@ -3256,7 +3620,11 @@ def test_validate_element_directly() -> None:
         pytest.param("xs:NCName", "a b", False, id="ncname-space"),
     ],
 )
-def test_datatype_edges(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_datatype_edges(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3280,7 +3648,11 @@ def xsd_ok(schema: str, xml: str) -> bool:
         pytest.param("(a|)b", "b", True, id="empty-alternative"),
     ],
 )
-def test_regex_edges(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_regex_edges(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert pattern_ok(pattern, value) is ok
 
 
@@ -3506,7 +3878,11 @@ _EXTENDED_OVER_RESTRICTION: Final[str] = _extension_chain(
         pytest.param(_EXTENDED_OVER_RESTRICTION, "<r><a>1</a><b>2</b><c>3</c></r>", False, id="restriction-ends-chain"),
     ],
 )
-def test_extension_chain_keeps_every_base(schema: str, xml: str, valid: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_extension_chain_keeps_every_base(
+    schema: str,
+    xml: str,
+    valid: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     assert xsd_ok(schema, xml) is valid
 
 
@@ -3517,7 +3893,10 @@ def test_extension_chain_keeps_every_base(schema: str, xml: str, valid: bool) ->
         pytest.param("<r><a/><b/></r>", False, id="sequence-group-missing"),
     ],
 )
-def test_sequence_group_extends_base_with_content(xml: str, valid: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_sequence_group_extends_base_with_content(
+    xml: str,
+    valid: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     sequence_group: str = '<xs:group name="s"><xs:sequence><xs:element name="c"/></xs:sequence></xs:group>'
     schema = (
         f"<xs:schema {_XS}>{_SEQUENCE_BASE}{sequence_group}"
@@ -3642,7 +4021,11 @@ def test_instance_comment_before_root() -> None:
         pytest.param("xs:base64Binary", "$$$$", False, id="base64-bad-char"),
     ],
 )
-def test_datatype_boundary_edges(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_datatype_boundary_edges(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3703,7 +4086,11 @@ def test_datatype_error_message_non_ascii_value(type_name: str, value: str) -> N
         pytest.param("(x)?y", "y", True, id="optional-group"),
     ],
 )
-def test_regex_more(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_regex_more(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert pattern_ok(pattern, value) is ok
 
 
@@ -3717,7 +4104,11 @@ def test_regex_more(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[
         pytest.param("xs:duration", "P1DT2H", True, id="duration-day-and-time"),
     ],
 )
-def test_datatype_sign_and_tz(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_datatype_sign_and_tz(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3841,7 +4232,11 @@ def test_regex_star_loop_revisit() -> None:
         pytest.param("xs:base64Binary", "AB=C", False, id="base64-char-after-pad"),
     ],
 )
-def test_datatype_condition_boundaries(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_datatype_condition_boundaries(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3864,7 +4259,12 @@ def test_ncname_char_past_z() -> None:
         pytest.param('<xs:whatever value="x"/>', "xs:string", "anything", True, id="unknown-facet-ignored"),
     ],
 )
-def test_facet_condition_boundaries(facets: str, base: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize
+def test_facet_condition_boundaries(
+    facets: str,
+    base: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize
     assert xsd_ok(edge_restricted(facets, base), f"<v>{value}</v>") is ok
 
 
@@ -3881,7 +4281,11 @@ def test_facet_condition_boundaries(facets: str, base: str, value: str, ok: bool
         pytest.param("xs:integer", "-0", True, id="integer-neg-zero"),
     ],
 )
-def test_datatype_name_boundaries(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_datatype_name_boundaries(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3902,7 +4306,11 @@ def test_datatype_name_boundaries(type_name: str, value: str, ok: bool) -> None:
         pytest.param(r"\w+", "a-b", False, id="word-excludes-dash"),
     ],
 )
-def test_regex_parser_boundaries(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_regex_parser_boundaries(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     assert pattern_ok(pattern, value) is ok
 
 
@@ -3955,7 +4363,11 @@ def test_datatype_all_subtypes_valid(type_name: str, value: str) -> None:
         pytest.param(r"[\S]", " ", False, id="class-not-space-vs-space"),
     ],
 )
-def test_regex_more_boundaries(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_regex_more_boundaries(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     assert pattern_ok(pattern, value) is ok
 
 
@@ -4099,7 +4511,11 @@ def test_long_numeric_value_for_digit_facet() -> None:
         pytest.param("xs:language", "en-a1b2", True, id="language-alnum-subtag"),
     ],
 )
-def test_more_datatype_ranges(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_more_datatype_ranges(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -4158,7 +4574,11 @@ def test_group_with_annotation_before_model() -> None:
         pytest.param("[\\s]", "x", False, id="class-space-vs-nonspace"),
     ],
 )
-def test_regex_parser_edge_boundaries(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_regex_parser_edge_boundaries(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     assert pattern_ok(pattern, value) is ok
 
 
@@ -4309,7 +4729,11 @@ def test_xsd_group_ref_without_model_group_matches_nothing_beside_a_group_all(xm
         pytest.param("xs:double", "1e5z", False, id="double-exp-trailing-nondigit"),
     ],
 )
-def test_datatype_final_boundaries(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_datatype_final_boundaries(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -4713,6 +5137,73 @@ def test_list_and_union_types_by_name(facet_schema: Callable[[str], XMLSchema], 
     ] == [[], ["/root"], ["/root/value"], ["/root/held"]]
 
 
+@pytest.mark.parametrize(
+    ("definition", "base", "inline"),
+    [
+        pytest.param(
+            '<xs:simpleType name="Since2000"><xs:restriction base="xs:dateTime">'
+            '<xs:minInclusive value="2000-01-01T00:00:00"/></xs:restriction></xs:simpleType>',
+            "Since2000",
+            '<xs:union memberTypes="xs:string"/>',
+            id="date-time",
+        ),
+        pytest.param(
+            '<xs:simpleType name="Amount"><xs:restriction base="xs:decimal">'
+            '<xs:maxExclusive value="5"/></xs:restriction></xs:simpleType>',
+            "Amount",
+            '<xs:union memberTypes="xs:string"/>',
+            id="decimal",
+        ),
+        pytest.param("", "xs:double", '<xs:list itemType="xs:string"/>', id="double"),
+    ],
+)
+def test_inline_variety_cannot_replace_atomic_content(definition: str, base: str, inline: str) -> None:
+    with pytest.raises(ValueError, match="inline list or union cannot restrict atomic simple content"):
+        XMLSchema(
+            f'<xs:schema {_XS}>{definition}<xs:element name="t"><xs:complexType><xs:simpleContent>'
+            f'<xs:restriction base="{base}"><xs:simpleType>{inline}</xs:simpleType>'
+            "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
+        )
+
+
+def test_inline_restriction_of_list_content() -> None:
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:simpleType name="values"><xs:list itemType="xs:int"/></xs:simpleType>'
+        '<xs:element name="t"><xs:complexType><xs:simpleContent><xs:restriction base="values">'
+        '<xs:simpleType><xs:restriction base="values"><xs:length value="2"/></xs:restriction></xs:simpleType>'
+        "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml("<t>1 2</t>"))
+    assert not schema.is_valid(parse_xml("<t>1</t>"))
+
+
+@pytest.mark.parametrize(
+    ("definition", "base"),
+    [
+        pytest.param("", "xs:anyType", id="any-type"),
+        pytest.param(
+            '<xs:complexType name="Mixed" mixed="true"><xs:sequence>'
+            '<xs:element name="e" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "Mixed",
+            id="mixed",
+        ),
+        pytest.param(
+            '<xs:complexType name="Simple"><xs:simpleContent><xs:extension base="xs:anySimpleType"/>'
+            "</xs:simpleContent></xs:complexType>",
+            "Simple",
+            id="any-simple-type",
+        ),
+    ],
+)
+def test_inline_variety_can_restrict_untyped_content(definition: str, base: str) -> None:
+    schema = XMLSchema(
+        f'<xs:schema {_XS}>{definition}<xs:element name="t"><xs:complexType><xs:simpleContent>'
+        f'<xs:restriction base="{base}"><xs:simpleType><xs:list itemType="xs:int"/></xs:simpleType>'
+        "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
+    )
+    assert [schema.is_valid(parse_xml(f"<t>{text}</t>")) for text in ("1 2", "x")] == [True, False]
+
+
 def test_union_reports_one_error_for_a_value_no_member_accepts() -> None:
     schema: Final[XMLSchema] = XMLSchema(
         f'<xs:schema {_XS}><xs:simpleType name="u"><xs:union memberTypes="xs:int xs:boolean xs:date"/></xs:simpleType>'
@@ -4741,6 +5232,49 @@ def _union_chain(count: int, *, reverse: bool = False) -> str:
     ]
     types.append(f'<xs:simpleType name="u{count - 1}"><xs:union memberTypes="xs:int"/></xs:simpleType>')
     return "".join(reversed(types) if reverse else types)
+
+
+@pytest.mark.parametrize(
+    ("members", "count"),
+    [
+        pytest.param("base", 501, id="base"),
+        pytest.param("derived", 251, id="derived"),
+        pytest.param("items", 501, id="items"),
+        pytest.param("wrapped", 501, id="wrapped"),
+        pytest.param("codes", 501, id="second-batch"),
+    ],
+)
+def test_union_charges_member_checks(facet_schema: Callable[[str], XMLSchema], members: str, count: int) -> None:
+    codes = '<xs:enumeration value="x"/>' * 21
+    facets = '<xs:enumeration value="a"/><xs:pattern value="a"/>'
+    declarations = (
+        f'<xs:simpleType name="codes"><xs:restriction base="xs:string">{codes}</xs:restriction></xs:simpleType>'
+        f'<xs:simpleType name="base"><xs:restriction base="xs:string">{facets}</xs:restriction></xs:simpleType>'
+        f'<xs:simpleType name="derived"><xs:restriction base="base">{facets}</xs:restriction></xs:simpleType>'
+        '<xs:simpleType name="items"><xs:list itemType="xs:string"/></xs:simpleType>'
+        '<xs:simpleType name="wrapped"><xs:union memberTypes="xs:string"/></xs:simpleType>'
+    )
+    names = " ".join([members] * count)
+    with pytest.raises(ValueError, match="more than 1000 list or union member checks"):
+        facet_schema(f'{declarations}<xs:simpleType name="u"><xs:union memberTypes="{names}"/></xs:simpleType>')
+
+
+@pytest.mark.parametrize(
+    ("variety", "count", "value"),
+    [
+        pytest.param('<xs:list itemType="codes"/>', 1500, "0 1499", id="list"),
+        pytest.param('<xs:union memberTypes="codes xs:string"/>', 1500, "free text", id="fallback"),
+        pytest.param('<xs:union memberTypes="codes codes"/>', 600, "599", id="two-code-lists"),
+        pytest.param(f'<xs:union memberTypes="{"xs:int " * 1000}"/>', 0, "42", id="plain-members"),
+    ],
+)
+def test_large_code_lists(facet_schema: Callable[[str], XMLSchema], variety: str, count: int, value: str) -> None:
+    codes = "".join(f'<xs:enumeration value="{index}"/>' for index in range(count))
+    schema = facet_schema(
+        f'<xs:simpleType name="codes"><xs:restriction base="xs:string">{codes}</xs:restriction></xs:simpleType>'
+        f'<xs:element name="v"><xs:simpleType>{variety}</xs:simpleType></xs:element>'
+    )
+    assert schema.is_valid(parse_xml(f"<v>{value}</v>"))
 
 
 def _union_ladder(rungs: int) -> str:
@@ -4827,7 +5361,7 @@ _NESTED_TOO_DEEP: Final[str] = "simple type nests xs:list and xs:union definitio
         pytest.param(_union_chain(101, reverse=True), _NESTED_TOO_DEEP, id="chain-of-101-measured-from-its-end"),
         pytest.param(
             _union_ladder(9),
-            "simple type tries a value against more than 1000 union member types",
+            "simple type tries a value against more than 1000 list or union member checks",
             id="ladder-of-1024",
         ),
     ],
@@ -4859,7 +5393,7 @@ _PRESERVED_NMTOKENS: Final[str] = (
         pytest.param("", "xs:NMTOKENS", "  x\n 1  ", True, id="nmtokens-collapses"),
         pytest.param("", "xs:NMTOKENS", "", False, id="nmtokens-needs-an-item"),
         pytest.param("", "xs:NMTOKENS", "x 1!", False, id="nmtokens-item-rejects"),
-        pytest.param("", "xs:IDREFS", "a b", True, id="idrefs"),
+        pytest.param("", "xs:IDREFS", "a b", False, id="idrefs-missing-ids"),
         pytest.param("", "xs:IDREFS", "a 1b", False, id="idrefs-item-is-an-ncname"),
         pytest.param("", "xs:ENTITIES", "a:b", False, id="entities-item-is-an-ncname"),
         pytest.param("", "xs:ENTITIES", " ", False, id="entities-needs-an-item"),
@@ -5863,6 +6397,16 @@ def _identity_constraint(constraint: str) -> str:
             "complex type reference chain exceeds 100 hops",
             id="deep-type-extension-chain",
         ),
+        pytest.param(
+            _reference_ladder("group", 10).replace('<xs:element name="x" minOccurs="0"/>', "<xs:any/>" * 20),
+            _EXPANSION,
+            id="group-wildcard-expansion",
+        ),
+        pytest.param(
+            _reference_ladder("attributeGroup", 10).replace('<xs:attribute name="x"/>', "<xs:anyAttribute/>" * 20),
+            _EXPANSION,
+            id="attribute-group-wildcard-expansion",
+        ),
         pytest.param(_reference_ladder("group", 12), _EXPANSION, id="group-ladder"),
         pytest.param(_reference_ladder("attributeGroup", 12), _EXPANSION, id="attribute-group-ladder"),
         pytest.param(_reference_ladder("group", 8, refs=30), _EXPANSION, id="group-ladder-referred-to-many-times"),
@@ -6048,6 +6592,22 @@ _ANNOTATED_GROUP: Final[str] = (
             True,
             id="sequence-wildcard-not-descended",
         ),
+        pytest.param(
+            _reference_ladder("group", 8).replace(
+                '<xs:element name="x" minOccurs="0"/>', '<xs:any processContents="skip"/>'
+            ),
+            f"<r>{'<x/>' * 256}</r>",
+            True,
+            id="wildcard-group-within-limit",
+        ),
+        pytest.param(
+            _reference_ladder("attributeGroup", 8).replace(
+                '<xs:attribute name="x"/>', '<xs:anyAttribute processContents="skip"/>'
+            ),
+            '<r y="1"/>',
+            True,
+            id="wildcard-attribute-group-within-limit",
+        ),
         pytest.param(_reference_ladder("group", 8), "<r><x/><x/><x/></r>", True, id="group-ladder-within-limit"),
         pytest.param(_reference_ladder("group", 8), "<r><y/></r>", False, id="group-ladder-within-limit-wrong-leaf"),
         pytest.param(
@@ -6175,8 +6735,6 @@ def test_xsd_compile_rejects_unresolved_type_and_nameless_global(declarations: s
         pytest.param("anyType", "plain", id="anyType"),
         pytest.param("NOTATION", "xs:known", id="notation-name"),
         pytest.param("ID", "known", id="id"),
-        pytest.param("IDREF", "known", id="idref"),
-        pytest.param("IDREFS", "known other", id="idrefs"),
         pytest.param("ENTITY", "known", id="entity"),
         pytest.param("ENTITIES", "known other", id="entities"),
         pytest.param("NMTOKENS", "known other", id="nmtokens"),
@@ -6242,6 +6800,17 @@ def test_xsd_compile_preserves_declarations(declarations: str, document: str, *,
     assert [validator.is_valid(parse_xml(document)) for _ in range(2)] == [expected, expected]
 
 
+def test_pattern_budget_is_shared_across_repeated_checks() -> None:
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:simpleType name="word"><xs:restriction base="xs:string">'
+        '<xs:pattern value="(x?){1000}"/></xs:restriction></xs:simpleType>'
+        '<xs:simpleType name="choice"><xs:union memberTypes="word word word"/></xs:simpleType>'
+        '<xs:element name="r"><xs:simpleType><xs:list itemType="choice"/></xs:simpleType></xs:element></xs:schema>'
+    )
+    with pytest.raises(ValueError, match="schema patterns need more than 100000000 NFA steps"):
+        schema.is_valid(parse_xml(f"<r>{'y ' * 30_000}</r>"))
+
+
 def test_subtracted_classes_charge_each_level() -> None:
     nested = f"[a{'-[a' * 16}{']' * 17}"
     schema = XMLSchema(restricted(f'<xs:pattern value="({nested}?){{40000}}"/>'))
@@ -6255,6 +6824,28 @@ _COUNTED_REPEAT_SCHEMA: Final[str] = (
     '<xs:pattern value="{pattern}"/></xs:restriction></xs:simpleType></xs:element>'
     "</xs:sequence></xs:complexType></xs:element></xs:schema>"
 )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "item"),
+    [
+        pytest.param('type="word"/>', "<v>{}</v>", id="text"),
+        pytest.param(
+            '><xs:complexType><xs:attribute name="a" type="word"/></xs:complexType></xs:element>',
+            '<v a="{}"/>',
+            id="attribute",
+        ),
+    ],
+)
+def test_pattern_budget_grows_with_document_text(declaration: str, item: str) -> None:
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:simpleType name="word"><xs:restriction base="xs:string">'
+        '<xs:pattern value="(x?){400}"/></xs:restriction></xs:simpleType>'
+        '<xs:element name="r"><xs:complexType><xs:sequence>'
+        f'<xs:element name="v" maxOccurs="unbounded" {declaration}'
+        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml(f"<r><!-- values -->{item.format('x' * 400) * 800}</r>"))
 
 
 @pytest.mark.parametrize("method", ["validate", "is_valid"])
@@ -6341,3 +6932,98 @@ def test_xsd_type_prefixes_below_many_attributes_validate_linearly(work_steps: W
         return partial(schema.validate, parse_xml(f"<r>{item * count}</r>"))
 
     work_steps.assert_linear(build, (70, 280))
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", '<xs:complexType><xs:simpleContent><xs:extension base="xs:token"/></xs:simpleContent></xs:complexType>'],
+)
+def test_fixed_element_value(content: str) -> None:
+    schema = XMLSchema(f'<xs:schema {_XS}><xs:element name="r" fixed="EUR">{content}</xs:element></xs:schema>')
+    assert schema.is_valid(parse_xml("<r/>"))
+    assert schema.is_valid(parse_xml("<r>EUR</r>"))
+    result = schema.validate(parse_xml("<r>JPY</r>"))
+    assert [(error.type, error.message) for error in result.errors] == [
+        ("structure", "element must equal its fixed value")
+    ]
+
+
+def test_fixed_element_uses_whitespace_rule() -> None:
+    schema = XMLSchema(f'<xs:schema {_XS}><xs:element name="r" type="xs:int" fixed=" 7 "/></xs:schema>')
+    assert schema.is_valid(parse_xml("<r> 7</r>"))
+    assert not schema.is_valid(parse_xml("<r>8</r>"))
+    assert not schema.is_valid(parse_xml("<r>x</r>"))
+
+
+@pytest.mark.parametrize(
+    ("kind", "fixed", "value"),
+    [
+        pytest.param("int", "7", "+07", id="integer"),
+        pytest.param("decimal", "7.0", "7", id="decimal"),
+        pytest.param("boolean", "true", "1", id="true"),
+        pytest.param("boolean", "0", "false", id="false"),
+        pytest.param("boolean", "1", "true", id="one"),
+        pytest.param("boolean", "false", "0", id="zero"),
+    ],
+)
+def test_fixed_value_equivalent_spellings(kind: str, fixed: str, value: str) -> None:
+    declaration = f'type="xs:{kind}" fixed="{fixed}"'
+    schema = XMLSchema(
+        _repeated_schema(
+            f'<xs:sequence><xs:element name="v" {declaration}/></xs:sequence><xs:attribute name="a" {declaration}/>'
+        )
+    )
+    assert schema.is_valid(parse_xml(f'<r a="{value}"><v>{value}</v></r>'))
+
+
+@pytest.mark.parametrize(
+    ("kind", "fixed", "value"),
+    [
+        pytest.param("int", "x", "7", id="bad-fixed-number"),
+        pytest.param("int", "7", "x", id="bad-number"),
+        pytest.param("boolean", "x", "false", id="bad-fixed-boolean"),
+        pytest.param("boolean", "1", "false", id="different"),
+    ],
+)
+def test_fixed_attribute_rejects_invalid_or_different_values(kind: str, fixed: str, value: str) -> None:
+    schema = XMLSchema(_repeated_schema(f'<xs:attribute name="a" type="xs:{kind}" fixed="{fixed}"/>'))
+    assert not schema.is_valid(parse_xml(f'<r a="{value}"/>'))
+
+
+def test_duplicate_ids_take_linear_steps(work_steps: WorkSteps) -> None:
+    schema = XMLSchema(
+        _repeated_schema('<xs:sequence><xs:element name="v" type="xs:ID" maxOccurs="unbounded"/></xs:sequence>')
+    )
+
+    def build(count: int) -> Callable[[], ValidationResult]:
+        return partial(schema.validate, parse_xml(f"<r>{'<v>same</v>' * count}</r>"))
+
+    work_steps.assert_linear(build, (150, 600))
+
+
+def test_document_ids_and_forward_references() -> None:
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence><xs:element name="item" maxOccurs="unbounded"><xs:complexType>'
+            '<xs:attribute name="id" type="xs:ID"/><xs:attribute name="ref" type="xs:IDREF"/>'
+            '</xs:complexType></xs:element><xs:element name="refs" type="xs:IDREFS"/></xs:sequence>'
+        )
+    )
+    items = "".join(f'<item id="n{i}"/>' for i in range(12))
+    assert schema.is_valid(parse_xml(f'<r><item ref="n11"/>{items}<refs> n1  n2 </refs></r>'))
+    bad = parse_xml(f'<r><item ref="missing"/>{items}<item id=" n2 "/><refs>n1 other</refs></r>')
+    assert not schema.is_valid(bad)
+    assert [(error.path, error.message) for error in schema.validate(bad).errors] == [
+        ("/r/item", "IDREF 'missing' names no ID"),
+        ("/r/item", "duplicate ID 'n2'"),
+        ("/r/refs", "IDREF 'other' names no ID"),
+    ]
+    assert not schema.is_valid(parse_xml("<r><item/><refs>n2</refs></r>"))
+
+
+def test_failed_union_member_does_not_record_ids() -> None:
+    schema = _variety(
+        '<xs:union><xs:simpleType><xs:list itemType="xs:IDREF"/></xs:simpleType>'
+        '<xs:simpleType><xs:restriction base="xs:string"/></xs:simpleType></xs:union>'
+    )
+    assert schema.is_valid(parse_xml("<v>missing 1</v>"))

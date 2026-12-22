@@ -1,0 +1,1 @@
+Prevent a crash when deeply nested HTML inserts into a declarative shadow root.

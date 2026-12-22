@@ -196,15 +196,9 @@ typedef struct {
     Py_ssize_t copied; /* code points of declarations written on an element that does not carry them */
 } c14n_xml_scope;
 
-/* Salted FNV-1a under a splitmix64 finalizer, the hash the XML parser keys its own prefix table with. */
 static uint64_t c14n_xml_prefix_hash(const c14n_xml_scope *scope, const char *name, Py_ssize_t name_len) {
-    uint64_t hash = scope->hash_seed ^ UINT64_C(14695981039346656037);
-    for (Py_ssize_t offset = 0; offset < name_len; offset++) {
-        hash = (hash ^ (unsigned char)name[offset]) * UINT64_C(1099511628211);
-    }
-    hash = (hash ^ (hash >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-    hash = (hash ^ (hash >> 27)) * UINT64_C(0x94D049BB133111EB);
-    return hash ^ (hash >> 31);
+    (void)scope;
+    return th_name_hash(name, name_len);
 }
 
 /* The slot holding prefix [name, name+name_len), or the free slot it would take. */
@@ -833,7 +827,13 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         c14n_put_attr(out, namespace->uri, namespace->uri_len);
         sbuf_putc(out, '"');
         if (copy) {
+            if (!c14n_ns_copy_funded_at(out, scope->copied, out->len - start, start)) {
+                out->failed = 1;
+                break;
+            }
             scope->copied += out->len - start; /* what was written: escaping can lengthen the URI */
+            out->clone_credit -= 2 * (out->len - start);
+            out->namespace_copied += out->len - start;
         }
     }
     for (Py_ssize_t index = 0; index < count; index++) {
@@ -1029,7 +1029,7 @@ static void c14n_xml_document(sbuf *out, th_tree *tree, th_node *doc, const th_c
 }
 
 Py_UCS4 *th_node_canonicalize_xml(th_tree *tree, th_node *node, const th_c14n_opts *opts, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {
         sbuf_presize_for_c14n(&out, tree);
         c14n_xml_document(&out, tree, node, opts);

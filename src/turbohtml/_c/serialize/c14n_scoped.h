@@ -517,7 +517,12 @@ static int c14n_ns_put_decl(sbuf *out, c14n_ns *scope, const th_node *node, Py_s
     c14n_put_attr(out, decl->uri, decl->uri_len);
     sbuf_putc(out, '"');
     if (copy) {
+        if (!c14n_ns_copy_funded_at(out, scope->copied, out->len - start, start)) {
+            return -1;
+        }
         scope->copied += out->len - start; /* what was written: escaping can lengthen the URI */
+        out->clone_credit -= 2 * (out->len - start);
+        out->namespace_copied += out->len - start;
     }
     return 0;
 }
@@ -703,7 +708,7 @@ static void c14n_scoped_document(sbuf *out, th_tree *tree, th_node *doc, const t
 }
 
 static Py_UCS4 *c14n_scoped_canonicalize(th_tree *tree, th_node *node, const th_c14n_opts *opts, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {
         sbuf_presize_for_c14n(&out, tree);
         c14n_scoped_document(&out, tree, node, opts);

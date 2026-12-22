@@ -2365,6 +2365,17 @@ def test_concat_chain_frees_the_lexemes_it_supersedes(operand: str) -> None:
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
+        pytest.param('x="a"+(1&&("b"+"c"))', 'x="abc"', id="right-and"),
+        pytest.param('x="a"+(0||("b"+"c"))', 'x="abc"', id="right-or"),
+        pytest.param('x="a"+(0?"x":"b"+"c")', 'x="abc"', id="right-conditional"),
+        pytest.param('x="a"+(1||("b"+"c"))', 'x="a"+1', id="right-short-circuit"),
+        pytest.param('x="a"+(b&&("c"+"d"))', 'x="a"+(b&&"cd")', id="right-unknown"),
+        pytest.param('x="a"+(null??("b"+"c"))', 'x="abc"', id="right-nullish"),
+        pytest.param('x="a"+(b??("c"+"d"))', 'x="a"+(b??"cd")', id="right-nullish-unknown"),
+        pytest.param('x="a"+("b"+("c"+"d"))', 'x="abcd"', id="right-nested-strings"),
+        pytest.param('x="a"+"b"+("c"+"d"+y)', 'x="ab"+("cd"+y)', id="right-nested-prefix"),
+        pytest.param('x="a"+(1+2)', 'x="a"+3', id="right-nested-number"),
+        pytest.param('x="\\xZZ"+("b"+"c")', 'x="\\xZZ"+"bc"', id="invalid-start-before-right-sum"),
         pytest.param('x="a"+"b"+y+("c"+"d")', 'x="ab"+y+"cd"', id="operand-after-prefix-keeps-its-fold"),
         pytest.param('x="a"+"b"+"\\xZZ"+"c"', 'x="ab"+"\\xZZ"+"c"', id="valueless-escape-after-prefix"),
         pytest.param('x="a"+"b"+\'c\'+"d"', 'x="abcd"', id="quote-change-after-prefix"),
@@ -2376,6 +2387,33 @@ def test_concat_chain_frees_the_lexemes_it_supersedes(operand: str) -> None:
 )
 def test_concat_chain_joins_its_string_prefix(source: str, expected: str) -> None:
     assert minify_js(source) == expected
+
+
+def test_concat_chain_nested_on_the_right_in_linear_steps(work_steps: WorkSteps) -> None:
+    def fold(depth: int) -> Callable[[], str]:
+        text = "\x01" * (133 * depth)
+        opening = '""+(' * depth
+        return partial(minify_js, f'g=a=>{{var v0="{text}";var v1={opening}v0{")" * depth};return v1}}')
+
+    work_steps.assert_linear(fold, (100, 400))
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ('""+(1&&', ")"),
+        ('""+(0||', ")"),
+        ('""+(1?', ":0)"),
+        ('""+(0?0:', ")"),
+        ('""+(null??', ")"),
+    ],
+)
+def test_concat_chain_in_static_branches_in_linear_steps(start: str, end: str, work_steps: WorkSteps) -> None:
+    def fold(depth: int) -> Callable[[], str]:
+        text = "\x01" * (133 * depth)
+        return partial(minify_js, f'x={start * depth}"{text}"{end * depth}')
+
+    work_steps.assert_linear(fold, (48, 192))
 
 
 @pytest.mark.parametrize("operand", [pytest.param('"ab"', id="short"), pytest.param(f'"{"a" * 40}"', id="long")])
@@ -3252,6 +3290,14 @@ def test_fold_folds_absorbed_statements_once(opening: str, sizes: tuple[int, int
 )
 def test_fold_asks_a_not_chain_for_its_truthiness_once_per_level(chain: str, work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda n: partial(minify_js, f"x={chain * n}a"), (100, 400))
+
+
+def test_guard_jumps_before_a_binding_stay_linear(work_steps: WorkSteps) -> None:
+    def guarded(count: int) -> str:
+        return f"for(;;){{{'if(a)continue;' * count}{'l:;' * 3 * count}class q{{}}}}"
+
+    assert minify_js(guarded(2)) == "for(;;){if(a)continue;if(a)continue;a:;a:;a:;a:;a:;a:;class q{}}"
+    work_steps.assert_linear(lambda n: partial(minify_js, guarded(n)), (500, 2000))
 
 
 @pytest.mark.parametrize(

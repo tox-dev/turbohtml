@@ -349,9 +349,9 @@ static void read_walk(read_scorer *scorer, th_node *root) {
         th_node *parent = node->parent;
         if (parent->type == TH_NODE_ELEMENT &&
             read_atom_in(node->atom, read_paragraph_tags, sizeof(read_paragraph_tags) / sizeof(uint16_t))) {
-            th_node *grandparent = parent->parent;
-            while (grandparent != NULL && grandparent->type != TH_NODE_ELEMENT) {
-                grandparent = grandparent->parent;
+            th_node *grandparent = parent == root ? NULL : parent->parent;
+            if (grandparent != NULL && grandparent->type != TH_NODE_ELEMENT) {
+                grandparent = NULL;
             }
             read_score_paragraph(scorer, node, parent, grandparent);
         }

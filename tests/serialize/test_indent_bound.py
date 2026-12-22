@@ -559,9 +559,9 @@ def test_markdown_table_padding_budget_is_spent_once() -> None:
     assert [len({len(line) for line in table.split("\n")}) == 1 for table in output.split("\n\n")] == [True, False]
 
 
-def test_google_doc_margin_indent_stops_at_the_nesting_cap() -> None:
+def test_google_doc_margin_indent_keeps_the_first_item_out_of_code() -> None:
     document = parse("<ul><li style='margin-left:99999999999px'>x</li><li style='margin-left:72px'>y</li></ul>")
-    assert document.to_markdown(Markdown.google_doc()) == f"{'  ' * 8}- x\n    - y"
+    assert document.to_markdown(Markdown.google_doc()) == "  - x\n    - y"
 
 
 @pytest.mark.parametrize(

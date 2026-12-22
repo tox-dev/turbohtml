@@ -455,17 +455,31 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
                                           Py_ssize_t *out_len) {
     css_char scaled[40];
     Py_ssize_t mantissa = 0;
+    if (len == 0) { /* GCOVR_EXCL_BR_LINE: the caller has a numeric count */
+        return 0;   /* GCOVR_EXCL_LINE: no empty numeric token */
+    }
+    if (pool->data[off] == '-') {
+        mantissa++;
+    }
+    Py_ssize_t digits = mantissa;
     while (mantissa < len && pool->data[off + mantissa] != 'e') {
-        if (pool->data[off + mantissa] == '.') {
+        if (pool->data[off + mantissa] < '0' || pool->data[off + mantissa] > '9') {
             return 0;
         }
         mantissa++;
     }
+    if (mantissa == digits || mantissa > 16) { /* GCOVR_EXCL_BR_LINE: count was formatted already */
+        return 0;                              /* GCOVR_EXCL_LINE: malformed canonical count */
+    }
     long exponent = 0;
-    if (mantissa + 1 < len && pool->data[off + mantissa + 1] == '-') {
-        return 0;
+    if (mantissa < len && mantissa + 1 == len) { /* GCOVR_EXCL_BR_LINE: formatter completes exponent */
+        return 0;                                /* GCOVR_EXCL_LINE: malformed canonical exponent */
     }
     for (Py_ssize_t index = mantissa + 1; index < len && exponent < 16; index++) {
+        if (pool->data[off + index] < '0' || /* GCOVR_EXCL_BR_LINE: formatted exponent */
+            pool->data[off + index] > '9') { /* GCOVR_EXCL_BR_LINE: formatted exponent */
+            return 0;                        /* GCOVR_EXCL_LINE: malformed exponent */
+        }
         exponent = exponent * 10 + (pool->data[off + index] - '0');
     }
     /* past 15 digits a count need not be a double, so the division would start from a rounded value */
@@ -473,7 +487,10 @@ CSS_NOINLINE static int css_ms_as_seconds(css_buf *pool, Py_ssize_t off, Py_ssiz
         return 0;
     }
     char suffix[8];
-    int suffix_len = snprintf(suffix, sizeof(suffix), "e%ld", exponent - 3);
+    int suffix_len = snprintf(suffix, sizeof(suffix), "e%ld", exponent - 3); /* GCOVR_EXCL_BR_LINE: bounded exponent */
+    if (suffix_len < 0 || suffix_len >= (int)sizeof(suffix)) {               /* GCOVR_EXCL_LINE: exponent stops at 99 */
+        return 0; /* GCOVR_EXCL_LINE: fixed format fits buffer */
+    }
     memcpy(scaled, pool->data + off, (size_t)mantissa * sizeof(css_char));
     memcpy(scaled + mantissa, suffix, (size_t)suffix_len);
     Py_ssize_t seconds_off;
