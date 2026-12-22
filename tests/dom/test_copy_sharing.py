@@ -24,6 +24,14 @@ _SHEET: Final[str] = (
 )
 
 
+def test_reopened_links_bound_attribute_copies() -> None:
+    page: Final[Document] = parse(f'<p><a href="x" title="{"x" * 60_000}">{"<p>x" * 3_000}')
+    links: Final[list[Element]] = page.find_all("a")
+    assert len(links) == 3_001
+    assert links[0].attrs["href"] == "x"
+    assert sum("href" in link.attrs for link in links) < 100
+
+
 def _found(root: Node, tag: str) -> Element:
     node = root.find(tag)
     assert node is not None, tag
@@ -63,6 +71,29 @@ def _peak(action: Callable[[], object]) -> int:
         return tracing.get_traced_memory()[1] - before
     finally:
         tracing.stop()
+
+
+def test_removing_classes_releases_previous_values() -> None:
+    names = [f"item-{index}" for index in range(1000)]
+    element = _found(parse(f'<p class="{" ".join(names)}">'), "p")
+
+    def remove_classes() -> None:
+        for name in names[1:]:
+            element.remove_class(name)
+
+    assert _peak(remove_classes) < 1_000_000
+    assert element.attrs["class"] == [names[0]]
+
+
+def test_growing_attribute_bounds_peak_memory() -> None:
+    element = Element("p")
+
+    def grow() -> None:
+        for length in range(1, 2001):
+            element.attrs["title"] = "x" * length
+
+    assert _peak(grow) < 1_000_000
+    assert element.attrs["title"] == "x" * 2000
 
 
 @pytest.mark.parametrize(

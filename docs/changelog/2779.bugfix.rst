@@ -1,0 +1,1 @@
+The XML Schema expansion limit now counts ``xs:any`` and ``xs:anyAttribute`` in referenced groups.
