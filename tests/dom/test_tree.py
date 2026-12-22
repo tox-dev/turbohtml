@@ -16,6 +16,7 @@ from turbohtml import (
     Document,
     Element,
     Html,
+    IncrementalParser,
     Indent,
     MicrodataItem,
     Minify,
@@ -38,7 +39,7 @@ from turbohtml.clean import Policy, sanitize
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from traced_bytes import PeakBytes
+    from traced_bytes import PeakBytes, RetainedBytes
     from work_steps import WorkSteps
 
     from turbohtml import DocumentFragment, Node
@@ -2193,6 +2194,77 @@ def _max_element_depth(node: Element | Document) -> int:
 def test_deeply_nested_parse_keeps_every_element() -> None:
     doc = parse("<div>" * _PATHOLOGICAL)
     assert len(doc.find_all("div")) == _PATHOLOGICAL  # capped elements survive as siblings
+
+
+def test_depth_cap_keeps_fostered_paragraphs_before_table() -> None:
+    document = parse(f"{'<div>' * 509}<table><b><div>{'<p>x' * 100}")
+    assert (len(document.find_all("p")), document.text) == (100, "x" * 100)
+
+
+def test_depth_capped_formatting_parse_stays_linear(work_steps: WorkSteps) -> None:
+    formatting = f"<p>{''.join(f'<b {name}>' for name in 'abcdefghijklmnop')}"
+
+    def source(length: int) -> str:
+        head = "<div>" * 512 + formatting
+        return head + "<p>x" * ((length - len(head)) // 4)
+
+    work_steps.assert_linear(lambda length: partial(parse, source(length)), (25_000, 100_000))
+
+
+def test_depth_cap_rescans_after_formatting_moves() -> None:
+    paragraph = parse(f"{'<div>' * 509}<b><i><u><button></b></u></button><p>").find("p")
+    assert paragraph is not None
+    assert paragraph.parent is not None
+    assert [child.tag for child in paragraph.parent.children if isinstance(child, Element)] == [
+        "b",
+        "i",
+        "u",
+        "i",
+        "p",
+        "button",
+        "u",
+        "u",
+        "b",
+    ]
+
+
+def test_depth_cap_rescans_reopened_links() -> None:
+    term = parse(f"{'<div>' * 505}<em><marquee><button><li><nobr><a href=x><dt></nobr><dd><a href=x>").find("dt")
+    assert term is not None
+    assert term.parent is not None
+    assert [child.tag for child in term.parent.children if isinstance(child, Element)] == [
+        "nobr",
+        "a",
+        "a",
+        "dt",
+        "nobr",
+        "dd",
+        "a",
+        "a",
+    ]
+
+
+@pytest.mark.parametrize("parser", ["parse", "fragment", "incremental"])
+def test_depth_cap_hit_late_keeps_no_memory_per_earlier_node(parser: str, retained_bytes: RetainedBytes) -> None:
+    filler: Final[str] = "<p>x</p>" * 20_000
+    before: Final[int] = retained_bytes(__file__)
+    uncapped: Final[Document | Element] = _built(parser, f"{filler}{'<div>' * 500}<p>y")
+    uncapped_bytes: Final[int] = retained_bytes(__file__) - before
+    capped: Final[Document | Element] = _built(parser, f"{filler}{'<div>' * 520}<p>y")
+    capped_bytes: Final[int] = retained_bytes(__file__) - before - uncapped_bytes
+    assert (len(capped.find_all("p")), len(uncapped.find_all("p"))) == (20_001, 20_001)
+    # the cap scans are indexed by node seq, 24 bytes for each of the 40,000 nodes before the capped anchor
+    assert capped_bytes - uncapped_bytes < 65_536
+
+
+def _built(parser: str, source: str) -> Document | Element:
+    if parser == "parse":
+        return parse(source)
+    if parser == "fragment":
+        return parse_fragment(source)
+    incremental = IncrementalParser()
+    incremental.feed(source)
+    return incremental.close()
 
 
 def test_active_formatting_set_rekeys_colliding_ids(work_steps: WorkSteps) -> None:

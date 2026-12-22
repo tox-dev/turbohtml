@@ -106,6 +106,12 @@ typedef struct {
 
 typedef struct th_attr_names th_attr_names;
 
+typedef struct {
+    th_node *parent;
+    th_node *before;
+    uint64_t unlinks;
+} th_cap_scan;
+
 struct xp_ns_index;
 void xp_ns_index_free(struct xp_ns_index *index);
 
@@ -205,6 +211,8 @@ struct th_tree {
     /* attribute slots copied onto formatting-element clones so far, which clone_formatting bounds; it fills the
        padding before data, so th_tree stays at 512 bytes */
     uint32_t clone_attr_slots;
+    th_cap_scan *cap_scans;
+    Py_ssize_t cap_scan_capacity;
     uint32_t clone_nodes;
     uint64_t clone_attr_chars;
     /* Adoption leaves holes until a pop reaches them to avoid copying a tall suffix for each formatting end tag. */

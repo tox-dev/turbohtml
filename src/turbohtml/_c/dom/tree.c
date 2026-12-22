@@ -1218,10 +1218,43 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
     tree->depth_capped = 1;
     anchor->cap_refused = 1;
     *parent = anchor->parent;
-    *before = anchor->next_sibling;
+    if ((Py_ssize_t)anchor->seq >= tree->cap_scan_capacity) {
+        size_t capacity;
+        size_t bytes;
+        /* GCOVR_EXCL_BR_START: capacity overflow needs an unallocatable tree */
+        if (!th_grow_cap((size_t)anchor->seq + 1, (size_t)tree->cap_scan_capacity, 64, sizeof(th_cap_scan), &capacity,
+                         &bytes)) {
+            tree->failed = 1; /* GCOVR_EXCL_LINE */
+            return;           /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        th_cap_scan *grown = PyMem_Realloc(tree->cap_scans, bytes);
+        if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+            tree->failed = 1; /* GCOVR_EXCL_LINE */
+            return;           /* GCOVR_EXCL_LINE */
+        }
+        memset(grown + tree->cap_scan_capacity, 0, (capacity - (size_t)tree->cap_scan_capacity) * sizeof(th_cap_scan));
+        tree->cap_scans = grown;
+        tree->cap_scan_capacity = (Py_ssize_t)capacity;
+    }
+    th_cap_scan *scan = &tree->cap_scans[anchor->seq];
+    uint64_t unlinks = th_tree_unlinks();
+    int reuse = scan->parent == anchor->parent && scan->unlinks == unlinks;
+    if (reuse && scan->before != NULL) {
+        reuse = scan->before->parent == anchor->parent && /* GCOVR_EXCL_BR_LINE: cached boundary stays beside anchor */
+                (scan->before->prev_sibling == NULL ||    /* GCOVR_EXCL_BR_LINE: anchor precedes cached boundary */
+                 scan->before->prev_sibling->seq > anchor->seq); /* GCOVR_EXCL_BR_LINE: capped siblings are newer */
+    } else if (reuse) {
+        reuse = anchor->parent->last_child->seq > anchor->seq;
+    }
+    *before = reuse ? scan->before : anchor->next_sibling;
     while (*before != NULL && (*before)->seq > anchor->seq) {
+        TH_WORK_STEP();
         *before = (*before)->next_sibling;
     }
+    scan->parent = anchor->parent;
+    scan->before = *before;
+    scan->unlinks = unlinks;
 }
 
 static void insertion_location_target(th_tree *tree, th_node *target, th_node **parent, th_node **before) {
@@ -5959,6 +5992,10 @@ static void run_close(th_tree *tree) {
     }
     select_cache_finish(tree);
     select_cache_free(tree);
+    /* the depth-cap scans are indexed by node seq, so a cap hit late in a large page would keep an entry per node */
+    PyMem_Free(tree->cap_scans);
+    tree->cap_scans = NULL;
+    tree->cap_scan_capacity = 0;
 }
 
 /* Feed the input to the tokenizer (borrowing when there is no CR to normalize)
@@ -6397,6 +6434,7 @@ void th_tree_free(th_tree *tree) {
         block = next;
     }
     free_if_set(tree->open);
+    free_if_set(tree->cap_scans);
     stack_index_free(tree);
     free_if_set(tree->afe);
     free_if_set(tree->afe_hashes);
