@@ -5767,23 +5767,28 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
         }
         xp_nodeset *source = &right.nodes;
         if (collect) {
-            for (Py_ssize_t item = 0; item < right.nodes.len; item++) {
-                TH_WORK_STEP();
-                xp_item next = right.nodes.items[item];
-                if (ns_push(&pending, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                    xp_result_free(&left);                         /* GCOVR_EXCL_LINE */
-                    rc = -1;                                       /* GCOVR_EXCL_LINE */
-                    goto done;                                     /* GCOVR_EXCL_LINE */
+            /* A large operand merges in one linear pass; batching it with others would sort it instead. */
+            int small = 8 * right.nodes.len <= left.nodes.len;
+            if (small || pending.len > 0) {
+                for (Py_ssize_t item = 0; item < right.nodes.len; item++) {
+                    TH_WORK_STEP();
+                    xp_item next = right.nodes.items[item];
+                    if (ns_push(&pending, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                        xp_result_free(&left);                         /* GCOVR_EXCL_LINE */
+                        xp_result_free(&right);                        /* GCOVR_EXCL_LINE */
+                        rc = -1;                                       /* GCOVR_EXCL_LINE */
+                        goto done;                                     /* GCOVR_EXCL_LINE */
+                    }
                 }
-            }
-            xp_result_free(&right);
-            if (index + 1 < count && pending.len <= left.nodes.len) {
-                continue;
+                xp_result_free(&right);
+                if (small && index + 1 < count && pending.len <= left.nodes.len) {
+                    continue;
+                }
+                source = &pending;
             }
             /* A merge reorders the pinned prefix. The next callback needs a fresh frame. */
             xp_live_leave(ctx, &frame);
             xp_live_enter(ctx, &frame);
-            source = &pending;
         }
         if (nodeset_union(ctx->caches, &left.nodes, source) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             xp_result_free(&left);                                 /* GCOVR_EXCL_LINE */

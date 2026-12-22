@@ -3887,12 +3887,28 @@ def test_callback_union_bounds_overlapping_results() -> None:
     document = parse("<p>x" * 1000)
     tracing.start()
     try:
-        found = document.xpath(f"//*{'|//p' * 100}", extensions={(None, "present"): lambda _context: True})
+        found = document.xpath(
+            f"//*{'|//p[position() < 100]' * 1000}", extensions={(None, "present"): lambda _context: True}
+        )
         peak = tracing.get_traced_memory()[1]
     finally:
         tracing.stop()
     assert found == document.xpath("//*")
-    assert peak < 1_000_000
+    assert peak < 2_000_000
+
+
+def test_callback_union_merges_large_operands_without_sorting(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 2000)
+    extensions: XPathExtensions = {(None, "present"): lambda _context: True}
+    expression = f"//p{'|//p' * 8}"
+    # Eight two-operand unions evaluate more operands and merge as often, so the longer union must not cost more.
+    work_steps.assert_within(
+        partial(document.xpath, expression, extensions=extensions),
+        lambda: [document.xpath("//p|//p", extensions=extensions) for _ in range(8)],
+        factor=1,
+    )
+    assert document.xpath(expression, extensions=extensions) == document.select("p")
+    assert document.xpath("//p | *[present()] | //p | //p", extensions=extensions) == document.xpath("//p | *")
 
 
 def test_callback_union_keeps_detached_results() -> None:
