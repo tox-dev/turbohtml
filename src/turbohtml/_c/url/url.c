@@ -945,7 +945,8 @@ int th_url_split(PyObject *arg, th_url_parts *out, int host_brackets_only) {
     for (Py_ssize_t index = 0; index < scheme_end; index++) {
         work[index] |= 0x20; /* scheme chars are ASCII; |0x20 lowercases a letter and is identity on a digit or +-. */
     }
-    int special = scheme_end > 0 && url_scheme_special(work, 0, scheme_end);
+    int network_path = scheme_end < 0 && len >= 2 && url_slash(work[0], 1) && url_slash(work[1], 1);
+    int special = network_path || (scheme_end > 0 && url_scheme_special(work, 0, scheme_end));
     int file_scheme = special && scheme_end == 4 && work[0] == 'f';
     Py_ssize_t body = scheme_end >= 0 ? scheme_end + 1 : 0;
     Py_ssize_t netloc_start = body;

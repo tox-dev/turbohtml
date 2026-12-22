@@ -325,7 +325,6 @@ static int32_t parse_primary(parser *ps) {
             fail(ps, "expected a name after '$'");
             return -1;
         }
-        ps->prog->has_variables = 1;
         int32_t var = new_node(ps, XN_VAR);
         if (var < 0) { /* GCOVR_EXCL_BR_LINE: arena allocation failure cannot be forced */
             return -1; /* GCOVR_EXCL_LINE */
@@ -903,7 +902,7 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
     }
     prog->references = 1;
     prog->has_python_calls = 0;
-    prog->has_variables = 0;
+    prog->has_extensions = 0;
     prog->nodes = NULL;
     prog->count = 0;
     prog->cap = 0;
@@ -947,16 +946,22 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
 #endif
                                                NULL};
     for (int32_t index = 0; index < prog->count; index++) {
-        if (prog->nodes[index].kind == XN_FUNC && func_name_in(&prog->nodes[index], PYTHON_FUNCS)) {
-            prog->has_python_calls = 1;
-            break;
+        const xn *node = &prog->nodes[index];
+        if (node->kind == XN_FUNC) {
+            if (func_name_in(node, PYTHON_FUNCS)) {
+                prog->has_python_calls = 1;
+                break;
+            }
+            if (!xp_builtin(node)) {
+                prog->has_extensions = 1;
+            }
         }
     }
     return prog;
 }
 
-int xp_calls_python(const xp_program *prog) {
-    return prog->has_python_calls;
+int xp_calls_python(const xp_program *prog, int extensions) {
+    return prog->has_python_calls || (extensions && prog->has_extensions);
 }
 
 void xp_retain(xp_program *prog) {

@@ -964,8 +964,10 @@ typedef struct th_schema {
     struct facetset *pending_patterns;
     struct rpattern *regex_patterns, **regex_sorted;
     size_t regex_count, regex_cap, regex_distinct;
-    size_t regex_states;            /* states in all compiled patterns, drawn from the one RX_MAX_STATES budget */
-    size_t regex_max_states;        /* states in the largest compiled pattern, sizing the match buffers */
+    size_t regex_states;     /* states in all compiled patterns, drawn from the one RX_MAX_STATES budget */
+    size_t regex_max_states; /* states in the largest compiled pattern, sizing the match buffers */
+    int64_t regex_share;
+    th_node *instance_root;
     struct rscratch *regex_scratch; /* match buffers of one validate() call, built on its first pattern check */
     /* the buffer one validate() call normalizes whitespace into, and the characters it holds; see dt_normalize_ws */
     Py_UCS4 *ws_buffer;
@@ -1044,6 +1046,7 @@ PyObject *turbohtml_coverage_schema_stack_guard(PyObject *Py_UNUSED(module), PyO
 #endif
 
 enum { SCHEMA_STACK_RELAXNG_TEXT = 1, SCHEMA_STACK_XSD_SIMPLE_TYPE = 2 };
+enum { SCHEMA_STACK_RELAXNG_ADOPT = 4, SCHEMA_STACK_RELAXNG_PLACE = 5 };
 
 /* Look up a schema element node's precomputed qname. schema_build_qname_cache enters every
    element node of the schema tree before any classification runs, and is_schema_el only ever
@@ -1734,6 +1737,7 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     }
     valctx ctx = {errors, tree, &local, {NULL, 0, 0}, 0, collect_errors, 0};
     th_node *root = node->type == TH_NODE_DOCUMENT ? document_root(tree) : node;
+    local.instance_root = root;
     Py_BEGIN_CRITICAL_SECTION(turbohtml_node_handle(node_obj));
     if (root == NULL) { /* GCOVR_EXCL_BR_LINE: parse_xml rejects a rootless document, so the shim never passes one */
         report(&ctx, node, "structure", "document has no root element"); /* GCOVR_EXCL_LINE */
@@ -1760,9 +1764,9 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
             PyErr_SetString(PyExc_ValueError, "RELAX NG content model too ambiguous to validate");
         } else {
             PyErr_Format(PyExc_ValueError,
-                         "schema patterns need more than %d NFA steps on top of %d per character matched to validate "
+                         "schema patterns need more than %d NFA steps beyond the document allowance to validate "
                          "this document; lower their repeat counts",
-                         RX_BUDGET_BASE, RX_BUDGET_PER_CHAR);
+                         RX_BUDGET_BASE);
         }
     }
     if (local.stack_exhausted) {

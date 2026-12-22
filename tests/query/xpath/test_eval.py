@@ -689,6 +689,24 @@ def test_preceding_axis_excludes_ancestors(doc: turbohtml.Node) -> None:
     assert tags(one(doc, "//ul").xpath("preceding::p")) == ["p", "p"]
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda document: document.select("li")[-1].extract(), id="remove-later-context"),
+        pytest.param(lambda document: document.select("aside")[0].append(Element("b")), id="append-elsewhere"),
+    ],
+)
+def test_preceding_predicate_edits_tree(edit: Callable[[Document], turbohtml.Node | None]) -> None:
+    document = parse("<ul><li>a<li>b<li>c</ul><aside></aside>")
+
+    def change(_context: SimpleNamespace) -> bool:
+        edit(document)
+        return True
+
+    with pytest.raises(RuntimeError, match="tree changed during XPath preceding walk"):
+        document.xpath("//li/preceding::li[1][change()]", extensions={(None, "change"): change})
+
+
 def test_preceding_axis_proximity_order_in_predicate(doc: turbohtml.Node) -> None:
     # preceding is a reverse axis: [1] is the nearest preceding element
     assert tags(one(doc, "//ul").xpath("preceding::span[1]")) == ["span"]
@@ -2284,6 +2302,7 @@ def test_unbound_variable_in_a_walked_predicate_raises(
         ),
         pytest.param("//x[count(following::b[boolean($missing)]) = 0]", _chain_with_x_before_b, id="following"),
         pytest.param("//a[ancestor::b/c[$missing]]", _chain_under_b_with_c, id="rest-of-path"),
+        pytest.param("//a[ancestor::b[boolean($missing)][2]]", _chain_under_b, id="positional"),
     ],
 )
 @pytest.mark.parametrize("size", [3, 40])
@@ -2294,10 +2313,65 @@ def test_unbound_variable_in_a_counted_or_rest_walk_raises(
         build(size).xpath(expression)
 
 
-@pytest.mark.parametrize("expression", ["//a[ancestor::zz:b]", "//a[count(ancestor::zz:b) = 0]"])
+@pytest.mark.parametrize(
+    "expression",
+    ["//a[ancestor::zz:b]", "//a[count(ancestor::zz:b) = 0]", "//a[ancestor::zz:b[2]]", "//@x[preceding::zz:b[2]]"],
+)
 def test_undefined_prefix_in_a_walked_predicate_raises(expression: str) -> None:
     with pytest.raises(ValueError, match="undefined namespace prefix"):
-        _chain_under_b(3).xpath(expression)
+        parse_xml('<r><b x="1"><a><a/></a></b></r>').xpath(expression)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean(.//a)", [False, False, False], id="short-descendant"),
+        pytest.param("boolean(descendant::a)", [False, False, False], id="descendant"),
+        pytest.param("boolean(descendant::a) or boolean(descendant::b)", [False, False, False], id="two-tests"),
+        pytest.param("boolean(preceding-sibling::p[2])", [False, False, True], id="preceding"),
+        pytest.param("boolean(following-sibling::p[2])", [True, False, False], id="following"),
+        pytest.param("boolean(ancestor::*[2])", [True, True, True], id="ancestor"),
+        pytest.param("boolean(descendant::*[last()][self::i])", [True, True, True], id="descendant-last"),
+        pytest.param("boolean(descendant::*[2]/self::i)", [True, True, True], id="descendant-rest"),
+        pytest.param("boolean(*[descendant::a])", [False, False, False], id="child-contexts"),
+        pytest.param("boolean(*[following-sibling::*[last()]])", [True, True, True], id="child-contexts-last"),
+    ],
+)
+def test_element_scoped_axis_tests(expression: str, expected: list[bool], work_steps: WorkSteps) -> None:
+    evaluate = XPath(expression)
+
+    def build(size: int) -> Callable[[], list[XPathResult]]:
+        paragraphs = parse("<p><span>x</span><i>y</i>" * size).select("p")
+        return lambda: [evaluate(paragraph) for paragraph in paragraphs]
+
+    assert build(3)() == expected
+    work_steps.assert_linear(build, (100, 400))
+
+
+@pytest.mark.parametrize(
+    ("markup", "expression"),
+    [
+        pytest.param(lambda size: f"<r>{'<p/>' * size}</r>", "//p[preceding-sibling::x[2]]", id="sibling"),
+        pytest.param(lambda size: f"{'<d>' * size}{'</d>' * size}", "//d[descendant-or-self::x]", id="descendant"),
+    ],
+)
+def test_existence_tests_from_many_contexts_switch_to_the_index(
+    markup: Callable[[int], str], expression: str, work_steps: WorkSteps
+) -> None:
+    # every test walks a long way and finds nothing, so only the index keeps the evaluation linear
+    work_steps.assert_linear(lambda size: partial(parse_xml(markup(size)).xpath, expression), (500, 2000))
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(//*[preceding-sibling::*[2]]) + count(//@id[preceding::b[2]])", 3, id="element-first"),
+        pytest.param("count(//@id[preceding::b[2]]) + count(//*[preceding-sibling::*[2]])", 3, id="index-built"),
+        pytest.param("count(//*[preceding-sibling::*[0.5]])", 0, id="no-position"),
+    ],
+)
+def test_positional_existence_tests_from_elements_and_attributes(expression: str, expected: float) -> None:
+    assert parse('<b></b><b></b><b id="x"></b><b></b>').xpath(expression) == expected
 
 
 # A Python call anywhere in an expression turns the walks off, so each existence test below takes the plain step route;
@@ -2841,6 +2915,24 @@ def test_walk_predicate_falls_back_to_the_plain_walk(expression: str, plain: str
     assert [str(node) for node in _elements(document.xpath(expression, extensions=extensions))] == [
         str(node) for node in _elements(document.xpath(plain, extensions=extensions))
     ]
+
+
+@pytest.mark.parametrize(
+    "evaluate",
+    [
+        pytest.param(lambda doc, query, extensions: doc.xpath(query, extensions=extensions), id="direct"),
+        pytest.param(lambda doc, query, extensions: XPath(query, extensions=extensions)(doc), id="compiled"),
+    ],
+)
+def test_unused_extensions_preserve_xpath_walk_memo(
+    evaluate: Callable[[Document, str, XPathExtensions], XPathResult], work_steps: WorkSteps
+) -> None:
+    document = parse("<p>x" * 500)
+    extensions: XPathExtensions = {(None, "unused"): lambda _: False}
+    query = "//p[not(preceding::h2)]"
+    search = partial(evaluate, document, query, extensions)
+    assert search() == document.select("p")
+    work_steps.assert_within(search, partial(document.xpath, query), factor=2)
 
 
 def test_positional_selection_with_an_extension_that_no_predicate_calls_agrees_with_the_plain_walk() -> None:
@@ -4645,7 +4737,7 @@ def test_xpath_frame_path_candidates_keep_adopted_nodes(expression: str) -> None
     "expression",
     [
         pytest.param("(.//b)[adopt()]", id="callback-first"),
-        pytest.param("(@id | .//b)[self::b and adopt()]", id="attribute-first"),
+        pytest.param("(@id | .//b)[self::b and adopt()]", id="element-first"),
     ],
 )
 def test_xpath_frame_filter_compaction_keeps_adopted_node(expression: str) -> None:

@@ -32,7 +32,7 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
 /* Whether a name compiles back to a name test for exactly that name: Element.xpath_path asks before writing a tag. */
 int xp_is_plain_name(const Py_UCS4 *text, Py_ssize_t len);
 
-int xp_calls_python(const xp_program *prog);
+int xp_calls_python(const xp_program *prog, int extensions);
 void xp_retain(xp_program *prog);
 void xp_free(xp_program *prog);
 
@@ -118,12 +118,18 @@ typedef struct {
     const Py_UCS4 *name;
     Py_ssize_t name_len;
     xp_result value;
+    struct th_node *rtf; /* XSLT result tree fragment owned by the output tree */
+    Py_ssize_t previous; /* one-based index of the next binding to try, zero at the end */
 } xp_binding;
 
 typedef struct {
     const xp_binding *items;
     Py_ssize_t len;
+    const Py_ssize_t *heads;
+    size_t mask;
 } xp_bindings;
+
+const xp_binding *xp_binding_find(const xp_bindings *vars, const Py_UCS4 *name, Py_ssize_t length);
 
 /* A prefix-to-URI binding for a name test. The strings are borrowed for the duration
    of one eval (the caller owns the code-point buffers and frees them afterwards). */

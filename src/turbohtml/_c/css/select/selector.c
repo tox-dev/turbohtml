@@ -1641,10 +1641,9 @@ static int sel_alts_nest(sel_complex *alts, int count, int asked_again, int in_o
     return walks;
 }
 
-/* The C stack one compound of a chain may take in any matcher family: about three times the most measured with gcc
-       -O2 and LTO (a :has() sibling split, 0.33 KiB), leaving room for the frames of unoptimized and other compilers.
-     */
-enum { SEL_CHAIN_BYTES = 1024 };
+/* With the sweep tables on the heap, a :has() level still holds the frames for the anchor and the sibling
+   walk as well as the compound itself. */
+enum { SEL_CHAIN_BYTES = 1024, SEL_HAS_WEIGHT = 3 };
 
 #ifndef TH_STACK_FLOOR
 /* Where the platform reports no stack bounds, the room assumed left: a 512 KiB thread less the margin other stack
@@ -1652,9 +1651,7 @@ enum { SEL_CHAIN_BYTES = 1024 };
 enum { SEL_FALLBACK_STACK = 384 * 1024 };
 #endif
 
-/* The most compounds a match of alts recurses through. Each combinator step of the matcher goes one call deeper per
-   compound, and the list of a functional pseudo-class starts its own chain on top, so the chains add up along the
-   nesting. */
+/* Combinator steps and nested pseudo-classes share the same stack, so their costs add up along each chain. */
 static Py_ssize_t sel_alts_chain(const sel_complex *alts, int count) {
     Py_ssize_t longest = 0;
     for (int alt = 0; alt < count; alt++) {
@@ -1665,7 +1662,8 @@ static Py_ssize_t sel_alts_chain(const sel_complex *alts, int count) {
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
                 if (simple->kind == ':' && simple->sub != NULL) {
-                    const Py_ssize_t inner = sel_alts_chain(simple->sub, simple->sub_count);
+                    const Py_ssize_t inner = sel_alts_chain(simple->sub, simple->sub_count) +
+                                             (simple->pseudo == PSEUDO_HAS ? SEL_HAS_WEIGHT - 1 : 0);
                     nested = inner > nested ? inner : nested;
                 }
             }
@@ -1685,10 +1683,8 @@ TH_NOINLINE int sel_stack_check_chain(Py_ssize_t chain) {
     if (room / SEL_CHAIN_BYTES >= chain) {
         return 0;
     }
-    PyErr_Format(PyExc_RecursionError,
-                 "the selector chains %zd compound selectors, more than the C stack this thread has left can match; "
-                 "split it, or run it on a thread with a larger stack",
-                 chain);
+    PyErr_SetString(PyExc_RecursionError, "not enough C stack to match this selector; split it or run it on a "
+                                          "thread with a larger stack");
     return -1;
 }
 
@@ -1825,9 +1821,10 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->reads_legend = sel_alts_have_pseudo(compiled->alts, compiled->count, sel_is_legend_pseudo);
     compiled->reads_dir = sel_alts_have_pseudo(compiled->alts, compiled->count, sel_is_dir_pseudo);
     compiled->climbs = sel_alts_climb(compiled->alts, compiled->count, 0);
-    /* the parsed total bounds the chain, so the walk runs only for a selector long enough to reach the check */
-    compiled->chain =
-        parser.compounds > SEL_CHAIN_CHECK ? sel_alts_chain(compiled->alts, compiled->count) : parser.compounds;
+    /* Skip the walk when even an all-:has() chain would fit in the stack margin. */
+    compiled->chain = parser.compounds > SEL_CHAIN_CHECK / SEL_HAS_WEIGHT
+                          ? sel_alts_chain(compiled->alts, compiled->count)
+                          : parser.compounds;
     if (sel_alts_need_nest(compiled->alts, compiled->count)) {
         compiled->nests_has = sel_alts_nest_has(compiled->alts, compiled->count, 0);
         /* the clauses number on from a hash of the selector (sel_simple.nest), so those of selectors compiled apart,
@@ -2100,6 +2097,7 @@ static Py_ssize_t sel_position_index(th_node_map *map, const th_node *node, int 
     size_t count = 0;
     for (const th_node *sibling = start; sibling != NULL;
          sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        TH_WORK_STEP();
         count += sibling->type == TH_NODE_ELEMENT;
     }
     /* GCOVR_EXCL_START: needs a 32-bit build and over a billion siblings; the caller keeps its direct walk */
@@ -2413,6 +2411,8 @@ static int sel_fieldset_disables(th_node *node, sel_memo *memo) {
     return disabled;
 }
 
+static _Thread_local sel_memo sel_single_test_memo;
+
 /* Whether node is actually disabled: its own disabled attribute, an option whose
    optgroup is disabled, or a control inside a disabled fieldset (HTML "disabled"). */
 static int sel_is_disabled(th_node *node, sel_memo *memo) {
@@ -2430,6 +2430,9 @@ static int sel_is_disabled(th_node *node, sel_memo *memo) {
     }
     if (node->atom == TH_TAG_OPTGROUP || node->atom == TH_TAG_FIELDSET) {
         return 0; /* an optgroup/fieldset is disabled only by its own attribute */
+    }
+    if (memo == NULL) {               /* GCOVR_EXCL_BR_LINE: current matcher drivers pass a legend table */
+        memo = &sel_single_test_memo; /* GCOVR_EXCL_LINE: retain a fallback for later drivers */
     }
     return sel_fieldset_disables(node, memo);
 }
@@ -2715,6 +2718,16 @@ static int sel_first_strong_dir(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
+/* Outside a stylesheet only :empty and :dir() observe text. Distinguish blank text from neutral text. */
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (!is_space(text[index])) {
+            return 1 + sel_first_strong_dir(text + index, len - index);
+        }
+    }
+    return 0;
+}
+
 /* Key a node's first strong direction in a sel_memo; no selector object shares either
    address. A memo bit holds two answers, so ltr and "none strong" add the none key, and
    write it before the rtl key every read starts from: a table that stops growing
@@ -2796,7 +2809,6 @@ static int sel_subtree_dir(th_tree *tree, th_node *root, sel_memo *memo) {
    needs no table of its own. Only this per-thread table outlives such a context, so the
    matcher binds it on the first dir=auto read rather than every caller setting up and
    freeing one; binding empties what the previous context left. */
-static _Thread_local sel_memo sel_single_test_memo;
 
 /* The direction a dir=auto element resolves to (HTML "the directionality of an
    element"): an input element resolves from its value attribute, every other element
@@ -3411,12 +3423,17 @@ static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, i
     sel_memo_store(memo, key, node, node->seq, result);
 }
 
+/* Re-created formatting elements keep their shared sequence even after an edit gives each a distinct buffer. */
+static uint32_t sel_value_hash(const th_node *node, const Py_UCS4 *value) {
+    return th_node_values_seq(node) ^ (uint32_t)th_key_mix((uintptr_t)value);
+}
+
 int sel_value_memo_get(const sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int *out) {
-    return sel_memo_lookup(memo, key, value, th_node_values_seq(node), out);
+    return sel_memo_lookup(memo, key, value, sel_value_hash(node, value), out);
 }
 
 void sel_value_memo_put(sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int result) {
-    sel_memo_store(memo, key, value, th_node_values_seq(node), result);
+    sel_memo_store(memo, key, value, sel_value_hash(node, value), result);
 }
 
 void sel_memo_free(sel_memo *memo) {
@@ -5494,6 +5511,7 @@ static void sel_sweep_free(sel_sweep *sweep) {
     PyMem_Free(sweep->marks);
     PyMem_Free(sweep->pool);
     PyMem_Free(sweep->nodes);
+    PyMem_Free(sweep);
 }
 
 /* Reads rel (sel_complex.sweep_at) at every element sibling of parent, and keeps its answer for every one of them as
@@ -5601,9 +5619,14 @@ static int sel_deep_has_sweep(th_node *anchor, const sel_complex *rel, const sel
     if (later < SEL_SIBLING_MEMO_MIN_RUN || sel_deep_get(memo, &rel->scope_reach, anchor->parent, &found)) {
         return -1;
     }
-    sel_sweep sweep = {.ctx = ctx, .memo = memo};
-    found = sel_sweep_run(&sweep, anchor, rel, key);
-    sel_sweep_free(&sweep);
+    sel_sweep *sweep = PyMem_Calloc(1, sizeof(*sweep));
+    if (sweep == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    sweep->ctx = ctx;
+    sweep->memo = memo;
+    found = sel_sweep_run(sweep, anchor, rel, key);
+    sel_sweep_free(sweep);
     if (found < 0) {
         sel_deep_put(memo, &rel->scope_reach, anchor->parent, 1);
     }

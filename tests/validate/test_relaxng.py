@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the tests run a fixed command in a subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import cache, partial
@@ -133,6 +134,47 @@ def test_rng_text_walk_reports_stack_limit(
 
 def wrap(body: str, *, attrs: str = "") -> str:
     return f'<element name="doc" xmlns="{_RELAXNG_NS}" {attrs}>{body}</element>'
+
+
+def test_rng_caps_name_set_height(
+    schema_stack_guard: Callable[[int | str], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(6)
+    assert _interleaved_names(255).is_valid(parse_xml("<r><n254/><z/></r>"))
+    with pytest.raises(ValueError, match="name set exceeds 256 levels"):
+        _interleaved_names(257)
+
+
+def _interleaved_names(count: int) -> RelaxNG:
+    names = "".join(f"<name>n{index}</name>" for index in range(count))
+    return RelaxNG(
+        f'<element name="r" xmlns="{_RELAXNG_NS}"><interleave>'
+        f'<element><choice>{names}</choice><empty/></element><element name="z"><empty/></element>'
+        "</interleave></element>"
+    )
+
+
+def test_rng_interleaves_wide_name_set() -> None:
+    schema = _interleaved_names(10_000)
+    assert schema.is_valid(parse_xml("<r><n9999/><z/></r>"))
+    assert not schema.is_valid(parse_xml("<r><n10000/><z/></r>"))
+
+
+def test_rng_builds_name_chain_on_small_stack(
+    schema_stack_guard: Callable[[int | str], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    def compile_chain() -> RelaxNG:
+        schema_stack_guard(6)
+        return _interleaved_names(20_000)
+
+    previous = threading.stack_size(256 * 1024)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            outcome = executor.submit(compile_chain)
+    finally:
+        threading.stack_size(previous)
+    with pytest.raises(ValueError, match="name set exceeds 256 levels"):
+        outcome.result()
 
 
 def test_interleave_any_order() -> None:
@@ -2791,6 +2833,33 @@ def _attribute_block_grammar(depth: int, tail: int) -> str:
         ref = f'<ref name="d{level - 1}"/>'
         defines.append(f'<define name="d{level}"><group>{ref}{ref}</group></define>')
     return rgrammar(f'<start><element name="r"><ref name="d{depth}"/></element></start>{"".join(defines)}')
+
+
+def test_rng_accepts_shared_choices_within_budget() -> None:
+    assert _shared_choices(13).is_valid(parse_xml("<r/>"))
+
+
+def _shared_choices(depth: int) -> RelaxNG:
+    definitions: Final[str] = "".join(
+        f'<define name="d{i}"><choice><ref name="d{i - 1}"/><ref name="d{i - 1}"/></choice></define>'
+        for i in range(1, depth + 1)
+    )
+    return RelaxNG(
+        grammar(
+            f'<start><element name="r"><optional><ref name="d{depth}"/></optional></element></start>'
+            f'<define name="d0"><text/></define>{definitions}'
+        )
+    )
+
+
+def test_rng_limits_shared_choice_expansion(work_steps: WorkSteps) -> None:
+    schema = _shared_choices(18)
+
+    def reject() -> None:
+        with pytest.raises(ValueError, match="too ambiguous"):
+            schema.is_valid(parse_xml("<r/>"))
+
+    assert 0 < work_steps(reject) < 50_000
 
 
 @pytest.mark.parametrize("width", [pytest.param(400, id="moderate"), pytest.param(1000, id="wide")])
@@ -5730,6 +5799,16 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
 
 
+@pytest.mark.parametrize("guard", [pytest.param(4, id="adopt"), pytest.param(5, id="place")])
+def test_rng_routing_stack_limit(
+    guard: int, schema_stack_guard: Callable[[int | str], None]
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(guard)
+    values = "".join(f"<value>v{index}</value>" for index in range(100))
+    with pytest.raises(RecursionError, match="schema validation needs more C stack"):
+        check(wrap(f"<list><choice>{values}</choice><value>a</value><value>b</value></list>"), "<doc>v5 a b</doc>")
+
+
 @pytest.mark.parametrize(
     ("datatype", "facet", "valid", "invalid"),
     [
@@ -5747,6 +5826,18 @@ def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, inv
     )
     assert check(schema, f"<r>{valid}</r>").valid
     assert not check(schema, f"<r>{invalid}</r>").valid
+
+
+def test_rng_repeated_group_memory(peak_bytes: PeakBytes) -> None:
+    optional: Final[str] = '<optional><element name="a"><data type="string"/></element></optional>'
+    source: Final[str] = wrap(f'<oneOrMore><element name="g">{optional * 80}</element></oneOrMore>')
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import RelaxNG\n"
+        "schema = RelaxNG(sys.argv[1])\n"
+        "document = parse_xml('<doc>' + ('<g>' + '<a/>' * 10 + '</g>') * 40 + '</doc>')\n"
+        "tracemalloc.start()\nassert schema.is_valid(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (source,)) < 3_000_000
 
 
 def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> None:

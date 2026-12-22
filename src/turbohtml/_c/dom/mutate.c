@@ -627,6 +627,12 @@ static Py_ssize_t node_attr_scan(th_tree *tree, th_node *node, uint32_t atom, co
     return -1;
 }
 
+/* Whether the radio group index reads attributes named atom: the group key, the type, the form owner and the state. */
+static int radio_index_reads(uint32_t atom) {
+    return atom == TH_ATTR_CHECKED || atom == TH_ATTR_NAME || atom == TH_ATTR_TYPE || atom == TH_ATTR_FORM ||
+           atom == TH_ATTR_ID;
+}
+
 /* Shared by both writers. */
 static inline uint32_t node_attr_begin(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len) {
     tree->attr_version++;
@@ -635,6 +641,9 @@ static inline uint32_t node_attr_begin(th_tree *tree, th_node *node, const char 
     tree->id_version += atom == TH_ATTR_ID;
     if (tree->slot_cache_valid) {
         tree->slot_cache_valid = (atom != TH_ATTR_SLOT) & ((atom != TH_ATTR_NAME) | (node->atom != TH_TAG_SLOT));
+    }
+    if (tree->radio_index_valid && radio_index_reads(atom)) {
+        tree->radio_index_valid = 0;
     }
     return atom;
 }
@@ -646,16 +655,6 @@ static inline uint32_t node_attr_begin(th_tree *tree, th_node *node, const char 
 static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len,
                                        const Py_UCS4 *value, Py_ssize_t value_len, int has_value, int borrow) {
     uint32_t atom = node_attr_begin(tree, node, name, name_len);
-    Py_UCS4 *owned = borrow ? (Py_UCS4 *)value : NULL;
-    if (has_value && !borrow) {
-        owned = arena_alloc(tree, (value_len ? value_len : 1) * (Py_ssize_t)sizeof(Py_UCS4));
-        if (owned == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
-        }
-        if (value_len > 0) { /* an empty value may arrive as a NULL pointer */
-            memcpy(owned, value, (size_t)value_len * sizeof(Py_UCS4));
-        }
-    }
     Py_ssize_t existing;
     /* a small array is scanned even when an index is left over from when it was large */
     if (node->attr_count >= ATTR_INDEX_MIN) {
@@ -673,10 +672,43 @@ static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char 
     if (tree->xml && is_xml_namespace_decl(name, name_len)) {
         tree->has_xml_ns = 1;
     }
-    if (existing >= 0) {
-        th_mo_attr_changed(tree, node, atom, node->attrs[existing].value, node->attrs[existing].value_len, 1);
-        node->attrs[existing].value = owned;
-        node->attrs[existing].value_len = has_value ? value_len : 0;
+    th_node_attr *slot = existing >= 0 ? &node->attrs[existing] : NULL;
+    Py_UCS4 *owned = borrow ? (Py_UCS4 *)value : NULL;
+    uint8_t shift = 0;
+    if (has_value && !borrow) {
+        size_t slots = value_len ? (size_t)value_len : 1;
+        if (slot != NULL && !node->attr_values_shared) {
+            shift = slot->value_capacity_shift;
+            if (shift && slots <= ((size_t)1 << shift)) {
+                owned = slot->value;
+            } else {
+                shift = 2;
+                while (((size_t)1 << shift) < slots) {
+                    shift++;
+                }
+                slots = (size_t)1 << shift;
+            }
+        }
+        if (owned == NULL) {
+            if (slots > PY_SSIZE_T_MAX / sizeof(Py_UCS4)) { /* GCOVR_EXCL_BR_LINE: allocation-size overflow */
+                return -1;                                  /* GCOVR_EXCL_LINE: allocation-size overflow */
+            }
+            owned = arena_alloc(tree, (Py_ssize_t)(slots * sizeof(Py_UCS4)));
+            if (owned == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;       /* GCOVR_EXCL_LINE: allocation failure */
+            }
+        }
+    }
+    if (slot != NULL) {
+        th_mo_attr_changed(tree, node, atom, slot->value, slot->value_len, 1);
+    }
+    if (!borrow && has_value && value_len > 0) {
+        memmove(owned, value, (size_t)value_len * sizeof(Py_UCS4));
+    }
+    if (slot != NULL) {
+        slot->value = owned;
+        slot->value_len = has_value ? value_len : 0;
+        slot->value_capacity_shift = shift;
         return 0;
     }
     th_mo_attr_changed(tree, node, atom, NULL, 0, 0);
@@ -689,6 +721,7 @@ static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char 
         }
     }
     node->attrs[node->attr_count].name_atom = atom;
+    node->attrs[node->attr_count].value_capacity_shift = 0;
     node->attrs[node->attr_count].value = owned;
     node->attrs[node->attr_count].value_len = has_value ? value_len : 0;
     if (indexed) {
@@ -734,6 +767,7 @@ TH_NOINLINE int th_node_attr_adopt(th_tree *tree, th_node *node, const char *nam
         }
     }
     node->attrs[node->attr_count].name_atom = atom;
+    node->attrs[node->attr_count].value_capacity_shift = 0;
     node->attrs[node->attr_count].value = owned;
     node->attrs[node->attr_count].value_len = value_len;
     node->attr_count++;
@@ -970,6 +1004,9 @@ static void node_attr_drop(th_tree *tree, th_node *node, Py_ssize_t index) {
         const uint32_t atom = node->attrs[index].name_atom;
         tree->slot_cache_valid = (atom != TH_ATTR_SLOT) & ((atom != TH_ATTR_NAME) | (node->atom != TH_TAG_SLOT));
     }
+    if (tree->radio_index_valid && radio_index_reads(node->attrs[index].name_atom)) {
+        tree->radio_index_valid = 0;
+    }
     if (node->attr_capacity_shift & TH_ATTR_INDEXED) {
         node_attr_drop_indexed(tree, node, index);
     } else {
@@ -994,6 +1031,7 @@ int th_node_attr_del(th_tree *tree, th_node *node, const char *name, Py_ssize_t 
 void th_node_attrs_clear(th_tree *tree, th_node *node) {
     tree->attr_version++;
     tree->id_version++;
+    tree->radio_index_valid = 0;
     node->attr_count = 0;
 }
 
@@ -1089,16 +1127,11 @@ static int is_inclusive_ancestor_of(const th_node *ancestor, const th_node *node
 }
 #endif
 
-/* Whether removed is an inclusive ancestor of node but not of root, the removals the steps below act on. node sits
-   inside root (the steps below keep it there, and th_tree_verify counts an iterator that breaks this), so the climb
-   from it always meets root, and ends there rather than at the top of the tree: reaching root first means removed is
-   root, above it, or off node's path. Each step up also advances a pre-order walk of removed's descendants, and the
-   climb ends when they run out: a node still below removed after that many steps would need it to hold more descendants
-   than it has. The test so costs no more than the nodes the removal unlinks, however deep the document nests root or
-   node (the XML parser sets no nesting limit). */
-static int removal_holds_pointer(const th_node_iterator *iterator, th_node *removed, const th_node *node) {
+/* Each step up from the boundary advances a pre-order walk below removed. Running out of descendants rules
+   out ancestry. An iterator stops at its root, while a Range may follow the path to the top. */
+int th_removal_holds_pointer(const th_node *root, th_node *removed, const th_node *node) {
     th_node *descendant = removed->first_child;
-    for (const th_node *walk = node; walk != iterator->root; walk = walk->parent) {
+    for (const th_node *walk = node; walk != root; walk = walk->parent) {
         TH_WORK_STEP();
         if (walk == removed) {
             return 1;
@@ -1115,7 +1148,7 @@ static int removal_holds_pointer(const th_node_iterator *iterator, th_node *remo
    subtree moves to the first node after that subtree within root when it pointed before its node, else (or when no
    such node exists) to the node just before the subtree, pointing after it. */
 static void adjust_node_pointer(const th_node_iterator *iterator, th_node *removed, th_node **node, int *before) {
-    if (!removal_holds_pointer(iterator, removed, *node)) {
+    if (!th_removal_holds_pointer(iterator->root, removed, *node)) {
         return;
     }
     if (*before) {
@@ -1928,7 +1961,7 @@ static void copied_value_record(th_copy_memo *memo, const Py_UCS4 *from, Py_ssiz
    (node_clone), so a buffer per value of every copied element costs value length x clones for an input of value
    length + clones. The copies keep shared what their sources share: in the same tree the copy points at the source's
    value as a clone does, in another tree each value of an element that shares its values is copied once per memo
-   and source. A value is never written in place, so sharing is as safe in the copy as in the source. */
+   and source. A setter replaces shared buffers on either side of the copy. */
 static Py_UCS4 *copy_attr_value(th_tree *dest, const th_tree *src, const th_node *src_node, const th_node_attr *from,
                                 th_copy_memo *memo) {
     if (dest == src) {
@@ -2236,6 +2269,35 @@ static void normalize_live_run(th_tree *tree, th_node *first) {
         th_live_merged(tree, end, first, merged_len);
         merged_len += end->text_len;
     }
+}
+
+/* Copying a growing suffix into a fresh buffer on every right-to-left drop would take quadratic space, so first only
+   takes a next sibling at most twice its length. A merged code point then sits in a node at least half again as long,
+   which keeps the total copy at O(n log n) and a run that only ever grows on the left at O(log n) nodes. */
+int th_node_merge_next_text(th_tree *tree, th_node *first) {
+    if (first == NULL || first->type != TH_NODE_TEXT) {
+        return 0;
+    }
+    for (th_node *next = first->next_sibling;
+         next != NULL && next->type == TH_NODE_TEXT && next->text_len - first->text_len <= first->text_len;
+         next = first->next_sibling) {
+        Py_ssize_t length = first->text_len + next->text_len;
+        /* GCOVR_EXCL_BR_START: allocation failure */
+        if (need_text(tree, first) == NULL || need_text(tree, next) == NULL) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        Py_UCS4 *merged = text_room(tree, first, length, first->text_len);
+        if (merged == NULL) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        memcpy(merged + first->text_len, next->text, (size_t)next->text_len * sizeof(Py_UCS4));
+        th_live_merged(tree, next, first, first->text_len);
+        first->text_len = length;
+        first->script_text_closes = 0;
+        th_node_remove_observed(tree, next);
+    }
+    return 0;
 }
 
 static int normalize_children(th_tree *tree, th_node *root, int iterators) {

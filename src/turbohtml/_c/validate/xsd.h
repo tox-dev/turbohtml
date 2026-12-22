@@ -50,7 +50,7 @@ static int xsd_is_particle(const th_schema *schema, th_node *node, const char *c
 }
 
 static const char *const XSD_MODEL_GROUPS[] = {"sequence", "choice", "all"};
-static const char *const XSD_PARTICLES[] = {"element", "sequence", "choice", "all", "group"};
+static const char *const XSD_PARTICLES[] = {"element", "sequence", "choice", "all", "group", "any"};
 
 /* Validation reads every property of a declaration (ref, name, type, use, minOccurs, ...) from the attributes of a
    schema element, again for each instance element that meets the declaration. A schema element may carry any number
@@ -1893,6 +1893,7 @@ static int xsd_link_facets(th_schema *schema) {
         if (xsd_fold_facets(&schema->mem, entry, facets, &fold) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
             return -1;                                                 /* GCOVR_EXCL_LINE */
         }
+        facet_parse_ranges(facets);
         if (fold.enums.count == 1) {
             facets->enums = fold.enums.items[0]->enums;
             facets->enum_count = fold.enums.items[0]->enum_count;
@@ -3489,10 +3490,10 @@ static int xsd_scope_expansion(th_schema *schema, th_node *scope, int *const *me
             int ref_kind = -1;
             const char *ref_attr = "ref";
             if (!top->particles && !top->attributes) {
-                if (!xsd_is_particle(schema, child, XSD_PARTICLES, 5)) {
+                if (!xsd_is_particle(schema, child, XSD_PARTICLES, 6)) {
                     continue;
                 }
-                if (is_schema_el(schema, child, XSD_NS, "element")) {
+                if (is_schema_el(schema, child, XSD_NS, "element") || is_schema_el(schema, child, XSD_NS, "any")) {
                     top->total += top->own;
                     continue;
                 }
@@ -3503,7 +3504,8 @@ static int xsd_scope_expansion(th_schema *schema, th_node *scope, int *const *me
                     push = child;
                     push_scope = 0;
                 }
-            } else if (top->attributes && is_schema_el(schema, child, XSD_NS, "attribute")) {
+            } else if (top->attributes && (is_schema_el(schema, child, XSD_NS, "attribute") ||
+                                           is_schema_el(schema, child, XSD_NS, "anyAttribute"))) {
                 top->total += top->own;
                 continue;
             } else if (top->attributes && is_schema_el(schema, child, XSD_NS, "attributeGroup")) {
@@ -3695,14 +3697,29 @@ static int xsd_measure_root(th_schema *schema, const xfacet_entry *start, xsd_re
             }
             reached = measured;
         }
-        top->trials += reached->trials;
-        if (top->trials > TH_XSD_MAX_UNION_TRIALS) {
-            PyErr_Format(PyExc_ValueError,
-                         "simple type tries a value against more than %d union member types; flatten the schema or "
-                         "name each member type fewer times",
-                         TH_XSD_MAX_UNION_TRIALS);
+        Py_ssize_t checks = 0;
+        if (type != NULL) {
+            checks = (type->facets.enum_count + 19) / 20 + type->facets.pattern_count;
+            for (Py_ssize_t i = 0; i < type->levels.enum_count; i++) {
+                checks += (type->levels.enums[i]->enum_count + 19) / 20;
+            }
+            for (Py_ssize_t i = 0; i < type->levels.pattern_count; i++) {
+                checks += type->levels.patterns[i]->pattern_count;
+            }
+        }
+        if (child != NULL) {
+            checks += reached->trials + (child->member_count == 1);
+        }
+        checks = Py_MAX(checks, 1);
+        if (checks > TH_XSD_MAX_UNION_TRIALS - top->trials) {
+            PyErr_Format(
+                PyExc_ValueError,
+                "simple type tries a value against more than %d list or union member checks; flatten the schema or "
+                "name each member type fewer times",
+                TH_XSD_MAX_UNION_TRIALS);
             return -1;
         }
+        top->trials += (int)checks;
         if (reached->depth > top->deepest) {
             top->deepest = reached->depth;
         }
@@ -3723,7 +3740,17 @@ static int xsd_check_varieties(th_schema *schema) {
     }
     memset(memo, 0, bytes);
     for (size_t index = 0; index < schema->facet_count; index++) {
-        const xfacet_entry *root = schema->facet_entries[index].root;
+        const xfacet_entry *entry = &schema->facet_entries[index];
+        const xfacet_entry *root = entry->root;
+        /* A list or union can accept text that the inherited atomic range comparator cannot read. It may still
+           restrict xs:anySimpleType content, or xs:anyType and mixed content, which read as xs:string here. */
+        const int content = entry->base != NULL ? entry->base->facets.base_id : entry->base_id;
+        if (root != NULL && entry->inner != NULL && entry->base_id >= 0 &&
+            (entry->base == NULL || entry->base->root == NULL) && content != DT_STRING &&
+            content != DT_ANY_SIMPLE_TYPE) {
+            PyErr_SetString(PyExc_ValueError, "inline list or union cannot restrict atomic simple content");
+            return -1;
+        }
         if (root != NULL && memo[root - schema->facet_entries].trials == 0 &&
             xsd_measure_root(schema, root, memo, stack) < 0) {
             return -1;

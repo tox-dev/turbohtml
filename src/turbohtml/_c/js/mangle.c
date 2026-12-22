@@ -742,6 +742,8 @@ static void walk_function(M *mangler, int32_t idx, int32_t parent) {
     undo_to(mangler, mark);
 }
 
+static int inert_init(const jm_program *prog, int32_t idx, int height);
+
 /* Walk node idx in scope. bind selects how an identifier is counted: 0 a read reference, 1 a
    declaration target (already declared, only resolved here), 2 an assignment/update/for-in write
    target. The read/write split lets the inline and dead-binding passes tell a value's reads from its
@@ -925,7 +927,8 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
         }
         walk(mangler, node->d, scope, 0);
         return;
-    case JN_VAR:
+    case JN_VAR: {
+        int opens = idx == mangler->prog->scopes[scope].first_stmt;
         for (int32_t declarator = node->a, previous = -1; declarator >= 0;
              previous = declarator, declarator = mangler->prog->nodes[declarator].next) {
             /* a destructuring declaration assigns each name it binds, as an assignment target does; without the write
@@ -943,9 +946,14 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
                     mangler->prog->syms[target].decl_node = idx;
                     mangler->prog->syms[target].declr_node = declarator;
                     mangler->prog->syms[target].declr_prev = previous;
+                    mangler->prog->syms[target].opens_function = (uint8_t)opens;
                     /* Preserve traversal order when compression moves expression nodes. */
                     mangler->prog->syms[target].read_before_init = mangler->prog->syms[target].refs != 0;
                 }
+            }
+            /* A previous initializer could call a closure before the next binding is initialized. */
+            if (opens && mangler->prog->nodes[declarator].next >= 0) {
+                opens = inert_init(mangler->prog, mangler->prog->nodes[declarator].b, 8);
             }
         }
         if (mangler->catch_depth > 0 && node->decl == 0) {
@@ -954,6 +962,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             }
         }
         return;
+    }
     case JN_MEMBER_EXPR:
         walk(mangler, node->a, scope, 0);
         if (node->flags & JN_F_COMPUTED) {
@@ -1211,9 +1220,7 @@ static void order_by_uses(const jm_program *prog, int32_t *members, int32_t coun
    A binding takes the lowest slot no other binding of its scope holds and no binding read or written inside its scope
    but declared further out holds: that outer binding's name would be captured there. Any other outer binding is
    shadowed harmlessly, so a nested function reuses the names of the outer bindings it never names, as terser does,
-   and a scope's most-used bindings come first so they gather in the low slots. The scopes between a reference and its
-   binding are collected per binding, a scope once each, by walking up from every crossing reference until a scope
-   already marked for it. A parent scope is created before its children, so index order visits it first. */
+   and a scope's most-used bindings come first so they gather in the low slots. */
 static void assign_slots(M *mangler, int32_t global) {
     jm_program *prog = mangler->prog;
     if (prog->scope_count < 2) {
@@ -1222,68 +1229,40 @@ static void assign_slots(M *mangler, int32_t global) {
     int32_t scopes = prog->scope_count;
     int32_t pairs = mangler->crossing_count / 2;
     size_t syms = (size_t)prog->sym_count + 1;
-    /* one zeroed block holds starts, taken, members and the sort's scratch, order, marked and heads */
-    int32_t *block = jm_calloc(syms * 4 + (size_t)pairs + 1 + (size_t)scopes * 2, sizeof(int32_t));
-    int32_t links_cap = pairs; /* every crossing marks one scope at least, and a deep one more */
-    int32_t *links = pairs > 0 ? jm_malloc((size_t)links_cap * 2 * sizeof(int32_t)) : NULL; /* (binding, next) */
-    if (block == NULL || (pairs > 0 && links == NULL)) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-        mangler->failed = 1;                             /* GCOVR_EXCL_LINE */
-        goto done;                                       /* GCOVR_EXCL_LINE */
+    int32_t *block = jm_calloc(syms * 4 + (size_t)pairs + (size_t)scopes * 2, sizeof(int32_t));
+    if (block == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation failure */
+        mangler->failed = 1; /* GCOVR_EXCL_LINE */
+        return;              /* GCOVR_EXCL_LINE */
     }
-    int32_t *starts = block;
-    int32_t *taken = starts + syms;
+    int32_t *counts = block;
+    int32_t *taken = counts + syms;
     int32_t *members = taken + syms; /* then the sort's scratch */
     int32_t *order = members + syms * 2;
-    int32_t *marked = order + pairs + 1;
-    int32_t *heads = marked + scopes;
-    for (int32_t scope = 0; scope < scopes; scope++) {
-        marked[scope] = -1;
-        heads[scope] = -1;
-    }
-    int32_t entries = 0;
+    int32_t *sizes = order + pairs;
+    int32_t *starts = sizes + scopes;
+    /* A parent precedes its children. Size each subtree from the leaves up, then carve each child's range
+       out of its parent's. Each reference occupies one entry however many scopes it crosses. */
     for (int32_t at = 0; at < pairs * 2; at += 2) {
-        starts[mangler->crossings[at] + 1]++;
+        sizes[mangler->crossings[at + 1]]++;
     }
-    for (int32_t sym = 0; pairs > 0 && sym < prog->sym_count; sym++) {
-        starts[sym + 1] += starts[sym];
+    for (int32_t scope = scopes - 1; scope > global; scope--) {
+        sizes[prog->scopes[scope].parent] += sizes[scope];
+    }
+    starts[global] = pairs;
+    for (int32_t scope = global + 1; scope < scopes; scope++) {
+        int32_t parent = prog->scopes[scope].parent;
+        starts[scope] = starts[parent];
+        starts[parent] -= sizes[scope];
     }
     for (int32_t at = 0; at < pairs * 2; at += 2) {
-        order[starts[mangler->crossings[at]]++] = mangler->crossings[at + 1];
+        TH_WORK_STEP();
+        order[--starts[mangler->crossings[at + 1]]] = mangler->crossings[at];
     }
-    for (int32_t sym = 0, first = 0; pairs > 0 && sym < prog->sym_count; sym++) {
-        int32_t last = starts[sym]; /* the fill above advanced each start to the next binding's */
-        int32_t home = prog->syms[sym].scope;
-        for (int32_t index = first; index < last && renamable(&prog->syms[sym]) && home != global; index++) {
-            for (int32_t scope = order[index]; scope != home && marked[scope] != sym;
-                 scope = prog->scopes[scope].parent) {
-                if (entries == links_cap) {
-                    size_t cap;
-                    size_t bytes;
-                    int grew =
-                        th_grow_cap((size_t)entries + 1, (size_t)links_cap, 256, 2 * sizeof(int32_t), &cap, &bytes);
-                    int32_t *grown =
-                        grew && cap <= INT32_MAX ? jm_realloc(links, bytes) : NULL; /* GCOVR_EXCL_BR_LINE */
-                    if (grown == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation-failure path or a billion entries */
-                        mangler->failed = 1; /* GCOVR_EXCL_LINE */
-                        goto done;           /* GCOVR_EXCL_LINE */
-                    }
-                    links = grown;
-                    links_cap = (int32_t)cap;
-                }
-                marked[scope] = sym;
-                links[(size_t)entries * 2] = sym;
-                links[(size_t)entries * 2 + 1] = heads[scope];
-                heads[scope] = entries++;
-            }
-        }
-        first = last;
-    }
-    for (int32_t scope = 0; scope < scopes; scope++) {
+    for (int32_t scope = global + 1; scope < scopes; scope++) {
         int32_t stamp = scope + 1;
         int32_t count = 0;
         int32_t *listed = members + syms; /* the chain runs latest first, so the list fills down to index order */
-        for (int32_t sym = prog->scopes[scope].first_sym; scope != global && sym >= 0;
-             sym = prog->syms[sym].scope_next) {
+        for (int32_t sym = prog->scopes[scope].first_sym; sym >= 0; sym = prog->syms[sym].scope_next) {
             if (renamable(&prog->syms[sym])) {
                 *--listed = sym;
                 count++;
@@ -1292,10 +1271,14 @@ static void assign_slots(M *mangler, int32_t global) {
         if (count == 0) {
             continue;
         }
-        for (int32_t entry = heads[scope]; entry >= 0; entry = links[(size_t)entry * 2 + 1]) {
-            taken[prog->syms[links[(size_t)entry * 2]].slot] = stamp;
+        for (int32_t entry = starts[scope]; entry < starts[scope] + sizes[scope]; entry++) {
+            TH_WORK_STEP();
+            const jm_sym *binding = &prog->syms[order[entry]];
+            if (binding->scope < scope && binding->scope != global && renamable(binding)) {
+                taken[binding->slot] = stamp;
+            }
         }
-        order_by_uses(prog, listed, count, starts, members + syms);
+        order_by_uses(prog, listed, count, counts, members + syms);
         int32_t slot = 0;
         for (int32_t index = 0; index < count; index++) {
             while (taken[slot] == stamp) {
@@ -1308,9 +1291,7 @@ static void assign_slots(M *mangler, int32_t global) {
             mangler->slot_count = slot + 1;
         }
     }
-done:
     jm_free(block);
-    jm_free(links);
 }
 
 /* A slot paired with the total number of references the bindings sharing it make, so
@@ -1857,6 +1838,20 @@ static int inline_into_next(jm_program *prog, int32_t stmt, int *open) {
         }
     }
     int32_t list_scope = prog->syms[prog->nodes[prog->nodes[scan.first].a].sym].ref_scope;
+    /* An adjacent alias has no intervening evaluation. Move the chain in one pass so the next statement is
+       collapsed once, even when its first read names the last alias. */
+    for (;;) {
+        int32_t init = prog->nodes[scan.first].b;
+        if (prog->nodes[init].kind != JN_IDENT || prog->nodes[init].sym < 0) {
+            break;
+        }
+        const jm_sym *alias = &prog->syms[prog->nodes[init].sym];
+        if (alias->decl_node != stmt || alias->ref_node != init || prog->nodes[alias->declr_node].next != scan.first ||
+            !inline_candidate(prog, alias->declr_node)) {
+            break;
+        }
+        scan.first = alias->declr_node;
+    }
     for (int32_t declr = scan.first; declr >= 0; declr = prog->nodes[declr].next) {
         jm_sym *sym = &prog->syms[prog->nodes[prog->nodes[declr].a].sym];
         int32_t init = prog->nodes[declr].b;
@@ -2080,6 +2075,7 @@ static void collapse_walk(jm_program *prog, int32_t idx, int *changed) {
     if (idx < 0) {
         return;
     }
+    TH_WORK_STEP();
     jm_node *node = &prog->nodes[idx];
     switch (node->kind) {
     case JN_IDENT:
@@ -2303,6 +2299,7 @@ static int expand_shorthand_ref(jm_program *prog, int32_t sym) {
    array, an object with plain keys or a template without substitutions built of such values. height levels bound the
    descent. */
 static int inert_init(const jm_program *prog, int32_t idx, int height) {
+    TH_WORK_STEP();
     if (idx < 0) {
         return 1;
     }
@@ -2352,20 +2349,6 @@ static int inert_init(const jm_program *prog, int32_t idx, int height) {
     }
 }
 
-/* Whether nothing before the declarator declr runs code of the program, when its statement opens its function's
-   body: only the initializers of the declarators left of it run, so no closure that reads it can be called first. */
-static int opens_function(const jm_program *prog, int32_t sym, int32_t stmt, int32_t declr) {
-    if (stmt != prog->scopes[prog->syms[sym].scope].first_stmt) {
-        return 0;
-    }
-    for (int32_t before = prog->nodes[stmt].a; before != declr; before = prog->nodes[before].next) {
-        if (!inert_init(prog, prog->nodes[before].b, 8)) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 /* Whether the binding's declaration dominates its one read with a value that survives the move:
    a value let/const must have no read before initialization. Cross-scope reads require the first
    initializer in the function, before a caller could run. A regex may ride only into the very next
@@ -2377,7 +2360,7 @@ static int read_sees_initialized(jm_program *prog, int32_t sym, int32_t stmt, in
     TH_WORK_STEP();
     if (prog->syms[sym].decl >= 1 && is_value_literal(prog, init)) {
         return prog->syms[sym].min_ref >= declr &&
-               (prog->syms[sym].ref_scope == prog->syms[sym].scope || opens_function(prog, sym, stmt, declr));
+               (prog->syms[sym].ref_scope == prog->syms[sym].scope || prog->syms[sym].opens_function);
     }
     if (prog->nodes[init].kind == JN_REGEX && prog->syms[sym].ref_scope == prog->syms[sym].scope &&
         prog->nodes[stmt].next >= 0 && single_shot_stmt(prog, prog->nodes[stmt].next) &&
@@ -2386,7 +2369,7 @@ static int read_sees_initialized(jm_program *prog, int32_t sym, int32_t stmt, in
     }
     if (prog->syms[sym].decl != 0 || !is_value_literal(prog, init) ||
         stmt != prog->scopes[prog->syms[sym].scope].first_stmt ||
-        (prog->syms[sym].ref_scope != prog->syms[sym].scope && !opens_function(prog, sym, stmt, declr))) {
+        (prog->syms[sym].ref_scope != prog->syms[sym].scope && !prog->syms[sym].opens_function)) {
         return 0;
     }
     return !prog->syms[sym].read_before_init;
@@ -2575,7 +2558,7 @@ static int propagate_value_literals(jm_program *prog, int32_t global) {
         }
         if (prog->syms[sym].min_ref < declr ||
             (prog->syms[sym].decl == 0 && stmt != prog->scopes[prog->syms[sym].scope].first_stmt) ||
-            (prog->syms[sym].ref_scope != prog->syms[sym].scope && !opens_function(prog, sym, stmt, declr))) {
+            (prog->syms[sym].ref_scope != prog->syms[sym].scope && !prog->syms[sym].opens_function)) {
             continue;
         }
         if (plans == NULL) {

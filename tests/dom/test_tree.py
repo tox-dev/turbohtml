@@ -4,6 +4,8 @@ import copy
 import hashlib
 import itertools
 import string
+import subprocess  # ruff:ignore[suspicious-subprocess-import]  # fixed argv, generated child script
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -2876,3 +2878,32 @@ def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> No
     assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
         '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
     )
+
+
+@pytest.mark.parametrize(
+    ("method", "html"),
+    [
+        pytest.param("rdfa", "<div typeof=a property=b>" * 401, id="rdfa"),
+        pytest.param("microdata", f"<div itemscope>{'<div itemscope itemprop=b>' * 400}", id="microdata"),
+    ],
+)
+def test_nested_records_on_small_stack(method: str, html: str) -> None:
+    # a fresh process, because glibc may hand a new thread a cached stack larger than the one asked for
+    script = f"""
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from turbohtml import parse
+
+document = parse({html!r})
+threading.stack_size(128 * 1024)
+with ThreadPoolExecutor(max_workers=1) as pool:
+    try:
+        pool.submit(document.{method}).result()
+    except RecursionError as error:
+        print(error)
+"""
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv, generated child script
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    expected = f"{method}() nests items deeper than this thread's C stack holds"
+    assert (result.returncode, result.stdout.strip()) == (0, expected), result.stderr

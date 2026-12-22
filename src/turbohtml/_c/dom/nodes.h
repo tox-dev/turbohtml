@@ -97,6 +97,7 @@ typedef struct {
        Built on the first whole-tree query and reused until a structural mutation
        drops it. Read and written only under the handle's critical section. */
     th_node **index_nodes;
+    struct radio_index *radios;
     Py_ssize_t *index_offsets; /* th_tag_count + 2 entries; NULL until built */
     path_id_map *path_ids;     /* css_path id-occurrence map; NULL until first css_path */
     void *path_positions;
@@ -917,6 +918,7 @@ void handle_clear_caches(HandleObject *handle);
    that involves no <style> element. */
 void handle_clear_css_cache(HandleObject *handle);
 void handle_clear_css_edit(HandleObject *handle, const th_node *parent, th_node *const *nodes, Py_ssize_t count);
+void handle_css_data_edit(HandleObject *handle, th_node *node, const Py_UCS4 *text, Py_ssize_t len);
 
 /* Drop a handle's cached selector index and id map after a structural mutation. Lives in
    element.c beside the mutation bindings; query/methods.c calls it from prune/remove/strip. The edit form is for a
@@ -933,6 +935,7 @@ static inline void handle_drop_slots(HandleObject *handle) {
     }
 }
 void path_positions_free(void *positions);
+void handle_drop_radios(HandleObject *handle);
 
 /* Encode an attribute-name str into a freshly allocated (PyMem_Free) UTF-8 buffer for a
    lookup on tree, folding case for HTML but not XML, or NULL with an exception set.

@@ -722,15 +722,6 @@ static Py_ssize_t live_index(HandleObject *handle, th_node *child) {
     return cursor_index(handle->live_cursors, &handle->live_cursor_next, child, 0);
 }
 
-static int is_inclusive_descendant(const th_node *node, const th_node *ancestor) {
-    for (const th_node *walk = node; walk != NULL; walk = walk->parent) {
-        if (walk == ancestor) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 /* The replace-data rule for one boundary: a point inside the replaced run snaps to its start, a point after it shifts
    by the change in length. */
 static Py_ssize_t replaced_offset(Py_ssize_t position, Py_ssize_t offset, Py_ssize_t count, Py_ssize_t data_len) {
@@ -746,7 +737,7 @@ static Py_ssize_t replaced_offset(Py_ssize_t position, Py_ssize_t offset, Py_ssi
 /* The index of child is looked up only once a boundary needs it, so an edit no Range points into costs nothing. */
 static void removal_point(HandleObject *handle, th_node **container, Py_ssize_t *offset, th_node *child,
                           Py_ssize_t *index) {
-    if (is_inclusive_descendant(*container, child)) {
+    if (th_removal_holds_pointer(NULL, child, *container)) {
         if (*index < 0) {
             *index = live_index(handle, child);
         }
