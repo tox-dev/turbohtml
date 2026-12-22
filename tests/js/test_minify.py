@@ -566,6 +566,7 @@ except ValueError as error:
         pytest.param(f"a{'.b' * 998}=1", id="assignment"),
         pytest.param(f"a{'.b' * 998},1", id="sequence"),
         pytest.param(f"new a{'.b' * 998}()", id="constructor"),
+        pytest.param(f"a{'.b' * 998}++", id="update"),
     ],
 )
 def test_minify_js_counts_wrappers_after_deep_operands(source: str) -> None:

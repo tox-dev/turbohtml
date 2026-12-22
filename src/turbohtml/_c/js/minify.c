@@ -12,6 +12,8 @@
 #include "js/minify.h"
 #include "core/stack.h"
 
+#include <stdio.h>
+
 Py_UCS4 *th_js_minify(const Py_UCS4 *src, Py_ssize_t len, int fold, int mangle, int module, Py_ssize_t *out_len,
                       char *errbuf, size_t errlen) {
     jm_program *prog = jm_parse(src, len, module, errbuf, errlen);
