@@ -472,7 +472,7 @@ static Py_ssize_t *facade_member_depths(PyObject *module, PyObject *nodes) {
     th_node_map members = {0};
     th_node_map above = {0};
     int failed = depths == NULL;
-    for (Py_ssize_t index = 0; !failed && index < count; index++) {
+    for (Py_ssize_t index = 0; !failed && index < count; index++) { /* GCOVR_EXCL_BR_LINE: failed only on allocation */
         th_node *member = facade_node(module, PyList_GET_ITEM(nodes, index));
         if (member == NULL) {            /* GCOVR_EXCL_BR_LINE: the set holds the elements _query_unique checked */
             PyMem_Free(depths);          /* GCOVR_EXCL_LINE */
@@ -481,7 +481,7 @@ static Py_ssize_t *facade_member_depths(PyObject *module, PyObject *nodes) {
         }
         failed = th_node_map_insert(&members, member, 1) < 0;
     }
-    for (Py_ssize_t index = 0; !failed && index < count; index++) {
+    for (Py_ssize_t index = 0; !failed && index < count; index++) { /* GCOVR_EXCL_BR_LINE: failed only on allocation */
         PyObject *element = PyList_GET_ITEM(nodes, index);
         Py_BEGIN_CRITICAL_SECTION(((NodeObject *)element)->handle);
         th_node *member = ((NodeObject *)element)->node;
