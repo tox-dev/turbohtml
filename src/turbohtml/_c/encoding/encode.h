@@ -104,17 +104,8 @@ static void reverse_fill(const th_encoding_entry *entry, Py_UCS4 plane, uint32_t
     }
 }
 
-/* The reverse map for entry's index at plane, built on first use and kept in the process for the rest of its life, so
-   the map and the bytes it points at outlive the call; NULL with an exception set on allocation failure. Keyed by the
-   decoder kind and the single-byte row, so labels that share an index (GBK and GB18030) share a map. */
-static const uint32_t *reverse_table(const th_encoding_entry *entry, Py_UCS4 plane) {
-    static PyObject *tables = NULL;
-    if (tables == NULL) {
-        tables = PyDict_New();
-        if (tables == NULL) { /* GCOVR_EXCL_LINE: dict allocation cannot be forced from a test */
-            return NULL;      /* GCOVR_EXCL_LINE */
-        }
-    }
+/* Each interpreter owns the tables allocated from its Python heap. Labels sharing a decoder index share a table. */
+static const uint32_t *reverse_table(PyObject *tables, const th_encoding_entry *entry, Py_UCS4 plane) {
     PyObject *key = PyLong_FromLong(((long)entry->kind << 8 | entry->single) << 5 | (long)plane);
     if (key == NULL) { /* GCOVR_EXCL_LINE: integer allocation cannot be forced from a test */
         return NULL;   /* GCOVR_EXCL_LINE */
@@ -191,14 +182,14 @@ static uint32_t stateless_packed(const th_encoding_entry *entry, const uint32_t 
 }
 
 /* Encode text with an encoding whose sequences never change state: one lookup per code point, four bytes at most. */
-static PyObject *encode_stateless(const th_encoding_entry *entry, PyObject *text, const char *encoding,
-                                  const char *label) {
-    const uint32_t *bmp = reverse_table(entry, 0);
+static PyObject *encode_stateless(PyObject *tables, const th_encoding_entry *entry, PyObject *text,
+                                  const char *encoding, const char *label) {
+    const uint32_t *bmp = reverse_table(tables, entry, 0);
     /* GCOVR_EXCL_START: the table allocations fail only on memory exhaustion */
     if (bmp == NULL) {
         return NULL;
     }
-    const uint32_t *astral = entry->kind == TH_DEC_BIG5 ? reverse_table(entry, 2) : NULL;
+    const uint32_t *astral = entry->kind == TH_DEC_BIG5 ? reverse_table(tables, entry, 2) : NULL;
     if (entry->kind == TH_DEC_BIG5 && astral == NULL) {
         return NULL;
     }
@@ -227,13 +218,11 @@ static PyObject *encode_stateless(const th_encoding_entry *entry, PyObject *text
     return encoded;
 }
 
-/* ISO-2022-JP switches between ASCII, Roman (U+00A5 and U+203E) and JIS X 0208, each switch an escape that the decoder
-   reads before the character after it, so an escape never stands alone. U+000E, U+000F and U+001B are refused: the
-   decoder reads them as the shift codes and escapes the text was not meant to carry. Only a declaring document reaches
-   here, and its markup ends with a closing tag, so no switch is left open at the end. */
-static PyObject *encode_iso2022_jp(const th_encoding_entry *entry, PyObject *text, const char *encoding,
-                                   const char *label) {
-    const uint32_t *jis = reverse_table(entry, 0);
+/* U+000E, U+000F and U+001B are shift codes and escapes in ISO-2022-JP. Minification can omit the final end tag,
+   so the encoder must switch back to ASCII even when the last character is Roman or JIS X 0208. */
+static PyObject *encode_iso2022_jp(PyObject *tables, const th_encoding_entry *entry, PyObject *text,
+                                   const char *encoding, const char *label) {
+    const uint32_t *jis = reverse_table(tables, entry, 0);
     if (jis == NULL) { /* GCOVR_EXCL_LINE: the table allocation fails only on memory exhaustion */
         return NULL;   /* GCOVR_EXCL_LINE */
     }
@@ -276,6 +265,9 @@ static PyObject *encode_iso2022_jp(const th_encoding_entry *entry, PyObject *tex
             buffer[used++] = (unsigned char)packed;
         }
     }
+    if (mode != ASCII_MODE) {
+        used += iso_escape(buffer + used, '(', 'B');
+    }
     PyObject *encoded = PyBytes_FromStringAndSize((const char *)buffer, used);
     PyMem_Free(buffer);
     return encoded;
@@ -284,12 +276,12 @@ static PyObject *encode_iso2022_jp(const th_encoding_entry *entry, PyObject *tex
 /* Encode text for a meta_charset declaration of label: the bytes the label's WHATWG encoder writes, so they read back
    as text under the label. encoding is the codec the caller asked for and is named in the error, as is a code point
    the label has no byte for, with its position. */
-PyObject *declared_encode(const char *label, PyObject *text, const char *encoding) {
+PyObject *declared_encode(PyObject *tables, const char *label, PyObject *text, const char *encoding) {
     const th_encoding_entry *entry = th_encoding_lookup(label, (Py_ssize_t)strlen(label));
     if (entry->kind == TH_DEC_ISO_2022_JP) {
-        return encode_iso2022_jp(entry, text, encoding, label);
+        return encode_iso2022_jp(tables, entry, text, encoding, label);
     }
-    return encode_stateless(entry, text, encoding, label);
+    return encode_stateless(tables, entry, text, encoding, label);
 }
 
 #endif /* TURBOHTML_ENCODING_ENCODE_H */

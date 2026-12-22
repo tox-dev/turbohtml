@@ -1,0 +1,3 @@
+When sanitizing an element’s contents, the sanitizer now checks foreign elements in the context of the output fragment.
+SVG or MathML children of an ``<svg>`` or ``<math>`` root parse as HTML once that root is left out, so they now come
+back escaped as text.

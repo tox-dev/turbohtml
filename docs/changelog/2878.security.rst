@@ -1,0 +1,1 @@
+Prevent chosen formatting attributes from stalling HTML parsing.

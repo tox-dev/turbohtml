@@ -1,0 +1,2 @@
+XPath substring() returns an empty string for a NaN position or length instead of reading outside the input string on
+arm64.
