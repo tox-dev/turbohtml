@@ -1862,7 +1862,7 @@ static int concat_item_view(th_tree *tree, xp_item item, const Py_UCS4 **part, P
         if (leaf != NULL) {
             return concat_text_view(tree, leaf, part, len);
         }
-        *owned = th_node_text(tree, node, len);
+        *owned = item_string(tree, (xp_item){node, -1}, len);
     }
     *part = *owned;
     return *owned == NULL ? -1 : 0; /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
@@ -2860,6 +2860,7 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             if (*ctx->caches != NULL) {
                 xr_cache_forget_verdicts(xp_regex_cache(ctx));
             }
+            xp_string_forget();
             rc = ctx->extension(ctx->extension_ctx, (xp_item){ctx->node, ctx->attr}, fn->str, fn->str_len, args, argc,
                                 out);
         }
