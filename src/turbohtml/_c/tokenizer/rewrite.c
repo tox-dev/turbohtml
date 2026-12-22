@@ -391,6 +391,7 @@ typedef struct {
     uint8_t foreign_open;   /* SVG/MathML entries from here down */
     uint8_t points_open;    /* integration point entries from here down */
     uint8_t edited;         /* an attribute changed: rebuild the start tag instead of verbatim */
+    uint8_t linked;         /* paired with the tree builder at least once */
     uint8_t reads_attr;     /* an attribute the tree builder reads changed (th_builder_reads_attr) */
     uint8_t drop_content;   /* suppress this element's inner tokens */
     uint8_t drop_end_tag;   /* do not emit the element's end tag */
@@ -442,6 +443,11 @@ typedef struct {
     th_node *mirrored;
 } rw_closed;
 
+typedef struct {
+    Py_ssize_t input;
+    Py_ssize_t output;
+} rw_offset;
+
 /* The whole streaming rewrite: the tokenizer, the shared interning tree, the compiled
    selector rules, the open-element spine, and the growing output. */
 typedef struct {
@@ -489,6 +495,12 @@ typedef struct {
     Py_ssize_t edit_line;
     Py_ssize_t edit_col;
     Py_ssize_t edit_at;
+    rw_offset *offsets;
+    Py_ssize_t offset_count;
+    Py_ssize_t offset_capacity;
+    Py_ssize_t offset_input;
+    Py_ssize_t offset_line;
+    Py_ssize_t offset_col;
     Py_ssize_t body_at;     /* the output offset the input's body opened at, or -1 before it does (rw_note_body) */
     int frameset_hazard;    /* a removed element would have made a parse ignore a later <frameset> */
     Py_ssize_t *attr_index; /* position + 1 per slot, 0 when free; NULL until a by-name call needs it */
@@ -2313,7 +2325,54 @@ static Py_ssize_t rw_body_at(const rw_ctx *ctx, Py_ssize_t line, Py_ssize_t col)
     if (line == ctx->edit_line && col == ctx->edit_col) {
         return ctx->edit_at;
     }
-    return rw_input_offset(ctx, line, col);
+    Py_ssize_t input = rw_input_offset(ctx, line, col);
+    for (Py_ssize_t index = ctx->offset_count; index > 0; index--) { /* GCOVR_EXCL_BR_LINE: body follows first offset */
+        if (ctx->offsets[index - 1].input <= input) {
+            return ctx->offsets[index - 1].output + input - ctx->offsets[index - 1].input;
+        }
+    }
+    return input; /* GCOVR_EXCL_LINE: body cannot precede the first recorded token */
+}
+
+static int rw_note_offset(rw_ctx *ctx, const th_token *token) {
+    if (ctx->body_at >= 0 || ctx->track != 0 || ctx->changed) {
+        return 0;
+    }
+    int kind;
+    const void *data = th_tok_input_data(ctx->sm, &kind);
+    while (ctx->offset_line != token->line || ctx->offset_col != token->col) {
+        if (PyUnicode_READ(kind, data, ctx->offset_input) == '\n') {
+            ctx->offset_line++;
+            ctx->offset_col = 0;
+        } else {
+            ctx->offset_col++;
+        }
+        ctx->offset_input++;
+    }
+    Py_ssize_t input = ctx->offset_input;
+    Py_ssize_t output = ctx->out.len;
+    if (ctx->offset_count > 0 &&
+        output - input == ctx->offsets[ctx->offset_count - 1].output - ctx->offsets[ctx->offset_count - 1].input) {
+        return 0;
+    }
+    if (ctx->offset_count == ctx->offset_capacity) {
+        size_t capacity;
+        size_t bytes;
+        /* GCOVR_EXCL_BR_START: offset count cannot reach allocation overflow */
+        if (!th_grow_cap((size_t)ctx->offset_count + 1, (size_t)ctx->offset_capacity, 16, sizeof(rw_offset), &capacity,
+                         &bytes)) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        rw_offset *grown = PyMem_Realloc(ctx->offsets, bytes);
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;       /* GCOVR_EXCL_LINE */
+        }
+        ctx->offsets = grown;
+        ctx->offset_capacity = (Py_ssize_t)capacity;
+    }
+    ctx->offsets[ctx->offset_count++] = (rw_offset){input, output};
+    return 0;
 }
 
 /* Record the output offset of the token that opened the body, the first time the tree has one. */
@@ -2330,17 +2389,27 @@ static void rw_note_body(rw_ctx *ctx, Py_ssize_t at) {
 static void rw_pair_tree(rw_ctx *ctx) {
     Py_ssize_t count;
     th_node *const *open = th_shadow_open(ctx->shadow, &count);
+    Py_ssize_t unlinked = 0;
+    while (unlinked < ctx->depth && !ctx->stack[ctx->depth - unlinked - 1].linked) {
+        unlinked++;
+    }
+    Py_ssize_t window = TH_MAX_TREE_DEPTH + unlinked;
     /* only the top TH_MAX_TREE_DEPTH open elements are paired, so a pairing costs the same at any depth */
-    for (Py_ssize_t index = count > TH_MAX_TREE_DEPTH ? count - TH_MAX_TREE_DEPTH : 0; index < count; index++) {
+    for (Py_ssize_t index = count > window ? count - window : 0; index < count; index++) {
         TH_WORK_STEP();
+        /* the adoption agency leaves a hole where it took an element from under others that stay open */
+        if (open[index] == NULL) {
+            continue;
+        }
         /* an element the tree builder made up (html, a body, a tbody, a formatting element's clone) is at line 0 */
         Py_ssize_t at = rw_entry_at(ctx, node_pos(open[index])[0], node_pos(open[index])[1]);
         if (at >= 0) {
             ctx->stack[at].shadow = open[index];
+            ctx->stack[at].linked = 1;
         }
     }
     /* the entries below the window keep the links they had when they were in it */
-    for (Py_ssize_t index = rw_window_floor(ctx); index < ctx->depth; index++) {
+    for (Py_ssize_t index = ctx->depth > window ? ctx->depth - window : 0; index < ctx->depth; index++) {
         TH_WORK_STEP();
         rw_open *entry = &ctx->stack[index];
         entry->followed = (int32_t)(entry->shadow != NULL ? index : index > 0 ? ctx->stack[index - 1].followed : -1);
@@ -2606,6 +2675,11 @@ static TH_NOINLINE void rw_mirror_opened(rw_ctx *ctx, rw_open *open, rw_handle *
    before it for one, stays. Then start the mirror over on what is left. */
 static TH_NOINLINE void rw_drop_body(rw_ctx *ctx, Py_ssize_t written) {
     rw_out *out = &ctx->out;
+    if (ctx->body_at < 0 || ctx->body_at > written || written > out->len) { /* GCOVR_EXCL_BR_LINE: internal invariant */
+        PyErr_SetString(PyExc_RuntimeError, "invalid body output offset");  /* GCOVR_EXCL_LINE */
+        ctx->error = 1;                                                     /* GCOVR_EXCL_LINE */
+        return;                                                             /* GCOVR_EXCL_LINE */
+    }
     memmove(out->data + ctx->body_at, out->data + written, (size_t)(out->len - written) * sizeof(Py_UCS4));
     out->len -= written - ctx->body_at;
     out->tail = 0;
@@ -2855,6 +2929,7 @@ static void rw_handle_element(rw_ctx *ctx, th_token *token) {
         return;                       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     open.long_values = rw_long_values(node);
+    open.linked = ctx->shadow != NULL;
     ctx->open_len += open.long_values;
     ctx->stack[ctx->depth++] = open;
     if (open.drop_content) {
@@ -3395,6 +3470,7 @@ static void rw_ctx_clear(rw_ctx *ctx) {
     }
     PyMem_Free(ctx->rules);
     PyMem_Free(ctx->out.data);
+    PyMem_Free(ctx->offsets);
     if (ctx->tree != NULL) { /* GCOVR_EXCL_BR_LINE: the tree is set before any clear runs, never NULL here */
         th_tree_free(ctx->tree);
     }
@@ -3505,6 +3581,7 @@ PyObject *turbohtml_rewrite(PyObject *module, PyObject *args) {
     Py_DECREF(salt);
     ctx.edit_line = -1;
     ctx.body_at = -1;
+    ctx.offset_line = 1;
     Py_ssize_t length = PyUnicode_GET_LENGTH(source);
     th_tok_feed(ctx.sm, PyUnicode_KIND(source), PyUnicode_DATA(source), length);
     th_tok_close(ctx.sm);
@@ -3516,6 +3593,11 @@ PyObject *turbohtml_rewrite(PyObject *module, PyObject *args) {
         step = th_tok_next(ctx.sm, &token);
         if (step != TH_STEP_TOKEN) {
             break;
+        }
+        if (rw_note_offset(&ctx, token) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            ctx.error = 1;                     /* GCOVR_EXCL_LINE */
+            PyErr_NoMemory();                  /* GCOVR_EXCL_LINE */
+            break;                             /* GCOVR_EXCL_LINE */
         }
         if (ctx.track == 1) {
             rw_start_following(&ctx, token);
