@@ -1438,6 +1438,7 @@ typedef struct {
     union {
         Py_ssize_t value;         /* a sibling position */
         struct th_node *root;     /* a memoized root (root_store) */
+        struct xp_index *index;   /* the positional index of a tree root */
         const th_node_attr *attr; /* a memoized language declaration (declaration_store) */
     };
 } addr_entry;
@@ -1607,6 +1608,7 @@ struct xp_steps {
 };
 
 struct xp_index {
+    xp_index *next;
     struct th_node *root;
     Py_ssize_t size;
     struct th_node **nodes; /* in document order */
@@ -1622,9 +1624,6 @@ static void xp_chain_free(xp_chain *chain) {
 }
 
 void xp_index_free(xp_index *index) {
-    if (index == NULL) {
-        return;
-    }
     xp_steps *steps = index->steps;
     while (steps != NULL) {
         xp_steps *following = steps->link;
@@ -1655,6 +1654,7 @@ struct xp_caches {
     xp_lang_memo *langs;
     walk_map walks;
     xp_index *index;
+    addr_map indexes;
     int counted_descendants;
 };
 
@@ -4815,21 +4815,33 @@ static xp_index *index_build(struct th_node *root) {
     return index;
 }
 
-/* The index of the evaluation's tree, built on first use. A variable cannot bring in a node of another tree (the
-   context and its variables share one tree), so every walk of the evaluation reads the same tree. */
-static int index_for(xp_ctx *ctx, struct th_node *root, xp_index **out) {
+/* The index of the tree holding start, built on first use. */
+static int index_for(xp_ctx *ctx, struct th_node *start, xp_index **out) {
     xp_caches *caches = caches_get(ctx->caches);
     if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    if (caches->index == NULL) {
-        caches->index = index_build(root);
-        if (caches->index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;               /* GCOVR_EXCL_LINE */
+    struct th_node *root = climb_memoized(ctx, NULL, start);
+    if (caches->indexes.capacity != 0) {
+        *out = caches->indexes.entries[addr_slot(&caches->indexes, root)].index;
+        if (*out != NULL) {
+            return 0;
         }
     }
-    *out = caches->index;
+    xp_index *index = index_build(root);
+    if (index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    if (addr_map_insert(&caches->indexes, root, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        xp_index_free(index);                             /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                                 /* GCOVR_EXCL_LINE */
+        return -1;                                        /* GCOVR_EXCL_LINE */
+    }
+    caches->indexes.entries[addr_slot(&caches->indexes, root)].index = index;
+    index->next = caches->index;
+    caches->index = index;
+    *out = index;
     return 0;
 }
 
@@ -5083,17 +5095,17 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
         return rc;
     }
     xp_index *index = NULL;
-    rc = index_for(ctx, tree_root(ctx), &index);
+    rc = index_for(ctx, start, &index);
     if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
         return rc; /* GCOVR_EXCL_LINE */
     }
+    Py_ssize_t self = index_number(index, start);
     xp_steps *steps = NULL;
     rc = steps_for(index, plan, (int32_t)(plan->base >> 3), &steps);
     if (rc < 0) {
         return rc;
     }
     const xn *step = plan->step;
-    Py_ssize_t self = index_number(index, start);
     Py_ssize_t number = -1;
     Py_ssize_t total = 0;
     picked->node = NULL;
@@ -6031,9 +6043,14 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
     PyMem_Free(caches->positions.entries);
     PyMem_Free(caches->roots.entries);
+    PyMem_Free(caches->indexes.entries);
     PyMem_Free(caches->walks.entries);
     xp_lang_memo_free(caches->langs);
-    xp_index_free(caches->index);
+    for (xp_index *index = caches->index; index != NULL;) {
+        xp_index *next = index->next;
+        xp_index_free(index);
+        index = next;
+    }
     PyMem_Free(caches);
 }
 
