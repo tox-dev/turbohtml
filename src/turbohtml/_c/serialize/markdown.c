@@ -221,7 +221,7 @@ typedef struct {
    the converter runs. */
 typedef struct {
     PyObject *tag;
-    PyObject *converter; /* borrowed from the options' converter dict */
+    PyObject *converter; /* A nested converter can replace its entry before the outer call. */
     sbuf out;
     sbuf prefix;
     Py_ssize_t marker_base;
@@ -237,6 +237,7 @@ typedef struct {
     int drop_space;
     int pending_loose;
     int suppress_break;
+    int interrupt_blank;
     int tight;
     int list_depth;
     int g_bold;
@@ -244,6 +245,9 @@ typedef struct {
     int inline_only;
     int deep_block_span;
     Py_UCS4 list_end_marker;
+    Py_ssize_t list_end;
+    Py_ssize_t list_end_prefix;
+    Py_ssize_t list_over;
     Py_ssize_t table_end;
     Py_ssize_t code_span_base;
     Py_ssize_t code_span_count;
@@ -579,6 +583,18 @@ static void md_write_blank_prefix(md_ctx *ctx) {
    that of a table or list passed through raw. */
 enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
 
+static Py_ssize_t md_line_end(const md_ctx *ctx) {
+    Py_ssize_t end = ctx->out.len;
+    while (end > 0) {
+        Py_UCS4 ch = ctx->out.data[end - 1];
+        if (ch == '\n' || (!Py_UNICODE_ISSPACE(ch) && ch != 0xFEFF)) {
+            break;
+        }
+        end--;
+    }
+    return end;
+}
+
 /* Whether the line written so far opens an HTML block that only a blank line ends
    (CommonMark 4.6): the one-line HTML of a table or list passed through raw (start
    condition 6), or a single tag with nothing else on its line, as a `<br>` or a raw
@@ -593,7 +609,7 @@ enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
 static int md_line_opens_html(md_ctx *ctx) {
     static const char lead[] = " >-*+.)0123456789";
     const Py_UCS4 *data = ctx->out.data;
-    Py_ssize_t end = ctx->out.len;
+    Py_ssize_t end = md_line_end(ctx);
     if (end == 0 || data[end - 1] != '>') {
         return MD_HTML_LINE_NONE; /* a raw block and a lone tag both end on their `>`, so the scan back is skipped */
     }
@@ -615,7 +631,9 @@ static int md_line_opens_html(md_ctx *ctx) {
     if (scan == name || (data[scan] != ' ' && data[scan] != '>')) {
         return MD_HTML_LINE_NONE;
     }
-    if (ser_value_iequals(&data[name], scan - name, "table") || ser_value_iequals(&data[name], scan - name, "ol")) {
+    if (ser_value_iequals(&data[name], scan - name, "table") || ser_value_iequals(&data[name], scan - name, "ol") ||
+        ser_value_iequals(&data[name], scan - name, "ul") || ser_value_iequals(&data[name], scan - name, "menu") ||
+        ser_value_iequals(&data[name], scan - name, "blockquote")) {
         return MD_HTML_LINE_BLOCK;
     }
     int quoted = 0;
@@ -642,7 +660,7 @@ static int md_after_table(md_ctx *ctx) {
    is loose). loose marks whether this block wants blank lines around it. */
 static void md_suspend_markers(md_ctx *ctx, Py_ssize_t base);
 
-static void md_block_line(md_ctx *ctx, int loose) {
+static void md_start_line(md_ctx *ctx, int loose) {
     md_suspend_markers(ctx, ctx->marker_base);
     ctx->block_ended = 0;
     if (!ctx->started) {
@@ -682,6 +700,15 @@ static void md_block_line(md_ctx *ctx, int loose) {
     ctx->drop_space = 1;
 }
 
+static void md_block_line(md_ctx *ctx, int loose) {
+    /* A stripped wrapper or task checkbox can leave text on a line reserved for a block. */
+    if (ctx->line_has_content) {
+        ctx->started = 1;
+        ctx->suppress_break = 0;
+    }
+    md_start_line(ctx, loose);
+}
+
 /* Start a new continuation line inside the current block (a <br> or a code-block
    line break): one newline plus the prefix, content reset but the block open. */
 static void md_newline(md_ctx *ctx) {
@@ -707,7 +734,7 @@ static int md_opener_ends_output(md_ctx *ctx) {
         return 0;
     }
     const md_marker *marker = &ctx->markers[index - 1];
-    return marker->open_at + marker->open_len == ctx->out.len;
+    return marker->open_at + marker->open_len == md_line_end(ctx);
 }
 
 static void md_write_break(md_ctx *ctx) {
@@ -963,7 +990,7 @@ static void md_before_visible(md_ctx *ctx) {
 
 /* What each ASCII character means to running text, as bits, so one lookup answers
    both whether it escapes under the options (md_ctx.escape_mask) and whether it ends
-   a bulk-copied run (md_ctx.run_stop). Leading line markers (#, >, -, +, =) are
+   a bulk-copied run (md_ctx.run_stop). Leading line markers (#, >, -, +, =, |, :) are
    handled separately, only at the very start of a line. */
 enum {
     MD_CH_ESCAPE = 1,     /* always escaped; GFM strikes through text between tildes */
@@ -1038,19 +1065,19 @@ typedef struct {
 } md_translit_entry;
 
 static const md_translit_entry MD_TRANSLIT[] = {
-    {0x00A0, " "},  {0x00A9, "(C)"}, {0x00AB, "\""}, {0x00AE, "(R)"}, {0x00B7, "*"},  {0x00BB, "\""}, {0x00C0, "A"},
-    {0x00C1, "A"},  {0x00C2, "A"},   {0x00C3, "A"},  {0x00C4, "A"},   {0x00C5, "A"},  {0x00C6, "AE"}, {0x00C7, "C"},
-    {0x00C8, "E"},  {0x00C9, "E"},   {0x00CA, "E"},  {0x00CB, "E"},   {0x00CC, "I"},  {0x00CD, "I"},  {0x00CE, "I"},
-    {0x00CF, "I"},  {0x00D0, "D"},   {0x00D1, "N"},  {0x00D2, "O"},   {0x00D3, "O"},  {0x00D4, "O"},  {0x00D5, "O"},
-    {0x00D6, "O"},  {0x00D7, "x"},   {0x00D8, "O"},  {0x00D9, "U"},   {0x00DA, "U"},  {0x00DB, "U"},  {0x00DC, "U"},
-    {0x00DD, "Y"},  {0x00DE, "Th"},  {0x00DF, "ss"}, {0x00E0, "a"},   {0x00E1, "a"},  {0x00E2, "a"},  {0x00E3, "a"},
-    {0x00E4, "a"},  {0x00E5, "a"},   {0x00E6, "ae"}, {0x00E7, "c"},   {0x00E8, "e"},  {0x00E9, "e"},  {0x00EA, "e"},
-    {0x00EB, "e"},  {0x00EC, "i"},   {0x00ED, "i"},  {0x00EE, "i"},   {0x00EF, "i"},  {0x00F0, "d"},  {0x00F1, "n"},
-    {0x00F2, "o"},  {0x00F3, "o"},   {0x00F4, "o"},  {0x00F5, "o"},   {0x00F6, "o"},  {0x00F8, "o"},  {0x00F9, "u"},
-    {0x00FA, "u"},  {0x00FB, "u"},   {0x00FC, "u"},  {0x00FD, "y"},   {0x00FE, "th"}, {0x00FF, "y"},  {0x0152, "OE"},
-    {0x0153, "oe"}, {0x0160, "S"},   {0x0161, "s"},  {0x0178, "Y"},   {0x017D, "Z"},  {0x017E, "z"},  {0x2010, "-"},
-    {0x2011, "-"},  {0x2013, "-"},   {0x2014, "--"}, {0x2018, "'"},   {0x2019, "'"},  {0x201A, "'"},  {0x201C, "\""},
-    {0x201D, "\""}, {0x201E, "\""},  {0x2022, "*"},  {0x2026, "..."}, {0x2190, "<-"}, {0x2192, "->"}, {0x2122, "(TM)"},
+    {0x00A9, "(C)"}, {0x00AB, "\""}, {0x00AE, "(R)"}, {0x00B7, "*"},  {0x00BB, "\""}, {0x00C0, "A"},    {0x00C1, "A"},
+    {0x00C2, "A"},   {0x00C3, "A"},  {0x00C4, "A"},   {0x00C5, "A"},  {0x00C6, "AE"}, {0x00C7, "C"},    {0x00C8, "E"},
+    {0x00C9, "E"},   {0x00CA, "E"},  {0x00CB, "E"},   {0x00CC, "I"},  {0x00CD, "I"},  {0x00CE, "I"},    {0x00CF, "I"},
+    {0x00D0, "D"},   {0x00D1, "N"},  {0x00D2, "O"},   {0x00D3, "O"},  {0x00D4, "O"},  {0x00D5, "O"},    {0x00D6, "O"},
+    {0x00D7, "x"},   {0x00D8, "O"},  {0x00D9, "U"},   {0x00DA, "U"},  {0x00DB, "U"},  {0x00DC, "U"},    {0x00DD, "Y"},
+    {0x00DE, "Th"},  {0x00DF, "ss"}, {0x00E0, "a"},   {0x00E1, "a"},  {0x00E2, "a"},  {0x00E3, "a"},    {0x00E4, "a"},
+    {0x00E5, "a"},   {0x00E6, "ae"}, {0x00E7, "c"},   {0x00E8, "e"},  {0x00E9, "e"},  {0x00EA, "e"},    {0x00EB, "e"},
+    {0x00EC, "i"},   {0x00ED, "i"},  {0x00EE, "i"},   {0x00EF, "i"},  {0x00F0, "d"},  {0x00F1, "n"},    {0x00F2, "o"},
+    {0x00F3, "o"},   {0x00F4, "o"},  {0x00F5, "o"},   {0x00F6, "o"},  {0x00F8, "o"},  {0x00F9, "u"},    {0x00FA, "u"},
+    {0x00FB, "u"},   {0x00FC, "u"},  {0x00FD, "y"},   {0x00FE, "th"}, {0x00FF, "y"},  {0x0152, "OE"},   {0x0153, "oe"},
+    {0x0160, "S"},   {0x0161, "s"},  {0x0178, "Y"},   {0x017D, "Z"},  {0x017E, "z"},  {0x2010, "-"},    {0x2011, "-"},
+    {0x2013, "-"},   {0x2014, "--"}, {0x2018, "'"},   {0x2019, "'"},  {0x201A, "'"},  {0x201C, "\""},   {0x201D, "\""},
+    {0x201E, "\""},  {0x2022, "*"},  {0x2026, "..."}, {0x2190, "<-"}, {0x2192, "->"}, {0x2122, "(TM)"},
 };
 
 /* The ASCII spelling for a code point, or NULL to emit it unchanged. ASCII never
@@ -1083,8 +1110,9 @@ static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
             return;
         }
     }
-    int line_start_marker =
-        !ctx->line_has_content && (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=') && ctx->escape_prose;
+    int line_start_marker = !ctx->line_has_content &&
+                            (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=' || ch == '|' || ch == ':') &&
+                            ctx->escape_prose;
     if (escape || line_start_marker || (ctx->in_cell && ch == '|')) {
         sbuf_putc(&ctx->out, '\\');
     }
@@ -1264,14 +1292,14 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
     while (index < len) {
         Py_UCS4 ch = text[index];
         uint8_t kind = ch < 0x80 ? MD_ASCII[ch] : 0;
-        if (kind & MD_CH_SPACE) {
+        if ((kind & MD_CH_SPACE) || (translit && ch == 0xA0)) {
             ctx->space_pending = 1;
             index++;
             continue;
         }
         if (ctx->space_pending && !ctx->drop_space && ctx->opt->wrap_width > 0 && ctx->no_wrap == 0) {
             Py_ssize_t word_end = index;
-            while (word_end < len && !is_space(text[word_end])) {
+            while (word_end < len && !is_space(text[word_end]) && !(translit && text[word_end] == 0xA0)) {
                 word_end++;
             }
             ctx->pending_word = (int)(word_end - index);
@@ -2153,6 +2181,21 @@ static void md_collect_code_text(th_tree *tree, th_node *root, sbuf *out, Py_UCS
 
 static void md_add_code_span(md_ctx *ctx, Py_ssize_t start);
 
+static Py_ssize_t md_code_newlines(Py_UCS4 *text, Py_ssize_t len) {
+    Py_ssize_t written = 0;
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (text[index] == '\r') {
+            text[written++] = '\n';
+            if (index + 1 < len && text[index + 1] == '\n') {
+                index++;
+            }
+        } else {
+            text[written++] = text[index];
+        }
+    }
+    return written;
+}
+
 /* Write an element's text as a code span. block marks a code block written inline,
    whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
@@ -2163,7 +2206,7 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         PyMem_Free(content.data); /* GCOVR_EXCL_LINE: allocation-failure path */
         return;                   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    Py_ssize_t len = content.len;
+    Py_ssize_t len = md_code_newlines(content.data, content.len);
     if (block && len > 0 && content.data[len - 1] == '\n') {
         len--;
     }
@@ -2272,13 +2315,14 @@ static int md_space_in_run(const Py_UCS4 *text, Py_ssize_t len, Py_ssize_t index
    destination cannot hold a space or an ASCII control character or start with `<`,
    and takes parentheses only in balanced pairs; anything else goes in the `<...>`
    form, which takes any parenthesis but no unescaped angle bracket. Parentheses stay
-   bare while they balance, so a `wiki/Foo_(bar)` URL reads as written. A backslash,
-   and a `&` that would decode as a character reference, are escaped in either form.
-   So is a `<`, which the bare form would take as written: a reader that does not take
-   the link (a destination nested past its parenthesis limit, a link inside the link
-   text) reads the destination as running text, where that `<` would open raw HTML. A
-   tab or line break is left out: no destination form holds a line ending (CommonMark
-   6.3), and the URL parser removes every tab and newline anyway (URL Standard 4.4). */
+   bare while they balance, so a `wiki/Foo_(bar)` URL reads as written, up to the 32
+   nesting levels readers take in a bare destination. A backslash, and a `&` that would
+   decode as a character reference, are escaped in either form. So are a `<`, which the
+   bare form would take as written, and a backtick or square bracket: a reader that does
+   not take the link (a link inside the link text) reads the destination as running
+   text, where they would open raw HTML, a code span or another link. A tab or line
+   break is left out: no destination form holds a line ending (CommonMark 6.3), and the
+   URL parser removes every tab and newline anyway (URL Standard 4.4). */
 static void md_emit_url(md_ctx *ctx, const char *base, const Py_UCS4 *url, Py_ssize_t len) {
     /* an empty destination is spelled "<>": bare, a following title or a reference
        definition's line end would be read in its place (CommonMark 4.7, 6.3) */
@@ -2298,6 +2342,7 @@ static void md_emit_url(md_ctx *ctx, const char *base, const Py_UCS4 *url, Py_ss
             angle = 1;
         } else if (kind & MD_URL_OPEN) {
             depth++;
+            angle |= depth > 32; /* markdown-it stops reading a bare destination beyond this depth */
         } else if (kind & MD_URL_CLOSE) {
             unbalanced |= depth == 0;
             depth -= depth > 0;
@@ -2316,7 +2361,8 @@ static void md_emit_url(md_ctx *ctx, const char *base, const Py_UCS4 *url, Py_ss
             continue;
         }
         int bracket = ch == '<' || (angle ? ch == '>' : unbalanced && (ch == '(' || ch == ')'));
-        if (bracket || ch == '\\' || (ch == '&' && md_starts_reference(url, index, len))) {
+        if (bracket || ch == '`' || ch == '[' || ch == ']' || ch == '\\' ||
+            (ch == '&' && md_starts_reference(url, index, len))) {
             sbuf_putc(&ctx->out, '\\');
         }
         md_put_literal(ctx, ch);
@@ -2363,7 +2409,8 @@ static void md_emit_title(md_ctx *ctx, const Py_UCS4 *title, Py_ssize_t len) {
             sbuf_puts(&ctx->out, "&#32;");
             continue;
         }
-        if (title[index] == '"' || title[index] == '\\' ||
+        if (title[index] == '`' || title[index] == '[' || title[index] == ']' || title[index] == '"' ||
+            title[index] == '\\' ||
             ((title[index] == '<' || title[index] == '&') && md_escape_by_context(title, index, len))) {
             sbuf_putc(&ctx->out, '\\');
         }
@@ -2394,8 +2441,20 @@ static int md_href_absolute(const Py_UCS4 *href, Py_ssize_t len) {
 /* An autolink `<url>` takes its content literally and ends at the first `>`, so it
    holds only a URL free of spaces, angle brackets and control characters. */
 static int md_href_autolinkable(const Py_UCS4 *href, Py_ssize_t len) {
-    for (Py_ssize_t index = 0; index < len; index++) {
-        if (href[index] <= ' ' || href[index] == '<' || href[index] == '>' || href[index] == 0x7F) {
+    if (!is_ascii_alpha(href[0])) {
+        return 0;
+    }
+    Py_ssize_t index = 1;
+    while (index < len && (is_ascii_alpha(href[index]) || is_ascii_digit(href[index]) || href[index] == '+' ||
+                           href[index] == '-' || href[index] == '.')) {
+        index++;
+    }
+    if (index < 2 || index > 32 || index == len || href[index] != ':') {
+        return 0;
+    }
+    for (index++; index < len; index++) {
+        if (href[index] <= ' ' || href[index] == '<' || href[index] == '>' || href[index] == 0x7F ||
+            href[index] == '|' || href[index] == '`') {
             return 0;
         }
     }
@@ -2487,8 +2546,7 @@ static void md_enter_link(md_ctx *ctx, th_node *node) {
         return;
     }
     int relative = *opt->base_url != '\0' && !md_href_absolute(href, href_len) && !md_href_internal(href);
-    if (opt->autolink && title == NULL && !relative && md_href_absolute(href, href_len) &&
-        md_href_autolinkable(href, href_len)) {
+    if (opt->autolink && title == NULL && !relative && md_href_autolinkable(href, href_len)) {
         /* the bare-URL shortcut <url> applies when the visible text is the href */
         Py_ssize_t text_len;
         Py_UCS4 *text = th_node_text(ctx->tree, node, &text_len);
@@ -2620,6 +2678,9 @@ static void md_emit_raw_html(md_ctx *ctx, th_node *node) {
         return;              /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     md_put_html_run(ctx, html, len, 1);
+    if (node->atom != TH_TAG_IMG) {
+        ctx->interrupt_blank = 1;
+    }
     ctx->line_has_content = 1;
     PyMem_Free(html);
 }
@@ -3018,17 +3079,30 @@ static inline int md_br_scan(md_ctx *ctx, th_node *node, th_node *link, th_node 
                              Py_ssize_t *steps) {
     th_node *cursor = node;
     th_node *next = node->next_sibling;
+    th_node *omitted_link = NULL;
     for (;;) {
         TH_WORK_STEP();
         (*steps)++;
-        if (cursor == target && link == target_link && next == cursor->next_sibling) {
-            return -1; /* at target or stepped over it, not into it */
+        if (cursor == target && next == cursor->next_sibling) {
+            if (link == target_link) {
+                return -1;
+            }
+            /* The renderer can omit a cloned link. Follow the target's block boundaries
+               until both scans leave that link and the cached answer applies again. */
+            if (target_link != NULL) {
+                return 0;
+            }
+            omitted_link = link;
+            link = target_link;
         }
         while (next == NULL) {
             cursor = cursor->parent;
             if (cursor == NULL ||
                 (link == NULL && is_md_block(cursor->ns == TH_NS_HTML ? cursor->atom : TH_TAG_UNKNOWN))) {
                 return 1;
+            }
+            if (cursor == omitted_link) {
+                return -1;
             }
             if (cursor == link) {
                 link = NULL;
@@ -3645,11 +3719,13 @@ static inline void md_block_child(md_ctx *ctx, th_node *child, int *in_run) {
                 return;
             }
         }
-        md_block_line(ctx, ctx->tight ? 0 : 1);
+        md_start_line(ctx, ctx->tight ? 0 : 1);
         *in_run = 1;
     }
     md_render_inline(ctx, child);
 }
+
+static Py_UCS4 md_previous_list_marker(md_ctx *ctx);
 
 /* Run the per-tag converter hook for an element: its children render into a
    standalone Markdown string for the converter to wrap. They render on the live ctx
@@ -3688,7 +3764,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     frame->convert = saved;
     *saved = (md_converting){
         .tag = tag,
-        .converter = converter,
+        .converter = Py_NewRef(converter),
         .out = ctx->out,
         .prefix = ctx->prefix,
         .marker_base = ctx->marker_base,
@@ -3704,6 +3780,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .drop_space = ctx->drop_space,
         .pending_loose = ctx->pending_loose,
         .suppress_break = ctx->suppress_break,
+        .interrupt_blank = ctx->interrupt_blank,
         .tight = ctx->tight,
         .list_depth = ctx->list_depth,
         .g_bold = ctx->g_bold,
@@ -3711,11 +3788,15 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .inline_only = ctx->inline_only,
         .deep_block_span = ctx->deep_block_span,
         .list_end_marker = ctx->list_end_marker,
+        .list_end = ctx->list_end,
+        .list_end_prefix = ctx->list_end_prefix,
+        .list_over = ctx->list_over,
         .table_end = ctx->table_end,
         .code_span_base = ctx->code_span_base,
         .code_span_count = ctx->code_span_count,
         .converting = ctx->converting,
     };
+    ctx->list_end_marker = md_previous_list_marker(ctx);
     ctx->code_span_base = ctx->code_span_count;
     ctx->out = (sbuf){0};
     ctx->prefix = (sbuf){0};
@@ -3731,13 +3812,16 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->drop_space = 1;
     ctx->pending_loose = 0;
     ctx->suppress_break = 0;
+    ctx->interrupt_blank = 0;
     ctx->tight = 0;
     ctx->list_depth = 0;
     ctx->g_bold = 0;
     ctx->g_italic = 0;
     ctx->inline_only = 0;
     ctx->deep_block_span = 0; /* it counts the markers above marker_base, and a run closing in here must not clear it */
-    ctx->list_end_marker = 0;
+    ctx->list_end = 0;
+    ctx->list_end_prefix = 0;
+    ctx->list_over = 0;
     ctx->table_end = -1;
     ctx->converting = 1;
     return 1;
@@ -3833,6 +3917,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         end--;
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
+    int raw_ended = ctx->interrupt_blank;
+    Py_UCS4 list_marker = end > 0 && end == ctx->list_end ? ctx->list_end_marker : 0;
     PyObject *content = NULL;
     if (!(ctx->out.failed | ctx->prefix.failed)) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         content = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, data, end);
@@ -3855,6 +3941,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->drop_space = saved->drop_space;
     ctx->pending_loose = saved->pending_loose;
     ctx->suppress_break = saved->suppress_break;
+    ctx->interrupt_blank = saved->interrupt_blank;
     ctx->tight = saved->tight;
     ctx->list_depth = saved->list_depth;
     ctx->g_bold = saved->g_bold;
@@ -3862,6 +3949,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->inline_only = saved->inline_only;
     ctx->deep_block_span = saved->deep_block_span;
     ctx->list_end_marker = saved->list_end_marker;
+    ctx->list_end = saved->list_end;
+    ctx->list_end_prefix = saved->list_end_prefix;
+    ctx->list_over = saved->list_over;
     ctx->table_end = saved->table_end;
     /* the spans written in here hold offsets into the converter's own output, which it replaces */
     ctx->code_span_base = saved->code_span_base;
@@ -3871,22 +3961,31 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     PyObject *converter = saved->converter;
     PyMem_Free(saved);
     th_node *node = frame->node;
-    if (content == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_DECREF(tag);    /* GCOVR_EXCL_LINE: allocation-failure path */
-        ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
-        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (content == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        Py_DECREF(converter); /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(tag);       /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;               /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     PyObject *element = ctx->opt->wrap_node(ctx->opt->wrap_node_ctx, node);
-    if (element == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_DECREF(tag);     /* GCOVR_EXCL_LINE: allocation-failure path */
-        Py_DECREF(content); /* GCOVR_EXCL_LINE: allocation-failure path */
-        ctx->failed = 1;    /* GCOVR_EXCL_LINE: allocation-failure path */
-        return;             /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (element == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        Py_DECREF(converter); /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(tag);       /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(content);   /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;               /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     int blank = PyUnicode_GET_LENGTH(content) == 0;
+    uint64_t version = *ctx->opt->mutation_version;
     PyObject *result = PyObject_CallFunctionObjArgs(converter, element, content, NULL);
+    Py_DECREF(converter);
     Py_DECREF(element);
     Py_DECREF(content);
+    if (result != NULL && version != *ctx->opt->mutation_version) {
+        Py_DECREF(result);
+        result = NULL;
+        PyErr_SetString(PyExc_RuntimeError, "to_markdown converter modified the tree");
+    }
     if (result == NULL) {
         Py_DECREF(tag);
         ctx->failed = 1;
@@ -3910,7 +4009,15 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->table_end = ctx->out.len;
             ctx->table_prefix = ctx->prefix.len;
         }
-        if (table_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
+        if (raw_ended && PyUnicode_FindChar(result, '<', 0, PyUnicode_GET_LENGTH(result), 1) >= 0) {
+            ctx->interrupt_blank = 1;
+        }
+        if (list_marker != 0) {
+            ctx->list_end_marker = list_marker;
+            ctx->list_end = ctx->list_over = ctx->out.len;
+            ctx->list_end_prefix = ctx->prefix.len;
+        }
+        if (ctx->interrupt_blank || table_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
             ctx->block_ended = 1;
         }
     }
@@ -3979,6 +4086,25 @@ static int md_is_item_wrapper(th_node *node) {
     return 0;
 }
 
+static int md_is_list_atom(uint16_t atom) {
+    return atom == TH_TAG_UL || atom == TH_TAG_OL || atom == TH_TAG_MENU;
+}
+
+/* Both scans stop at the list boundary, even if a wrapper hides the target item. */
+static th_node *md_after_item_wrapper(th_node **parent, th_node *list, th_node *stop, Py_ssize_t *nested) {
+    while (*parent != list) {
+        th_node *wrapper = *parent;
+        *parent = wrapper->parent;
+        if (nested != NULL) {
+            *nested -= md_is_list_atom(wrapper->atom);
+        }
+        if (wrapper->next_sibling != NULL) {
+            return wrapper->next_sibling;
+        }
+    }
+    return stop;
+}
+
 /* Scan through item wrappers once for both loose layout and ordinals that GFM
    cannot carry. Subsequent list-marker numbers are ignored by GFM readers. */
 static int md_list_layout(md_ctx *ctx, th_node *list, int ordered, int *raw_html) {
@@ -3987,12 +4113,11 @@ static int md_list_layout(md_ctx *ctx, th_node *list, int ordered, int *raw_html
     int loose = 0;
     int first = 1;
     for (;;) {
-        while (scan == NULL) {
-            if (parent == list) {
+        if (scan == NULL) {
+            scan = md_after_item_wrapper(&parent, list, NULL, NULL);
+            if (scan == NULL) {
                 return loose;
             }
-            scan = parent->next_sibling;
-            parent = parent->parent;
         }
         if (scan->type == TH_NODE_ELEMENT && scan->ns == TH_NS_HTML && scan->atom == TH_TAG_LI) {
             if (!loose && md_item_is_loose(ctx, scan)) {
@@ -4260,6 +4385,13 @@ static int md_blank_since(md_ctx *ctx, Py_ssize_t offset) {
     return 1;
 }
 
+static Py_UCS4 md_previous_list_marker(md_ctx *ctx) {
+    if (ctx->list_end_marker != 0 && ctx->list_end_prefix == ctx->prefix.len && md_blank_since(ctx, ctx->list_end)) {
+        return ctx->list_end_marker;
+    }
+    return 0;
+}
+
 static int md_list_ordered(md_ctx *ctx, th_node *node) {
     int ordered = node->atom == TH_TAG_OL;
     if (ctx->opt->google_doc) {
@@ -4353,12 +4485,11 @@ static void md_enter_list(md_ctx *ctx, th_node *node) {
     /* CommonMark keeps items with the same bullet or ordered delimiter in one list,
        blank line or not, so a list that follows one of its own kind with nothing in
        between switches its marker to stay a separate list */
-    if (ctx->list_end_marker != 0 && ctx->list_end_prefix == ctx->prefix.len && md_blank_since(ctx, ctx->list_end)) {
-        if (ordered && ctx->list_end_marker == '.') {
-            state.delimiter = ')';
-        } else if (!ordered && ctx->list_end_marker == state.bullet) {
-            state.bullet = state.bullet == '-' ? '*' : '-';
-        }
+    Py_UCS4 previous = md_previous_list_marker(ctx);
+    if (ordered && previous == '.') {
+        state.delimiter = ')';
+    } else if (!ordered && previous == state.bullet) {
+        state.bullet = state.bullet == '-' ? '*' : '-';
     }
     md_frame *frame = md_push(ctx, node, MD_WALK_LIST, MD_LEAVE_LIST);
     if (frame == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -4420,10 +4551,6 @@ static int md_is_item(const th_node *node) {
     return node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML && node->atom == TH_TAG_LI;
 }
 
-static int md_is_list_atom(uint16_t atom) {
-    return atom == TH_TAG_UL || atom == TH_TAG_OL || atom == TH_TAG_MENU;
-}
-
 /* Walk back from target over the items md_list_number_before counts for container, in the reverse of its order, to
    the nearest one whose number map holds; NULL when no item before target has one. An item inside a list that scan
    enters as a wrapper does not qualify: the scan counts it, but what map holds for it is its number in that list. */
@@ -4463,10 +4590,8 @@ static int md_list_number_before(md_ctx *ctx, th_node *container, th_node *from,
     th_node *child = from != NULL ? from : container->first_child;
     Py_ssize_t nested = 0; /* the lists among the wrappers the scan is inside */
     for (;;) {
-        while (child == NULL) {
-            nested -= md_is_list_atom(parent->atom);
-            child = parent->next_sibling;
-            parent = parent->parent;
+        if (child == NULL) {
+            child = md_after_item_wrapper(&parent, container, target, &nested);
         }
         if (child == target) {
             return 0;
@@ -4539,10 +4664,11 @@ static void md_render_root_item(md_ctx *ctx, th_node *node) {
     th_node *list = node->parent;
     /* an item is never a wrapper, even around an item the parser foster-parented into it: the list renders and counts
        that item and looks for none inside, so climbing through it would name a list whose scan cannot reach node.
-       The parent holds node, so it is a wrapper without a scan. */
+       An HTML parent element holds node, so it is a wrapper without a scan. */
     while (list != NULL && list->atom != TH_TAG_UL && list->atom != TH_TAG_OL && list->atom != TH_TAG_MENU &&
            list->atom != TH_TAG_LI &&
-           (list == node->parent ? list->ns == TH_NS_HTML : md_is_item_wrapper_cached(ctx, list))) {
+           (list == node->parent ? list->type == TH_NODE_ELEMENT && list->ns == TH_NS_HTML
+                                 : md_is_item_wrapper_cached(ctx, list))) {
         list = list->parent;
     }
     int in_list = list != NULL && list->ns == TH_NS_HTML &&
@@ -4639,6 +4765,12 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
     ctx->drop_space = table->saved_drop;
     ctx->table_end = table->saved_table_end;
     ctx->in_cell = 0;
+    if (table->column >= table->columns) { /* GCOVR_EXCL_START: converter edits stop the walk before the next cell */
+        PyMem_Free(rendered.data);
+        PyErr_SetString(PyExc_RuntimeError, "to_markdown table changed during rendering");
+        ctx->failed = 1;
+        return;
+    } /* GCOVR_EXCL_STOP */
     sbuf *dst = table->grid != NULL ? &table->grid[table->row * table->columns + table->column] : &ctx->out;
     md_flatten_cell(dst, &rendered, ctx->code_spans, ctx->code_span_count);
     ctx->code_span_count = 0; /* a cell holds no table of its own (it becomes HTML), so the next cell starts empty */
@@ -5058,6 +5190,18 @@ static void md_emit_pre_text(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t end) {
     }
 }
 
+/* A pipe can turn a fence into a GFM table header, and a backtick can cancel the fence. */
+static int md_valid_language(int kind, const void *data, Py_ssize_t len) {
+    for (Py_ssize_t i = 0; i < len; i++) {
+        Py_UCS4 ch = PyUnicode_READ(kind, data, i);
+        if (!is_ascii_alpha(ch) && !is_ascii_digit(ch) && ch != '_' && ch != '+' && ch != '.' && ch != '#' &&
+            ch != '-') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static const Py_UCS4 *md_code_language(md_ctx *ctx, th_node *node, Py_ssize_t *length) {
     Py_ssize_t class_len;
     const Py_UCS4 *classes = md_attr(ctx->tree, node, "class", &class_len);
@@ -5071,10 +5215,8 @@ static const Py_UCS4 *md_code_language(md_ctx *ctx, th_node *node, Py_ssize_t *l
             end++;
         }
         static const Py_UCS4 prefix[] = {'l', 'a', 'n', 'g', 'u', 'a', 'g', 'e', '-'};
-        /* a backtick fence's info string cannot hold a backtick (CommonMark 4.5): the line would open no code block
-           and the verbatim code text would read as Markdown, so such a token names no language */
         if (end - start > 9 && memcmp(classes + start, prefix, sizeof(prefix)) == 0 &&
-            md_max_backtick_run(classes + start + 9, end - start - 9) == 0) {
+            md_valid_language(PyUnicode_4BYTE_KIND, classes + start + 9, end - start - 9)) {
             *length = end - start - 9;
             return classes + start + 9;
         }
@@ -5106,7 +5248,7 @@ static th_node *md_pre_code(md_ctx *ctx, th_node *node) {
     return code;
 }
 
-static void md_render_pre_content(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *lang,
+static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *lang,
                                   Py_ssize_t lang_len);
 
 static const Py_UCS4 *md_pre_language(md_ctx *ctx, th_node *node, th_node *code, Py_ssize_t *length) {
@@ -5206,11 +5348,11 @@ static int md_under_blank_line(md_ctx *ctx) {
     return 1;
 }
 
-static void md_render_pre_content(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *lang,
+static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *lang,
                                   Py_ssize_t lang_len) {
     const md_opts *opt = ctx->opt;
     /* drop one trailing newline so the close is not preceded by a blank line */
-    Py_ssize_t end = text_len;
+    Py_ssize_t end = md_code_newlines(text, text_len);
     if (end > 0 && text[end - 1] == '\n') {
         end--;
     }
@@ -5252,7 +5394,8 @@ static void md_render_pre_content(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t t
         if (lang != NULL) {
             TH_WORK_STEPS_ADD(lang_len);
             sbuf_put_run(&ctx->out, lang, lang_len);
-        } else if (strchr(opt->code_language, '`') == NULL) {
+        } else if (md_valid_language(PyUnicode_1BYTE_KIND, opt->code_language,
+                                     (Py_ssize_t)strlen(opt->code_language))) {
             md_puts8(&ctx->out, opt->code_language);
         }
         ctx->line_has_content = 1;
@@ -5288,9 +5431,8 @@ static md_frame *md_unstarted_setext(md_ctx *ctx) {
    (CommonMark 4.6, start condition 1): it interrupts a paragraph and takes its whole line as raw HTML, the escaped
    text after </pre> included. A setext heading that has written nothing is written as an ATX one, as an empty one is,
    and a hard break just written is spelled <br> and the line goes on, as in a cell. A heading holds no hard break, and
-   a cell or converter starts with no record, so a break written to another output never matches. Converter output
-   that ends in a line feed leaves the fragment at a line start, so it is returned as a span: a span is not an HTML
-   block start. */
+   a cell or converter starts with no record, so a break written to another output never matches. A converter can
+   move any fragment to the start of a line, where only the span form keeps the following escapes intact. */
 static int md_before_inline_pre(md_ctx *ctx) {
     ctx->no_wrap++;
     md_before_visible(ctx);
@@ -5304,13 +5446,14 @@ static int md_before_inline_pre(md_ctx *ctx) {
             sbuf_putc(&ctx->out, ' ');
             heading->heading.mark = ctx->out.len;
             heading->leave = MD_LEAVE_ATX;
+            ctx->no_wrap++;
         }
     } else if (ctx->out.len == ctx->break_end) {
         ctx->out.len = ctx->break_start;
         ctx->break_end = -1; /* the record is spent: what is written next may reach its old end again */
         sbuf_puts(&ctx->out, "<br>");
     }
-    return ctx->out.len > 0 && ctx->out.data[ctx->out.len - 1] == '\n';
+    return ctx->converting || (ctx->out.len > 0 && ctx->out.data[ctx->out.len - 1] == '\n');
 }
 
 static int md_render_whitespace(md_ctx *ctx, th_node *node, int inherited) {
@@ -5394,8 +5537,8 @@ done:
     }
     ctx->out.failed |= text.failed;
     if (ctx->in_cell || ctx->inline_only || ctx->in_heading) {
-        int at_line_start = md_before_inline_pre(ctx);
-        sbuf_puts(&ctx->out, at_line_start ? "<span style=\"white-space:pre\">" : "<pre>");
+        int use_span = md_before_inline_pre(ctx);
+        sbuf_puts(&ctx->out, use_span ? "<span style=\"white-space:pre\">" : "<pre>");
         for (Py_ssize_t index = 0; index < text.len; index++) {
             Py_UCS4 character = text.data[index];
             if (is_space(character) || md_is_ascii_punct(character)) {
@@ -5406,7 +5549,7 @@ done:
                 sbuf_putc(&ctx->out, character);
             }
         }
-        sbuf_puts(&ctx->out, at_line_start ? "</span>" : "</pre>");
+        sbuf_puts(&ctx->out, use_span ? "</span>" : "</pre>");
         ctx->line_has_content = 1;
     } else {
         static const Py_UCS4 empty_language[] = {0};
@@ -5457,6 +5600,7 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         int level = atom - TH_TAG_H1 + 1;
         int setext = ctx->opt->heading_style == TH_MD_HEADING_SETEXT && level <= 2;
         if (!setext) {
+            ctx->no_wrap++;
             for (int index = 0; index < level; index++) {
                 sbuf_putc(&ctx->out, '#');
             }
@@ -5473,11 +5617,14 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         ctx->in_heading = 1;
         return;
     }
-    case TH_TAG_HR:
+    case TH_TAG_HR: {
+        const char *rule = ctx->item_marker || (ctx->converting && !ctx->started) ? "___" : "---";
+        ctx->interrupt_blank = ctx->line_has_content;
         md_block_line(ctx, 1);
-        sbuf_puts(&ctx->out, "---");
+        sbuf_puts(&ctx->out, rule);
         ctx->line_has_content = 1;
         return;
+    }
     case TH_TAG_UL:
     case TH_TAG_MENU:
     case TH_TAG_OL:
@@ -5503,12 +5650,14 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         Py_ssize_t base = ctx->prefix.len;
         int saved_levels = ctx->indent_levels;
         const char *marker = ++ctx->indent_levels <= TH_MAX_INDENT_LEVELS ? "> " : "";
-        if (ctx->started) {
+        if (ctx->started || ctx->line_has_content) {
+            ctx->started = 1;
             /* close the previous block and open the separator with the OUTER
                prefix, so the blank line is not itself quoted, before adding the
                "> " that every line inside the quote carries; an HTML block before
                the quote ends at that blank line alone, so a tight item writes it too */
-            if ((!ctx->tight && !ctx->item_marker) || md_after_table(ctx) || md_line_opens_html(ctx)) {
+            if ((!ctx->tight && !ctx->item_marker) || ctx->interrupt_blank || md_after_table(ctx) ||
+                md_line_opens_html(ctx)) {
                 sbuf_putc(&ctx->out, '\n');
                 md_write_blank_prefix(ctx);
             }
@@ -5565,6 +5714,7 @@ static void md_leave_heading(md_ctx *ctx, md_frame *frame) {
         ctx->line_has_content = 1;
         return;
     }
+    ctx->no_wrap--;
     if (ctx->opt->heading_style == TH_MD_HEADING_ATX_CLOSED) {
         sbuf_putc(&ctx->out, ' ');
         for (int index = 0; index < level; index++) {
@@ -5684,7 +5834,10 @@ static void md_leave(md_ctx *ctx) {
    nesting depth. The next child is read only once the previous one is done, as a
    recursive walk would, so a converter that edits the tree sees the same walk. */
 static void md_run(md_ctx *ctx) {
-    while (ctx->frame_count > 0 && !ctx->tree->failed && !ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: OOM */
+    while (ctx->frame_count > 0 && !ctx->failed) {
+        if (ctx->tree->failed || ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: OOM */
+            break;                                  /* GCOVR_EXCL_LINE: allocation failure */
+        }
         md_frame *frame = &ctx->frames[ctx->frame_count - 1];
         th_node *child = NULL;
         if (frame->walk == MD_WALK_TABLE) {
@@ -5816,7 +5969,24 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
         md_push(&ctx, node, MD_WALK_BLOCK, MD_LEAVE_NONE);
     }
     md_run(&ctx);
-    md_flush_references(&ctx);
+    while (ctx.frame_count > 0) {
+        md_frame *frame = &ctx.frames[--ctx.frame_count];
+        if (frame->leave == MD_LEAVE_CONVERT) {
+            Py_DECREF(frame->convert->converter);
+            Py_DECREF(frame->convert->tag);
+            PyMem_Free(frame->convert->out.data);
+            PyMem_Free(frame->convert->prefix.data);
+            PyMem_Free(frame->convert);
+        } else if (frame->leave == MD_LEAVE_CELL) {
+            PyMem_Free(frame->table->saved_out.data);
+            PyMem_Free(frame->table->saved_prefix.data);
+        } else if (frame->leave == MD_LEAVE_TABLE) {
+            md_leave_table(&ctx, frame->table);
+        }
+    }
+    if (!ctx.failed) {
+        md_flush_references(&ctx);
+    }
     if (ctx.frames != inline_frames) {
         PyMem_Free(ctx.frames);
     }

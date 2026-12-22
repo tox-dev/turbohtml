@@ -1234,6 +1234,12 @@ _NOSCRIPT_DOCUMENTS: Final[list[pytest.ParameterSet]] = [
     pytest.param("<p><b>x</p><noscript><a href=/>y</a></noscript>z", id="reconstructed-formatting"),
     pytest.param("<div><noscript><img src=/a.png></noscript></div><frameset><frame src=/b></frameset>", id="frameset"),
     pytest.param("<p>a  b</p><frameset><frame></frameset>", id="frameset-without-noscript"),
+    pytest.param(
+        "<!DOCTYPE html><div></div><body><noscript><i></noscript><frameset><frame></frameset>", id="merged-body"
+    ),
+    pytest.param(
+        "<!DOCTYPE html><body><div></div><noscript><i></noscript><frameset><frame></frameset>", id="explicit-body"
+    ),
     pytest.param("<div><noscript><noscript>a</noscript>b</noscript>c</div><p>d</p>", id="nested"),
     pytest.param("<div><noscript><p>a", id="unclosed-at-end"),
     pytest.param("<select><noscript><option>a</option></noscript></select><noscript><b>b</b></noscript>", id="select"),
@@ -1851,3 +1857,43 @@ def test_minify_past_the_depth_cap_returns_markup_as_written(tail: str, depth: i
 
 def test_minify_below_the_depth_cap_still_minifies() -> None:
     assert minify(f"{'<div> ' * (_PARSER_DEPTH - 88)}x") != f"{'<div> ' * (_PARSER_DEPTH - 88)}x"
+
+
+def test_nested_form_does_not_close_paragraph() -> None:
+    page = (
+        "<form><math><mi><p></form><form></form><mglyph><style>"
+        "<!--</style><script>x()</script>--></style></mglyph></mi></math>"
+    )
+    document = parse(page, source_locations=True)
+    expected = parse(document.serialize()).serialize()
+    assert parse(document.to_source()).serialize() == expected
+    assert parse(minify(page, Minify(strip_comments=False))).serialize() == expected
+
+
+def test_form_closes_paragraph_outside_another_form() -> None:
+    assert minify("<p>x</p><form></form>") == "<p>x<form></form>"
+
+
+def test_template_allows_form_to_close_paragraph() -> None:
+    assert "<p>x<form>" in minify("<form><template><p>x</p><form></form></template></form>")
+
+
+def test_minify_preserves_paragraph_before_form_beyond_parse_depth() -> None:
+    document = parse("<div>" * _PARSER_DEPTH)
+    document.select("div")[-1].append(Element("section", children=[Element("p"), Element("form")]))
+    assert "</p><form>" in document.serialize(Html(layout=Minify()))
+
+
+@pytest.mark.parametrize(
+    ("tag", "content"),
+    [
+        pytest.param("script", "// note\nrun()\n", id="script"),
+        pytest.param("style", 'a { content: "a  b" }', id="style"),
+    ],
+)
+def test_minify_preserves_foreign_code(tag: str, content: str) -> None:
+    page = f"<svg><{tag}>{content}</{tag}></svg>"
+    assert minify(page) == page
+    assert parse_xml(page).serialize(Html(layout=Minify())) == page
+    prefixed = f'<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:{tag}>{content}</s:{tag}></s:svg>'
+    assert f"<s:{tag}>{content}</s:{tag}>" in parse_xml(prefixed).serialize(Html(layout=Minify()))

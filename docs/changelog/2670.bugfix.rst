@@ -1,0 +1,1 @@
+Move template contents into the parent when stripping or unwrapping the template.

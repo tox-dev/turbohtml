@@ -162,6 +162,7 @@ struct th_tree {
     uint64_t *afe_hashes;
     size_t afe_hash_count, afe_hash_capacity;
     uint8_t afe_hash_valid;
+    uint8_t afe_hash_keyed;
     uint8_t seq_wrapped; /* node_seq has wrapped to 0: a seq no longer numbers one node of the tree */
     int8_t source_ascii; /* data[0:length] is ASCII (1) or not (-1); 0 until a text read first needs it */
     uint32_t node_seq;   /* next value for node_new to stamp onto th_node::seq; fills the
@@ -517,6 +518,7 @@ void th_node_mark_ancestors(th_node *node);
    call there once tree.c grows. node_append leaves the choice to the inliner, as the XML builder runs faster with
    its appends out of line. */
 static TH_TREE_INLINE void node_append_inline(th_node *parent, th_node *child) {
+    parent->path_types_valid = parent->path_children_valid = 0;
     child->parent = parent;
     child->prev_sibling = parent->last_child;
     child->next_sibling = NULL;
@@ -560,6 +562,7 @@ static inline void node_remove(th_node *child) {
     } else {
         parent->last_child = child->prev_sibling;
     }
+    parent->path_types_valid = parent->path_children_valid = 0;
     child->parent = NULL;
     child->prev_sibling = NULL;
     child->next_sibling = NULL;
@@ -572,6 +575,7 @@ static inline void node_insert_before(th_node *parent, th_node *child, th_node *
         node_append_inline(parent, child);
         return;
     }
+    parent->path_types_valid = parent->path_children_valid = 0;
     child->parent = parent;
     child->next_sibling = ref;
     child->prev_sibling = ref->prev_sibling;
