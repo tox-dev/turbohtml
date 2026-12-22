@@ -2759,6 +2759,14 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     ]
 
 
+def test_computed_style_lang_past_the_value_memo_limit() -> None:
+    # 40 :lang() rules keep an answer for each of 40,000 elements nested past the walk threshold: more answers than
+    # the cascade's value memo holds
+    rules = "".join(f":lang(l{index}){{color:red}}" for index in range(39))
+    document = parse(f"<html lang=en><style>{rules}:lang(en){{color:blue}}</style>{'<div>' * 40}{'<p></p>' * 40_000}")
+    assert {computed_style(node)["color"] for node in document.select("p")} == {"blue"}
+
+
 @pytest.mark.parametrize(
     "rule",
     [

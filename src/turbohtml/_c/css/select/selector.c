@@ -1818,6 +1818,7 @@ static int sel_matches_alts(th_node *node, const sel_complex *alts, int count, c
 static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, const sel_ctx *ctx);
 static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result);
+static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result);
 
 int sel_eq(const Py_UCS4 *left, Py_ssize_t alen, const Py_UCS4 *right, Py_ssize_t blen, int ci) {
     if (alen != blen) {
@@ -2814,48 +2815,79 @@ static SEL_LANG_ATTR_INLINE const th_node_attr *sel_lang_attr(th_tree *tree, th_
 
 /* :lang(): the element's language is the one the nearest self-or-ancestor element
    declares; it matches when any comma-separated range in the argument matches. With
-   none, or an empty one, the language is not tagged and only a quoted empty range matches. */
-static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple) {
+   none, or an empty one, the language is not tagged and only a quoted empty range matches.
+   Answers go to the call's value memo where recomputing them costs what the page sets
+   (GHSA-6q5h-rxfx-w6ww): a walk past SEL_LANG_MEMO_MIN_RUN ancestors keeps the answer of the
+   element it started from, and filtering a tag against ranges about SEL_LANG_MEMO_MIN_COST
+   code points or more keeps the answer of the declaring element, which its descendants share. */
+#define SEL_LANG_MEMO_MIN_RUN 32
+#define SEL_LANG_MEMO_MIN_COST 64
+
+static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple, sel_memo *memo) {
     const Py_UCS4 *tag = NULL;
     Py_ssize_t tag_len = 0;
+    th_node *declaration = NULL;
+    int cached;
+    int walked = 0;
     for (th_node *ancestor = node; ancestor != NULL && ancestor->type == TH_NODE_ELEMENT; ancestor = ancestor->parent) {
         TH_WORK_STEP();
+        if (++walked >= SEL_LANG_MEMO_MIN_RUN && sel_memo_get(memo, simple, ancestor, &cached)) {
+            if (ancestor != node) { /* GCOVR_EXCL_BR_LINE: cached lookup starts after the first ancestor */
+                sel_memo_renew(memo, simple, node, cached);
+            }
+            return cached;
+        }
         const th_node_attr *attr = sel_lang_attr(tree, ancestor, simple->attr_atom);
         if (attr != NULL) {
             tag = attr->value;
             tag_len = attr->value_len;
+            declaration = ancestor;
             break;
         }
     }
     if (tag_len == 0) {
+        if (walked >= SEL_LANG_MEMO_MIN_RUN) {
+            sel_memo_renew(memo, simple, node, simple->nth_a);
+        }
         return simple->nth_a;
     }
-    Py_ssize_t cursor = 0;
-    while (cursor < simple->value_len) {
-        Py_ssize_t start = cursor;
-        while (cursor < simple->value_len && simple->value[cursor] != ',') {
-            cursor++;
+    const int costly = simple->value_len >= SEL_LANG_MEMO_MIN_COST / tag_len;
+    int matched = 0;
+    if (costly && sel_memo_get(memo, simple, declaration, &cached)) {
+        matched = cached;
+    } else {
+        Py_ssize_t cursor = 0;
+        while (!matched && cursor < simple->value_len) {
+            TH_WORK_STEP();
+            Py_ssize_t start = cursor;
+            while (cursor < simple->value_len && simple->value[cursor] != ',') {
+                cursor++;
+            }
+            Py_ssize_t end = cursor;
+            if (cursor < simple->value_len) {
+                cursor++; /* step over the comma */
+            }
+            while (start < end && is_space(simple->value[start])) {
+                start++;
+            }
+            while (end > start && is_space(simple->value[end - 1])) {
+                end--;
+            }
+            if (end - start >= 2 && (simple->value[start] == '"' || simple->value[start] == '\'') &&
+                simple->value[end - 1] == simple->value[start]) {
+                start++;
+                end--;
+            }
+            matched = sel_lang_range_matches(tag, tag_len, simple->value + start, end - start);
         }
-        Py_ssize_t end = cursor;
-        if (cursor < simple->value_len) {
-            cursor++; /* step over the comma */
-        }
-        while (start < end && is_space(simple->value[start])) {
-            start++;
-        }
-        while (end > start && is_space(simple->value[end - 1])) {
-            end--;
-        }
-        if (end - start >= 2 && (simple->value[start] == '"' || simple->value[start] == '\'') &&
-            simple->value[end - 1] == simple->value[start]) {
-            start++;
-            end--;
-        }
-        if (sel_lang_range_matches(tag, tag_len, simple->value + start, end - start)) {
-            return 1;
+        if (costly) {
+            sel_memo_renew(memo, simple, declaration, matched);
         }
     }
-    return 0;
+    if (declaration != node && walked >= SEL_LANG_MEMO_MIN_RUN) {
+        sel_memo_renew(memo, simple, node, matched);
+    }
+    return matched;
 }
 
 /* The directional class of a code point used to resolve dir=auto: 2 RTL, 1 LTR,
@@ -3119,7 +3151,7 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
     case PSEUDO_DEFAULT:
         return sel_is_default(node, ctx->default_memo);
     case PSEUDO_LANG:
-        return sel_matches_lang(ctx->tree, node, simple);
+        return sel_matches_lang(ctx->tree, node, simple, ctx->value_memo);
     case PSEUDO_DIR:
         return sel_direction(node, ctx) == simple->nth_a;
     /* :link/:any-link: an a or area carrying an href (HTML "the :link/:any-link") */
@@ -3558,7 +3590,7 @@ static void sel_memo_grow(sel_memo *memo) {
     size_t new_cap = memo->slots == NULL ? 64 : (memo->mask + 1) * 2;
     if (memo->limit != 0 && new_cap > memo->limit) {
         sel_memo_free(memo);
-        memo->failed = 1;
+        memo->failed = SEL_MEMO_LIMIT_REACHED;
         return;
     }
     sel_memo_slot *slots = PyMem_Calloc(new_cap, sizeof(sel_memo_slot));
@@ -3592,6 +3624,15 @@ static void sel_memo_store(sel_memo *memo, const void *key, const void *node, ui
 
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result) {
     sel_memo_store(memo, key, node, node->seq, result);
+}
+
+/* Cache an answer whose recomputation costs what the page sets. Past its limit the table starts over rather than
+   staying off: each restart follows a full table of stores, which paid for the answers it drops. */
+static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result) {
+    if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
+        memo->failed = 0;
+    }
+    sel_memo_put(memo, key, node, result);
 }
 
 /* Re-created formatting elements keep their shared sequence even after an edit gives each a distinct buffer. */

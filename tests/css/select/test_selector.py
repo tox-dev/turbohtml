@@ -3054,6 +3054,35 @@ def test_long_selector_chain_raises_recursion_error_on_a_small_stack(setup: str)
     assert (result.returncode, "C stack" in result.stdout) == (0, True), result.stderr
 
 
+def test_lang_inherited_result_is_reused_across_descendants(work_steps: WorkSteps) -> None:
+    def query(depth: int) -> Callable[[], object]:
+        return partial(parse(f"<div lang=en>{'<div>' * depth}<p>").select, ":lang(*-z)")
+
+    work_steps.assert_linear(query, (50, 150))
+
+
+@pytest.mark.parametrize(
+    "children",
+    [pytest.param("<p>" * 400, id="flat"), pytest.param("<section><p></p></section>" * 200, id="nested")],
+)
+def test_lang_long_ranges_filter_once_per_declaration(children: str, work_steps: WorkSteps) -> None:
+    selector = f":lang({','.join(['*-z'] * 200)})"
+    tag = f"en{'-b1' * 200}"
+
+    def query(html: str) -> Callable[[], object]:
+        return partial(parse(html).select, selector)
+
+    work_steps.assert_within(
+        query(f"<div lang={tag}>{children}</div>"), query(f"<div lang={tag}></div>{children}"), factor=2
+    )
+
+
+def test_lang_inherited_mismatch_past_memo_threshold() -> None:
+    document = parse(f"<div lang=fr>{'<div>' * 50}<p>")
+    assert len(document.select("p:lang(fr)")) == 1
+    assert document.select("p:lang(en)") == []
+
+
 def test_short_nested_sibling_selector_fits_on_a_small_stack() -> None:
     code = (
         f"{_SMALL_STACK_THREAD}"
