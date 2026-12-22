@@ -1,0 +1,1 @@
+Use output offsets when the HTML rewriter removes a replaced body.

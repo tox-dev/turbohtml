@@ -1245,6 +1245,11 @@ _NOSCRIPT_DOCUMENTS: Final[list[pytest.ParameterSet]] = [
     pytest.param("<select><noscript><option>a</option></noscript></select><noscript><b>b</b></noscript>", id="select"),
     pytest.param("<p>a\r\n<noscript>\r\n<img src=/x.png>\r\n</noscript>\r\nb", id="crlf"),
     pytest.param(
+        "<!DOCTYPE html><select><textarea></textarea><button><selectedcontent></selectedcontent></button>"
+        "<noscript><option selected><i>x</i></option></noscript></select>",
+        id="selected-option-in-noscript",
+    ),
+    pytest.param(
         "<head>\r\n<noscript><img src=/x.png></noscript>\r\n<link rel=a href=b></head><body>c", id="crlf-head"
     ),
     pytest.param("<p>€<noscript>€<img alt=€></noscript><p>€", id="two-byte"),
@@ -1326,6 +1331,13 @@ def _reparsed(markup: str, layout: Minify, *, scripting: bool) -> str:
             "<p>a<noscript>  <img  src=/x.png>  </noscript>  b",
             "<p>a<noscript>  <img  src=/x.png>  </noscript> b",
             id="content-copied",
+        ),
+        pytest.param(
+            "<div>one  two</div><noscript><option>a</option><option>b</option></noscript>"
+            "<select><selectedcontent></selectedcontent><option>x</option></select>",
+            "<div>one two</div><noscript><option>a</option><option>b</option></noscript>"
+            "<select><selectedcontent></selectedcontent><option>x</option></select>",
+            id="later-selectedcontent",
         ),
         pytest.param(
             "<p>x  y</p><div><noscript><i>a</noscript></div>  <p>b  c</p>",
@@ -1857,6 +1869,56 @@ def test_minify_past_the_depth_cap_returns_markup_as_written(tail: str, depth: i
 
 def test_minify_below_the_depth_cap_still_minifies() -> None:
     assert minify(f"{'<div> ' * (_PARSER_DEPTH - 88)}x") != f"{'<div> ' * (_PARSER_DEPTH - 88)}x"
+
+
+def test_nested_form_does_not_close_paragraph() -> None:
+    page = (
+        "<form><math><mi><p></form><form></form><mglyph><style>"
+        "<!--</style><script>x()</script>--></style></mglyph></mi></math>"
+    )
+    document = parse(page, source_locations=True)
+    expected = parse(document.serialize()).serialize()
+    assert parse(document.to_source()).serialize() == expected
+    assert parse(minify(page, Minify(strip_comments=False))).serialize() == expected
+
+
+def test_form_closes_paragraph_outside_another_form() -> None:
+    assert minify("<p>x</p><form></form>") == "<p>x<form></form>"
+
+
+def test_template_allows_form_to_close_paragraph() -> None:
+    assert "<p>x<form>" in minify("<form><template><p>x</p><form></form></template></form>")
+
+
+def test_minify_preserves_paragraph_before_form_beyond_parse_depth() -> None:
+    document = parse("<div>" * _PARSER_DEPTH)
+    document.select("div")[-1].append(Element("section", children=[Element("p"), Element("form")]))
+    assert "</p><form>" in document.serialize(Html(layout=Minify()))
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param('<div><noscript><span title="</noscript>"></noscript><frameset></frameset>', id="frameset"),
+        pytest.param(
+            '<select><button><selectedcontent><noscript><span title="</noscript>"></noscript>'
+            "</selectedcontent></button><option>x</option></select>",
+            id="selectedcontent",
+        ),
+    ],
+)
+def test_minify_retains_source_for_detached_noscript(page: str) -> None:
+    assert minify(page) == page
+    assert parse(minify(page), scripting=True).serialize() == parse(page, scripting=True).serialize()
+
+
+@pytest.mark.parametrize("count", [pytest.param(1, id="single"), pytest.param(2, id="duplicate")])
+def test_minify_preserves_shadow_templates(count: int) -> None:
+    page = f"<div>{'<template shadowrootmode=open><p>Menu</p></template>' * count}</div>"
+    host = parse(minify(page)).select("div")[0]
+    assert host.shadow_root is not None
+    assert host.shadow_root.serialize() == "<p>Menu</p>"
+    assert len(host.select("template")) == count - 1
 
 
 @pytest.mark.parametrize(

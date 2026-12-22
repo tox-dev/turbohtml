@@ -1,0 +1,1 @@
+Translating a long CSS selector to XPath no longer exhausts the C stack.
