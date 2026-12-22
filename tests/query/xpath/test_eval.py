@@ -186,6 +186,17 @@ def test_deep_predicate_index_lookup_stays_bounded(work_steps: WorkSteps) -> Non
     work_steps.assert_linear(build, (16000, 64000))
 
 
+def test_many_indexed_xpath_steps_do_not_scan_prior_steps(work_steps: WorkSteps) -> None:
+    document = parse("<p>" * 1500)
+    split = f"//p[{' or '.join(['descendant::q'] * 100)}]"
+    joined = f"//p[{' or '.join(['descendant::q'] * 4000)}]"
+    assert document.xpath(split) == []
+    assert document.xpath(joined) == []
+    work_steps.assert_within(
+        partial(document.xpath, joined), lambda: [document.xpath(split) for _ in range(40)], factor=5
+    )
+
+
 def test_nested_positional_overlap_shares_evaluation_limit() -> None:
     document = parse("<p>" * 1000)
     with pytest.raises(ValueError, match="10,000,000 nodes"):
