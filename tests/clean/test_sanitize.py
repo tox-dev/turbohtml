@@ -6443,3 +6443,38 @@ def test_predicate_rejections_do_not_change_reconstructed_elements() -> None:
         '<p><b lang="en">one</b></p><b title="x" lang="en">two</b>',
         [("title", "x"), ("lang", "en"), ("title", "x"), ("lang", "en")],
     )
+
+
+@pytest.mark.parametrize(
+    "attribute", [pytest.param("size", id="size"), pytest.param("face", id="face"), pytest.param("color", id="color")]
+)
+def test_forced_font_attribute_does_not_end_foreign_content(attribute: str) -> None:
+    policy = Policy(tags=frozenset({"math", "font"}), set_attributes={"font": {attribute: "2"}})
+    result = sanitize("<math><font>x</font></math>", policy)
+    assert "<font" not in result
+    assert parse_fragment(result).inner_html == result
+
+
+def test_foreign_font_without_presentation_attributes_stays_in_math() -> None:
+    source = "<math><font>x</font></math>"
+    assert sanitize(source, Policy(tags=frozenset({"math", "font"}))) == source
+
+
+def test_renamed_foreign_element_cannot_break_out() -> None:
+    root = parse_fragment("<svg><g>x</g></svg>")
+    root.select("g")[0].tag = "div"
+    result = sanitize(root, Policy(tags=frozenset({"svg", "div"})))
+    assert "<div>" not in result
+    assert parse_fragment(result).inner_html == result
+
+
+def test_unwrapped_font_cannot_move_svg_out_of_mathml() -> None:
+    body = parse(
+        "<math><annotation-xml><font><svg><mi><style>p{}<p><i id=x></i>{}</style></mi></svg></font></annotation-xml>"
+        "</math>"
+    ).find("body")
+    assert body is not None
+    body.strip_tags("font")
+    result = sanitize(body, Policy(tags=DEFAULT_TAGS | {"math", "annotation-xml", "mi", "svg", "style"}))
+    assert parse_fragment(result).find("i") is None
+    assert parse_fragment(result).inner_html == result
