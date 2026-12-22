@@ -2255,8 +2255,9 @@ static uint8_t rw_start_ns(const rw_ctx *ctx, uint16_t atom) {
         return rw_opened_ns(atom);
     }
     const rw_open *current = &ctx->stack[ctx->depth - 1];
-    int html_rules = (atom == TH_TAG_SVG || atom == TH_TAG_MATH) &&
-                     (current->integration != 0 || current->node->atom == TH_TAG_ANNOTATION_XML);
+    int html_rules =
+        ((atom == TH_TAG_SVG || atom == TH_TAG_MATH) && current->integration != 0) ||
+        (atom == TH_TAG_SVG && current->ns == TH_NS_MATHML && current->node->atom == TH_TAG_ANNOTATION_XML);
     return html_rules ? rw_opened_ns(atom) : current->ns;
 }
 
