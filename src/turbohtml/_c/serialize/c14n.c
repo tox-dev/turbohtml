@@ -481,6 +481,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
             }
             out->inherited_copied += cost;
             out->clone_credit -= 2 * cost;
+            out->namespace_copied += cost; /* charged here, so ser_clone_settle leaves it out */
         }
     }
     ser_clone_settle(out, clone_start);

@@ -1713,7 +1713,7 @@ def test_detached_list_item() -> None:
 def test_markdown_item_inside_unwrapped_template() -> None:
     page = parse("<ol><template><li>one</li></template><li>two</li></ol>")
     page.strip_tags("ol > :not(li)")
-    assert [item.to_markdown() for item in page.select("li")] == ["- one", "1. two"]
+    assert [item.to_markdown() for item in page.select("li")] == ["1. one", "2. two"]
 
 
 def test_template_item_and_appended_sibling_have_distinct_ordinals() -> None:

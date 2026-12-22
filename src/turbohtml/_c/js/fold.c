@@ -30,8 +30,8 @@
 #define _GNU_SOURCE 1
 #endif
 
-#include "core/work_steps.h"
 #include "js/internal.h"
+#include "core/work_steps.h"
 #include "core/stack.h"
 
 #include <string.h>

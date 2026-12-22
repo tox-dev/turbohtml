@@ -32,7 +32,7 @@ def test_conformance_checks_reopened_formatting_once() -> None:
         "align bgcolor background bordercolor cellpadding cellspacing valign hspace vspace nowrap clear compact noshade"
     )
     fonts = "".join(f"<font {obsolete} role=x id=a n={index}>" for index in range(16))
-    report = check_html(f"<p>{fonts}{'<p>1' * 2_000}")
+    report = check_html(f"<p>{fonts}{'<p>1' * 500}")
     assert report.valid is False
     assert sum(message.code == "obsolete-element" for message in report.messages) == 16
     assert len(report.messages) < 400

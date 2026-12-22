@@ -854,6 +854,7 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_
             }
             out->inherited_copied += cost;
             out->clone_credit -= 2 * cost;
+            out->namespace_copied += cost; /* charged here, so ser_clone_settle leaves it out */
         }
     }
     ser_clone_settle(out, clone_start);

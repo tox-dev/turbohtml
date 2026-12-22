@@ -943,10 +943,18 @@ typedef struct {
     th_node *next;
 } xslt_number_index;
 
+/* Where a climb found a declaration: the declaring element and the attribute's slot in it, NULL for none. Adding an
+   attribute to a result element can move its attribute array, leaving an address pointing at the old copy, while a
+   transform only appends attributes, so the slot stays put. */
+typedef struct {
+    th_node *node;
+    Py_ssize_t index;
+} xslt_declared_at;
+
 /* The nearest declaration of one prefix at each node a climb for it has passed. */
 typedef struct {
     th_node_map resolved;
-    const th_node_attr **declared;
+    xslt_declared_at *declared;
     size_t declared_count;
     size_t declared_capacity;
 } xslt_prefix_memo;
@@ -5464,6 +5472,10 @@ static const th_node_attr *own_declaration(const th_node *node, uint32_t atom) {
     return NULL;
 }
 
+static const th_node_attr *declared_attr(xslt_declared_at at) {
+    return at.node == NULL ? NULL : &at.node->attrs[at.index];
+}
+
 /* Resolves the declaration of a prefix in scope at node once the climb has given up. The memo records the answer at
    every node the climb passes, so a climb stops at the first node already answered and each node of a tree is passed
    once per prefix, however many names test it. */
@@ -5501,7 +5513,7 @@ static int declarations_resolve(xslt_declarations *decls, th_node *node, uint32_
     }
     Py_ssize_t value = cached;
     if (cached != 0) {
-        found = memo->declared[cached - 1];
+        found = declared_attr(memo->declared[cached - 1]);
     } else {
         size_t capacity;
         size_t bytes;
@@ -5511,7 +5523,7 @@ static int declarations_resolve(xslt_declarations *decls, th_node *node, uint32_
                              &bytes)) {
                 return -1; /* GCOVR_EXCL_LINE */
             }
-            const th_node_attr **grown = PyMem_Realloc(memo->declared, bytes);
+            xslt_declared_at *grown = PyMem_Realloc(memo->declared, bytes);
             if (grown == NULL) {
                 return -1; /* GCOVR_EXCL_LINE */
             }
@@ -5519,7 +5531,8 @@ static int declarations_resolve(xslt_declarations *decls, th_node *node, uint32_
             memo->declared_capacity = capacity;
         }
         /* GCOVR_EXCL_BR_STOP */
-        memo->declared[memo->declared_count++] = found;
+        memo->declared[memo->declared_count++] =
+            found == NULL ? (xslt_declared_at){NULL, 0} : (xslt_declared_at){stop, found - stop->attrs};
         value = (Py_ssize_t)memo->declared_count;
     }
     for (th_node *walk = node; walk != stop; walk = walk->parent) {

@@ -10546,11 +10546,12 @@ print(tracemalloc.get_traced_memory()[1])
     assert peak_bytes(script, ("32",)) < peak_bytes(script, ("0",)) * 1.25
 
 
-def test_wildcard_path_stops_at_detached_fragment_root() -> None:
+@pytest.mark.parametrize("pattern", ["*/*", "*[true()]/*"])
+def test_wildcard_path_matches_below_detached_fragment_wrapper(pattern: str) -> None:
     fragment = parse_fragment("<ul><li>a</li></ul>")
     fragment.extract()
-    sheet = _sheet('<xsl:template match="*/*">[<xsl:value-of select="name()"/>]<xsl:apply-templates/></xsl:template>')
-    assert transform(sheet, fragment) == "[li]a"
+    rule = f'<xsl:template match="{pattern}">[<xsl:value-of select="name()"/>]<xsl:apply-templates/></xsl:template>'
+    assert transform(_sheet(rule), fragment) == "[ul][li]a"
 
 
 def test_wildcard_path_does_not_treat_the_fragment_document_as_an_element() -> None:

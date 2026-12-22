@@ -1344,7 +1344,7 @@ def test_query_closest_from_text_limits_scoped_has_sibling_walk() -> None:
 
 def test_element_closest_limits_scoped_has_sibling_walk() -> None:
     document = turbohtml.parse_xml(f"<r>{'<li/>' * 50000}</r>")
-    with pytest.raises(ValueError, match="(memo|walk) allowance"):
+    with pytest.raises(ValueError, match=r"(memo|walk) allowance"):
         document.select("li")[0].closest(f"li{':has(~ li:nth-child(49999 of :scope ~ li))' * 1200}")
 
 

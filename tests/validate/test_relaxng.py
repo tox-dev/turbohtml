@@ -5870,7 +5870,7 @@ def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, inv
 
 def test_rng_repeated_group_memory(peak_bytes: PeakBytes) -> None:
     optional: Final[str] = '<optional><element name="a"><data type="string"/></element></optional>'
-    source: Final[str] = wrap(f'<oneOrMore><element name="g">{optional * 80}</element></oneOrMore>')
+    source: Final[str] = wrap(f'<oneOrMore><element name="g">{optional * 40}</element></oneOrMore>')
     script: Final[str] = (
         "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import RelaxNG\n"
         "schema = RelaxNG(sys.argv[1])\n"

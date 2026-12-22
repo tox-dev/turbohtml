@@ -3006,7 +3006,7 @@ static int codec_ascii_aliases(PyObject *info, PyObject *table, const Py_UCS4 *r
         Py_DECREF(encoded);
         if (alias) {
             PyObject *key = PyLong_FromUnsignedLong(run[index]);
-            PyObject *reference = PyUnicode_FromFormat("&#%u;", (unsigned)run[index]);
+            PyObject *reference = th_str_format("&#%u;", (unsigned)run[index]);
             int result = -1;
             if (key != NULL && reference != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 result = PyDict_SetItem(table, key, reference);
