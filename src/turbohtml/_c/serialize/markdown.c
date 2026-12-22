@@ -237,6 +237,7 @@ typedef struct {
     int drop_space;
     int pending_loose;
     int suppress_break;
+    int interrupt_blank;
     int block_ended;
     int tight;
     int list_depth;
@@ -631,7 +632,9 @@ static int md_line_opens_html(md_ctx *ctx) {
     if (scan == name || (data[scan] != ' ' && data[scan] != '>')) {
         return MD_HTML_LINE_NONE;
     }
-    if (ser_value_iequals(&data[name], scan - name, "table") || ser_value_iequals(&data[name], scan - name, "ol")) {
+    if (ser_value_iequals(&data[name], scan - name, "table") || ser_value_iequals(&data[name], scan - name, "ol") ||
+        ser_value_iequals(&data[name], scan - name, "ul") || ser_value_iequals(&data[name], scan - name, "menu") ||
+        ser_value_iequals(&data[name], scan - name, "blockquote")) {
         return MD_HTML_LINE_BLOCK;
     }
     int quoted = 0;
@@ -2656,6 +2659,9 @@ static void md_emit_raw_html(md_ctx *ctx, th_node *node) {
         return;              /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     md_put_html_run(ctx, html, len, 1);
+    if (node->atom != TH_TAG_IMG) {
+        ctx->interrupt_blank = 1;
+    }
     ctx->line_has_content = 1;
     PyMem_Free(html);
 }
@@ -3755,6 +3761,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .drop_space = ctx->drop_space,
         .pending_loose = ctx->pending_loose,
         .suppress_break = ctx->suppress_break,
+        .interrupt_blank = ctx->interrupt_blank,
         .block_ended = ctx->block_ended,
         .tight = ctx->tight,
         .list_depth = ctx->list_depth,
@@ -3787,6 +3794,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->drop_space = 1;
     ctx->pending_loose = 0;
     ctx->suppress_break = 0;
+    ctx->interrupt_blank = 0;
     ctx->block_ended = 0;
     ctx->tight = 0;
     ctx->list_depth = 0;
@@ -3892,6 +3900,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         end--;
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
+    int raw_ended = ctx->interrupt_blank;
     /* link text, a heading and a cell hold no block of their own, so a block boundary there would split them */
     int block_context = !saved->inline_only && !ctx->in_heading && !ctx->in_cell;
     int block_start =
@@ -3920,6 +3929,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->drop_space = saved->drop_space;
     ctx->pending_loose = saved->pending_loose;
     ctx->suppress_break = saved->suppress_break;
+    ctx->interrupt_blank = saved->interrupt_blank;
     ctx->block_ended = saved->block_ended;
     ctx->tight = saved->tight;
     ctx->list_depth = saved->list_depth;
@@ -3988,12 +3998,15 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->table_end = ctx->out.len;
             ctx->table_prefix = ctx->prefix.len;
         }
+        if (raw_ended && PyUnicode_FindChar(result, '<', 0, PyUnicode_GET_LENGTH(result), 1) >= 0) {
+            ctx->interrupt_blank = 1;
+        }
         if (list_marker != 0) {
             ctx->list_end_marker = list_marker;
             ctx->list_end = ctx->list_over = ctx->out.len;
             ctx->list_end_prefix = ctx->prefix.len;
         }
-        if (table_ended || block_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
+        if (ctx->interrupt_blank || table_ended || block_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
             ctx->block_ended = 1;
         }
     }
@@ -5607,7 +5620,8 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
                prefix, so the blank line is not itself quoted, before adding the
                "> " that every line inside the quote carries; an HTML block before
                the quote ends at that blank line alone, so a tight item writes it too */
-            if ((!ctx->tight && !ctx->item_marker) || md_after_table(ctx) || md_line_opens_html(ctx)) {
+            if ((!ctx->tight && !ctx->item_marker) || ctx->interrupt_blank || md_after_table(ctx) ||
+                md_line_opens_html(ctx)) {
                 sbuf_putc(&ctx->out, '\n');
                 md_write_blank_prefix(ctx);
             }
