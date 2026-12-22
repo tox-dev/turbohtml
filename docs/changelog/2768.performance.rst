@@ -1,0 +1,1 @@
+JavaScript minification checks earlier initializers once per declaration when moving constants into closures.
