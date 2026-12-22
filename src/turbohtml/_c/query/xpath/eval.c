@@ -5911,16 +5911,14 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
     }
     xp_result left;
     int rc = eval_expr(prog, leftmost, ctx, &left);
+    xp_nodeset pending = {0};
+    int collect = ctx->live != NULL && count > 1;
+    xp_live_frame frame = {.results = &left, .result_count = 1, .append = &pending};
+    xp_live_enter(ctx, &frame);
     Py_ssize_t deferred = 0;
     for (size_t index = 0; rc == 0 && index < count; index++) {
         xp_result right;
-        xp_live_frame frame;
-        if (ctx->live != NULL) {
-            frame = (xp_live_frame){.results = &left, .result_count = 1};
-            xp_live_enter(ctx, &frame);
-        }
         rc = eval_expr(prog, operands[index], ctx, &right);
-        xp_live_leave(ctx, &frame);
         if (rc < 0) {
             xp_result_free(&left);
             break;
@@ -5932,19 +5930,50 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        /* Defer only operands small next to the last unique set, and merge once pending items exceed that set, even
-           when every operand overlaps. A large operand merges in one linear pass, where deferring it costs a sort. */
-        Py_ssize_t merged = left.nodes.len - deferred;
-        int defer = index + 1 < count && 8 * right.nodes.len <= merged && deferred + right.nodes.len <= merged;
-        deferred = defer ? deferred + right.nodes.len : 0;
-        rc = nodeset_union(ctx->caches, &left.nodes, &right.nodes, defer);
+        int defer = 0;
+        xp_nodeset *source = &right.nodes;
+        if (collect) {
+            /* A large operand merges in one linear pass; batching it with others would sort it instead. */
+            int small = 8 * right.nodes.len <= left.nodes.len;
+            if (small || pending.len > 0) {
+                for (Py_ssize_t item = 0; item < right.nodes.len; item++) {
+                    TH_WORK_STEP();
+                    xp_item next = right.nodes.items[item];
+                    if (ns_push(&pending, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                        xp_result_free(&left);                         /* GCOVR_EXCL_LINE */
+                        xp_result_free(&right);                        /* GCOVR_EXCL_LINE */
+                        rc = -1;                                       /* GCOVR_EXCL_LINE */
+                        goto done;                                     /* GCOVR_EXCL_LINE */
+                    }
+                }
+                xp_result_free(&right);
+                if (small && index + 1 < count && pending.len <= left.nodes.len) {
+                    continue;
+                }
+                source = &pending;
+            }
+            /* A merge reorders the pinned prefix. The next callback needs a fresh frame. */
+            xp_live_leave(ctx, &frame);
+            xp_live_enter(ctx, &frame);
+        } else {
+            /* Defer only operands small next to the last unique set, and merge once pending items exceed that set,
+               even when every operand overlaps. A large operand merges in one linear pass, where deferring it costs
+               a sort. */
+            Py_ssize_t merged = left.nodes.len - deferred;
+            defer = index + 1 < count && 8 * right.nodes.len <= merged && deferred + right.nodes.len <= merged;
+            deferred = defer ? deferred + right.nodes.len : 0;
+        }
+        rc = nodeset_union(ctx->caches, &left.nodes, source, defer);
         if (rc < 0) {               /* GCOVR_EXCL_BR_LINE: allocation failure */
             xp_result_free(&left);  /* GCOVR_EXCL_LINE */
             xp_result_free(&right); /* GCOVR_EXCL_LINE: allocation failure */
             break;                  /* GCOVR_EXCL_LINE */
         }
     }
+done:
+    xp_live_leave(ctx, &frame);
     PyMem_Free(operands);
+    xp_nodeset_free(&pending);
     if (rc == 0) {
         *out = left;
     }

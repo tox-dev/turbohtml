@@ -4068,9 +4068,73 @@ def test_xpath_callback_result_finalizer_adopts_node() -> None:
 
 
 @pytest.mark.parametrize(
+    "operand",
+    [pytest.param("*[matches('a','a')]", id="regex"), pytest.param("*[present()]", id="extension")],
+)
+def test_union_callbacks_keep_earlier_nodes_pinned(operand: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        extensions: XPathExtensions = {(None, "present"): lambda _context: True}
+        return partial(
+            parse("<p>x" * size).xpath,
+            f"//p{f'|{operand}' * size}",
+            extensions=extensions,
+        )
+
+    assert tags(build(3)()) == ["html", "p", "p", "p"]
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_union_rejects_scalar_after_callback() -> None:
+    with pytest.raises(TypeError, match="a union of non-node-sets"):
+        parse("<p>x").xpath("//p | *[matches('a','a')] | false()")
+
+
+def test_callback_union_bounds_overlapping_results() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    document = parse("<p>x" * 1000)
+    tracing.start()
+    try:
+        found = document.xpath(
+            f"//*{'|//p[position() < 100]' * 1000}", extensions={(None, "present"): lambda _context: True}
+        )
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert found == document.xpath("//*")
+    assert peak < 2_000_000
+
+
+def test_callback_union_merges_large_operands_without_sorting(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 2000)
+    extensions: XPathExtensions = {(None, "present"): lambda _context: True}
+    expression = f"//p{'|//p' * 8}"
+    # Eight two-operand unions evaluate more operands and merge as often, so the longer union must not cost more.
+    work_steps.assert_within(
+        partial(document.xpath, expression, extensions=extensions),
+        lambda: [document.xpath("//p|//p", extensions=extensions) for _ in range(8)],
+        factor=1,
+    )
+    assert document.xpath(expression, extensions=extensions) == document.select("p")
+    assert document.xpath("//p | *[present()] | //p | //p", extensions=extensions) == document.xpath("//p | *")
+
+
+def test_callback_union_keeps_detached_results() -> None:
+    document = parse("<p>a<p>b<p>c")
+
+    def detach(_context: SimpleNamespace) -> list[Element]:
+        for paragraph in document.select("p"):
+            paragraph.extract()
+        return []
+
+    result = document.xpath("//p[1] | //p | detach() | //p", extensions={(None, "detach"): detach})
+    assert tags(result) == ["p", "p", "p"]
+
+
+@pytest.mark.parametrize(
     "expression",
     [
         pytest.param("text() | adopt() | empty()", id="flat"),
+        pytest.param("(text() | adopt())[1] | empty()", id="nested-union"),
         pytest.param(f"text() | empty() | {'self::node()[' * 8}adopt(){']' * 8}", id="nested"),
         pytest.param(f"text() | {'self::node()[' * 8}adopt(){']' * 8} | empty()", id="after-nested"),
     ],
