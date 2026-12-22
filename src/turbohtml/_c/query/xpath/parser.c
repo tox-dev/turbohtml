@@ -325,7 +325,6 @@ static int32_t parse_primary(parser *ps) {
             fail(ps, "expected a name after '$'");
             return -1;
         }
-        ps->prog->has_variables = 1;
         int32_t var = new_node(ps, XN_VAR);
         if (var < 0) { /* GCOVR_EXCL_BR_LINE: arena allocation failure cannot be forced */
             return -1; /* GCOVR_EXCL_LINE */
@@ -818,14 +817,18 @@ int xp_step_reads_position(const xp_program *prog, int32_t step_index) {
    only: those then filter the shared walks before or after the positions are worked out. */
 static void mark_positional_steps(xp_program *prog) {
     for (int32_t index = 0; index < prog->count; index++) {
+        if (prog->nodes[index].kind == XN_PRED) {
+            prog->nodes[index].positional = (uint8_t)predicate_is_positional(prog, prog->nodes[index].first);
+        }
+    }
+    for (int32_t index = 0; index < prog->count; index++) {
         if (prog->nodes[index].kind != XN_STEP) {
             continue;
         }
         int phase = 0; /* 0 ahead of the positional predicates, 1 among them, 2 past them */
         int offsets = 1;
         for (int32_t pred = prog->nodes[index].first; pred >= 0; pred = prog->nodes[pred].next) {
-            int positional = predicate_is_positional(prog, prog->nodes[pred].first);
-            prog->nodes[pred].positional = (uint8_t)positional;
+            int positional = prog->nodes[pred].positional;
             if (positional) {
                 offsets = offsets && phase < 2 && offset_formula(prog, prog->nodes[pred].first, 0);
                 phase = 1;
@@ -836,6 +839,63 @@ static void mark_positional_steps(xp_program *prog) {
         prog->nodes[index].positional = (uint8_t)(phase > 0);
         prog->nodes[index].offsets = (uint8_t)(phase > 0 && offsets);
     }
+}
+
+#define XP_INSIDE_PREDICATE 1
+#define XP_REVISITING_PATH 2
+
+/* Mark the predicates an evaluation can ask about one node again, the ones worth a verdict memo (apply_predicates):
+   those inside another predicate's expression, which runs once for each node of the enclosing set, on a path that can
+   reach one node from two of those contexts. A path of child, attribute, self and namespace steps from the context
+   reaches disjoint nodes from distinct contexts, so a test like a[@href] keeps no verdicts; an absolute path, a filter
+   primary or any other axis can meet a node again. Walks with a heap stack, as references_position does; an allocation
+   failure marks none, which only turns the memo off. */
+static void mark_revisiting_predicates(xp_program *prog) {
+    int32_t *pending = PyMem_Malloc((size_t)prog->count * 2 * sizeof(int32_t));
+    if (pending == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        return;            /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t top = 0;
+    pending[top++] = prog->root;
+    pending[top++] = 0;
+    while (top > 0) {
+        int32_t flags = pending[--top];
+        xn *node = &prog->nodes[pending[--top]];
+        int32_t inside = flags & XP_INSIDE_PREDICATE;
+        int32_t following = flags; /* the next step, predicate or argument shares the node's context */
+        int32_t first = inside;
+        int32_t second = inside;
+        switch (node->kind) {
+        case XN_PATH:
+            first = inside | (node->absolute || node->second >= 0 ? XP_REVISITING_PATH : 0);
+            break;
+        case XN_STEP:
+            if (node->axis != AX_CHILD && node->axis != AX_ATTRIBUTE && node->axis != AX_SELF &&
+                node->axis != AX_NAMESPACE) {
+                following = flags | XP_REVISITING_PATH;
+            }
+            first = following;
+            break;
+        case XN_PRED:
+            node->revisits = (uint8_t)(flags == (XP_INSIDE_PREDICATE | XP_REVISITING_PATH));
+            first = XP_INSIDE_PREDICATE;
+            break;
+        case XN_FILTER:
+            second = inside | XP_REVISITING_PATH;
+            break;
+        default:
+            break;
+        }
+        const int32_t children[] = {node->next, node->second, node->first};
+        const int32_t within[] = {following, second, first};
+        for (size_t child = 0; child < sizeof(children) / sizeof(children[0]); child++) {
+            if (children[child] >= 0) {
+                pending[top++] = children[child];
+                pending[top++] = within[child];
+            }
+        }
+    }
+    PyMem_Free(pending);
 }
 
 /* Collapse `descendant-or-self::node()/child::X` (the `//X` abbreviation) into a
@@ -903,7 +963,7 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
     }
     prog->references = 1;
     prog->has_python_calls = 0;
-    prog->has_variables = 0;
+    prog->has_extensions = 0;
     prog->nodes = NULL;
     prog->count = 0;
     prog->cap = 0;
@@ -941,22 +1001,29 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
     }
     optimize_descendant_steps(prog);
     mark_positional_steps(prog);
-    static const char *const PYTHON_FUNCS[] = {"re:test",    "matches",    "re:replace",   "replace",
+    mark_revisiting_predicates(prog);
 #if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
-                                               "lower-case", "upper-case", "set:distinct",
+    static const char *const PYTHON_FUNCS[] = {"lower-case", "upper-case", "set:distinct", NULL};
 #endif
-                                               NULL};
     for (int32_t index = 0; index < prog->count; index++) {
-        if (prog->nodes[index].kind == XN_FUNC && func_name_in(&prog->nodes[index], PYTHON_FUNCS)) {
-            prog->has_python_calls = 1;
-            break;
+        const xn *node = &prog->nodes[index];
+        if (node->kind == XN_FUNC) {
+#if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
+            if (func_name_in(node, PYTHON_FUNCS)) {
+                prog->has_python_calls = 1;
+                break;
+            }
+#endif
+            if (!xp_builtin(node)) {
+                prog->has_extensions = 1;
+            }
         }
     }
     return prog;
 }
 
-int xp_calls_python(const xp_program *prog) {
-    return prog->has_python_calls;
+int xp_calls_python(const xp_program *prog, int extensions) {
+    return prog->has_python_calls || (extensions && prog->has_extensions);
 }
 
 void xp_retain(xp_program *prog) {
@@ -983,7 +1050,6 @@ void xp_free(xp_program *prog) {
 static void bindings_free(xp_namespaces *bound) {
     for (Py_ssize_t index = 0; index < bound->len; index++) {
         PyMem_Free((void *)bound->items[index].prefix);
-        PyMem_Free((void *)bound->items[index].uri);
     }
     PyMem_Free((void *)bound->items);
     bound->items = NULL;
@@ -993,16 +1059,12 @@ static void bindings_free(xp_namespaces *bound) {
 static int copy_binding(xp_namespace *out, const Py_UCS4 *prefix, Py_ssize_t prefix_len, const Py_UCS4 *uri,
                         Py_ssize_t uri_len) {
     Py_UCS4 *prefix_copy = PyMem_Malloc((size_t)(prefix_len + 1) * sizeof(Py_UCS4));
-    Py_UCS4 *uri_copy = PyMem_Malloc((size_t)(uri_len + 1) * sizeof(Py_UCS4));
-    if (prefix_copy == NULL || uri_copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyMem_Free(prefix_copy);                   /* GCOVR_EXCL_LINE */
-        PyMem_Free(uri_copy);                      /* GCOVR_EXCL_LINE */
-        PyErr_NoMemory();                          /* GCOVR_EXCL_LINE */
-        return -1;                                 /* GCOVR_EXCL_LINE */
+    if (prefix_copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();      /* GCOVR_EXCL_LINE */
+        return -1;             /* GCOVR_EXCL_LINE */
     }
     memcpy(prefix_copy, prefix, (size_t)prefix_len * sizeof(Py_UCS4));
-    memcpy(uri_copy, uri, (size_t)uri_len * sizeof(Py_UCS4));
-    *out = (xp_namespace){prefix_copy, prefix_len, uri_copy, uri_len};
+    *out = (xp_namespace){prefix_copy, prefix_len, uri, uri_len};
     return 0;
 }
 

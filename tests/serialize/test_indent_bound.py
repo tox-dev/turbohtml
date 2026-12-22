@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import re
 from functools import partial
 from types import MappingProxyType
@@ -9,7 +10,7 @@ import pytest
 from markdown_it import MarkdownIt
 
 from turbohtml import Canonical, Html, Indent, Markdown, Minify, PlainText, parse, parse_xml
-from turbohtml.clean import OnDisallowed, Policy, minify, sanitize
+from turbohtml.clean import OnDisallowed, Policy, linkify, minify, sanitize
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -558,9 +559,9 @@ def test_markdown_table_padding_budget_is_spent_once() -> None:
     assert [len({len(line) for line in table.split("\n")}) == 1 for table in output.split("\n\n")] == [True, False]
 
 
-def test_google_doc_margin_indent_stops_at_the_nesting_cap() -> None:
+def test_google_doc_margin_indent_keeps_the_first_item_out_of_code() -> None:
     document = parse("<ul><li style='margin-left:99999999999px'>x</li><li style='margin-left:72px'>y</li></ul>")
-    assert document.to_markdown(Markdown.google_doc()) == f"{'  ' * 8}- x\n    - y"
+    assert document.to_markdown(Markdown.google_doc()) == "  - x\n    - y"
 
 
 @pytest.mark.parametrize(
@@ -623,3 +624,66 @@ def _pretty_inferred_siblings(size: int) -> Callable[[], str]:
         parse(f"<main>{'<x-card><p>x</p></x-card>' * size}</main>").serialize,
         Html(layout=Indent(default_block=True)),
     )
+
+
+def _import_select(document: Document) -> str:
+    target = parse("<div></div>")
+    target.select("div")[0].append(document.select("select")[0])
+    return target.serialize()
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        *_DOCUMENT_WRITERS.values(),
+        lambda doc: copy.copy(doc).serialize(),
+        lambda doc: copy.deepcopy(doc).serialize(),
+        lambda doc: copy.deepcopy(doc.select("select")[0]).serialize(),
+        _import_select,
+    ],
+    ids=[*_DOCUMENT_WRITERS, "copy", "deepcopy", "subtree", "import"],
+)
+def test_refused_selectedcontent_copy_never_loses_script_type(write: Callable[[Document], str]) -> None:
+    page = (
+        "<select><button><selectedcontent></selectedcontent><selectedcontent></selectedcontent></button>"
+        f'<option><script type="text/plain" data-padding="{"A" * 500}">data</script></option></select>'
+    )
+    output = write(parse(page))
+    assert output.count("text/plain") == 2
+    assert "<script>" not in output
+
+
+@pytest.mark.parametrize("write", [pytest.param(minify, id="minify"), pytest.param(linkify, id="linkify")])
+def test_selectedcontent_rebuilds_omitted_copy(write: Callable[[str], str]) -> None:
+    page = (
+        "<select><button><selectedcontent></selectedcontent><selectedcontent></selectedcontent></button>"
+        f'<option><span title="A&amp;Bé">x</span><script type="text/plain" data-padding="{"A" * 200}">data</script>'
+        "</option></select>"
+    )
+    output = write(page)
+    assert "<script>" not in output
+    assert parse(output).serialize() == parse(page).serialize()
+
+
+def test_short_selectedcontent_copies_keep_attributes() -> None:
+    option = '<span title="A&amp;Bé\t\n">x</span><span id="b">y</span>'
+    page = f"<select><button>{'<selectedcontent></selectedcontent>' * 2}</button><option>{option}</option></select>"
+    assert parse(page).serialize().count(option) == 3
+
+
+def test_pretty_print_selectedcontent_as_root() -> None:
+    document = parse("<select><selectedcontent></selectedcontent><option><span title=x>yes</span></option></select>")
+    selected = document.select("selectedcontent")[0]
+    assert selected.serialize(Html(layout=Indent())) == '<selectedcontent><span title="x">yes</span></selectedcontent>'
+
+
+def test_selectedcontent_edited_after_copy_keeps_new_children() -> None:
+    document = parse("<select><selectedcontent></selectedcontent><option><b>Hi</b></option></select>")
+    document.select("selectedcontent")[0].append(parse("<p>added</p>").select("p")[0])
+    assert "<selectedcontent><b>Hi</b><p>added</p></selectedcontent>" in document.serialize()
+
+
+def test_selectedcontent_budget_includes_escaped_whitespace() -> None:
+    option = f'<span title="{"&amp;" * 58}&#9;&#10;">x</span><span id="b">y</span>'
+    page = f"<select><button>{'<selectedcontent></selectedcontent>' * 2}</button><option>{option}</option></select>"
+    assert parse(page).serialize().count('id="b"') == 2

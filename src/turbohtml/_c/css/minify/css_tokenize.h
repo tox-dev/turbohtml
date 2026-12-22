@@ -201,6 +201,7 @@ static inline void cbuf_free(css_buf *buffer) {
 typedef enum {
     CSS_WS,
     CSS_COMMENT,
+    CSS_CDO,
     CSS_STR,
     CSS_AT,
     CSS_HASH,
@@ -239,6 +240,8 @@ typedef struct {
     Py_ssize_t len;
     Py_ssize_t cap;
     int *oom;
+    const css_char *source;
+    Py_ssize_t source_len;
     int depth;   /* parser recursion depth, kept on the vector every parser holds to avoid a thread-local lookup */
     int bad;     /* whether any token is CSS_BAD, so valid input skips the per-declaration scan for one */
     int escaped; /* whether a name holds an escape, so input without one skips css_spell_names */
@@ -249,14 +252,22 @@ typedef struct {
     /* closers[index], once set above zero, is css_match_paren's answer for the `(` at index with the whole vector to
        scan; NULL until a call first meets a nested `(`, as a value without nested functions never asks twice. */
     Py_ssize_t *closers;
+    struct calc_result **calcs;
 } token_vec;
+
+enum { CSS_INVALID_SPAN = -1 };
 
 /* The text every bang comment token points at. An empty comment spells nothing, so the placeholder keeps the token
    boundaries the bang comment made. */
 static const css_char css_bang_placeholder[4] = {'/', '*', '*', '/'};
+static const css_char css_end_tag_space = ' ';
 
 static int css_is_bang(const css_token *token) {
     return token->kind == CSS_COMMENT && token->text == css_bang_placeholder;
+}
+
+static int css_is_synthetic(const css_token *token) {
+    return css_is_bang(token) || token->text == &css_end_tag_space;
 }
 
 /* The position in vec->bangs of the first bang comment whose token index is at least index. */
@@ -277,9 +288,9 @@ static Py_ssize_t css_bang_first(const token_vec *vec, Py_ssize_t index) {
 /* The source end of the raw span tokens [start, end) copy. A bang comment token points at the placeholder, not the
    source, so the span ends at its last token that is not one, and the bangs it holds are marked written: the copy
    writes them where they stand. A bang at the end is left to the step's hoist, which writes it once after the step. */
-static const css_char *css_raw_end(token_vec *vec, Py_ssize_t start, Py_ssize_t end) {
+static const css_char *css_raw_end(token_vec *vec, Py_ssize_t start, Py_ssize_t end, const css_char *copy_start) {
     Py_ssize_t last = end - 1;
-    while (css_is_bang(&vec->items[last])) {
+    while (last > start && css_is_synthetic(&vec->items[last])) {
         last--;
     }
     for (Py_ssize_t index = css_bang_first(vec, start); index < vec->bang_len && vec->bangs[index].index < last;
@@ -287,6 +298,16 @@ static const css_char *css_raw_end(token_vec *vec, Py_ssize_t start, Py_ssize_t 
         vec->bangs[index].done = 1;
     }
     const css_token *token = &vec->items[last];
+    const uintptr_t token_start = (uintptr_t)token->text;
+    const uintptr_t raw_end = token_start + (size_t)token->text_len + (size_t)token->unit_len;
+    const uintptr_t source = (uintptr_t)vec->source;
+    const uintptr_t first = (uintptr_t)copy_start;
+    if (token_start < source || first < source ||                        /* GCOVR_EXCL_BR_LINE: invalid token vectors */
+        raw_end < token_start ||                                         /* GCOVR_EXCL_BR_LINE: invalid token vectors */
+        raw_end < first || raw_end - source > (size_t)vec->source_len) { /* GCOVR_EXCL_BR_LINE: invalid token vectors */
+        *vec->oom = CSS_INVALID_SPAN; /* GCOVR_EXCL_LINE: malformed token vectors cannot come from CSS input */
+        return copy_start;            /* GCOVR_EXCL_LINE: reject the copy before it reads outside the source */
+    }
     return token->text + token->text_len + token->unit_len;
 }
 
@@ -298,6 +319,12 @@ static void css_put_bang(css_buf *out, token_vec *vec, Py_ssize_t index) {
 }
 
 static void css_token_vec_free(token_vec *vec) {
+    if (vec->calcs != NULL) {
+        for (Py_ssize_t index = 0; index < vec->len; index++) {
+            css_free(vec->calcs[index]);
+        }
+        css_free(vec->calcs);
+    }
     css_free(vec->items);
     css_free(vec->bangs);
     css_free(vec->closers);
@@ -385,7 +412,7 @@ CSS_NOINLINE static void css_bang_push(token_vec *vec, const css_char *text, Py_
 #define CSS_CM_HEX 8
 
 static const unsigned char css_charmask[128] = {
-    0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  1, 0, 1, 1, 0, 0, /* 0x00: \t \n \f \r */
+    4,  0,  0,  0,  0,  0,  0,  0,  0,  1,  1, 0, 1, 1, 0, 0, /* 0x00: NUL reads as U+FFFD, \t \n \f \r */
     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, /* 0x10 */
     1,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, 0, 0, 4, 0, 0, /* 0x20: space, '-' */
     14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 0, 0, 0, 0, 0, 0, /* 0x30: 0-9 */
@@ -583,6 +610,42 @@ static inline Py_ssize_t css_scan_ident(const css_char *source, Py_ssize_t scan,
     }
 }
 
+static int css_is_url_name(const css_char *source, Py_ssize_t start, Py_ssize_t end) {
+    static const css_char url[] = {'u', 'r', 'l'};
+    int letters = 0;
+    for (Py_ssize_t index = start; index < end; letters++) {
+        if (letters == 3) {
+            return 0;
+        }
+        uint32_t value = source[index++];
+        if (value == '\\') {
+            if (index == end) { /* GCOVR_EXCL_BR_LINE: a trailing escape cannot precede a function opener */
+                return 0;       /* GCOVR_EXCL_LINE: tokenizer keeps the escaped character in the name */
+            }
+            value = source[index++];
+            if (css_is_hex(value)) {
+                value = 0;
+                int digits = 0;
+                index--;
+                while (index < end && digits < 6 && css_is_hex(source[index])) {
+                    css_char hex = source[index++];
+                    value = value * 16 + (hex <= '9' ? (uint32_t)(hex - '0') : (uint32_t)((hex | 0x20) - 'a' + 10));
+                    digits++;
+                }
+                if (index < end && css_is_ws(source[index])) {
+                    /* GCOVR_EXCL_BR_START: an ident ending at CR cannot be a URL function name */
+                    index += source[index] == '\r' && index + 1 < end && source[index + 1] == '\n' ? 2 : 1;
+                    /* GCOVR_EXCL_BR_STOP */
+                }
+            }
+        }
+        if (value > 0x7F || css_lower((css_char)value) != url[letters]) {
+            return 0;
+        }
+    }
+    return letters == 3;
+}
+
 /* The end of a unit whose ASCII letters run from after_number to scan, where an ident code point stops them: the rest
    of the ident sequence, if the letters began one or the unit starts one here. Out of line, which keeps it off the
    tokenizer's loop. */
@@ -730,6 +793,8 @@ CSS_NOINLINE static Py_ssize_t css_scan_url(const css_char *source, Py_ssize_t b
 
 /* Tokenize the whole source into vec; tokens point into source (zero-copy). */
 static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *vec) {
+    vec->source = source;
+    vec->source_len = length;
     Py_ssize_t pos = 0;
     while (pos < length) {
         css_char character = source[pos];
@@ -745,6 +810,12 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
             token.text_len = 1;
             token_vec_push(vec, token);
             pos = scan;
+        } else if (character == '<' && length - pos >= 4 && memcmp(source + pos, "<!--", 4) == 0) {
+            token.kind = CSS_CDO;
+            token.text = source + pos;
+            token.text_len = 4;
+            token_vec_push(vec, token);
+            pos += 4;
         } else if (character == '/' && pos + 1 < length && source[pos + 1] == '*') {
             Py_ssize_t scan = pos + 2;
             Py_ssize_t end = length; /* an unterminated comment runs to EOF */
@@ -773,11 +844,10 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
             }
             /* dropping this comment would join `<` and `/`, which starts the `</style` end tag once the stylesheet
                sits inside an HTML <style> */
-            static const css_char space = ' ';
             int splits_end_tag = vec->len > 0 && vec->items[vec->len - 1].kind == CSS_DELIM &&
                                  vec->items[vec->len - 1].delim == '<' && end < length && source[end] == '/';
             token.kind = splits_end_tag ? CSS_WS : CSS_COMMENT;
-            token.text = splits_end_tag ? &space : &source[pos];
+            token.text = splits_end_tag ? &css_end_tag_space : &source[pos];
             token.text_len = splits_end_tag ? 1 : end - pos;
             token_vec_push(vec, token);
             pos = end;
@@ -809,8 +879,7 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
             token.text_len = scan - pos;
             token_vec_push(vec, token);
             pos = scan;
-        } else if (character == '@' && pos + 1 < length && css_is_ident(source[pos + 1]) &&
-                   !css_is_bad_escape(source, pos + 1, length)) {
+        } else if (character == '@' && pos + 1 < length && css_starts_ident(source, pos + 1, length)) {
             Py_ssize_t scan = css_scan_ident(source, pos + 1, length, &vec->escaped);
             token.kind = CSS_AT;
             token.text = &source[pos];
@@ -870,11 +939,7 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
                 continue;
             }
             Py_ssize_t scan = css_scan_ident(source, pos, length, &vec->escaped);
-            /* U+0000 reads as U+FFFD (CSS Syntax 3 §3.3), a name code point: a `url(` right after one is the end of a
-               longer function name, so it starts no url and its arguments are ordinary tokens */
-            int is_url = scan - pos == 3 && css_lower(source[pos]) == 'u' && css_lower(source[pos + 1]) == 'r' &&
-                         css_lower(source[pos + 2]) == 'l' && scan < length && source[scan] == '(' &&
-                         (pos == 0 || source[pos - 1] != 0);
+            int is_url = scan < length && css_is_url_name(source, pos, scan) && source[scan] == '(';
             Py_ssize_t end = is_url ? css_scan_url(source, scan + 1, length, &token, vec) : -1;
             if (end >= 0) {
                 token.text = &source[pos];
