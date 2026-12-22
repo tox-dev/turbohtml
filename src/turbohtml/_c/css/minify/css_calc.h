@@ -756,9 +756,8 @@ static void css_minify_func_args(css_buf *pool, token_vec *vec, Py_ssize_t start
             if (before == start || vec->items[before - 1].kind != CSS_WS || after == end ||
                 vec->items[after].kind != CSS_WS) {
                 const css_char *source = vec->items[start - 1].text + 1;
-                /* Synthetic end-tag whitespace precedes a slash, so it cannot end this argument range. */
                 out->len = 0;
-                cbuf_put_run(out, source, css_raw_end(vec, start, end) - source);
+                cbuf_put_run(out, source, css_raw_end(vec, start, end, source) - source);
                 *raw_fallback = 1;
                 return;
             }
@@ -804,7 +803,7 @@ static void css_minify_func_args(css_buf *pool, token_vec *vec, Py_ssize_t start
             } else {
                 /* past the nesting cap the nested call goes out as its source text, which reparses to the same value */
                 Py_ssize_t span_end = close_index < vec->len ? close_index + 1 : vec->len;
-                cbuf_put_run(out, token->text, css_raw_end(vec, index, span_end) - token->text);
+                cbuf_put_run(out, token->text, css_raw_end(vec, index, span_end, token->text) - token->text);
                 if (close_index == vec->len) {
                     css_close_raw_blocks(vec, index + 1, close_index, out);
                 }

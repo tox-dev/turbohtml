@@ -3587,6 +3587,17 @@ def test_minify_css_selector_keeps_comment_delimiters_apart(source: str, expecte
     assert minify_css(expected) == expected
 
 
+def test_minify_css_raw_copy_ends_at_source_token() -> None:
+    source = "a{width:calc(1+a b </*x*//*!y*/)}"
+    assert minify_css(source) == "a{width:calc(1+a b <)}/*!y*/"
+
+
+def test_minify_css_filter_fold_skips_synthetic_comment() -> None:
+    result = minify_css("a{filter:blur(calc(1px + 2px/*!x*/")
+    assert result.startswith("a{filter:blur(3px)")
+    assert result.count("/*!x*/") == 1
+
+
 @pytest.mark.parametrize(
     "number",
     [
