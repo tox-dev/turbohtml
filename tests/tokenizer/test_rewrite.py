@@ -4212,6 +4212,13 @@ def test_svg_annotation_xml_keeps_math_in_svg() -> None:
     assert rewrite(source, elements=[("noscript", _unwrap)]) == "<svg><annotation-xml><math><desc>&lt;img&gt;"
 
 
+def test_replacing_nonbreaking_space_in_head_keeps_ignored_frameset_out() -> None:
+    page = "<!doctype html><html><head><title>t</title>\n&nbsp;\n<frameset onload=f()></frameset>"
+    assert rewrite(page, text=lambda text: text.set_text(text.text.replace("\xa0", " "))) == (
+        "<!doctype html><html><head><title>t</title>\n \n"
+    )
+
+
 @pytest.mark.parametrize(
     "tail",
     [
