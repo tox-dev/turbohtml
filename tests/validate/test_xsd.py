@@ -1343,9 +1343,11 @@ def test_regex_first_invalid_pattern_in_document_order_is_reported(patterns: tup
     ],
 )
 def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outcomes: tuple[str, ...]) -> None:
-    # compiling and matching both walk these patterns without recursing per piece, so they fit the 128 KiB thread
-    # stack uv's musl CPython starts threads with; a subprocess turns a regression into a clean failure instead of a
-    # killed worker, and the input goes in on stdin because Linux caps a single command-line argument at 128 KiB
+    _check_small_stack(restricted(f'<xs:pattern value="{pattern}"/>'), f"<v>{value}</v>", outcomes)
+
+
+def _check_small_stack(schema: str, xml: str, outcomes: tuple[str, ...]) -> None:
+    # A subprocess isolates stack failures. Linux caps a single command-line argument at 128 KiB.
     code = (
         "import json, sys, threading\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import XMLSchema\n"
         "data = json.load(sys.stdin)\nthreading.stack_size(128 * 1024)\n"
@@ -1356,7 +1358,7 @@ def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outc
     )
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # argv is a fixed list, so no shell is involved
         [sys.executable, "-c", code],
-        input=json.dumps({"schema": restricted(f'<xs:pattern value="{pattern}"/>'), "xml": f"<v>{value}</v>"}),
+        input=json.dumps({"schema": schema, "xml": xml}),
         capture_output=True,
         text=True,
         timeout=120,
@@ -1364,6 +1366,39 @@ def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outc
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout in outcomes, result.stderr
+
+
+def test_inherited_attribute_groups_fit_a_small_stack() -> None:
+    groups = "".join(
+        f'<xs:attributeGroup name="g{level}"><xs:attributeGroup ref="g{level - 1}"/></xs:attributeGroup>'
+        for level in range(1, 100)
+    )
+    types = "".join(
+        f'<xs:complexType name="t{level}"><xs:simpleContent><xs:extension base="t{level - 1}"/>'
+        "</xs:simpleContent></xs:complexType>"
+        for level in range(1, 100)
+    )
+    schema = (
+        f'<xs:schema {_XS}><xs:attributeGroup name="g0"><xs:attribute name="x" use="required"/></xs:attributeGroup>'
+        f'{groups}<xs:complexType name="t0"><xs:simpleContent><xs:extension base="xs:string">'
+        '<xs:attributeGroup ref="g99"/></xs:extension></xs:simpleContent></xs:complexType>'
+        f'{types}<xs:element name="r" type="t99"/></xs:schema>'
+    )
+    _check_small_stack(schema, '<r x="yes"/>', ("True\n",))
+
+
+def test_attributes_after_a_group_are_retained() -> None:
+    # the group fills the list the type sized for its own children, so the last of these used to overwrite the wildcard
+    group = "".join(f'<xs:attribute name="g{index}"/>' for index in range(3))
+    own = "".join(f'<xs:attribute name="a{index}"/>' for index in range(6))
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:attributeGroup name="g">{group}'
+        '<xs:anyAttribute namespace="##other" processContents="skip"/></xs:attributeGroup>'
+        f'<xs:element name="r"><xs:complexType><xs:attributeGroup ref="g"/>{own}'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml('<r xmlns:o="urn:o" g2="1" a5="2" o:z="3"/>'))
+    assert not schema.is_valid(parse_xml('<r g2="1" a6="2"/>'))
 
 
 @pytest.mark.parametrize(
