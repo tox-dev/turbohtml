@@ -305,6 +305,9 @@ def test_extract_links_rejects_a_parameter_name_that_is_not_a_str() -> None:
         pytest.param("http:/x", "http://x/", id="a-netloc-scheme-with-one-slash"),
         pytest.param("http:x", "http://x/", id="a-netloc-scheme-without-slashes"),
         pytest.param("http:///x", "http://x/", id="a-netloc-scheme-with-three-slashes"),
+        pytest.param("///host/login", "//host/login", id="network-extra-slash"),
+        pytest.param(r"/\host/login", "//host/login", id="network-mixed-slashes"),
+        pytest.param(r"\\host\login", "//host/login", id="network-backslashes"),
         pytest.param("http:////x", "http://x/", id="a-netloc-scheme-with-four-slashes"),
         pytest.param("http:example.com/path?x=1", "http://example.com/path?x=1", id="host-after-scheme"),
         pytest.param("http:", "http://", id="a-netloc-scheme-alone-gets-the-marker"),
@@ -324,7 +327,7 @@ def test_extract_links_rejects_a_parameter_name_that_is_not_a_str() -> None:
         pytest.param("data:////", "data:////", id="explicit-empty-authority-keeps-double-slash-path"),
         pytest.param("mailto:x@y.com", "mailto:x@y.com", id="an-opaque-scheme"),
         pytest.param("/a/b?utm_source=x#top", "/a/b#top", id="a-relative-reference"),
-        pytest.param("////x", "////x", id="an-empty-authority-before-a-double-slash-path"),
+        pytest.param("////x", "//x", id="network-four-slashes"),
     ],
 )
 def test_normalize_reassembles_every_shape(url: str, expected: str) -> None:

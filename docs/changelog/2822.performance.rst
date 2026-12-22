@@ -1,0 +1,1 @@
+Compiling a selector with ``:scope`` and a long list inside ``:has()`` now takes linear time.
