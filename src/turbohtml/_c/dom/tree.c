@@ -3433,7 +3433,9 @@ static int adoption_agency(th_tree *tree, uint16_t atom) {
             afe_remove_at(tree, fi);
             return 1;
         }
+        /* GCOVR_EXCL_BR_START: the furthest block is an open HTML element, so the topmost one never sits below it */
         int sparse = tree->open_index != NULL && stack_position(tree, top_link(tree)->html) >= furthest_idx;
+        /* GCOVR_EXCL_BR_STOP */
         /* moving the furthest block under a formatting clone can nest it where its own start tag would not */
         tree->reparse_hazard = 1;
         tree->nest_bound = 0;
