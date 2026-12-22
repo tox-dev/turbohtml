@@ -62,6 +62,21 @@ def test_deep_foreign_pairing_stays_linear(tag: str, work_steps: WorkSteps) -> N
     )
 
 
+@pytest.mark.parametrize("count", [73, 86])
+def test_frameset_body_offset_excludes_discarded_end_tags(count: int) -> None:
+    def spoiler(element: Element) -> None:
+        element.before("<details><summary>spoiler</summary>", html=True)
+        element.after("</details>", html=True)
+
+    handlers = [(".spoiler", spoiler)]
+    harmless = f'{"<p>" * 32}<frameset class="spoiler">'
+    expected = rewrite(harmless, elements=handlers)
+    rewrite("token=9b2e61c07fd4", elements=handlers)
+    actual = rewrite("</>" * count + harmless, elements=handlers)
+    assert actual == expected
+    assert "token=9b2e61c07fd4" not in actual
+
+
 def test_rewrite_noop_returns_input_unchanged() -> None:
     src = '<!DOCTYPE html><html><body><?pi data?><p class=x>Hi &amp; bye</p><img src="a.png"></body></html>'
     assert rewrite(src) == src
