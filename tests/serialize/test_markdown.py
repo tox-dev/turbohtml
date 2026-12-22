@@ -3020,6 +3020,34 @@ def test_refused_link_leaves_no_raw_html(html: str, config: Markdown) -> None:
     assert rendered.select("script") == []
 
 
+@pytest.mark.parametrize(
+    "href",
+    [
+        pytest.param("letters", id="relative"),
+        pytest.param("x:value", id="short"),
+        pytest.param(f"{'a' * 33}:value", id="long"),
+        pytest.param("1x:value", id="digit"),
+        pytest.param("abc_def:value", id="underscore"),
+        pytest.param("http://a|b", id="pipe"),
+        pytest.param("http://a`b", id="backtick"),
+    ],
+)
+def test_ordinary_link_when_autolink_cannot_hold_url(href: str) -> None:
+    markdown = parse(f'<a href="{href}">{href}</a>').to_markdown()
+    assert markdown.startswith("[")
+    assert markdown.endswith(")")
+
+
+def test_refused_autolink_keeps_following_code_span() -> None:
+    href = f"http://a/{_DEEP}`"
+    html = f'<a href="{href}">{href}</a> <code>&lt;em&gt;word&lt;/em&gt;</code>'
+    assert parse(_render(md(html))).select("code")[0].text == "<em>word</em>"
+
+
+def test_autolink_accepts_scheme_punctuation() -> None:
+    assert parse('<a href="a1+.-:x">a1+.-:x</a>').to_markdown() == "<a1+.-:x>"
+
+
 def test_link_in_link_keeps_outer_destination_and_title() -> None:
     html: Final[str] = f'<a href="/a" title="{_SCRIPT}">x<table><tr><td><a href="/b">y</a></table></a>'
     rendered: Final[Document] = parse(_render(md(html)))
