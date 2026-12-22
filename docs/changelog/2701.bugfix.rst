@@ -1,0 +1,2 @@
+Markdown code fences now omit a language that holds a character other than an ASCII letter, digit, ``_``, ``+``, ``.``,
+``#`` or ``-``, so a pipe in it can no longer make a GFM reader turn the fence into a table.
