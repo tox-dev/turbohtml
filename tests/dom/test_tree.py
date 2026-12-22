@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import itertools
+import string
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -2063,6 +2065,52 @@ def _max_element_depth(node: Element | Document) -> int:
 def test_deeply_nested_parse_keeps_every_element() -> None:
     doc = parse("<div>" * _PATHOLOGICAL)
     assert len(doc.find_all("div")) == _PATHOLOGICAL  # capped elements survive as siblings
+
+
+def test_active_formatting_set_rekeys_colliding_ids(work_steps: WorkSteps) -> None:
+    candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
+    colliding = list(itertools.islice((value for value in candidates if _formatting_hash_id(value) % 4096 < 32), 1_000))
+    control = [f"x{index:03x}" for index in range(1_000)]
+    suffix = f"<object></object><b disabled>{'<object></object><b>' * 100}"
+    source = f"{''.join(f'<b id={value}>' for value in colliding)}{suffix}"
+    work_steps.assert_within(
+        partial(parse, source),
+        partial(parse, f"{''.join(f'<b id={value}>' for value in control)}{suffix}"),
+        factor=3,
+    )
+    assert sum("disabled" in element.attrs for element in parse(source).find_all("b")) == 1
+
+
+def _formatting_hash_id(value: str) -> int:
+    result = 14695981039346656037 ^ 10
+    for part in (48, len(value), *(ord(character) for character in value)):
+        result = ((result ^ part) * 1099511628211) & ((1 << 64) - 1)
+    return result | 1
+
+
+def test_formatting_rekey_preserves_entries_before_marker() -> None:
+    candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
+    colliding = list(itertools.islice((value for value in candidates if _formatting_hash_id(value) % 4096 < 32), 1_000))
+    outer = "".join(f"<b id=o{index}>" for index in range(8)) + "<i>" * 3
+    source = f"<p>{outer}<object>{''.join(f'<b id={value}>' for value in colliding)}</object><i></p>x"
+    tail = parse(source).html.split("</p>")[-1]
+    assert tail.count("<i>") == 3
+
+
+def test_formatting_rekey_keeps_structure_when_clone_loses_attributes() -> None:
+    target = ((14695981039346656037 ^ 41) | 1) & 255
+    candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
+    colliding = list(
+        itertools.islice((value for value in candidates if _formatting_hash_id(value) & 255 == target), 65)
+    )
+    attributes = " ".join(f"k{index}" for index in range(5000))
+    document = parse(
+        f"{''.join(f'<b id={value}>' for value in colliding)}<h1><em {attributes}></h1>{'<h2>y</h2>' * 16}"
+    )
+    assert (len(document.find_all("b")), [len(element.attrs) for element in document.find_all("em")]) == (
+        65,
+        [5000] * 14 + [0] * 3,
+    )
 
 
 _DEPTH_CAP: Final[int] = 512
