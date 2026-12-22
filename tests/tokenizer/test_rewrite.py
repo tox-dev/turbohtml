@@ -4146,6 +4146,12 @@ def test_edit_after_implied_body_preserves_template_textarea(prefix: str) -> Non
     assert rewrite(f"{prefix}<a></a>{template}", elements=[("a", _remove)]) == f"{prefix}{template}"
 
 
+@pytest.mark.parametrize("count", [65535, 65536])
+def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
+    source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
+    assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
+
+
 @pytest.mark.parametrize(
     "tail",
     [
