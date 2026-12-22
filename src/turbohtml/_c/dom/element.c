@@ -1907,6 +1907,7 @@ TH_NODE_API(static, PyObject *, element_attr, (PyObject * self, PyObject *args, 
 static void drop_index(HandleObject *handle) {
     handle->mutation_version++;
     handle_drop_radios(handle);
+    Py_CLEAR(handle->article_meta);
     th_tree_note_element_edit(handle->tree);
     /* only a whole-tree query builds the index, and most edits find none to free */
     if (handle->index_offsets != NULL) {
@@ -4496,9 +4497,11 @@ TH_NODE_API(, PyObject *, node_unwrap, (PyObject * self, PyObject *ignored), (se
     } else {
         handle_drop_index_edit(((NodeObject *)self)->handle, NULL, &node, 1);
         while (node->first_child != NULL) {
-            th_node *child = node->first_child;
+            th_node *child = th_unwrap_child(node);
             th_node_remove_observed(tree_of(self), child);
-            th_node_insert_before_observed(tree_of(self), parent, child, node);
+            if (child->type != TH_NODE_CONTENT) {
+                th_node_insert_before_observed(tree_of(self), parent, child, node);
+            }
         }
         th_node_remove_observed(tree_of(self), node);
     }
@@ -4826,13 +4829,14 @@ static th_tree *parse_fragment_in_context(PyObject *self, th_node *context, PyOb
     memcpy(name + prefix_len, tag_utf8, (size_t)tag_len);
     name[name_len] = '\0';
     Py_DECREF(tag);
-    int html_integration;
+    int html_integration, in_form;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle); /* a concurrent setAttribute can rewrite the encoding */
     html_integration = th_annotation_xml_is_html(context);
+    in_form = th_context_in_form(context);
     Py_END_CRITICAL_SECTION();
     th_tree *fragment =
         th_tree_parse_fragment_ex(PyUnicode_KIND(html), PyUnicode_DATA(html), PyUnicode_GET_LENGTH(html), name,
-                                  name_len, 0, 0, scripting, 0, html_integration);
+                                  name_len, 0, 0, scripting, 0, html_integration, in_form);
     PyMem_Free(name);
     if (fragment == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyErr_NoMemory();   /* GCOVR_EXCL_LINE: allocation-failure path */
