@@ -5400,23 +5400,52 @@ static int cmp_scalar(struct th_tree *tree, int op, const xp_result *left, const
     }
 }
 
-Py_ssize_t xp_nested_walk_limit(struct th_tree *tree) {
-    Py_ssize_t length = tree->length;
-    if (length > PY_SSIZE_T_MAX / 16) { /* GCOVR_EXCL_BR_LINE: input cannot approach this size */
-        return PY_SSIZE_T_MAX;          /* GCOVR_EXCL_LINE */
+Py_ssize_t xp_nested_walk_limit(xp_ctx *ctx) {
+    xp_root *root = ctx->root;
+    if (root->nested_limit == 0) {
+        Py_ssize_t length = ctx->tree->length;
+        if (length > PY_SSIZE_T_MAX / 16) { /* GCOVR_EXCL_BR_LINE: input cannot approach this size */
+            length = PY_SSIZE_T_MAX / 16;   /* GCOVR_EXCL_LINE */
+        }
+        root->nested_limit = length * 16 > XP_NESTED_WALK_MIN ? length * 16 : XP_NESTED_WALK_MIN;
     }
-    return length * 16 > XP_NESTED_WALK_MIN ? length * 16 : XP_NESTED_WALK_MIN;
+    return root->nested_limit;
+}
+
+/* A tree built or grown through the API can hold many more nodes than its source has characters, so once the source's
+   allowance runs out it widens, once per evaluation, to 256 visits per node of the tree that holds node: about what 16
+   per character gives markup that spends 16 characters on each node. */
+Py_ssize_t xp_nested_walk_widen(xp_ctx *ctx, th_node *node) {
+    xp_root *root = ctx->root;
+    if (!root->nested_counted) {
+        root->nested_counted = 1;
+        th_node *top = node;
+        while (top->parent != NULL) {
+            TH_WORK_STEP();
+            top = top->parent;
+        }
+        Py_ssize_t nodes = 1;
+        for (th_node *each = top->first_child; each != NULL; each = preorder_next(each, top)) {
+            TH_WORK_STEP();
+            nodes++;
+        }
+        if (nodes > root->nested_limit / 256) {
+            root->nested_limit = nodes * 256;
+            return root->nested_limit;
+        }
+    }
+    PyErr_SetString(PyExc_ValueError, "xpath: nested node-set members repeat too many subtree nodes");
+    return -1;
 }
 
 static int charge_comparison_walk(xp_ctx *ctx, xp_item item) {
     if (item.attr != -1 || item.node->first_child == NULL) {
         return 0;
     }
-    Py_ssize_t limit = xp_nested_walk_limit(ctx->tree);
+    Py_ssize_t limit = xp_nested_walk_limit(ctx);
     for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
         TH_WORK_STEP();
-        if (ctx->root->nested_walked == limit) {
-            PyErr_SetString(PyExc_ValueError, "xpath: nested node-set members repeat too many subtree nodes");
+        if (ctx->root->nested_walked == limit && (limit = xp_nested_walk_widen(ctx, item.node)) < 0) {
             return -1;
         }
         ctx->root->nested_walked++;
@@ -6082,7 +6111,7 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
 #ifdef TH_OPERATION_LIMIT
     size_t operations = 0;
 #endif
-    xp_root root = {known_root, 0, known_root != NULL, ids, {NULL, NULL}, want_object, 0};
+    xp_root root = {known_root, 0, known_root != NULL, ids, {NULL, NULL}, want_object, 0, 0, 0};
     xp_ctx ctx = {
         tree,        context->node, context->attr, pos,  size, feature, vars, namespaces, extension, extension_ctx,
         0,           &caches,       NULL,          NULL, NULL, NULL,    0,    &root,      langs,
@@ -6427,7 +6456,7 @@ int xp_pattern_walk_start(const xp_program *prog, struct th_tree *tree, struct t
     walk->tree = tree;
     walk->name_test = name_test;
     walk->name_test_ctx = name_test_ctx;
-    walk->root = (xp_root){root, 0, 1, NULL, {NULL, NULL}, 0, 0};
+    walk->root = (xp_root){root, 0, 1, NULL, {NULL, NULL}, 0, 0, 0, 0};
     walk->count = count;
     xp_ctx ctx = walk_context(walk, (xp_item){root, -1}, NULL, NULL, feature);
     int32_t level = 1;

@@ -744,6 +744,14 @@ def test_nested_node_set_equality_uses_the_walk_limit() -> None:
         document.xpath("//note[.//ref = //other]")
 
 
+def test_moved_nested_node_set_strings_have_a_walk_limit() -> None:
+    nested = parse_xml(f"<r>{'<a/>' * 20_000}{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    document = parse_xml("<host/>")
+    document.select("host")[0].append(nested.select("r")[0])
+    with pytest.raises(ValueError, match="nested node-set members"):
+        document.xpath("//note[sum(.//ref) > 5]")
+
+
 def test_balanced_node_set_strings_keep_their_values() -> None:
     markup = "<div>x</div>"
     for _ in range(14):
@@ -751,6 +759,19 @@ def test_balanced_node_set_strings_keep_their_values() -> None:
     document = turbohtml.parse(markup)
     assert document.xpath("count(//div[sum(.//div) >= 0])") == 16_384
     assert document.xpath("count(//div[string-length(string-join(.//div, '')) > 0])") == 16_383
+    assert document.xpath("count(//div[.//div = 'y'])") == 0
+
+
+def test_moved_balanced_node_set_strings_keep_their_values() -> None:
+    markup = "<div>x</div>"
+    for _ in range(14):
+        markup = f"<div>{markup}{markup}</div>"
+    # The host's 13-character source cannot size the allowance; the node count of its tree has to.
+    host = turbohtml.parse("<main></main>")
+    host.select("main")[0].append(turbohtml.parse(markup).select("div")[0])
+    assert host.xpath("count(//div[sum(.//div) >= 0])") == 16_384
+    assert host.xpath("count(//div[string-length(string-join(.//div, '')) > 0])") == 16_383
+    assert host.xpath("count(//div[.//div = 'y'])") == 0
 
 
 def test_flat_id_and_sum_node_sets_keep_their_values() -> None:

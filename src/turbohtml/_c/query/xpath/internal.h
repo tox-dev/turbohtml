@@ -208,7 +208,6 @@ typedef struct {
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
 typedef struct xp_caches xp_caches;
 #define XP_NESTED_WALK_MIN (((Py_ssize_t)10 << 20) / (Py_ssize_t)sizeof(Py_UCS4))
-Py_ssize_t xp_nested_walk_limit(struct th_tree *tree);
 
 /* Drop the sibling positions once Python runs, since Python can move nodes. */
 void xp_order_forget(xp_caches *caches);
@@ -227,6 +226,8 @@ typedef struct {
     xp_id_cache own;  /* the evaluation's id() cache, cleared when it ends */
     int want_object;  /* the root's string result goes to Python, so it may come back as an XP_PYSTRING */
     Py_ssize_t nested_walked;
+    Py_ssize_t nested_limit; /* subtree visits nested members may repeat; 0 until the first charge */
+    int nested_counted;      /* nested_limit has been widened to the tree's node count */
 } xp_root;
 
 typedef struct {
@@ -253,6 +254,11 @@ typedef struct {
     size_t *operations; /* shared by the predicate contexts of one top-level evaluation */
 #endif
 } xp_ctx;
+
+/* The evaluation's allowance of subtree visits that nested node-set members repeat, and its widening to the tree's node
+   count once the source's share runs out: the new limit, or -1 with ValueError. */
+Py_ssize_t xp_nested_walk_limit(xp_ctx *ctx);
+Py_ssize_t xp_nested_walk_widen(xp_ctx *ctx, struct th_node *node);
 
 struct xp_live_frame {
     const xp_live_frame *previous;
