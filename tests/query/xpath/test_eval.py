@@ -185,6 +185,12 @@ def test_deep_predicate_index_lookup_stays_bounded(work_steps: WorkSteps) -> Non
     work_steps.assert_linear(build, (16000, 64000))
 
 
+def test_nested_positional_overlap_shares_evaluation_limit() -> None:
+    document = parse("<p>" * 1000)
+    with pytest.raises(ValueError, match="10,000,000 nodes"):
+        document.xpath("//p[count(following::p/following::p[position() = @k]) > 0]")
+
+
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [

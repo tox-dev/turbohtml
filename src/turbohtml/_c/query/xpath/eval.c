@@ -1653,6 +1653,7 @@ struct xp_caches {
     uint64_t unlinks;
     xp_lang_memo *langs;
     walk_map walks;
+    size_t overlap_spent;
     xp_index *index;
     addr_map indexes;
     int counted_descendants;
@@ -3344,12 +3345,12 @@ typedef struct {
     int32_t tests;    /* the first predicate that reads the position */
     int32_t trailing; /* the first predicate after those, or -1 */
     int each;         /* evaluate every predicate per context, over the context's stretch */
-    size_t spent;     /* nodes handed to that evaluation */
+    size_t *spent;    /* nodes handed to this evaluation */
 } xp_overlap;
 
 static int overlap_charge(xp_overlap *state, Py_ssize_t nodes) {
-    state->spent += (size_t)nodes;
-    if (state->spent <= XP_EACH_LIMIT) {
+    if ((size_t)nodes <= XP_EACH_LIMIT - *state->spent) {
+        *state->spent += (size_t)nodes;
         return 0;
     }
     *state->ctx->feature = "a positional predicate from several context nodes reached more than 10,000,000 nodes";
@@ -4083,6 +4084,11 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
     if (match->unsorted && sort_unique(ctx->caches, current) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                                  /* GCOVR_EXCL_LINE */
     }
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
     xp_overlap state = {.prog = prog,
                         .step = step,
                         .match = match,
@@ -4092,7 +4098,8 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
                         .seen = seen,
                         .tests = step->first,
                         .trailing = -1,
-                        .each = !step->offsets || ctx->live != NULL};
+                        .each = !step->offsets || ctx->live != NULL,
+                        .spent = &caches->overlap_spent};
     while (!prog->nodes[state.tests].positional) {
         state.tests = prog->nodes[state.tests].next;
     }
@@ -4105,7 +4112,6 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
         xp_nodeset_free(&found);
         found = (xp_nodeset){0};
         state.each = 1;
-        state.spent = 0;
         rc = overlap_views(&state, current, &found);
     }
     if (rc == 0 && !state.each) {
