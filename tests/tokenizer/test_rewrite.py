@@ -4148,6 +4148,13 @@ def test_self_closing_svg_font_edit_preserves_cdata_as_text(attr: str) -> None:
     assert "&lt;script&gt;x&lt;/script&gt;" in result
 
 
+def test_replacing_nonbreaking_space_in_head_keeps_ignored_frameset_out() -> None:
+    page = "<!doctype html><html><head><title>t</title>\n&nbsp;\n<frameset onload=f()></frameset>"
+    assert rewrite(page, text=lambda text: text.set_text(text.text.replace("\xa0", " "))) == (
+        "<!doctype html><html><head><title>t</title>\n \n"
+    )
+
+
 @pytest.mark.parametrize("count", [65535, 65536])
 def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
     source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
