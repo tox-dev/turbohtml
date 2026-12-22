@@ -108,6 +108,7 @@ static void lossless_put_rawtext(sbuf *out, th_tree *tree, th_node *node) {
 enum { LOSSLESS_AFTER_PLAINTEXT = 1, LOSSLESS_IN_RAWTEXT = 2 };
 typedef struct {
     int formatting;
+    th_node *root;
     int state;
     th_node *rawtext;
     Py_ssize_t rawtext_content;
@@ -183,7 +184,7 @@ static int lossless_end_tag_implied(th_tree *tree, th_node *node, const th_src_l
    nothing when the source left it implicitly closed and a reparse closes it at the
    same place, and a canonical close tag otherwise, as for a synthetic or inserted
    element the parse never located or a source-closed one renamed since. A parsed
-   <plaintext> runs to the end of the input, so it and its ancestors get none. */
+   <plaintext> suppresses end tags only if foster parenting left nothing after it. */
 /* lossless_close_tag's rare start, taken while walk->state is set: whether no end tag goes out at all, as after a
    parsed <plaintext>. Leaving the raw-text element the walk entered for its markup child, it first adds the end tag
    a double-escaped script needs, now that all of its content is written. */
@@ -198,6 +199,15 @@ TH_NOINLINE static int lossless_close_held(sbuf *out, th_node *node, lossless_wa
     return 0;
 }
 
+static int lossless_at_end(const th_node *node, const th_node *root) {
+    for (; node != root; node = node->parent) {
+        if (node->next_sibling != NULL) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void lossless_close_tag(sbuf *out, th_tree *tree, th_node *node, const th_src_loc *loc, lossless_walk *walk,
                                int trailing) {
     if (walk->state != 0 && lossless_close_held(out, node, walk)) {
@@ -206,7 +216,8 @@ static void lossless_close_tag(sbuf *out, th_tree *tree, th_node *node, const th
     int located = loc != NULL && !loc->end_dirty;
     if (located && loc->has_end_tag) {
         sbuf_put_source(out, tree, loc->end_tag.start_offset, loc->end_tag.end_offset);
-    } else if (located && node->ns == TH_NS_HTML && node->atom == TH_TAG_PLAINTEXT) {
+    } else if (located && node->ns == TH_NS_HTML && node->atom == TH_TAG_PLAINTEXT &&
+               lossless_at_end(node, walk->root)) {
         walk->state |= LOSSLESS_AFTER_PLAINTEXT;
     } else if (!located || !lossless_end_tag_implied(tree, node, loc, walk, trailing)) {
         ser_close_tag(out, node);
@@ -327,7 +338,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
 Py_UCS4 *th_node_serialize_source(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
     sbuf out = {0};
     sbuf_presize_for_root(&out, tree, node);
-    lossless_walk walk = {0, 0, NULL, 0};
+    lossless_walk walk = {.root = node};
     /* a subtree gets the end tags the whole document's walk writes for it, so the count starts above the root */
     for (th_node *up = node->parent; up != NULL; up = up->parent) {
         walk.formatting += lossless_formatting_blocks(tree, up);
