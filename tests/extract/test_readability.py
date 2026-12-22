@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from work_steps import WorkSteps
+
 import pytest
 
 from turbohtml import Article, Document, Element, Text, parse, parse_fragment
@@ -717,3 +719,61 @@ def test_many_link_only_candidates_have_no_main_content() -> None:
         "</main>"
     )
     assert document.main_content() is None
+
+
+def test_nested_pre_text_counted_once(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda n: parse(f"{'<pre>' * n}<p><a>{'<p>x' * n}").main_content, (80, 320))
+
+
+@pytest.mark.parametrize("tag", ["article", "main"])
+def test_nested_fallback_containers_measured_once(work_steps: WorkSteps, tag: str) -> None:
+    opening = f"<{tag}>"
+    work_steps.assert_linear(lambda n: parse(f"{opening * n}{'word ' * 50}").main_content, (80, 320))
+
+
+def test_nested_pre_scores_include_descendant_commas() -> None:
+    page = parse(f"<article><pre><pre>{_PROSE}</pre></pre></article><div><p>{_SHORT_PROSE}</p></div>")
+    assert page.main_text() == _PROSE
+
+
+def test_unlikely_paragraph_does_not_contribute_to_parent() -> None:
+    assert parse(f'<div><p class="comment">{_PROSE}</p></div>').main_content() is None
+
+
+def test_paragraph_with_fragment_parent() -> None:
+    fragment = parse(f"<template><p>{_PROSE}</p></template>").select("template")[0].children[0]
+    assert fragment.main_content() is None
+
+
+def test_main_content_stays_inside_the_requested_item() -> None:
+    item = parse(f"<li><p>{_PROSE}</p></li>").select("li")[0]
+    assert item.main_content() == item
+    assert item.main_text() == _PROSE
+
+
+def test_short_item_does_not_fall_back_to_parent_body() -> None:
+    item = parse("<li><p>Twenty-five letters long." * 40).select("li")[0]
+    assert (item.main_content(), item.main_text()) == (None, "")
+
+
+def test_article_metadata_tracks_document_edits() -> None:
+    page = parse("<html lang=en><title>Old</title><article>post</article></html>")
+    post = page.select("article")[0]
+    assert post.article().title == "Old"
+    page.select("html")[0].attrs["lang"] = "de"
+    assert post.article().lang == "de"
+    title = page.select("title")[0].children[0]
+    assert isinstance(title, Text)
+    title.data = "Draft"
+    title.data = "New"
+    assert post.article().title == "New"
+    post.append(Element("h1", children=[Text("Heading")]))
+    assert post.article().title == "Heading"
+
+
+def test_article_metadata_shared_by_siblings(work_steps: WorkSteps) -> None:
+    def articles(count: int) -> Callable[[], list[Article]]:
+        posts = parse("<article><p>hi</article>" * count).select("article")
+        return lambda: [post.article() for post in posts]
+
+    work_steps.assert_linear(articles, (100, 400))

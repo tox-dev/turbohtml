@@ -1642,3 +1642,37 @@ def _add_at_target(document: Document, markup: str) -> Callable[[str | None], bo
 def test_first_text_match_added_by_a_filter_past_the_nest() -> None:
     document: Final[Document] = parse_xml(_ADDED_DOC)
     assert _el(document.find(_add_at_target(document, "<b>x</b>"), text="x")).tag == "b"
+
+
+def test_limited_find_after_a_long_walk_keeps_document_order() -> None:
+    document = parse(f"{'<p></p>' * 100}<b>one</b><b>two</b><b>three</b>")
+    assert [item.text for item in document.find_all("b", limit=1)] == ["one"]
+    assert [item.text for item in document.find_all("b", limit=2)] == ["one", "two"]
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        pytest.param(lambda root: root.find(text=_TEST_TEXT_NESTED_SNAPSHOT_PATTERN), id="regex"),
+        pytest.param(lambda root: root.find_all(text=["missing"]), id="list"),
+        pytest.param(lambda root: root.find(text=lambda value: value == "missing"), id="callable"),
+    ],
+)
+def test_text_filter_limits_repeated_searches(search: Callable[[Document], object]) -> None:
+    document = parse_xml(f"{'<e>' * 1600}{'x' * 65_536}{'</e>' * 1600}")
+    with pytest.raises(ValueError, match="query text exceeds allowance"):
+        search(document)
+    assert document.find(text=_TEST_TEXT_LITERAL_REGEX_FIND_RETURNS_FIRST_PATTERN_2) is None
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        pytest.param(_TEST_TEXT_NESTED_SNAPSHOT_PATTERN, id="regex"),
+        pytest.param(["missing"], id="list"),
+        pytest.param(lambda value: value == "missing", id="callable"),
+    ],
+)
+def test_text_filter_searches_html_nested_to_the_parser_cap(predicate: Filter) -> None:
+    document = parse(f"{'<div>' * 600}{'x' * 140_000}")
+    assert document.find_all(text=predicate) == []
