@@ -3877,8 +3877,10 @@ static int md_edge_space(md_ctx *ctx, th_node *root, int from_start) {
    newline inside the string starts a fresh continuation line so an outer list or
    blockquote prefix keeps applying; every other code point is copied verbatim,
    since the converter already produced final Markdown. An empty result emits
-   nothing, leaving no stray blank line behind. */
-static void md_emit_converted(md_ctx *ctx, th_node *node, PyObject *text, int blank) {
+   nothing, leaving no stray blank line behind. The ascending indexes in open
+   (md_lt_open) are turned into the output offsets their characters land at. */
+static void md_emit_converted(md_ctx *ctx, th_node *node, PyObject *text, int blank, Py_ssize_t *open,
+                              Py_ssize_t open_count) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(text);
     if (len == 0) {
         return;
@@ -3896,8 +3898,12 @@ static void md_emit_converted(md_ctx *ctx, th_node *node, PyObject *text, int bl
     }
     int kind = PyUnicode_KIND(text);
     const void *data = PyUnicode_DATA(text);
+    Py_ssize_t next = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
         Py_UCS4 character = PyUnicode_READ(kind, data, index);
+        if (next < open_count && open[next] == index) {
+            open[next++] = ctx->out.len;
+        }
         if (character == '\n') {
             md_newline(ctx);
         } else {
@@ -4077,6 +4083,406 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, const
     return open;
 }
 
+/* What a `<` in a converter's result begins: text, an inline construct that ends inside the result, or one still open
+   at its end, which whatever the writer puts after the result could finish. */
+enum { MD_LT_TEXT, MD_LT_DONE, MD_LT_OPEN };
+
+/* The ends md_lt_find looks for, indexed by kind. */
+static const char *const MD_LT_ENDS[] = {"\"", "'", "-->", "?>", "]]>", ">"};
+enum { MD_LT_DOUBLE, MD_LT_SINGLE, MD_LT_COMMENT, MD_LT_INSTRUCTION, MD_LT_CDATA, MD_LT_DECLARATION, MD_LT_KINDS };
+
+typedef struct {
+    const Py_UCS4 *data;
+    Py_ssize_t len;
+    Py_ssize_t from[MD_LT_KINDS]; /* the last search for each end started here ... */
+    Py_ssize_t stop[MD_LT_KINDS]; /* ... and stopped here, so a later one starting in between stops there too */
+    Py_ssize_t *last_run;         /* the start of the last backtick run of each length, built at the first backtick */
+} md_lt_scan;
+
+/* Whether a line ending at data[at] is followed by a blank line, which ends the paragraph and every inline construct
+   open in it. */
+static int md_lt_blank(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len) {
+    if (data[at] != '\n') {
+        return 0;
+    }
+    at++;
+    while (at < len && (data[at] == ' ' || data[at] == '\t')) {
+        TH_WORK_STEP();
+        at++;
+    }
+    return at < len && data[at] == '\n';
+}
+
+/* Where the end of the given kind first occurs at or after at, where a blank line before it starts, or len. Searches
+   for one kind mostly start further on each time, and one that starts inside the stretch the last one crossed stops
+   where it stopped, so a run of openers left open costs the text's length once. */
+static Py_ssize_t md_lt_find(md_lt_scan *scan, int kind, Py_ssize_t at) {
+    if (scan->from[kind] <= at && at <= scan->stop[kind]) {
+        return scan->stop[kind];
+    }
+    Py_ssize_t stop = at;
+    while (stop < scan->len && !md_iprefix(scan->data, stop, scan->len, MD_LT_ENDS[kind]) &&
+           !md_lt_blank(scan->data, stop, scan->len)) {
+        TH_WORK_STEP();
+        stop++;
+    }
+    scan->from[kind] = at;
+    scan->stop[kind] = stop;
+    return stop;
+}
+
+/* What a body that runs to the end of the given kind makes of the construct: open when the text holds no such end,
+   text when a blank line comes first. */
+static int md_lt_body(md_lt_scan *scan, int kind, Py_ssize_t at, Py_ssize_t *after) {
+    Py_ssize_t stop = md_lt_find(scan, kind, at);
+    if (stop == scan->len) {
+        return MD_LT_OPEN;
+    }
+    if (scan->data[stop] != (Py_UCS4)MD_LT_ENDS[kind][0]) {
+        return MD_LT_TEXT;
+    }
+    *after = stop + (Py_ssize_t)strlen(MD_LT_ENDS[kind]);
+    return MD_LT_DONE;
+}
+
+/* Whitespace past ASCII, which markdown-it reads as a tag's whitespace and CommonMark does not. */
+static int md_lt_wide_space(Py_UCS4 ch) {
+    return ch >= 0x80 && (Py_UNICODE_ISSPACE(ch) || ch == 0xFEFF);
+}
+
+/* Past the whitespace at data[at]: -1 when a blank line in it ends the paragraph, -2 at a md_lt_wide_space. */
+static Py_ssize_t md_lt_space(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len) {
+    while (at < len) {
+        Py_UCS4 ch = data[at];
+        if (md_lt_wide_space(ch)) {
+            return -2;
+        }
+        if (!is_space(ch) && ch != '\v') {
+            break;
+        }
+        if (md_lt_blank(data, at, len)) {
+            return -1;
+        }
+        TH_WORK_STEP();
+        at++;
+    }
+    return at;
+}
+
+static Py_ssize_t md_lt_name(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, const char *extra) {
+    while (at < len && (is_ascii_alpha(data[at]) || is_ascii_digit(data[at]) ||
+                        (data[at] < 0x80 && memchr(extra, (int)data[at], strlen(extra)) != NULL))) {
+        TH_WORK_STEP();
+        at++;
+    }
+    return at;
+}
+
+/* An open or closing tag (CommonMark 6.6) at data[at], whose `<` a letter or `/` follows. A whitespace character
+   only markdown-it takes counts as open, so the `<` is escaped and both readers see text. */
+static int md_lt_tag(md_lt_scan *scan, Py_ssize_t at, Py_ssize_t *after) {
+    const Py_UCS4 *data = scan->data;
+    Py_ssize_t len = scan->len;
+    int closing = data[at + 1] == '/';
+    at += 1 + closing;
+    if (at == len) {
+        return MD_LT_OPEN;
+    }
+    if (!is_ascii_alpha(data[at])) {
+        return MD_LT_TEXT;
+    }
+    at = md_lt_name(data, at, len, "-");
+    for (;;) {
+        Py_ssize_t space = at;
+        at = md_lt_space(data, at, len);
+        if (at < 0 || at == len) {
+            return at == -1 ? MD_LT_TEXT : MD_LT_OPEN;
+        }
+        if (data[at] == '>') {
+            *after = at + 1;
+            return MD_LT_DONE;
+        }
+        if (!closing && data[at] == '/') {
+            if (at + 1 == len) {
+                return MD_LT_OPEN;
+            }
+            *after = at + 2;
+            return data[at + 1] == '>' ? MD_LT_DONE : MD_LT_TEXT;
+        }
+        if (closing || at == space || !(is_ascii_alpha(data[at]) || data[at] == '_' || data[at] == ':')) {
+            return MD_LT_TEXT;
+        }
+        at = md_lt_name(data, at, len, "_.:-");
+        Py_ssize_t value = md_lt_space(data, at, len);
+        if (value < 0 || value == len) {
+            return value == -1 ? MD_LT_TEXT : MD_LT_OPEN;
+        }
+        if (data[value] != '=') {
+            continue; /* the attribute takes no value, and the space read past belongs to the next one */
+        }
+        at = md_lt_space(data, value + 1, len);
+        if (at < 0 || at == len) {
+            return at == -1 ? MD_LT_TEXT : MD_LT_OPEN;
+        }
+        if (data[at] == '"' || data[at] == '\'') {
+            int found = md_lt_body(scan, data[at] == '"' ? MD_LT_DOUBLE : MD_LT_SINGLE, at + 1, &at);
+            if (found != MD_LT_DONE) {
+                return found;
+            }
+            continue;
+        }
+        value = at;
+        /* a wide space ends the value for markdown-it, so the next pass reads it as open */
+        while (at < len && data[at] > ' ' &&
+               (data[at] >= 0x80 ? !md_lt_wide_space(data[at]) : strchr("\"'=<>`", (int)data[at]) == NULL)) {
+            TH_WORK_STEP();
+            at++;
+        }
+        if (at == value) {
+            return MD_LT_TEXT;
+        }
+    }
+}
+
+/* Raw HTML (CommonMark 6.6) at the `<` at data[at]: a tag, a comment, a processing instruction, a declaration or a
+   CDATA section. */
+static int md_lt_html(md_lt_scan *scan, Py_ssize_t at, Py_ssize_t *after) {
+    const Py_UCS4 *data = scan->data;
+    Py_ssize_t len = scan->len;
+    if (data[at + 1] == '?') {
+        return md_lt_body(scan, MD_LT_INSTRUCTION, at + 2, after);
+    }
+    if (data[at + 1] != '!') {
+        return data[at + 1] == '/' || is_ascii_alpha(data[at + 1]) ? md_lt_tag(scan, at, after) : MD_LT_TEXT;
+    }
+    static const char cdata[] = "<![CDATA[";
+    Py_ssize_t matched = 2;
+    while (matched < 9 && at + matched < len && data[at + matched] == (Py_UCS4)cdata[matched]) {
+        matched++;
+    }
+    if (at + matched == len) {
+        return MD_LT_OPEN; /* `<!`, `<![CD`: a declaration, comment or CDATA section may follow */
+    }
+    if (matched == 9) {
+        return md_lt_body(scan, MD_LT_CDATA, at + 9, after);
+    }
+    if (is_ascii_alpha(data[at + 2])) {
+        return md_lt_body(scan, MD_LT_DECLARATION, at + 3, after);
+    }
+    if (data[at + 2] != '-') {
+        return MD_LT_TEXT;
+    }
+    if (at + 3 == len || data[at + 3] != '-') {
+        return at + 3 == len ? MD_LT_OPEN : MD_LT_TEXT;
+    }
+    Py_ssize_t body = at + 4;
+    if (md_iprefix(data, body, len, ">") || md_iprefix(data, body, len, "->")) {
+        *after = body + 1 + (data[body] == '-');
+        return MD_LT_DONE; /* `<!-->` and `<!--->` */
+    }
+    int found = md_lt_body(scan, MD_LT_COMMENT, body, after);
+    /* markdown-it reads past a `-->` that follows a dash in the body, which CommonMark ends the comment with */
+    return found == MD_LT_DONE && *after - 3 > body && data[*after - 4] == '-' ? MD_LT_OPEN : found;
+}
+
+/* A URI autolink (CommonMark 6.5) at the `<` at data[at], whose scheme starts with the letter after it. */
+static int md_lt_uri(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, Py_ssize_t *after) {
+    Py_ssize_t scheme = at + 1;
+    Py_ssize_t scan = scheme + 1;
+    while (scan < len && scan - scheme < 32 &&
+           (is_ascii_alpha(data[scan]) || is_ascii_digit(data[scan]) || data[scan] == '+' || data[scan] == '.' ||
+            data[scan] == '-')) {
+        TH_WORK_STEP();
+        scan++;
+    }
+    if (scan == len) {
+        return MD_LT_OPEN;
+    }
+    if (data[scan] != ':' || scan - scheme < 2) {
+        return MD_LT_TEXT;
+    }
+    scan++;
+    while (scan < len && data[scan] > ' ' && data[scan] != '<' && data[scan] != '>') {
+        TH_WORK_STEP();
+        scan++;
+    }
+    if (scan == len) {
+        return MD_LT_OPEN;
+    }
+    *after = scan + 1;
+    return data[scan] == '>' ? MD_LT_DONE : MD_LT_TEXT;
+}
+
+static int md_lt_local(Py_UCS4 ch) {
+    static const char local[] = ".!#$%&'*+/=?^_`{|}~-";
+    return is_ascii_alpha(ch) || is_ascii_digit(ch) || (ch < 0x80 && memchr(local, (int)ch, sizeof(local) - 1) != NULL);
+}
+
+/* An email autolink (CommonMark 6.5) at the `<` at data[at], whose local part starts with the character after it:
+   the domain's labels each start and end with a letter or digit and hold at most 63 characters. */
+static int md_lt_email(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, Py_ssize_t *after) {
+    Py_ssize_t scan = at + 1;
+    while (scan < len && md_lt_local(data[scan])) {
+        TH_WORK_STEP();
+        scan++;
+    }
+    if (scan == len) {
+        return MD_LT_OPEN;
+    }
+    if (data[scan] != '@') {
+        return MD_LT_TEXT;
+    }
+    Py_ssize_t label = 0;
+    for (scan++; scan < len; scan++) {
+        TH_WORK_STEP();
+        Py_UCS4 ch = data[scan];
+        int ends = label > 0 && data[scan - 1] != '-'; /* the label so far may end here */
+        if (is_ascii_alpha(ch) || is_ascii_digit(ch) || (ch == '-' && label > 0)) {
+            if (++label > 63) {
+                return MD_LT_TEXT;
+            }
+        } else if (ch == '.' && ends) {
+            label = 0;
+        } else {
+            *after = scan + 1;
+            return ch == '>' && ends ? MD_LT_DONE : MD_LT_TEXT;
+        }
+    }
+    return MD_LT_OPEN;
+}
+
+/* What the `<` at data[at] begins, read as each construct a reader tries there; a construct that some reader could
+   still finish counts as open over one that another finishes. */
+static int md_lt_at(md_lt_scan *scan, Py_ssize_t at, Py_ssize_t *after) {
+    const Py_UCS4 *data = scan->data;
+    if (at + 1 == scan->len) {
+        return MD_LT_OPEN;
+    }
+    Py_ssize_t html_after = 0;
+    Py_ssize_t uri_after = 0;
+    Py_ssize_t email_after = 0;
+    int html = md_lt_html(scan, at, &html_after);
+    int uri = is_ascii_alpha(data[at + 1]) ? md_lt_uri(data, at, scan->len, &uri_after) : MD_LT_TEXT;
+    int email = md_lt_local(data[at + 1]) ? md_lt_email(data, at, scan->len, &email_after) : MD_LT_TEXT;
+    if (html == MD_LT_OPEN || uri == MD_LT_OPEN || email == MD_LT_OPEN) {
+        return MD_LT_OPEN;
+    }
+    /* readers try autolinks first, and the two kinds never finish on the same text */
+    *after = uri == MD_LT_DONE ? uri_after : email == MD_LT_DONE ? email_after : html_after;
+    return uri == MD_LT_DONE || email == MD_LT_DONE || html == MD_LT_DONE ? MD_LT_DONE : MD_LT_TEXT;
+}
+
+/* Record, at the first backtick, where the last backtick run of each length starts, so md_lt_code_close tells an
+   opener that no closer follows without looking, as markdown-it does. Returns 0 when the allocation fails. */
+static int md_lt_index_runs(md_lt_scan *scan) {
+    if (scan->last_run != NULL) {
+        return 1;
+    }
+    scan->last_run = PyMem_Malloc((size_t)(scan->len + 1) * sizeof(Py_ssize_t));
+    if (scan->last_run == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return 0;                 /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_ssize_t start = 0;
+    for (Py_ssize_t index = 0; index <= scan->len; index++) {
+        TH_WORK_STEP();
+        scan->last_run[index] = -1;
+        if (index == scan->len || scan->data[index] != '`') {
+            scan->last_run[index - start] = start; /* a run of none lands on length 0, which no opener has */
+            start = index + 1;
+        }
+    }
+    return 1;
+}
+
+/* Where the code span opened by the backtick run of the given length at data[at] closes, or -1 when no run of that
+   length follows. */
+static Py_ssize_t md_lt_code_close(md_lt_scan *scan, Py_ssize_t at, Py_ssize_t run) {
+    const Py_UCS4 *data = scan->data;
+    if (scan->last_run[run] <= at) {
+        return -1;
+    }
+    for (Py_ssize_t index = at + run;;) {
+        Py_ssize_t start = index;
+        while (index < scan->len && data[index] == '`') {
+            TH_WORK_STEP();
+            index++;
+        }
+        if (index - start == run) {
+            return start;
+        }
+        index += index == start;
+    }
+}
+
+/* The indexes of the `<` characters in a converter's result that begin an inline construct open at its end (see
+   MD_LT_TEXT), read the way a reader walks inline content: a backslash escape and a code span hide what they hold, a
+   finished construct hides the `<` inside it, and a `<` that begins an open one is followed by the text inside it,
+   which escaping that `<` leaves to be read again. Returns their count, -1 when an allocation fails. */
+static Py_ssize_t md_lt_open(const Py_UCS4 *data, Py_ssize_t len, Py_ssize_t **open) {
+    *open = NULL;
+    Py_ssize_t count = 0;
+    Py_ssize_t cap = 0;
+    md_lt_scan scan = {.data = data, .len = len};
+    for (int kind = 0; kind < MD_LT_KINDS; kind++) {
+        scan.from[kind] = len + 1;
+    }
+    for (Py_ssize_t at = 0; at < len;) {
+        TH_WORK_STEP();
+        Py_UCS4 ch = data[at];
+        if (ch == '\\' && at + 1 < len && md_is_ascii_punct(data[at + 1])) {
+            at += 2;
+        } else if (ch == '`') {
+            if (!md_lt_index_runs(&scan)) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                count = -1;                 /* GCOVR_EXCL_LINE: allocation-failure path */
+                break;                      /* GCOVR_EXCL_LINE: allocation-failure path */
+            }
+            Py_ssize_t run = at;
+            while (run < len && data[run] == '`') {
+                run++;
+            }
+            Py_ssize_t close = md_lt_code_close(&scan, at, run - at);
+            at = close < 0 ? run : close + run - at;
+        } else if (ch != '<') {
+            at++;
+        } else {
+            Py_ssize_t after = at + 1;
+            int kind = md_lt_at(&scan, at, &after);
+            if (kind == MD_LT_OPEN && count == cap) {
+                cap = cap * 2 + 4;
+                Py_ssize_t *grown = PyMem_Realloc(*open, (size_t)cap * sizeof(Py_ssize_t));
+                if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                    count = -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+                    break;           /* GCOVR_EXCL_LINE: allocation-failure path */
+                }
+                *open = grown;
+            }
+            if (kind == MD_LT_OPEN) {
+                (*open)[count++] = at;
+            }
+            at = kind == MD_LT_DONE ? after : at + 1;
+        }
+    }
+    PyMem_Free(scan.last_run);
+    return count;
+}
+
+/* Escape each `<` at the given output offsets, in ascending order, with one pass over the text after the first. */
+static void md_escape_open(md_ctx *ctx, const Py_ssize_t *open, Py_ssize_t count) {
+    sbuf_reserve(&ctx->out, count);
+    if (ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_UCS4 *data = ctx->out.data;
+    Py_ssize_t end = ctx->out.len;
+    for (Py_ssize_t index = count; index > 0; index--) {
+        Py_ssize_t from = open[index - 1];
+        memmove(&data[from + index], &data[from], (size_t)(end - from) * sizeof(Py_UCS4));
+        data[from + index - 1] = '\\';
+        end = from;
+    }
+    ctx->out.len += count;
+}
+
 /* Hand the rendered children to the converter and splice in what it returns. The
    walk never begins a block with whitespace, so only a trailing hard break and
    whitespace are trimmed off the children's Markdown. */
@@ -4180,10 +4586,33 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     if (ctx->line_has_content && block_start) {
         ctx->block_ended = 1;
     }
+    int has_tag = PyUnicode_FindChar(result, '<', 0, PyUnicode_GET_LENGTH(result), 1) >= 0;
+    Py_ssize_t *open = NULL;
+    Py_ssize_t open_count = 0;
+    if (has_tag && ctx->escape_prose) {
+        Py_UCS4 *text = PyUnicode_AsUCS4Copy(result);
+        /* GCOVR_EXCL_BR_START: a copy that fails to allocate cannot be forced from a test */
+        open_count = text == NULL ? -1 : md_lt_open(text, PyUnicode_GET_LENGTH(result), &open);
+        /* GCOVR_EXCL_BR_STOP */
+        PyMem_Free(text);
+        if (open_count < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            PyMem_Free(open);  /* GCOVR_EXCL_LINE: allocation-failure path */
+            Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
+            ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+    }
     Py_ssize_t spliced = ctx->out.len;
     int continued = ctx->line_has_content;
-    md_emit_converted(ctx, node, result, blank);
+    md_emit_converted(ctx, node, result, blank, open, open_count);
     if (PyUnicode_GET_LENGTH(result) > 0) {
+        const char *close = NULL;
+        int isolated = has_tag && (md_html_block_open(ctx, spliced, continued, &close) || raw_ended);
+        /* text after an HTML block the result opens starts past a blank line, which ends any construct left open;
+           without one, whatever the writer puts next would join a construct the result began and did not finish */
+        if (!isolated && open_count > 0) {
+            md_escape_open(ctx, open, open_count);
+        }
         /* a converter that hands its content back leaves a table that ended it at the end of the output; text
            after it would run on along the table's last line, as one more row of a pipe table or inside the HTML
            block of a raw one, so it opens a block of its own */
@@ -4191,9 +4620,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->table_end = ctx->out.len;
             ctx->table_prefix = ctx->prefix.len;
         }
-        const char *close = NULL;
-        if (PyUnicode_FindChar(result, '<', 0, PyUnicode_GET_LENGTH(result), 1) >= 0 &&
-            (md_html_block_open(ctx, spliced, continued, &close) || raw_ended)) {
+        if (isolated) {
             /* a blank line ends no block of start conditions 1 to 5, so one the result leaves open gets the end marker
                it waits for on a line of its own, or the rest of the document would read as raw HTML */
             if (close != NULL) {
@@ -4212,6 +4639,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->block_ended = 1;
         }
     }
+    PyMem_Free(open);
     Py_DECREF(result);
 }
 
