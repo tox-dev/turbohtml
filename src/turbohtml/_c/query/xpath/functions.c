@@ -2367,12 +2367,14 @@ int xp_pattern_is_static(const xp_program *prog) {
     return 1;
 }
 
-/* Whether the pattern reads a variable or calls a function outside the core set, so its matches can differ between
-   two evaluations over one source. A prefixed name test cannot: its namespace is fixed where the pattern is written. */
+/* Variables, current(), and unknown extensions can change while one numbering site runs. */
 int xp_pattern_reads_call(const xp_program *prog) {
     for (int32_t index = 0; index < prog->count; index++) {
         const xn *node = &prog->nodes[index];
-        if (node->kind == XN_VAR || (node->kind == XN_FUNC && func_signature(node) == NULL)) {
+        if (node->kind == XN_VAR ||
+            (node->kind == XN_FUNC && func_signature(node) == NULL && !func_is(node, "key") &&
+             !func_is(node, "generate-id") && !func_is(node, "format-number") && !func_is(node, "system-property") &&
+             !func_is(node, "function-available") && !func_is(node, "element-available"))) {
             return 1;
         }
     }

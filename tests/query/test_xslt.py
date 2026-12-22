@@ -7525,6 +7525,52 @@ def test_number_pattern_reading_current_node_through_id() -> None:
     assert Transform(_sheet(body))(parse_xml(source)) == "1,2,2,1,"
 
 
+def test_number_pattern_with_key_keeps_match_set(work_steps: WorkSteps) -> None:
+    group = "item[generate-id() = generate-id(key('by-category', @category)[1])]"
+
+    def stylesheet(number: str) -> Transform:
+        body = (
+            '<xsl:key name="by-category" match="item" use="@category"/>'
+            f'<xsl:template match="/"><xsl:for-each select="//{group}">{number},</xsl:for-each></xsl:template>'
+        )
+        return Transform(_sheet(body))
+
+    numbered = stylesheet(f'<xsl:number level="any" count="{group}"/>')
+    control = stylesheet('<xsl:value-of select="position()"/>')
+    shared_items = '<item category="x"/>' * 200
+    other_items = "".join(f'<item category="{i}"/>' for i in range(100))
+    source = parse_xml(f"<r>{shared_items}{other_items}</r>")
+    work_steps.assert_within(partial(numbered, source), partial(control, source), factor=20)
+    assert numbered(source) == control(source) == f"{','.join(str(i) for i in range(1, 102))},"
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        pytest.param("format-number(1, '0') = '1'", id="format-number"),
+        pytest.param("string-length(system-property('xsl:version')) > 0", id="system-property"),
+        pytest.param("not(function-available('missing'))", id="function-available"),
+        pytest.param("not(element-available('missing'))", id="element-available"),
+    ],
+)
+def test_number_pattern_run_fixed_functions_keep_match_set(predicate: str, work_steps: WorkSteps) -> None:
+    numbered = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            f'<xsl:number level="any" count="item[{predicate}]"/>,</xsl:for-each></xsl:template>'
+        )
+    )
+    control = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            '<xsl:value-of select="position()"/>,</xsl:for-each></xsl:template>'
+        )
+    )
+    source = parse_xml(f"<r>{'<item/>' * 200}</r>")
+    work_steps.assert_within(partial(numbered, source), partial(control, source), factor=20)
+    assert numbered(source) == control(source) == f"{','.join(str(index) for index in range(1, 201))},"
+
+
 @pytest.mark.parametrize(
     ("attributes", "level", "expected"),
     [
