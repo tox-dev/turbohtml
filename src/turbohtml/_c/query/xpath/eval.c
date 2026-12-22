@@ -5769,8 +5769,10 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        /* Merge once pending items exceed the last unique set, even when every operand overlaps. */
-        int defer = index + 1 < count && deferred + right.nodes.len <= left.nodes.len - deferred;
+        /* Defer only operands small next to the last unique set, and merge once pending items exceed that set, even
+           when every operand overlaps. A large operand merges in one linear pass, where deferring it costs a sort. */
+        Py_ssize_t merged = left.nodes.len - deferred;
+        int defer = index + 1 < count && 8 * right.nodes.len <= merged && deferred + right.nodes.len <= merged;
         deferred = defer ? deferred + right.nodes.len : 0;
         rc = nodeset_union(ctx->caches, &left.nodes, &right.nodes, defer);
         if (rc < 0) {               /* GCOVR_EXCL_BR_LINE: allocation failure */

@@ -1932,12 +1932,22 @@ def test_union_bounds_overlapping_results() -> None:
     document = parse("<p>x" * 1000)
     tracing.start()
     try:
-        found = document.xpath(f"//*{'|//p' * 100}")
+        found = document.xpath(f"//*{'|//p[position() < 100]' * 1000}")
         peak = tracing.get_traced_memory()[1]
     finally:
         tracing.stop()
     assert found == document.xpath("//*")
     assert peak < 1_000_000
+
+
+def test_union_merges_large_operands_without_sorting(work_steps: WorkSteps) -> None:
+    document = parse("<p>x" * 2000)
+    expression = f"//p{'|//p' * 8}"
+    # Eight two-operand unions evaluate more operands and merge as often, so the longer union must not cost more.
+    work_steps.assert_within(
+        partial(document.xpath, expression), lambda: [document.xpath("//p|//p") for _ in range(8)], factor=1
+    )
+    assert document.xpath(expression) == document.select("p")
 
 
 @pytest.mark.parametrize("operand", [pytest.param("a", id="empty"), pytest.param(".", id="singleton")])
