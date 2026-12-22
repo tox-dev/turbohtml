@@ -4005,12 +4005,22 @@ static int md_html_block_ends(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end
     return 0;
 }
 
+/* The end tag of the raw text element (start condition 1) whose start tag begins at data[at]. */
+static const char *md_html_raw_end(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
+    size_t index = 0;
+    while (!md_iprefix(data, at + 1, end, MD_HTML_RAW_NAMES[index])) {
+        index++;
+    }
+    return MD_HTML_RAW_ENDS[index];
+}
+
 /* Whether the last line of the output sits in an HTML block (CommonMark 4.6) that a line the converter's result wrote
    opens. The result is spliced in verbatim and may hold such a block, of any start condition; the escaped text written
    after it on that line would be copied out raw with the block. A line the result continues opens a block only by its
    head, which content written before (from) settled: prose never leads with a tag, and a converter that left a block
-   open there ended its line. A line past that one starts with the prefix, and a blank line holds that prefix alone. */
-static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued) {
+   open there ended its line. A line past that one starts with the prefix, and a blank line holds that prefix alone.
+   A block of start conditions 1 to 5 still waiting for its end condition sets *close to the text that meets it. */
+static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, const char **close) {
     static const char lead[] = " >-*+.)0123456789";
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t start = from;
@@ -4026,6 +4036,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued) {
     }
     int kind = 0;
     int open = 0;
+    Py_ssize_t opener = 0;
     while (start <= ctx->out.len) {
         Py_ssize_t stop = start > from ? start : from; /* the line holds no newline before from */
         while (stop < ctx->out.len && data[stop] != '\n') {
@@ -4047,6 +4058,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued) {
             while (head < end && data[head] < 0x80 && memchr(lead, (int)data[head], sizeof(lead) - 1) != NULL) {
                 head++;
             }
+            opener = head;
             kind = md_html_block_start(data, head, end, &head);
             /* the text written next joins the last line, so a tag there is not alone on it */
             kind = kind == 7 && stop == ctx->out.len ? 0 : kind;
@@ -4056,6 +4068,9 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued) {
             kind = 0;
         }
         start = stop + 1;
+    }
+    if (kind > 0 && kind < 6) {
+        *close = kind == 1 ? md_html_raw_end(data, opener, ctx->out.len) : MD_HTML_BLOCK_ENDS[kind];
     }
     return open;
 }
@@ -4174,8 +4189,16 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->table_end = ctx->out.len;
             ctx->table_prefix = ctx->prefix.len;
         }
+        const char *close = NULL;
         if (PyUnicode_FindChar(result, '<', 0, PyUnicode_GET_LENGTH(result), 1) >= 0 &&
-            (raw_ended || md_html_block_open(ctx, spliced, continued))) {
+            (md_html_block_open(ctx, spliced, continued, &close) || raw_ended)) {
+            /* a blank line ends no block of start conditions 1 to 5, so one the result leaves open gets the end marker
+               it waits for on a line of its own, or the rest of the document would read as raw HTML */
+            if (close != NULL) {
+                md_newline(ctx);
+                md_puts8(&ctx->out, close);
+                ctx->line_has_content = 1;
+            }
             ctx->interrupt_blank = 1;
         }
         if (list_marker != 0) {

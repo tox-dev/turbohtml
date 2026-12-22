@@ -1961,6 +1961,54 @@ def test_converter_html_block_ends_before_text(html: str, result: str, expected:
     assert parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result})) == expected
 
 
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!--", "<!--\n-->\n\n\\<i>", id="comment"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!-- a", "<!-- a\n-->\n\n\\<i>", id="comment-text"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<?x", "<?x\n?>\n\n\\<i>", id="instruction"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!X", "<!X\n>\n\n\\<i>", id="declaration"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<![CDATA[x", "<![CDATA[x\n]]>\n\n\\<i>", id="cdata"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<pre>", "<pre>\n</pre>\n\n\\<i>", id="pre"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<script>", "<script>\n</script>\n\n\\<i>", id="script"),
+        pytest.param(
+            "<p><u>u</u>&lt;i&gt;</p>", "<SCRIPT type=x>", "<SCRIPT type=x>\n</script>\n\n\\<i>", id="script-upper-case"
+        ),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<style>", "<style>\n</style>\n\n\\<i>", id="style"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<textarea>", "<textarea>\n</textarea>\n\n\\<i>", id="textarea"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<!--", "a\n<!--\n-->\n\n\\<i>", id="later-line"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!--\n", "<!--\n\n-->\n\n\\<i>", id="trailing-newline"),
+        pytest.param(
+            "<p><u>u</u>&lt;i&gt;</p>", "<!-- a -->\n<!--", "<!-- a -->\n<!--\n-->\n\n\\<i>", id="after-closed-comment"
+        ),
+        pytest.param(
+            "<p><u>u</u>&lt;i&gt;</p>", "<pre>\n</pre>\n<?", "<pre>\n</pre>\n<?\n?>\n\n\\<i>", id="after-closed-pre"
+        ),
+        pytest.param(
+            "<blockquote><u>u</u>&lt;i&gt;</blockquote>", "<!--\nb", "> <!--\n> b\n> -->\n>\n> \\<i>", id="quote"
+        ),
+        pytest.param(
+            "<ul><li><u>u</u>&lt;i&gt;</li></ul>", "<script>", "- <script>\n  </script>\n\n  \\<i>", id="item"
+        ),
+        pytest.param("<p>a</p><u>u</u>", "<!--", "a\n\n<!--\n-->", id="document-end"),
+    ],
+)
+def test_converter_html_block_left_open_gets_its_end(html: str, result: str, expected: str) -> None:
+    assert parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result})) == expected
+
+
+def test_converter_inline_result_after_a_raw_table_still_ends_the_block() -> None:
+    html = "<div><u><table><tr><td colspan=2>c</td></tr></table></u>&lt;i&gt;</div>"
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: "<b>x</b>"}))
+    assert markdown == "<b>x</b>\n\n\\<i>"
+
+
+def test_converter_html_block_left_open_after_a_table_gets_its_end() -> None:
+    html = "<div><u><table><tr><td>c</td></tr></table></u>&lt;i&gt;</div>"
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, text: f"{text}\n<!--"}))
+    assert markdown == "| c |\n| --- |\n<!--\n-->\n\n\\<i>"
+
+
 def test_quote_after_raw_list_in_tight_item() -> None:
     markdown = md("<ul><li><ol reversed><li>a</li></ol><blockquote>b</blockquote></li></ul>")
     assert parse(_render(markdown)).select("li blockquote")[0].text.strip() == "b"
