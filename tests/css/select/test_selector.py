@@ -17,6 +17,7 @@ from turbohtml.query import Query
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from traced_bytes import RetainedBytes
     from work_steps import WorkSteps
 
 _DOC: Final[str] = (
@@ -1825,6 +1826,12 @@ def test_dir_auto_reads_past_empty_nodes() -> None:
     assert isinstance(text, Text)
     text.data = ""
     assert [element.attrs.get("id") for element in document.select("[id]:dir(rtl)")] == ["o"]
+
+
+def test_dir_auto_releases_single_match_table(retained_bytes: RetainedBytes) -> None:
+    before = retained_bytes(__file__)
+    assert parse(f"<body dir=auto>{'<p>1' * 6000}").select("body")[0].matches(":dir(ltr)")
+    assert retained_bytes(__file__) - before < 32_768
 
 
 def test_dir_auto_text_is_scanned_once_per_query(work_steps: WorkSteps) -> None:

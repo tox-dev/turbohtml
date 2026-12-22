@@ -1183,7 +1183,7 @@ static int sel_is_dir_pseudo(int pseudo) {
 
 static int sel_is_legend_pseudo(int pseudo) {
     return pseudo == PSEUDO_DISABLED || pseudo == PSEUDO_ENABLED || pseudo == PSEUDO_READ_ONLY ||
-           pseudo == PSEUDO_READ_WRITE;
+           pseudo == PSEUDO_READ_WRITE || pseudo == PSEUDO_DIR;
 }
 
 static int sel_alts_write_scope(const sel_complex *alts, int count);
@@ -2971,12 +2971,6 @@ static int sel_subtree_dir(th_tree *tree, th_node *root, sel_memo *memo) {
     }
 }
 
-/* The legend table of a context built without one: a single test (selector_matches,
-   rewrite rules) of a selector without a :disabled-family pseudo-class, or a driver that
-   needs no table of its own. Only this per-thread table outlives such a context, so the
-   matcher binds it on the first dir=auto read rather than every caller setting up and
-   freeing one; binding empties what the previous context left. */
-
 /* The direction a dir=auto element resolves to (HTML "the directionality of an
    element"): an input element resolves from its value attribute, every other element
    from its text content, ltr when none of it is strong. Every descendant without a dir of
@@ -2991,12 +2985,6 @@ static int sel_auto_dir(th_node *node, const sel_ctx *ctx) {
         return sel_first_strong_dir(value->value, value->value_len) == 2 ? 2 : 1;
     }
     sel_memo *memo = ctx->legend_memo;
-    if (memo == NULL) {
-        memo = &sel_single_test_memo;
-        sel_memo_free(memo);
-        /* every context is a writable local of its driver or of the matcher copying it */
-        ((sel_ctx *)ctx)->legend_memo = memo;
-    }
     int dir = sel_dir_memo_get(memo, node);
     if (dir < 0) {
         dir = sel_subtree_dir(ctx->tree, node, memo);
@@ -5986,8 +5974,8 @@ TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *
 /* scope is the element :scope matches: the node the query was rooted at. A single
    test builds a throwaway context with no :has() memo (nothing to amortize over), but a
    selector that nests a :has() gets a sibling table, since each nested :has() repeats its
-   sibling walks at every level without one. A selector that reads a :disabled-family pseudo-class gets
-   a legend memo, since one :has() or sibling walk tests many controls under one fieldset.
+   sibling walks at every level without one. A :dir() or :disabled-family test can read the same subtree
+   or fieldset repeatedly, so it gets a legend memo.
    Both tables live for this one test, so scope is fixed for every fact they hold. */
 static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled *compiled, th_node *scope,
                                                sel_memo *value_memo) {

@@ -2763,20 +2763,10 @@ TH_NODE_API(, PyObject *, node_css_closest, (PyObject * self, PyObject *arg), (s
 }
 
 /* The nearest inclusive ancestor of scope that matches a :dir() selector, under one context for the whole walk so
-   the ancestors below a dir=auto element share its answers. The context binds a legend table on its first dir=auto
-   read, unless a :disabled-family pseudo-class reads one from the start. */
+   the ancestors below a dir=auto element share its answers. */
 static TH_NOINLINE th_node *closest_sharing_dir(th_node *scope, const sel_compiled *compiled) {
     sel_memo legend_memo = {0};
-    sel_ctx ctx = {compiled->tree,
-                   scope,
-                   compiled->quirks,
-                   NULL,
-                   NULL,
-                   NULL,
-                   NULL,
-                   compiled->reads_legend ? &legend_memo : NULL,
-                   NULL,
-                   &legend_memo};
+    sel_ctx ctx = {compiled->tree, scope, compiled->quirks, NULL, NULL, NULL, NULL, &legend_memo, NULL, &legend_memo};
     th_node *found = NULL;
     for (th_node *node = scope; node != NULL; node = node->parent) {
         if (node->type == TH_NODE_ELEMENT && selector_matches_c(node, compiled, &ctx)) {
