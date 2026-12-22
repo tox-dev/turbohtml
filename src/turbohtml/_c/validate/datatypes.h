@@ -1269,6 +1269,7 @@ static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 
 typedef struct {
     const Py_UCS4 *ptr;
     Py_ssize_t len;
+    const struct rpattern *compiled;
 } strspan;
 
 enum { RANGE_MIN_INCLUSIVE, RANGE_MAX_INCLUSIVE, RANGE_MIN_EXCLUSIVE, RANGE_MAX_EXCLUSIVE, RANGE_COUNT };
@@ -1285,7 +1286,8 @@ typedef struct {
     Py_ssize_t length, min_length, max_length, total_digits, fraction_digits;
 } facet_limits;
 
-typedef struct {
+typedef struct facetset {
+    struct facetset *pending;
     int base_id;
     int ws;
     int has_length, has_min_length, has_max_length;
@@ -1322,8 +1324,7 @@ static int strspan_push(arena *mem, strspan **items, Py_ssize_t *count, Py_ssize
         *items = grown;
         *cap = next;
     }
-    (*items)[*count].ptr = ptr;
-    (*items)[(*count)++].len = len;
+    (*items)[(*count)++] = (strspan){.ptr = ptr, .len = len};
     return 0;
 }
 
@@ -1335,7 +1336,7 @@ static int facet_range_text(arena *mem, facetset *facets, int slot, const Py_UCS
         }
     }
     facet_range *range = &facets->ranges[slot];
-    range->text = (strspan){value, value_len};
+    range->text = (strspan){.ptr = value, .len = value_len};
     range->valid = dt_decimal_bound(value, value_len, &range->digits);
     return 0;
 }
@@ -1370,14 +1371,28 @@ static int facet_limits_at(arena *mem, facetset *facets) {
     return 0;
 }
 
-/* Fold one facet (name, value) into the set. */
-static int facet_add(arena *mem, facetset *facets, const Py_UCS4 *name, Py_ssize_t name_len, const Py_UCS4 *value,
-                     Py_ssize_t value_len) {
+static const struct rpattern *regex_cache_find(const th_schema *schema, const Py_UCS4 *text, Py_ssize_t len);
+
+static int facet_add(th_schema *schema, facetset *facets, const Py_UCS4 *name, Py_ssize_t name_len,
+                     const Py_UCS4 *value, Py_ssize_t value_len) {
+    arena *mem = &schema->mem;
     if (u_eq_ascii(name, name_len, "enumeration")) {
         return strspan_push(mem, &facets->enums, &facets->enum_count, &facets->enum_cap, value, value_len);
     }
     if (u_eq_ascii(name, name_len, "pattern")) {
-        return strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len);
+        /* GCOVR_EXCL_BR_START: arena allocation failure */
+        if (strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        if (schema->regex_sorted != NULL) {
+            /* RELAX NG definitions can be realized after compilation. */
+            facets->patterns[facets->pattern_count - 1].compiled = regex_cache_find(schema, value, value_len);
+        } else if (facets->pattern_count == 1) {
+            facets->pending = schema->pending_patterns;
+            schema->pending_patterns = facets;
+        }
+        return 0;
     }
     if (u_eq_ascii(name, name_len, "whiteSpace")) {
         facets->ws = u_eq_ascii(value, value_len, "replace") ? 1 : (u_eq_ascii(value, value_len, "collapse") ? 2 : 0);
@@ -1539,6 +1554,31 @@ static void count_digits(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *total
     }
 }
 
+enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
+
+static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
+    int errors = facets->has_length && units != facets->limits->length ? FACET_LENGTH : 0;
+    if (facets->has_total_digits || facets->has_fraction_digits) {
+        Py_ssize_t total, fraction;
+        /* A decimal counts the digits of its value. Other types take the digit facets only because the schema does not
+           check where they apply, and keep counting the digits they spell. */
+        if (dt_is_decimal_family(facets->base_id)) {
+            const dt_decimal number = dt_decimal_of(value, len);
+            total = Py_MAX(1, number.whole_len + number.fraction_len);
+            fraction = number.fraction_len;
+        } else {
+            count_digits(value, len, &total, &fraction);
+        }
+        if (facets->has_total_digits && total > facets->limits->total_digits) {
+            errors |= FACET_TOTAL;
+        }
+        if (facets->has_fraction_digits && fraction > facets->limits->fraction_digits) {
+            errors |= FACET_FRACTION;
+        }
+    }
+    return errors;
+}
+
 #include "validate/regex.h"
 
 /* The derivations of an XSD type's chain whose enumerations or patterns apply, for a kind stated on more than one of
@@ -1554,7 +1594,7 @@ typedef struct {
 static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_ssize_t count, const Py_UCS4 *value,
                                 Py_ssize_t len) {
     for (Py_ssize_t index = 0; index < count; index++) {
-        if (regex_full_match(schema, patterns[index].ptr, patterns[index].len, value, len)) {
+        if (regex_full_match(schema, patterns[index].compiled, value, len)) {
             return 1;
         }
     }
@@ -1567,7 +1607,8 @@ static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_s
 static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const facet_levels *levels,
                        const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
     int ok = 1;
-    if (facets->has_length && units != facets->limits->length) {
+    const int errors = facet_size_errors(facets, value, len, units);
+    if (errors & FACET_LENGTH) {
         report(ctx, node, "facet", "value length %zd does not equal length facet %zd", units, facets->limits->length);
         ok = 0;
     }
@@ -1619,19 +1660,15 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
             ok = 0;
         }
     }
-    if (facets->has_total_digits || facets->has_fraction_digits) {
-        Py_ssize_t total, fraction;
-        count_digits(value, len, &total, &fraction);
-        if (facets->has_total_digits && total > facets->limits->total_digits) {
-            report(ctx, node, "facet", "value has more than totalDigits %zd significant digits",
-                   facets->limits->total_digits);
-            ok = 0;
-        }
-        if (facets->has_fraction_digits && fraction > facets->limits->fraction_digits) {
-            report(ctx, node, "facet", "value has more than fractionDigits %zd fraction digits",
-                   facets->limits->fraction_digits);
-            ok = 0;
-        }
+    if (errors & FACET_TOTAL) {
+        report(ctx, node, "facet", "value has more than totalDigits %zd significant digits",
+               facets->limits->total_digits);
+        ok = 0;
+    }
+    if (errors & FACET_FRACTION) {
+        report(ctx, node, "facet", "value has more than fractionDigits %zd fraction digits",
+               facets->limits->fraction_digits);
+        ok = 0;
     }
     if (facets->enum_count > 0 || levels->enum_count > 0) {
         int matched = 0;

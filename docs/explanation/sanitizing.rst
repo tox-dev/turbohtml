@@ -119,8 +119,9 @@ after a cell run into the re-created row. The output stays inert and, without ``
 not a re-parse fixpoint.
 
 One difference remains: whitespace-only text inside a ``form`` that sits directly in a table can re-parse one position
-over, as the form's sibling. XML output skips the balancer, since the XML serializer round-trips through
-:func:`turbohtml.parse_xml`.
+over, as the form's sibling. The string entry points skip the balancer for XML output, which round-trips through
+:func:`turbohtml.parse_xml`. The tree entry points always balance the result because callers can serialize a returned
+node as HTML regardless of the policy.
 
 The ``xml`` flag sits outside the subtractive stack entirely: it changes how the surviving tree is *serialized*, not
 what survives. The walk is identical, and the safety baseline is unchanged, so an XML-mode policy is exactly as safe as

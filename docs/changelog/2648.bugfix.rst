@@ -1,0 +1,1 @@
+Calling ``main_content()`` on an element no longer returns content from its siblings.
