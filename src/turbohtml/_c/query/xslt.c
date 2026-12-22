@@ -6638,15 +6638,9 @@ static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t s
 
 static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_UCS4 *mode, Py_ssize_t mode_len,
                          th_node *out_parent) {
+    /* XSLT 1.0 section 5.8: the built-in template rule for namespace nodes does nothing. */
     if (attr == -2) {
-        Py_ssize_t len;
-        Py_UCS4 *uri = item_string(eng->src_tree, (xp_item){node, attr}, &len);
-        if (uri == NULL) {                     /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-        }
-        int rc = emit_text(eng, out_parent, uri, len);
-        PyMem_Free(uri);
-        return rc;
+        return 0;
     }
     if (xp_is_attribute(attr)) {
         const th_node_attr *attribute = xp_item_attribute(eng->src_tree, (xp_item){node, attr});

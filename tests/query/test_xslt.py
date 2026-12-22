@@ -1251,9 +1251,9 @@ def test_transform_number_attribute_context(number: str, expected: str) -> None:
     assert _run('<doc lang="en" dir="ltr"/>', body) == expected
 
 
-def test_transform_namespace_axis_uses_namespace_value() -> None:
-    body = '<xsl:template match="/"><xsl:apply-templates select="//a/namespace::*"/></xsl:template>'
-    assert _run("<a><a/></a>", body) == "http://www.w3.org/XML/1998/namespace" * 2
+def test_transform_namespace_axis_builtin_rule_outputs_nothing() -> None:
+    body = '<xsl:template match="/"><xsl:apply-templates select="//a/namespace::*"/>done</xsl:template>'
+    assert _run("<a>t<a>u</a></a>", body) == "done"
 
 
 @pytest.mark.parametrize(
