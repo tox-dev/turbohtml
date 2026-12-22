@@ -2774,3 +2774,22 @@ def test_xml_c14n_namespaced_documents_keep_their_canonical_form(
     source: str, expected: bytes, *, exclusive: bool
 ) -> None:
     assert parse_xml(source).canonicalize(Canonical(exclusive=exclusive)) == expected
+
+
+def test_left_out_namespace_scheme_is_checked_once(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda size: _shadowed_namespace(size, size), (100, 400))
+
+
+def _shadowed_namespace(length: int, children: int) -> Callable[[], bytes]:
+    record = parse_xml('<record xmlns="urn:x"/>')
+    assert record.root is not None
+    record.root.append(_one(f'<a"b xmlns:p="x{"." * length}:z"><a"c xmlns:p="urn:x">{"<p>" * children}', "body"))
+    return record.canonicalize
+
+
+def test_shadowed_namespace_does_not_affect_canonical_bytes() -> None:
+    assert (
+        _shadowed_namespace(1000, 2)()
+        == _shadowed_namespace(1, 2)()
+        == (b'<record xmlns="urn:x"><body><p xmlns:p="urn:x"></p><p xmlns:p="urn:x"></p></body></record>')
+    )
