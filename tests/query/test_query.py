@@ -456,6 +456,25 @@ def test_query_closest_scope_from_nodes_that_are_not_elements(selector: str, cou
     assert len(found) == count
 
 
+@pytest.mark.parametrize(
+    ("selector", "count"),
+    [
+        pytest.param("li:nth-child(odd of .i):not(:scope)", 0, id="first"),
+        pytest.param("li:nth-last-child(odd of .i):not(:scope)", 0, id="last"),
+        pytest.param("li:nth-child(odd of .i, :scope)", 13, id="scope-in-list"),
+    ],
+)
+def test_query_closest_nth_of_from_sibling_starts(selector: str, count: int) -> None:
+    # each start is the :scope of its own test, so the nth position kept for one sibling serves the next only when S
+    # leaves :scope out
+    document: Final[Document] = parse(f"<ul>{''.join(f'<li class={kind}>' for kind in 'iyyiiyiyyyiiyiyyiyiiiyyiyy')}")
+    starts: Final[list[Element]] = document.select("li")
+    nearest: Final[list[Element | None]] = [start.closest(selector) for start in starts]
+    found: Final[list[Element]] = list(Query(starts).closest(selector))
+    assert found == [node for node in nearest if node is not None]
+    assert len(found) == count
+
+
 def _tree(name: str, depth: int) -> list[Element]:
     return turbohtml.parse_xml(f"<book id='{name}'>{'<part>' * depth}{'</part>' * depth}</book>").select("part")
 

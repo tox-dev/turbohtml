@@ -2229,7 +2229,10 @@ static int sel_alts_scope_alone(const sel_complex *alts, int count) {
         if (!sel_alts_write_scope(&alts[alt], 1)) {
             continue;
         }
+        /* GCOVR_EXCL_BR_START: an alternative with a combinator walks, so sel_simple_nest routes its clause to the deep
+           matcher, which never asks this */
         if (alts[alt].count != 1 || alts[alt].compounds[0].count != 1) {
+            /* GCOVR_EXCL_BR_STOP */
             return 0;
         }
         const sel_simple *simple = &alts[alt].compounds[0].simples[0];
@@ -2337,10 +2340,13 @@ static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simp
     }
     int position = (int)(positions->counts[order] >> 1) + 1;
     const th_node *scope = ctx->scope;
+    /* GCOVR_EXCL_START: the cascade binds :scope to the element it styles, and routes a clause it asks about a sibling
+       of that element to the deep matcher (SEL_ALT_SIBLINGS), so the scope is never a sibling here */
     if (scoped && scope != node && scope->parent == node->parent) {
         const Py_ssize_t scope_order = th_node_map_find(&positions->map, scope);
         position += scope_order < order && (positions->counts[scope_order] & 1) == 0;
     }
+    /* GCOVR_EXCL_STOP */
     return position;
 }
 
