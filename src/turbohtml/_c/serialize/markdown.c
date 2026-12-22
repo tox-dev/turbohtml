@@ -4068,6 +4068,25 @@ static int md_is_item_wrapper(th_node *node) {
     return 0;
 }
 
+static int md_is_list_atom(uint16_t atom) {
+    return atom == TH_TAG_UL || atom == TH_TAG_OL || atom == TH_TAG_MENU;
+}
+
+/* Both scans stop at the list boundary, even if a wrapper hides the target item. */
+static th_node *md_after_item_wrapper(th_node **parent, th_node *list, th_node *stop, Py_ssize_t *nested) {
+    while (*parent != list) {
+        th_node *wrapper = *parent;
+        *parent = wrapper->parent;
+        if (nested != NULL) {
+            *nested -= md_is_list_atom(wrapper->atom);
+        }
+        if (wrapper->next_sibling != NULL) {
+            return wrapper->next_sibling;
+        }
+    }
+    return stop;
+}
+
 /* Scan through item wrappers once for both loose layout and ordinals that GFM
    cannot carry. Subsequent list-marker numbers are ignored by GFM readers. */
 static int md_list_layout(md_ctx *ctx, th_node *list, int ordered, int *raw_html) {
@@ -4076,12 +4095,11 @@ static int md_list_layout(md_ctx *ctx, th_node *list, int ordered, int *raw_html
     int loose = 0;
     int first = 1;
     for (;;) {
-        while (scan == NULL) {
-            if (parent == list) {
+        if (scan == NULL) {
+            scan = md_after_item_wrapper(&parent, list, NULL, NULL);
+            if (scan == NULL) {
                 return loose;
             }
-            scan = parent->next_sibling;
-            parent = parent->parent;
         }
         if (scan->type == TH_NODE_ELEMENT && scan->ns == TH_NS_HTML && scan->atom == TH_TAG_LI) {
             if (!loose && md_item_is_loose(ctx, scan)) {
@@ -4515,10 +4533,6 @@ static int md_is_item(const th_node *node) {
     return node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML && node->atom == TH_TAG_LI;
 }
 
-static int md_is_list_atom(uint16_t atom) {
-    return atom == TH_TAG_UL || atom == TH_TAG_OL || atom == TH_TAG_MENU;
-}
-
 /* Walk back from target over the items md_list_number_before counts for container, in the reverse of its order, to
    the nearest one whose number map holds; NULL when no item before target has one. An item inside a list that scan
    enters as a wrapper does not qualify: the scan counts it, but what map holds for it is its number in that list. */
@@ -4558,10 +4572,8 @@ static int md_list_number_before(md_ctx *ctx, th_node *container, th_node *from,
     th_node *child = from != NULL ? from : container->first_child;
     Py_ssize_t nested = 0; /* the lists among the wrappers the scan is inside */
     for (;;) {
-        while (child == NULL) {
-            nested -= md_is_list_atom(parent->atom);
-            child = parent->next_sibling;
-            parent = parent->parent;
+        if (child == NULL) {
+            child = md_after_item_wrapper(&parent, container, target, &nested);
         }
         if (child == target) {
             return 0;
@@ -4634,10 +4646,11 @@ static void md_render_root_item(md_ctx *ctx, th_node *node) {
     th_node *list = node->parent;
     /* an item is never a wrapper, even around an item the parser foster-parented into it: the list renders and counts
        that item and looks for none inside, so climbing through it would name a list whose scan cannot reach node.
-       The parent holds node, so it is a wrapper without a scan. */
+       An HTML parent element holds node, so it is a wrapper without a scan. */
     while (list != NULL && list->atom != TH_TAG_UL && list->atom != TH_TAG_OL && list->atom != TH_TAG_MENU &&
            list->atom != TH_TAG_LI &&
-           (list == node->parent ? list->ns == TH_NS_HTML : md_is_item_wrapper_cached(ctx, list))) {
+           (list == node->parent ? list->type == TH_NODE_ELEMENT && list->ns == TH_NS_HTML
+                                 : md_is_item_wrapper_cached(ctx, list))) {
         list = list->parent;
     }
     int in_list = list != NULL && list->ns == TH_NS_HTML &&
