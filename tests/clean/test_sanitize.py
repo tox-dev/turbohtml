@@ -3101,12 +3101,17 @@ def test_attribute_compaction_report_interleaves(policy: Policy) -> None:
         pytest.param(Policy(), id="report"),
         pytest.param(Policy(attribute_filter=lambda _tag, _name, value: value), id="attribute-filter"),
         pytest.param(Policy(custom_element_check=lambda tag: tag == "x-card"), id="custom-element-check"),
+        pytest.param(Policy(custom_attribute_check=lambda _tag, _name: True), id="custom-attribute-check"),
     ],
 )
 def test_attribute_compaction_report_matches_sanitize(policy: Policy, callbacks: Policy) -> None:
-    attribute_filter, custom_element_check = callbacks.attribute_filter, callbacks.custom_element_check
     sanitizer: Final[Sanitizer] = Sanitizer(
-        replace(policy, attribute_filter=attribute_filter, custom_element_check=custom_element_check)
+        replace(
+            policy,
+            attribute_filter=callbacks.attribute_filter,
+            custom_element_check=callbacks.custom_element_check,
+            custom_attribute_check=callbacks.custom_attribute_check,
+        )
     )
     attributes: Final[str] = "".join(f' bad-{index}="x"' for index in range(4_096))
     html: Final[str] = f'<a{attributes} href="/safe">x</a>'
