@@ -137,6 +137,18 @@ static int chain_link(P *parser) {
     return 1;
 }
 
+/* The right operand already pays for parse recursion; only a finished left operand needs another level. */
+static int chain_wrap(P *parser, int32_t operand_peak) {
+    if (operand_peak >= parser->limit) {
+        fail(parser, "nested too deeply");
+        return 0;
+    }
+    if (parser->peak < operand_peak + 1) {
+        parser->peak = operand_peak + 1;
+    }
+    return 1;
+}
+
 static void chain_end(P *parser, int32_t outer) {
     if (outer > parser->peak) {
         parser->peak = outer;
@@ -1121,13 +1133,17 @@ static int is_assign_op(jm_tok kind) {
 }
 
 static int32_t parse_cond(P *parser, int no_in) {
+    int32_t outer = chain_begin(parser);
     int32_t test = parse_binary(parser, 1, no_in);
     if (parser->err) {
+        chain_end(parser, outer);
         return -1;
     }
     if (!at(parser, JT_QUESTION)) {
+        chain_end(parser, outer);
         return test;
     }
+    int32_t test_peak = parser->peak;
     advance(parser);
     int32_t node = jm_node_new(parser->prog, JN_COND);
     set_a(parser, node, test);
@@ -1137,6 +1153,10 @@ static int32_t parse_cond(P *parser, int no_in) {
         return -1;
     }
     set_c(parser, node, parse_assign(parser, no_in));
+    if (!parser->err && !chain_wrap(parser, test_peak)) {
+        return -1;
+    }
+    chain_end(parser, outer);
     return parser->err ? -1 : node;
 }
 
@@ -1293,28 +1313,40 @@ static int32_t parse_assign_body(P *parser, int no_in) {
     }
     Py_ssize_t start = parser->lx.start;
     parser->arrow_at = start;
+    int32_t outer = chain_begin(parser);
     int32_t left = parse_cond(parser, no_in);
     if (parser->err) {
+        chain_end(parser, outer);
         return -1;
     }
     if (is_arrow_head(parser, left)) {
-        return parse_arrow_rest(parser, left, start);
+        int32_t arrow = parse_arrow_rest(parser, left, start);
+        chain_end(parser, outer);
+        return arrow;
     }
     if (is_assign_op(parser->lx.kind)) {
+        int32_t left_peak = parser->peak;
         uint16_t op = (uint16_t)parser->lx.kind;
         advance(parser);
         int32_t node = jm_node_new(parser->prog, JN_ASSIGN);
         parser->prog->nodes[node].op = op;
         set_a(parser, node, left);
         set_b(parser, node, parse_assign(parser, no_in));
+        if (!parser->err && !chain_wrap(parser, left_peak)) {
+            return -1;
+        }
+        chain_end(parser, outer);
         return parser->err ? -1 : node;
     }
+    chain_end(parser, outer);
     return left;
 }
 
 static int32_t parse_expr(P *parser, int no_in) {
+    int32_t outer = chain_begin(parser);
     int32_t first = parse_assign(parser, no_in);
     if (parser->err || !at(parser, JT_COMMA)) {
+        chain_end(parser, outer);
         return first;
     }
     int32_t node = jm_node_new(parser->prog, JN_SEQ);
@@ -1328,6 +1360,10 @@ static int32_t parse_expr(P *parser, int no_in) {
         parser->prog->nodes[tail].next = expr;
         tail = expr;
     }
+    if (!chain_wrap(parser, parser->peak)) {
+        return -1;
+    }
+    chain_end(parser, outer);
     return node;
 }
 
@@ -1380,17 +1416,25 @@ static int32_t parse_unary(P *parser) {
 
 /* Resolve the call/member/new chain, then an optional postfix update. */
 static int32_t parse_binary_base(P *parser) {
+    int32_t outer = chain_begin(parser);
     int32_t expr = parse_call_member(parser);
     if (parser->err) {
+        chain_end(parser, outer);
         return -1;
     }
     if ((at(parser, JT_INC) || at(parser, JT_DEC)) && !parser->lx.newline_before) {
+        if (!chain_link(parser)) {
+            return -1;
+        }
         int32_t node = jm_node_new(parser->prog, JN_UPDATE);
         parser->prog->nodes[node].op = (uint16_t)parser->lx.kind;
         set_a(parser, node, expr);
         advance(parser);
+        leave(parser);
+        chain_end(parser, outer);
         return node;
     }
+    chain_end(parser, outer);
     return expr;
 }
 
@@ -1497,9 +1541,13 @@ static int32_t parse_call_member(P *parser) {
         if (parser->err) {
             return -1;
         }
+        int32_t callee_peak = parser->peak;
         /* a new expression takes the immediately following argument list, if any */
         if (at(parser, JT_LPAREN)) {
             parse_args(parser, node);
+        }
+        if (!parser->err) {
+            chain_wrap(parser, callee_peak);
         }
         expr = node;
     } else {
