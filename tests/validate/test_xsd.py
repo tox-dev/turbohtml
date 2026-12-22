@@ -1948,6 +1948,40 @@ def _repeated_schema(model: str) -> str:
     return f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element></xs:schema>'
 
 
+def test_wildcard_namespace_list_matches_last_uri_and_local_names() -> None:
+    names = " ".join(f"urn:{i}" for i in range(1000))
+    model = (
+        f'<xs:sequence><xs:any namespace="{names} ##targetNamespace" processContents="skip"/></xs:sequence>'
+        f'<xs:anyAttribute namespace="{names} ##local" processContents="skip"/>'
+    )
+    schema = XMLSchema(_repeated_schema(model))
+    assert schema.is_valid(parse_xml('<r xmlns:n="urn:999" n:a="1"><n:x/></r>'))
+    assert schema.is_valid(parse_xml('<r a="1"><x/></r>'))
+    assert not schema.is_valid(parse_xml('<r xmlns:n="urn:1000" n:a="1"><x/></r>'))
+
+
+def test_repeated_wildcard_namespaces_compile_linearly(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], XMLSchema]:
+        model = f'<xs:anyAttribute namespace="{"urn:a " * count}urn:b" processContents="skip"/>'
+        return partial(XMLSchema, _repeated_schema(model))
+
+    work_steps.assert_linear(build, (200, 800))
+    assert build(800)().is_valid(parse_xml('<r xmlns:n="urn:b" n:a="1"/>'))
+
+
+def test_wildcard_validation_does_not_rescan_namespaces() -> None:
+    document = parse_xml(f"<r>{'<x/>' * 200}</r>")
+
+    def fastest(names: str) -> float:
+        model = f'<xs:sequence><xs:any namespace="{names}" processContents="skip" maxOccurs="200"/></xs:sequence>'
+        schema = XMLSchema(_repeated_schema(model))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=5, repeat=3))
+
+    uris = " ".join(f"urn:{index}" for index in range(2000))
+    assert fastest(f"{uris} ##local") < 20 * fastest(f"##local {uris}")
+
+
 @pytest.mark.parametrize(
     ("minimum", "document"),
     [pytest.param("0", "<r/>", id="nullable"), pytest.param("1", f"<r>{'<x/>' * 20}</r>", id="required")],
@@ -2259,6 +2293,21 @@ def test_attribute_name_index_is_rebuilt_for_each_element() -> None:
     assert check(schema, f"<r><a {attributes_a}/><b {attributes_b}/></r>").valid
     undeclared: Final[ValidationResult] = check(schema, f'<r><a {attributes_a}/><b {attributes_b} a0=""/></r>')
     assert [error.message for error in undeclared.errors] == ["attribute 'a0' is not declared"]
+
+
+@pytest.mark.parametrize(
+    ("globals_", "qualified"),
+    [
+        pytest.param("", '<xs:attribute name="x" form="qualified"/>', id="local-qualified"),
+        pytest.param('<xs:attribute name="x"/>', '<xs:attribute ref="t:x"/>', id="global-ref"),
+    ],
+)
+def test_attribute_index_keeps_local_and_qualified_names(globals_: str, qualified: str) -> None:
+    schema = (
+        f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t">{globals_}<xs:element name="r"><xs:complexType>'
+        f'{_WIDE_ATTRIBUTES}<xs:attribute name="x"/>{qualified}</xs:complexType></xs:element></xs:schema>'
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t" {_EMPTY_ATTRIBUTES} x="1" t:x="2"/>').valid
 
 
 _OPTIONAL_A: Final[str] = '<xs:element name="a" minOccurs="0"/>'
