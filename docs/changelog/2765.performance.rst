@@ -1,1 +1,2 @@
-Limit names in CSS and XPath paths to 1,024 characters and use positional steps for longer names.
+The ids and custom tag names in one CSS or XPath path share 1,024 characters. An id past that limit no longer anchors
+the path, and a custom tag name past it becomes a positional step.

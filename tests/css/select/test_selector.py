@@ -3071,9 +3071,12 @@ def _long_values_nested(groups: int) -> Document:
 
 def test_css_path_skips_long_id_and_limits_names_after_anchor() -> None:
     name = "a" * 1024
-    document = parse(f'<div id="{name}"><p id="{name}x"></p></div>')
+    document = parse(f'<div id="{name}"><x-p id="{name}x"><p></p></x-p></div>')
+    custom = document.select("x-p")[0]
+    assert custom.css_path() == f"#{name} > *:nth-child(1)"
+    assert document.select(custom.css_path()) == [custom]
     paragraph = document.select("p")[0]
-    assert paragraph.css_path() == f"#{name} > *:nth-child(1)"
+    assert paragraph.css_path() == f"#{name} > *:nth-child(1) > p"
     assert document.select(paragraph.css_path()) == [paragraph]
 
 
@@ -3085,3 +3088,9 @@ def test_long_xml_names_use_positional_steps() -> None:
     assert element.xpath_path() == "/*[1]/*[2]"
     assert document.select(element.css_path()) == [element]
     assert document.xpath(element.xpath_path()) == [element]
+
+
+def test_paths_name_deeply_nested_standard_tags() -> None:
+    paragraph = parse(f"{'<section>' * 200}<p></p>").select("p")[0]
+    assert paragraph.css_path() == f"html > body > {'section > ' * 200}p"
+    assert paragraph.xpath_path() == f"/html/body/{'section/' * 200}p"

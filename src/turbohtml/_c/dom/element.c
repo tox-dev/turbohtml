@@ -2612,7 +2612,9 @@ PyDoc_STRVAR(css_path_doc, "css_path()\n--\n\n"
                            ":nth-of-type() steps (\"html > body > div > p:nth-of-type(3)\"). Feeding the\n"
                            "result back to select() on the document returns exactly this element.\n"
                            "An element outside the document gets the positional path from its topmost\n"
-                           "ancestor, with no id anchor. Names beyond 1024 characters use positions.");
+                           "ancestor, with no id anchor. The id and custom tag names of one path share\n"
+                           "1024 characters: an id past them does not anchor, and a custom name past\n"
+                           "them becomes a *:nth-child() step.");
 
 TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ignored), (self, ignored),
             (PyObject * self, PyObject *Py_UNUSED(ignored)), (NodeObject *)self, NULL) {
@@ -2675,7 +2677,7 @@ TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ig
                 } else {
                     path_put_ucs4(&buf, id->value, id->value_len);
                 }
-            } else if (element->text_len > remaining) {
+            } else if (element->atom == TH_TAG_UNKNOWN && element->text_len > remaining) {
                 const Py_ssize_t position = path_child_index(handle_obj, element);
                 if (position < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     error = 1;      /* GCOVR_EXCL_LINE */
@@ -2686,7 +2688,9 @@ TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ig
                 path_put_int(&buf, position);
                 path_puts(&buf, ")");
             } else {
-                remaining -= element->text_len;
+                if (element->atom == TH_TAG_UNKNOWN) {
+                    remaining -= element->text_len;
+                }
                 if (element->atom == TH_TAG_UNKNOWN && element->css_name_safety != 1) {
                     if (element->css_name_safety == 0) {
                         element->css_name_safety = path_css_ident_safe(element->text, element->text_len) ? 1 : 2;
@@ -2755,9 +2759,11 @@ TH_NODE_API(static, PyObject *, element_xpath_path, (PyObject * self, PyObject *
                other takes a positional "*[n]" step, the form lxml's getpath uses for a name it cannot write */
             int needs_index = 1;
             Py_ssize_t sibling_index;
-            if (element->text_len <= remaining &&
-                (element->atom != TH_TAG_UNKNOWN || xp_is_plain_name(element->text, element->text_len))) {
-                remaining -= element->text_len;
+            if (element->atom != TH_TAG_UNKNOWN ||
+                (element->text_len <= remaining && xp_is_plain_name(element->text, element->text_len))) {
+                if (element->atom == TH_TAG_UNKNOWN) {
+                    remaining -= element->text_len;
+                }
                 path_put_ucs4(&buf, element->text, element->text_len);
                 sibling_index = path_step_index(handle, element, alone, &needs_index);
             } else {
