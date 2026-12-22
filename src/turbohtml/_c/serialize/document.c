@@ -927,6 +927,22 @@ static void ser_put_markdown_preformatted(sbuf *out, const Py_UCS4 *text, Py_ssi
     }
 }
 
+static int ser_markdown_unwrap(const th_serialize_opts *opts, const th_node *node) {
+    if (opts->markdown != TH_MARKDOWN_HTML_INLINE) {
+        return 0;
+    }
+    if (!is_ascii_alpha(node->text[0])) {
+        return 1;
+    }
+    for (Py_ssize_t index = 1; index < node->text_len; index++) {
+        Py_UCS4 ch = node->text[index];
+        if (!is_ascii_alpha(ch) && !is_ascii_digit(ch) && ch != '-') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Emit one node under the compact (WHATWG fragment) layout and return the next node
    the walk rooted at root visits, or NULL once the subtree is fully written. Split
    out of serialize_compact so serialize_iter can resume the walk one node at a time
@@ -953,6 +969,10 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
     }
     switch ((enum th_node_type)node->type) { /* GCOVR_EXCL_BR_LINE: node types are exhaustive */
     case TH_NODE_ELEMENT:
+        if (ser_markdown_unwrap(opts, node)) {
+            descend = node->first_child;
+            break;
+        }
         if (opts->xml && ser_xml_left_out(out, tree, node, opts)) {
             /* XML has no spelling for the name, so the children take the element's place */
             if (node->first_child == NULL) {
@@ -1117,7 +1137,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
         }
         node = node->parent;
         if (node->type == TH_NODE_ELEMENT && !(opts->inner && node == root)) {
-            if (ser_xml_unwrap_leave(opts, node)) {
+            if (ser_markdown_unwrap(opts, node) || ser_xml_unwrap_leave(opts, node)) {
                 continue;
             }
             if (cell_wrap != NULL && table_cell_needs_wrap(node, root)) {

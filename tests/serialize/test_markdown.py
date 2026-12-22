@@ -2892,6 +2892,35 @@ def test_processing_instructions_are_dropped_from_cell_html(html: str, expected:
     assert md(html) == expected
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("x_y", id="underscore"),
+        pytest.param("x:y", id="colon"),
+        pytest.param("o:p", id="office"),
+        pytest.param("café", id="accent"),
+    ],
+)
+def test_cell_unwraps_non_commonmark_tag(name: str) -> None:
+    page = parse(
+        f'<table><tr><td><ul><li><{name} title="`">note</{name}></li></ul><code>&lt;b&gt;</code></td></tr></table>'
+    )
+    markdown = page.to_markdown()
+    assert "<li>note</li>" in markdown
+    assert "<code>&lt;b&gt;</code>" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
+def test_cell_unwraps_edited_tag_starting_with_non_ascii_letter() -> None:
+    page = parse("<table><tr><td><ul><li></li></ul></td></tr></table>")
+    page.select("li")[0].append(Element("é1", children=[Text("word")]))
+    assert "<li>word</li>" in page.to_markdown()
+
+
+def test_cell_preserves_custom_element_with_digit_and_hyphen() -> None:
+    markdown = parse("<table><td><ul><li><x-2>text</x-2></li></ul></table>").to_markdown()
+    assert "<x-2>text</x-2>" in markdown
+
+
 def test_processing_instruction_in_raw_table_stays_html() -> None:
     markdown = md("<b><table><tr><td>a<?php x?>b</td></tr><tr><td>c</td><td>d</td></tr></table></b>")
     assert markdown == (
