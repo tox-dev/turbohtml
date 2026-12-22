@@ -3123,6 +3123,17 @@ def _long_values_nested(groups: int) -> Document:
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
 
 
+def test_matches_bounds_repeated_scoped_sibling_walks() -> None:
+    node = parse_xml(f"<r>{'<li/>' * 50000}</r>").select("li")[0]
+    with pytest.raises(ValueError, match="selector query exceeds (memo|walk) allowance"):
+        node.matches(f"li{':has(~ li:nth-child(49999 of :scope ~ li))' * 1200}")
+
+
+def test_select_scoped_sibling_predicate_keeps_valid_results() -> None:
+    document = parse("<p>" * 32000)
+    assert len(document.select(":has(~ p:not(:scope ~ p ~ p ~ .y))")) == 31999
+
+
 def test_query_closest_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(
         lambda size: partial(

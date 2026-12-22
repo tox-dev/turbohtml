@@ -139,6 +139,7 @@ struct sel_complex {
 
 typedef struct {
     Py_UCS4 *source; /* an owned copy of the selector text the slices point into */
+    Py_ssize_t source_len;
     sel_complex *alts;
     int count;
     uint16_t subject_atom; /* 0 before index preparation, UINT16_MAX without a common subject tag */
@@ -458,10 +459,19 @@ static inline sel_compiled *sel_deep_enter(sel_compiled *compiled, sel_deep_quer
     return compiled->climbs != 0 && sel_climbs_deep(compiled) ? sel_deep_wrap(compiled, deep) : compiled;
 }
 
+/* Why a deep memo stopped answering (sel_deep_memo.over): its compound tests passed the allowance, or its count maps
+   passed the byte limit. */
+enum { SEL_DEEP_OVER_WALK = 1, SEL_DEEP_OVER_MEMO = 2 };
+
+/* Free the stand-in's memo; nonzero, with a ValueError set, when it stopped answering. */
 static inline int sel_deep_leave(sel_deep_query *deep) {
     if (deep->compiled.alts != NULL) {
         const int over = deep->memo.over;
         sel_deep_memo_free(&deep->memo);
+        if (over) {
+            PyErr_SetString(PyExc_ValueError, over == SEL_DEEP_OVER_MEMO ? "selector query exceeds memo allowance"
+                                                                         : "selector query exceeds walk allowance");
+        }
         return over;
     }
     return 0;
