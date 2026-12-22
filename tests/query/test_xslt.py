@@ -261,6 +261,16 @@ def test_transform_test_of_a_path_grows_linearly(work_steps: WorkSteps) -> None:
     work_steps.assert_within(partial(expensive, source), partial(reference, source), factor=20)
 
 
+def test_key_match_drops_positional_index_between_evaluations() -> None:
+    # an HTML source's key match runs without extensions, so its positional test may read an index, which the source
+    # caches shared across evaluations must not keep
+    sheet = _sheet(
+        """<xsl:key name="k" match="div[descendant::i[2]]" use="'all'"/>"""
+        """<xsl:template match="/"><xsl:value-of select="count(key('k', 'all'))"/></xsl:template>"""
+    )
+    assert transform(sheet, turbohtml.parse("<div><i></i>" * 64)) == "63"
+
+
 def test_transform_reuses_node_order_across_templates(work_steps: WorkSteps) -> None:
     row = '<tr class="x"/>'
     table = f"<table>{row * 10}</table>"

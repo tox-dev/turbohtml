@@ -467,6 +467,20 @@ def test_namespace_axis(doc: turbohtml.Node) -> None:
     assert doc.xpath("count(//p/@class | //p/namespace::*)") == pytest.approx(4.0)
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(//p[namespace::* = 'http://www.w3.org/XML/1998/namespace'])", 3, id="namespace"),
+        pytest.param("count(//p[@class != 'y'])", 1, id="attribute-unequal"),
+        pytest.param("count(//p[@class < string(1)])", 0, id="attribute-ordered"),
+    ],
+)
+def test_comparison_reads_namespace_and_attribute_values_directly(
+    doc: turbohtml.Node, expression: str, expected: int
+) -> None:
+    assert doc.xpath(expression) == expected
+
+
 # A core function has a fixed arity (XPath 1.0 §4). Too few arguments used to read an
 # uninitialized args[] slot and fault; too many were silently ignored. Both now raise.
 @pytest.mark.parametrize(
@@ -721,9 +735,10 @@ def test_nested_node_set_string_values_have_a_walk_limit(expression: str) -> Non
     assert len(node_list(document.xpath("//note[count(.//ref) > 1]"))) == 1_999
 
 
-@pytest.mark.parametrize("expression", ["//note[.//ref = 'x']", "//note[.//ref > 5]"])
+@pytest.mark.parametrize("expression", ["//note[.//ref = 'x']", "//note[.//ref > 5]", "//note[@id = .//ref]"])
 def test_nested_node_set_comparisons_have_a_walk_limit(expression: str) -> None:
-    document = parse_xml(f"<r>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    opening = "<note id='1'><ref>"
+    document = parse_xml(f"<r>{opening * 2_000}1{'</ref></note>' * 2_000}</r>")
     with pytest.raises(ValueError, match="nested node-set members"):
         document.xpath(expression)
 

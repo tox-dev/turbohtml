@@ -383,6 +383,14 @@ def test_positional_lookup_in_each_detached_tree() -> None:
     assert document.xpath("count($roots[descendant::d[2]])", roots=roots) == 2
 
 
+def test_positional_index_of_document_then_detached_tree() -> None:
+    # the document's walks outgrow it, so its later tests read an index, and the detached tree then needs one of its own
+    document = parse_xml(f"<r>{'<d><e/>' * 64}{'</d>' * 64}<o>{'<d><e/>' * 4}{'</d>' * 4}</o></r>")
+    other = document.select("o")[0]
+    other.extract()
+    assert document.xpath("count(//d[descendant::e[2]]) + count($other//d[descendant::e[2]])", other=other) == 66
+
+
 def test_positional_index_lookup_across_many_detached_trees(work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], object]:
         document: Final[Document] = parse_xml(f"<r>{'<x><d/><d/></x>' * size}</r>")
@@ -973,8 +981,10 @@ def test_axis_on_contexts_in_separate_trees(axis: str, tag: str) -> None:
 
 
 def test_xpath_attribute_snapshots_survive_further_steps() -> None:
+    # a Python call snapshots the attributes it could see change, and the snapshots ride along to the later steps
     document = parse_xml("<r id='x'><child/></r>")
-    assert document.xpath("//@id[matches(., 'x')]/../child") == [one(document, "//child")]
+    extensions: XPathExtensions = {(None, "f"): lambda _context: True}
+    assert document.xpath("//@id[f()]/../child", extensions=extensions) == [one(document, "//child")]
 
 
 def test_error_in_a_predicate_of_a_shared_document_step_propagates() -> None:
@@ -4562,6 +4572,13 @@ def test_union_callbacks_keep_earlier_nodes_pinned(work_steps: WorkSteps) -> Non
     work_steps.assert_linear(build, (100, 400))
 
 
+def test_union_callback_merges_small_operands_once_they_outgrow_the_result() -> None:
+    # each operand is small next to //p, so it waits for one merge until the waiting nodes outnumber the result
+    document = parse("<p>x" * 8)
+    extensions: XPathExtensions = {(None, "present"): lambda _context: True}
+    assert document.xpath(f"//p{'|//p[1][present()]' * 10}", extensions=extensions) == document.select("p")
+
+
 def test_union_rejects_scalar_after_callback() -> None:
     with pytest.raises(TypeError, match="a union of non-node-sets"):
         parse("<p>x").xpath("//p | *[present()] | false()", extensions={(None, "present"): lambda _context: True})
@@ -5416,6 +5433,13 @@ def test_attribute_predicate_verdicts_keep_distinct_ordinals() -> None:
 def test_predicate_verdicts_keep_distinct_expressions() -> None:
     root = parse_xml('<r><a x="yes"/></r>')
     assert root.xpath(f"//r[//a[@x][@z{' or false()' * 510}]]") == []
+
+
+def test_nested_predicates_under_python_extensions_skip_verdicts() -> None:
+    # a registered Python function can run between two tests of one node, so the evaluation keeps no verdicts
+    document = parse_xml("<r><a k='1'/><a/></r>")
+    extensions: XPathExtensions = {(None, "f"): lambda _context: True}
+    assert len(node_list(document.xpath("//a[../a[@k]]", extensions=extensions))) == 2
 
 
 def test_nested_predicates_beside_a_python_call_skip_verdicts() -> None:
