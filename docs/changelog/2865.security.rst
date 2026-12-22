@@ -1,0 +1,1 @@
+Prevent a crash when the HTML rewriter handles deep element stacks.
