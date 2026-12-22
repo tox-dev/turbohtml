@@ -1,0 +1,1 @@
+Markdown code spans and blocks now treat carriage returns and CRLF pairs as single line breaks.

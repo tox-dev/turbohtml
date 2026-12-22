@@ -1,0 +1,1 @@
+CSS minification reuses nested ``calc()`` results when it cannot simplify the outer expression.
