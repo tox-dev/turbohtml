@@ -1645,9 +1645,9 @@ void xp_index_free(xp_index *index) {
 /* The positions map holds the sibling positions the evaluation has numbered, keyed by child. A parent's children are
    numbered together the first time two of them need ordering, so a set that keeps meeting one long sibling list walks
    it once per evaluation. The roots map holds the root a deep climb reached for each node it passed (climb_memoized),
-   as of `unlinks`. The rank maps number each tree once, until a mutation invalidates them. langs is the evaluation's
-   lang() memo when its caller passes none (xp_lang_memoized). index holds the positional indexes of the evaluation's
-   trees (index_select). */
+   as of `unlinks`. The rank maps number each tree once the sorts have spent as much (rank_trees), until a mutation
+   invalidates them. langs is the evaluation's lang() memo when its caller passes none (xp_lang_memoized). index holds
+   the positional indexes of the evaluation's trees (index_select). */
 struct xp_caches {
     xr_cache regex;
     addr_map positions;
@@ -1655,6 +1655,8 @@ struct xp_caches {
     addr_map ranks;
     addr_map rank_roots;
     Py_ssize_t ranked_root_count;
+    Py_ssize_t rank_spent;
+    Py_ssize_t rank_checked;
     uint64_t rank_unlinks;
     uint64_t unlinks;
     xp_lang_memo *langs;
@@ -2227,6 +2229,51 @@ static void number_skeleton(order_skeleton *skeleton, const Py_ssize_t *heads, P
     }
 }
 
+/* Number every node of the items' trees, so later sorts read ranks instead of climbing. A tree is numbered only once
+   the evaluation's sorts have spent more than its size, checked each time that spending doubles: an evaluation that
+   sorts a few sets near its context never pays for the whole document. */
+static void rank_trees(xp_caches **caches, const ranked_item *items, Py_ssize_t len, Py_ssize_t spent) {
+    xp_caches *owner = caches_get(caches);
+    if (owner == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return;          /* GCOVR_EXCL_LINE */
+    }
+    owner->rank_spent += spent;
+    if (owner->rank_spent < owner->rank_checked * 2) {
+        return;
+    }
+    owner->rank_checked = owner->rank_spent;
+    owner->rank_unlinks = th_tree_unlinks();
+    for (Py_ssize_t index = 0; index < len; index++) {
+        struct th_node *node = items[index].item.node;
+        if (addr_map_find(&owner->rank_roots, node) != 0) {
+            continue;
+        }
+        struct th_node *root = node;
+        while (root->parent != NULL) {
+            root = root->parent;
+        }
+        Py_ssize_t size = 0;
+        for (node = root; node != NULL && size <= owner->rank_spent; node = preorder_next(node, root)) {
+            TH_WORK_STEP();
+            size++;
+        }
+        if (node != NULL) {
+            return;
+        }
+        Py_ssize_t root_index = owner->ranked_root_count + 1;
+        Py_ssize_t rank = 0;
+        owner->ranked_root_count = root_index;
+        for (node = root; node != NULL; node = preorder_next(node, root)) {
+            TH_WORK_STEP();
+            if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||          /* GCOVR_EXCL_BR_LINE: alloc */
+                rank_map_insert(&owner->rank_roots, node, root_index) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                xp_order_forget(owner);                                      /* GCOVR_EXCL_LINE */
+                return;                                                      /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
+}
+
 /* Fill each item's rank. Costs the skeleton between the set and where its paths join, plus one walk of each
    sibling list the evaluation has not numbered yet, instead of a walk per compared pair. */
 static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
@@ -2269,38 +2316,12 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
             items[index].tree_rank = 0;
         }
     }
+    Py_ssize_t spent = skeleton.len;
     PyMem_Free(heads);
     PyMem_Free(skeleton.items);
     PyMem_Free(skeleton.index.entries);
     if (rc == 0 && len >= 64) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        xp_caches *owner = caches_get(caches);
-        if (owner != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            owner->rank_unlinks = th_tree_unlinks();
-            for (Py_ssize_t index = 0; index < len; index++) {
-                struct th_node *node = items[index].item.node;
-                if (addr_map_find(&owner->rank_roots, node) != 0) {
-                    continue;
-                }
-                struct th_node *root = node;
-                while (root->parent != NULL) {
-                    root = root->parent;
-                }
-                Py_ssize_t root_index = owner->ranked_root_count + 1;
-                Py_ssize_t rank = 0;
-                owner->ranked_root_count = root_index;
-                for (node = root; node != NULL; node = preorder_next(node, root)) {
-                    TH_WORK_STEP();
-                    if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||          /* GCOVR_EXCL_BR_LINE: alloc */
-                        rank_map_insert(&owner->rank_roots, node, root_index) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                        xp_order_forget(owner);                                      /* GCOVR_EXCL_LINE */
-                        break;                                                       /* GCOVR_EXCL_LINE */
-                    }
-                }
-                if (node != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                    break;          /* GCOVR_EXCL_LINE */
-                }
-            }
-        }
+        rank_trees(caches, items, len, spent);
     }
     return rc;
 }
@@ -2352,10 +2373,7 @@ Py_ssize_t xp_first_out_of_order(xp_caches **caches, const xp_nodeset *set, Py_s
     Py_ssize_t previous = start;
     Py_ssize_t index = start + 1;
     for (; index < set->len; index++) {
-        if (set->items[index].attr != -1) { /* GCOVR_EXCL_BR_LINE: mixed future items require order fallback */
-            continue;                       /* GCOVR_EXCL_LINE */
-        }
-        if (set->items[index].node == set->items[previous].node) {
+        if (set->items[index].attr != -1 || set->items[index].node == set->items[previous].node) {
             continue;
         }
         if (ranked_order(&ranked[previous], &ranked[index]) > 0) {

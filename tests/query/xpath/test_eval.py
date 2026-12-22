@@ -2887,6 +2887,16 @@ def test_repeated_union_ranks_the_same_nodes_within_one_evaluation() -> None:
     )
 
 
+def test_union_orders_ranked_nodes_against_another_tree() -> None:
+    document = parse_xml(f"<r>{'<c/>' * 100}<g><d/><e/></g></r>")
+    children = document.select("c")
+    group = document.select("g")[0]
+    group.extract()
+    others = group.select("d, e")
+    expression = "count($many | $many) + count($others | $many) + count($many | $others)"
+    assert document.xpath(expression, many=children[::-1], others=others) == 304
+
+
 def test_small_scoped_union_does_not_rank_whole_tree(work_steps: WorkSteps) -> None:
     section = node_list(parse_xml(f"<r>{'<section/>' * 10_000}</r>").xpath("//section"))[5000]
     assert isinstance(section, Element)
@@ -2895,6 +2905,17 @@ def test_small_scoped_union_does_not_rank_whole_tree(work_steps: WorkSteps) -> N
     assert len(node_list(section.xpath(f"{before} | {after}"))) == 2
     axes = work_steps(partial(section.xpath, before)) + work_steps(partial(section.xpath, after))
     assert work_steps(partial(section.xpath, f"{before} | {after}")) <= 4 * axes
+
+
+def test_scoped_union_sort_does_not_rank_whole_tree(work_steps: WorkSteps) -> None:
+    def build(groups: int) -> Callable[[], object]:
+        group_xml = f"<g>{'<a/><b/>' * 40}</g>"
+        group = node_list(parse_xml(f"<r>{group_xml * groups}</r>").xpath("//g"))[0]
+        assert isinstance(group, Element)
+        return partial(group.xpath, "$nodes | b", nodes=list(group.children)[::-1])
+
+    assert len(node_list(build(1)())) == 80
+    work_steps.assert_within(build(1000), build(1), factor=2)
 
 
 @pytest.mark.parametrize(
