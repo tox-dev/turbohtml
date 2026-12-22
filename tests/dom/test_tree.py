@@ -2923,19 +2923,43 @@ def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> No
     ],
 )
 def test_nested_records_on_small_stack(method: str, html: str) -> None:
-    # a fresh process, because glibc may hand a new thread a cached stack larger than the one asked for
+    # a fresh process, because glibc may hand a new thread a cached stack larger than the one asked for; on Windows
+    # threading.stack_size cannot go below the 2 MiB python.exe reserves, so the thread reserves its size itself
     script = f"""
+import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from turbohtml import parse
 
 document = parse({html!r})
-threading.stack_size(128 * 1024)
-with ThreadPoolExecutor(max_workers=1) as pool:
+
+
+def run(_=None):
     try:
-        pool.submit(document.{method}).result()
+        document.{method}()
     except RecursionError as error:
         print(error)
+    return 0
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    start_type = ctypes.WINFUNCTYPE(wintypes.DWORD, wintypes.LPVOID)
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateThread.restype = wintypes.HANDLE
+    kernel32.CreateThread.argtypes = [
+        wintypes.LPVOID, ctypes.c_size_t, start_type, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID
+    ]
+    start = start_type(run)
+    stack_size_param_is_a_reservation = 0x10000
+    handle = kernel32.CreateThread(None, 128 * 1024, start, None, stack_size_param_is_a_reservation, None)
+    kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+else:
+    threading.stack_size(128 * 1024)
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
 """
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv, generated child script
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
