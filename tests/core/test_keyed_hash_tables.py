@@ -10,6 +10,7 @@ import pytest
 import turbohtml
 from turbohtml.clean import minify_css, minify_js
 from turbohtml.transform import Transform
+from turbohtml.validate import XMLSchema
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -102,6 +103,18 @@ def _xsl_named_templates(names: list[str]) -> Callable[[], object]:
     return lambda: Transform(sheet, allow_imports=False)(source)
 
 
+def _xsd_ids(names: list[str]) -> Callable[[], object]:
+    schema: Final[XMLSchema] = XMLSchema(
+        '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="r"><xs:complexType><xs:sequence>'
+        '<xs:element name="i" maxOccurs="unbounded"><xs:complexType><xs:attribute name="id" type="xs:ID"/>'
+        "</xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    document: Final[turbohtml.Document] = turbohtml.parse_xml(
+        "<r>{}</r>".format("".join(f'<i id="{name}"/>' for name in names))
+    )
+    return lambda: schema.validate(document)
+
+
 def _minify_js_names(names: list[str]) -> Callable[[], object]:
     source: Final[str] = f"function f(){{var {','.join(names)};return [{','.join(names)}]}}"
     return lambda: minify_js(source)
@@ -157,6 +170,7 @@ def _css_rule_selectors(names: list[str]) -> Callable[[], object]:
         pytest.param(_XSLT64, _xsl_attribute_sets, id="xsl-attribute-set-names"),
         pytest.param(_XSLT64, _xsl_key_names, id="xsl-key-names"),
         pytest.param(_XSLT64, _xsl_named_templates, id="xsl-template-names"),
+        pytest.param(_XSLT64, _xsd_ids, id="xsd-ids"),
         pytest.param(_FNV32, _minify_js_names, id="minify-js-names"),
         pytest.param(_FNV32, _microdata, id="microdata-ids"),
         pytest.param(_FNV32, _shadow_slots, id="shadow-slot-names"),
@@ -246,8 +260,12 @@ def test_xsl_key_duplicate_value_after_the_map_moved_to_the_keyed_hash() -> None
     assert _xsl_key(names + names[:1])() == str(len(names) + 1)
 
 
-def test_duplicate_slot_names_after_the_slot_index_moved_to_the_keyed_hash() -> None:
-    names: Final[list[str]] = ["".join(choice) for choice in itertools.product(*_block_pairs(_FNV32, _STEPS))]
+@pytest.mark.parametrize(
+    "count",
+    [pytest.param(66, id="before-the-slot-cache"), pytest.param(None, id="through-the-slot-cache")],
+)
+def test_duplicate_slot_names_after_the_slot_index_moved_to_the_keyed_hash(count: int | None) -> None:
+    names: Final[list[str]] = ["".join(choice) for choice in itertools.product(*_block_pairs(_FNV32, _STEPS))][:count]
     slots: Final[str] = "".join(f"<slot name={name}></slot>" for name in [*names, *names[:4]])
     children: Final[str] = "".join(f"<b slot={name}>{name}</b>" for name in names[:4])
     document: Final[turbohtml.Document] = turbohtml.parse(

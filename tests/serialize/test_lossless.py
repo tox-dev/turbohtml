@@ -516,6 +516,14 @@ def test_source_keeps_paragraph_end_in_subtree_without_doctype() -> None:
     assert document.select("div")[0].to_source() == "<div><p>one</p><table></table>two</div>"
 
 
+def test_source_closes_foster_parented_plaintext_before_table() -> None:
+    page = '<a href="/">About</a><table><!--</noscript><b>comment</b>--><noscript><plaintext>'
+    document = parse(page, source_locations=True)
+    document.select("a")[0].attrs["rel"] = "nofollow"
+    expected = parse(document.serialize(), scripting=True).serialize()
+    assert parse(document.to_source(), scripting=True).serialize() == expected
+
+
 @pytest.mark.parametrize("wrapper", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
 def test_source_closes_style_after_foreign_wrapper_removed(wrapper: str) -> None:
     page = f"<{wrapper}><style/></{wrapper}><p title='</style><b>title text</b>'>Hello</p>"

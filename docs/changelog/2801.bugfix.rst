@@ -1,0 +1,1 @@
+RELAX NG releases temporary sets of matching optional elements after each start tag.

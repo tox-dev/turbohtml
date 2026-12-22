@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - Node executes the fixed benchmark corpus
 import sys
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeAlias, cast
 
@@ -20,6 +21,8 @@ from turbohtml.clean import JSMinify, minify_js
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from work_steps import WorkSteps
 
 _NODE: Final[str | None] = shutil.which("node")
 
@@ -517,6 +520,89 @@ def test_minify_js_raises_on_unhandled_syntax() -> None:
 )
 def test_minify_js_passthrough(source: str, expected: str) -> None:
     assert minify_js(source, on_error="passthrough") == expected
+
+
+@pytest.mark.parametrize(
+    "source", ["let n=1__0", "let n=1_", "let n=0x_1", "let n=0x1_g", "let n=1_a", "let n=0_1", "let n=08_1"]
+)
+def test_minify_js_rejects_invalid_numeric_separators(source: str) -> None:
+    with pytest.raises(ValueError, match="at offset"):
+        minify_js(source)
+    assert minify_js(source, on_error="passthrough") == source
+
+
+def test_minify_js_keeps_a_separated_literal_when_copies_would_grow_it() -> None:
+    source = "function f(x){let n=1_0;return n-x+n-x+n-x}"
+    assert minify_js(source, JSMinify(fold=False)) == "function f(a){let b=10;return b-a+b-a+b-a}"
+
+
+def test_minify_js_legal_numeric_separators_keep_copy_cost_bounded(work_steps: WorkSteps) -> None:
+    body = f"function f(x){{let n=NUMBER;return[{'n-x,' * 2_000}n-x]}}"
+    separated = body.replace("NUMBER", f"1{'_0' * 150}")
+    control = body.replace("NUMBER", f"1{'0' * 150}/*{'_' * 146}*/")
+    assert len(separated) == len(control)
+    assert minify_js(separated) == minify_js(control)
+    work_steps.assert_within(partial(minify_js, separated), partial(minify_js, control), factor=2)
+
+
+def test_minify_js_deep_rewrites_survive_small_thread_stack() -> None:
+    code = """
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from turbohtml.clean import minify_js
+
+threading.stack_size(512 * 1024)
+source = "x=" + "new `${" * 280 + "1" + "}`(1)++?1:y=>{}=3,1" * 280
+with ThreadPoolExecutor(max_workers=1) as pool:
+    try:
+        print(len(pool.submit(minify_js, source).result()) < len(source))
+    except ValueError as error:
+        print(str(error).startswith("nested too deeply"))
+"""
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed interpreter and code
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "True"), result.stderr
+
+
+def test_minify_js_nested_conditional_rewrites_raise_value_error() -> None:
+    code = """
+from turbohtml.clean import minify_js
+
+count = 360
+assignments = 156
+source = "new function(){" * count + "f()"
+source += ("}?" + "t=" * assignments + "1:" + "t=" * assignments + "2") * count
+source += ";function z(){function a0(){}"
+source += "".join(f"function a{i}(){{a{i - 1}()}}" for i in range(1, 12)) + "}"
+try:
+    print(len(minify_js(source)) < len(source))
+except ValueError as error:
+    print(str(error).startswith("nested too deeply"))
+"""
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed interpreter and code
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "True"), result.stderr
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(f"a{'.b' * 998}=1", id="assignment"),
+        pytest.param(f"a{'.b' * 998},1", id="sequence"),
+        pytest.param(f"new a{'.b' * 998}()", id="constructor"),
+        pytest.param(f"a{'.b' * 998}++", id="update"),
+    ],
+)
+def test_minify_js_counts_wrappers_after_deep_operands(source: str) -> None:
+    with pytest.raises(ValueError, match="nested too deeply"):
+        minify_js(source)
+
+
+def test_minify_js_rejects_unclosed_constructor_arguments() -> None:
+    with pytest.raises(ValueError, match=r"expected \) at offset 6"):
+        minify_js("new a(")
 
 
 def test_minify_js_rejects_unknown_on_error() -> None:

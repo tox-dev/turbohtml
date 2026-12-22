@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import random
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -19,6 +20,7 @@ from turbohtml import (
     parse,
 )
 from turbohtml.clean import linkify_node
+from turbohtml.etree import ElementView, strip_tags
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -888,6 +890,19 @@ def test_many_iterators_on_one_tree_all_follow_removals() -> None:
     assert [_ids([iterator.reference_node]) for iterator in iterators] == [["r"]] * 6
 
 
+def _strip_wrappers_around_reference(size: int) -> Callable[[], object]:
+    document = turbohtml.parse_xml(f"<r>{'<span>' * size}x{'</span>' * size}</r>")
+    iterator = NodeIterator(document, _SHOW_TEXT)
+    text = iterator.next_node()
+
+    def run() -> None:
+        document.strip_tags("span")
+        assert iterator.reference_node == text
+        assert iterator.next_node() is None
+
+    return run
+
+
 def _extract_each_returned_item(size: int) -> Callable[[], object]:
     # The iterator's root sits under size wrappers; the removal steps used to climb past all of them on each removal.
     items = _el(turbohtml.parse_xml(f"{'<w>' * size}<ol>{'<li/>' * size}</ol>{'</w>' * size}").find("ol"))
@@ -919,6 +934,7 @@ def _extract_items_beside_a_deep_reference(size: int) -> Callable[[], object]:
 @pytest.mark.parametrize(
     "build",
     [
+        pytest.param(_strip_wrappers_around_reference, id="nested-wrappers"),
         pytest.param(_extract_each_returned_item, id="root-nested-deep"),
         pytest.param(_extract_items_beside_a_deep_reference, id="reference-nested-deep"),
     ],
@@ -927,3 +943,126 @@ def test_iterator_removal_steps_stay_linear_in_nesting(
     build: Callable[[int], Callable[[], object]], work_steps: WorkSteps
 ) -> None:
     work_steps.assert_linear(build, (300, 1_200))
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<after/>", id="sibling"),
+        pytest.param("", id="last"),
+        pytest.param("<w><after/></w><w/>", id="other-wrappers"),
+    ],
+)
+@pytest.mark.parametrize("back", [pytest.param(0, id="after"), pytest.param(1, id="before")])
+def test_iterator_tracks_strip_tags_like_individual_unwraps(tail: str, back: int) -> None:
+    source = f"<r><w><w><w><a/><b/></w></w></w>{tail}</r>"
+    bulk = turbohtml.parse_xml(source)
+    individual = turbohtml.parse_xml(source)
+    left, right = NodeIterator(bulk), NodeIterator(individual)
+    _walk_to(left, 6, back)
+    _walk_to(right, 6, back)
+    bulk.strip_tags("w")
+    for wrapper in individual.select("w"):
+        wrapper.unwrap()
+    assert left.pointer_before_reference_node == right.pointer_before_reference_node
+    assert _ids([left.reference_node]) == _ids([right.reference_node])
+    assert _ids(list(left)) == _ids(list(right))
+
+
+def _strip_all(origin: Element) -> None:
+    origin.strip_tags("w, template")
+
+
+def _strip_view(origin: Element) -> None:
+    strip_tags(ElementView(origin), "w", "template")
+
+
+@pytest.mark.parametrize(
+    ("parser", "markup"),
+    [
+        pytest.param(turbohtml.parse_xml, "<w>t{}</w>", id="text-beside-each-wrapper"),
+        pytest.param(turbohtml.parse_xml, "<w><e>{}</e></w>", id="element-inside-each-wrapper"),
+        pytest.param(turbohtml.parse_xml, "<w><w>t</w>{}</w>", id="wrapper-beside-each-wrapper"),
+        pytest.param(parse, "<w>t<template>u{}</template></w>", id="template-inside-each-wrapper"),
+    ],
+)
+@pytest.mark.parametrize("back", [pytest.param(0, id="after"), pytest.param(1, id="before")])
+@pytest.mark.parametrize("strip", [pytest.param(_strip_all, id="node"), pytest.param(_strip_view, id="etree")])
+def test_strip_tags_beside_parked_iterator_stays_linear(
+    parser: Callable[[str], Node],
+    markup: str,
+    back: int,
+    strip: Callable[[Element], object],
+    work_steps: WorkSteps,
+) -> None:
+    work_steps.assert_linear(lambda size: _strip_around_parked_iterator(parser, markup, size, back, strip), (60, 240))
+
+
+def _strip_around_parked_iterator(
+    parser: Callable[[str], Node], markup: str, size: int, back: int, strip: Callable[[Element], object]
+) -> Callable[[], object]:
+    opening, closing = markup.split("{}")
+    document = parser(f"<r>{opening * size}x{closing * size}</r>")
+    iterator = NodeIterator(document)
+    text = list(iterator)[-1]
+    _walk_to(iterator, 0, back)
+
+    def run() -> None:
+        strip(_el(document.select_one("r")))
+        assert (iterator.reference_node, iterator.pointer_before_reference_node) == (text, False)
+        assert iterator.next_node() is None
+
+    return run
+
+
+@pytest.mark.parametrize("seed", range(300))
+@pytest.mark.parametrize("strip", [pytest.param(_strip_all, id="node"), pytest.param(_strip_view, id="etree")])
+def test_strip_tags_moves_iterators_like_single_unwraps(seed: int, strip: Callable[[Element], object]) -> None:
+    assert _strip_with_iterators(seed, strip) == _strip_with_iterators(seed, _unwrap_each)
+
+
+def _strip_with_iterators(
+    seed: int, strip: Callable[[Element], object]
+) -> tuple[str, list[tuple[int, bool, list[int]]]]:
+    # Park iterators on random roots and nodes of a random tree, one of them mid-traverse with strip run from its
+    # filter, then report the tree and where each iterator stands, by the nodes' positions before the strip.
+    rng = random.Random(seed)  # ruff: ignore[suspicious-non-cryptographic-random-usage] - a seed per case
+    document = parse(f"<body>{_random_wrappers(rng, 0)}")
+    nodes = list(NodeIterator(document))
+    origin = rng.choice([node for node in nodes if isinstance(node, Element)])
+    iterators = [NodeIterator(rng.choice((document, rng.choice(nodes)))) for _ in range(3)]
+    for iterator in iterators:
+        _walk_to(iterator, rng.randint(0, 24), rng.randint(0, 6))
+    calls = iter(range(rng.randint(1, 4), 0, -1))
+
+    def strip_on_call(_node: Node) -> int:
+        if next(calls, None) == 1:
+            strip(origin)
+        return _ACCEPT
+
+    traversing = NodeIterator(rng.choice(nodes), NodeFilter.SHOW_ALL, strip_on_call)
+    iterators.append(traversing)
+    _walk_to(traversing, 4)
+    if next(calls, None) is not None:
+        strip(origin)
+    return document.html, [
+        (
+            nodes.index(walker.reference_node),
+            walker.pointer_before_reference_node,
+            [nodes.index(node) for node in walker],
+        )
+        for walker in iterators
+    ]
+
+
+def _random_wrappers(rng: random.Random, depth: int) -> str:
+    parts = []
+    for _ in range(rng.randint(0, 3 if depth < 6 else 0)):
+        tag = rng.choice(("w", "e", "template", "w"))
+        parts.append(rng.choice("tu") if rng.random() < 0.3 else f"<{tag}>{_random_wrappers(rng, depth + 1)}</{tag}>")
+    return "".join(parts)
+
+
+def _unwrap_each(origin: Element) -> None:
+    for wrapper in origin.select("w, template"):
+        wrapper.unwrap()
