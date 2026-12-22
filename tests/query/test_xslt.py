@@ -7927,17 +7927,30 @@ def test_copy_of_shadowed_prefixes_scales_linearly(work_steps: WorkSteps) -> Non
     work_steps.assert_linear(build, (100, 400))
 
 
-def test_copy_of_repeated_namespaces_has_allowance() -> None:
-    sheet = Transform(
-        parse_xml(
-            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
-            '<xsl:template match="/"><out><xsl:for-each select="//item"><xsl:copy-of select="."/>'
-            "</xsl:for-each></out></xsl:template></xsl:stylesheet>"
-        )
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        pytest.param('<xsl:copy-of select="."/>', id="copy-of"),
+        pytest.param("<xsl:copy/>", id="copy"),
+    ],
+)
+def test_copy_of_repeated_namespaces_has_allowance(instruction: str) -> None:
+    body = (
+        f'<xsl:template match="/"><out><xsl:for-each select="//item">{instruction}</xsl:for-each></out></xsl:template>'
     )
-    source = parse_xml(f'<r xmlns:p="urn:{"p" * 12000}">{"<item/>" * 1000}</r>')
     with pytest.raises(ValueError, match="copied namespace declarations exceed the allowance"):
-        sheet(source)
+        _run(f'<r xmlns:p="urn:{"p" * 12000}">{"<item/>" * 1000}</r>', body, method="xml")
+
+
+def test_copy_of_namespace_allowance_grows_with_source() -> None:
+    uri = f"urn:{'p' * 12000}"
+    text = "x" * 300
+    source_item = f"<item>{text}</item>"
+    copied_item = f'<item xmlns:p="{uri}">{text}</item>'
+    body = '<xsl:template match="/"><out><xsl:copy-of select="/r/item"/></out></xsl:template>'
+    assert (
+        _run(f'<r xmlns:p="{uri}">{source_item * 1000}</r>', body, method="xml") == f"<out>{copied_item * 1000}</out>"
+    )
 
 
 def test_copy_of_few_namespaces_preserves_declarations() -> None:

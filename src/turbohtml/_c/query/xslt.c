@@ -3058,7 +3058,10 @@ static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, 
     if (output_ns_in_scope(eng, out_parent, name, name_len, decl->value, decl->value_len)) {
         return 0;
     }
-    if (name_len + decl->value_len > (Py_ssize_t)10 * 1024 * 1024 + eng->source_length - eng->copied_namespace_chars) {
+    /* the serializer's ratio for inherited declarations: copies in the wild stay inside it, a crafted source cannot
+       multiply its own size past it */
+    if ((int64_t)name_len + decl->value_len >
+        (int64_t)10 * 1024 * 1024 + (int64_t)TH_XML_NS_PER_CHAR * eng->source_length - eng->copied_namespace_chars) {
         PyErr_SetString(PyExc_ValueError, "xslt: copied namespace declarations exceed the allowance");
         eng->py_error = 1;
         return -1;
@@ -3140,8 +3143,8 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
         if (decl->value_len == 0 || (name_len == 9 && memcmp(name, "xmlns:xml", 9) == 0) || (verbatim && node == src)) {
             continue;
         }
-        if (copy_namespace_node(eng, out_parent, copy, decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                              /* GCOVR_EXCL_LINE */
+        if (copy_namespace_node(eng, out_parent, copy, decl) < 0) {
+            return -1;
         }
     }
     return 0;
@@ -3165,9 +3168,9 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
     }
     while (node != NULL) {
         int rc = copy_declared(eng, out_parent, copy, src, node, verbatim, &seen_default, &seen);
-        if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        if (rc < 0) {
             PyMem_Free(seen.slots);
-            return -1; /* GCOVR_EXCL_LINE */
+            return -1;
         }
         if (scope_nearest(eng, node->parent, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             PyMem_Free(seen.slots);                        /* GCOVR_EXCL_LINE */
@@ -3198,8 +3201,8 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     }
     th_node_append_child(out_parent, copy);
     if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
-        if (copy_namespaces(eng, out_parent, copy, item.node, 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                  /* GCOVR_EXCL_LINE */
+        if (copy_namespaces(eng, out_parent, copy, item.node, 1) < 0) {
+            return -1;
         }
     }
     if (eng->default_bound && item.node->type == TH_NODE_ELEMENT && xmlns_decl(eng->out_tree, copy) == NULL) {
@@ -3257,9 +3260,9 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
     }
     if (value.kind == XP_NODESET) {
         for (Py_ssize_t index = 0; index < value.nodes.len; index++) {
-            if (copy_of_node(eng, out_parent, value.nodes.items[index]) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                xp_result_free(&value);                                        /* GCOVR_EXCL_LINE */
-                return -1;                                                     /* GCOVR_EXCL_LINE */
+            if (copy_of_node(eng, out_parent, value.nodes.items[index]) < 0) {
+                xp_result_free(&value);
+                return -1;
             }
         }
         xp_result_free(&value);
@@ -4004,8 +4007,8 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         }
         th_node_append_child(out_parent, element);
         if (number_has_namespaces(eng)) {
-            if (copy_namespaces(eng, out_parent, element, node, 0) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                return -1;                                                /* GCOVR_EXCL_LINE */
+            if (copy_namespaces(eng, out_parent, element, node, 0) < 0) {
+                return -1;
             }
         }
         int bound = eng->default_bound;
