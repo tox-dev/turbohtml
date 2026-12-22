@@ -1,0 +1,2 @@
+Each Python interpreter now owns its encoding tables, preventing a crash when several interpreters use
+``Html(meta_charset=True)``.

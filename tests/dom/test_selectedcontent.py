@@ -16,6 +16,41 @@ _OPTION_HOLDS_SELECTEDCONTENT: Final[str] = "<select><option><selectedcontent>"
 _OPTION_HOLDS_SELECTEDCONTENT_TREE: Final[str] = "<select><option><selectedcontent></selectedcontent></option></select>"
 
 
+def test_selectedcontent_copies_have_a_node_budget() -> None:
+    formatting = "".join(f"<b a b c d e f g h i j k l m n o x{index}>" for index in range(16))
+    document = parse(f"<select>{'<selectedcontent>keep</selectedcontent>' * 16}<option><p>{formatting}{'<p>x' * 3000}")
+    targets = document.find_all("selectedcontent")
+    assert len(targets) == 16
+    assert all("keep" not in target.inner_html for target in targets)
+    assert len(document.find_all("b")) < 200_000
+
+
+def test_single_selectedcontent_copies_its_option() -> None:
+    source = "<select><button><selectedcontent></selectedcontent></button>"
+    document = parse(f"{source}<option>{'<span>x</span>' * 3_000}</option></select>")
+    target = document.find("selectedcontent")
+    option = document.find("option")
+    assert target is not None
+    assert option is not None
+    assert target.inner_html == option.inner_html
+
+
+def test_selectedcontent_budget_can_empty_a_target_in_one_select() -> None:
+    source = f"<select><button>{'<selectedcontent></selectedcontent>' * 3}</button>"
+    source += f"<option>{'<span>x</span>' * 3_000}</option></select>"
+    targets = parse(source).find_all("selectedcontent")
+    assert [len(target.find_all("span")) for target in targets] == [3_000, 3_000, 0]
+
+
+def test_selectedcontent_budget_can_empty_later_targets() -> None:
+    early = f"<select><button>{'<selectedcontent></selectedcontent>' * 16}</button>"
+    early += f"<option>{'<span>x</span>' * 400}</option></select>"
+    late = "<select><button><selectedcontent></selectedcontent></button><option><span>late</span></option></select>"
+    targets = parse(early + late).find_all("selectedcontent")
+    assert not targets[-1].inner_html
+    assert any(target.inner_html for target in targets[:-1])
+
+
 @pytest.mark.parametrize(
     ("markup", "body"),
     [
