@@ -5659,3 +5659,18 @@ def test_rng_repeated_group_memory(peak_bytes: PeakBytes) -> None:
         "tracemalloc.start()\nassert schema.is_valid(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
     )
     assert peak_bytes(script, (source,)) < 3_000_000
+
+
+def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> None:
+    shared = "u" * 8000
+    choices = f"<choice>{'<nsName/>' * 400}</choice>"
+    schema = wrap(
+        f'<interleave><element ns="{shared}x">{choices}<empty/></element>'
+        f'<element ns="{shared}y">{choices}<empty/></element></interleave>'
+    )
+
+    def compile_schema() -> None:
+        with pytest.raises(ValueError, match="too large to check interleave"):
+            RelaxNG(schema)
+
+    assert 0 < work_steps(compile_schema) < 100_000

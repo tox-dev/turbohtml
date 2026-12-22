@@ -1042,6 +1042,42 @@ def test_fragment_html_start_tag_leaves_context_element_bare(context: str) -> No
     assert dict(root.attrs) == {}
 
 
+def test_form_fragment_ignores_nested_form_until_end_tag() -> None:
+    assert parse_fragment("<form><input name=a></form><form></form>", "form").inner_html == (
+        '<input name="a"><form></form>'
+    )
+
+
+def test_fragment_edits_inside_form_ignore_nested_form() -> None:
+    host = parse("<form><div></div></form>").find("div")
+    assert host is not None
+    host.set_inner_html("<form><input></form>")
+    host.insert_adjacent_html("beforeend", "<form><button></button></form>")
+    assert host.inner_html == "<input><button></button>"
+    shadow = host.attach_shadow()
+    shadow.set_inner_html("<form><input></form>")
+    assert shadow.children[0].html == "<input>"
+
+
+def test_form_fragment_preserves_mathml_context() -> None:
+    source = "<math><mtext><form><mglyph><textarea><img src=x></textarea></mglyph></form></mtext></math>"
+    assert parse_fragment(source, "form").inner_html == (
+        '<math><mtext><mglyph><textarea></textarea></mglyph><img src="x"></mtext></math>'
+    )
+
+
+def test_detached_element_allows_form_in_fragment() -> None:
+    host = Element("div")
+    host.set_inner_html("<form><input></form>")
+    assert host.inner_html == "<form><input></form>"
+
+
+def test_template_contents_do_not_inherit_outer_form() -> None:
+    host = parse("<form><template><div></div></template></form>").select("template div")[0]
+    host.set_inner_html("<form><input></form>")
+    assert host.inner_html == "<form><input></form>"
+
+
 def test_deeply_nested_serializers_are_iterative() -> None:
     # Each serializer (compact .html, pretty indent, #document dump) recursed one
     # C stack frame per tree level and aborted (exit 134) on a deep tree. Running
