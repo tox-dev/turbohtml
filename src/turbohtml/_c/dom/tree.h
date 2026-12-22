@@ -769,9 +769,8 @@ uint64_t th_tree_data_version(const th_tree *tree);
 uint64_t th_tree_id_version(const th_tree *tree);
 /* Bump th_tree_id_version for an edit to the tree's elements. Structural mutators call it through
    handle_drop_index, and nothing else does, so the id version runs ahead of th_tree_attr_version by at most the
-   handle's mutation_version. It shares the id counter because th_tree has no room for another one within pymalloc's
-   512-byte small-object limit, and leaves the attribute version alone so the caches keyed on it, such as lang()'s,
-   outlive a structural edit. */
+   handle's mutation_version. It shares the id counter rather than add another to th_tree, and leaves the attribute
+   version alone so the caches keyed on it, such as lang()'s, outlive a structural edit. */
 void th_tree_note_element_edit(th_tree *tree);
 /* Whether the handle's slot cache still matches the slot attributes: set when the cache starts, cleared by an attribute
    edit that changes slot assignment (see th_tree.slot_cache_valid). */
@@ -823,6 +822,7 @@ int th_tree_depth_capped(const th_tree *tree);
    raw-text element); programmatic trees default to off. innerHTML fragment parsing
    reads it so a scripting-parsed subtree keeps building noscript as raw text. */
 int th_tree_scripting(const th_tree *tree);
+void th_tree_set_scripting(th_tree *tree, int scripting);
 
 /* The descent below a :has() anchor at which the subtree memo starts to pay. */
 #define TH_HAS_MEMO_DEPTH 24
@@ -869,6 +869,8 @@ Py_UCS4 *th_node_data(th_tree *tree, th_node *node, Py_ssize_t *out_len);
 /* The concatenated character data of every Text descendant of node, in document
    order. PyMem-allocated; *out_len receives the length. NULL on failure. */
 Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len);
+/* th_node_text that also stores in *walked how many descendants it visited, so a caller can charge the walk. */
+Py_UCS4 *th_node_text_walked(th_tree *tree, th_node *node, Py_ssize_t *out_len, size_t *walked);
 /* The concatenated character data of node's Text children only, in order (the
    DOM "child text content"). Every Text node has one parent, so reading it for
    each element of a walk stays linear, where th_node_text on nested elements

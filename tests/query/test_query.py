@@ -456,6 +456,25 @@ def test_query_closest_scope_from_nodes_that_are_not_elements(selector: str, cou
     assert len(found) == count
 
 
+@pytest.mark.parametrize(
+    ("selector", "count"),
+    [
+        pytest.param("li:nth-child(odd of .i):not(:scope)", 0, id="first"),
+        pytest.param("li:nth-last-child(odd of .i):not(:scope)", 0, id="last"),
+        pytest.param("li:nth-child(odd of .i, :scope)", 13, id="scope-in-list"),
+    ],
+)
+def test_query_closest_nth_of_from_sibling_starts(selector: str, count: int) -> None:
+    # each start is the :scope of its own test, so the nth position kept for one sibling serves the next only when S
+    # leaves :scope out
+    document: Final[Document] = parse(f"<ul>{''.join(f'<li class={kind}>' for kind in 'iyyiiyiyyyiiyiyyiyiiiyyiyy')}")
+    starts: Final[list[Element]] = document.select("li")
+    nearest: Final[list[Element | None]] = [start.closest(selector) for start in starts]
+    found: Final[list[Element]] = list(Query(starts).closest(selector))
+    assert found == [node for node in nearest if node is not None]
+    assert len(found) == count
+
+
 def _tree(name: str, depth: int) -> list[Element]:
     return turbohtml.parse_xml(f"<book id='{name}'>{'<part>' * depth}{'</part>' * depth}</book>").select("part")
 
@@ -1013,6 +1032,28 @@ def test_find_many_roots_reuses_sibling_positions(selector: str, work_steps: Wor
     work_steps.assert_linear(build, (250, 1000))
 
 
+def test_find_many_roots_shares_sibling_walks(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], Query]:
+        document = parse(f"{'<p>' * size}<object><li><a>x{'<li>x' * (size - 1)}")
+        return partial(Query(document)("li").find, "p:first-of-type ~ p:last-of-type a")
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+@pytest.mark.parametrize(
+    ("markup", "selector"),
+    [
+        # 1,000 sibling walks from each of 1,700 siblings keep more answers than the memo the roots share holds
+        (f"<main>{'<b></b>' * 1700}</main><main></main>", ",".join(f".t{index} ~ b" for index in range(1000))),
+        (f"<main>{'<p>' * 5500}</main><main></main>", f":has(~x{',~x' * 5500})"),
+    ],
+)
+def test_find_many_roots_limits_sibling_memo(markup: str, selector: str) -> None:
+    roots = parse(markup).find_all("main")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        Query(roots).find(selector)
+
+
 def test_find_scoped_positions_across_roots() -> None:
     roots = Query(parse("<p><a>1</a><p><a>2</a><p><a>3</a>"))("p")
     assert [node.text for node in roots.find(":scope:nth-of-type(2) > a")] == ["2"]
@@ -1384,7 +1425,7 @@ def test_query_scoped_closest_limits_many_has_alternatives() -> None:
 def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
     first = parse("<p>x" * 2000).find_all("p")[0].children[0]
     with pytest.raises(ValueError, match="memo allowance"):
-        Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")
+        Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")  # ty: ignore[invalid-argument-type]  # the C walk takes text
 
 
 def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:

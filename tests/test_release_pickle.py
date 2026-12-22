@@ -47,3 +47,14 @@ def test_released_nested_node_pickle_loads() -> None:
     )
     node = pickle.loads(payload)  # ruff:ignore[suspicious-pickle-usage]  # fixed released payload
     assert node.html == '<p class="a">x<b>y</b></p>'
+
+
+def test_released_flat_node_pickle_without_scripting_flag_loads() -> None:
+    # 1.17 pickled a flat record list and the xml flag, without the scripting flag
+    payload = (
+        b"\x80\x04\x95m\x00\x00\x00\x00\x00\x00\x00\x8c\x0fturbohtml._html\x94\x8c\x11_reconstruct_tree\x94\x93\x94]"
+        b"\x94(K\x01\x8c\x03div\x94}\x94\x86\x94K\x01\x87\x94K\x01\x8c\x08noscript\x94}\x94\x86\x94K\x01\x87\x94K\x02"
+        b"\x8c\x0chttp://x.com\x94K\x00\x87\x94eK\x00\x86\x94R\x94."
+    )
+    node = pickle.loads(payload)  # ruff:ignore[suspicious-pickle-usage]  # fixed released payload
+    assert node.html == "<div><noscript>http://x.com</noscript></div>"

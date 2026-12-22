@@ -2229,7 +2229,10 @@ static int sel_alts_scope_alone(const sel_complex *alts, int count) {
         if (!sel_alts_write_scope(&alts[alt], 1)) {
             continue;
         }
+        /* GCOVR_EXCL_BR_START: an alternative with a combinator walks, so sel_simple_nest routes its clause to the deep
+           matcher, which never asks this */
         if (alts[alt].count != 1 || alts[alt].compounds[0].count != 1) {
+            /* GCOVR_EXCL_BR_STOP */
             return 0;
         }
         const sel_simple *simple = &alts[alt].compounds[0].simples[0];
@@ -2337,10 +2340,13 @@ static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simp
     }
     int position = (int)(positions->counts[order] >> 1) + 1;
     const th_node *scope = ctx->scope;
+    /* GCOVR_EXCL_START: the cascade binds :scope to the element it styles, and routes a clause it asks about a sibling
+       of that element to the deep matcher (SEL_ALT_SIBLINGS), so the scope is never a sibling here */
     if (scoped && scope != node && scope->parent == node->parent) {
         const Py_ssize_t scope_order = th_node_map_find(&positions->map, scope);
         position += scope_order < order && (positions->counts[scope_order] & 1) == 0;
     }
+    /* GCOVR_EXCL_STOP */
     return position;
 }
 
@@ -2474,7 +2480,7 @@ static int sel_nth_matches(int a, int b, int index) {
 
 /* The rest of an :empty scan that skipped SEL_EMPTY_MEMO_MIN_RUN children, from child on. Out of line, so the short
    scans of ordinary markup keep the plain loop. */
-static TH_NOINLINE int sel_is_empty_run(const th_node *node, const th_node *child, const sel_simple *simple,
+static TH_NOINLINE int sel_is_empty_run(const th_node *node, th_node *child, const sel_simple *simple,
                                         const sel_ctx *ctx) {
     int empty = 1;
     if (sel_memo_get(ctx->value_memo, simple, node, &empty)) {
@@ -3609,11 +3615,15 @@ static void sel_memo_insert(sel_memo *memo, const void *key, const void *node, u
     *slot = (sel_memo_slot){key, node, seq, result};
 }
 
+static int sel_memo_stopped(const sel_memo *memo) {
+    return memo->failed != 0 && memo->failed != SEL_MEMO_RESTARTED;
+}
+
 /* Grow (or first-allocate) the table to the next power of two and rehash. Past limit, or on
    allocation failure, the table is dropped for good and memo->failed sends the matcher to the
    direct walk: restarting would refill and drop the table on every walk. */
 static void sel_memo_grow(sel_memo *memo) {
-    if (memo->failed) {
+    if (sel_memo_stopped(memo)) {
         return;
     }
     size_t new_cap = memo->slots == NULL ? 64 : (memo->mask + 1) * 2;
@@ -3644,7 +3654,7 @@ static void sel_memo_grow(sel_memo *memo) {
 static void sel_memo_store(sel_memo *memo, const void *key, const void *node, uint32_t seq, int result) {
     if ((memo->count + 1) * 4 > (memo->mask + 1) * 3) {
         sel_memo_grow(memo);
-        if (memo->failed) {
+        if (sel_memo_stopped(memo)) {
             return;
         }
     }
@@ -3656,12 +3666,19 @@ static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, i
 }
 
 /* Cache an answer whose recomputation costs what the page sets. Past its limit the table starts over rather than
-   staying off: each restart follows a full table of stores, which paid for the answers it drops. */
+   staying off: each restart follows a full table of stores, which paid for the answers it drops. A table that other
+   stores filled keeps SEL_MEMO_RESTARTED, so the query still fails as it would without this store; a table this store
+   fills does not, since the walks these answers replace never counted against the allowance. */
 static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result) {
     if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
-        memo->failed = 0;
+        memo->failed = SEL_MEMO_RESTARTED;
     }
+    const int prior = memo->failed;
     sel_memo_put(memo, key, node, result);
+    if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
+        memo->failed = prior;
+        sel_memo_put(memo, key, node, result);
+    }
 }
 
 /* Re-created formatting elements keep their shared sequence even after an edit gives each a distinct buffer. */

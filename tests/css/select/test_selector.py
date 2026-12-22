@@ -3083,6 +3083,24 @@ def test_lang_inherited_mismatch_past_memo_threshold() -> None:
     assert document.select("p:lang(en)") == []
 
 
+@pytest.mark.parametrize("renewing", [":lang(en)", ":empty"])
+def test_select_memo_allowance_survives_a_later_renewing_store(renewing: str) -> None:
+    # 2,000 class tests on 1,000 long class values fill the query memo before the deep element or the comment run
+    # stores its :lang() or :empty answer
+    classes = "".join(f'<i class="{"z" * 300}{index}"></i>' for index in range(1000))
+    document = parse(f"{'<div>' * 40}{classes}<b>{'<!---->' * 40}</b>")
+    selector = ",".join([*(f".a{index}" for index in range(2000)), renewing])
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(selector)
+
+
+def test_select_lang_past_the_query_memo_limit() -> None:
+    # 42 :lang() alternatives keep an answer for each of 40,000 elements nested past the walk threshold: more answers
+    # than the query memo holds
+    document = parse(f"{'<div>' * 40}{'<p></p>' * 40_000}")
+    assert document.select(",".join(f":lang(l{index})" for index in range(42))) == []
+
+
 def test_short_nested_sibling_selector_fits_on_a_small_stack() -> None:
     code = (
         f"{_SMALL_STACK_THREAD}"
