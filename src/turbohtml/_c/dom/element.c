@@ -4580,29 +4580,106 @@ static int xml_fragment_prefixes(PyObject *names, PyObject *source) {
     return 0;
 }
 
-static int xml_resolve_declarations(th_tree *tree, th_node *context, PyObject *declarations) {
-    PyObject *key;
-    Py_ssize_t position = 0;
-    while (PyDict_Next(declarations, &position, &key, NULL)) {
+/* Whether an attribute name declares a namespace: xmlns, or xmlns:prefix. */
+static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
+    if (name_len < 5 || memcmp(name, "xmlns", 5) != 0) {
+        return 0;
+    }
+    return name_len == 5 || (name_len > 6 && name[5] == ':');
+}
+
+/* Scan scope's attributes for declarations of keys still mapped to None. Returns how many it resolved, or -1 with an
+   exception on allocation failure. */
+static Py_ssize_t scan_scope_declarations(th_tree *tree, th_node *scope, PyObject *declarations) {
+    Py_ssize_t resolved = 0;
+    for (Py_ssize_t index = 0; index < scope->attr_count; index++) {
+        TH_WORK_STEP();
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, scope->attrs[index].name_atom, &name_len);
+        if (!is_xmlns_name(name, name_len)) {
+            continue;
+        }
+        PyObject *key = PyUnicode_DecodeUTF8(name, name_len, "surrogatepass");
+        PyObject *seen = key == NULL ? NULL : PyDict_GetItemWithError(declarations, key); /* GCOVR_EXCL_BR_LINE */
+        PyObject *value = seen == Py_None ? attr_value_obj(&scope->attrs[index]) : NULL;
+        /* allocation failure cannot be forced from a test */
+        int failed = key == NULL || (seen == NULL && PyErr_Occurred()) ||               /* GCOVR_EXCL_BR_LINE */
+                     (seen == Py_None &&                                                /* GCOVR_EXCL_BR_LINE */
+                      (value == NULL || PyDict_SetItem(declarations, key, value) < 0)); /* GCOVR_EXCL_BR_LINE */
+        Py_XDECREF(key);
+        Py_XDECREF(value);
+        if (failed) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        resolved += seen == Py_None;
+    }
+    return resolved;
+}
+
+/* Look up each of the count names in pending that is still mapped to None on scope, and compact pending to the ones
+   scope does not declare. Returns how many it resolved, or -1 with an exception on allocation failure. */
+static Py_ssize_t find_scope_declarations(th_tree *tree, th_node *scope, PyObject *declarations, PyObject **pending,
+                                          Py_ssize_t *count) {
+    Py_ssize_t resolved = 0;
+    Py_ssize_t kept = 0;
+    for (Py_ssize_t at = 0; at < *count; at++) {
+        PyObject *key = pending[at];
+        if (PyDict_GetItemWithError(declarations, key) != Py_None) {
+            continue;
+        }
+        TH_WORK_STEP();
         Py_ssize_t len;
         const char *name = PyUnicode_AsUTF8AndSize(key, &len);
         if (name == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        for (th_node *scope = context; scope != NULL; scope = scope->parent) {
-            TH_WORK_STEP();
-            Py_ssize_t index = th_node_attr_find(tree, scope, name, len);
-            if (index >= 0) {
-                PyObject *value = attr_value_obj(&scope->attrs[index]);
-                if (value == NULL || PyDict_SetItem(declarations, key, value) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
-                    Py_XDECREF(value);                                               /* GCOVR_EXCL_LINE: OOM */
-                    return -1;                                                       /* GCOVR_EXCL_LINE: OOM */
-                }
-                Py_DECREF(value);
-                break;
-            }
+        Py_ssize_t index = th_node_attr_find(tree, scope, name, len);
+        if (index < 0) {
+            pending[kept++] = key;
+            continue;
         }
+        PyObject *value = attr_value_obj(&scope->attrs[index]);
+        if (value == NULL || PyDict_SetItem(declarations, key, value) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+            Py_XDECREF(value);                                               /* GCOVR_EXCL_LINE: OOM */
+            return -1;                                                       /* GCOVR_EXCL_LINE: OOM */
+        }
+        Py_DECREF(value);
+        resolved++;
     }
+    *count = kept;
+    return resolved;
+}
+
+/* Give each declarations key still mapped to None the value of its nearest declaration at or above context. An
+   element with no more attributes than names left unresolved is scanned, otherwise each unresolved name is looked up,
+   so an element costs the smaller of the two: neither declarations the fragment does not use nor colons in its text
+   make one call scale with their product. Returns 0, or -1 with an exception on allocation failure. */
+static int xml_resolve_declarations(th_tree *tree, th_node *context, PyObject *declarations) {
+    Py_ssize_t remaining = PyDict_GET_SIZE(declarations);
+    PyObject **pending = PyMem_New(PyObject *, remaining); /* GCOVR_EXCL_BR_LINE: size-overflow guard */
+    if (pending == NULL) {                                 /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();                                  /* GCOVR_EXCL_LINE: allocation-failure path */
+        return -1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_ssize_t count = 0;
+    Py_ssize_t position = 0;
+    PyObject *key;
+    while (PyDict_Next(declarations, &position, &key, NULL)) {
+        pending[count++] = key;
+    }
+    for (th_node *scope = context; remaining > 0 && scope != NULL && scope->type == TH_NODE_ELEMENT;
+         scope = scope->parent) {
+        TH_WORK_STEP();
+        Py_ssize_t resolved = scope->attr_count <= remaining
+                                  ? scan_scope_declarations(tree, scope, declarations)
+                                  : find_scope_declarations(tree, scope, declarations, pending, &count);
+        if (resolved < 0) {      /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(pending); /* GCOVR_EXCL_LINE: allocation-failure path */
+            return -1;           /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        remaining -= resolved;
+    }
+    PyMem_Free(pending);
     return 0;
 }
 
