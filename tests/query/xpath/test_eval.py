@@ -4547,3 +4547,12 @@ def test_union_boolean_rejects_scalar_operand() -> None:
 def test_relative_axis_path_rest_axis(axis: str) -> None:
     context = parse_xml("<r><a/><b/><c/><d/></r>").select("d")[0]
     assert context.xpath(f"boolean(preceding-sibling::c/{axis}::*)") is True
+
+
+def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
+        return partial(document.xpath, "//node()/ancestor::chapter[1][@lang = 'en' or matches(@lang, '^en-')]")
+
+    assert len(node_list(build(2)())) == 1
+    work_steps.assert_linear(build, (100, 400))

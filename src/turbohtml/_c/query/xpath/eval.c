@@ -3779,7 +3779,8 @@ static int chain_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodeset
     xp_marks kept = {0};  /* path indices */
     xp_spans spans = {0};
     Py_ssize_t judged = 0; /* path[0, judged) are tested */
-    xp_live_frame frame = {.sets = {&path}};
+    xp_nodeset held = {0};
+    xp_live_frame frame = {.append = &held};
     int rc = 0;
     if (state->each) {
         xp_live_enter(state->ctx, &frame);
@@ -3810,11 +3811,11 @@ static int chain_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodeset
             rc = ns_append(&path, climb.items[up].node, -1);
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 rc = addr_map_set(&where, climb.items[up].node, path.len);
+                if (rc == 0 && state->ctx->live != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    rc = ns_append(&held, climb.items[up].node, -1);
+                }
             }
         }
-        /* a Python call pins a frame's sets once per activation, so the changed path takes a fresh one */
-        xp_live_leave(state->ctx, &frame);
-        xp_live_enter(state->ctx, &frame);
         /* an ancestor step leaves the context node itself out of its stretch */
         Py_ssize_t limit = step->axis == AX_ANCESTOR && item.attr == -1 ? path.len - 1 : path.len;
         for (; rc == 0 && judged < limit; judged++) {
@@ -3872,6 +3873,7 @@ static int chain_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodeset
     marks_free(&kept);
     PyMem_Free(where.entries);
     PyMem_Free(climb.items);
+    PyMem_Free(held.items);
     PyMem_Free(path.items);
     return rc;
 }

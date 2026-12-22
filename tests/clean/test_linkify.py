@@ -423,6 +423,20 @@ def test_linker_is_reusable_across_concurrent_callbacks() -> None:
     assert results == [f'<a href="{url}" data-url="{url}">{url.upper()}</a>' for url in urls]
 
 
+def test_linkify_string_keeps_noscript_raw() -> None:
+    html = '<noscript><p title="x">https://example.com</p></noscript>'
+    assert linkify(html) == html
+
+
+@pytest.mark.parametrize(
+    "title",
+    [pytest.param("https://example.com/", id="url"), pytest.param("plain", id="text")],
+)
+def test_noscript_boundary_preserves_attributes(title: str) -> None:
+    html = f'<noscript><!--</noscript><b title="-->{title}"></b>'
+    assert dict(parse_fragment(linkify(html), scripting=True).select("b")[0].attrs) == {"title": f"-->{title}"}
+
+
 def test_default_callbacks_is_nofollow() -> None:
     assert (nofollow,) == DEFAULT_CALLBACKS
 
