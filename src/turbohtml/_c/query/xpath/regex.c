@@ -2057,7 +2057,11 @@ int xr_charge_growth(xr_cache *cache, Py_ssize_t length, Py_ssize_t copies) {
 
 int xr_charge_held(xr_cache *cache, Py_ssize_t length) {
     if (length > XR_MAX_GROWTH - cache->grown - cache->held) {
-        return xr_overgrown();
+        PyErr_Format(PyExc_ValueError,
+                     "XPath function arguments held at once take more than %zd characters (64 MiB) with the text "
+                     "replacing, joining and padding added in this evaluation; pass fewer or shorter arguments",
+                     XR_MAX_GROWTH);
+        return -1;
     }
     cache->held += length;
     return 0;

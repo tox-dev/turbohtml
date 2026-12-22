@@ -2735,8 +2735,22 @@ def test_xpath_concat_node_strings_stay_bounded() -> None:
     assert peak < 200 << 20
 
 
+@pytest.mark.parametrize(
+    ("markup", "expression", "variables"),
+    [
+        pytest.param("", "string-length($text)", {"text": "a" * 16_777_217}, id="variable"),
+        pytest.param("a" * 16_777_217, "string-length(string(/))", {}, id="document-string"),
+        pytest.param("a" * 16_777_217, "string-length(concat(/, ''))", {}, id="document-node"),
+    ],
+)
+def test_xpath_function_takes_one_argument_past_the_allowance(
+    markup: str, expression: str, variables: dict[str, str]
+) -> None:
+    assert parse_xml(f"<r>{markup}</r>").xpath(expression, **variables) == 16_777_217
+
+
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
-    assert parse_xml("<r/>").xpath("matches($text, 'a') and matches($text, 'a')", text="a" * 11_000_000) is True
+    assert parse_xml("<r/>").xpath("matches($text, 'a')", text="a" * 22_000_000) is True
 
 
 def test_regex_backreference_search_grows_linearly(work_steps: WorkSteps) -> None:
@@ -2999,7 +3013,7 @@ def test_growth_within_the_allowance(markup: str, expression: str, expected: flo
 def test_held_function_arguments_share_growth_allowance() -> None:
     with pytest.raises(ValueError, match=_GROWTH_REFUSED):
         parse_xml(f"<r>{'a' * 5_000_000}{'<p/>' * 121}</r>").xpath(
-            "starts-with(string(/), string-join(//p, str:padding(100000, 'a')))"
+            "concat(string(/), string(/), string-join(//p, str:padding(100000, 'a')))"
         )
 
 
@@ -3035,14 +3049,14 @@ def test_replace_refuses_the_text_between_matches_once_the_allowance_is_spent() 
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
-        pytest.param("string-length(replace($text, 'a', 'b'))", 8_000_000.0, id="regex-same-length"),
-        pytest.param("string-length(str:replace($text, 'a', 'b'))", 8_000_000.0, id="literal-same-length"),
-        pytest.param("string-length(re:replace($text, 'a', 'g', 'b'))", 8_000_000.0, id="exslt-regex-same-length"),
-        pytest.param("string-length(replace($text, 'aa', 'b'))", 4_000_000.0, id="regex-shorter"),
+        pytest.param("string-length(replace($text, 'a', 'b'))", 16_777_217.0, id="regex-same-length"),
+        pytest.param("string-length(str:replace($text, 'a', 'b'))", 16_777_217.0, id="literal-same-length"),
+        pytest.param("string-length(re:replace($text, 'a', 'g', 'b'))", 16_777_217.0, id="exslt-regex-same-length"),
+        pytest.param("string-length(replace($text, 'aa', 'b'))", 8_388_609.0, id="regex-shorter"),
     ],
 )
-def test_replace_without_growth_accepts_long_inputs_within_allowance(expression: str, expected: float) -> None:
-    assert parse_xml("<r/>").xpath(expression, text="a" * 8_000_000) == expected
+def test_replace_that_does_not_lengthen_its_input_is_not_limited(expression: str, expected: float) -> None:
+    assert parse_xml("<r/>").xpath(expression, text="a" * 16_777_217) == expected
 
 
 @pytest.mark.parametrize(

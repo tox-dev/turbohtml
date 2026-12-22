@@ -450,6 +450,7 @@ static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     int rc = 0;
     Py_ssize_t total = 0;
     Py_ssize_t converted = 0;
+    Py_ssize_t largest = 0;
     xr_cache *cache = NULL;
     for (int index = 0; index < argc; index++) {
         parts[index] = to_string(ctx->tree, &args[index], &lens[index]);
@@ -465,12 +466,19 @@ static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
                 rc = -1;         /* GCOVR_EXCL_LINE */
                 break;           /* GCOVR_EXCL_LINE */
             }
-            if (xr_charge_held(cache, lens[index]) < 0) {
+            /* as for held arguments, the largest string-value stays uncharged */
+            Py_ssize_t charge = lens[index];
+            if (charge > largest) {
+                Py_ssize_t spare = largest;
+                largest = charge;
+                charge = spare;
+            }
+            if (xr_charge_held(cache, charge) < 0) {
                 PyErr_SetString(PyExc_ValueError, "xpath: concat arguments exceed the shared 64 MiB allowance");
                 rc = -1;
                 break;
             }
-            converted += lens[index];
+            converted += charge;
         }
         total += lens[index];
     }
@@ -2476,6 +2484,7 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
     Py_ssize_t gather_mark = xp_gather_spent(ctx);
     xr_cache *held_cache = NULL;
     Py_ssize_t held = 0;
+    Py_ssize_t largest = 0;
     int condition = func_is(fn, "not") || func_is(fn, "boolean"); /* the argument is only read by to_boolean() */
     for (int32_t arg_node = fn->first; arg_node >= 0; arg_node = prog->nodes[arg_node].next) {
         Py_ssize_t grown_before = held_cache == NULL ? 0 : held_cache->grown;
@@ -2507,6 +2516,13 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             /* GCOVR_EXCL_BR_STOP */
             if (charged < 0) {
                 charged = 0;
+            }
+            /* one copy of an input, such as string(/) of a long document, is what the call reads anyway; the allowance
+               bounds the copies held beside the largest */
+            if (charged > largest) {
+                Py_ssize_t spare = largest;
+                largest = charged;
+                charged = spare;
             }
             if (held_cache == NULL || /* GCOVR_EXCL_BR_LINE: allocation failure */
                 xr_charge_held(held_cache, charged) < 0) {
