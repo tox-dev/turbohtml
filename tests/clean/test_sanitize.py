@@ -6336,3 +6336,15 @@ def test_renamed_foreign_element_cannot_break_out() -> None:
     result = sanitize(root, Policy(tags=frozenset({"svg", "div"})))
     assert "<div>" not in result
     assert parse_fragment(result).inner_html == result
+
+
+def test_unwrapped_font_cannot_move_svg_out_of_mathml() -> None:
+    body = parse(
+        "<math><annotation-xml><font><svg><mi><style>p{}<p><i id=x></i>{}</style></mi></svg></font></annotation-xml>"
+        "</math>"
+    ).find("body")
+    assert body is not None
+    body.strip_tags("font")
+    result = sanitize(body, Policy(tags=DEFAULT_TAGS | {"math", "annotation-xml", "mi", "svg", "style"}))
+    assert parse_fragment(result).find("i") is None
+    assert parse_fragment(result).inner_html == result

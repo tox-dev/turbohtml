@@ -3154,8 +3154,12 @@ static inline int namespace_reachable_under(sanitizer *s, const th_node *element
         if (is_mathml_text_point(parent)) {
             return element->atom == TH_TAG_MATH || element->atom == TH_TAG_MGLYPH || element->atom == TH_TAG_MALIGNMARK;
         }
-        /* below an annotation-xml integration point the parser keeps only <math> foreign, so a MathML child there is
-           a mutation; elsewhere under MathML every element stays reachable */
+        /* below annotation-xml the parser reads an svg start tag as SVG, and below an annotation-xml integration
+           point it keeps only <math> foreign, so a MathML child there is a mutation; elsewhere under MathML every
+           element stays reachable */
+        if (parent->atom == TH_TAG_ANNOTATION_XML && reparsed_atom(element) == TH_TAG_SVG) {
+            return 0;
+        }
         return !cached_integration_point(s, parent) || element->atom == TH_TAG_MATH;
     }
     if (ns == TH_NS_SVG) {

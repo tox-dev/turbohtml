@@ -341,6 +341,8 @@ int th_tree_is_xml(const th_tree *tree);
 /* Whether an XML tree ever held an xmlns declaration. Without one every element is in no namespace, so a name test
    needs no namespace resolution. */
 int th_tree_has_xml_ns(const th_tree *tree);
+/* Whether the HTML parser leaves SVG or MathML content at a start tag for element, whose reparsed tag atom is atom: a
+   breakout tag name, or a font with color, face or size. */
 int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom);
 /* Whether the tree builder reads this attribute of an element in ns while building, so changing it can change the
    tree. Every other attribute only reaches the DOM. */

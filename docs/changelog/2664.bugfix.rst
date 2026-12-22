@@ -1,1 +1,2 @@
-The sanitizer now removes or escapes tags that would end SVG or MathML after an attribute or tag change.
+The sanitizer now removes or escapes tags that would end SVG or MathML after an attribute or tag change, and a MathML
+``svg`` that a tree edit leaves directly inside ``annotation-xml``, where a browser would read it as SVG.
