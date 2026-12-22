@@ -3069,6 +3069,37 @@ def _long_values_nested(groups: int) -> Document:
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
 
 
+def test_select_bounds_nth_count_maps_before_direct_fallback() -> None:
+    code = (
+        "from turbohtml import parse\n"
+        "from turbohtml.query import Query\n"
+        "document = parse('<p>' * 7999 + '<p>x')\n"
+        "selector = ':nth-child(1 of :has(a))' + ',:nth-child(2 of *)' * 1200\n"
+        "missing = ':nth-child(1 of :has(a))' + ',:nth-child(999999 of *)' * 1200\n"
+        "nodes = document.select('p')\n"
+        "calls = (lambda: document.select(selector), lambda: document.select_one(missing),\n"
+        "         lambda: nodes[-1].matches(missing), lambda: nodes[-1].closest(missing),\n"
+        "         lambda: Query(nodes).filter(missing),\n"
+        "         lambda: Query([document, parse('<p>')]).find(missing),\n"
+        "         lambda: Query(nodes[-2:]).closest(missing),\n"
+        "         lambda: Query(nodes[-2:]).closest(':scope' + missing),\n"
+        "         lambda: Query([nodes[-1].children[0]]).closest(':scope' + missing),\n"
+        "         lambda: document.prune(missing), lambda: document.remove(missing))\n"
+        "for call in calls:\n"
+        "    try:\n"
+        "        call()\n"
+        "    except ValueError as error:\n"
+        "        print(error)\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # argv is a fixed list, so no shell is involved
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=20, check=False
+    )
+    assert (result.returncode, result.stdout.splitlines()) == (
+        0,
+        ["selector query exceeds memo allowance"] * 11,
+    ), result.stderr
+
+
 def test_has_sibling_sweep_bounds_nested_negation() -> None:
     document = parse(f"<div>{'<p></p>' * 100}</div>")
     assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []

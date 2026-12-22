@@ -2671,3 +2671,22 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     assert [computed_style(node)["color"] for node in nodes] == [
         "red" if any(node.matches(rule) for rule in rules) else "blue" for node in nodes
     ]
+
+
+def test_computed_style_bounds_nth_child_count_maps() -> None:
+    rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
+    document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")
+    with pytest.raises(ValueError, match="exceed the allowance"):
+        computed_style(document.select("p")[-1])
+
+
+def test_computed_style_nth_child_count_maps_use_bounded_memory() -> None:
+    tracemalloc = pytest.importorskip("tracemalloc")
+    rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
+    document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")
+    tracemalloc.start()
+    with pytest.raises(ValueError, match="exceed the allowance"):
+        computed_style(document.select("p")[-1])
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 80 * 1024 * 1024
