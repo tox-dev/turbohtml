@@ -3020,6 +3020,22 @@ def test_lang_inherited_result_is_reused_across_descendants(work_steps: WorkStep
     work_steps.assert_linear(query, (50, 150))
 
 
+@pytest.mark.parametrize(
+    "children",
+    [pytest.param("<p>" * 400, id="flat"), pytest.param("<section><p></p></section>" * 200, id="nested")],
+)
+def test_lang_long_ranges_filter_once_per_declaration(children: str, work_steps: WorkSteps) -> None:
+    selector = f":lang({','.join(['*-z'] * 200)})"
+    tag = f"en{'-b1' * 200}"
+
+    def query(html: str) -> Callable[[], object]:
+        return partial(parse(html).select, selector)
+
+    work_steps.assert_within(
+        query(f"<div lang={tag}>{children}</div>"), query(f"<div lang={tag}></div>{children}"), factor=2
+    )
+
+
 def test_lang_inherited_mismatch_past_memo_threshold() -> None:
     document = parse(f"<div lang=fr>{'<div>' * 50}<p>")
     assert len(document.select("p:lang(fr)")) == 1

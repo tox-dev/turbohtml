@@ -198,7 +198,7 @@ typedef struct {
     sel_memo_slot *slots;
     size_t mask; /* capacity - 1 (capacity a power of two); 0 while slots == NULL */
     size_t count;
-    int failed;   /* growth stopped; the owner may fall back or reject the call */
+    int failed;   /* growth stopped: the matcher walks directly, or a renewing store starts the table over */
     size_t limit; /* the largest capacity the table may grow to; 0 for no bound */
 } sel_memo;
 

@@ -1841,6 +1841,7 @@ static int sel_matches_alts(th_node *node, const sel_complex *alts, int count, c
 static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, const sel_ctx *ctx);
 static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result);
+static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result);
 
 int sel_eq(const Py_UCS4 *left, Py_ssize_t alen, const Py_UCS4 *right, Py_ssize_t blen, int ci) {
     if (alen != blen) {
@@ -2641,11 +2642,13 @@ static SEL_LANG_ATTR_INLINE const th_node_attr *sel_lang_attr(th_tree *tree, th_
 
 /* :lang(): the element's language is the one the nearest self-or-ancestor element
    declares; it matches when any comma-separated range in the argument matches. With
-   none, or an empty one, the language is not tagged and only a quoted empty range matches. */
-static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
-static void sel_memo_store(sel_memo *memo, const void *key, const void *node, uint32_t seq, int result);
-
+   none, or an empty one, the language is not tagged and only a quoted empty range matches.
+   Answers go to the call's value memo where recomputing them costs what the page sets
+   (GHSA-6q5h-rxfx-w6ww): a walk past SEL_LANG_MEMO_MIN_RUN ancestors keeps the answer of the
+   element it started from, and filtering a tag against ranges about SEL_LANG_MEMO_MIN_COST
+   code points or more keeps the answer of the declaring element, which its descendants share. */
 #define SEL_LANG_MEMO_MIN_RUN 32
+#define SEL_LANG_MEMO_MIN_COST 64
 
 static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simple, sel_memo *memo) {
     const Py_UCS4 *tag = NULL;
@@ -2657,7 +2660,7 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
         TH_WORK_STEP();
         if (++walked >= SEL_LANG_MEMO_MIN_RUN && sel_memo_get(memo, simple, ancestor, &cached)) {
             if (ancestor != node) { /* GCOVR_EXCL_BR_LINE: cached lookup starts after the first ancestor */
-                sel_memo_store(memo, simple, node, node->seq, cached);
+                sel_memo_renew(memo, simple, node, cached);
             }
             return cached;
         }
@@ -2671,45 +2674,47 @@ static int sel_matches_lang(th_tree *tree, th_node *node, const sel_simple *simp
     }
     if (tag_len == 0) {
         if (walked >= SEL_LANG_MEMO_MIN_RUN) {
-            sel_memo_store(memo, simple, node, node->seq, simple->nth_a);
+            sel_memo_renew(memo, simple, node, simple->nth_a);
         }
         return simple->nth_a;
     }
-    Py_ssize_t cursor = 0;
-    while (cursor < simple->value_len) {
-        TH_WORK_STEP();
-        Py_ssize_t start = cursor;
-        while (cursor < simple->value_len && simple->value[cursor] != ',') {
-            cursor++;
-        }
-        Py_ssize_t end = cursor;
-        if (cursor < simple->value_len) {
-            cursor++; /* step over the comma */
-        }
-        while (start < end && is_space(simple->value[start])) {
-            start++;
-        }
-        while (end > start && is_space(simple->value[end - 1])) {
-            end--;
-        }
-        if (end - start >= 2 && (simple->value[start] == '"' || simple->value[start] == '\'') &&
-            simple->value[end - 1] == simple->value[start]) {
-            start++;
-            end--;
-        }
-        if (sel_lang_range_matches(tag, tag_len, simple->value + start, end - start)) {
-            sel_memo_store(memo, simple, declaration, declaration->seq, 1);
-            if (declaration != node && walked >= SEL_LANG_MEMO_MIN_RUN) {
-                sel_memo_store(memo, simple, node, node->seq, 1);
+    const int costly = simple->value_len >= SEL_LANG_MEMO_MIN_COST / tag_len;
+    int matched = 0;
+    if (costly && sel_memo_get(memo, simple, declaration, &cached)) {
+        matched = cached;
+    } else {
+        Py_ssize_t cursor = 0;
+        while (!matched && cursor < simple->value_len) {
+            TH_WORK_STEP();
+            Py_ssize_t start = cursor;
+            while (cursor < simple->value_len && simple->value[cursor] != ',') {
+                cursor++;
             }
-            return 1;
+            Py_ssize_t end = cursor;
+            if (cursor < simple->value_len) {
+                cursor++; /* step over the comma */
+            }
+            while (start < end && is_space(simple->value[start])) {
+                start++;
+            }
+            while (end > start && is_space(simple->value[end - 1])) {
+                end--;
+            }
+            if (end - start >= 2 && (simple->value[start] == '"' || simple->value[start] == '\'') &&
+                simple->value[end - 1] == simple->value[start]) {
+                start++;
+                end--;
+            }
+            matched = sel_lang_range_matches(tag, tag_len, simple->value + start, end - start);
+        }
+        if (costly) {
+            sel_memo_renew(memo, simple, declaration, matched);
         }
     }
-    sel_memo_store(memo, simple, declaration, declaration->seq, 0);
     if (declaration != node && walked >= SEL_LANG_MEMO_MIN_RUN) {
-        sel_memo_store(memo, simple, node, node->seq, 0);
+        sel_memo_renew(memo, simple, node, matched);
     }
-    return 0;
+    return matched;
 }
 
 /* The directional class of a code point used to resolve dir=auto: 2 RTL, 1 LTR,
@@ -3433,6 +3438,15 @@ static void sel_memo_store(sel_memo *memo, const void *key, const void *node, ui
 
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result) {
     sel_memo_store(memo, key, node, node->seq, result);
+}
+
+/* Cache an answer whose recomputation costs what the page sets. Past its limit the table starts over rather than
+   staying off: each restart follows a full table of stores, which paid for the answers it drops. */
+static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result) {
+    if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
+        memo->failed = 0;
+    }
+    sel_memo_put(memo, key, node, result);
 }
 
 int sel_value_memo_get(const sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int *out) {
