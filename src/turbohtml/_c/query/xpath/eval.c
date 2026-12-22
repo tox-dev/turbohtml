@@ -5147,6 +5147,29 @@ static int position_selection(const xp_program *prog, int32_t index, Py_ssize_t 
     return selection_operand(prog, index, target);
 }
 
+static int position_prefix(const xp_program *prog, int32_t index, Py_ssize_t *limit) {
+    const xn *expr = &prog->nodes[index];
+    int inclusive = expr->kind == XN_LE || expr->kind == XN_GE;
+    if (!inclusive && expr->kind != XN_LT && expr->kind != XN_GT) {
+        return 0;
+    }
+    int32_t number = -1;
+    if (position_call(prog, expr->first) && (expr->kind == XN_LE || expr->kind == XN_LT)) {
+        number = expr->second;
+    } else if (position_call(prog, expr->second) && (expr->kind == XN_GE || expr->kind == XN_GT)) {
+        number = expr->first;
+    }
+    if (number < 0 || prog->nodes[number].kind != XN_NUM) {
+        return 0;
+    }
+    double value = prog->nodes[number].num;
+    if (value > 4503599627370496.0) { /* a parsed literal is never NaN, and an overflowing one is +Infinity */
+        return 0;
+    }
+    *limit = value <= 0 ? 0 : (Py_ssize_t)(inclusive ? floor(value) : ceil(value) - 1);
+    return 1;
+}
+
 /* How a step's positional predicates resolve, in one pass: 0 when none reads the position, 1 when the first one
    selects the nearest node ([1]), 2 when it selects the target-th node or the last one, and -1 when the walks cannot
    answer. Every predicate ahead of the selecting one reads nothing but the node, so a walk judges each node with them
@@ -6043,23 +6066,83 @@ static int route_axis(const xp_program *prog, int32_t path_idx) {
     }
 }
 
+static int prefix_value_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out) {
+    if (!walk_gate(prog, path_idx, ctx) || ctx->attr != -1) {
+        return 0;
+    }
+    int32_t first = prog->nodes[path_idx].first;
+    const xn *step = &prog->nodes[first];
+    if (step->next >= 0 || (step->axis != AX_PRECEDING_SIBLING && step->axis != AX_FOLLOWING_SIBLING &&
+                            step->axis != AX_ANCESTOR && step->axis != AX_ANCESTOR_OR_SELF)) {
+        return 0;
+    }
+    int32_t selector = walk_selector(prog, step);
+    Py_ssize_t limit;
+    if (selector < 0 || !position_prefix(prog, prog->nodes[selector].first, &limit)) {
+        return 0;
+    }
+    if (limit == 0) {
+        return 0;
+    }
+    walk_plan plan;
+    struct th_node *start = NULL;
+    int rc = walk_begin(prog, path_idx, ctx, &plan, &start);
+    if (rc < 0) {
+        return rc;
+    }
+    struct th_node *node = step->axis == AX_ANCESTOR_OR_SELF ? start : axis_link(start, step->axis);
+    for (; node != NULL && out->len < limit; node = axis_link(node, step->axis)) {
+#ifdef XP_OPERATION_LIMIT
+        if (xp_charge(ctx, 1) < 0) {
+            return -3;
+        }
+#endif
+        int good = walk_good(&plan, node);
+        if (good < 0) {
+            return good;
+        }
+        if (good && ns_push(out, node, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                            /* GCOVR_EXCL_LINE */
+        }
+    }
+    if (plan.tail >= 0) {
+        rc = apply_predicates(prog, plan.tail, -1, ctx, out, XP_HELD_DEPTH + XP_PREDICATE_DEPTH);
+        if (rc < 0) {
+            return rc;
+        }
+    }
+    if (step->axis == AX_PRECEDING_SIBLING || step->axis == AX_ANCESTOR || step->axis == AX_ANCESTOR_OR_SELF) {
+        reverse_items(out, 0);
+    }
+    return 1;
+}
+
 static int eval_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out, int exists) {
-    if (exists && route_axis(prog, path_idx)) {
+    if (route_axis(prog, path_idx)) {
         Py_ssize_t target = 0;
         int route = path_route(prog, path_idx, ctx, &target);
-        if (route == XP_ROUTE_WALK) {
-            return walk_exists(prog, path_idx, ctx, out);
+        const xn *step = &prog->nodes[prog->nodes[path_idx].first];
+        if (exists || (walk_selector(prog, step) >= 0 && target != XP_POSITION_ANY && step->next < 0)) {
+            if (route == XP_ROUTE_WALK) {
+                return walk_exists(prog, path_idx, ctx, out);
+            }
+            if (route == XP_ROUTE_INDEX) {
+                xp_caches *caches = caches_get(ctx->caches);
+                if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+                    return -1;        /* GCOVR_EXCL_LINE */
+                }
+                if (caches->index == NULL && !caches->tree_counted && ctx->attr == -1) {
+                    return direct_exists(prog, path_idx, ctx, target, caches, out);
+                }
+                return index_exists(prog, path_idx, ctx, target, out);
+            }
         }
-        if (route == XP_ROUTE_INDEX) {
-            xp_caches *caches = caches_get(ctx->caches);
-            if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-                return -1;        /* GCOVR_EXCL_LINE */
-            }
-            if (caches->index == NULL && !caches->tree_counted && ctx->attr == -1) {
-                return direct_exists(prog, path_idx, ctx, target, caches, out);
-            }
-            return index_exists(prog, path_idx, ctx, target, out);
+    }
+    if (!exists && route_axis(prog, path_idx)) {
+        int rc = prefix_value_path(prog, path_idx, ctx, out);
+        if (rc != 0) {
+            return rc < 0 ? rc : 0;
         }
     }
     xp_nodeset current = {0};
