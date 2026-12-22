@@ -2315,6 +2315,26 @@ def test_break_before_emphasis_close(html: str, options: Markdown, expected: str
     assert parse(html).to_markdown(options) == expected
 
 
+def test_break_after_tag_with_vertical_tab() -> None:
+    markdown = parse("<p><b>\v<br>&lt;i&gt;word&lt;/i&gt;.</b>x</p>").to_markdown()
+    assert "&lt;i&gt;word&lt;/i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
+    "space",
+    [
+        pytest.param("\v", id="vertical-tab"),
+        pytest.param("\xa0", id="nbsp"),
+        pytest.param("\u2003", id="em"),
+        pytest.param("\ufeff", id="bom"),
+    ],
+)
+def test_break_after_converter_tag_with_trailing_space(space: str) -> None:
+    page = parse("<p><u>x</u><br>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: f"<b>{space}"}))
+    assert markdown == f"<b>{space}\\\n\\<i>"
+
+
 def test_trailing_break_at_an_inline_root_is_dropped() -> None:
     assert parse_fragment("x<br>").to_markdown() == "x"
 
