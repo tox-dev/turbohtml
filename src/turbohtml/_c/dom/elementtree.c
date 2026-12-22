@@ -1481,7 +1481,6 @@ static int view_matches(PyObject *node, PyObject *filter) {
 
 static PyObject *view_iter_next_locked(PyObject *self) {
     ViewIterator *iterator = (ViewIterator *)self;
-    module_state *state = PyType_GetModuleState(Py_TYPE(self));
     if (iterator->iterator == NULL) {
         while (iterator->current != Py_None) {
             PyObject *current = iterator->current;
@@ -1501,22 +1500,14 @@ static PyObject *view_iter_next_locked(PyObject *self) {
         }
         return NULL;
     }
-    for (;;) {
-        PyObject *node = PyIter_Next(iterator->iterator);
-        if (node == NULL) {
-            return NULL;
-        }
-        int matches = view_matches(node, iterator->filter);
-        if (matches > 0) {
-            PyObject *result = view_wrap(state, node);
-            Py_DECREF(node);
-            return result;
-        }
-        Py_DECREF(node);
-        if (matches < 0) { /* GCOVR_EXCL_BR_LINE: native tag allocation; filters contain exact strings */
-            return NULL;   /* GCOVR_EXCL_LINE: allocation failure */
-        }
+    /* iter_elements already applied the tag filter */
+    PyObject *node = PyIter_Next(iterator->iterator);
+    if (node == NULL) {
+        return NULL;
     }
+    PyObject *result = view_wrap(PyType_GetModuleState(Py_TYPE(self)), node);
+    Py_DECREF(node);
+    return result;
 }
 
 static PyObject *view_iter_next(PyObject *self) {
