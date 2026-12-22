@@ -36,6 +36,10 @@ _DOC: Final[str] = "<!DOCTYPE html><html><head></head><body>{}</body></html>"
         ),
         pytest.param(_DOC.format("<!--a comment--><p>x</p>"), id="comment"),
         pytest.param(_DOC.format('<svg width="1"><rect/></svg>'), id="foreign-svg"),
+        pytest.param(_DOC.format("<math><mi><mglyph/></mi></math>"), id="mglyph"),
+        pytest.param(_DOC.format("<math><mi><span/></span></mi></math>"), id="html-in-mi"),
+        pytest.param(_DOC.format("<math><ms><malignmark/></ms></math>"), id="malignmark"),
+        pytest.param(_DOC.format("<math><annotation-xml><foo/></annotation-xml></math>"), id="annotation"),
         pytest.param(_DOC.format("<template><p>t</p></template>"), id="template-content"),
         pytest.param(_DOC.format("<script>a<b && c</script>"), id="raw-text-element"),
         pytest.param(_DOC.format("<p>Ωé and 😀</p>"), id="wide-text"),
@@ -499,3 +503,54 @@ def test_incremental_parser_round_trip_is_byte_identical(chunks: list[str]) -> N
     for chunk in chunks:
         parser.feed(chunk)
     assert parser.close().to_source() == "".join(chunks).replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_source_closes_style_after_foreign_wrapper_removed(wrapper: str) -> None:
+    page = f"<{wrapper}><style/></{wrapper}><p title='</style><b>title text</b>'>Hello</p>"
+    document = parse(page, source_locations=True)
+    document.strip_tags(wrapper)
+    assert parse(document.to_source()).serialize() == parse(document.serialize()).serialize()
+
+
+def test_source_closes_foster_parented_mglyph() -> None:
+    document = parse("<math><mtext><table><mglyph/></table></mtext></math>", source_locations=True)
+    assert "<mglyph></mglyph>" in document.to_source()
+    assert parse(document.to_source()).serialize() == parse(document.serialize()).serialize()
+
+
+@pytest.mark.parametrize("page", ["<svg/>", "<math/>", "<div/>", "<br/>"])
+def test_source_keeps_slash_in_html_context(page: str) -> None:
+    assert page in parse(page, source_locations=True).to_source()
+
+
+@pytest.mark.parametrize(
+    ("page", "tag", "expected"),
+    [
+        pytest.param("<svg><path/></svg>", "path", "<path></path>", id="svg"),
+        pytest.param("<div/>", "div", "<div/></div>", id="html"),
+    ],
+)
+def test_source_detached_self_closing_tag(page: str, tag: str, expected: str) -> None:
+    element = parse(page, source_locations=True).select(tag)[0]
+    element.extract()
+    assert element.to_source() == expected
+
+
+def test_source_closes_foreign_child_moved_to_integration_point() -> None:
+    document = parse("<svg><foreignObject></foreignObject><style/></svg>", source_locations=True)
+    document.select("foreignObject")[0].append(document.select("style")[0])
+    assert "<style></style>" in document.to_source()
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_source_moves_html_child_into_foreign_content(wrapper: str) -> None:
+    document = parse(f"<{wrapper}></{wrapper}><x-foo/>child", source_locations=True)
+    document.select(wrapper)[0].append(document.select("x-foo")[0])
+    assert "<x-foo>child</x-foo>" in document.to_source()
+
+
+def test_source_uses_current_annotation_encoding() -> None:
+    document = parse("<math><annotation-xml><foo/></annotation-xml></math>", source_locations=True)
+    document.select("annotation-xml")[0].attrs["encoding"] = "text/html"
+    assert "<foo></foo>" in document.to_source()
