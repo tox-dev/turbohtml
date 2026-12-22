@@ -2350,6 +2350,11 @@ def test_converter_lone_tag_line_ends_before_a_tight_quote(result: str, expected
     assert "&lt;i&gt;" in MarkdownIt("commonmark", {"html": True}).render(markdown)
 
 
+def test_converter_unclosed_quote_line_without_escaping_stays_inline() -> None:
+    options = Markdown(converters={"u": lambda _element, _text: "<x a='b>"}, escaping=Markdown.Escaping(mode="none"))
+    assert parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(options) == "- <x a='b>\n  > <i>"
+
+
 _TIGHT_ITEM_THEN_QUOTE: Final[str] = "<ul><li><u>a</u><blockquote>&lt;i&gt;</blockquote></li></ul>"
 _PARAGRAPH_THEN_TAG: Final[str] = "<p><u>a</u><u>b</u>&lt;i&gt;</p>"
 
