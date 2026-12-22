@@ -628,3 +628,39 @@ def test_relaxng_resources_limit_repeated_unicode_base_joins(tmp_path: Path) -> 
         RelaxNG(schema, base_url=base_url)
     larger = RelaxNG(f"<!--{'a' * 10_000}-->{schema}", base_url=base_url)
     assert larger.is_valid(parse_xml("<foo/>"))
+
+
+def test_relaxng_resources_charge_unicode_base_authority_only(tmp_path: Path) -> None:
+    # urljoin normalizes only the host of a non-ASCII base, so a long path under a short host must not use up the budget
+    target = tmp_path / "child.rng"
+    target.write_text(_ELEMENT, encoding="utf-8")
+    groups = "".join(f'<group xml:base="segment-{index:04}-name/">' for index in range(300))
+    schema = RelaxNG(
+        f'<group {_NS} xml:base="http://{"中" * 63}/">{groups}'
+        f'<externalRef href="{target.as_uri()}"/>{"</group>" * 300}</group>',
+        base_url=str(tmp_path / "main.rng"),
+    )
+    assert schema.is_valid(parse_xml("<foo/>"))
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        pytest.param("http://中/", id="path"),
+        pytest.param("http://中?q", id="query"),
+        pytest.param("http://中#f", id="fragment"),
+        pytest.param("http://中", id="host-only"),
+        pytest.param("http:/&#9;/中&#10;&#13;/", id="tab-and-newlines"),
+        pytest.param("urn:中", id="no-slash"),
+        pytest.param("urn:中/", id="trailing-slash"),
+        pytest.param("urn:中/x", id="single-slash"),
+    ],
+)
+def test_relaxng_resources_join_onto_unicode_bases(tmp_path: Path, base: str) -> None:
+    target = tmp_path / "child.rng"
+    target.write_text(_ELEMENT, encoding="utf-8")
+    schema = RelaxNG(
+        f'<group {_NS} xml:base="{base}"><group xml:base="y"><externalRef href="{target.as_uri()}"/></group></group>',
+        base_url=str(tmp_path / "main.rng"),
+    )
+    assert schema.is_valid(parse_xml("<foo/>"))
