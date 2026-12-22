@@ -1198,7 +1198,8 @@ static Py_ssize_t css_skip_ws_comments(const Py_UCS4 *value, Py_ssize_t pos, Py_
 /* Decode the URL inside a `url(...)` starting at `pos` (just past the paren), escapes resolved and an optional
    surrounding quote stripped so `url("javascript:...")` cannot smuggle a scheme past the check, and give it the
    URL-attribute scheme check. Returns 1 allow, 0 drop, -1 error. */
-static int css_url_scheme_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t pos, Py_ssize_t end) {
+static int css_url_scheme_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t pos, Py_ssize_t end,
+                                  int image_string) {
     pos = css_skip_ws_comments(value, pos, end);
     Py_UCS4 quote = 0;
     if (pos < end && (value[pos] == '"' || value[pos] == '\'')) {
@@ -1236,7 +1237,7 @@ static int css_url_scheme_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t
         pos++;
     }
     pos = css_skip_ws_comments(value, pos, end);
-    if (pos < end && value[pos] == ')') {
+    if (image_string || (pos < end && value[pos] == ')')) {
         result = scheme_allowed(s, url, url_len);
     }
 done:
@@ -1244,10 +1245,10 @@ done:
     return result;
 }
 
-/* Consume one identifier token, decoding escapes and classifying the exact token as url, expression, or neither.
-   Matching the whole token avoids treating an escaped space inside `safe\\ url(...)` as a token boundary. */
+/* Consume one identifier token, decoding escapes and classifying the exact token as url, image-set, expression, or
+   none. Matching the whole token avoids treating an escaped space inside `safe\\ url(...)` as a token boundary. */
 static int css_identifier_kind(const Py_UCS4 *value, Py_ssize_t *pos, Py_ssize_t end) {
-    char token[11];
+    char token[17];
     Py_ssize_t length = 0;
     int overflow = 0;
     while (*pos < end && (is_css_ident_char(value[*pos]) || value[*pos] == '\\')) {
@@ -1270,6 +1271,10 @@ static int css_identifier_kind(const Py_UCS4 *value, Py_ssize_t *pos, Py_ssize_t
     }
     if (length == 3 && memcmp(token, "url", 3) == 0) {
         return 1;
+    }
+    if ((length == 9 && memcmp(token, "image-set", 9) == 0) ||
+        (length == 17 && memcmp(token, "-webkit-image-set", 17) == 0)) {
+        return 3;
     }
     return length == 10 && memcmp(token, "expression", 10) == 0 ? 2 : 0;
 }
@@ -1422,6 +1427,7 @@ static Py_ssize_t css_skip_token(const Py_UCS4 *value, Py_ssize_t pos, Py_ssize_
    -1 under url_forbidden, which returns before the scheme check that can fail). */
 static int css_value_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t end, int url_forbidden) {
     Py_ssize_t pos = start;
+    Py_ssize_t image_depth = 0;
     int string_flags = 0; /* the splitter drops a declaration holding a bad string before this check */
     while (pos < end) {
         if (value[pos] == '/' && pos + 1 < end && value[pos + 1] == '*') {
@@ -1429,10 +1435,22 @@ static int css_value_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t star
             continue;
         }
         if (value[pos] == '\'' || value[pos] == '"') {
+            if (image_depth == 1) {
+                if (url_forbidden) {
+                    return 0;
+                }
+                int allowed = css_url_scheme_allowed(s, value, pos, end, 1);
+                if (allowed <= 0) {
+                    return allowed;
+                }
+            }
             pos = css_skip_string(value, pos, end, &string_flags);
             continue;
         }
         if (!is_css_ident_char(value[pos]) && value[pos] != '\\') {
+            if (image_depth) {
+                image_depth += (value[pos] == '(') - (value[pos] == ')');
+            }
             pos++;
             continue;
         }
@@ -1445,6 +1463,14 @@ static int css_value_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t star
             return 0;
         }
         Py_ssize_t paren = css_skip_ws_comments(value, pos, end);
+        if (identifier_kind == 3 && paren < end && value[paren] == '(') {
+            if (image_depth) {
+                return 0;
+            }
+            image_depth = 1;
+            pos = paren + 1;
+            continue;
+        }
         if (identifier_kind == 2 && paren < end && value[paren] == '(') {
             return 0;
         }
@@ -1452,7 +1478,7 @@ static int css_value_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t star
             if (url_forbidden) {
                 return 0;
             }
-            int url_allowed = css_url_scheme_allowed(s, value, paren + 1, end);
+            int url_allowed = css_url_scheme_allowed(s, value, paren + 1, end, 0);
             if (url_allowed <= 0) {
                 return url_allowed;
             }
