@@ -205,6 +205,7 @@ static PyObject *view_text_run(NodeObject *owner, th_node *node) {
         return NULL;      /* GCOVR_EXCL_LINE: allocation failure */
     }
     for (node = node->next_sibling; node != NULL && node->type == TH_NODE_TEXT; node = node->next_sibling) {
+        TH_WORK_STEP();
         PyObject *part = th_node_text_string(tree_of((PyObject *)owner), node);
         if (part == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure */
             Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation failure */

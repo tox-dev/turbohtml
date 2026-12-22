@@ -381,6 +381,24 @@ def test_repeated_drop_and_read_keeps_one_text_node() -> None:
     assert len(tree.node.children) == 1
 
 
+@pytest.mark.parametrize(
+    ("method", "piece"),
+    [pytest.param("drop_tree", "y", id="drop_tree"), pytest.param("drop_tag", "xy", id="drop_tag")],
+)
+def test_dropping_right_to_left_reads_tails_linearly(work_steps: WorkSteps, method: str, piece: str) -> None:
+    def drop_each(size: int) -> Callable[[], object]:
+        elements = fromstring(f"<div>{'<b>x</b>y' * size}</div>").findall("b")
+
+        def drop_and_read() -> None:
+            for index in range(size - 1, 0, -1):
+                getattr(elements[index], method)()
+                assert elements[index - 1].tail == f"y{piece * (size - index)}"
+
+        return drop_and_read
+
+    work_steps.assert_linear(drop_each, (500, 2000))
+
+
 def test_drop_tree_keeps_text_before_an_element() -> None:
     tree = fromstring("<div>abc<br><span>def</span></div>")
     tree[0].drop_tree()
