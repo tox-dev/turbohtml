@@ -1030,7 +1030,9 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
 }
 
 int xp_calls_python(const xp_program *prog, int extensions) {
+    /* GCOVR_EXCL_BR_START: only 3.11, PyPy and free-threaded builds run built-in functions in Python */
     return prog->has_python_calls || (extensions && prog->has_extensions);
+    /* GCOVR_EXCL_BR_STOP */
 }
 
 void xp_retain(xp_program *prog) {
