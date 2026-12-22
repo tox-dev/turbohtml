@@ -2420,10 +2420,45 @@ static PyObject *gather_dublin_core(PyObject *self) {
     return result;
 }
 
+static Py_ssize_t microdata_json_text_size(PyObject *value, Py_ssize_t limit) {
+    if (!PyUnicode_Check(value)) {
+        PyErr_SetString(PyExc_TypeError, "microdata JSON fields must be strings");
+        return -1;
+    }
+    Py_ssize_t total = 2;
+    int kind = PyUnicode_KIND(value);
+    void *data = PyUnicode_DATA(value);
+    for (Py_ssize_t index = 0; index < PyUnicode_GET_LENGTH(value); index++) {
+        Py_UCS4 ch = PyUnicode_READ(kind, data, index);
+        Py_ssize_t size;
+        if (ch > 0xffff) {
+            size = 12;
+        } else if (ch >= 0x7f) {
+            size = 6;
+        } else if (ch == '"' || ch == '\\' || ch == '\b' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r') {
+            size = 2;
+        } else {
+            size = ch < 0x20 ? 6 : 1;
+        }
+        if (size > limit - total) {
+            return limit + 1;
+        }
+        total += size;
+    }
+    return total;
+}
+
 /* Render one Microdata item as nested plain dicts: `type` whitespace-split, `id`, and every property recursively.
    A property value is either a string, which passes through, or a nested item, which shapes the same way. The engine
    behind MicrodataItem.json(). */
-static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type) {
+static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize_t *allowance, Py_ssize_t depth) {
+    /* json.dumps(indent=2) nests an item three levels (properties, list, item) below its parent, so every line it
+       writes is indented six spaces per depth: three lines of its own, two for the type list and two per property */
+    if (*allowance < 64 + depth * 24) {
+        PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+        return NULL;
+    }
+    *allowance -= 64 + depth * 24;
     PyObject *kind = PyObject_GetAttrString(item, "type");
     PyObject *identifier = PyObject_GetAttrString(item, "id");
     PyObject *properties = PyObject_GetAttrString(item, "properties");
@@ -2436,14 +2471,46 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type) {
     }
     /* GCOVR_EXCL_BR_STOP */
     if (kind != Py_None) { /* itemtype is a space-separated list of types, the way microdata.Item.json writes it */
+        if (!PyUnicode_Check(kind)) {
+            PyErr_SetString(PyExc_TypeError, "microdata JSON fields must be strings");
+            goto fail;
+        }
         PyObject *split = PyObject_CallMethod(kind, "split", NULL);
-        int stored = split == NULL ? -1 : PyDict_SetItemString(result, "type", split); /* GCOVR_EXCL_BR_LINE */
-        Py_XDECREF(split);
+        if (split == NULL) { /* GCOVR_EXCL_BR_LINE: str.split cannot fail here */
+            goto fail;       /* GCOVR_EXCL_LINE */
+        }
+        Py_ssize_t per_type = 16 + depth * 8;
+        if (PyList_GET_SIZE(split) + 2 > *allowance / per_type) {
+            Py_DECREF(split);
+            PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+            goto fail;
+        }
+        *allowance -= (PyList_GET_SIZE(split) + 2) * per_type;
+        for (Py_ssize_t index = 0; index < PyList_GET_SIZE(split); index++) {
+            Py_ssize_t size = microdata_json_text_size(PyList_GET_ITEM(split, index), *allowance);
+            if (size > *allowance) {
+                Py_DECREF(split);
+                PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+                goto fail;
+            }
+            *allowance -= size;
+        }
+        int stored = PyDict_SetItemString(result, "type", split);
+        Py_DECREF(split);
         if (stored < 0) { /* GCOVR_EXCL_BR_LINE: str.split and the insert cannot fail */
             goto fail;    /* GCOVR_EXCL_LINE */
         }
     }
     if (identifier != Py_None) {
+        Py_ssize_t size = microdata_json_text_size(identifier, *allowance);
+        if (size < 0) {
+            goto fail;
+        }
+        if (size > *allowance - (16 + depth * 8)) {
+            PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+            goto fail;
+        }
+        *allowance -= size + 16 + depth * 8;
         if (PyDict_SetItemString(result, "id", identifier) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
             goto fail;                                            /* GCOVR_EXCL_LINE */
         }
@@ -2452,6 +2519,15 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type) {
     PyObject *name;
     PyObject *values;
     while (PyDict_Next(properties, &position, &name, &values)) {
+        Py_ssize_t name_length = microdata_json_text_size(name, *allowance);
+        if (name_length < 0) {
+            goto fail;
+        }
+        if (name_length > *allowance - (16 + depth * 16)) {
+            PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+            goto fail;
+        }
+        *allowance -= name_length + 16 + depth * 16;
         rendered = PyList_New(0);
         if (rendered == NULL) { /* GCOVR_EXCL_BR_LINE: list allocation cannot be forced */
             goto fail;          /* GCOVR_EXCL_LINE */
@@ -2460,7 +2536,18 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type) {
             PyObject *value = PyList_GET_ITEM(values, index);
             /* a value is either the property's text, which passes through, or a nested item, which shapes the same */
             int nested = PyObject_TypeCheck(value, (PyTypeObject *)item_type);
-            PyObject *entry = nested ? microdata_as_dict(value, item_type) : Py_NewRef(value);
+            if (!nested) {
+                Py_ssize_t value_length = microdata_json_text_size(value, *allowance);
+                if (value_length < 0) {
+                    goto fail;
+                }
+                if (value_length > *allowance - (16 + depth * 8)) {
+                    PyErr_SetString(PyExc_ValueError, "microdata JSON exceeds output allowance");
+                    goto fail;
+                }
+                *allowance -= value_length + 16 + depth * 8;
+            }
+            PyObject *entry = nested ? microdata_as_dict(value, item_type, allowance, depth + 1) : Py_NewRef(value);
             int added = entry == NULL ? -1 : PyList_Append(rendered, entry); /* GCOVR_EXCL_BR_LINE: allocation */
             Py_XDECREF(entry);
             if (added < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
@@ -2506,7 +2593,8 @@ PyObject *turbohtml_microdata_as_dict(PyObject *Py_UNUSED(module), PyObject *ite
         return NULL;
     }
     Py_DECREF(properties);
-    return microdata_as_dict(item, (PyObject *)Py_TYPE(item));
+    Py_ssize_t allowance = 67108864;
+    return microdata_as_dict(item, (PyObject *)Py_TYPE(item), &allowance, 0);
 }
 
 static int json_ld_nesting_exceeds_cap(PyObject *block);
