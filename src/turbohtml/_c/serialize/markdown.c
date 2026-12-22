@@ -3931,9 +3931,15 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         return;             /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     int blank = PyUnicode_GET_LENGTH(content) == 0;
+    uint64_t version = *ctx->opt->mutation_version;
     PyObject *result = PyObject_CallFunctionObjArgs(converter, element, content, NULL);
     Py_DECREF(element);
     Py_DECREF(content);
+    if (result != NULL && version != *ctx->opt->mutation_version) {
+        Py_DECREF(result);
+        result = NULL;
+        PyErr_SetString(PyExc_RuntimeError, "to_markdown converter modified the tree");
+    }
     if (result == NULL) {
         Py_DECREF(tag);
         ctx->failed = 1;
@@ -4697,6 +4703,12 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
     ctx->drop_space = table->saved_drop;
     ctx->table_end = table->saved_table_end;
     ctx->in_cell = 0;
+    if (table->column >= table->columns) { /* GCOVR_EXCL_START: converter edits stop the walk before the next cell */
+        PyMem_Free(rendered.data);
+        PyErr_SetString(PyExc_RuntimeError, "to_markdown table changed during rendering");
+        ctx->failed = 1;
+        return;
+    } /* GCOVR_EXCL_STOP */
     sbuf *dst = table->grid != NULL ? &table->grid[table->row * table->columns + table->column] : &ctx->out;
     md_flatten_cell(dst, &rendered, ctx->code_spans, ctx->code_span_count);
     ctx->code_span_count = 0; /* a cell holds no table of its own (it becomes HTML), so the next cell starts empty */
@@ -5743,7 +5755,10 @@ static void md_leave(md_ctx *ctx) {
    nesting depth. The next child is read only once the previous one is done, as a
    recursive walk would, so a converter that edits the tree sees the same walk. */
 static void md_run(md_ctx *ctx) {
-    while (ctx->frame_count > 0 && !ctx->tree->failed && !ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: OOM */
+    while (ctx->frame_count > 0 && !ctx->failed) {
+        if (ctx->tree->failed || ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: OOM */
+            break;                                  /* GCOVR_EXCL_LINE: allocation failure */
+        }
         md_frame *frame = &ctx->frames[ctx->frame_count - 1];
         th_node *child = NULL;
         if (frame->walk == MD_WALK_TABLE) {
@@ -5875,7 +5890,23 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
         md_push(&ctx, node, MD_WALK_BLOCK, MD_LEAVE_NONE);
     }
     md_run(&ctx);
-    md_flush_references(&ctx);
+    while (ctx.frame_count > 0) {
+        md_frame *frame = &ctx.frames[--ctx.frame_count];
+        if (frame->leave == MD_LEAVE_CONVERT) {
+            Py_DECREF(frame->convert->tag);
+            PyMem_Free(frame->convert->out.data);
+            PyMem_Free(frame->convert->prefix.data);
+            PyMem_Free(frame->convert);
+        } else if (frame->leave == MD_LEAVE_CELL) {
+            PyMem_Free(frame->table->saved_out.data);
+            PyMem_Free(frame->table->saved_prefix.data);
+        } else if (frame->leave == MD_LEAVE_TABLE) {
+            md_leave_table(&ctx, frame->table);
+        }
+    }
+    if (!ctx.failed) {
+        md_flush_references(&ctx);
+    }
     if (ctx.frames != inline_frames) {
         PyMem_Free(ctx.frames);
     }

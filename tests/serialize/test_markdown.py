@@ -3708,7 +3708,7 @@ def test_converter_on_root_element() -> None:
     assert out == "S[hi **there**]"
 
 
-def test_converter_moving_the_rendered_node_to_another_tree_finishes_on_the_old_one() -> None:
+def test_converter_moving_the_rendered_node_to_another_tree() -> None:
     fragment = parse_fragment('<p>see <a href="/a">one</a> and <a href="/b">two</a></p>')
     host = Element("div")
 
@@ -3716,7 +3716,8 @@ def test_converter_moving_the_rendered_node_to_another_tree_finishes_on_the_old_
         host.append(fragment)  # fragment is the only wrapper of its tree, so the move leaves the render its last owner
         return f"[{content}]({anchor.attrs['href']})"
 
-    assert fragment.to_markdown(Markdown(converters={"a": link})) == "see [one](/a) and [two](/b)"
+    with pytest.raises(RuntimeError, match="to_markdown converter modified the tree"):
+        fragment.to_markdown(Markdown(converters={"a": link}))
     assert fragment.parent == host
 
 
@@ -3746,6 +3747,29 @@ def test_converter_on_inline_root_owes_no_leading_space() -> None:
     span = parse("<p><span> hi </span></p>").find("span")
     assert span is not None
     assert span.to_markdown(Markdown(converters={"span": wrap("_")})) == "_hi_"
+
+
+@pytest.mark.parametrize("pad", [pytest.param(False, id="plain"), pytest.param(True, id="padded")])
+def test_converter_cannot_add_table_cells(*, pad: bool) -> None:
+    def append_cell(element: Element, content: str) -> str:
+        row = element.closest("tr")
+        assert row is not None
+        row.append(Element("td", children=[Text(content)]))
+        return ""
+
+    options = Markdown(tables=Markdown.Tables(pad=pad), converters={"small": append_cell, "u": wrap("*")})
+    with pytest.raises(RuntimeError, match="to_markdown converter modified the tree"):
+        parse("<table><tr><td>a<td>b<u><small>note</small></u></table>").to_markdown(options)
+
+
+def test_converter_can_change_an_attribute() -> None:
+    def identify(element: Element, content: str) -> str:
+        element.attrs["id"] = "note"
+        return content
+
+    page = parse("<p><small>note</small></p>")
+    assert page.to_markdown(Markdown(converters={"small": identify})) == "note"
+    assert page.select("#note")[0].text == "note"
 
 
 def test_converter_output_in_a_table_cell_escapes_its_pipes() -> None:

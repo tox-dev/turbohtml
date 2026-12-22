@@ -1296,6 +1296,7 @@ typedef struct {
     PyObject *converters;                                       /* borrowed dict {tag name: callable}; NULL disables */
     PyObject *(*wrap_node)(void *wrap_node_ctx, th_node *node); /* build an Element for a node; new ref or NULL */
     void *wrap_node_ctx;                                        /* opaque, handed to wrap_node */
+    const uint64_t *mutation_version;
 } md_opts;
 
 /* The no-argument baseline configuration (opinionated GitHub-Flavored Markdown). */
