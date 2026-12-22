@@ -188,6 +188,18 @@ def test_many_trailing_breaks_keep_visible_text() -> None:
         pytest.param(lambda n: f"<p>a{'<br> ' * n}", Markdown(), id="trailing-with-spaces"),
         pytest.param(lambda n: f"<p>a{'<span><br></span>' * n}", Markdown(), id="trailing-in-wrappers"),
         pytest.param(lambda n: f"<p>a{'<a href=/x><br></a>' * n}", Markdown(), id="trailing-in-links"),
+        pytest.param(lambda n: f"<p><a href=/x>link</p><table>{'<br><br><tr>' * n}", Markdown(), id="link-copies-pair"),
+        pytest.param(
+            lambda n: f"<p><a href=/x>link</p><table>{'<span><br></span><tr>' * n}", Markdown(), id="link-copies-nested"
+        ),
+        pytest.param(
+            lambda n: f"<p><a href=/x>link</p><table>{'<br><span></span><tr>' * n}",
+            Markdown(),
+            id="link-copies-sibling",
+        ),
+        pytest.param(
+            lambda n: f"<p><a href=https://example.com/>link</p><table>{'<br><tr>' * n}", Markdown(), id="link-copies"
+        ),
         pytest.param(
             lambda n: f"<p>a{'<a href=/x><br></a>' * n}", Markdown(strip=["a"]), id="trailing-in-stripped-links"
         ),
@@ -242,6 +254,19 @@ def test_run_of_breaks_is_not_decided_by_a_break_holding_content() -> None:
     document: Final[Document] = parse(f"<p>a{'<br>' * 11}z")
     document.select("br")[-1].append(Text("y"))
     assert document.to_markdown() == "a  \n" + "\\\n" * 10 + "z"
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("a", id="link"), pytest.param("span", id="inline")])
+def test_break_nested_in_unfunded_link_copy(wrapper: str) -> None:
+    href = "u" * 300
+    document = parse(f"<div><div><a href={href}>1</div>2</div>3</div>4")
+    copy = document.select("a")[-1]
+    for child in list(copy.children):
+        child.extract()
+    copy.insert_before(*(Element("br") for _ in range(10)))
+    copy.append(Element(wrapper, {"href": "x"}, children=[Element("br")]))
+    copy.append(Element("div", children=[Text("z")]))
+    assert document.to_markdown().endswith("\n\nz")
 
 
 def test_break_in_unfunded_link_copy_is_not_decided_by_the_link_before_it() -> None:

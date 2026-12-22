@@ -3053,17 +3053,30 @@ static inline int md_br_scan(md_ctx *ctx, th_node *node, th_node *link, th_node 
                              Py_ssize_t *steps) {
     th_node *cursor = node;
     th_node *next = node->next_sibling;
+    th_node *omitted_link = NULL;
     for (;;) {
         TH_WORK_STEP();
         (*steps)++;
-        if (cursor == target && link == target_link && next == cursor->next_sibling) {
-            return -1; /* at target or stepped over it, not into it */
+        if (cursor == target && next == cursor->next_sibling) {
+            if (link == target_link) {
+                return -1;
+            }
+            /* The renderer can omit a cloned link. Follow the target's block boundaries
+               until both scans leave that link and the cached answer applies again. */
+            if (target_link != NULL) {
+                return 0;
+            }
+            omitted_link = link;
+            link = target_link;
         }
         while (next == NULL) {
             cursor = cursor->parent;
             if (cursor == NULL ||
                 (link == NULL && is_md_block(cursor->ns == TH_NS_HTML ? cursor->atom : TH_TAG_UNKNOWN))) {
                 return 1;
+            }
+            if (cursor == omitted_link) {
+                return -1;
             }
             if (cursor == link) {
                 link = NULL;
