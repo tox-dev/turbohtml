@@ -3446,10 +3446,8 @@ def test_encode_rejects_arabic_percent_as_ascii() -> None:
 
 
 def test_encode_rejects_registered_ascii_alias(register_codec: Callable[[str, codecs.CodecInfo], None]) -> None:
-    table = {ord("Ω"): ord("x")}
-
     def encode(text: str, errors: str = "strict") -> tuple[bytes, int]:
-        return codecs.charmap_encode(text, errors, table)
+        return text.replace("Ω", "x").encode("ascii", errors), len(text)
 
     register_codec("turbohtml_alias", codecs.CodecInfo(encode, codecs.lookup("ascii").decode))
     with pytest.raises(UnicodeEncodeError, match="ASCII"):
@@ -3458,6 +3456,11 @@ def test_encode_rejects_registered_ascii_alias(register_codec: Callable[[str, co
 
 def test_encode_preserves_yen_in_other_codecs() -> None:
     assert parse_fragment("¥").encode("latin-1", inner=True) == b"\xa5"
+
+
+@pytest.mark.parametrize("codec", [pytest.param("cp037", id="cp037"), pytest.param("cp273", id="cp273")])
+def test_encode_keeps_ebcdic_letters_below_128(codec: str) -> None:
+    assert parse_fragment("<p>Grüße é</p>").encode(codec, inner=True) == "<p>Grüße é</p>".encode(codec)
 
 
 def test_encode_keeps_distinct_single_byte_mappings(register_codec: Callable[[str, codecs.CodecInfo], None]) -> None:

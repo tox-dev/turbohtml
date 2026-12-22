@@ -2986,9 +2986,32 @@ static int codec_ascii_aliases(PyObject *info, PyObject *table, const Py_UCS4 *r
     return 0;
 }
 
+/* HTML's ASCII-compatible encodings write these characters as their ASCII bytes. EBCDIC code pages do not: they write
+   Latin letters as bytes below 128 that stand for no ASCII character there, so such a byte aliases nothing. */
+static int codec_ascii_compatible(PyObject *info) {
+    static const char ascii[] =
+        "\t\n\f\r !\"&',-./0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    Py_UCS4 run[sizeof(ascii) - 1];
+    for (size_t index = 0; index < Py_ARRAY_LENGTH(run); index++) {
+        run[index] = (unsigned char)ascii[index];
+    }
+    PyObject *data = codec_probe_bytes(info, run, Py_ARRAY_LENGTH(run));
+    if (data == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    int compatible = PyBytes_Check(data) && PyBytes_GET_SIZE(data) == (Py_ssize_t)Py_ARRAY_LENGTH(run) &&
+                     memcmp(PyBytes_AS_STRING(data), ascii, Py_ARRAY_LENGTH(run)) == 0;
+    Py_DECREF(data);
+    return compatible;
+}
+
 static int codec_sweep(PyObject *info, PyObject *table) {
     static const Py_UCS4 samples[] = {0x3042, 0xAC00, 0x4E2D};
     int shifting = run_writes_shift(info, samples, Py_ARRAY_LENGTH(samples));
+    int compatible = codec_ascii_compatible(info);
+    if (compatible < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;        /* GCOVR_EXCL_LINE: allocation failure */
+    }
     Py_UCS4 run[128];
     for (Py_UCS4 start = 0x80; start < 0x10000; start += Py_ARRAY_LENGTH(run)) {
         if (start >= 0xD800 && start <= 0xDFFF) {
@@ -3000,7 +3023,7 @@ static int codec_sweep(PyObject *info, PyObject *table) {
         if (shifting == 0) {
             shifting = run_writes_shift(info, run, Py_ARRAY_LENGTH(run));
         }
-        int status = codec_ascii_aliases(info, table, run, Py_ARRAY_LENGTH(run));
+        int status = compatible ? codec_ascii_aliases(info, table, run, Py_ARRAY_LENGTH(run)) : 0;
         if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;    /* GCOVR_EXCL_LINE: allocation failure */
         }
