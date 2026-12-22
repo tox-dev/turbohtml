@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final, assert_type, cast
 import pytest
 from bench.operations import INPUTS
 
-from turbohtml import Comment, Document, DocumentFragment, Element, parse, parse_fragment, parse_xml
+from turbohtml import Comment, Document, DocumentFragment, Element, Namespace, parse, parse_fragment, parse_xml
 from turbohtml.build import E
 from turbohtml.clean import (
     DEFAULT_ATTRIBUTES,
@@ -1582,6 +1582,24 @@ def test_style_element_at_parsed_integration_point_is_kept() -> None:
     svg = parse_fragment(html).select_one("svg")
     assert svg is not None
     assert sanitize_node(svg, policy).html == html
+
+
+@pytest.mark.parametrize("tag", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_sanitize_fragment_retains_foreign_context(tag: str) -> None:
+    policy = Policy(tags=frozenset({"style"}))
+    element = Element(tag)
+    source = "<style>p{color:red}</style>"
+    element.set_inner_html(source)
+    assert sanitize_node(parse_fragment(source, context=tag), policy).html == sanitize_node(element, policy).html
+
+
+@pytest.mark.parametrize(("tag", "child"), [("svg", "circle"), ("math", "mi")])
+def test_sanitize_named_html_fragment(tag: str, child: str) -> None:
+    source = f"<{child}>x</{child}>"
+    fragment = parse_fragment(source, context=tag)
+    assert fragment.namespace is Namespace.HTML
+    policy = Policy(tags=frozenset({tag, child}))
+    assert sanitize_node(fragment, policy).html == f"<{tag}>{source}</{tag}>"
 
 
 _STYLE_IN_SELECT: Final[str] = "<style></select><br></style>"
