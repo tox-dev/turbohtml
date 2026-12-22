@@ -215,9 +215,11 @@ outside the returned text, the way it moves outside a ``**`` marker: ``x<u> t </
 may read the element's attributes and subtree freely.
 
 A returned line that starts a CommonMark HTML block, such as ``<div>``, ``<pre>`` or ``<!--``, is followed by a blank
-line, so the text after the element stays Markdown instead of joining the raw HTML. The writer cannot close a block the
-converter leaves open: return ``<!--`` without ``-->``, or ``<pre>`` without ``</pre>``, and the rest of the document
-reads as raw HTML.
+line, so the text after the element stays Markdown instead of joining the raw HTML. A blank line does not end a raw text
+element, comment, processing instruction, declaration or CDATA section, so when the returned text leaves one of those
+open the writer adds the end it waits for on a line of its own: ``"<!--"`` comes out as ``<!--`` then ``-->``, and
+``"<script>"`` as ``<script>`` then ``</script>``. Appending keeps a result that closes its own blocks exactly as
+returned; escaping the opener instead would rewrite the converter's markup.
 
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).
