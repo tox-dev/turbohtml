@@ -3930,6 +3930,11 @@ static void md_emit_converted(md_ctx *ctx, th_node *node, PyObject *text, int bl
             ctx->line_has_content = 1;
         }
     }
+    /* a newline in the result left the drop a line start raises, but the line it started now holds text, so a space
+       owed after the element is a space between words */
+    if (ctx->line_has_content) {
+        ctx->drop_space = 0;
+    }
     /* content that is whitespace alone owes one space, already placed before it */
     if (inline_edges && !blank && md_edge_space(ctx, node, 0)) {
         ctx->space_pending = 1;
