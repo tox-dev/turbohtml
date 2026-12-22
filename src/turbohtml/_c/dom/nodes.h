@@ -100,7 +100,9 @@ typedef struct {
     Py_ssize_t *index_offsets; /* th_tag_count + 2 entries; NULL until built */
     path_id_map *path_ids;     /* css_path id-occurrence map; NULL until first css_path */
     void *path_positions;
-    void *md_ordinals;          /* to_markdown's cache for list items (serialize/markdown.c); NULL until one needs it */
+    void *md_ordinals; /* to_markdown's cache for list items (serialize/markdown.c); NULL until one needs it */
+    PyObject *article_meta;
+    uint64_t article_attr_version;
     void *path_child_positions; /* xpath_path "*[n]" indices; NULL until a tag name needs one */
     node_hash_overrides *hash_overrides;
     uint64_t hash_salt; /* unique to this handle; see handle_node_hash */
@@ -121,10 +123,11 @@ typedef struct {
         th_node *parent;
         th_node *child;
         Py_ssize_t index;
-    } sibling_cursors[4];
+    } sibling_cursors[4], live_cursors[4];
     uint64_t sibling_cursor_version;
     uint64_t sibling_cursor_unlinks;
     unsigned sibling_cursor_next;
+    unsigned live_cursor_next;
     node_binding_slot *bindings;
     node_binding_slot inline_bindings[16];
     uint16_t binding_capacity;
@@ -149,9 +152,8 @@ typedef struct {
     uint64_t css_sheet_attr_version; /* the tree's attribute version the <style> types were last checked at */
     int css_sheets_ready;
     void *css_computed;
-    void *slot_cache;       /* the slot tables of the shadow roots read through it (dom/shadow.c), or NULL */
-    uint32_t slot_scans;    /* long slot scans since the slot cache was last dropped */
-    int32_t slot_scan_wait; /* plain slot scans left before the next counted one or cache read */
+    void *slot_cache;    /* the slot tables of the shadow roots read through it (dom/shadow.c), or NULL */
+    uint32_t slot_scans; /* nodes scanned for slot assignment since the cache was dropped */
     uint64_t mutation_version;
     /* The attribute values imported nodes copied into this tree, kept for the handle's life so that a later import
        from the same source shares a value an earlier one copied (see import_node). */
@@ -654,13 +656,27 @@ static inline int node_climb_to_siblings(th_node **left, Py_ssize_t left_depth, 
     return 0;
 }
 
-/* The tree order of two different nodes whose depths the caller already knows: -1 when left comes first, else 1. */
+/* Return -1 when left comes first, 1 when right comes first, or 0 for distant siblings. */
 static inline int node_order_at(th_node *left, Py_ssize_t left_depth, th_node *right, Py_ssize_t right_depth) {
     int order = node_climb_to_siblings(&left, left_depth, &right, right_depth);
     if (order != 0) {
         return order;
     }
-    return node_index(left) < node_index(right) ? -1 : 1;
+    /* Nearby roots need only the distance between them, even at the end of a long child list. */
+    th_node *before = left;
+    th_node *after = left;
+    for (int distance = 0; distance < 32; distance++) {
+        TH_WORK_STEP();
+        before = before->prev_sibling;
+        after = after->next_sibling;
+        if (before == NULL || after == right) {
+            return -1;
+        }
+        if (after == NULL || before == right) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* Walk back in document order from current past origin's ancestors, which keeps the preceding axis disjoint from the

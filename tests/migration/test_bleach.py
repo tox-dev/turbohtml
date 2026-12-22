@@ -4,6 +4,7 @@ import gc
 import weakref
 from collections import UserDict, defaultdict
 from functools import partial
+from html import unescape
 from typing import TYPE_CHECKING, Final, NoReturn, cast
 
 import pytest
@@ -364,10 +365,10 @@ def test_bleach_predicate_receives_source_references(markup: str, value: str, ex
 
     def keep(_tag: str, _name: str, source: str) -> bool:
         seen.append(source)
-        return source == value
+        return True
 
     assert clean(markup, attributes=keep) == expected
-    assert seen == [value] * calls
+    assert seen == list(dict.fromkeys((value, unescape(value)))) * calls
 
 
 def test_bleach_predicate_cannot_keep_encoded_script_url() -> None:
@@ -378,7 +379,22 @@ def test_bleach_predicate_cannot_keep_encoded_script_url() -> None:
         return True
 
     assert clean('<a href="jav&#x61;script:alert(1)">x</a>', attributes=keep) == "<a>x</a>"
-    assert seen == ["jav&#x61;script:alert(1)"]
+    assert seen == ["jav&#x61;script:alert(1)", "javascript:alert(1)"]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param("/&#47other/p.gif", "<img>", id="decimal"),
+        pytest.param("/&#x2Fother", "<img>", id="hex"),
+        pytest.param("/a&#47b", '<img src="/a/b">', id="local"),
+    ],
+)
+def test_attribute_predicate_checks_decoded_path(path: str, expected: str) -> None:
+    def local(_tag: str, _name: str, value: str) -> bool:
+        return value.startswith("/") and not value.startswith("//")
+
+    assert clean(f'<img src="{path}">', tags={"img"}, attributes={"img": local}) == expected
 
 
 def test_bleach_predicate_retains_reconstructed_attribute_origins() -> None:
@@ -391,7 +407,7 @@ def test_bleach_predicate_retains_reconstructed_attribute_origins() -> None:
     assert clean('<b><i id="x" title="&amp;">a</b>b</i>', attributes=keep) == (
         '<b><i id="x" title="&amp;">a</i></b><i id="x" title="&amp;">b</i>'
     )
-    assert seen == [("id", "x"), ("title", "&amp;"), ("id", "x"), ("title", "&amp;")]
+    assert seen == [("id", "x"), ("title", "&amp;"), ("title", "&")] * 2
 
 
 @pytest.mark.parametrize(

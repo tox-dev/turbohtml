@@ -31,6 +31,37 @@ from typing import Final, NamedTuple
 _Read = str | bool | None | tuple[tuple[str, str | None], ...]
 
 
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_deep_foreign_pairing_does_not_crash(tag: str) -> None:
+    source = f"<p>{'<q>' * 511}<{tag}><p>"
+    code = "import sys; from turbohtml.rewrite import rewrite; print(rewrite(sys.stdin.read()))"
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
+        [sys.executable, "-c", code], input=source, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == source
+
+
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_deep_foreign_pairing_runs_trailing_script_handler(tag: str) -> None:
+    source = f"<p>{'<q>' * 511}{f'<{tag}>' * 520}<script>x</script>"
+    assert rewrite(source, elements=[("script", lambda element: element.remove())]) == source.removesuffix(
+        "<script>x</script>"
+    )
+
+
+@pytest.mark.parametrize("tag", ["svg", "math"])
+def test_deep_foreign_pairing_stays_linear(tag: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda count: partial(
+            rewrite,
+            f"<p>{'<q>' * 511}{f'<{tag}>' * count}<script>x</script>",
+            elements=[("script", lambda element: element.remove())],
+        ),
+        (600, 2400),
+    )
+
+
 def test_rewrite_noop_returns_input_unchanged() -> None:
     src = '<!DOCTYPE html><html><body><?pi data?><p class=x>Hi &amp; bye</p><img src="a.png"></body></html>'
     assert rewrite(src) == src
@@ -4138,3 +4169,14 @@ def test_custom_names_opened_after_the_counts_are_built_grow_the_table() -> None
 def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     source = f"<b>{'</q>' * 100}</b></x-after>"
     assert rewrite(source, elements=[("p", _mark)]) == source
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<math><mi><span><b>x</span></b> <mglyph></mglyph></mi></math>", id="formatting"),
+        pytest.param("<form><svg><desc></form></desc></svg><form>", id="form"),
+    ],
+)
+def test_foreign_end_tag_can_change_parser_without_popping_elements(tail: str) -> None:
+    assert rewrite(f"<script>x</script>{tail}", elements=[("script", _remove)]) == tail

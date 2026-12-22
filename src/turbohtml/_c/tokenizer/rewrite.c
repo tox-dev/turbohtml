@@ -391,6 +391,7 @@ typedef struct {
     uint16_t foreign_open;  /* SVG/MathML entries from here down */
     uint16_t points_open;   /* integration point entries from here down */
     uint8_t edited;         /* an attribute changed: rebuild the start tag instead of verbatim */
+    uint8_t linked;         /* paired with the tree builder at least once */
     uint8_t reads_attr;     /* an attribute the tree builder reads changed (th_builder_reads_attr) */
     uint8_t drop_content;   /* suppress this element's inner tokens */
     uint8_t drop_end_tag;   /* do not emit the element's end tag */
@@ -2329,17 +2330,23 @@ static void rw_note_body(rw_ctx *ctx, Py_ssize_t at) {
 static void rw_pair_tree(rw_ctx *ctx) {
     Py_ssize_t count;
     th_node *const *open = th_shadow_open(ctx->shadow, &count);
+    Py_ssize_t unlinked = 0;
+    while (unlinked < ctx->depth && !ctx->stack[ctx->depth - unlinked - 1].linked) {
+        unlinked++;
+    }
+    Py_ssize_t window = TH_MAX_TREE_DEPTH + unlinked;
     /* only the top TH_MAX_TREE_DEPTH open elements are paired, so a pairing costs the same at any depth */
-    for (Py_ssize_t index = count > TH_MAX_TREE_DEPTH ? count - TH_MAX_TREE_DEPTH : 0; index < count; index++) {
+    for (Py_ssize_t index = count > window ? count - window : 0; index < count; index++) {
         TH_WORK_STEP();
         /* an element the tree builder made up (html, a body, a tbody, a formatting element's clone) is at line 0 */
         Py_ssize_t at = rw_entry_at(ctx, node_pos(open[index])[0], node_pos(open[index])[1]);
         if (at >= 0) {
             ctx->stack[at].shadow = open[index];
+            ctx->stack[at].linked = 1;
         }
     }
     /* the entries below the window keep the links they had when they were in it */
-    for (Py_ssize_t index = rw_window_floor(ctx); index < ctx->depth; index++) {
+    for (Py_ssize_t index = ctx->depth > window ? ctx->depth - window : 0; index < ctx->depth; index++) {
         TH_WORK_STEP();
         rw_open *entry = &ctx->stack[index];
         entry->followed = (int32_t)(entry->shadow != NULL ? index : index > 0 ? ctx->stack[index - 1].followed : -1);
@@ -2478,7 +2485,7 @@ static TH_NOINLINE uint8_t rw_foreign_start(rw_ctx *ctx, th_token *token, uint16
     th_node *now = rw_shadow_current(ctx);
     if (now == before || now->atom != atom) {
         *self_terminating = token->self_closing_acknowledged || th_tag_is_void(atom);
-        *ignored = !th_shadow_built(ctx->shadow);
+        *ignored = th_shadow_ignored(ctx->shadow);
         return TH_NS_HTML;
     }
     *self_terminating = 0;
@@ -2851,6 +2858,7 @@ static void rw_handle_element(rw_ctx *ctx, th_token *token) {
         return;                       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     open.long_values = rw_long_values(node);
+    open.linked = ctx->shadow != NULL;
     ctx->open_len += open.long_values;
     ctx->stack[ctx->depth++] = open;
     if (open.drop_content) {
@@ -2972,13 +2980,8 @@ static TH_NOINLINE Py_ssize_t rw_foreign_end(rw_ctx *ctx, th_token *token, uint1
             return -1;                                 /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
-    Py_ssize_t open_before;
-    Py_ssize_t open_after;
-    th_shadow_open(ctx->shadow, &open_before);
     rw_shadow_step(ctx, token);
-    th_shadow_open(ctx->shadow, &open_after);
-    /* a stray end tag the tree builder ignored builds and closes nothing: the output must not read it as an element */
-    int ignored = !th_shadow_built(ctx->shadow) && open_before == open_after && ctx->changed;
+    int ignored = th_shadow_ignored(ctx->shadow) && ctx->changed;
     /* the element the tag names, unless one the tree builder keeps open sits above it */
     Py_ssize_t match = -1;
     for (Py_ssize_t index = ctx->depth - 1; named && index >= rw_window_floor(ctx); index--) {
