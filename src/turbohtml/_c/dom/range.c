@@ -111,9 +111,13 @@ static Py_ssize_t sibling_index(HandleObject *handle, th_node *node) {
     }
 }
 
-/* The child of parent at index, or NULL past the last child, walked from the first child or from the nearest child
-   the cursors hold for parent. */
+/* The child of parent at index, or NULL past the last child, walked from whichever of the first child, the last child
+   and the children the cursors hold for parent is nearest. */
 th_node *th_child_at(HandleObject *handle, th_node *parent, Py_ssize_t index) {
+    Py_ssize_t last = (Py_ssize_t)parent->child_count - 1;
+    if (index > last) {
+        return NULL;
+    }
     if (index == 0) {
         return parent->first_child;
     }
@@ -130,7 +134,13 @@ th_node *th_child_at(HandleObject *handle, th_node *parent, Py_ssize_t index) {
     }
     th_node *child = nearest == NULL ? parent->first_child : nearest->child;
     Py_ssize_t at = nearest == NULL ? 0 : nearest->index;
-    for (; child != NULL && at < index; at++) {
+    if (last - index < distance) {
+        nearest = NULL;
+        distance = last - index;
+        child = parent->last_child;
+        at = last;
+    }
+    for (; at < index; at++) {
         TH_WORK_STEP();
         child = child->next_sibling;
     }
@@ -138,7 +148,7 @@ th_node *th_child_at(HandleObject *handle, th_node *parent, Py_ssize_t index) {
         TH_WORK_STEP();
         child = child->prev_sibling;
     }
-    if (child != NULL && (nearest == NULL || distance > 0)) {
+    if (distance > 0) {
         cursor_store(handle, nearest, parent, child, index);
     }
     return child;

@@ -1830,20 +1830,23 @@ def test_child_index_loops_scale_linearly(access: Callable[[Element], list[Node]
     work_steps.assert_linear(build, (250, 1000))
 
 
-def test_trimming_last_children_scales_linearly(work_steps: WorkSteps) -> None:
+@pytest.mark.parametrize(
+    ("tail", "index"), [pytest.param("", -1, id="last"), pytest.param("<q/>", -2, id="before-last")]
+)
+def test_trimming_trailing_children_scales_linearly(tail: str, index: int, work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], int]:
-        root = parse_xml(f"<r><p/>{'<!-- --> ' * size}</r>").root
+        root = parse_xml(f"<r><p/>{'<!-- --> ' * size}{tail}</r>").root
         assert root is not None
 
         def trim() -> int:
-            while len(root) and not isinstance(root[-1], Element):
-                root[-1].extract()
+            while len(root) > -index and not isinstance(root[index], Element):
+                root[index].extract()
             return len(root)
 
         return trim
 
     work_steps.assert_linear(build, (250, 1000))
-    assert build(20)() == 1
+    assert build(20)() == -index
 
 
 def test_child_count_tracks_links_and_unlinks(body: Element) -> None:

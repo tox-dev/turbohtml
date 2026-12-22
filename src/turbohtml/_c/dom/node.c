@@ -1820,11 +1820,7 @@ TH_NODE_API(static, PyObject *, node_item, (PyObject * self, Py_ssize_t index), 
     }
     th_node *child;
     Py_BEGIN_CRITICAL_SECTION(node->handle);
-    if (index == (Py_ssize_t)node->node->child_count - 1) {
-        child = node->node->last_child;
-    } else {
-        child = th_child_at((HandleObject *)node->handle, node->node, index);
-    }
+    child = th_child_at((HandleObject *)node->handle, node->node, index);
     Py_END_CRITICAL_SECTION();
     if (child == NULL) {
         PyErr_SetString(PyExc_IndexError, "node child index out of range");
