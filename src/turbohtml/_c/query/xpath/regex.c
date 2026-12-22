@@ -2104,10 +2104,22 @@ static int xr_overgrown(void) {
 }
 
 int xr_charge_growth(xr_cache *cache, Py_ssize_t length, Py_ssize_t copies) {
-    if (length > (XR_MAX_GROWTH - cache->grown) / copies) {
+    if (length > (XR_MAX_GROWTH - cache->grown - cache->held) / copies) {
         return xr_overgrown();
     }
     cache->grown += length * copies;
+    return 0;
+}
+
+int xr_charge_held(xr_cache *cache, Py_ssize_t length) {
+    if (length > XR_MAX_GROWTH - cache->grown - cache->held) {
+        PyErr_Format(PyExc_ValueError,
+                     "XPath function arguments held at once take more than %zd characters (64 MiB) with the text "
+                     "replacing, joining and padding added in this evaluation; pass fewer or shorter arguments",
+                     XR_MAX_GROWTH);
+        return -1;
+    }
+    cache->held += length;
     return 0;
 }
 
@@ -2397,7 +2409,7 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
     }
     xr_template template = {0};
     template.error = error;
-    xr_buffer buffer = {.limit = text_len + XR_MAX_GROWTH - cache->grown};
+    xr_buffer buffer = {.limit = text_len + XR_MAX_GROWTH - cache->grown - cache->held};
     int rc = xr_template_parse(&template, program, replacement, replacement_len, xpath_syntax);
     Py_ssize_t last = 0;
     Py_ssize_t pos = 0;
@@ -2408,7 +2420,7 @@ int xr_replace(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, 
             rc = found;
             break;
         }
-        if (xr_append(&buffer, text + last, spans[0] - last) < 0 ||
+        if (xr_append(&buffer, text + last, spans[0] - last) < 0 || /* GCOVR_EXCL_BR_LINE: prefix allocation failure */
             xr_expand(cache, &buffer, &template, text, spans) < 0) {
             rc = -1;
             break;

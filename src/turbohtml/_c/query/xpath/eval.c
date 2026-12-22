@@ -1701,6 +1701,7 @@ struct xp_caches {
     uint64_t unlinks;
     xp_lang_memo *langs;
     walk_map walks;
+    Py_ssize_t gather_repeated;
     size_t memo_bytes;
     size_t memo_limit;
     size_t overlap_spent;
@@ -1726,6 +1727,26 @@ static xp_caches *caches_get(xp_caches **caches) {
         }
     }
     return *caches;
+}
+
+Py_ssize_t xp_gather_spent(xp_ctx *ctx) {
+    return *ctx->caches == NULL ? 0 : (*ctx->caches)->gather_repeated;
+}
+
+int xp_gather_add(xp_ctx *ctx, Py_ssize_t length) {
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    caches->gather_repeated += length;
+    return 0;
+}
+
+void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent) {
+    if (*ctx->caches != NULL) {
+        (*ctx->caches)->gather_repeated = spent;
+    }
 }
 
 xr_cache *xp_regex_cache(xp_ctx *ctx) {
@@ -6664,6 +6685,7 @@ static void xp_caches_clear_transient(xp_caches *caches) {
     caches->memo_bytes = 0;
     caches->memo_limit = XP_MEMO_BYTE_LIMIT;
     caches->overlap_spent = 0;
+    caches->gather_repeated = 0;
     caches->numbers_tree = NULL;
     /* The step numbers index the program just evaluated; the next evaluation may run another. */
     PyMem_Free(caches->canonical_steps);

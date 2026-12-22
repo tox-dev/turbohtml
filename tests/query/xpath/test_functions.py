@@ -2700,6 +2700,59 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     assert peak < limit << 20
 
 
+@pytest.mark.parametrize(
+    ("markup", "argument", "count"),
+    [
+        pytest.param("<p>" * 4000, "//*", 1100, id="nodes"),
+        pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="string"),
+        pytest.param(f"<p>{'x' * 20_000}", "/", 10_000, id="node-string"),
+        pytest.param("<div>" * 500 + "x" * 5200, "str:concat(//div)", 8, id="gathered-string"),
+    ],
+)
+def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: str, count: int) -> None:
+    expression = f"concat({','.join([argument] * count)})"
+    with pytest.raises(ValueError, match="64 MiB"):
+        turbohtml.parse(markup).xpath(expression)
+
+
+def test_xpath_concat_many_short_arguments() -> None:
+    argument = "'x'"
+    expression = f"concat({','.join([argument] * 15000)})"
+    assert turbohtml.parse("").xpath(expression) == "x" * 15000
+
+
+def test_xpath_concat_empty_node_set_keeps_scalar() -> None:
+    assert parse_xml("<r/>").xpath("concat(/missing, 'x')") == "x"
+
+
+def test_xpath_concat_node_strings_stay_bounded() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    expression = f"concat({','.join(['/'] * 10_000)})"
+    document = turbohtml.parse(f"<p>{'x' * 20_000}")
+    tracing.start()
+    try:
+        with pytest.raises(ValueError, match="64 MiB"):
+            document.xpath(expression)
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert peak < 200 << 20
+
+
+@pytest.mark.parametrize(
+    ("markup", "expression", "variables"),
+    [
+        pytest.param("", "string-length($text)", {"text": "a" * 16_777_217}, id="variable"),
+        pytest.param("a" * 16_777_217, "string-length(string(/))", {}, id="document-string"),
+        pytest.param("a" * 16_777_217, "string-length(concat(/, ''))", {}, id="document-node"),
+    ],
+)
+def test_xpath_function_takes_one_argument_past_the_allowance(
+    markup: str, expression: str, variables: dict[str, str]
+) -> None:
+    assert parse_xml(f"<r>{markup}</r>").xpath(expression, **variables) == 16_777_217
+
+
 def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> None:
     tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
     members = "replace(str:padding(100000, 'a'), 'a', str:padding(166, 'k'))"
@@ -3007,16 +3060,18 @@ def test_growth_past_the_allowance_raises(markup: str, expression: str) -> None:
             16_700_000.0,
             id="exslt-regex",
         ),
-        pytest.param(
-            "",
-            f"string-length(concat({', '.join([_PADDING] * 169)}))",
-            16_731_000.0,
-            id="padding",
-        ),
+        pytest.param("", f"string-length(concat({', '.join([_PADDING] * 169)}))", 16_731_000.0, id="padding"),
     ],
 )
 def test_growth_within_the_allowance(markup: str, expression: str, expected: float) -> None:
     assert parse_xml(f"<r>{markup}</r>").xpath(expression) == expected
+
+
+def test_held_function_arguments_share_growth_allowance() -> None:
+    with pytest.raises(ValueError, match=_GROWTH_REFUSED):
+        parse_xml(f"<r>{'a' * 5_000_000}{'<p/>' * 121}</r>").xpath(
+            "concat(string(/), string(/), string-join(//p, str:padding(100000, 'a')))"
+        )
 
 
 @pytest.mark.parametrize(
@@ -3027,7 +3082,7 @@ def test_growth_within_the_allowance(markup: str, expression: str, expected: flo
     ],
 )
 def test_replace_growth_at_the_allowance_is_allowed(expression: str) -> None:
-    assert parse_xml("<r/>").xpath(expression, text="a" * 4_096, replacement="b" * 4_097) == 16_781_312
+    assert parse_xml("<r/>").xpath(expression, text="a" * 4_096, replacement="b" * 4_095) == 16_773_120
 
 
 @pytest.mark.parametrize(

@@ -292,6 +292,9 @@ static inline int xp_before_python(xp_ctx *ctx) {
 
 /* The evaluation's regex cache slot, or NULL with MemoryError set. */
 struct xr_cache *xp_regex_cache(xp_ctx *ctx);
+Py_ssize_t xp_gather_spent(xp_ctx *ctx);
+int xp_gather_add(xp_ctx *ctx, Py_ssize_t length);
+void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent);
 
 /* The release budget also stops paths whose repeated predicates cannot be memoized. Fuzz builds override the limit. */
 static inline int xp_charge(xp_ctx *ctx, size_t count) {
