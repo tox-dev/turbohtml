@@ -284,7 +284,13 @@ static void css_decode_name(const css_char *name, Py_ssize_t len, css_buf *decod
     while (pos < len) {
         css_char byte = name[pos++];
         if (byte != '\\') {
-            cbuf_putc(decoded, byte);
+            /* a raw NUL reads as U+FFFD (CSS Syntax 3 §3.3); written as a `\0` escape instead, the bounded respelling
+               in css_minify_view would need a second name pass to decode it */
+            if (byte == 0) {
+                css_put_code_point(decoded, 0xFFFD);
+            } else {
+                cbuf_putc(decoded, byte);
+            }
             continue;
         }
         byte = name[pos];
