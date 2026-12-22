@@ -676,9 +676,10 @@ static Py_ssize_t c14n_xml_drop_shadowed(c14n_xml_attr *attrs, Py_ssize_t own, P
     return kept;
 }
 
-/* `own_bindings` is where node's bindings start, or the left-out run's when node is written in its place. */
-static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_apex, Py_ssize_t own_bindings,
-                              const th_c14n_opts *opts, c14n_xml_scope *scope) {
+/* `own_bindings` is where node's bindings start, or the left-out run's when node is written in its place. An apex
+   other than `apex` stands in for a left-out one, once per child, so what it inherits is charged as a copy. */
+static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_node *apex, int is_apex,
+                              Py_ssize_t own_bindings, const th_c14n_opts *opts, c14n_xml_scope *scope) {
     sbuf_putc(out, '<');
     sbuf_put_ucs4(out, node->text, node->text_len);
 
@@ -842,7 +843,8 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         sbuf_puts(out, "=\"");
         c14n_put_attr(out, attrs[index].value, attrs[index].value_len);
         sbuf_putc(out, '"');
-        if (attrs[index].position >= own) {
+        if (node != apex && is_apex &&
+            (attrs[index].position >= own || (fixed_base != NULL && attrs[index].value == fixed_base))) {
             Py_ssize_t cost = out->len - start;
             if (!c14n_ns_copy_funded_at(out, scope->copied, cost, start)) {
                 out->failed = 1;
@@ -917,7 +919,7 @@ static C14N_NOINLINE th_node *c14n_xml_step(sbuf *out, th_tree *tree, th_node *n
             descend = node->first_child;
             break;
         }
-        c14n_xml_open_tag(out, tree, node, is_apex, own_bindings, opts, scope);
+        c14n_xml_open_tag(out, tree, node, apex, is_apex, own_bindings, opts, scope);
         if (node->first_child != NULL) {
             descend = node->first_child;
         } else {

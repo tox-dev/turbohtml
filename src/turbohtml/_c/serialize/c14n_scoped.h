@@ -591,8 +591,8 @@ static th_node *c14n_scoped_step(sbuf *out, th_tree *tree, th_node *node, const 
             out->failed = 1;
             return NULL;
         }
-        c14n_open_tag_as(out, tree, node, is_apex, c14n_parent_ns(node, is_apex, left_out), opts, xlink_binding, scope,
-                         count);
+        c14n_open_tag_as(out, tree, node, apex, is_apex, c14n_parent_ns(node, is_apex, left_out), opts, xlink_binding,
+                         scope, count);
         if (out->failed) {
             return NULL;
         }
