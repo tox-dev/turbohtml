@@ -3754,7 +3754,10 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     md_converting *saved = PyMem_Malloc(sizeof(md_converting));
     md_frame *frame = NULL;
     if (saved != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        frame = md_push(ctx, node, MD_WALK_BLOCK, MD_LEAVE_CONVERT);
+        /* link text, a heading and a cell hold no block, so there the content flattens as it does unconverted: a
+           code block laid out here would put its fence mid-line, where it opens nothing and leaves the code raw */
+        int flat = ctx->inline_only || ctx->in_heading || ctx->in_cell;
+        frame = md_push(ctx, node, flat ? MD_WALK_INLINE : MD_WALK_BLOCK, MD_LEAVE_CONVERT);
     }
     if (frame == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(saved); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -3820,7 +3823,6 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->list_depth = 0;
     ctx->g_bold = 0;
     ctx->g_italic = 0;
-    ctx->inline_only = 0;
     ctx->deep_block_span = 0; /* it counts the markers above marker_base, and a run closing in here must not clear it */
     ctx->list_end = 0;
     ctx->list_end_prefix = 0;
