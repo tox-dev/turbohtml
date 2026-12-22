@@ -76,6 +76,22 @@ def test_find_across_multiple_nodes_deduplicates() -> None:
     assert _tags(divs.find("a")) == ["a"]
 
 
+def test_find_spaced_roots_walks_siblings_once(work_steps: WorkSteps) -> None:
+    nodes = parse("<p><img>" * 5000).select("p")
+    roots = nodes[500::450]
+    search = Query(reversed(roots)).find
+    work_steps.assert_within(partial(search, "img"), partial(Query(reversed(nodes[::150])).find, "img"), factor=2)
+    assert list(search("img")) == [node.select("img")[0] for node in roots]
+
+
+def test_find_nearby_roots_scales_linearly(work_steps: WorkSteps) -> None:
+    def search(nodes: list[Element]) -> None:
+        for end in range(10, len(nodes)):
+            Query(reversed(nodes[end - 10 : end])).find("img")
+
+    work_steps.assert_linear(lambda size: partial(search, parse("<p>" * size).select("p")), (200, 800))
+
+
 def test_find_across_reversed_nested_roots_keeps_document_order() -> None:
     doc = parse(
         '<div id="outer"><p id="before"></p><section id="inner"><a id="link"></a></section><p id="after"></p></div>'

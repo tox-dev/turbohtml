@@ -743,3 +743,26 @@ def test_unlikely_paragraph_does_not_contribute_to_parent() -> None:
 def test_paragraph_with_fragment_parent() -> None:
     fragment = parse(f"<template><p>{_PROSE}</p></template>").select("template")[0].children[0]
     assert fragment.main_content() is None
+
+
+def test_article_metadata_tracks_document_edits() -> None:
+    page = parse("<html lang=en><title>Old</title><article>post</article></html>")
+    post = page.select("article")[0]
+    assert post.article().title == "Old"
+    page.select("html")[0].attrs["lang"] = "de"
+    assert post.article().lang == "de"
+    title = page.select("title")[0].children[0]
+    assert isinstance(title, Text)
+    title.data = "Draft"
+    title.data = "New"
+    assert post.article().title == "New"
+    post.append(Element("h1", children=[Text("Heading")]))
+    assert post.article().title == "Heading"
+
+
+def test_article_metadata_shared_by_siblings(work_steps: WorkSteps) -> None:
+    def articles(count: int) -> Callable[[], list[Article]]:
+        posts = parse("<article><p>hi</article>" * count).select("article")
+        return lambda: [post.article() for post in posts]
+
+    work_steps.assert_linear(articles, (100, 400))

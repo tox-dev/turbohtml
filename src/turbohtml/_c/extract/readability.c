@@ -212,6 +212,7 @@ static int read_should_skip(th_tree *tree, th_node *node, int strip_landmarks) {
 }
 
 static th_node *read_preorder_next(th_node *node, th_node *root) {
+    TH_WORK_STEP();
     if (node->type == TH_NODE_ELEMENT && node->first_child != NULL) {
         return node->first_child;
     }
