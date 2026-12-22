@@ -1818,6 +1818,7 @@ TH_NODE_API(static, PyObject *, element_attr, (PyObject * self, PyObject *args, 
 
 static void drop_index(HandleObject *handle) {
     handle->mutation_version++;
+    Py_CLEAR(handle->article_meta);
     th_tree_note_element_edit(handle->tree);
     /* only a whole-tree query builds the index, and most edits find none to free */
     if (handle->index_offsets != NULL) {
@@ -2441,12 +2442,9 @@ void path_positions_free(void *positions) {
 
 /* The slot of node's type, or the free slot it would take, hashed over what sel_same_type compares. */
 static path_type_slot *path_type_find(path_type_slot *slots, size_t capacity, uint64_t seed, const th_node *node) {
-    uint64_t hash = (seed ^ UINT64_C(14695981039346656037) ^ node->ns) * UINT64_C(1099511628211);
-    hash = (hash ^ node->atom) * UINT64_C(1099511628211);
+    uint64_t hash = seed ^ ((uint64_t)node->ns << 32) ^ node->atom;
     if (node->atom == TH_TAG_UNKNOWN) {
-        for (Py_ssize_t index = 0; index < node->text_len; index++) {
-            hash = (hash ^ node->text[index]) * UINT64_C(1099511628211);
-        }
+        hash ^= (uint64_t)th_name_hash(node->text, node->text_len * (Py_ssize_t)sizeof(Py_UCS4)) << 32;
     }
     size_t slot = th_hash_slot(th_fibonacci_hash((uint32_t)(hash >> 32)), capacity);
     while (slots[slot].first != NULL && !sel_same_type(slots[slot].first, node)) {
@@ -4407,9 +4405,11 @@ TH_NODE_API(, PyObject *, node_unwrap, (PyObject * self, PyObject *ignored), (se
     } else {
         handle_drop_index_edit(((NodeObject *)self)->handle, NULL, &node, 1);
         while (node->first_child != NULL) {
-            th_node *child = node->first_child;
+            th_node *child = th_unwrap_child(node);
             th_node_remove_observed(tree_of(self), child);
-            th_node_insert_before_observed(tree_of(self), parent, child, node);
+            if (child->type != TH_NODE_CONTENT) {
+                th_node_insert_before_observed(tree_of(self), parent, child, node);
+            }
         }
         th_node_remove_observed(tree_of(self), node);
     }
@@ -4737,13 +4737,14 @@ static th_tree *parse_fragment_in_context(PyObject *self, th_node *context, PyOb
     memcpy(name + prefix_len, tag_utf8, (size_t)tag_len);
     name[name_len] = '\0';
     Py_DECREF(tag);
-    int html_integration;
+    int html_integration, in_form;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle); /* a concurrent setAttribute can rewrite the encoding */
     html_integration = th_annotation_xml_is_html(context);
+    in_form = th_context_in_form(context);
     Py_END_CRITICAL_SECTION();
     th_tree *fragment =
         th_tree_parse_fragment_ex(PyUnicode_KIND(html), PyUnicode_DATA(html), PyUnicode_GET_LENGTH(html), name,
-                                  name_len, 0, 0, scripting, 0, html_integration);
+                                  name_len, 0, 0, scripting, 0, html_integration, in_form);
     PyMem_Free(name);
     if (fragment == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyErr_NoMemory();   /* GCOVR_EXCL_LINE: allocation-failure path */

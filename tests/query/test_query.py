@@ -76,6 +76,22 @@ def test_find_across_multiple_nodes_deduplicates() -> None:
     assert _tags(divs.find("a")) == ["a"]
 
 
+def test_find_spaced_roots_walks_siblings_once(work_steps: WorkSteps) -> None:
+    nodes = parse("<p><img>" * 5000).select("p")
+    roots = nodes[500::450]
+    search = Query(reversed(roots)).find
+    work_steps.assert_within(partial(search, "img"), partial(Query(reversed(nodes[::150])).find, "img"), factor=2)
+    assert list(search("img")) == [node.select("img")[0] for node in roots]
+
+
+def test_find_nearby_roots_scales_linearly(work_steps: WorkSteps) -> None:
+    def search(nodes: list[Element]) -> None:
+        for end in range(10, len(nodes)):
+            Query(reversed(nodes[end - 10 : end])).find("img")
+
+    work_steps.assert_linear(lambda size: partial(search, parse("<p>" * size).select("p")), (200, 800))
+
+
 def test_find_across_reversed_nested_roots_keeps_document_order() -> None:
     doc = parse(
         '<div id="outer"><p id="before"></p><section id="inner"><a id="link"></a></section><p id="after"></p></div>'
@@ -625,6 +641,25 @@ def test_the_query_facade_still_composes() -> None:
     assert query.add_class("z").has_class("z") is True
     assert query.attr("class") == "a z"
     assert query.remove_class("a").attr("class") == "z"
+
+
+def test_query_text_bounds_nested_subtree_copies() -> None:
+    document = turbohtml.parse_xml(f"<root>{'<p>abc' * 8000}{'</p>' * 8000}</root>")
+    with pytest.raises(ValueError, match="allowance"):
+        Query(document.select("p")).text()
+
+
+def test_query_text_reads_html_nested_to_the_parser_cap() -> None:
+    divs = turbohtml.parse(f"{'<div>' * 600}{'x' * 140_000}").select("div")
+    expected = sum(len(div.text) + 1 for div in divs) - 1
+    assert expected > 64 * 2**20
+    assert len(Query(divs).text()) == expected
+
+
+def test_query_text_reads_members_that_do_not_nest_past_the_allowance() -> None:
+    paragraph = f"<p>{'a' * 2**20}</p>"
+    document = turbohtml.parse_xml(f"<root>{paragraph * 66}</root>")
+    assert Query(document.select("p")).text() == " ".join(["a" * 2**20] * 66)
 
 
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])

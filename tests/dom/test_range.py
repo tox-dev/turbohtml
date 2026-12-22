@@ -354,6 +354,15 @@ def test_clone_contents_copies_children_without_moving() -> None:
     assert _tags(div.children) == ["p", "p", "span"]
 
 
+def test_clone_contents_preserves_xml_attribute_values_across_trees() -> None:
+    source = _found(parse_xml(f'<feed><entry id="1" class="" title="{"A" * 200}">€</entry></feed>'), "feed")
+    boundary = Range(source)
+    boundary.select_node_contents(source)
+    page = _found(parse_xml("<page/>"), "page")
+    page.append(boundary.clone_contents())
+    assert page.serialize() == f'<page><entry id="1" class="" title="{"A" * 200}">€</entry></page>'
+
+
 def test_clone_contents_of_collapsed_range_is_empty() -> None:
     fragment = Range(Element("div"), 0).clone_contents()
     assert list(fragment.children) == []

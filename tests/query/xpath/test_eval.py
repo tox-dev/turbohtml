@@ -19,6 +19,7 @@ import pytest
 import turbohtml
 from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, parse, parse_fragment, parse_xml
 from turbohtml.convert import css_to_xpath
+from turbohtml.etree import fragment_fromstring
 from turbohtml.query import XPathDepthError
 
 if TYPE_CHECKING:
@@ -148,6 +149,40 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     document: Final[turbohtml.Node | str | float | None] = fragment.xpath_one("..")
     assert isinstance(document, Document)
     assert tags(document.xpath("//b[/p]")) == ["b"]
+
+
+@pytest.mark.parametrize("count", [100, 150, 200, 300, 400])
+def test_fragment_predicates_index_each_tree(count: int) -> None:
+    fragment = fragment_fromstring("<b></b>" * count, create_parent=True)
+    assert fragment.xpath("concat(count(//b[//b]), ' ', count(//b))") == f"{count} {count}"
+
+
+def test_indexed_predicate_spans_detached_trees() -> None:
+    document = parse_xml("<r><d/><d/><d/><x><d/><d/><d/></x></r>")
+    detached = document.select("x")[0]
+    detached.extract()
+    roots = [document.select("r")[0], detached]
+    assert document.xpath("$roots[boolean(descendant::d)]", roots=roots) == roots
+
+
+def test_positional_index_lookup_across_many_detached_trees(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        document: Final[Document] = parse_xml(f"<r>{'<x><d/><d/></x>' * size}</r>")
+        roots = document.select("x")
+        for root in roots:
+            root.extract()
+        return partial(document.xpath, "count($roots[descendant::d[2]])", roots=roots)
+
+    assert build(64)() == 64
+    work_steps.assert_linear(build, (4000, 16000))
+
+
+def test_deep_predicate_index_lookup_stays_bounded(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse_xml(f"<r>{'<d><e/>' * size}{'</d>' * size}</r>").xpath, "count(//d[descendant::e[2]])")
+
+    assert build(64)() == 63
+    work_steps.assert_linear(build, (16000, 64000))
 
 
 @pytest.mark.parametrize(
@@ -4407,3 +4442,12 @@ def _empty_snapshot_method(document: turbohtml.Node) -> XPathResult:
 def test_xpath_empty_smart_snapshot(evaluate: Callable[[turbohtml.Node], object]) -> None:
     document: Final[Document] = parse("<section></section>")
     assert evaluate(document) == []
+
+
+def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], XPathResult]:
+        document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
+        return partial(document.xpath, "//node()/ancestor::chapter[1][@lang = 'en' or matches(@lang, '^en-')]")
+
+    assert len(node_list(build(2)())) == 1
+    work_steps.assert_linear(build, (100, 400))

@@ -494,6 +494,14 @@ static int is_url_attr(const char *name, Py_ssize_t len) {
     }
 }
 
+/* An XML parser reads P:href as XLink's href whenever P is bound to the XLink namespace, and dropping a shadowing
+   declaration, or the disallowed element that holds one, can bind P that way after this check. So every prefix gets
+   the checks an href gets, as an unprefixed href gets them on any element. The xmlns prefix declares a namespace. */
+static int is_prefixed_href(const char *name, Py_ssize_t len) {
+    return len > 5 && attr_name_is(name + len - 5, 5, ":href") && !attr_name_is(name, len, "xlink:href") &&
+           !attr_name_is(name, len, "xmlns:href");
+}
+
 /* Bytes to ignore when reading a URL scheme: the control characters and whitespace browsers strip, plus the
    zero-width and soft-hyphen format characters that obfuscate a scheme, so java&zwsp;script: is still caught. */
 static int is_url_ignorable(Py_UCS4 c) {
@@ -1340,7 +1348,8 @@ static Py_ssize_t css_skip_ws_comments(const Py_UCS4 *value, Py_ssize_t pos, Py_
 /* Decode the URL inside a `url(...)` starting at `pos` (just past the paren), escapes resolved and an optional
    surrounding quote stripped so `url("javascript:...")` cannot smuggle a scheme past the check, and give it the
    URL-attribute scheme check. Returns 1 allow, 0 drop, -1 error. */
-static int css_url_scheme_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t pos, Py_ssize_t end) {
+static int css_url_scheme_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t pos, Py_ssize_t end,
+                                  int image_string) {
     pos = css_skip_ws_comments(value, pos, end);
     Py_UCS4 quote = 0;
     if (pos < end && (value[pos] == '"' || value[pos] == '\'')) {
@@ -1378,7 +1387,7 @@ static int css_url_scheme_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t
         pos++;
     }
     pos = css_skip_ws_comments(value, pos, end);
-    if (pos < end && value[pos] == ')') {
+    if (image_string || (pos < end && value[pos] == ')')) {
         result = scheme_allowed(s, url, url_len);
     }
 done:
@@ -1386,10 +1395,10 @@ done:
     return result;
 }
 
-/* Consume one identifier token, decoding escapes and classifying the exact token as url, expression, or neither.
-   Matching the whole token avoids treating an escaped space inside `safe\\ url(...)` as a token boundary. */
+/* Consume one identifier token, decoding escapes and classifying the exact token as url, image-set, expression, or
+   none. Matching the whole token avoids treating an escaped space inside `safe\\ url(...)` as a token boundary. */
 static int css_identifier_kind(const Py_UCS4 *value, Py_ssize_t *pos, Py_ssize_t end) {
-    char token[11];
+    char token[17];
     Py_ssize_t length = 0;
     int overflow = 0;
     while (*pos < end && (is_css_ident_char(value[*pos]) || value[*pos] == '\\')) {
@@ -1413,13 +1422,17 @@ static int css_identifier_kind(const Py_UCS4 *value, Py_ssize_t *pos, Py_ssize_t
     if (length == 3 && memcmp(token, "url", 3) == 0) {
         return 1;
     }
+    if ((length == 9 && memcmp(token, "image-set", 9) == 0) ||
+        (length == 17 && memcmp(token, "-webkit-image-set", 17) == 0)) {
+        return 3;
+    }
     return length == 10 && memcmp(token, "expression", 10) == 0 ? 2 : 0;
 }
 
 enum css_token_flag {
-    CSS_TOKEN_BAD = 1,   /* a <bad-string-token>, which invalidates its declaration */
-    CSS_TOKEN_OPEN = 2,  /* a string, comment, or url token the input ended inside */
-    CSS_TOKEN_RANGE = 4, /* the start of a legacy <unicode-range-token>, which tokenizers disagree about */
+    CSS_TOKEN_BAD = 1,       /* a <bad-string-token>, which invalidates its declaration */
+    CSS_TOKEN_OPEN = 2,      /* a string, comment, or url token the input ended inside */
+    CSS_TOKEN_DROP_RULE = 4, /* tokenizers disagree about where this rule starts */
 };
 
 /* CSS Syntax "consume a string token": an unescaped newline ends the string as a <bad-string-token> and stays
@@ -1496,7 +1509,7 @@ static TH_NOINLINE Py_ssize_t css_skip_ident_end(const Py_UCS4 *value, Py_ssize_
             (is_css_hex(value[pos + 1]) || value[pos + 1] == '?')) {
             /* CSS Syntax dropped the legacy unicode-range token, but tokenizers that keep it disagree on where it
                ends. No reading is right for every browser, so the declaration or rule holding one is dropped */
-            *flags |= CSS_TOKEN_BAD | CSS_TOKEN_RANGE;
+            *flags |= CSS_TOKEN_BAD | CSS_TOKEN_DROP_RULE;
             return pos + 1;
         }
         return pos;
@@ -1564,6 +1577,7 @@ static Py_ssize_t css_skip_token(const Py_UCS4 *value, Py_ssize_t pos, Py_ssize_
    -1 under url_forbidden, which returns before the scheme check that can fail). */
 static int css_value_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t end, int url_forbidden) {
     Py_ssize_t pos = start;
+    Py_ssize_t image_depth = 0;
     int string_flags = 0; /* the splitter drops a declaration holding a bad string before this check */
     while (pos < end) {
         if (value[pos] == '/' && pos + 1 < end && value[pos + 1] == '*') {
@@ -1571,10 +1585,22 @@ static int css_value_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t star
             continue;
         }
         if (value[pos] == '\'' || value[pos] == '"') {
+            if (image_depth == 1) {
+                if (url_forbidden) {
+                    return 0;
+                }
+                int allowed = css_url_scheme_allowed(s, value, pos, end, 1);
+                if (allowed <= 0) {
+                    return allowed;
+                }
+            }
             pos = css_skip_string(value, pos, end, &string_flags);
             continue;
         }
         if (!is_css_ident_char(value[pos]) && value[pos] != '\\') {
+            if (image_depth) {
+                image_depth += (value[pos] == '(') - (value[pos] == ')');
+            }
             pos++;
             continue;
         }
@@ -1587,6 +1613,14 @@ static int css_value_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t star
             return 0;
         }
         Py_ssize_t paren = css_skip_ws_comments(value, pos, end);
+        if (identifier_kind == 3 && paren < end && value[paren] == '(') {
+            if (image_depth) {
+                return 0;
+            }
+            image_depth = 1;
+            pos = paren + 1;
+            continue;
+        }
         if (identifier_kind == 2 && paren < end && value[paren] == '(') {
             return 0;
         }
@@ -1594,7 +1628,7 @@ static int css_value_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t star
             if (url_forbidden) {
                 return 0;
             }
-            int url_allowed = css_url_scheme_allowed(s, value, paren + 1, end);
+            int url_allowed = css_url_scheme_allowed(s, value, paren + 1, end, 0);
             if (url_allowed <= 0) {
                 return url_allowed;
             }
@@ -1823,7 +1857,21 @@ static int css_emit_block_declaration(sanitizer *s, const Py_UCS4 *value, Py_ssi
     return 0;
 }
 
-static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len);
+/* Use the unwritten output as a stack of closing delimiters. A run pushes at most one per input character
+   and the scrubber emits it only once the stack is empty. */
+static void css_track_delimiter(Py_UCS4 c, Py_UCS4 *stack, Py_ssize_t *depth) {
+    if (c == '(' || c == '[') {
+        stack[(*depth)++] = c == '(' ? ')' : ']';
+    } else if (*depth > 0) {
+        if (c == '{') {
+            stack[(*depth)++] = '}';
+        } else if (stack[*depth - 1] == c) {
+            (*depth)--;
+        }
+    }
+}
+
+static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len, Py_UCS4 *stack);
 
 /* Scrub a `<style>` body: a stylesheet is a sequence of rules, each a prelude (selector or at-rule head) and a `{...}`
    block. A block's declarations are vetted like a `style` attribute -- only allowlisted, expression()/url-safe
@@ -1839,7 +1887,7 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
     Py_ssize_t out_len = 0;
     Py_ssize_t seg_start = 0;
     Py_ssize_t colon = -1;
-    int depth = 0; /* parenthesis nesting, so a separator inside a function is not a separator */
+    Py_ssize_t depth = 0;
     int brace_depth = 0;
     int flags = 0;
     Py_ssize_t index = 0;
@@ -1850,23 +1898,19 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
             continue;
         }
         Py_UCS4 c = value[index++];
-        if (c == '(') {
-            depth++;
-            continue;
-        }
-        if (c == ')') {
-            depth -= depth > 0;
-            continue;
-        }
+        css_track_delimiter(c, out + out_len, &depth);
         if (depth > 0) {
+            if (c == '{') {
+                flags |= CSS_TOKEN_BAD | CSS_TOKEN_DROP_RULE;
+            }
             continue;
         }
         if (c == '{') {
             /* CSS Nesting drops `color:expression(...){...}` as an invalid selector, but a pre-nesting browser applies
                it as a declaration. A real selector (`a:hover`, `li:nth-child(2n)`) never carries url()/expression(). */
-            if ((flags & CSS_TOKEN_RANGE) ||
+            if ((flags & CSS_TOKEN_DROP_RULE) ||
                 (colon >= 0 && css_value_allowed(s, value, colon + 1, index - 1, 1) == 0)) {
-                index = css_skip_block(value, index, len);
+                index = css_skip_block(value, index, len, out + out_len);
             } else {
                 css_emit_prelude(value, seg_start, index - 1, flags & CSS_TOKEN_BAD, out, &out_len);
                 out[out_len++] = '{';
@@ -1915,10 +1959,10 @@ static int scrub_stylesheet(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len, 
 }
 
 /* The index just past the `}` closing the block whose `{` precedes `start`, or `len` when it is unterminated. Braces
-   inside a token or parentheses do not count, matching scrub_stylesheet's own scan. */
-static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len) {
+   inside a token, parentheses or brackets do not count, matching scrub_stylesheet's own scan. */
+static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t len, Py_UCS4 *stack) {
     int brace_depth = 1;
-    int paren_depth = 0;
+    Py_ssize_t depth = 0;
     int flags = 0;
     Py_ssize_t index = start;
     while (index < len) {
@@ -1928,13 +1972,11 @@ static Py_ssize_t css_skip_block(const Py_UCS4 *value, Py_ssize_t start, Py_ssiz
             continue;
         }
         Py_UCS4 codepoint = value[index++];
-        if (codepoint == '(') {
-            paren_depth++;
-        } else if (codepoint == ')') {
-            paren_depth -= paren_depth > 0;
-        } else if (paren_depth == 0 && codepoint == '{') {
+        if (depth > 0 || codepoint == '(' || codepoint == '[') {
+            css_track_delimiter(codepoint, stack, &depth);
+        } else if (codepoint == '{') {
             brace_depth++;
-        } else if (paren_depth == 0 && codepoint == '}' && --brace_depth == 0) {
+        } else if (codepoint == '}' && --brace_depth == 0) {
             return index;
         }
     }
@@ -2034,6 +2076,9 @@ static int scrub_css(sanitizer *s, const style_allowlist *styles, int stylesheet
     return 0;
 }
 
+static Py_ssize_t template_start(const Py_UCS4 *data, Py_ssize_t len);
+static Py_ssize_t strip_template_markers(const Py_UCS4 *in, Py_ssize_t len, Py_UCS4 *out, Py_ssize_t start);
+
 /* Scrub the CSS a kept `<style>` element holds. A parsed raw-text element carries its stylesheet as one text child, but
    a built tree or a transformed element can hold several text runs, elements, or comments; the serializer would emit
    those elements as markup inside the raw text. Drop every non-text child, merge the text into the first child, and
@@ -2059,6 +2104,9 @@ static int sanitize_style_body(sanitizer *s, th_node *element) {
     }
     Py_UCS4 *out = NULL;
     Py_ssize_t out_len = 0;
+    if (s->strip_templates) {
+        len = strip_template_markers(body, len, body, template_start(body, len));
+    }
     int status = scrub_css(s, NULL, 1, body, len, &out, &out_len);
     PyMem_Free(body);
     if (status < 0) { /* GCOVR_EXCL_BR_LINE: scrub_css only fails on allocation failure */
@@ -2101,7 +2149,7 @@ static Py_ssize_t template_start(const Py_UCS4 *data, Py_ssize_t len) {
 
 /* Template engines can evaluate markers after sanitization; collapse runs through their nearest close. */
 static Py_ssize_t strip_template_markers(const Py_UCS4 *in, Py_ssize_t len, Py_UCS4 *out, Py_ssize_t start) {
-    memcpy(out, in, (size_t)start * sizeof(Py_UCS4));
+    memmove(out, in, (size_t)start * sizeof(Py_UCS4));
     Py_ssize_t write = start;
     Py_ssize_t read = start;
     while (read < len) {
@@ -2311,11 +2359,30 @@ static int url_bearing(sanitizer *s, th_node *element, PyObject *tag, int custom
     return attr_name_is(name, name_len, "content") ? is_refresh_meta(s, element, tag, custom) : 0;
 }
 
-/* The URL checks of one form of a URL-bearing value: an href-like attribute's scheme, through bleach's check when
-   `bleach_attr` is set, plus a media src's host; each srcset candidate's scheme; a refresh meta's target scheme.
+/* The URL checks of one form of a URL-bearing value: the scheme of each URL a ping lists; an href-like attribute's
+   scheme, through bleach's check when `bleach_attr` is set, plus a media src's host; each srcset candidate's scheme; a
+   refresh meta's target scheme.
    Returns 1 keep, 0 drop, -1 on error. */
 static int url_form_allowed(sanitizer *s, th_node *element, th_node_attr *bleach_attr, const char *name,
                             Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t len) {
+    if (attr_name_is(name, name_len, "ping")) {
+        Py_ssize_t pos = skip_space(value, 0, len);
+        if (pos == len) {
+            return scheme_allowed(s, value, len); /* no URL to split: judged whole, as an empty href is */
+        }
+        while (pos < len) {
+            Py_ssize_t start = pos;
+            while (pos < len && !is_space(value[pos])) {
+                pos++;
+            }
+            int allowed = scheme_allowed(s, value + start, pos - start);
+            if (allowed != 1) {
+                return allowed;
+            }
+            pos = skip_space(value, pos, len);
+        }
+        return 1;
+    }
     if (is_url_attr(name, name_len)) {
         int keep = bleach_attr != NULL ? bleach_url_allowed(s, element, bleach_attr, name, name_len)
                                        : scheme_allowed(s, value, len);
@@ -2379,13 +2446,16 @@ static enum attribute_safety_result apply_attribute_safety_at(sanitizer *s, th_n
         drop = !keep;
     }
     int url_disallowed = 0;
-    int bearing = drop ? 0 : url_bearing(s, element, tag, custom, name, name_len);
+    int prefixed_href = is_prefixed_href(name, name_len);
+    const char *url_name = prefixed_href ? "href" : name;
+    Py_ssize_t url_len = prefixed_href ? 4 : name_len;
+    int bearing = drop ? 0 : url_bearing(s, element, tag, custom, url_name, url_len);
     if (bearing < 0) {
         return ATTRIBUTE_SAFETY_ERROR;
     }
     if (bearing) {
         int bleach = s->bleach_url_policy && !isolate; /* GCOVR_EXCL_BR_LINE: migration does not rewrite attributes */
-        int keep = url_value_allowed(s, element, attr, name, name_len, bleach);
+        int keep = url_value_allowed(s, element, attr, url_name, url_len, bleach);
         if (keep < 0) {                    /* GCOVR_EXCL_BR_LINE: url_value_allowed only fails on allocation failure */
             return ATTRIBUTE_SAFETY_ERROR; /* GCOVR_EXCL_LINE: allocation-failure path */
         }
@@ -2447,6 +2517,14 @@ static TH_WALK_INLINE int attribute_name_kept(sanitizer *s, PyObject *tag, const
                                               Py_ssize_t name_len, int custom) {
     if (is_event_attribute(name, name_len)) {
         return 0;
+    }
+    if (s->strip_templates) {
+        for (Py_ssize_t index = 1; index < name_len; index++) {
+            if ((name[index] == '{' && (name[index - 1] == '{' || name[index - 1] == '$')) ||
+                (name[index] == '%' && name[index - 1] == '<')) {
+                return 0;
+            }
+        }
     }
     int keep = attr_allowed(s, tag, attr->name_atom, name, name_len);
     if (keep == 0 && custom && s->custom_attribute_check != Py_None) {
@@ -3042,7 +3120,7 @@ static int bleach_normalized_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssiz
 
 static int apply_attribute_predicate(sanitizer *s, th_node *element, PyObject *tag) {
     Py_ssize_t kept = 0;
-    /* Safety checks can restart the attribute walk; predicates must run once on the original values. */
+    /* Safety checks can restart the attribute walk. Check both spellings before any edits. */
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         th_node_attr *attr = &element->attrs[index];
         Py_ssize_t name_len;
@@ -3058,6 +3136,16 @@ static int apply_attribute_predicate(sanitizer *s, th_node *element, PyObject *t
         }
         PyObject *args[3] = {tag, key, value};
         int keep = value_predicate_true(s->attribute_predicate, args, 3);
+        if (keep > 0 && s->bleach_raw_values) {
+            PyObject *decoded = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, attr->value, attr->value_len);
+            if (decoded == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                keep = -1;         /* GCOVR_EXCL_LINE: allocation failure */
+            } else if (PyUnicode_Compare(value, decoded) != 0) {
+                args[2] = decoded;
+                keep = value_predicate_true(s->attribute_predicate, args, 3);
+            }
+            Py_XDECREF(decoded);
+        }
         Py_DECREF(key);
         Py_DECREF(value);
         if (keep < 0) {
@@ -3296,8 +3384,12 @@ static inline int namespace_reachable_under(sanitizer *s, const th_node *element
         if (is_mathml_text_point(parent)) {
             return element->atom == TH_TAG_MATH || element->atom == TH_TAG_MGLYPH || element->atom == TH_TAG_MALIGNMARK;
         }
-        /* below an annotation-xml integration point the parser keeps only <math> foreign, so a MathML child there is
-           a mutation; elsewhere under MathML every element stays reachable */
+        /* below annotation-xml the parser reads an svg start tag as SVG, and below an annotation-xml integration
+           point it keeps only <math> foreign, so a MathML child there is a mutation; elsewhere under MathML every
+           element stays reachable */
+        if (parent->atom == TH_TAG_ANNOTATION_XML && reparsed_atom(element) == TH_TAG_SVG) {
+            return 0;
+        }
         return !cached_integration_point(s, parent) || element->atom == TH_TAG_MATH;
     }
     if (ns == TH_NS_SVG) {
@@ -3580,6 +3672,8 @@ static TH_WALK_INLINE int sanitize_element(sanitizer *s, th_node *element, int p
     } else if (allowed) {
         if (sanitize_attributes(s, element, tag, custom) < 0) {
             status = -1;
+        } else if (!is_html && !s->xml && th_foreign_breakout(s->tree, element, atom)) {
+            status = dispose_disallowed(s, element, tag, table_wrapper, action);
         } else {
             *action = SANITIZE_KEEP_CHILDREN;
         }
@@ -4672,7 +4766,7 @@ static int balancer_formatting_reopens(const th_node *element) {
     }
     for (const th_node *ancestor = element->parent; ancestor != NULL; ancestor = ancestor->parent) {
         if (ancestor->ns != TH_NS_HTML) {
-            return 0;
+            continue;
         }
         uint16_t atom = ancestor->atom;
         if (atom == element->atom) {
@@ -4878,10 +4972,10 @@ static inline int balancer_structurally_unstable_in(const th_node *element, bala
 
 /* The context bits a child of `element` sits in, given `outer`, the bits `element` itself sits in. Each bit follows its
    scan's own order: an ancestor the scan matches sets it before one that stops the scan clears it, and a foreign
-   ancestor ends every scan but the form pointer's. */
+   ancestor preserves the form pointer and active links. */
 static uint32_t balancer_child_bits(const th_node *element, uint32_t outer) {
     if (element->ns != TH_NS_HTML) {
-        return outer & (CONTEXT_FORM | CONTEXT_DETACHED | CONTEXT_RECORD | CONTEXT_QUIET);
+        return outer & (CONTEXT_FORM | CONTEXT_LINK | CONTEXT_DETACHED | CONTEXT_RECORD | CONTEXT_QUIET);
     }
     uint16_t atom = element->atom;
     uint8_t flags = element->tag_flags;
