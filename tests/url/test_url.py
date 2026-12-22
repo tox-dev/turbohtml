@@ -433,6 +433,8 @@ def test_base_url_uses_fallback_for_special_url_without_host() -> None:
         pytest.param("git://site.org/a", "//:x", id="missing-opaque-host-with-port"),
         pytest.param("https://site.org/a?x#old", "//:x", id="missing-special-host-with-port"),
         pytest.param("https://site.org/a", "http://other.org:80x/x", id="non-digit-port"),
+        pytest.param("https://site.org/a", "https://other.org::", id="double-port-separator"),
+        pytest.param("https://site.org/a", "https://other.org::443", id="double-port-before-default"),
         pytest.param("https://site.org/a", "http://other.org:65536/x", id="out-of-range-port"),
         pytest.param("https://site.org/a", "http://other.org:८०/x", id="non-ascii-port"),
         pytest.param("git://site.org/a", "git://other.org:80x/x", id="non-special-port"),
