@@ -383,7 +383,7 @@ static int foreign_step(th_tree *tree, th_token *token) {
             return 0;
         }
         if (node == tree->fragment_root) {
-            return 1; /* a foreign context root: its own end tag is ignored, never popped */
+            return tree->open_len == 1;
         }
         if (name_matches(node, token, 1)) {
             while (tree->open_len > index) {

@@ -1,0 +1,1 @@
+Bound live Range ancestry checks by the size of the removed subtree.

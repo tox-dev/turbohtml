@@ -733,6 +733,9 @@ static void sel_pseudo(sel_parser *parser, sel_simple *simple) {
                 return;
             }
             parser->depth++;
+            if (parser->depth > parser->max_depth) {
+                parser->max_depth = parser->depth;
+            }
             sel_parse_alts(parser, &simple->sub, &simple->sub_count, 1, 0, 0);
             parser->depth--;
             return;
@@ -757,6 +760,9 @@ static void sel_pseudo(sel_parser *parser, sel_simple *simple) {
             return;
         }
         parser->depth++;
+        if (parser->depth > parser->max_depth) {
+            parser->max_depth = parser->depth;
+        }
         sel_parse_alts(parser, &simple->sub, &simple->sub_count, 1, listy == PSEUDO_HAS, forgiving);
         parser->depth--;
     } else if (langdir != PSEUDO_NONE) {
@@ -1180,6 +1186,8 @@ static int sel_is_legend_pseudo(int pseudo) {
            pseudo == PSEUDO_READ_WRITE;
 }
 
+static int sel_alts_write_scope(const sel_complex *alts, int count);
+
 /* How far matching alts walks ancestors (sel_compiled.climbs). A walk comes from a descendant combinator between two
    compounds or leading a relative selector (the argument of :has()), and from a :lang() or :dir(), which reads what an
    ancestor declares. A compound left of a descendant combinator between two compounds is tested at each ancestor that
@@ -1189,7 +1197,21 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
     for (int alt = 0; alt < count; alt++) {
         const sel_complex *complex = &alts[alt];
         int walked_from = 0; /* the compounds left of this one are tested along a walk */
+        /* The deep matcher reuses subtree results for a :has() argument made only of descendant and child steps; with
+           a sibling step anywhere in the argument its work grows exponentially with the number of steps. */
+        int descends = relative;
         for (int index = 0; index < complex->count; index++) {
+            descends = descends &&
+                       (complex->compounds[index].combinator == ' ' || complex->compounds[index].combinator == '>');
+        }
+        for (int index = 0; index < complex->count; index++) {
+            if (descends && index > 0 &&
+                (complex->compounds[0].combinator == ' ' || complex->compounds[index].combinator == ' ')) {
+                return 2;
+            }
+            if (!relative && complex->compounds[index].combinator == '~' && sel_alts_write_scope(complex, 1)) {
+                return 2;
+            }
             if (complex->compounds[index].combinator == ' ' && (index > 0 || relative)) {
                 climbs = 1; /* climbs is 0 or 1 here: the loop below returns 2 for any deeper walk */
                 walked_from = index;
@@ -1205,6 +1227,9 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
                 } else if (simple->kind == ':' && simple->sub != NULL) {
                     simple_climbs = sel_alts_climb(simple->sub, simple->sub_count, simple->pseudo == PSEUDO_HAS);
                 }
+                if (descends && simple_climbs > 0) {
+                    return 2;
+                }
                 if (simple_climbs > 1 || (simple_climbs == 1 && index < walked_from)) {
                     return 2;
                 }
@@ -1219,6 +1244,7 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
 static int sel_alts_write_scope(const sel_complex *alts, int count) {
     for (int alt = 0; alt < count; alt++) {
         for (int index = 0; index < alts[alt].count; index++) {
+            TH_WORK_STEP();
             const sel_compound *compound = &alts[alt].compounds[index];
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
@@ -1357,9 +1383,12 @@ static int sel_compound_scope_confined(const sel_compound *compound) {
         }
         for (int alt = 0; alt < simple->sub_count; alt++) {
             const sel_complex *nested = &simple->sub[alt];
+            if (!sel_alts_write_scope(nested, 1)) {
+                continue;
+            }
             for (int index = 0; index < nested->count; index++) {
                 if ((index > 0 && nested->compounds[index].combinator != '+' &&
-                     nested->compounds[index].combinator != '~' && sel_alts_write_scope(nested, 1)) ||
+                     nested->compounds[index].combinator != '~') ||
                     !sel_compound_scope_confined(&nested->compounds[index])) {
                     return 0;
                 }
@@ -1536,6 +1565,8 @@ typedef struct {
 } sel_nesting;
 
 static int sel_alts_nest(sel_complex *alts, int count, int asked_again, int in_of, sel_nesting *nesting);
+static int sel_rel_uses_scope(const sel_complex *rel);
+static int sel_rel_levels_bounded(const sel_complex *rel, int first);
 
 /* How matching simple can walk (SEL_WALKS_UP, SEL_WALKS_WIDE, SEL_WALKS_SIBLINGS), marking the lists inside it
    (sel_alts_nest). asked_again: one match can ask simple about the same element more than once. */
@@ -1554,6 +1585,9 @@ static int sel_simple_nest(sel_simple *simple, int asked_again, int in_of, sel_n
             sel_complex *rel = &simple->sub[alt];
             rel->scope_reach = nesting->scoped ? sel_rel_scope_reach(rel) : 0;
             rel->sweep_at = nesting->scoped ? sel_rel_sweep_at(rel) : 0;
+            rel->walks |= sel_rel_uses_scope(rel) ? SEL_ALT_REL_SCOPE : 0;
+            const int pinned = rel->count > 1 && sel_compound_has_scope(&rel->compounds[0]);
+            rel->walks |= sel_rel_levels_bounded(rel, pinned) ? SEL_ALT_REL_BOUNDED : 0;
         }
         simple->nest = asked_again;
         nesting->marks += asked_again;
@@ -1631,10 +1665,9 @@ static int sel_alts_nest(sel_complex *alts, int count, int asked_again, int in_o
     return walks;
 }
 
-/* The C stack one compound of a chain may take in any matcher family: about three times the most measured with gcc
-       -O2 and LTO (a :has() sibling split, 0.33 KiB), leaving room for the frames of unoptimized and other compilers.
-     */
-enum { SEL_CHAIN_BYTES = 1024 };
+/* With the sweep tables on the heap, a :has() level still holds the frames for the anchor and the sibling
+   walk as well as the compound itself. */
+enum { SEL_CHAIN_BYTES = 1024, SEL_HAS_WEIGHT = 3 };
 
 #ifndef TH_STACK_FLOOR
 /* Where the platform reports no stack bounds, the room assumed left: a 512 KiB thread less the margin other stack
@@ -1642,9 +1675,7 @@ enum { SEL_CHAIN_BYTES = 1024 };
 enum { SEL_FALLBACK_STACK = 384 * 1024 };
 #endif
 
-/* The most compounds a match of alts recurses through. Each combinator step of the matcher goes one call deeper per
-   compound, and the list of a functional pseudo-class starts its own chain on top, so the chains add up along the
-   nesting. */
+/* Combinator steps and nested pseudo-classes share the same stack, so their costs add up along each chain. */
 static Py_ssize_t sel_alts_chain(const sel_complex *alts, int count) {
     Py_ssize_t longest = 0;
     for (int alt = 0; alt < count; alt++) {
@@ -1655,7 +1686,8 @@ static Py_ssize_t sel_alts_chain(const sel_complex *alts, int count) {
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
                 if (simple->kind == ':' && simple->sub != NULL) {
-                    const Py_ssize_t inner = sel_alts_chain(simple->sub, simple->sub_count);
+                    const Py_ssize_t inner = sel_alts_chain(simple->sub, simple->sub_count) +
+                                             (simple->pseudo == PSEUDO_HAS ? SEL_HAS_WEIGHT - 1 : 0);
                     nested = inner > nested ? inner : nested;
                 }
             }
@@ -1675,10 +1707,8 @@ TH_NOINLINE int sel_stack_check_chain(Py_ssize_t chain) {
     if (room / SEL_CHAIN_BYTES >= chain) {
         return 0;
     }
-    PyErr_Format(PyExc_RecursionError,
-                 "the selector chains %zd compound selectors, more than the C stack this thread has left can match; "
-                 "split it, or run it on a thread with a larger stack",
-                 chain);
+    PyErr_SetString(PyExc_RecursionError, "not enough C stack to match this selector; split it or run it on a "
+                                          "thread with a larger stack");
     return -1;
 }
 
@@ -1695,60 +1725,6 @@ static int sel_alts_nest_has(const sel_complex *alts, int count, int inside) {
                     if ((has && inside) || sel_alts_nest_has(simple->sub, simple->sub_count, inside || has)) {
                         return 1;
                     }
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-/* Whether a :has() argument leads with a sibling combinator. */
-static int sel_alts_lead_sibling(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        const char combinator = alts[alt].compounds[0].combinator;
-        if (combinator == '~' || combinator == '+') {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* Whether a :has() led by a sibling combinator sits anywhere in alts. */
-static int sel_alts_sibling_has_at(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        for (int index = 0; index < alts[alt].count; index++) {
-            const sel_compound *compound = &alts[alt].compounds[index];
-            for (int at = 0; at < compound->count; at++) {
-                const sel_simple *simple = &compound->simples[at];
-                if (simple->kind == ':' && simple->sub != NULL &&
-                    ((simple->pseudo == PSEUDO_HAS && sel_alts_lead_sibling(simple->sub, simple->sub_count)) ||
-                     sel_alts_sibling_has_at(simple->sub, simple->sub_count))) {
-                    return 1;
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-/* Whether a :has() led by a sibling combinator, outside any other :has(), holds another such :has(). The sibling
-   table of the non-deep matcher keeps those walks, which the deep matcher does not reproduce. */
-static int sel_alts_nest_sibling_has(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        for (int index = 0; index < alts[alt].count; index++) {
-            const sel_compound *compound = &alts[alt].compounds[index];
-            for (int at = 0; at < compound->count; at++) {
-                const sel_simple *simple = &compound->simples[at];
-                if (simple->kind != ':' || simple->sub == NULL) {
-                    continue;
-                }
-                if (simple->pseudo == PSEUDO_HAS) {
-                    if (sel_alts_lead_sibling(simple->sub, simple->sub_count) &&
-                        sel_alts_sibling_has_at(simple->sub, simple->sub_count)) {
-                        return 1;
-                    }
-                } else if (sel_alts_nest_sibling_has(simple->sub, simple->sub_count)) {
-                    return 1;
                 }
             }
         }
@@ -1804,7 +1780,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->quirks = th_tree_quirks(tree);
     compiled->tree = tree;
     sel_parser parser = {
-        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0};
+        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0, 0};
     if (sel_parse_alts(&parser, &compiled->alts, &compiled->count, 0, 0, 0) < 0) {
         sel_raise(selector_error, selector_str, &parser);
         PyMem_Free(compiled->source);
@@ -1815,9 +1791,10 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->reads_legend = sel_alts_have_pseudo(compiled->alts, compiled->count, sel_is_legend_pseudo);
     compiled->reads_dir = sel_alts_have_pseudo(compiled->alts, compiled->count, sel_is_dir_pseudo);
     compiled->climbs = sel_alts_climb(compiled->alts, compiled->count, 0);
-    /* the parsed total bounds the chain, so the walk runs only for a selector long enough to reach the check */
-    compiled->chain =
-        parser.compounds > SEL_CHAIN_CHECK ? sel_alts_chain(compiled->alts, compiled->count) : parser.compounds;
+    /* Skip the walk when even an all-:has() chain would fit in the stack margin. */
+    compiled->chain = parser.compounds > SEL_CHAIN_CHECK / SEL_HAS_WEIGHT
+                          ? sel_alts_chain(compiled->alts, compiled->count)
+                          : parser.compounds;
     if (sel_alts_need_nest(compiled->alts, compiled->count)) {
         compiled->nests_has = sel_alts_nest_has(compiled->alts, compiled->count, 0);
         /* the clauses number on from a hash of the selector (sel_simple.nest), so those of selectors compiled apart,
@@ -1825,7 +1802,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
         sel_nesting nesting = {.slots = (int)(((uint64_t)(uintptr_t)compiled * 0x9E3779B97F4A7C15ull) >> 34),
                                .scoped = parser.scoped};
         sel_alts_nest(compiled->alts, compiled->count, 0, 0, &nesting);
-        if (nesting.routes != 0 && !sel_alts_nest_sibling_has(compiled->alts, compiled->count)) {
+        if (nesting.routes != 0) {
             /* only the deep matcher keeps the answers of a list asked again */
             compiled->climbs = SEL_CLIMBS_LISTS;
         }
@@ -2090,6 +2067,7 @@ static Py_ssize_t sel_position_index(th_node_map *map, const th_node *node, int 
     size_t count = 0;
     for (const th_node *sibling = start; sibling != NULL;
          sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        TH_WORK_STEP();
         count += sibling->type == TH_NODE_ELEMENT;
     }
     /* GCOVR_EXCL_START: needs a 32-bit build and over a billion siblings; the caller keeps its direct walk */
@@ -2195,6 +2173,12 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     int index = 1;
     for (th_node *sibling = from_end ? node->next_sibling : node->prev_sibling; sibling != NULL;
          sibling = from_end ? sibling->next_sibling : sibling->prev_sibling) {
+        TH_WORK_STEP();
+        if (ctx->nth_memo != NULL && ctx->nth_memo->work_limit != 0 &&
+            ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+            ctx->nth_memo->over = 1;                                    /* GCOVR_EXCL_LINE: work allowance */
+            return 0;                                                   /* GCOVR_EXCL_LINE: work allowance */
+        }
         if (sibling->type == TH_NODE_ELEMENT && sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx)) {
             index++;
         }
@@ -2202,14 +2186,181 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     return index;
 }
 
+static sel_nth_memo *sel_nth_slot(sel_nth_memo *table, const sel_simple *simple) {
+    if (table->slots == NULL || table->count * 4 >= table->capacity * 3) {
+        size_t capacity = table->slots == NULL ? 64 : table->capacity * 2;
+        sel_nth_memo *slots = PyMem_Calloc(capacity, sizeof(sel_nth_memo));
+        if (slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return NULL;     /* GCOVR_EXCL_LINE: retain the table's work allowance */
+        }
+        for (size_t index = 0; index < table->capacity && table->slots != NULL; index++) {
+            sel_nth_memo *old = &table->slots[index];
+            if (old->simple != NULL) {
+                size_t at = ((uintptr_t)old->simple >> 4) & (capacity - 1);
+                while (slots[at].simple != NULL) {
+                    at = (at + 1) & (capacity - 1);
+                }
+                slots[at] = *old;
+            }
+        }
+        PyMem_Free(table->slots);
+        table->slots = slots;
+        table->capacity = capacity;
+    }
+    size_t at = ((uintptr_t)simple >> 4) & (table->capacity - 1);
+    while (table->slots[at].simple != NULL && table->slots[at].simple != simple) {
+        at = (at + 1) & (table->capacity - 1);
+    }
+    if (table->slots[at].simple == NULL) {
+        table->slots[at].simple = simple;
+        table->count++;
+    }
+    return &table->slots[at];
+}
+
+#define SEL_NTH_POSITION_LIMIT ((size_t)4 << 20)
+
+/* Whether each :scope in alts is an alternative of its own, or of a lone :is() or :where() that is one, so an element
+   other than the scope element matches alts exactly when the alternatives without :scope match it, and the scope
+   element always does. */
+static int sel_alts_scope_alone(const sel_complex *alts, int count) {
+    for (int alt = 0; alt < count; alt++) {
+        if (!sel_alts_write_scope(&alts[alt], 1)) {
+            continue;
+        }
+        if (alts[alt].count != 1 || alts[alt].compounds[0].count != 1) {
+            return 0;
+        }
+        const sel_simple *simple = &alts[alt].compounds[0].simples[0];
+        if (simple->pseudo != PSEUDO_SCOPE && ((simple->pseudo != PSEUDO_IS && simple->pseudo != PSEUDO_WHERE) ||
+                                               !sel_alts_scope_alone(simple->sub, simple->sub_count))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Whether node matches the alternatives of alts that sel_alts_scope_alone keeps apart from :scope. */
+static int sel_matches_scope_free(th_node *node, const sel_complex *alts, int count, const sel_ctx *ctx) {
+    for (int alt = 0; alt < count; alt++) {
+        if (!sel_alts_write_scope(&alts[alt], 1)) {
+            if (sel_matches_alts(node, &alts[alt], 1, ctx)) {
+                return 1;
+            }
+            continue;
+        }
+        const sel_simple *simple = &alts[alt].compounds[0].simples[0];
+        if (simple->sub != NULL && sel_matches_scope_free(node, simple->sub, simple->sub_count, ctx)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Add the element siblings of node, in the counting direction, to positions after the ones it holds, and return the
+   order node takes, or 0 when they would pass SEL_NTH_POSITION_LIMIT, allocation fails or the work allowance runs
+   out. Matching S can reach another clause, whose slot may move the table, so the caller's slot is not used here. */
+static Py_ssize_t sel_nth_count_siblings(th_node *node, int from_end, const sel_simple *simple, const sel_ctx *ctx,
+                                         sel_nth_counts *positions) {
+    sel_nth_memo *table = ctx->nth_memo;
+    th_node *first = node;
+    while (from_end ? first->next_sibling != NULL : first->prev_sibling != NULL) {
+        first = from_end ? first->next_sibling : first->prev_sibling;
+    }
+    size_t elements = 0;
+    for (th_node *sibling = first; sibling != NULL;
+         sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        elements += sibling->type == TH_NODE_ELEMENT;
+    }
+    if (elements > SEL_NTH_POSITION_LIMIT - table->position_count) { /* GCOVR_EXCL_BR_LINE: >4m positions */
+        return 0;                                                    /* GCOVR_EXCL_LINE: >4m positions */
+    }
+    Py_ssize_t order = (Py_ssize_t)positions->map.count;
+    if (th_node_map_reserve(&positions->map, positions->map.count + elements) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+        return 0;                                                                    /* GCOVR_EXCL_LINE: OOM */
+    }
+    uint32_t *counts = PyMem_Realloc(positions->counts, (positions->map.count + elements + 1) * sizeof(uint32_t));
+    if (counts == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;         /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    counts[0] = 1; /* order 0 is an unmapped scope, which then adds nothing to a position */
+    positions->counts = counts;
+    table->position_count += elements;
+    uint32_t before = 0;
+    for (th_node *sibling = first; sibling != NULL;
+         sibling = from_end ? sibling->prev_sibling : sibling->next_sibling) {
+        TH_WORK_STEP();
+        if (table->work_limit != 0 && table->work_spent++ >= table->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+            table->over = 1;                                                      /* GCOVR_EXCL_LINE: >67m steps */
+            return 0;                                                             /* GCOVR_EXCL_LINE: >67m steps */
+        }
+        if (sibling->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        const uint32_t matched = sibling == ctx->scope
+                                     ? (uint32_t)sel_matches_scope_free(sibling, simple->sub, simple->sub_count, ctx)
+                                     : (uint32_t)sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx);
+        counts[++order] = before << 1 | matched;
+        before += matched;
+        (void)th_node_map_insert(&positions->map, sibling, order);
+    }
+    return th_node_map_find(&positions->map, node);
+}
+
+/* The position of node, which matches S, from the clause's counts: one plus the earlier siblings that match S without
+   :scope, plus the scope element when it is an earlier sibling that only :scope matches. Where S writes :scope alone
+   (sel_alts_scope_alone) that is S under any scope, so one count of a sibling list serves every element the cascade
+   binds the scope to. */
+static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simple, const sel_ctx *ctx) {
+    const int scoped = sel_alts_write_scope(simple->sub, simple->sub_count);
+    if (scoped && !sel_alts_scope_alone(simple->sub, simple->sub_count)) {
+        return 0;
+    }
+    sel_nth_memo *slot = sel_nth_slot(ctx->nth_memo, simple);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;       /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    if (slot->positions == NULL) {
+        slot->positions = PyMem_Calloc(1, sizeof(sel_nth_counts));
+        if (slot->positions == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return 0;                  /* GCOVR_EXCL_LINE: allocation failure */
+        }
+    }
+    sel_nth_counts *positions = slot->positions;
+    Py_ssize_t order = th_node_map_find(&positions->map, node);
+    if (order == 0) {
+        order = sel_nth_count_siblings(node, from_end, simple, ctx, positions);
+        if (order == 0) { /* GCOVR_EXCL_BR_LINE: >4m positions, work allowance or allocation failure */
+            return 0;     /* GCOVR_EXCL_LINE: >4m positions, work allowance or allocation failure */
+        }
+    }
+    int position = (int)(positions->counts[order] >> 1) + 1;
+    const th_node *scope = ctx->scope;
+    if (scoped && scope != node && scope->parent == node->parent) {
+        const Py_ssize_t scope_order = th_node_map_find(&positions->map, scope);
+        position += scope_order < order && (positions->counts[scope_order] & 1) == 0;
+    }
+    return position;
+}
+
 /* Recounting sibling positions makes wide-tree traversal quadratic. */
 static int sel_nth_index(th_node *node, int direction, int of_type, const sel_simple *simple, const sel_ctx *ctx) {
     if (simple->sub != NULL && !sel_matches_alts(node, simple->sub, simple->sub_count, ctx)) {
         return 0;
     }
-    if (ctx->nth_memo != NULL) {
-        sel_nth_memo *previous = ctx->nth_memo;
-        if (previous->simple == simple && (simple->sub == NULL || previous->scope == ctx->scope) &&
+    sel_nth_memo *previous =
+        ctx->nth_memo != NULL && ctx->nth_memo->capacity != 0 ? sel_nth_slot(ctx->nth_memo, simple) : ctx->nth_memo;
+    if (simple->sub != NULL && ctx->nth_memo != NULL && ctx->nth_memo->capacity != 0) {
+        const int position = sel_nth_positions(node, direction < 0, simple, ctx);
+        if (position != 0) {
+            return position;
+        }
+        previous = sel_nth_slot(ctx->nth_memo, simple);
+    }
+    if (previous != NULL) {
+        if (previous->node != NULL && previous->simple == simple &&
+            (simple->sub == NULL || previous->scope == ctx->scope ||
+             !sel_alts_write_scope(simple->sub, simple->sub_count)) &&
             (!of_type || sel_same_type(previous->node, node))) {
             /* Only a sibling of node's type, or the previous candidate, stops these walks, so
                past SEL_POSITION_MEMO_MIN_RUN siblings sel_sibling_index takes over and answers
@@ -2219,6 +2370,11 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             th_node *before = node->prev_sibling;
             while (before != NULL && before != previous->node &&
                    (before->type != TH_NODE_ELEMENT || (of_type && !sel_same_type(node, before)))) {
+                if (ctx->nth_memo->work_limit != 0 && /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+                    ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+                    ctx->nth_memo->over = 1;                                    /* GCOVR_EXCL_LINE: work allowance */
+                    return 0;                                                   /* GCOVR_EXCL_LINE: work allowance */
+                }
                 if (++walked == walk_limit) {
                     goto walk;
                 }
@@ -2226,8 +2382,8 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             }
             if (previous->node == before) {
                 const int index = previous->index + direction;
-                ctx->nth_memo->node = node;
-                ctx->nth_memo->index = index;
+                previous->node = node;
+                previous->index = index;
                 return index;
             }
             th_node *after = node->next_sibling;
@@ -2240,8 +2396,8 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
             }
             if (previous->node == after) {
                 const int index = previous->index - direction;
-                ctx->nth_memo->node = node;
-                ctx->nth_memo->index = index;
+                previous->node = node;
+                previous->index = index;
                 return index;
             }
             if (previous->node->parent == node->parent) {
@@ -2252,6 +2408,11 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                 int distance = 0;
                 for (th_node *sibling = previous->node->next_sibling; sibling != NULL;
                      sibling = sibling->next_sibling) {
+                    if (ctx->nth_memo->work_limit != 0 && /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+                        ctx->nth_memo->work_spent++ >= ctx->nth_memo->work_limit) { /* GCOVR_EXCL_BR_LINE: >67m steps */
+                        ctx->nth_memo->over = 1; /* GCOVR_EXCL_LINE: work allowance */
+                        return 0;                /* GCOVR_EXCL_LINE: work allowance */
+                    }
                     if (++walked == walk_limit) {
                         goto walk;
                     }
@@ -2261,7 +2422,15 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
                     }
                     if (sibling == node) {
                         const int index = previous_index + (direction < 0 ? -distance : distance);
-                        *ctx->nth_memo = (sel_nth_memo){node, ctx->scope, simple, index};
+                        if (ctx->nth_memo->capacity != 0) {
+                            previous = sel_nth_slot(ctx->nth_memo, simple);
+                        }
+                        if (previous != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                            previous->node = node;
+                            previous->scope = ctx->scope;
+                            previous->simple = simple;
+                            previous->index = index;
+                        }
                         return index;
                     }
                 }
@@ -2271,8 +2440,14 @@ static int sel_nth_index(th_node *node, int direction, int of_type, const sel_si
 walk:;
     const int index = simple->sub == NULL ? sel_sibling_index(node, direction < 0, of_type, ctx)
                                           : sel_nth_of_index(node, direction < 0, simple, ctx);
-    if (ctx->nth_memo != NULL) {
-        *ctx->nth_memo = (sel_nth_memo){node, ctx->scope, simple, index};
+    if (previous != NULL && ctx->nth_memo->capacity != 0) {
+        previous = sel_nth_slot(ctx->nth_memo, simple);
+    }
+    if (previous != NULL) {
+        previous->node = node;
+        previous->scope = ctx->scope;
+        previous->simple = simple;
+        previous->index = index;
     }
     return index;
 }
@@ -2403,6 +2578,8 @@ static int sel_fieldset_disables(th_node *node, sel_memo *memo) {
     return disabled;
 }
 
+static _Thread_local sel_memo sel_single_test_memo;
+
 /* Whether node is actually disabled: its own disabled attribute, an option whose
    optgroup is disabled, or a control inside a disabled fieldset (HTML "disabled"). */
 static int sel_is_disabled(th_node *node, sel_memo *memo) {
@@ -2420,6 +2597,9 @@ static int sel_is_disabled(th_node *node, sel_memo *memo) {
     }
     if (node->atom == TH_TAG_OPTGROUP || node->atom == TH_TAG_FIELDSET) {
         return 0; /* an optgroup/fieldset is disabled only by its own attribute */
+    }
+    if (memo == NULL) {               /* GCOVR_EXCL_BR_LINE: current matcher drivers pass a legend table */
+        memo = &sel_single_test_memo; /* GCOVR_EXCL_LINE: retain a fallback for later drivers */
     }
     return sel_fieldset_disables(node, memo);
 }
@@ -2513,22 +2693,15 @@ static th_node *sel_form_owner(th_node *node) {
     return NULL;
 }
 
-/* The first submit control under root in tree order, or NULL. */
-static th_node *sel_first_submit(th_node *root) {
-    for (th_node *child = root->first_child; child != NULL; child = child->next_sibling) {
+/* The caller already found a submit control under root. Only earlier controls can displace it. */
+static th_node *sel_first_submit(th_node *root, th_node *submit) {
+    for (th_node *child = root->first_child; child != submit; child = preorder_next(child, root)) {
         TH_WORK_STEP();
-        if (child->type != TH_NODE_ELEMENT) {
-            continue;
-        }
-        if (sel_is_submit_control(child)) {
+        if (child->type == TH_NODE_ELEMENT && sel_is_submit_control(child)) {
             return child;
         }
-        th_node *deeper = sel_first_submit(child);
-        if (deeper != NULL) {
-            return deeper;
-        }
     }
-    return NULL;
+    return submit;
 }
 
 /* :default: a default-checked checkbox/radio, a default-selected option, or a
@@ -2552,11 +2725,11 @@ static int sel_is_default(th_node *node, sel_default_memo *memo) {
             return 1;
         }
         if (memo == NULL) {
-            return sel_first_submit(form) == node;
+            return sel_first_submit(form, node) == node;
         }
         if (memo->form != form) {
             memo->form = form;
-            memo->first = sel_first_submit(form);
+            memo->first = sel_first_submit(form, node);
         }
         return memo->first == node;
     }
@@ -2712,6 +2885,16 @@ static int sel_first_strong_dir(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
+/* Outside a stylesheet only :empty and :dir() observe text. Distinguish blank text from neutral text. */
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (!is_space(text[index])) {
+            return 1 + sel_first_strong_dir(text + index, len - index);
+        }
+    }
+    return 0;
+}
+
 /* Key a node's first strong direction in a sel_memo; no selector object shares either
    address. A memo bit holds two answers, so ltr and "none strong" add the none key, and
    write it before the rtl key every read starts from: a table that stops growing
@@ -2793,7 +2976,6 @@ static int sel_subtree_dir(th_tree *tree, th_node *root, sel_memo *memo) {
    needs no table of its own. Only this per-thread table outlives such a context, so the
    matcher binds it on the first dir=auto read rather than every caller setting up and
    freeing one; binding empties what the previous context left. */
-static _Thread_local sel_memo sel_single_test_memo;
 
 /* The direction a dir=auto element resolves to (HTML "the directionality of an
    element"): an input element resolves from its value attribute, every other element
@@ -3408,12 +3590,17 @@ static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, i
     sel_memo_store(memo, key, node, node->seq, result);
 }
 
+/* Re-created formatting elements keep their shared sequence even after an edit gives each a distinct buffer. */
+static uint32_t sel_value_hash(const th_node *node, const Py_UCS4 *value) {
+    return th_node_values_seq(node) ^ (uint32_t)th_key_mix((uintptr_t)value);
+}
+
 int sel_value_memo_get(const sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int *out) {
-    return sel_memo_lookup(memo, key, value, th_node_values_seq(node), out);
+    return sel_memo_lookup(memo, key, value, sel_value_hash(node, value), out);
 }
 
 void sel_value_memo_put(sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int result) {
-    sel_memo_store(memo, key, value, th_node_values_seq(node), result);
+    sel_memo_store(memo, key, value, sel_value_hash(node, value), result);
 }
 
 void sel_memo_free(sel_memo *memo) {
@@ -3428,8 +3615,6 @@ void sel_memo_free(sel_memo *memo) {
    holds for one scope cannot be reused for another: a :has() argument that writes it
    keeps the direct per-anchor walk, and a driver that rebinds scope per candidate keeps
    the sibling memo out. */
-static int sel_rel_uses_scope(const sel_complex *rel);
-
 static int sel_compound_uses_scope(const sel_compound *compound) {
     for (int index = 0; index < compound->count; index++) {
         const sel_simple *simple = &compound->simples[index];
@@ -3452,6 +3637,7 @@ static int sel_compound_uses_scope(const sel_compound *compound) {
 
 static int sel_rel_uses_scope(const sel_complex *rel) {
     for (int index = 0; index < rel->count; index++) {
+        TH_WORK_STEP();
         if (sel_compound_uses_scope(&rel->compounds[index])) {
             return 1;
         }
@@ -3486,6 +3672,18 @@ static th_node *sel_next_element_sibling(th_node *node) {
     return sibling;
 }
 
+static int sel_query_work(const sel_ctx *ctx) {
+    if (!ctx->value_memo->work_limited) {
+        return 1;
+    }
+    if (ctx->value_memo->work_left == 0) {
+        ctx->value_memo->failed = 1;
+        return 0;
+    }
+    ctx->value_memo->work_left--;
+    return 1;
+}
+
 static void sel_has_mark_ancestors(th_node *node, th_node *root, int descent, const sel_complex *rel,
                                    const sel_ctx *ctx) {
     th_node *ancestor = node->parent;
@@ -3513,6 +3711,9 @@ static int sel_has_desc(th_node *node, const sel_complex *rel, const sel_compoun
     th_node *current = node;
     int current_descent = descent;
     for (;;) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         TH_WORK_STEP();
         th_node *child = sel_first_element_child(current);
         if (child != NULL) {
@@ -3560,6 +3761,7 @@ static int sel_has_desc(th_node *node, const sel_complex *rel, const sel_compoun
    deeper than rel->count levels below the anchor, so the walk for any other argument stops there. */
 static int sel_rel_levels_bounded(const sel_complex *rel, int first) {
     for (int index = first; index < rel->count; index++) {
+        TH_WORK_STEP();
         if (rel->compounds[index].combinator == ' ') {
             return 0;
         }
@@ -3573,6 +3775,9 @@ static int sel_has_levels(th_node *node, const sel_complex *rel, int subject, th
                           int levels) {
     for (th_node *current = sel_first_element_child(node); current != NULL;
          current = sel_next_element_sibling(current)) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         TH_WORK_STEP();
         if (sel_match_compound(current, &rel->compounds[subject], ctx) &&
             sel_match_from(current, rel, subject, anchor, ctx) == SEL_MATCHES) {
@@ -3593,6 +3798,9 @@ static int sel_has_subtree(th_node *node, const sel_complex *rel, int subject, t
     }
     th_node *current = sel_first_element_child(node);
     while (current != NULL) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         TH_WORK_STEP();
         if (sel_match_compound(current, &rel->compounds[subject], ctx) &&
             sel_match_from(current, rel, subject, anchor, ctx) == SEL_MATCHES) {
@@ -3638,7 +3846,8 @@ static int sel_compound_nests(const sel_compound *compound) {
    sibling a bounded number of times. */
 static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const sel_ctx *ctx) {
     const char lead = rel->compounds[0].combinator;
-    const sel_complex rest = {rel->compounds + 1, rel->count - 1, 0, 0, 0};
+    const sel_complex rest = {rel->compounds + 1, rel->count - 1,
+                              rel->walks & (SEL_ALT_REL_SCOPE | SEL_ALT_REL_BOUNDED), 0, 0};
     /* rest lives in this frame, so it must not key the :has() memo; the sibling memo keys a
        relative selector by its first compound instead, which outlives the frame. Without
        :scope in rel, nothing below depends on the scope, so the sibling memo carries over. */
@@ -3649,12 +3858,15 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
     const uint16_t target_atom = sel_compound_known_type_atom(&rel->compounds[0], ctx->tree);
     /* a sibling left unmemoized repeats the walk of rest or of a nested list, and each link multiplies that walk,
        so a test with more to verify memoizes from its second sibling, and a nested list from its first */
-    const int min_run = sel_compound_nests(&rel->compounds[0]) ? 0 : rel->count > 1 ? 1 : SEL_SIBLING_MEMO_MIN_RUN;
+    const int min_run = rel->count > 1 || sel_compound_nests(&rel->compounds[0]) ? 0 : SEL_SIBLING_MEMO_MIN_RUN;
     th_node *memo_from = NULL;
     int found = 0;
     int walked = 0;
     th_node *sibling = sel_next_element_sibling(anchor);
     for (; sibling != NULL; sibling = sel_next_element_sibling(sibling), walked++) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         TH_WORK_STEP();
         if (memo != NULL && walked >= min_run) {
             if (walked == min_run) {
@@ -3693,11 +3905,14 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
     scoped.scope = anchor;
     scoped.sibling_memo = NULL;
     for (int index = 0; index < count; index++) {
+        if (!sel_query_work(ctx)) {
+            return 0;
+        }
         const sel_complex *rel = &alts[index];
         int subject = rel->count - 1;
         char lead_combinator = rel->compounds[0].combinator;
         if (rel->count == 1 && (lead_combinator == '>' || lead_combinator == '+' || lead_combinator == '~')) {
-            if (lead_combinator == '~' && ctx->sibling_memo != NULL && !sel_rel_uses_scope(rel)) {
+            if (lead_combinator == '~' && ctx->sibling_memo != NULL && !(rel->walks & SEL_ALT_REL_SCOPE)) {
                 if (sel_has_later_sibling(anchor, rel, ctx)) {
                     return 1;
                 }
@@ -3710,6 +3925,9 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
             }
             const uint16_t target_atom = sel_compound_known_type_atom(&rel->compounds[0], ctx->tree);
             for (; candidate != NULL; candidate = sel_next_element_sibling(candidate)) {
+                if (!sel_query_work(ctx)) {
+                    return 0;
+                }
                 TH_WORK_STEP();
                 if (target_atom != TH_TAG_UNKNOWN ? candidate->atom == target_atom
                                                   : sel_match_compound(candidate, &rel->compounds[0], &scoped)) {
@@ -3722,7 +3940,7 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
             continue;
         }
         /* Reuse anchor-independent subtree results for descendant compounds without :scope. */
-        if (scoped.has_memo != NULL && rel->count == 1 && !sel_rel_uses_scope(rel)) {
+        if (scoped.has_memo != NULL && rel->count == 1 && !(rel->walks & SEL_ALT_REL_SCOPE)) {
             if (sel_has_desc(anchor, rel, &rel->compounds[0], &scoped, 0)) {
                 return 1;
             }
@@ -3735,7 +3953,7 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
            combinator after it (:has(:scope + x) equals :has(+ x)) (issue #431) */
         const int pinned = rel->count > 1 && sel_compound_has_scope(&rel->compounds[0]);
         const char lead = rel->compounds[pinned].combinator;
-        const int levels = rel->count > 1 && sel_rel_levels_bounded(rel, pinned) ? rel->count : 0;
+        const int levels = rel->count > 1 && (rel->walks & SEL_ALT_REL_BOUNDED) ? rel->count : 0;
         if (lead != '+' && lead != '~') {
             if (sel_has_subtree(anchor, rel, subject, anchor, &scoped, levels)) {
                 return 1;
@@ -3744,13 +3962,16 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
         }
         /* a single test has no memo, and without one testing each later sibling y on its own
            would re-walk y's siblings for every y */
-        if ((lead == '+' || ctx->sibling_memo != NULL) && !sel_rel_uses_scope(rel)) {
+        if ((lead == '+' || ctx->sibling_memo != NULL) && !(rel->walks & SEL_ALT_REL_SCOPE)) {
             if (sel_has_later_sibling(anchor, rel, ctx)) {
                 return 1;
             }
             continue;
         }
         for (th_node *sibling = anchor->next_sibling; sibling != NULL; sibling = sibling->next_sibling) {
+            if (!sel_query_work(ctx)) {
+                return 0;
+            }
             TH_WORK_STEP();
             if (sibling->type != TH_NODE_ELEMENT) {
                 continue;
@@ -4003,12 +4224,8 @@ static sel_deep_run *sel_deep_run_find(const sel_deep_memo *table, const void *k
 }
 
 /* The record of key over the children of parent, added when missing with nothing known yet, or NULL when the table
-   could not keep it. rising picks the bounds of a backward walk. */
-static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, const th_node *parent, int rising) {
-    sel_deep_run *run = sel_deep_run_find(table, key, parent);
-    if (run != NULL) {
-        return run;
-    }
+   could not keep it. */
+static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, const th_node *parent) {
     if ((table->runs == NULL || (table->runs_count + 1) * 4 > (table->runs_mask + 1) * 3) &&
         !sel_deep_run_grow(table)) {
         return NULL;
@@ -4017,8 +4234,8 @@ static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, cons
     while (table->runs[index].key != NULL) {
         index = (index + 1) & table->runs_mask;
     }
-    run = &table->runs[index];
-    *run = (sel_deep_run){key, parent, rising ? 0 : SEL_DEEP_RUN_END, rising ? SEL_DEEP_RUN_END : 0};
+    sel_deep_run *run = &table->runs[index];
+    *run = (sel_deep_run){key, parent, 0, SEL_DEEP_RUN_END};
     table->runs_count++;
     return run;
 }
@@ -4039,6 +4256,8 @@ static sel_deep_kept *sel_deep_kept_of(sel_deep_memo *memo) {
         if (memo->kept != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             memo->kept->lists.limit = memo->limit;
             memo->kept->scoped.limit = memo->limit;
+            memo->kept->lists.budget = memo;
+            memo->kept->scoped.budget = memo;
             memo->kept->subject_scope = memo->subject_scope;
         }
     }
@@ -4240,6 +4459,12 @@ static int sel_deep_count(th_node *node, int direction, const sel_simple *simple
         if (sibling->type != TH_NODE_ELEMENT) {
             continue;
         }
+        if (!sel_deep_reserve(memo, 3 * sizeof(th_node_map_entry))) {
+            memo->over = 1;
+            memo->failed = 1;
+            kept->subject_scope = subject_scope;
+            return 0;
+        }
         if (th_node_map_insert(&counts->map, sibling, index) < 0) {     /* GCOVR_EXCL_BR_LINE */
             index = sel_nth_of_index(node, direction < 0, simple, ctx); /* GCOVR_EXCL_LINE */
             break;                                                      /* GCOVR_EXCL_LINE */
@@ -4397,15 +4622,14 @@ static int sel_deep_position(const th_node *node, const sel_ctx *ctx, sel_deep_m
 /* The record a walk of key over the children of parent stops on once it has passed *from siblings: an existing one,
    or a new one past the table's threshold (SEL_DEEP_RUN_MIN, raised past limit). NULL while the walk has to go on to
    that threshold (raising *from) or when the table cannot keep one. */
-static sel_deep_run *sel_deep_run_take(sel_deep_memo *table, const void *key, const th_node *parent, int rising,
-                                       int *from) {
+static sel_deep_run *sel_deep_run_take(sel_deep_memo *table, const void *key, const th_node *parent, int *from) {
     if (table == NULL) { /* GCOVR_EXCL_BR_LINE: NULL only on allocation failure */
         return NULL;     /* GCOVR_EXCL_LINE: allocation failure */
     }
     sel_deep_run *run = sel_deep_run_find(table, key, parent);
     const int keep_from = SEL_DEEP_RUN_MIN << table->runs_doubled;
     if (run != NULL || *from >= keep_from) {
-        return run != NULL ? run : sel_deep_run_of(table, key, parent, rising);
+        return run != NULL ? run : sel_deep_run_of(table, key, parent);
     }
     *from = keep_from;
     return NULL;
@@ -4436,7 +4660,7 @@ static enum sel_status sel_deep_siblings(th_node *node, const sel_complex *compl
         TH_WORK_STEP();
         if (walked == from) {
             const sel_deep_run *run = sel_deep_run_take(sel_deep_sibling_table(complex, index, anchor, ctx, memo),
-                                                        target, node->parent, 1, &from);
+                                                        target, node->parent, &from);
             position = run != NULL ? sel_deep_position(prev, ctx, memo) : 0;
             if (position != 0) {
                 subject = position + walked + 1;
@@ -4605,7 +4829,7 @@ int sel_deep_matches_alt(th_node *node, const sel_complex *complex, const sel_ct
 }
 
 static int sel_deep_alts(th_node *node, const sel_complex *alts, int count, const sel_ctx *ctx, sel_deep_memo *memo) {
-    for (int index = 0; index < count; index++) {
+    for (int index = 0; index < count && !memo->over; index++) {
         if (sel_deep_matches_alt(node, &alts[index], ctx, memo)) {
             return 1;
         }
@@ -4699,39 +4923,29 @@ static int sel_deep_has_desc(th_node *node, const sel_complex *rel, int index, c
    sibling depends only on that sibling, so past the first SEL_SIBLING_MEMO_MIN_RUN siblings the walk keeps a record
    of the run (sel_deep_run), stops where it decides and moves a bound past the siblings it passed: the anchors of a
    long sibling run pass each sibling a bounded number of times. */
-static int sel_deep_has_from(th_node *first, const th_node *parent, const sel_complex *rel, int index,
-                             const sel_ctx *ctx, sel_deep_memo *memo) {
+static int sel_deep_has_from(th_node *first, const sel_complex *rel, int index, const sel_ctx *ctx,
+                             sel_deep_memo *memo) {
     const void *key = sel_deep_has_key(rel, index);
-    int from = SEL_SIBLING_MEMO_MIN_RUN;
-    int position = 0; /* the sibling's, once the walk keeps a record */
-    int start = 0;
-    int above = SEL_DEEP_RUN_END; /* no sibling passes from this position on */
     int found = 0;
-    int walked = 0;
-    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling), walked++, position++) {
+    th_node *last = NULL;
+    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling)) {
         TH_WORK_STEP();
-        if (walked == from) {
-            const sel_deep_run *run = sel_deep_run_take(memo, key, parent, 0, &from);
-            position = run != NULL ? sel_deep_position(sibling, ctx, memo) : 0;
-            if (position != 0) {
-                start = position - walked;
-                above = run->no;
-                if (position <= run->yes) {
-                    return 1;
-                }
-            }
+        last = sibling;
+        if (sel_deep_get(memo, key, sibling, &found)) {
+            break;
         }
-        if (position >= above || (found = sel_deep_has_step(sibling, rel, index, ctx, memo)) != 0) {
+        if ((found = sel_deep_has_step(sibling, rel, index, ctx, memo)) != 0) {
             break;
         }
     }
-    /* a failed memo (-1) is not asked again: sel_deep_has_anchor walks directly from then on. The walk went on past
-       the record's yes, and no walk under the same key runs inside it, so a found position raises yes. */
-    sel_deep_run *run = start != 0 ? sel_deep_run_of(memo, key, parent, 0) : NULL;
-    if (run != NULL && found) {
-        run->yes = position;
-    } else if (run != NULL) {
-        run->no = start < run->no ? start : run->no;
+    if (found < 0) {  /* GCOVR_EXCL_BR_LINE: requires the 256 MiB memo limit or allocation failure */
+        return found; /* GCOVR_EXCL_LINE: resource-limit path */
+    }
+    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling)) {
+        sel_deep_put(memo, key, sibling, found);
+        if (sibling == last) {
+            break;
+        }
     }
     return found;
 }
@@ -4744,7 +4958,7 @@ static int sel_deep_has_later(th_node *node, const sel_complex *rel, int index, 
                               sel_deep_memo *memo) {
     th_node *sibling = sel_next_element_sibling(node);
     if (rel->scope_reach == 0 || sibling == NULL || (rel->sweep_at != 0 && index >= rel->sweep_at)) {
-        return sel_deep_has_from(sibling, node->parent, rel, index, ctx, memo);
+        return sel_deep_has_from(sibling, rel, index, ctx, memo);
     }
     const int anchor_at = sel_deep_position(ctx->scope, ctx, memo);
     int at = sel_deep_position(sibling, ctx, memo);
@@ -4772,7 +4986,7 @@ static int sel_deep_has_later(th_node *node, const sel_complex *rel, int index, 
         }
     }
     if (!known && found == 0 && sibling != NULL) {
-        found = sel_deep_has_from(sibling, node->parent, rel, index, ctx, memo);
+        found = sel_deep_has_from(sibling, rel, index, ctx, memo);
     }
     for (th_node *passed = first; passed != sibling; passed = sel_next_element_sibling(passed)) {
         sel_deep_put(sel_deep_scoped(kept, ctx->scope), key, passed, found);
@@ -5455,6 +5669,9 @@ static void sel_sweep_count(sel_sweep *sweep, unsigned need, unsigned deny, int 
 
 /* Whether the predicate q holds with the anchor at position. */
 static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int position) {
+    if (q->block > sweep->n - position) {
+        return 0;
+    }
     const sel_compound *compounds = q->complex->compounds;
     if (q->scope >= 0) {
         th_node *node = sweep->nodes[position];
@@ -5470,7 +5687,6 @@ static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int positio
         }
     }
     for (int at = 1; at <= q->block; at++) {
-        /* the spans that name q leave room for its block before the sibling they were read at */
         if (!sel_deep_compound(sweep->nodes[position + at], &compounds[q->scope + at], sweep->ctx, sweep->memo)) {
             return 0;
         }
@@ -5489,6 +5705,7 @@ static void sel_sweep_free(sel_sweep *sweep) {
     PyMem_Free(sweep->marks);
     PyMem_Free(sweep->pool);
     PyMem_Free(sweep->nodes);
+    PyMem_Free(sweep);
 }
 
 /* Reads rel (sel_complex.sweep_at) at every element sibling of parent, and keeps its answer for every one of them as
@@ -5596,9 +5813,14 @@ static int sel_deep_has_sweep(th_node *anchor, const sel_complex *rel, const sel
     if (later < SEL_SIBLING_MEMO_MIN_RUN || sel_deep_get(memo, &rel->scope_reach, anchor->parent, &found)) {
         return -1;
     }
-    sel_sweep sweep = {.ctx = ctx, .memo = memo};
-    found = sel_sweep_run(&sweep, anchor, rel, key);
-    sel_sweep_free(&sweep);
+    sel_sweep *sweep = PyMem_Calloc(1, sizeof(*sweep));
+    if (sweep == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    sweep->ctx = ctx;
+    sweep->memo = memo;
+    found = sel_sweep_run(sweep, anchor, rel, key);
+    sel_sweep_free(sweep);
     if (found < 0) {
         sel_deep_put(memo, &rel->scope_reach, anchor->parent, 1);
     }
@@ -5770,7 +5992,8 @@ TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *
 static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled *compiled, th_node *scope,
                                                sel_memo *value_memo) {
     sel_memo legend_memo = {0};
-    sel_sibling_memo siblings = {0};
+    sel_sibling_memo siblings = {
+        .table = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1}};
     sel_ctx ctx = {compiled->tree,
                    scope,
                    compiled->quirks,
@@ -5784,15 +6007,23 @@ static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled
     const int matched = sel_matches_alts(node, compiled->alts, compiled->count, &ctx);
     sel_memo_free(&legend_memo);
     sel_memo_free(&siblings.table);
+    if (siblings.table.failed) { /* GCOVR_EXCL_BR_LINE: requires over 1.5 million sibling entries */
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance"); /* GCOVR_EXCL_LINE */
+        return -1;                                                                  /* GCOVR_EXCL_LINE */
+    }
     return matched;
 }
 
 /* A single test still gets a table: a :has() walk or the shared values of re-created formatting elements read one
    value many times even then. Out of line, so a caller's loop keeps selector_matches inlined. */
 static TH_NOINLINE int selector_matches_once(th_node *node, const sel_compiled *compiled, th_node *scope) {
-    sel_memo own = {0};
+    sel_memo own = {.limit = QUERY_MEMO_LIMIT, .work_left = QUERY_WORK_ALLOWANCE(compiled->tree), .work_limited = 1};
     const int matched = selector_matches(node, compiled, scope, &own);
     sel_memo_free(&own);
+    if (own.failed) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        return -1;
+    }
     return matched;
 }
 
@@ -5812,7 +6043,10 @@ int selector_matches(th_node *node, const sel_compiled *compiled, th_node *scope
 TH_NOINLINE int selector_matches_deep(th_node *node, sel_compiled *compiled, th_node *scope) {
     sel_deep_query deep;
     const int matched = selector_matches(node, sel_deep_wrap(compiled, &deep), scope, NULL);
-    sel_deep_leave(&deep);
+    if (sel_deep_leave(&deep)) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        return -1;
+    }
     return matched;
 }
 

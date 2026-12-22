@@ -14,6 +14,9 @@
 #include "core/node_map.h"
 #include "dom/tree.h"
 
+#define QUERY_MEMO_LIMIT ((size_t)1 << 21)
+#define QUERY_WORK_ALLOWANCE(tree) (((size_t)1 << 23) + (size_t)th_tree_node_count(tree) * 64)
+
 enum sel_attr_op { OP_EXISTS, OP_EQ, OP_INCLUDE, OP_DASH, OP_PREFIX, OP_SUFFIX, OP_SUBSTR };
 
 /* The functional pseudo-classes hold a nested selector list built from sel_complex,
@@ -116,6 +119,8 @@ typedef struct {
    compound's own test it holds by the distance from the scope element alone, an exact one with only +, at least its
    compound count less one with a ~ */
 #define SEL_ALT_SCOPE_OFFSET 16
+#define SEL_ALT_REL_SCOPE 32
+#define SEL_ALT_REL_BOUNDED 64
 
 /* sel_complex.scope_reach of a :has() argument whose :scope tells apart elements at any distance from the anchor */
 #define SEL_SCOPE_REACH_ANY INT_MAX
@@ -147,8 +152,7 @@ typedef struct {
     /* 1 when a match walks ancestors, as far as the tree nests: a descendant combinator, :lang() or :dir() somewhere;
        2 when a match walks ancestors from each ancestor such a walk passes, a square of how far the tree nests */
     int climbs;
-    /* the most compounds a match recurses through: one complex selector's compounds plus the longest chain of a
-       functional pseudo-class list nested in them (sel_alts_chain) */
+    /* Maximum stack estimate in KiB, including nested pseudo-classes (sel_alts_chain). */
     Py_ssize_t chain;
 } sel_compiled;
 
@@ -158,9 +162,9 @@ typedef struct {
 
 /* One memoized bit: key names the question (a :has() argument, or the compound a general
    sibling combinator looks for) and node is the element it was answered for, or for a class
-   or attribute test on a long value, the value buffer. seq, the element's seq or
-   th_node_values_seq for a value, picks the home slot and lets the table rehash without
-   reading node. key == NULL marks an empty slot. */
+   or attribute test on a long value, the value buffer. seq, the element's seq or for a value
+   th_node_values_seq mixed with the buffer address, picks the home slot and lets the table
+   rehash without reading node. key == NULL marks an empty slot. */
 typedef struct {
     const void *key;
     const void *node;
@@ -200,6 +204,8 @@ typedef struct {
     size_t count;
     int failed;   /* growth failed or hit limit: fall back to the direct walk */
     size_t limit; /* the largest capacity the table may grow to; 0 for no bound */
+    size_t work_left;
+    int work_limited;
 } sel_memo;
 
 typedef struct {
@@ -209,11 +215,27 @@ typedef struct {
     sel_sibling_record last_walks[SEL_SIBLING_RECORDS];
 } sel_sibling_memo;
 
+/* The cascade's count of one 'of S' clause: map takes each element sibling it counted to its 1-based order in the
+   counting direction, and counts holds at that order twice the number of earlier siblings that match S without
+   :scope, plus one when the sibling itself does. */
 typedef struct {
+    th_node_map map;
+    uint32_t *counts;
+} sel_nth_counts;
+
+typedef struct sel_nth_memo {
     th_node *node;
     th_node *scope;
     const sel_simple *simple;
     int index;
+    sel_nth_counts *positions;
+    struct sel_nth_memo *slots;
+    size_t capacity;
+    size_t count;
+    size_t position_count;
+    uint64_t work_limit;
+    uint64_t work_spent;
+    int over;
 } sel_nth_memo;
 
 typedef struct {
@@ -267,8 +289,9 @@ typedef struct {
     int depth;              /* nesting level of the functional-pseudo lists being parsed */
     Py_ssize_t err_pos;     /* the position the failing token starts at, for the error message */
     const char *err_reason; /* a human-readable reason for the failure */
-    Py_ssize_t compounds;   /* every compound parsed, nested lists included: no chain is longer than this */
+    Py_ssize_t compounds;   /* every compound parsed, nested lists included */
     int scoped;             /* a :scope was parsed, nested lists included */
+    int max_depth;
 } sel_parser;
 
 /* The deepest functional-pseudo nesting (:is()/:where()/:has()/:not(), and the 'of S'
@@ -356,13 +379,14 @@ typedef struct {
 
 typedef struct sel_deep_kept sel_deep_kept;
 
-typedef struct {
+typedef struct sel_deep_memo {
     sel_deep_key *keys; /* open addressing by key, NULL until the first store */
     size_t mask;        /* capacity - 1 */
     size_t count;       /* keys stored */
     sel_deep_key *last; /* the slot of the key looked up last, valid until the table grows */
     size_t bytes;       /* bytes of pages and page directories allocated */
     size_t limit;       /* the most bytes of pages and directories a caller sets */
+    struct sel_deep_memo *budget;
     int failed;         /* past the limit or out of memory: the matcher walks directly */
     int subject_scope;  /* the driver binds :scope to the element it tests, copied into kept when it is allocated */
     sel_deep_run *runs; /* open addressing by key and parent, NULL until a walk keeps a record */
@@ -435,11 +459,15 @@ static inline sel_compiled *sel_deep_enter(sel_compiled *compiled, sel_deep_quer
     return compiled->climbs != 0 && sel_climbs_deep(compiled) ? sel_deep_wrap(compiled, deep) : compiled;
 }
 
-static inline void sel_deep_leave(sel_deep_query *deep) {
+static inline int sel_deep_leave(sel_deep_query *deep) {
     if (deep->compiled.alts != NULL) {
+        const int over = deep->memo.over;
         sel_deep_memo_free(&deep->memo);
+        return over;
     }
+    return 0;
 }
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len);
 void sel_free_alts(sel_complex *alts, int count);
 int sel_parse_alts(sel_parser *parser, sel_complex **out_alts, int *out_count, int nested, int relative, int forgiving);
 
