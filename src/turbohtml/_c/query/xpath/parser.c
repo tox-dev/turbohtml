@@ -983,7 +983,6 @@ void xp_free(xp_program *prog) {
 static void bindings_free(xp_namespaces *bound) {
     for (Py_ssize_t index = 0; index < bound->len; index++) {
         PyMem_Free((void *)bound->items[index].prefix);
-        PyMem_Free((void *)bound->items[index].uri);
     }
     PyMem_Free((void *)bound->items);
     bound->items = NULL;
@@ -993,16 +992,12 @@ static void bindings_free(xp_namespaces *bound) {
 static int copy_binding(xp_namespace *out, const Py_UCS4 *prefix, Py_ssize_t prefix_len, const Py_UCS4 *uri,
                         Py_ssize_t uri_len) {
     Py_UCS4 *prefix_copy = PyMem_Malloc((size_t)(prefix_len + 1) * sizeof(Py_UCS4));
-    Py_UCS4 *uri_copy = PyMem_Malloc((size_t)(uri_len + 1) * sizeof(Py_UCS4));
-    if (prefix_copy == NULL || uri_copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyMem_Free(prefix_copy);                   /* GCOVR_EXCL_LINE */
-        PyMem_Free(uri_copy);                      /* GCOVR_EXCL_LINE */
-        PyErr_NoMemory();                          /* GCOVR_EXCL_LINE */
-        return -1;                                 /* GCOVR_EXCL_LINE */
+    if (prefix_copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();      /* GCOVR_EXCL_LINE */
+        return -1;             /* GCOVR_EXCL_LINE */
     }
     memcpy(prefix_copy, prefix, (size_t)prefix_len * sizeof(Py_UCS4));
-    memcpy(uri_copy, uri, (size_t)uri_len * sizeof(Py_UCS4));
-    *out = (xp_namespace){prefix_copy, prefix_len, uri_copy, uri_len};
+    *out = (xp_namespace){prefix_copy, prefix_len, uri, uri_len};
     return 0;
 }
 
