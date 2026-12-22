@@ -6273,7 +6273,7 @@ static int item_as_string(xp_ctx *ctx, xp_item item, xp_result *out, int *borrow
     return 0;
 }
 
-static double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
+double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
     if (attribute->value == NULL || attribute->value_len < 128) {
         return parse_number(attribute->value, attribute->value == NULL ? 0 : attribute->value_len);
     }
@@ -7132,7 +7132,13 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
     if (namespaces == NULL && prog->bound.len > 0) {
         namespaces = &prog->bound;
     }
-    xp_caches *caches = shared_caches == NULL ? NULL : *shared_caches;
+    xp_caches *caches = NULL;
+    if (shared_caches != NULL) {
+        /* an evaluation nested in this one, such as a key() build, takes caches of its own: sharing these, it would
+           clear the allowances this one still holds, and this one would overwrite the caches it leaves */
+        caches = *shared_caches;
+        *shared_caches = NULL;
+    }
 #ifdef XP_OPERATION_LIMIT
     size_t operations = 0;
 #endif
@@ -7147,6 +7153,11 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
     };
     int rc = eval_guarded(prog, prog->root, &ctx, out, exists);
     if (shared_caches != NULL) {
+        if (caches == NULL) {
+            caches = *shared_caches;
+        } else if (*shared_caches != NULL) {
+            xp_caches_free(*shared_caches);
+        }
         *shared_caches = caches;
         if (caches != NULL) {
             xp_caches_clear_transient(caches);

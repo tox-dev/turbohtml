@@ -3754,7 +3754,10 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     md_converting *saved = PyMem_Malloc(sizeof(md_converting));
     md_frame *frame = NULL;
     if (saved != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        frame = md_push(ctx, node, MD_WALK_BLOCK, MD_LEAVE_CONVERT);
+        /* link text, a heading and a cell hold no block, so there the content flattens as it does unconverted: a
+           code block laid out here would put its fence mid-line, where it opens nothing and leaves the code raw */
+        int flat = ctx->inline_only || ctx->in_heading || ctx->in_cell;
+        frame = md_push(ctx, node, flat ? MD_WALK_INLINE : MD_WALK_BLOCK, MD_LEAVE_CONVERT);
     }
     if (frame == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(saved); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -3820,7 +3823,6 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->list_depth = 0;
     ctx->g_bold = 0;
     ctx->g_italic = 0;
-    ctx->inline_only = 0;
     ctx->deep_block_span = 0; /* it counts the markers above marker_base, and a run closing in here must not clear it */
     ctx->list_end = 0;
     ctx->list_end_prefix = 0;
@@ -3907,6 +3909,157 @@ static void md_emit_converted(md_ctx *ctx, th_node *node, PyObject *text, int bl
     if (inline_edges && !blank && md_edge_space(ctx, node, 0)) {
         ctx->space_pending = 1;
     }
+}
+
+/* The tag names that open an HTML block a blank line ends (CommonMark 4.6 start condition 6, with GFM's `source`). */
+static const char *const MD_HTML_BLOCK_NAMES[] = {
+    "address",  "article",    "aside",  "base",    "basefont", "blockquote", "body",     "caption",  "center",
+    "col",      "colgroup",   "dd",     "details", "dialog",   "dir",        "div",      "dl",       "dt",
+    "fieldset", "figcaption", "figure", "footer",  "form",     "frame",      "frameset", "h1",       "h2",
+    "h3",       "h4",         "h5",     "h6",      "head",     "header",     "hr",       "html",     "iframe",
+    "legend",   "li",         "link",   "main",    "menu",     "menuitem",   "nav",      "noframes", "ol",
+    "optgroup", "option",     "p",      "param",   "search",   "section",    "source",   "summary",  "table",
+    "tbody",    "td",         "tfoot",  "th",      "thead",    "title",      "tr",       "track",    "ul"};
+
+/* The raw text names of start condition 1, whose block runs to the line holding any of their end tags. */
+static const char *const MD_HTML_RAW_NAMES[] = {"pre", "script", "style", "textarea"};
+static const char *const MD_HTML_RAW_ENDS[] = {"</pre>", "</script>", "</style>", "</textarea>"};
+
+/* What ends the blocks of start conditions 2 to 5, indexed by the condition. */
+static const char *const MD_HTML_BLOCK_ENDS[] = {"", "", "-->", "?>", ">", "]]>"};
+
+static int md_iprefix(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, const char *key) {
+    Py_ssize_t len = (Py_ssize_t)strlen(key);
+    return end - at >= len && md_ucs4_ieq(&data[at], len, key);
+}
+
+/* The CommonMark 4.6 start condition (1 to 7) the text from start to end opens an HTML block with, or 0; *after is
+   set past the opener, where the end condition of conditions 1 to 5 is looked for. Condition 7 is read as
+   md_line_opens_html reads a lone tag, and taken even where it could not interrupt a paragraph. */
+static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end, Py_ssize_t *after) {
+    if (end - start < 2 || data[start] != '<') {
+        return 0;
+    }
+    *after = start + 2;
+    if (md_iprefix(data, start, end, "<![cdata[")) {
+        return 5;
+    }
+    if (md_iprefix(data, start, end, "<!--")) {
+        return 2;
+    }
+    if (data[start + 1] == '?') {
+        return 3;
+    }
+    if (data[start + 1] == '!') {
+        return start + 2 < end && is_ascii_alpha(data[start + 2]) ? 4 : 0;
+    }
+    Py_ssize_t name = start + 1 + (data[start + 1] == '/');
+    Py_ssize_t scan = name;
+    while (scan < end && (is_ascii_alpha(data[scan]) || is_ascii_digit(data[scan]))) {
+        scan++;
+    }
+    if (scan == name || !is_ascii_alpha(data[name])) {
+        return 0;
+    }
+    *after = scan;
+    int delimited = scan == end || data[scan] == ' ' || data[scan] == '\t' || data[scan] == '>';
+    for (size_t index = 0;
+         name == start + 1 && delimited && index < sizeof(MD_HTML_RAW_NAMES) / sizeof(MD_HTML_RAW_NAMES[0]); index++) {
+        if (md_ucs4_ieq(&data[name], scan - name, MD_HTML_RAW_NAMES[index])) {
+            return 1;
+        }
+    }
+    if (delimited || md_iprefix(data, scan, end, "/>")) {
+        for (size_t index = 0; index < sizeof(MD_HTML_BLOCK_NAMES) / sizeof(MD_HTML_BLOCK_NAMES[0]); index++) {
+            if (md_ucs4_ieq(&data[name], scan - name, MD_HTML_BLOCK_NAMES[index])) {
+                return 6;
+            }
+        }
+    }
+    if (data[end - 1] != '>') {
+        return 0;
+    }
+    int quoted = 0;
+    for (; scan < end - 1; scan++) {
+        if (data[scan] == '"') {
+            quoted = !quoted;
+        } else if (data[scan] == '>' && !quoted) {
+            return 0; /* the tag ends before the line does, so it is not alone on it */
+        }
+    }
+    return 7;
+}
+
+static int md_html_block_ends(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, int kind) {
+    for (; at < end; at++) {
+        if (kind > 1) {
+            if (md_iprefix(data, at, end, MD_HTML_BLOCK_ENDS[kind])) {
+                return 1;
+            }
+            continue;
+        }
+        for (size_t index = 0; index < sizeof(MD_HTML_RAW_ENDS) / sizeof(MD_HTML_RAW_ENDS[0]); index++) {
+            if (md_iprefix(data, at, end, MD_HTML_RAW_ENDS[index])) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Whether the last line of the output sits in an HTML block (CommonMark 4.6) that a line the converter's result wrote
+   opens. The result is spliced in verbatim and may hold such a block, of any start condition; the escaped text written
+   after it on that line would be copied out raw with the block. A line the result continues opens a block only by its
+   head, which content written before (from) settled: prose never leads with a tag, and a converter that left a block
+   open there ended its line. A line past that one starts with the prefix, and a blank line holds that prefix alone. */
+static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued) {
+    static const char lead[] = " >-*+.)0123456789";
+    const Py_UCS4 *data = ctx->out.data;
+    Py_ssize_t start = from;
+    if (continued) {
+        while (start < ctx->out.len && data[start] != '\n') {
+            start++;
+        }
+        start++;
+    } else {
+        while (start > 0 && data[start - 1] != '\n') {
+            start--;
+        }
+    }
+    int kind = 0;
+    int open = 0;
+    while (start <= ctx->out.len) {
+        Py_ssize_t stop = start > from ? start : from; /* the line holds no newline before from */
+        while (stop < ctx->out.len && data[stop] != '\n') {
+            stop++;
+        }
+        Py_ssize_t end = stop;
+        while (end > start && is_space(data[end - 1])) {
+            end--;
+        }
+        /* a blank line holds the prefix with its trailing spaces trimmed; the last line takes the text written next */
+        Py_ssize_t shared = end - start < ctx->prefix.len ? end - start : ctx->prefix.len;
+        Py_ssize_t head = start;
+        if (memcmp(&data[start], ctx->prefix.data, (size_t)shared * sizeof(Py_UCS4)) == 0) {
+            head += shared;
+        }
+        if (kind >= 6 && head >= end && stop < ctx->out.len) {
+            kind = 0;
+        } else if (kind == 0) {
+            while (head < end && data[head] < 0x80 && memchr(lead, (int)data[head], sizeof(lead) - 1) != NULL) {
+                head++;
+            }
+            kind = md_html_block_start(data, head, end, &head);
+            /* the text written next joins the last line, so a tag there is not alone on it */
+            kind = kind == 7 && stop == ctx->out.len ? 0 : kind;
+        }
+        open = kind != 0;
+        if (kind > 0 && kind < 6 && md_html_block_ends(data, head > from ? head : from, end, kind)) {
+            kind = 0;
+        }
+        start = stop + 1;
+    }
+    return open;
 }
 
 /* Hand the rendered children to the converter and splice in what it returns. The
@@ -4012,6 +4165,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     if (ctx->line_has_content && block_start) {
         ctx->block_ended = 1;
     }
+    Py_ssize_t spliced = ctx->out.len;
+    int continued = ctx->line_has_content;
     md_emit_converted(ctx, node, result, blank);
     if (PyUnicode_GET_LENGTH(result) > 0) {
         /* a converter that hands its content back leaves a table that ended it at the end of the output; text
@@ -4021,7 +4176,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->table_end = ctx->out.len;
             ctx->table_prefix = ctx->prefix.len;
         }
-        if (raw_ended && PyUnicode_FindChar(result, '<', 0, PyUnicode_GET_LENGTH(result), 1) >= 0) {
+        if (PyUnicode_FindChar(result, '<', 0, PyUnicode_GET_LENGTH(result), 1) >= 0 &&
+            (raw_ended || md_html_block_open(ctx, spliced, continued))) {
             ctx->interrupt_blank = 1;
         }
         if (list_marker != 0) {
