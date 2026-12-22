@@ -1269,6 +1269,7 @@ static void fold_if_return_chain(F *folder, int32_t first) {
    declaration, which a block around it would scope to the block instead (a function also stops hoisting to the
    body). A var hoists out of any block. */
 static int binds_in_body(const jm_program *prog, int32_t stmt) {
+    TH_WORK_STEP();
     const jm_node *node = &prog->nodes[stmt];
     switch (node->kind) {
     case JN_VAR:
