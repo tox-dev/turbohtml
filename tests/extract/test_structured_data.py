@@ -1628,8 +1628,9 @@ def test_microdata_resolves_a_shared_itemref_value_for_every_item(
 
 
 def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_steps: WorkSteps) -> None:
-    items: Final[list[MicrodataItem]] = parse(_long_itemref(5000)).microdata()
-    assert len(items) == 20001
+    document = parse(_long_itemref(5000))
+    items: Final[list[MicrodataItem]] = document.microdata()
+    assert len(items) == len(document.select("[itemscope]"))
     assert not any(item.properties for item in items)
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
@@ -1711,7 +1712,7 @@ def test_the_public_json_matches_the_shaping() -> None:
         pytest.param("", False, id="empty"),
     ],
 )
-def test_only_a_node_object_survives_json_ld(block: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_only_a_node_object_survives_json_ld(block: str, *, kept: bool) -> None:
     found = turbohtml.parse(f'<script type="application/ld+json">{block}</script>').json_ld()
     assert bool(found) is kept
 
