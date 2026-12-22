@@ -5745,6 +5745,10 @@ static void run_close(th_tree *tree) {
     }
     select_cache_finish(tree);
     select_cache_free(tree);
+    /* the depth-cap scans are indexed by node seq, so a cap hit late in a large page would keep an entry per node */
+    PyMem_Free(tree->cap_scans);
+    tree->cap_scans = NULL;
+    tree->cap_scan_capacity = 0;
 }
 
 /* Feed the input to the tokenizer (borrowing when there is no CR to normalize)
