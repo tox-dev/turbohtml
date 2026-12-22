@@ -10189,3 +10189,21 @@ def test_key_table_long_derived_values_have_allowance() -> None:
     source = parse_xml(f'<r shared="{"v" * 12000}">{items}</r>')
     with pytest.raises(ValueError, match="key values exceed the allowance"):
         sheet(source)
+
+
+def test_transform_number_pattern_predicate_uses_element_context() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//item/@*">'
+        '<xsl:number level="any" count="group[name() != name(current())]/item/@*"/>, '
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run('<group><item a="1" b="2" c="3" d="4" e="5"/></group>', body) == "1, 1, 1, 1, 1, "
+
+
+def test_transform_number_pattern_ignores_numbered_attribute_index() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//item/@id">'
+        '<xsl:number count="group[name() != name(current())]/item/@id"/>'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run('<list><group><item id="i1"/></group></list>', body) == "1"
