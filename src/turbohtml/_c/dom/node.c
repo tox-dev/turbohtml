@@ -651,6 +651,7 @@ static PyObject *serialize_iter_new(module_state *state, PyObject *handle, th_no
     self->indent = indent;
     self->mutation_version = ((HandleObject *)handle)->mutation_version;
     self->data_version = th_tree_data_version(((HandleObject *)handle)->tree);
+    self->attr_version = th_tree_attr_version(((HandleObject *)handle)->tree);
     return (PyObject *)self;
 }
 
@@ -691,6 +692,7 @@ static PyObject *serialize_iter_next(PyObject *self) {
     Py_BEGIN_CRITICAL_SECTION(iter->handle);
     changed = handle->mutation_version != iter->mutation_version ||
               th_tree_data_version(handle->tree) != iter->data_version ||
+              th_tree_attr_version(handle->tree) != iter->attr_version ||
               !cursor_reaches_root(iter->cursor.node, iter->root);
     if (!changed) {
         data = th_node_serialize_chunk(handle->tree, iter->root, &iter->opts, iter->indent, &iter->cursor, &out_len);
