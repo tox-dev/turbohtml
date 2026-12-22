@@ -704,6 +704,20 @@ def test_scoped_sibling_queries_match_each_element_on_mixed_runs(seed: int, sele
     assert list(Query(nodes).closest(selector)) == list(dict.fromkeys(node for node in expected if node is not None))
 
 
+def test_has_sibling_chains_keep_query_work_linear(work_steps: WorkSteps) -> None:
+    document = parse(f"<ul>{'<li>' * 600}")
+    work_steps.assert_linear(lambda links: partial(document.select, f"li:has({'~li' * links}~x)"), (150, 600))
+
+
+def test_has_sibling_chain_preserves_scope_results() -> None:
+    document = parse("<ul><li><li><li></ul>")
+    first = document.select("li")[0]
+    assert first.matches("li:has(~ li)")
+    assert first.matches("li:has(~ li ~ li)")
+    assert document.select("li:has(~ li:scope)") == []
+    assert len(document.select("li:has(~ li:scope ~ li)")) == 2
+
+
 def test_query_text_bounds_nested_subtree_copies() -> None:
     document = turbohtml.parse_xml(f"<root>{'<p>abc' * 8000}{'</p>' * 8000}</root>")
     with pytest.raises(ValueError, match="allowance"):
