@@ -15,6 +15,7 @@ typedef struct {
     ptrdiff_t delay_end;
     ptrdiff_t target_start;
     ptrdiff_t target_end;
+    uint32_t quote;
 } refresh_span;
 
 static inline ptrdiff_t refresh_skip_space(const uint32_t *value, ptrdiff_t pos, ptrdiff_t len) {
@@ -66,10 +67,11 @@ static inline int refresh_read(const uint32_t *value, ptrdiff_t len, refresh_spa
             start = refresh_skip_space(value, after + 1, len);
         }
     }
+    span->quote = 0;
     if (start < len && (value[start] == '"' || value[start] == '\'')) {
-        uint32_t quote = value[start++];
+        span->quote = value[start++];
         end = start;
-        while (end < len && value[end] != quote) {
+        while (end < len && value[end] != span->quote) {
             end++;
         }
     }

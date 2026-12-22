@@ -552,7 +552,7 @@ static int css_url_keeps_function(const css_char *text, Py_ssize_t start, Py_ssi
     }
     for (Py_ssize_t index = start; index < end; index++) {
         css_char character = text[index];
-        if (css_is_ws(character) || character == '(') {
+        if ((character > 0 && character <= ' ') || character == 0x7F || character == '(') {
             return 1;
         }
     }
@@ -1020,6 +1020,10 @@ typedef struct {
     unsigned repeatable : 1;
     /* a bang comment css_hoist_bangs wrote: rules merge across it, since a comment takes no part in the cascade */
     unsigned bang : 1;
+    unsigned selector_checked : 1;
+    unsigned selector_safe : 1;
+    unsigned body_checked : 1;
+    unsigned body_expensive : 1;
 } rule_item;
 
 typedef struct {
@@ -1253,6 +1257,7 @@ static void css_merge_rule_bodies(css_buf *pool, rule_item *prev, const rule_ite
     pool->len = scratch;
     prev->body_off = pool_run(pool, body.data, body.len);
     prev->body_len = body.len;
+    prev->body_checked = 0;
     css_token_vec_free(&tokens);
     css_free(decls.items);
     cbuf_free(&body);
@@ -1360,7 +1365,7 @@ static int css_merge_known_pseudo(const css_char *name, Py_ssize_t len, int elem
 }
 
 /* Ordinary selector lists are unforgiving, so merge only selectors this subset can validate. */
-static int css_selector_merge_safe(const css_buf *pool, const rule_item *rule) {
+static int css_check_selector(const css_buf *pool, const rule_item *rule) {
     const css_char *selector = pool->data + rule->sel_off;
     if ((rule->sel_len == 1 && css_is_name_start(selector[0])) ||
         (rule->sel_len == 2 && (selector[0] == '.' || selector[0] == '#') && css_is_name_start(selector[1]))) {
@@ -1489,6 +1494,30 @@ static int css_selector_merge_safe(const css_buf *pool, const rule_item *rule) {
         return 0;
     }
     return arm && !combinator;
+}
+
+static int css_selector_merge_safe(const css_buf *pool, rule_item *rule) {
+    if (!rule->selector_checked) {
+        TH_WORK_STEPS_ADD(rule->sel_len);
+        rule->selector_safe = (unsigned)css_check_selector(pool, rule);
+        rule->selector_checked = 1;
+    }
+    return rule->selector_safe;
+}
+
+static int css_nested_merge_expensive(const css_buf *pool, rule_item *rule) {
+    if (!rule->body_checked) {
+        /* Each nested block can trigger another backward search when the target is parsed again. */
+        Py_ssize_t cost = rule->body_len;
+        for (Py_ssize_t offset = 0; offset < rule->body_len; offset++) {
+            if (pool->data[rule->body_off + offset] == '{') {
+                cost += CSS_MAX_MERGE_REACH;
+            }
+        }
+        rule->body_expensive = cost > CSS_MAX_MERGED_RUN_LENGTH;
+        rule->body_checked = 1;
+    }
+    return rule->body_expensive;
 }
 
 typedef struct {
@@ -1663,6 +1692,7 @@ static Py_ssize_t css_merge_back(css_buf *pool, rule_vec *items, Py_ssize_t inde
     *rewritten = 0;
     const int nested_body = memchr(pool->data + it->body_off, '{', (size_t)it->body_len) != NULL;
     Py_ssize_t reach = 0;
+    Py_ssize_t remaining = CSS_MAX_MERGED_RUN_LENGTH;
     Py_ssize_t *link = &it->prev_live;
     for (Py_ssize_t back = *link; back >= 0; back = *link) {
         TH_WORK_STEP();
@@ -1680,9 +1710,12 @@ static Py_ssize_t css_merge_back(css_buf *pool, rule_vec *items, Py_ssize_t inde
         if (!target->is_rule) {
             break;
         }
+        remaining -= target->sel_len + target->body_len;
+        if (remaining < 0) {
+            break;
+        }
         if (rule_run_eq(pool, target->sel_off, target->sel_len, it->sel_off, it->sel_len)) {
-            if (target->body_len >= CSS_MAX_MERGED_RUN_LENGTH ||
-                target->body_len / CSS_MAX_MERGE_RATIO > it->body_len) {
+            if (target->body_len / CSS_MAX_MERGE_RATIO > it->body_len || css_nested_merge_expensive(pool, target)) {
                 break;
             }
             /* only plain declarations merge to themselves: a nested block or a block-less at-rule is kept twice */
@@ -1701,9 +1734,6 @@ static Py_ssize_t css_merge_back(css_buf *pool, rule_vec *items, Py_ssize_t inde
         if (rule_run_eq(pool, target->body_off, target->body_len, it->body_off, it->body_len) &&
             css_selector_merge_safe(pool, it) && css_selector_merge_safe(pool, target)) {
             Py_ssize_t length = target->sel_len + 1 + it->sel_len;
-            if (target->sel_len >= CSS_MAX_MERGED_RUN_LENGTH) {
-                break;
-            }
             Py_ssize_t stop = index + 1;
             Py_ssize_t between = index - 1;
             while (items->items[between].bang) {
@@ -1744,6 +1774,7 @@ static Py_ssize_t css_merge_back(css_buf *pool, rule_vec *items, Py_ssize_t inde
             }
             target->sel_off = pool_run(pool, selector.data, selector.len);
             target->sel_len = selector.len;
+            target->selector_checked = 0;
             cbuf_free(&selector);
             *rewritten = 1;
             return back;

@@ -1,0 +1,2 @@
+URL normalization discards ignored Unicode characters before checking the IDNA size limit. Hosts still over the limit
+raise :exc:`ValueError`.
