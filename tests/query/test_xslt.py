@@ -10207,3 +10207,18 @@ def test_transform_number_pattern_ignores_numbered_attribute_index() -> None:
         "</xsl:for-each></xsl:template>"
     )
     assert _run('<list><group><item id="i1"/></group></list>', body) == "1"
+
+
+def test_transform_repeated_runs_keep_namespace_memos_separate() -> None:
+    attributes = " ".join(f'a{index}=""' for index in range(120))
+    stylesheet = _sheet(
+        f'<xsl:template match="/"><r {attributes}><xsl:value-of select="//p:t"/></r></xsl:template>',
+        method="xml",
+        declare='xmlns:p="u"',
+    )
+    convert = Transform(stylesheet)
+    source = parse_xml('<item xmlns:p="u"><p:t>v</p:t></item>')
+    results = [convert(source) for _ in range(3)]
+    assert len(set(results)) == 1
+    assert results[0].endswith(">v</r>")
+    del convert

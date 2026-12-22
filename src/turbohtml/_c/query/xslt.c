@@ -8510,6 +8510,8 @@ static void engine_clear(engine *eng) {
 
 static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree, th_node *src_node) {
     *eng = *model;
+    eng->src_declarations = (xslt_declarations){0};
+    eng->sheet_declarations = (xslt_declarations){0};
     eng->owns_model = 0;
     eng->src_tree = src_tree;
     eng->source_length = th_tree_input_length(src_tree);
