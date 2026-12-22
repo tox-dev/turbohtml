@@ -194,7 +194,7 @@ static void lossless_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_
 static int lossless_end_tag_implied(th_tree *tree, th_node *node, const th_src_loc *loc, const lossless_walk *walk,
                                     int trailing) {
     if (node->ns != TH_NS_HTML) {
-        return lossless_self_closed(node, loc) && !loc->start_dirty;
+        return lossless_self_closed(node, loc) && !loc->start_dirty && lossless_tag_safe(tree, walk, loc->start_tag);
     }
     return node->parent != NULL &&
            ser_end_tag_omissible(tree, node, 0, walk->formatting, trailing, th_tree_quirks(tree));

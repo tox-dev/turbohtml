@@ -528,6 +528,13 @@ def test_source_rebuilds_moved_tags_inside_noscript(page: str) -> None:
     assert not parse(document.to_source(), scripting=True).select("b")
 
 
+def test_source_closes_rebuilt_self_closed_foreign_tag() -> None:
+    document = parse('<svg><path title="</noscript><b>text</b>"/><circle/></svg>', source_locations=True)
+    document.select("svg")[0].wrap(Element("noscript"))
+    expected = parse(document.serialize(), scripting=False).serialize()
+    assert parse(document.to_source(), scripting=False).serialize() == expected
+
+
 def test_unedited_noscript_children_keep_character_references() -> None:
     markup = _DOC.format("<noscript><A HREF='?a=1&amp;b=2'>t</A></noscript>")
     assert parse(markup, source_locations=True, scripting=False).to_source() == markup
