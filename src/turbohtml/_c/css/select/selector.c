@@ -3615,11 +3615,15 @@ static void sel_memo_insert(sel_memo *memo, const void *key, const void *node, u
     *slot = (sel_memo_slot){key, node, seq, result};
 }
 
+static int sel_memo_stopped(const sel_memo *memo) {
+    return memo->failed != 0 && memo->failed != SEL_MEMO_RESTARTED;
+}
+
 /* Grow (or first-allocate) the table to the next power of two and rehash. Past limit, or on
    allocation failure, the table is dropped for good and memo->failed sends the matcher to the
    direct walk: restarting would refill and drop the table on every walk. */
 static void sel_memo_grow(sel_memo *memo) {
-    if (memo->failed) {
+    if (sel_memo_stopped(memo)) {
         return;
     }
     size_t new_cap = memo->slots == NULL ? 64 : (memo->mask + 1) * 2;
@@ -3650,7 +3654,7 @@ static void sel_memo_grow(sel_memo *memo) {
 static void sel_memo_store(sel_memo *memo, const void *key, const void *node, uint32_t seq, int result) {
     if ((memo->count + 1) * 4 > (memo->mask + 1) * 3) {
         sel_memo_grow(memo);
-        if (memo->failed) {
+        if (sel_memo_stopped(memo)) {
             return;
         }
     }
@@ -3662,12 +3666,19 @@ static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, i
 }
 
 /* Cache an answer whose recomputation costs what the page sets. Past its limit the table starts over rather than
-   staying off: each restart follows a full table of stores, which paid for the answers it drops. */
+   staying off: each restart follows a full table of stores, which paid for the answers it drops. A table that other
+   stores filled keeps SEL_MEMO_RESTARTED, so the query still fails as it would without this store; a table this store
+   fills does not, since the walks these answers replace never counted against the allowance. */
 static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result) {
     if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
-        memo->failed = 0;
+        memo->failed = SEL_MEMO_RESTARTED;
     }
+    const int prior = memo->failed;
     sel_memo_put(memo, key, node, result);
+    if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
+        memo->failed = prior;
+        sel_memo_put(memo, key, node, result);
+    }
 }
 
 /* Re-created formatting elements keep their shared sequence even after an edit gives each a distinct buffer. */

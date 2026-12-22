@@ -822,6 +822,14 @@ def test_svg_style_rewrite_keeps_urls_on_either_side_of_comment() -> None:
     assert root.inner_html == "<svg><style>/*url(hidden)*/url(/path/a)<!---->url(/path/b)url(c)</style></svg>"
 
 
+def test_mathml_style_is_not_a_stylesheet() -> None:
+    source = "<math><style>p{background:url(a.png)}</style></math>"
+    root = parse_fragment(source)
+    root.resolve_links(_RESOLVE_BASE)
+    root.rewrite_links(lambda url: f"/path/{url}")
+    assert (root.links(), root.inner_html) == ([], source)
+
+
 def test_style_with_a_non_text_child_skips_it() -> None:
     # a parsed <style> is always rawtext, but a programmatic tree can give it an element child to skip
     style = Element("style")
