@@ -255,6 +255,10 @@ typedef struct {
     Py_ssize_t *valued; /* node seq of a property element -> 1-based index into values, once itemref is in play */
     PyObject *values;   /* list of those values: each a str, or None for a property microdata_text leaves out */
     Py_ssize_t value_repeats_left;
+    PyObject *named_by_value;
+    struct micro_named_cache *named_cache;
+    Py_ssize_t named_cache_len;
+    Py_ssize_t named_cache_cap;
     th_node_map local_first;
     th_node_map local_past;
     node_stack local_claims;
@@ -703,6 +707,11 @@ typedef struct micro_run {
     Py_ssize_t past;
 } micro_run;
 
+typedef struct micro_named_cache {
+    micro_run *runs;
+    Py_ssize_t count;
+} micro_named_cache;
+
 typedef struct {
     Py_ssize_t rank;
     th_node *node;
@@ -846,7 +855,39 @@ static int resolve_named_runs(micro_ctx *ctx, const th_node_attr *itemref) {
             }
         }
     }
-    PyMem_Free(ctx->named_runs);
+    if (ctx->named_cache_len == ctx->named_cache_cap) {
+        size_t capacity, bytes;
+        /* GCOVR_EXCL_BR_START: cache size cannot approach SIZE_MAX */
+        if (!th_grow_cap((size_t)ctx->named_cache_len + 1, (size_t)ctx->named_cache_cap, 8, sizeof(micro_named_cache),
+                         &capacity, &bytes)) { /* GCOVR_EXCL_BR_LINE: cache size cannot approach SIZE_MAX */
+            PyErr_NoMemory();                  /* GCOVR_EXCL_LINE: unforceable capacity overflow */
+            goto done;                         /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        micro_named_cache *grown = PyMem_Realloc(ctx->named_cache, bytes);
+        if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
+            goto done;        /* GCOVR_EXCL_LINE */
+        }
+        ctx->named_cache = grown;
+        ctx->named_cache_cap = (Py_ssize_t)capacity;
+    }
+    if (ctx->named_by_value == NULL) {
+        ctx->named_by_value = PyDict_New();
+    }
+    PyObject *key = PyLong_FromVoidPtr((void *)itemref->value);
+    PyObject *position = PyLong_FromSsize_t(ctx->named_cache_len + 1);
+    /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
+    int stored = ctx->named_by_value == NULL || key == NULL || position == NULL
+                     ? -1
+                     : PyDict_SetItem(ctx->named_by_value, key, position); /* GCOVR_EXCL_BR_LINE: allocation failure */
+    /* GCOVR_EXCL_BR_STOP */
+    Py_XDECREF(key);
+    Py_XDECREF(position);
+    if (stored < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        goto done;    /* GCOVR_EXCL_LINE */
+    }
+    ctx->named_cache[ctx->named_cache_len++] = (micro_named_cache){runs, merged};
     ctx->named_runs = runs;
     ctx->named_count = merged;
     ctx->named_value = itemref->value;
@@ -1044,8 +1085,27 @@ static int crawl_item_properties(micro_ctx *ctx, th_node *root, const th_node_at
     /* a value buffer is allocated once with its length and not rewritten during the call, so its address alone
        names the value */
     if (itemref->value != ctx->named_value) {
-        if (resolve_named_runs(ctx, itemref) < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-            return -1;                              /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_ssize_t cached = 0;
+        if (ctx->named_by_value != NULL) {
+            PyObject *key = PyLong_FromVoidPtr((void *)itemref->value);
+            if (key == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;     /* GCOVR_EXCL_LINE */
+            }
+            PyObject *position = PyDict_GetItemWithError(ctx->named_by_value, key);
+            Py_DECREF(key);
+            if (position == NULL && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: dict lookup failure */
+                return -1;                              /* GCOVR_EXCL_LINE */
+            }
+            if (position != NULL) {
+                cached = PyLong_AsSsize_t(position);
+            }
+        }
+        if (cached != 0) {
+            ctx->named_value = itemref->value;
+            ctx->named_runs = ctx->named_cache[cached - 1].runs;
+            ctx->named_count = ctx->named_cache[cached - 1].count;
+        } else if (resolve_named_runs(ctx, itemref) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
     if (ctx->named_count == 0) {
@@ -1383,6 +1443,10 @@ static PyObject *gather_microdata(PyObject *self, PyObject *base) {
                      NULL,
                      NULL,
                      STRUCTURED_DATA_MAX_VALUE_REPEATS,
+                     NULL,
+                     NULL,
+                     0,
+                     0,
                      {NULL, 0, 0},
                      {NULL, 0, 0},
                      {NULL, 0, 0},
@@ -1412,7 +1476,11 @@ static PyObject *gather_microdata(PyObject *self, PyObject *base) {
     PyMem_Free(ctx.props.claims.items);
     PyMem_Free(ctx.props.first.entries);
     PyMem_Free(ctx.props.past.entries);
-    PyMem_Free(ctx.named_runs);
+    for (Py_ssize_t at = 0; at < ctx.named_cache_len; at++) {
+        PyMem_Free(ctx.named_cache[at].runs);
+    }
+    PyMem_Free(ctx.named_cache);
+    Py_XDECREF(ctx.named_by_value);
     PyMem_Free(ctx.local_first.entries);
     PyMem_Free(ctx.local_past.entries);
     PyMem_Free(ctx.local_claims.items);

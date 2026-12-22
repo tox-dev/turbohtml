@@ -1641,6 +1641,14 @@ def _long_itemref(size: int) -> str:
     return f"{targets}<div><p><i itemscope itemref='{tokens} {'a0 ' * (4 * size)}'>{'<p>x' * (4 * size)}"
 
 
+def test_microdata_caches_alternating_itemref_values(work_steps: WorkSteps) -> None:
+    def page(size: int) -> str:
+        head = f"<br id=a><p><i itemscope itemref='{'a ' * (size // 4)}'><i itemscope itemref=a>"
+        return f"{head}{'<p>x' * ((size - len(head)) // 4)}"
+
+    work_steps.assert_linear(lambda size: partial(parse(page(size)).microdata), (10_000, 40_000))
+
+
 def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> None:
     def page(count: int) -> str:
         filler = f"<object><p>{''.join(f'<u n={index}>' for index in range(16))}{'<p>x' * count}"
