@@ -1943,6 +1943,10 @@ def test_concat_at_the_root_bounds_nested_members() -> None:
         _nested(4).xpath("str:concat(//a)")
 
 
+def test_sum_of_valueless_attributes_is_nan() -> None:
+    assert parse("<p disabled><p disabled>").xpath("string(sum(//p/@disabled))") == "NaN"
+
+
 @pytest.mark.parametrize(
     ("expression", "numbered", "expected"),
     [
