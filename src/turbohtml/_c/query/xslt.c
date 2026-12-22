@@ -1127,6 +1127,7 @@ typedef struct engine {
     Py_ssize_t copied_namespace_chars;
     xp_id_cache src_ids; /* id() over the source, which a run leaves alone: indexed once per run, not walked per node */
     xp_lang_memo *src_langs; /* lang()'s answers over the source, kept across the run's evaluations */
+    xp_name_memo *src_names;
     xp_caches *src_order;
 
     xslt_rule *rules;
@@ -2140,9 +2141,9 @@ static int eval_program_as(engine *eng, const xp_program *prog, const xp_item *c
     int status =
         condition
             ? xp_eval_condition_at(prog, eng->src_tree, context, eng->src_root, pos, size, &vars, NULL, xslt_extension,
-                                   eng, &eng->src_langs, &eng->src_ids, &eng->src_order, out, &feature)
+                                   eng, &eng->src_langs, &eng->src_ids, &eng->src_order, out, &feature, &eng->src_names)
             : xp_eval_at(prog, eng->src_tree, context, eng->src_root, pos, size, &vars, NULL, xslt_extension, eng,
-                         &eng->src_langs, &eng->src_ids, &eng->src_order, out, &feature);
+                         &eng->src_langs, &eng->src_ids, &eng->src_order, out, &feature, &eng->src_names);
     if (status < 0 && !PyErr_Occurred()) {
         if (status == -1) {             /* GCOVR_EXCL_BR_LINE: allocation failure */
             PyErr_NoMemory();           /* GCOVR_EXCL_LINE */
@@ -2308,7 +2309,8 @@ static int fill_key(engine *eng, xslt_key *key) {
         status = xml ? xp_eval_pattern_at(key->match_prog, eng->src_tree, eng->src_root, NULL, NULL,
                                           callback ? pattern_name_test : NULL, &scope, &matched, &feature)
                      : xp_eval_at(key->match_prog, eng->src_tree, &(xp_item){eng->src_root, -1}, eng->src_root, 1, 1,
-                                  NULL, NULL, NULL, NULL, &eng->src_langs, NULL, &eng->src_order, &matched, &feature);
+                                  NULL, NULL, NULL, NULL, &eng->src_langs, NULL, &eng->src_order, &matched, &feature,
+                                  &eng->src_names);
     }
     if (status < 0) { /* GCOVR_EXCL_BR_LINE: the key match compiled, so it evaluates */
         PyErr_Format(PyExc_ValueError, "xslt: key match failed"); /* GCOVR_EXCL_LINE */
@@ -2459,13 +2461,13 @@ TH_NOINLINE static int build_rule(engine *eng, xslt_rule *rule) {
     xp_result matched;
     const char *feature = NULL;
     xslt_pattern_scope scope = {.eng = eng, .instruction = rule->body};
-    int status =
-        th_tree_is_xml(eng->src_tree)
-            ? xp_eval_pattern_at(rule->prog, eng->src_tree, eng->src_root, xslt_extension, eng,
-                                 pattern_callback_needed(eng, rule->prog) ? pattern_name_test : NULL, &scope, &matched,
-                                 &feature)
-            : xp_eval_at(rule->prog, eng->src_tree, &(xp_item){eng->src_root, -1}, eng->src_root, 1, 1, NULL, NULL,
-                         xslt_extension, eng, &eng->src_langs, NULL, &eng->src_order, &matched, &feature);
+    int status = th_tree_is_xml(eng->src_tree)
+                     ? xp_eval_pattern_at(rule->prog, eng->src_tree, eng->src_root, xslt_extension, eng,
+                                          pattern_callback_needed(eng, rule->prog) ? pattern_name_test : NULL, &scope,
+                                          &matched, &feature)
+                     : xp_eval_at(rule->prog, eng->src_tree, &(xp_item){eng->src_root, -1}, eng->src_root, 1, 1, NULL,
+                                  NULL, xslt_extension, eng, &eng->src_langs, NULL, &eng->src_order, &matched, &feature,
+                                  &eng->src_names);
     if (status < 0) {
         if (!PyErr_Occurred()) {   /* GCOVR_EXCL_BR_LINE: pattern evaluation sets an exception only on allocation */
             if (feature == NULL) { /* GCOVR_EXCL_BR_LINE: a -3/-4 error always names a feature */
@@ -4804,7 +4806,8 @@ static int match_alternative(engine *eng, xslt_pattern_scope *scope, const xp_pr
                                           pattern_callback_needed(eng, prog) ? pattern_name_test : NULL, scope,
                                           &matched, &feature)
                      : xp_eval_at(prog, eng->src_tree, &(xp_item){eng->src_root, -1}, eng->src_root, 1, 1, NULL, NULL,
-                                  xslt_extension, eng, &eng->src_langs, NULL, &eng->src_order, &matched, &feature);
+                                  xslt_extension, eng, &eng->src_langs, NULL, &eng->src_order, &matched, &feature,
+                                  &eng->src_names);
     if (status < 0) {
         return number_pattern_error(eng, status);
     }
@@ -8858,6 +8861,7 @@ static PyObject *serialize_markup(engine *eng, th_node *root) {
 static void engine_clear(engine *eng) {
     xp_id_cache_clear(&eng->src_ids);
     xp_lang_memo_free(eng->src_langs);
+    xp_name_memo_free(eng->src_names);
     xp_shared_caches_free(eng->src_order);
     PyMem_Free(eng->dispatch);
     for (size_t index = 0; index < eng->number_sites.count; index++) {
@@ -8958,6 +8962,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->src_root = th_tree_document(src_tree);
     eng->src_ids = (xp_id_cache){0};
     eng->src_langs = NULL;
+    eng->src_names = NULL;
     eng->out_tree = NULL;
     eng->dispatch = NULL;
     eng->dispatch_capacity = 0;
@@ -9089,6 +9094,9 @@ static int bind_globals(engine *eng, PyObject *params) {
                 xp_result value;
                 int status = eval_program(eng, prog, &(xp_item){eng->src_root, -1}, 1, 1, &value);
                 xp_free(prog);
+                /* the memo keys its names by program, and the next program compiled can take this one's address */
+                xp_name_memo_free(eng->src_names);
+                eng->src_names = NULL;
                 if (status < 0) {
                     return fail_py(eng);
                 }

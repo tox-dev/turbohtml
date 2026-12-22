@@ -7,6 +7,7 @@ import string
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs the fixed interpreter on in-repository stylesheets
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
@@ -68,6 +69,82 @@ def _sheet(body: str, *, method: str = "text", declare: str = "", prefix: str = 
         f"{output}{body}</{prefix}:stylesheet>"
     )
     return turbohtml.parse_xml(text)
+
+
+def test_transform_long_name_test_resolves_once(work_steps: WorkSteps) -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 2_000}</r>')
+
+    def stylesheet(uri: str) -> Transform:
+        return Transform(
+            parse_xml(
+                f'<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" '
+                f'xmlns:p="{uri}"><xsl:template match="/"><xsl:value-of select="count(//*[p:x])"/>'
+                "</xsl:template></xsl:stylesheet>"
+            )
+        )
+
+    short = stylesheet("u")
+    long = stylesheet("u" * 8_000)
+    assert short(source).strip().endswith("0")
+    assert long(source).strip().endswith("0")
+    work_steps.assert_within(partial(long, source), partial(short, source), factor=5)
+
+
+def test_transform_reuses_name_test_across_contexts() -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 1_000}</r>')
+    expression = "|".join(["self::p:x"] * 100)
+    stylesheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//a">'
+            f'<xsl:value-of select="count({expression})"/>'
+            "</xsl:for-each></xsl:template>",
+            declare=f'xmlns:p="{"u" * 16_000}"',
+        )
+    )
+    started = time.process_time()
+    assert stylesheet(source) == "0" * 1_000
+    assert time.process_time() - started < 1
+
+
+def test_transform_keeps_name_tests_of_alternating_expressions(work_steps: WorkSteps) -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 2_000}</r>')
+
+    def stylesheet(uri: str) -> Transform:
+        first = "|".join(["self::p:x"] * 10)
+        second = "|".join(["self::p:y"] * 10)
+        return Transform(
+            _sheet(
+                '<xsl:template match="/"><xsl:for-each select="//a">'
+                f'<xsl:value-of select="count({first})"/><xsl:value-of select="count({second})"/>'
+                "</xsl:for-each></xsl:template>",
+                declare=f'xmlns:p="{uri}"',
+            )
+        )
+
+    short = stylesheet("u")
+    long = stylesheet("u" * 2_000)
+    assert long(source) == short(source) == "00" * 2_000
+    work_steps.assert_within(partial(long, source), partial(short, source), factor=5)
+
+
+def test_transform_keeps_name_tests_of_many_expressions() -> None:
+    names = [f"{'n' * 64}{index}" for index in range(100)]
+    body = "".join(f'<xsl:value-of select="count({name})"/>' for name in names)
+    children = "".join(f"<{name}/>" for name in names[::2])
+    source = parse_xml(f"<r>{children}</r>")
+    assert Transform(_sheet(f'<xsl:template match="/r">{body}</xsl:template>'))(source) == "10" * 50
+
+
+def test_transform_parameter_expressions_resolve_their_own_names() -> None:
+    names = [letter * (70 + 9 * index) for index, letter in enumerate("abcdef")]
+    params = "".join(f'<xsl:param name="p{index}"/>' for index in range(len(names)))
+    joined = ", ',', ".join(f"$p{index}" for index in range(len(names)))
+    body = f'{params}<xsl:template match="/"><xsl:value-of select="concat({joined})"/></xsl:template>'
+    stylesheet = Transform(_sheet(body))
+    children = "".join(f"<{name}/>" * (index + 1) for index, name in enumerate(names))
+    source = parse_xml(f"<r>{children}</r>")
+    supplied = {f"p{index}": f"count(/descendant::{name})" for index, name in enumerate(names)}
+    assert stylesheet(source, **supplied) == "1,2,3,4,5,6"
 
 
 def test_stylesheet_expressions_share_namespace_uri() -> None:

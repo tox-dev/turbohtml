@@ -1860,6 +1860,33 @@ def _deep_default_namespace(depth: int) -> Callable[[], object]:
     return partial(document.xpath, "//a:x", namespaces={"a": "urn:a"})
 
 
+def test_long_xml_name_test_resolves_once(work_steps: WorkSteps) -> None:
+    document = parse_xml(f'<r xmlns:z="z">{"<a/>" * 500}</r>')
+    long_expression = f"count(//*[../*[{'m' * 8_000}]])"
+    short_expression = "count(//*[../*[missing]])"
+    assert document.xpath(short_expression) == 0
+    assert document.xpath(long_expression) == 0
+    work_steps.assert_within(
+        partial(document.xpath, long_expression),
+        partial(document.xpath, short_expression),
+        factor=5,
+    )
+
+
+def test_long_name_test_resolves_again_after_a_callback_detaches_a_node() -> None:
+    name = "m" * 70
+    document = parse_xml(f"<r><a><{name}/></a><a><{name}/></a><a><{name}/></a><b/><b/><b/></r>")
+    spare = node_list(document.xpath("//b"))
+
+    def detach(_context: SimpleNamespace) -> bool:
+        element = spare.pop()
+        assert isinstance(element, Element)
+        element.extract()
+        return True
+
+    assert document.xpath(f"count(//a[detach() and {name}])", extensions={(None, "detach"): detach}) == 3
+
+
 def test_xml_name_test_resolves_many_prefixes() -> None:
     count = 40
     declarations = " ".join(f'xmlns:p{index}="urn:{index}"' for index in range(count))

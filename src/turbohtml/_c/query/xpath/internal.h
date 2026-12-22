@@ -282,6 +282,7 @@ typedef struct {
 #ifdef XP_OPERATION_LIMIT
     size_t *operations; /* shared by the predicate contexts of one top-level evaluation */
 #endif
+    xp_name_memo **names;
 } xp_ctx;
 
 struct xp_live_frame {
