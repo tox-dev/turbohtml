@@ -3367,24 +3367,6 @@ static void remove_matches(th_tree *tree, const node_snapshot *snapshot, int ite
     }
 }
 
-/* Unwrap each matched node, splicing its children into its parent in its place, then detach it. Unwrapping only
-   relinks, so a nested match stays live, reparented to the surviving ancestor, until its own turn; its parent is
-   re-read here and is always set (a match is a strict descendant of the origin). */
-static void unwrap_matches(th_tree *tree, const node_snapshot *snapshot, int iterators) {
-    for (Py_ssize_t at = 0; at < snapshot->count; at++) {
-        th_node *node = snapshot->items[at];
-        th_node *parent = node->parent;
-        while (node->first_child != NULL) {
-            th_node *child = th_unwrap_child(node);
-            query_unlink(tree, child, iterators);
-            if (child->type != TH_NODE_CONTENT) {
-                th_node_insert_before_live(tree, parent, child, node);
-            }
-        }
-        query_unlink(tree, node, iterators);
-    }
-}
-
 /* Record every element descendant of origin matching compiled, in document
    order, into snapshot. A string/regex selector can call back into Python, so
    matching must finish before any edit; matching alone never rewires a node, so
@@ -3491,10 +3473,11 @@ retry:;
             error = 1;                                           /* GCOVR_EXCL_LINE: allocation-failure path */
         } else if (snapshot.count > 0) {
             handle_drop_index(handle);
-            if (th_tree_has_iterators(tree_of(self))) {
-                unwrap_matches(tree_of(self), &snapshot, 1);
-            } else {
-                unwrap_matches(tree_of(self), &snapshot, 0);
+            /* GCOVR_EXCL_BR_START: allocation failure */
+            if (th_node_unwrap_all(tree_of(self), origin, snapshot.items, snapshot.count, 0) < 0) {
+                /* GCOVR_EXCL_BR_STOP */
+                PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
+                error = 1;        /* GCOVR_EXCL_LINE: allocation failure */
             }
         }
     }
