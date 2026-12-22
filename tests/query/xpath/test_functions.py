@@ -2899,6 +2899,27 @@ def test_regex_patterns_within_query(patterns: tuple[str, ...], flags: tuple[str
 
 
 _PADDING: Final[str] = "str:padding(99000, 'x')"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("replace(str:padding(90000, 'a'), '(x)?a', str:padding(2000, '$1'))", id="xpath"),
+        pytest.param("replace(str:padding(90000, 'a'), '', str:padding(2000, '$0'))", id="empty-match"),
+        pytest.param("re:replace(str:padding(90000, 'a'), '(x)?a', 'g', str:padding(2000, '\\1'))", id="exslt"),
+    ],
+)
+def test_replace_empty_group_references_consume_budget(expression: str) -> None:
+    with pytest.raises(ValueError, match="matching steps"):
+        turbohtml.parse("").xpath(expression)
+
+
+def test_replace_short_replacement_stays_within_budget() -> None:
+    result = turbohtml.parse("").xpath("replace(str:padding(90000, 'a'), '(x)?a', '$1')")
+    assert isinstance(result, str)
+    assert not result
+
+
 _GROWTH_REFUSED: Final[re.Pattern[str]] = re.compile(
     re.escape(
         "replacing, joining and padding add more than 16777216 characters (64 MiB) to their inputs in this XPath"
