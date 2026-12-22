@@ -441,6 +441,7 @@ static inline void sel_deep_leave(sel_deep_query *deep) {
         sel_deep_memo_free(&deep->memo);
     }
 }
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len);
 void sel_free_alts(sel_complex *alts, int count);
 int sel_parse_alts(sel_parser *parser, sel_complex **out_alts, int *out_count, int nested, int relative, int forgiving);
 

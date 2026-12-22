@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from bench.operations import INPUTS, Case
 
-from turbohtml import DocumentFragment, Element, Text, parse, parse_xml
+from turbohtml import Comment, DocumentFragment, Element, Text, parse, parse_xml
 from turbohtml.build import E
 from turbohtml.cssom import ComputedStyle, RuleList, StyleDeclaration, StyleRule, StyleSheet, computed_style
 
@@ -1351,6 +1351,39 @@ def test_computed_style_rebuilds_specificity_after_selector_change() -> None:
     assert isinstance(text, Text)
     text.data = "#target{color:red}div.hit{color:blue}"
     assert (before, computed_style(node)["color"]) == ("blue", "red")
+
+
+def test_computed_style_keeps_ancestors_across_text_edits(work_steps: WorkSteps) -> None:
+    def styles(size: int) -> Callable[[], None]:
+        paragraphs = parse(f"<style>div{{color:red}}</style>{'<div>' * size}{'<p>a  b' * size}").select("p")
+
+        def edit() -> None:
+            for paragraph in paragraphs:
+                assert computed_style(paragraph)["color"] == "red"
+                text = paragraph.children[0]
+                assert isinstance(text, Text)
+                text.data = "a b"
+
+        return edit
+
+    work_steps.assert_linear(styles, (80, 320))
+
+
+def test_computed_style_rereads_empty_after_text_change() -> None:
+    paragraph = parse("<style>p{color:red}p:empty{color:blue}</style><p> <!--x-->").select("p")[0]
+    text, comment = paragraph.children
+    assert isinstance(text, Text)
+    assert isinstance(comment, Comment)
+    text.data = "123"
+    assert computed_style(paragraph)["color"] == "red"
+    comment.data = "changed"
+    text.data = " "
+    text.data = ""
+    assert computed_style(paragraph)["color"] == "blue"
+    text.data = " \n"
+    assert computed_style(paragraph)["color"] == "blue"
+    text.data = "123"
+    assert computed_style(paragraph)["color"] == "red"
 
 
 def test_computed_style_rereads_dir_auto_after_text_change() -> None:
