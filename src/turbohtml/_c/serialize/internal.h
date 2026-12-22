@@ -15,6 +15,7 @@
 
 #include "core/ascii.h"      /* is_space, the shared HTML ASCII-whitespace predicate */
 #include "core/common.h"     /* SWAR lane probes for the serializer's clean-run scan */
+#include "core/node_map.h"   /* th_node_map, the walked elements of ser_in_text_only */
 #include "core/vec.h"        /* th_grow_cap overflow-safe buffer growth */
 #include "core/work_steps.h" /* TH_WORK_STEP, the loop counter the complexity tests read */
 #include "data/entity_names.h"
@@ -471,7 +472,57 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
-static inline void sbuf_put_html_pi(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
+static inline int ser_text_only_parent(const th_node *parent) {
+    if (parent->type != TH_NODE_ELEMENT || parent->ns != TH_NS_HTML) {
+        return 0;
+    }
+    uint16_t atom = parent->atom;
+    if (atom == TH_TAG_UNKNOWN) {
+        /* XML nodes carry their original name without an HTML tag atom. */
+        char name[sizeof("textarea") - 1];
+        if (parent->text_len > (Py_ssize_t)sizeof(name)) {
+            return 0;
+        }
+        for (Py_ssize_t index = 0; index < parent->text_len; index++) {
+            if (parent->text[index] >= 128) {
+                return 0;
+            }
+            name[index] = (char)lower_ascii(parent->text[index]);
+        }
+        atom = th_tag_lookup(name, parent->text_len);
+    }
+    return atom == TH_TAG_SCRIPT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA));
+}
+
+/* The elements ser_in_text_only has walked: TH_TEXT_ONLY_OUTSIDE when no text-only element encloses one,
+   TH_TEXT_ONLY_INSIDE when one does. */
+struct th_text_only_seen {
+    th_node_map map;
+};
+
+enum { TH_TEXT_ONLY_OUTSIDE = 1, TH_TEXT_ONLY_INSIDE = 2 };
+
+int ser_in_text_only(sbuf *out, const th_node *element);
+
+/* In a text-only element, the tokenizer recognizes its end tag even inside comment or PI data. */
+static inline int ser_comment_as_text(sbuf *out, const th_node *node) {
+    for (Py_ssize_t index = 1; index < node->text_len; index++) {
+        if (node->text[index - 1] == '<' && node->text[index] == '/') {
+            return ser_in_text_only(out, node->parent);
+        }
+    }
+    return 0;
+}
+
+static inline void sbuf_put_html_pi(sbuf *out, const th_node *node) {
+    const Py_UCS4 *text = node->text;
+    Py_ssize_t len = node->text_len;
+    if (ser_comment_as_text(out, node)) {
+        sbuf_puts(out, "<?");
+        sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
+        sbuf_putc(out, '>');
+        return;
+    }
     if (ucs4_has_gt(text, len)) {
         sbuf_puts(out, "<!--?");
         sbuf_put_xml_comment(out, text, len);
@@ -533,7 +584,13 @@ static inline void sbuf_put_rawtext_node(sbuf *out, th_tree *tree, th_node *node
 }
 
 /* The HTML tokenizer also ends a comment at `-->` or `--!>`; parsed data does not hold these, DOM-built data can. */
-static inline void sbuf_put_comment(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
+static inline void sbuf_put_comment(sbuf *out, const th_node *node) {
+    const Py_UCS4 *text = node->text;
+    Py_ssize_t len = node->text_len;
+    if (ser_comment_as_text(out, node)) {
+        sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
+        return;
+    }
     sbuf_put_comment_start(out, text, len);
     Py_ssize_t start = 0;
     for (Py_ssize_t index = 1; index + 1 < len; index++) {
@@ -1895,6 +1952,8 @@ static inline void ser_close_tag(sbuf *out, th_node *node) {
 static inline Py_UCS4 *sbuf_finish(sbuf *out, Py_ssize_t *out_len) {
     th_clone_seen_free(out->clone_seen);
     out->clone_seen = NULL;
+    th_text_only_seen_free(out->text_only_seen);
+    out->text_only_seen = NULL;
     if (out->failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(out->data); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;           /* GCOVR_EXCL_LINE: allocation-failure path */

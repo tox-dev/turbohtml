@@ -213,6 +213,7 @@ Py_UCS4 *th_tree_serialize(th_tree *tree, Py_ssize_t *out_len) {
         serialize_node(&out, tree, child, 0);
     }
     th_clone_seen_free(out.clone_seen);
+    th_text_only_seen_free(out.text_only_seen);
     if (out.failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(out.data); /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
         return NULL;          /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
@@ -536,6 +537,48 @@ int th_clone_seen_add(struct th_clone_seen **seen_slot, uint32_t values_seq) {
 void th_clone_seen_free(struct th_clone_seen *seen) {
     if (seen != NULL) {
         PyMem_Free(seen->slots);
+        PyMem_Free(seen);
+    }
+}
+
+/* Whether element or one of its ancestors is a text-only element. Each element walked keeps its answer for the rest of
+   the output, so the comments of a deep tree walk each ancestor once rather than once per comment. */
+SER_NOINLINE int ser_in_text_only(sbuf *out, const th_node *element) {
+    if (out->text_only_seen == NULL) {
+        out->text_only_seen = PyMem_Calloc(1, sizeof(struct th_text_only_seen));
+        if (out->text_only_seen == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            out->failed = 1;               /* GCOVR_EXCL_LINE: allocation-failure path */
+            return 0;                      /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+    }
+    th_node_map *seen = &out->text_only_seen->map;
+    Py_ssize_t verdict = TH_TEXT_ONLY_OUTSIDE;
+    const th_node *walk = element;
+    while (walk != NULL) {
+        TH_WORK_STEP();
+        Py_ssize_t known = th_node_map_find(seen, walk);
+        if (known != 0) {
+            verdict = known;
+            break;
+        }
+        if (ser_text_only_parent(walk)) {
+            verdict = TH_TEXT_ONLY_INSIDE;
+            break;
+        }
+        walk = walk->parent;
+    }
+    for (const th_node *node = element; node != walk; node = node->parent) {
+        if (th_node_map_insert(seen, node, verdict) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            out->failed = 1;                               /* GCOVR_EXCL_LINE: allocation-failure path */
+            break;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+    }
+    return verdict == TH_TEXT_ONLY_INSIDE;
+}
+
+void th_text_only_seen_free(struct th_text_only_seen *seen) {
+    if (seen != NULL) {
+        PyMem_Free(seen->map.entries);
         PyMem_Free(seen);
     }
 }
@@ -1081,7 +1124,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             sbuf_put_comment_start(out, node->text, node->text_len);
             sbuf_put_xml_comment(out, node->text, node->text_len);
         } else {
-            sbuf_put_comment(out, node->text, node->text_len);
+            sbuf_put_comment(out, node);
         }
         sbuf_puts(out, "-->");
         break;
@@ -1116,7 +1159,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             sbuf_put_xml_pi_data(out, node->text + data_start, node->text_len - data_start);
             sbuf_puts(out, "?>");
         } else {
-            sbuf_put_html_pi(out, node->text, node->text_len);
+            sbuf_put_html_pi(out, node);
         }
         break;
     case TH_NODE_CONTENT:
@@ -2224,8 +2267,11 @@ static int chunk_has_room(const sbuf *out, const th_xml_ns_scope *scope) {
 
 Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serialize_opts *opts,
                                  const th_indent_opts *indent, th_ser_cursor *cursor, Py_ssize_t *out_len) {
-    /* the earlier chunks still fund clone attributes, and the value sets they wrote stay written */
-    sbuf out = {.clone_credit = cursor->clone_credit, .clone_seen = cursor->clone_seen};
+    /* the earlier chunks still fund clone attributes, the value sets they wrote stay written, and the elements their
+       comment checks walked keep their answers */
+    sbuf out = {.clone_credit = cursor->clone_credit,
+                .clone_seen = cursor->clone_seen,
+                .text_only_seen = cursor->text_only_seen};
     th_serialize_opts context = *opts;
     th_xml_ns_scope scope;
     ser_xml_ns_scope_init(&scope, opts->inner ? root : root->parent);
@@ -2254,6 +2300,8 @@ Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serializ
     cursor->clone_credit = out.clone_credit + out.len;
     cursor->clone_seen = out.clone_seen;
     out.clone_seen = NULL;
+    cursor->text_only_seen = out.text_only_seen;
+    out.text_only_seen = NULL;
     ser_xml_ns_scope_free(&scope);
     return sbuf_finish(&out, out_len);
 }

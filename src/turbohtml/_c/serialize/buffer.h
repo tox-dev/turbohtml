@@ -33,6 +33,8 @@ typedef struct {
     struct th_clone_seen *clone_seen;
     const struct th_node *rawtext_parent;
     int rawtext_blocked;
+    /* whether a text-only element encloses each element ser_in_text_only has walked (internal.h) */
+    struct th_text_only_seen *text_only_seen;
 } sbuf;
 
 /* Grow the buffer so at least extra more code points fit, doubling so a run of
