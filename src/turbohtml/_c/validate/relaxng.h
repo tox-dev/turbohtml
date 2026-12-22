@@ -1500,10 +1500,14 @@ static int rng_combines_by_interleave(th_schema *schema, th_node *component) {
 
 #define RNG_JOIN_TYPES ((1u << P_CHOICE) | (1u << P_GROUP) | (1u << P_INTERLEAVE))
 
+static RNG_FORCEINLINE const rng_route *rng_join_route(const pattern *p) {
+    return ((RNG_JOIN_TYPES >> p->type) & 1) ? p->route : NULL;
+}
+
 /* Whether a step takes the group, choice or interleave `p` through its route: only once rng_routing_event started
    routing, so a validation whose events stay small pays one test of a NULL pointer per join. */
 static RNG_FORCEINLINE int rng_routed(const th_schema *schema, const pattern *p) {
-    return schema->routing != NULL && p->route != NULL;
+    return schema->routing != NULL && rng_join_route(p) != NULL;
 }
 
 /* The mark rng_covers leaves on a derived group or interleave that a join of its route over the same operands does
@@ -1520,15 +1524,15 @@ static RNG_FORCEINLINE int route_side_refused(const pattern *p, const rng_route 
    operand ranges of `src` when it has them: a derivative of a side matches nothing the side could not. A join that
    absorbed a side, or a shared node already routed, stays as it is. */
 static RNG_FORCEINLINE pattern *route_inherit(pattern *node, const pattern *src, const pattern *p1, const pattern *p2) {
-    if (src->route != NULL && node->p1 == p1 && node->p2 == p2 && node->route == NULL) {
-        node->route = src->route;
+    const rng_route *route = rng_join_route(src);
+    if (route != NULL && node->p1 == p1 && node->p2 == p2 && rng_join_route(node) == NULL) {
+        node->route = route;
         node->lo = src->lo;
         node->mid = src->mid;
         node->hi = src->hi;
-        node->derived =
-            node->type != P_CHOICE && (route_side_refused(p1, src->route) || route_side_refused(p2, src->route))
-                ? 1 | RNG_REFUSED
-                : 1;
+        node->derived = node->type != P_CHOICE && (route_side_refused(p1, route) || route_side_refused(p2, route))
+                            ? 1 | RNG_REFUSED
+                            : 1;
     }
     return node;
 }
@@ -1627,14 +1631,16 @@ static int rng_covers_sides(th_schema *schema, pattern *x, pattern *y, int *budg
 /* rng_covers for a group, choice or interleave `y`. A routed `x` says by its operand range, or by the position of its
    route among the operands of `y`, which side of `y` it stands for, so the check descends one side. */
 static int rng_covers_join(th_schema *schema, pattern *x, pattern *y, int *budget) {
-    if (x->route != NULL && x->route == y->route) {
+    const rng_route *x_route = rng_join_route(x);
+    const rng_route *y_route = rng_join_route(y);
+    if (x_route != NULL && x_route == y_route) {
         if (x->hi <= y->mid || x->lo >= y->mid) {
             return rng_covers_side(schema, x, y, x->lo, budget);
         }
         return rng_covers_sides(schema, x, y, budget);
     }
-    if (x->route != NULL && y->route != NULL) {
-        int index = route_locate(schema, y->route, x->route);
+    if (x_route != NULL && y_route != NULL) {
+        int index = route_locate(schema, y_route, x_route);
         if (index >= 0) {
             return rng_covers_side(schema, x, y, index, budget);
         }
@@ -2288,7 +2294,7 @@ static RNG_NOINLINE pattern *rng_start_tag_close_walk(th_schema *schema, pattern
    its ranges otherwise. A closed content model is the pattern its element's events derive, so a copy that no route
    holds would leave each of them a walk of the whole model. */
 static RNG_FORCEINLINE int rng_close_kept(const pattern *p, const pattern *left, const pattern *right) {
-    return p->route != NULL && left == p->p1 && right == p->p2;
+    return rng_join_route(p) != NULL && left == p->p1 && right == p->p2;
 }
 
 /* A routed choice keeps its sides in order, as a container's choice does, so the closed one can keep its ranges. */
