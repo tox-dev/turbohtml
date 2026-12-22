@@ -804,41 +804,48 @@ static int xt_compound_conds(xt_ctx *ctx, const sel_compound *compound) {
    reverse axis named by the combinator, its target's node test, and (bracketed) the
    target's own conditions plus the chain further left. */
 static void xt_left_chain(xt_ctx *ctx, const sel_complex *complex, int index) {
-    char combinator = complex->compounds[index].combinator;
-    const sel_compound *target = &complex->compounds[index - 1];
-    switch (combinator) {
-    case '>':
-        xt_text(&ctx->out, "parent::");
-        break;
-    case '+':
-        /* the nearest preceding element sibling: the reverse axis' position 1; its
-           node test moves into the predicate as a self test */
-        xt_text(&ctx->out, "preceding-sibling::*[1]");
-        break;
-    case '~':
-        xt_text(&ctx->out, "preceding-sibling::");
-        break;
-    default: /* descendant */
-        xt_text(&ctx->out, "ancestor::");
-        break;
-    }
-    if (combinator != '+') {
-        xt_char(&ctx->out, '*');
-    }
-    Py_ssize_t mark = ctx->out.len;
-    xt_char(&ctx->out, '[');
-    int wrote = xt_compound_conds(ctx, target);
-    if (index - 1 > 0) {
-        if (wrote) {
-            xt_text(&ctx->out, " and ");
+    int open = index - 1;
+    for (;;) {
+        char combinator = complex->compounds[index].combinator;
+        const sel_compound *target = &complex->compounds[index - 1];
+        switch (combinator) {
+        case '>':
+            xt_text(&ctx->out, "parent::");
+            break;
+        case '+':
+            /* the nearest preceding element sibling: the reverse axis' position 1; its
+               node test moves into the predicate as a self test */
+            xt_text(&ctx->out, "preceding-sibling::*[1]");
+            break;
+        case '~':
+            xt_text(&ctx->out, "preceding-sibling::");
+            break;
+        default: /* descendant */
+            xt_text(&ctx->out, "ancestor::");
+            break;
         }
-        xt_left_chain(ctx, complex, index - 1);
-        wrote = 1;
+        if (combinator != '+') {
+            xt_char(&ctx->out, '*');
+        }
+        Py_ssize_t mark = ctx->out.len;
+        xt_char(&ctx->out, '[');
+        int wrote = xt_compound_conds(ctx, target);
+        if (index > 1) {
+            if (wrote) {
+                xt_text(&ctx->out, " and ");
+            }
+            index--;
+            continue;
+        }
+        if (wrote) {
+            xt_char(&ctx->out, ']');
+        } else {
+            ctx->out.len = mark; /* a bare axis step needs no empty predicate */
+        }
+        break;
     }
-    if (wrote) {
+    while (open-- > 0) {
         xt_char(&ctx->out, ']');
-    } else {
-        ctx->out.len = mark; /* a bare axis step needs no empty predicate */
     }
 }
 
@@ -992,11 +999,17 @@ PyObject *turbohtml_css_to_xpath(PyObject *module, PyObject *args) {
     if (source == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    sel_parser parser = {source, 0, PyUnicode_GET_LENGTH(selector), NULL, 0, 0, 0, "unexpected token", 0, 0};
+    sel_parser parser = {source, 0, PyUnicode_GET_LENGTH(selector), NULL, 0, 0, 0, "unexpected token", 0, 0, 0};
     sel_complex *alts = NULL;
     int count = 0;
     if (sel_parse_alts(&parser, &alts, &count, 0, 0, 0) < 0) {
         sel_raise(((module_state *)PyModule_GetState(module))->selector_error, selector, &parser);
+        PyMem_Free(source);
+        return NULL;
+    }
+    /* Flat chains translate iteratively; nested selector lists still use the C stack. */
+    if (sel_stack_check(parser.max_depth) < 0) {
+        sel_free_alts(alts, count);
         PyMem_Free(source);
         return NULL;
     }
@@ -1129,7 +1142,7 @@ PyObject *turbohtml_css_specificity(PyObject *module, PyObject *args) {
     if (source == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    sel_parser parser = {source, 0, PyUnicode_GET_LENGTH(selector), NULL, 0, 0, 0, "unexpected token", 0, 0};
+    sel_parser parser = {source, 0, PyUnicode_GET_LENGTH(selector), NULL, 0, 0, 0, "unexpected token", 0, 0, 0};
     sel_complex *alts = NULL;
     int count = 0;
     if (sel_parse_alts(&parser, &alts, &count, 0, 0, 0) < 0) {

@@ -46,15 +46,15 @@ static TH_NOINLINE size_t th_node_map_walk(const th_node_map *map, const struct 
     for (size_t walked = 2; map->entries[slot].node != NULL && map->entries[slot].node != node; walked++) {
         TH_WORK_STEP();
         if (walked == TH_FAST_PROBE_LIMIT) {
-            step = th_node_probe_step(node->seq);
+            /* Sequence numbers repeat across trees, but live nodes always have distinct addresses. */
+            step = th_node_probe_step((uintptr_t)node);
         }
         slot = (slot + step) & (map->capacity - 1);
     }
     return slot;
 }
 
-/* Hash the node's creation sequence, not its address, so probe counts depend on the
-   input document and not on where the allocator placed the tree. */
+/* The creation sequence keeps home slots stable across runs. Only long probes depend on allocation order. */
 static inline size_t th_node_map_slot(const th_node_map *map, const struct th_node *node) {
     size_t slot = th_hash_slot(th_fibonacci_hash(node->seq), map->capacity);
     if (map->entries[slot].node != NULL && map->entries[slot].node != node) {

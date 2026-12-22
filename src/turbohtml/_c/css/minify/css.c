@@ -53,11 +53,20 @@ typedef ptrdiff_t Py_ssize_t;
 
 static int css_spell_eof(const css_token *last, const css_char *view, Py_ssize_t length, css_buf *spelled);
 static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssize_t length, css_buf *spelled);
-static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline,
-                                    Py_ssize_t *out_len);
 static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int inline_mode, int baseline,
                                  Py_ssize_t *out_len);
 static int css_spells_style_end(const css_char *text, Py_ssize_t len);
+
+static css_char *css_copy_view(const css_char *view, Py_ssize_t length, Py_ssize_t *out_len) {
+    css_char *copy = css_malloc((size_t)length * sizeof(css_char));
+    if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        *out_len = 1;   /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
+        return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    memcpy(copy, view, (size_t)length * sizeof(css_char));
+    *out_len = length;
+    return copy;
+}
 
 /* The allocator-agnostic core: minify a code-point view into a freshly allocated buffer (free with css_free). The
    harness and the CPython binding both call this; it touches no CPython runtime. */
@@ -73,14 +82,7 @@ css_char *th_minify_css_bytes(const css_char *view, Py_ssize_t length, int inlin
     }
     css_free(minified);
     /* a result that spells `</style` came from a non-empty input, so the size is never zero */
-    minified = css_malloc((size_t)length * sizeof(css_char));
-    if (minified == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        *out_len = 1;       /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
-        return NULL;        /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    memcpy(minified, view, (size_t)length * sizeof(css_char));
-    *out_len = length;
-    return minified;
+    return css_copy_view(view, length, out_len);
 }
 
 /* A style="" value has no rule list to write its bang comments after, so the ones its declarations did not write where
@@ -100,35 +102,66 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
     /* one flag for the whole call: every buffer and vector below points at it, so a failed allocation anywhere,
        including one whose buffer the caller then drops, fails the call */
     int oom = 0;
+    const css_char *original = view;
+    Py_ssize_t original_len = length;
+    css_char *owned_view = NULL;
     token_vec tokens = {.oom = &oom};
-    /* presize from the input: tokens average a few code points each and the output never exceeds the input, so one
-       allocation up front avoids the geometric realloc churn (and its repeated copies) on a large stylesheet */
-    Py_ssize_t token_guess = length / 4 < 64 ? 64 : length / 4;
-    /* GCOVR_EXCL_START: needs a 32-bit build and a stylesheet of hundreds of megabytes */
-    tokens.items =
-        (size_t)token_guess > SIZE_MAX / sizeof(css_token) ? NULL : css_malloc((size_t)token_guess * sizeof(css_token));
-    /* GCOVR_EXCL_STOP */
-    if (tokens.items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        *out_len = 1;           /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
-        return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    tokens.cap = token_guess;
-    css_tokenize(view, length, &tokens);
-    if (tokens.len > 0 &&
-        (view[length - 1] == '\\' || tokens.items[tokens.len - 1].kind == CSS_STR ||
-         tokens.items[tokens.len - 1].kind == CSS_URL || tokens.items[tokens.len - 1].kind == CSS_BAD ||
-         tokens.items[tokens.len - 1].kind == CSS_COMMENT)) {
-        css_buf spelled = {NULL, 0, 0, &oom};
-        if (css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled)) {
-            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, out_len);
+    int name_passes = 0;
+    /* A URL may need separate EOF repairs before its name can be spelled. */
+    for (int pass = 0; pass < 5; pass++) { /* GCOVR_EXCL_BR_LINE: each pass breaks or returns */
+        tokens = (token_vec){.oom = &oom};
+        /* presize from the input: tokens average a few code points each and the output never exceeds the input, so one
+           allocation up front avoids the geometric realloc churn (and its repeated copies) on a large stylesheet */
+        Py_ssize_t token_guess = length / 4 < 64 ? 64 : length / 4;
+        /* GCOVR_EXCL_START: needs a 32-bit build and a stylesheet of hundreds of megabytes */
+        tokens.items = (size_t)token_guess > SIZE_MAX / sizeof(css_token)
+                           ? NULL
+                           : css_malloc((size_t)token_guess * sizeof(css_token));
+        /* GCOVR_EXCL_STOP */
+        if (tokens.items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            css_free(owned_view);   /* GCOVR_EXCL_LINE: allocation-failure path */
+            *out_len = 1;           /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
+            return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-    }
-    if (tokens.escaped) {
+        tokens.cap = token_guess;
+        css_tokenize(view, length, &tokens);
         css_buf spelled = {NULL, 0, 0, &oom};
-        if (css_spell_names(&tokens, view, length, &spelled)) {
-            return css_minify_spelled(&tokens, &spelled, inline_mode, baseline, out_len);
+        /* An escaped function name after a CDO can resolve to url(), changing where the final token ends. */
+        int changed = tokens.escaped && css_spell_names(&tokens, view, length, &spelled);
+        if (!changed) {
+            spelled.len = 0;
         }
-        cbuf_free(&spelled);
+        int eof_changed =
+            !changed && tokens.len > 0 &&
+            (view[length - 1] == '\\' || tokens.items[tokens.len - 1].kind == CSS_STR ||
+             tokens.items[tokens.len - 1].kind == CSS_URL || tokens.items[tokens.len - 1].kind == CSS_BAD ||
+             tokens.items[tokens.len - 1].kind == CSS_COMMENT) &&
+            css_spell_eof(&tokens.items[tokens.len - 1], view, length, &spelled);
+        changed |= eof_changed;
+        if (!changed) {
+            cbuf_free(&spelled);
+            break;
+        }
+        css_token_vec_free(&tokens);
+        if (oom) {                /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            cbuf_free(&spelled);  /* GCOVR_EXCL_LINE: allocation-failure path */
+            css_free(owned_view); /* GCOVR_EXCL_LINE: allocation-failure path */
+            *out_len = 1;         /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
+            return NULL;          /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        /* An EOF repair may follow the name pass, as in a stylesheet ending in `u\rl(`. GCOVR_EXCL_START: a bound only,
+           spelled names need no second pass and one token no fifth EOF repair */
+        if ((name_passes > 0 && !eof_changed) || pass == 4) {
+            cbuf_free(&spelled);
+            css_free(owned_view);
+            return css_copy_view(original, original_len, out_len);
+        }
+        /* GCOVR_EXCL_STOP */
+        name_passes += !eof_changed;
+        css_free(owned_view);
+        owned_view = spelled.data;
+        view = owned_view;
+        length = spelled.len;
     }
     css_buf pool = {NULL, 0, 0, &oom};
     css_buf out = {NULL, 0, 0, &oom};
@@ -157,6 +190,12 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
     cbuf_free(&cur.media_next);
     css_token_vec_free(&tokens);
     cbuf_free(&pool);
+    css_free(owned_view);
+    if (oom == CSS_INVALID_SPAN) { /* GCOVR_EXCL_BR_LINE: malformed token vectors cannot come from CSS input */
+        cbuf_free(&out);           /* GCOVR_EXCL_LINE */
+        *out_len = -1;             /* GCOVR_EXCL_LINE */
+        return NULL;               /* GCOVR_EXCL_LINE */
+    }
     if (oom) {           /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         cbuf_free(&out); /* GCOVR_EXCL_LINE: allocation-failure path */
         *out_len = 1;    /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
@@ -222,19 +261,6 @@ static int css_spell_eof(const css_token *last, const css_char *view, Py_ssize_t
     return 1;
 }
 
-static css_char *css_minify_spelled(token_vec *tokens, css_buf *spelled, int inline_mode, int baseline,
-                                    Py_ssize_t *out_len) {
-    css_token_vec_free(tokens);
-    if (*spelled->oom) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        cbuf_free(spelled); /* GCOVR_EXCL_LINE */
-        *out_len = 1;       /* GCOVR_EXCL_LINE */
-        return NULL;        /* GCOVR_EXCL_LINE */
-    }
-    css_char *minified = css_minify_view(spelled->data, spelled->len, inline_mode, baseline, out_len);
-    cbuf_free(spelled);
-    return minified;
-}
-
 static void css_put_code_point(css_buf *out, uint32_t code_point) {
     if (code_point < 0x80) {
         cbuf_putc(out, (css_char)code_point);
@@ -260,10 +286,16 @@ static void css_decode_name(const css_char *name, Py_ssize_t len, css_buf *decod
     while (pos < len) {
         css_char byte = name[pos++];
         if (byte != '\\') {
-            cbuf_putc(decoded, byte);
+            /* a raw NUL reads as U+FFFD (CSS Syntax 3 §3.3); written as a `\0` escape instead, the bounded respelling
+               in css_minify_view would need a second name pass to decode it */
+            if (byte == 0) {
+                css_put_code_point(decoded, 0xFFFD);
+            } else {
+                cbuf_putc(decoded, byte);
+            }
             continue;
         }
-        byte = name[pos];
+        byte = pos == len ? 0 : name[pos];
         if (!css_is_hex(byte)) {
             /* a non-ASCII code point's continuation bytes follow as plain bytes */
             if (byte == 0) {
@@ -358,6 +390,9 @@ static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssi
         if (token->kind == CSS_NUM) {
             prefix = token->text_len;
             name_len = token->unit_len;
+        } else if (token->kind == CSS_URL) {
+            int escaped = 0;
+            name_len = css_scan_ident(token->text, 0, token->text_len, &escaped);
         } else if (token->kind != CSS_IDENT && token->kind != CSS_AT && token->kind != CSS_HASH) {
             continue;
         }
@@ -368,8 +403,7 @@ static int css_spell_names(const token_vec *tokens, const css_char *view, Py_ssi
         int starts_ident = css_starts_ident(name, 0, name_len);
         decoded.len = 0;
         css_decode_name(name, name_len, &decoded);
-        if ((!starts_ident && token->kind != CSS_HASH) ||
-            (token->kind == CSS_AT && decoded.len == 7 && memcmp(decoded.data, "charset", 7) == 0) ||
+        if ((token->kind == CSS_AT && decoded.len == 7 && memcmp(decoded.data, "charset", 7) == 0) ||
             css_follows_cdo_start(tokens, index, &decoded)) {
             /* a name kept as written still gets the space closing a hex escape at its end, as a spelled one does,
                unless a `;`, `{`, `}` or the end of the input follows it, where no output can put whitespace after it */
@@ -448,6 +482,10 @@ static PyObject *css_minify_entry(PyObject *args, int inline_mode) {
     }
     Py_ssize_t out_len = 0;
     css_char *data = th_minify_css_bytes((const css_char *)utf8, length, inline_mode, baseline, &out_len);
+    if (out_len < 0) { /* GCOVR_EXCL_BR_LINE: malformed token vectors cannot come from CSS input */
+        PyErr_SetString(PyExc_ValueError, "CSS raw span exceeds the input"); /* GCOVR_EXCL_LINE */
+        return NULL;                                                         /* GCOVR_EXCL_LINE */
+    }
     if (data == NULL && out_len != 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return PyErr_NoMemory();        /* GCOVR_EXCL_LINE */
     }
