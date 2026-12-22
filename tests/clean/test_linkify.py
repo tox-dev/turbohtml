@@ -1260,6 +1260,25 @@ def test_process_existing_keeps_a_lone_surrogate_attribute(name: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "parent", [pytest.param("mi", id="id"), pytest.param("annotation-xml", id="html"), pytest.param("mrow", id="row")]
+)
+def test_veto_unwraps_plain_text_in_math(parent: str) -> None:
+    source = f'<math><{parent} encoding="text/html"><a href="/x">plain</a></{parent}></math>'
+    assert linkify(source, Linkify(callbacks=[lambda _link: None], process_existing=True)) == (
+        f'<math><{parent} encoding="text/html">plain</{parent}></math>'
+    )
+
+
+@pytest.mark.parametrize("tag", [pytest.param("mglyph", id="glyph"), pytest.param("malignmark", id="alignment")])
+def test_veto_keeps_math_text_point_children_in_html(tag: str) -> None:
+    content = f'<{tag}><style>p{{font-family:"<i>"}}</style></{tag}>'
+    source = f'<math><mtext><a href="/x" id="old">before{content}</a></mtext></math>'
+    result = linkify(source, Linkify(callbacks=[lambda _link: None], process_existing=True))
+    assert result == f"<math><mtext><span>before{content}</span></mtext></math>"
+    assert parse_fragment(result).find("i") is None
+
+
 def test_process_existing_veto_unwraps_anchor() -> None:
     html = '<a href="http://x.com">click</a>'
     assert linkify(html, Linkify(callbacks=[lambda _link: None], process_existing=True)) == "click"
