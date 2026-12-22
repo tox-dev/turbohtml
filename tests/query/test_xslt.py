@@ -10345,6 +10345,36 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
     assert not transform(sheet, document)
 
 
+def test_template_dispatch_skips_unrelated_modes(work_steps: WorkSteps) -> None:
+    unused = "".join(f'<xsl:template match="a" mode="m{index}">bad</xsl:template>' for index in range(600))
+    source = parse_xml(f"<r>{'<a/>' * 500}</r>")
+    body = '<xsl:template match="a">ok</xsl:template>'
+    convert = Transform(_sheet(f"{body}{unused}"))
+    assert convert(source) == "ok" * 500
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body)), source), factor=2)
+
+
+def test_unused_modes_do_not_enable_a_per_node_dispatch_cache(peak_bytes: PeakBytes) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+unused = "".join(f'<xsl:template match="a" mode="m{index}">bad</xsl:template>' for index in range(int(sys.argv[1])))
+source = parse_xml("<r>" + "<a/>" * 5000 + "</r>")
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    '<xsl:output method="text"/><xsl:template match="a">ok</xsl:template>'
+    f'{unused}</xsl:stylesheet>'
+))
+tracemalloc.start()
+assert convert(source) == "ok" * 5000
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ("32",)) < peak_bytes(script, ("0",)) * 1.25
+
+
 def test_wildcard_path_stops_at_detached_fragment_root() -> None:
     fragment = parse_fragment("<ul><li>a</li></ul>")
     fragment.extract()
