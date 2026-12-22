@@ -857,9 +857,18 @@ static int rx_property_match(const rclass *cls, Py_UCS4 codepoint) {
     return cls->negate ? in_class && !in_property : in_class || in_property;
 }
 
-static int rx_subtracted_match(const rclass *cls, Py_UCS4 codepoint) {
-    int matches = cls->category_mask != 0 ? rx_property_match(cls, codepoint) : rx_class_match(cls, codepoint);
-    return matches && (cls->subtract == NULL || !rx_subtracted_match(cls->subtract, codepoint));
+static int rx_subtracted_match(const rclass *cls, Py_UCS4 codepoint, int64_t *budget) {
+    int excluded = 0;
+    do {
+        (*budget)--;
+        if (!(cls->category_mask != 0 ? rx_property_match(cls, codepoint) : rx_class_match(cls, codepoint))) {
+            break;
+        }
+        /* Each nested subtraction reverses the effect of the previous match. */
+        excluded = !excluded;
+        cls = cls->subtract;
+    } while (cls != NULL);
+    return excluded;
 }
 
 static int rx_state_match(const rstate *state, Py_UCS4 codepoint) {
@@ -1200,14 +1209,14 @@ static Py_NO_INLINE rlist rx_match_extended(rscratch *scratch, rlist current, rl
     for (Py_ssize_t index = 0; index < len && scratch->budget >= 0; index++) {
         scratch->gen++;
         next.len = 0;
-        for (size_t state = 0; state < current.len; state++) {
+        for (size_t state = 0; state < current.len && scratch->budget >= 0; state++) {
             const rstate *item = current.items[state];
             if ((item->kind == RS_MATCH && rx_state_match(item, value[index])) ||
                 (item->kind == RS_PROP_MATCH && rx_property_match(item->cls, value[index])) ||
                 (item->kind == RS_SUB_MATCH &&
                  (item->cls->category_mask != 0 ? rx_property_match(item->cls, value[index])
                                                 : rx_class_match(item->cls, value[index])) &&
-                 !rx_subtracted_match(item->cls->subtract, value[index]))) {
+                 !rx_subtracted_match(item->cls->subtract, value[index], &scratch->budget))) {
                 rx_add(&next, item->out, scratch);
             }
         }

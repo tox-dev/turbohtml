@@ -1275,24 +1275,37 @@ PyObject *turbohtml_linkify_has(PyObject *module, PyObject *args) {
             : scan_matches(text, emails, bare_domains, extra_tlds, schemes, url_schemes, phone, NULL, NULL));
 }
 
-static int tag_matches_str(const th_node *node, PyObject *tag) {
+/* Where an XML element's local name starts: parse_xml keeps the prefix in the name. */
+static Py_ssize_t local_name_start(const th_node *node) {
+    Py_ssize_t start = node->text_len;
+    while (start > 0 && node->text[start - 1] != ':') {
+        start--;
+    }
+    return start;
+}
+
+/* An XML element matches by its ASCII-lowercased local name, the way link_atom resolves it; skip_tags is lowercase. */
+static int tag_matches_str(const th_node *node, int xml, PyObject *tag) {
+    Py_ssize_t start = xml ? local_name_start(node) : 0;
     Py_ssize_t len = PyUnicode_GET_LENGTH(tag);
-    if (node->text_len != len) {
+    if (node->text_len - start != len) {
         return 0;
     }
     int kind = PyUnicode_KIND(tag);
     const void *data = PyUnicode_DATA(tag);
     for (Py_ssize_t index = 0; index < len; index++) {
-        if (node->text[index] != PyUnicode_READ(kind, data, index)) {
+        Py_UCS4 ch = node->text[start + index];
+        if ((xml ? lower_ascii(ch) : ch) != PyUnicode_READ(kind, data, index)) {
             return 0;
         }
     }
     return 1;
 }
 
-static int tag_in_tuple(const th_node *node, PyObject *tags) {
+static int tag_in_tuple(th_tree *tree, const th_node *node, PyObject *tags) {
+    int xml = th_tree_is_xml(tree);
     for (Py_ssize_t index = 0; index < PyTuple_GET_SIZE(tags); index++) {
-        if (tag_matches_str(node, PyTuple_GET_ITEM(tags, index))) {
+        if (tag_matches_str(node, xml, PyTuple_GET_ITEM(tags, index))) {
             return 1;
         }
     }
@@ -1309,28 +1322,47 @@ static int append_target(PyObject *targets, PyObject *owner, th_node *node) {
     return 0;
 }
 
-/* An HTML raw-text or escapable raw-text element: the serializer writes a raw-text element's children verbatim, so an
-   inserted <a> would turn into literal markup or lose its text, and an escapable raw-text element's content reparses
-   as text only. noscript is raw text only when the tree was parsed with scripting on, and plaintext carries no
-   raw-text flag because it swallows the rest of the document. */
-static int holds_text_only(th_tree *tree, const th_node *node) {
+static uint16_t link_atom(th_tree *tree, const th_node *node) {
+    if (node->atom != TH_TAG_UNKNOWN || node->type != TH_NODE_ELEMENT) {
+        return node->atom;
+    }
+    /* XML elements carry only their names. The longest text-only tag is plaintext. */
+    Py_ssize_t start = th_tree_is_xml(tree) ? local_name_start(node) : 0;
+    char name[9];
+    Py_ssize_t length = node->text_len - start;
+    if (length > (Py_ssize_t)sizeof(name)) {
+        return TH_TAG_UNKNOWN;
+    }
+    for (Py_ssize_t index = 0; index < length; index++) {
+        Py_UCS4 ch = node->text[start + index];
+        if (ch >= 128) {
+            return TH_TAG_UNKNOWN;
+        }
+        name[index] = (char)lower_ascii(ch);
+    }
+    return th_tag_lookup(name, length);
+}
+
+static int skip_element(th_tree *tree, const th_node *node, uint16_t atom, PyObject *tags) {
+    if (atom == TH_TAG_SCRIPT || atom == TH_TAG_STYLE || tag_in_tuple(tree, node, tags)) {
+        return 1;
+    }
     if (node->ns != TH_NS_HTML) {
         return 0;
     }
-    if (node->atom == TH_TAG_PLAINTEXT) {
-        return 1;
-    }
-    if (node->atom == TH_TAG_NOSCRIPT) {
+    if (atom == TH_TAG_NOSCRIPT) {
         return th_tree_scripting(tree);
     }
-    return (th_tag_flags(node->atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA)) != 0;
+    return atom == TH_TAG_PLAINTEXT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA)) != 0;
 }
 
-/* Nothing under an <a>, the owner included, is a link target: a new <a> there would nest inside the existing one. */
-static int inside_anchor(const th_node *node) {
+static int skip_owner(th_tree *tree, const th_node *node, PyObject *tags) {
     for (; node != NULL; node = node->parent) {
-        if (node->type == TH_NODE_ELEMENT && node->atom == TH_TAG_A) {
-            return 1;
+        if (node->type == TH_NODE_ELEMENT) {
+            uint16_t atom = link_atom(tree, node);
+            if (atom == TH_TAG_A || skip_element(tree, node, atom, tags)) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -1361,7 +1393,7 @@ TH_NODE_API(static, PyObject *, collect_targets, (PyObject * owner, int process_
     /* the caller already checked that owner is a node, so read its tree and node without checking again */
     th_tree *tree = ((HandleObject *)handle)->tree;
     th_node *root = ((NodeObject *)owner)->node;
-    th_node *node = inside_anchor(root) ? NULL : root->first_child;
+    th_node *node = skip_owner(tree, root, skip_tags) ? NULL : root->first_child;
     while (node != NULL) {
         if (node->type == TH_NODE_TEXT) {
             if (append_target(targets, owner, node) < 0) { /* GCOVR_EXCL_BR_LINE: wrapper/list allocation */
@@ -1371,10 +1403,9 @@ TH_NODE_API(static, PyObject *, collect_targets, (PyObject * owner, int process_
             node = after_descendant(node, root);
             continue;
         }
-        if (node->type == TH_NODE_ELEMENT &&
-            (node->atom == TH_TAG_A || node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_STYLE ||
-             holds_text_only(tree, node) || tag_in_tuple(node, skip_tags))) {
-            if (process_existing && node->atom == TH_TAG_A) {
+        uint16_t atom = link_atom(tree, node);
+        if (node->type == TH_NODE_ELEMENT && (atom == TH_TAG_A || skip_element(tree, node, atom, skip_tags))) {
+            if (process_existing && atom == TH_TAG_A) {
                 if (append_target(targets, owner, node) < 0) { /* GCOVR_EXCL_BR_LINE: wrapper/list allocation */
                     error = 1;                                 /* GCOVR_EXCL_LINE */
                     break;                                     /* GCOVR_EXCL_LINE */
@@ -1603,6 +1634,16 @@ static void unwrap_anchor(th_tree *tree, th_node *anchor) {
     th_node *parent = anchor->parent;
     if (parent == NULL) {
         return;
+    }
+    /* An HTML anchor under a MathML text point keeps mglyph and malignmark in HTML. A span preserves that boundary. */
+    if (parent->ns == TH_NS_MATHML && parent->atom != TH_TAG_ANNOTATION_XML && anchor->ns == TH_NS_HTML) {
+        for (th_node *child = anchor->first_child; child != NULL; child = child->next_sibling) {
+            if (child->atom == TH_TAG_MGLYPH || child->atom == TH_TAG_MALIGNMARK) {
+                th_node_attrs_clear(tree, anchor);
+                th_node_rename(tree, anchor, NULL, 0, TH_TAG_SPAN);
+                return;
+            }
+        }
     }
     while (anchor->first_child != NULL) {
         th_node *child = anchor->first_child;

@@ -6,6 +6,23 @@
 
 .. towncrier release notes start
 
+.. _release-1-17-5:
+
+**********************
+ v1.17.5 (2026-12-19)
+**********************
+
+.. _release-1-17-5-fixed:
+
+Fixed
+=====
+
+- On big-endian systems such as PPC64 and SPARC64, :func:`turbohtml.escape` and
+  :func:`turbohtml.migration.markupsafe.escape` now escape characters in input order without adding trailing NUL bytes.
+
+  Compiling a deeply nested RELAX NG schema on a small thread stack no longer crashes on SPARC64 (:pr:`2637`) by
+  :user:`gaborbernat`. (:issue:`2635`)
+
 .. _release-1-17-4:
 
 **********************
