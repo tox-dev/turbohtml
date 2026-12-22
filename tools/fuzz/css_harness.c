@@ -26,6 +26,8 @@
 typedef ptrdiff_t Py_ssize_t;
 
 #include "css/minify/css.h"
+/* only css_raw_end is called here; the header's other static helpers would otherwise fail -Werror */
+#pragma GCC diagnostic ignored "-Wunused-function"
 #include "css/minify/css_tokenize.h"
 
 /* CSSMinify's baseline is a Baseline year (https://web.dev/baseline); 0 targets every browser */
