@@ -3014,6 +3014,12 @@ def start(target, size):
             "call = lambda: document.select(selector)\n",
             id="summed-over-nesting",
         ),
+        pytest.param(
+            'selector = "p:not(:scope+p~b):has(~" * 68 + "p:has(~p:has(~b" + ")" * 70\n'
+            'document = parse("<p>" * 200)\n'
+            "call = lambda: document.select(selector)\n",
+            id="nested-has-sibling-sweep",
+        ),
     ],
 )
 def test_long_selector_chain_raises_recursion_error_on_a_small_stack(setup: str) -> None:
@@ -3034,6 +3040,20 @@ def test_long_selector_chain_raises_recursion_error_on_a_small_stack(setup: str)
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
     )
     assert (result.returncode, "C stack" in result.stdout) == (0, True), result.stderr
+
+
+def test_short_nested_sibling_selector_fits_on_a_small_stack() -> None:
+    code = (
+        f"{_SMALL_STACK_THREAD}"
+        "from turbohtml import parse\n"
+        'selector = "p:has(+" * 20 + "b" + ")" * 20\n'
+        'document = parse("<p></p>" * 20 + "<b></b>")\n'
+        "start(lambda: print(len(document.select(selector))), 128 * 1024)\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed interpreter and input
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "1"), result.stderr
 
 
 def test_long_selector_chain_cached_on_a_large_stack_raises_on_a_small_one() -> None:
