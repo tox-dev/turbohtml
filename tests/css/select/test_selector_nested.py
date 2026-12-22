@@ -141,6 +141,15 @@ def test_sibling_has_levels_in_descendant_has_work_linear(work_steps: WorkSteps)
     )
 
 
+def test_sibling_has_records_of_many_parents_in_descendant_has() -> None:
+    # each list keeps a record of its sibling walk under one key, placed by the list's address: a few records can each
+    # land in a free slot, but 64 fill the table to three quarters as it grows, so some lookup probes past another
+    # list's record (every one in its own slot has odds below 1e-10)
+    items = "<li></li>" * 130
+    document = parse(f"<body>{f'<ol>{items}</ol>' * 63}<ol>{items}<q></q></ol>")
+    assert document.select("ol:has(li:has(~ q))") == [_last(document, "ol")]
+
+
 def test_ancestor_rules_work_linear_in_depth(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda depth: _cascade_of_ancestor_rules(3000, depth), (100, 400))
 
