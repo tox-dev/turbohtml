@@ -1205,6 +1205,12 @@ def test_xml_prefixed_exclusions(tag: str) -> None:
     assert linkify_node(parse_xml(source)).inner_xml == source
 
 
+@pytest.mark.parametrize("tag", [pytest.param("h:code", id="prefixed"), pytest.param("CODE", id="uppercase")])
+def test_xml_skip_tags_match_local_names(tag: str) -> None:
+    source = f'<p xmlns:h="http://www.w3.org/1999/xhtml"><{tag}>example.com</{tag}></p>'
+    assert linkify_node(parse_xml(source), Linkify(skip_tags=["code"])).inner_xml == source
+
+
 @pytest.mark.parametrize("tag", [pytest.param("textarea", id="textarea"), pytest.param("code", id="skip")])
 def test_linkify_copy_respects_excluded_roots(tag: str) -> None:
     assert linkify(Element(tag, children=[Text("example.com")]), Linkify(skip_tags=["code"])) == "example.com"
