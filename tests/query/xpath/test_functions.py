@@ -2796,6 +2796,21 @@ def test_regex_large_computed_string_work_stays_bounded(work_steps: WorkSteps) -
 @pytest.mark.parametrize(
     "expression",
     [
+        pytest.param("count(//p[re:test(concat(@v, ''), '^a')])", id="test"),
+        pytest.param("count(//p[starts-with(replace(concat(@v, ''), 'b', 'c'), 'a')])", id="replace"),
+        pytest.param("count(//p[re:test(@v, '^a') and re:test(concat(@v, ''), '^a')])", id="attribute-then-computed"),
+    ],
+)
+def test_regex_verdicts_tell_apart_other_texts_on_their_slot(expression: str) -> None:
+    # 1000 texts over the cache's 64 verdict slots land on slots holding a text of another length or, read through
+    # the attribute, the same text without a copy of its own
+    document = parse("".join(f'<p v="{"ab"[index % 2] * (index + 1)}">' for index in range(1000)))
+    assert document.xpath(expression) == 500
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
         pytest.param("count(//p[matches($v, 'zz')])", id="matches"),
         pytest.param("count(//p[replace($v, 'y+', 'z') = 'y'])", id="replace"),
     ],
@@ -3048,6 +3063,7 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
     [
         pytest.param("<p>" * 4000, "//*", 1100, id="nodes"),
         pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="string"),
+        pytest.param(f"<p>{'x' * 8_500_000}", "string(/)", 3, id="three-strings"),
         pytest.param(f"<p>{'x' * 20_000}", "/", 10_000, id="node-string"),
         pytest.param("<div>" * 500 + "x" * 5200, "str:concat(//div)", 8, id="gathered-string"),
     ],
