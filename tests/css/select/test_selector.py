@@ -3122,3 +3122,30 @@ def test_query_closest_nth_child_reuses_positions(work_steps: WorkSteps) -> None
 def test_has_sibling_sweep_bounds_nested_negation() -> None:
     document = parse(f"<div>{'<p></p>' * 100}</div>")
     assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []
+
+
+def test_css_path_skips_long_id_and_limits_names_after_anchor() -> None:
+    name = "a" * 1024
+    document = parse(f'<div id="{name}"><x-p id="{name}x"><p></p></x-p></div>')
+    custom = document.select("x-p")[0]
+    assert custom.css_path() == f"#{name} > *:nth-child(1)"
+    assert document.select(custom.css_path()) == [custom]
+    paragraph = document.select("p")[0]
+    assert paragraph.css_path() == f"#{name} > *:nth-child(1) > p"
+    assert document.select(paragraph.css_path()) == [paragraph]
+
+
+def test_long_xml_names_use_positional_steps() -> None:
+    name = "a" * 1025
+    document = parse_xml(f"<{name}><b/>x<{name}/></{name}>")
+    element = document.select("*")[-1]
+    assert element.css_path() == ":root:nth-child(1) > *:nth-child(2)"
+    assert element.xpath_path() == "/*[1]/*[2]"
+    assert document.select(element.css_path()) == [element]
+    assert document.xpath(element.xpath_path()) == [element]
+
+
+def test_paths_name_deeply_nested_standard_tags() -> None:
+    paragraph = parse(f"{'<section>' * 200}<p></p>").select("p")[0]
+    assert paragraph.css_path() == f"html > body > {'section > ' * 200}p"
+    assert paragraph.xpath_path() == f"/html/body/{'section/' * 200}p"

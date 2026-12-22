@@ -2418,6 +2418,8 @@ static void path_put_int(path_buf *buf, Py_ssize_t value) {
     }
 }
 
+#define PATH_NAME_LIMIT 1024
+
 static int path_id_safe(const Py_UCS4 *value, Py_ssize_t len, int *escaped) {
     if (len == 0) {
         return 0;
@@ -2750,7 +2752,9 @@ PyDoc_STRVAR(css_path_doc, "css_path()\n--\n\n"
                            ":nth-of-type() steps (\"html > body > div > p:nth-of-type(3)\"). Feeding the\n"
                            "result back to select() on the document returns exactly this element.\n"
                            "An element outside the document gets the positional path from its topmost\n"
-                           "ancestor, with no id anchor.");
+                           "ancestor, with no id anchor. The id and custom tag names of one path share\n"
+                           "1024 characters: an id past them does not anchor, and a custom name past\n"
+                           "them becomes a *:nth-child() step.");
 
 TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ignored), (self, ignored),
             (PyObject * self, PyObject *Py_UNUSED(ignored)), (NodeObject *)self, NULL) {
@@ -2786,13 +2790,16 @@ TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ig
         Py_ssize_t top = count - 1;
         int anchored = 0;
         /* select() searches the document's descendants only, so a detached fragment root never anchors itself */
+        Py_ssize_t remaining = PATH_NAME_LIMIT;
         const Py_ssize_t anchors = chain[count - 1] == document ? count - 1 : count;
         for (Py_ssize_t index = 0; index < anchors; index++) {
             const th_node_attr *id = find_node_attr(chain[index], TH_ATTR_ID);
             int escaped;
-            if (id != NULL && id->value != NULL && path_id_safe(id->value, id->value_len, &escaped) && id_map != NULL &&
+            if (id != NULL && id->value != NULL && id->value_len <= remaining &&
+                path_id_safe(id->value, id->value_len, &escaped) && id_map != NULL &&
                 path_id_unique(id_map, id->value, id->value_len)) {
                 top = index;
+                remaining -= id->value_len;
                 anchored = escaped ? 2 : 1;
                 break;
             }
@@ -2810,7 +2817,20 @@ TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ig
                 } else {
                     path_put_ucs4(&buf, id->value, id->value_len);
                 }
+            } else if (element->atom == TH_TAG_UNKNOWN && element->text_len > remaining) {
+                const Py_ssize_t position = path_child_index(handle_obj, element);
+                if (position < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    error = 1;      /* GCOVR_EXCL_LINE */
+                    break;          /* GCOVR_EXCL_LINE */
+                }
+                path_puts(&buf, index == top ? ":root" : "*");
+                path_puts(&buf, ":nth-child(");
+                path_put_int(&buf, position);
+                path_puts(&buf, ")");
             } else {
+                if (element->atom == TH_TAG_UNKNOWN) {
+                    remaining -= element->text_len;
+                }
                 if (element->atom == TH_TAG_UNKNOWN && element->css_name_safety != 1) {
                     if (element->css_name_safety == 0) {
                         element->css_name_safety = path_css_ident_safe(element->text, element->text_len) ? 1 : 2;
@@ -2870,6 +2890,7 @@ TH_NODE_API(static, PyObject *, element_xpath_path, (PyObject * self, PyObject *
     } else {         /* GCOVR_EXCL_LINE: brace of the never-taken alloc-failure branch */
         HandleObject *handle = (HandleObject *)((NodeObject *)self)->handle;
         const int alone = handle->path_positions == NULL;
+        Py_ssize_t remaining = PATH_NAME_LIMIT;
         for (Py_ssize_t index = count - 1; index >= 0; index--) {
             th_node *element = chain[index];
             path_puts(&buf, "/");
@@ -2878,7 +2899,11 @@ TH_NODE_API(static, PyObject *, element_xpath_path, (PyObject * self, PyObject *
                other takes a positional "*[n]" step, the form lxml's getpath uses for a name it cannot write */
             int needs_index = 1;
             Py_ssize_t sibling_index;
-            if (element->atom != TH_TAG_UNKNOWN || xp_is_plain_name(element->text, element->text_len)) {
+            if (element->atom != TH_TAG_UNKNOWN ||
+                (element->text_len <= remaining && xp_is_plain_name(element->text, element->text_len))) {
+                if (element->atom == TH_TAG_UNKNOWN) {
+                    remaining -= element->text_len;
+                }
                 path_put_ucs4(&buf, element->text, element->text_len);
                 sibling_index = path_step_index(handle, element, alone, &needs_index);
             } else {
