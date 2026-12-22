@@ -10047,3 +10047,44 @@ def test_html_output_respects_default_namespace_alias() -> None:
     )
     sheet = _sheet(body, method="html", declare='xmlns:s="http://www.w3.org/2000/svg"')
     assert transform(sheet, parse_xml("<r/>")) == "<style>a &lt; b</style>"
+
+
+def test_html_output_without_output_method_respects_result_namespace() -> None:
+    page = '<html><svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg></html>'
+    assert _run("<r/>", f'<xsl:template match="/">{page}</xsl:template>', method="") == page
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            '<svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg>',
+            id="svg",
+        ),
+        pytest.param(
+            '<math xmlns="http://www.w3.org/1998/Math/MathML"><script>a &lt; b</script></math>',
+            '<math xmlns="http://www.w3.org/1998/Math/MathML"><script>a &lt; b</script></math>',
+            id="math",
+        ),
+        pytest.param(
+            '<svg xmlns="http://www.w3.org/2000/svg"><g xmlns=""><style>a &lt; b</style></g></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><g xmlns=""><style>a < b</style></g></svg>',
+            id="undeclared",
+        ),
+        pytest.param(
+            '<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:x"><s:style>a &lt; b</s:style></s:svg>',
+            '<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:x"><s:style>a &lt; b</s:style></s:svg>',
+            id="prefixed",
+        ),
+    ],
+)
+def test_copy_keeps_foreign_namespace_of_an_xml_source(source: str, expected: str) -> None:
+    copy = '<xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy>'
+    assert _run(source, f'<xsl:template match="@*|node()">{copy}</xsl:template>', method="html") == expected
+
+
+def test_copy_of_an_html_source_ignores_a_declared_foreign_namespace() -> None:
+    page = turbohtml.parse('<div xmlns="http://www.w3.org/2000/svg"><style>a < b</style></div>')
+    body = '<xsl:template match="*"><xsl:copy><xsl:apply-templates/></xsl:copy></xsl:template>'
+    assert "<style>a < b</style>" in Transform(_sheet(body, method="html"))(page)
