@@ -1643,29 +1643,89 @@ void xp_index_free(xp_index *index) {
     PyMem_Free(index);
 }
 
-/* The positions map holds the sibling positions the evaluation has numbered, keyed by child. A parent's children are
-   numbered together the first time two of them need ordering, so a set that keeps meeting one long sibling list walks
-   it once per evaluation. The roots map holds the root a deep climb reached for each node it passed (climb_memoized),
-   as of `unlinks`. langs is the evaluation's lang() memo when its caller passes none (xp_lang_memoized). index holds
-   the positional indexes of the evaluation's trees (index_select). */
-struct xp_name_memo {
+/* The resolved name tests of one program, by step index, valid for the tree, attr_version and unlinks they were
+   resolved against. Every caller evaluates a program with one set of namespaces, its own bindings or the
+   evaluation's, so the namespaces need no check. */
+typedef struct {
     const xp_program *program;
     struct th_tree *tree;
-    const xp_namespaces *namespaces;
     uint64_t attr_version;
     uint64_t unlinks;
     step_match *matches;
     uint8_t *known;
+} xp_name_slot;
+
+/* An open-addressed table of xp_name_slot by program, so an XSLT run that alternates between expressions keeps each
+   one's resolved names. A program is the key, so a caller that frees one while the memo lives must drop the memo. */
+struct xp_name_memo {
+    xp_name_slot *slots;
+    size_t capacity;
+    size_t count;
 };
+
+static size_t name_slot_index(const xp_name_memo *memo, const xp_program *prog) {
+    size_t slot = (size_t)(((uintptr_t)prog >> 4) * UINT64_C(0x9E3779B97F4A7C15) >> 32) & (memo->capacity - 1);
+    while (memo->slots[slot].program != NULL && memo->slots[slot].program != prog) {
+        slot = (slot + 1) & (memo->capacity - 1);
+    }
+    return slot;
+}
+
+static void name_memo_clear(xp_name_memo *memo) {
+    for (size_t slot = 0; slot < memo->capacity; slot++) {
+        PyMem_Free(memo->slots[slot].matches);
+        PyMem_Free(memo->slots[slot].known);
+    }
+    PyMem_Free(memo->slots);
+}
 
 void xp_name_memo_free(xp_name_memo *memo) {
     if (memo != NULL) {
-        PyMem_Free(memo->matches);
-        PyMem_Free(memo->known);
+        name_memo_clear(memo);
         PyMem_Free(memo);
     }
 }
 
+/* The slot of prog, added empty when absent; NULL with MemoryError set on allocation failure. */
+static xp_name_slot *name_slot(xp_name_memo *memo, const xp_program *prog) {
+    if ((memo->count + 1) * 2 > memo->capacity) {
+        xp_name_memo grown = {PyMem_Calloc(memo->capacity == 0 ? 8 : memo->capacity * 2, sizeof(xp_name_slot)),
+                              memo->capacity == 0 ? 8 : memo->capacity * 2, memo->count};
+        if (grown.slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();      /* GCOVR_EXCL_LINE */
+            return NULL;           /* GCOVR_EXCL_LINE */
+        }
+        for (size_t slot = 0; slot < memo->capacity; slot++) {
+            if (memo->slots[slot].program != NULL) {
+                grown.slots[name_slot_index(&grown, memo->slots[slot].program)] = memo->slots[slot];
+            }
+        }
+        PyMem_Free(memo->slots);
+        *memo = grown;
+    }
+    xp_name_slot *slot = &memo->slots[name_slot_index(memo, prog)];
+    if (slot->program == NULL) {
+        slot->matches = PyMem_Calloc((size_t)prog->count, sizeof(step_match));
+        slot->known = PyMem_Calloc((size_t)prog->count, sizeof(uint8_t));
+        if (slot->matches == NULL || slot->known == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(slot->matches);                      /* GCOVR_EXCL_LINE */
+            PyMem_Free(slot->known);                        /* GCOVR_EXCL_LINE */
+            *slot = (xp_name_slot){0};                      /* GCOVR_EXCL_LINE */
+            PyErr_NoMemory();                               /* GCOVR_EXCL_LINE */
+            return NULL;                                    /* GCOVR_EXCL_LINE */
+        }
+        slot->program = prog;
+        memo->count++;
+    }
+    return slot;
+}
+
+/* The positions map holds the sibling positions the evaluation has numbered, keyed by child. A parent's children are
+   numbered together the first time two of them need ordering, so a set that keeps meeting one long sibling list walks
+   it once per evaluation. The roots map holds the root a deep climb reached for each node it passed (climb_memoized),
+   as of `unlinks`. langs is the evaluation's lang() memo when its caller passes none (xp_lang_memoized). index holds
+   the positional indexes of the evaluation's trees (index_select). names holds the resolved name tests
+   (build_step_match). */
 struct xp_caches {
     xr_cache regex;
     addr_map positions;
@@ -2916,37 +2976,27 @@ static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step,
         }
         memo = &caches->names;
     }
-    if (memo->program != prog) {
-        PyMem_Free(memo->matches);
-        PyMem_Free(memo->known);
-        memo->matches = PyMem_Calloc((size_t)prog->count, sizeof(step_match));
-        memo->known = PyMem_Calloc((size_t)prog->count, sizeof(uint8_t));
-        if (memo->matches == NULL || memo->known == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            PyErr_NoMemory();                               /* GCOVR_EXCL_LINE */
-            return -1;                                      /* GCOVR_EXCL_LINE */
-        }
-        memo->program = prog;
-        memo->tree = NULL;
+    xp_name_slot *slot = name_slot(memo, prog);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
     }
     uint64_t unlinks = th_tree_unlinks();
     uint64_t attr_version = th_tree_attr_version(ctx->tree);
-    if (memo->tree != ctx->tree || memo->namespaces != ctx->namespaces || memo->unlinks != unlinks ||
-        memo->attr_version != attr_version) {
-        memset(memo->known, 0, (size_t)prog->count);
-        memo->tree = ctx->tree;
-        memo->namespaces = ctx->namespaces;
-        memo->unlinks = unlinks;
-        memo->attr_version = attr_version;
+    if (slot->tree != ctx->tree || slot->unlinks != unlinks || slot->attr_version != attr_version) {
+        memset(slot->known, 0, (size_t)prog->count);
+        slot->tree = ctx->tree;
+        slot->unlinks = unlinks;
+        slot->attr_version = attr_version;
     }
     size_t index = (size_t)(step - prog->nodes);
-    if (!memo->known[index]) {
-        int rc = resolve_step_match(ctx, step, &memo->matches[index]);
+    if (!slot->known[index]) {
+        int rc = resolve_step_match(ctx, step, &slot->matches[index]);
         if (rc < 0) {
             return rc;
         }
-        memo->known[index] = 1;
+        slot->known[index] = 1;
     }
-    *match = memo->matches[index];
+    *match = slot->matches[index];
     return 0;
 }
 
@@ -6109,8 +6159,7 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     PyMem_Free(caches->walks.entries);
     xp_lang_memo_free(caches->langs);
     xp_index_free(caches->index);
-    PyMem_Free(caches->names.matches);
-    PyMem_Free(caches->names.known);
+    name_memo_clear(&caches->names);
     PyMem_Free(caches);
 }
 

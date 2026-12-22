@@ -104,6 +104,47 @@ def test_transform_reuses_name_test_across_contexts() -> None:
     assert time.process_time() - started < 1
 
 
+def test_transform_keeps_name_tests_of_alternating_expressions(work_steps: WorkSteps) -> None:
+    source = parse_xml(f'<r xmlns:z="z">{"<a/>" * 2_000}</r>')
+
+    def stylesheet(uri: str) -> Transform:
+        first = "|".join(["self::p:x"] * 10)
+        second = "|".join(["self::p:y"] * 10)
+        return Transform(
+            _sheet(
+                '<xsl:template match="/"><xsl:for-each select="//a">'
+                f'<xsl:value-of select="count({first})"/><xsl:value-of select="count({second})"/>'
+                "</xsl:for-each></xsl:template>",
+                declare=f'xmlns:p="{uri}"',
+            )
+        )
+
+    short = stylesheet("u")
+    long = stylesheet("u" * 2_000)
+    assert long(source) == short(source) == "00" * 2_000
+    work_steps.assert_within(partial(long, source), partial(short, source), factor=5)
+
+
+def test_transform_keeps_name_tests_of_many_expressions() -> None:
+    names = [f"{'n' * 64}{index}" for index in range(100)]
+    body = "".join(f'<xsl:value-of select="count({name})"/>' for name in names)
+    children = "".join(f"<{name}/>" for name in names[::2])
+    source = parse_xml(f"<r>{children}</r>")
+    assert Transform(_sheet(f'<xsl:template match="/r">{body}</xsl:template>'))(source) == "10" * 50
+
+
+def test_transform_parameter_expressions_resolve_their_own_names() -> None:
+    names = [letter * (70 + 9 * index) for index, letter in enumerate("abcdef")]
+    params = "".join(f'<xsl:param name="p{index}"/>' for index in range(len(names)))
+    joined = ", ',', ".join(f"$p{index}" for index in range(len(names)))
+    body = f'{params}<xsl:template match="/"><xsl:value-of select="concat({joined})"/></xsl:template>'
+    stylesheet = Transform(_sheet(body))
+    children = "".join(f"<{name}/>" * (index + 1) for index, name in enumerate(names))
+    source = parse_xml(f"<r>{children}</r>")
+    supplied = {f"p{index}": f"count(/descendant::{name})" for index, name in enumerate(names)}
+    assert stylesheet(source, **supplied) == "1,2,3,4,5,6"
+
+
 def test_transform_pattern_with_a_prefixed_positional_predicate_agrees_with_the_plain_walk() -> None:
     source = '<r xmlns:q="urn:q"><q:b><a><q:b><a/></q:b></a></q:b><a/></r>'
     declare = 'xmlns:q="urn:q"'

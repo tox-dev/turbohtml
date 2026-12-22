@@ -8587,6 +8587,9 @@ static int bind_globals(engine *eng, PyObject *params) {
                 xp_result value;
                 int status = eval_program(eng, prog, &(xp_item){eng->src_root, -1}, 1, 1, &value);
                 xp_free(prog);
+                /* the memo keys its names by program, and the next program compiled can take this one's address */
+                xp_name_memo_free(eng->src_names);
+                eng->src_names = NULL;
                 if (status < 0) {
                     return fail_py(eng);
                 }
