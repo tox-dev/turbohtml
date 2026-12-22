@@ -1,5 +1,4 @@
-/* The HTML "parse a srcset attribute" descriptor step for one image candidate. The link scanner and the sanitizer both
-   call it, so they cannot disagree about which candidates a browser keeps. Python-free, like core/refresh.h. */
+/* The link scanner needs valid candidates. The sanitizer also checks the URLs of invalid candidates. */
 
 #ifndef TURBOHTML_CORE_SRCSET_H
 #define TURBOHTML_CORE_SRCSET_H
@@ -8,6 +7,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 /* Both scanners run srcset_descriptors_valid once per candidate, and GCC kept it out of line, which measured slower
    than inlining its fast path and leaving the full check as a call. The coverage build compiles at -O0, where an
@@ -43,6 +44,50 @@ static inline int srcset_positive_integer(const uint32_t *value, ptrdiff_t start
         nonzero |= value[pos] != '0';
     }
     return nonzero;
+}
+
+/* Half the smallest binary64 subnormal is 2^-1075, with 752 significant decimal digits. One more digit distinguishes
+   a tie from a larger value. Use an integer significand so strtod does not depend on the locale's decimal point. */
+static int srcset_rounds_to_zero(const uint32_t *value, ptrdiff_t start, ptrdiff_t end) {
+    char number[800];
+    int digits = 0;
+    ptrdiff_t scale = 0;
+    int fraction = 0;
+    ptrdiff_t pos = start;
+    for (; pos < end && value[pos] != 'e' && value[pos] != 'E'; pos++) {
+        if (value[pos] == '.') {
+            fraction = 1;
+            continue;
+        }
+        scale -= fraction;
+        if (!digits && value[pos] == '0') {
+            continue;
+        }
+        if (digits < 752) {
+            number[digits++] = (char)value[pos];
+        } else {
+            scale++;
+            if (value[pos] != '0') {
+                number[752] = '1';
+                digits = 753;
+            }
+        }
+    }
+    if (pos < end) {
+        pos++;
+        int negative = value[pos] == '-';
+        pos += negative || value[pos] == '+';
+        ptrdiff_t exponent = 0;
+        for (; pos < end && exponent < PTRDIFF_MAX / 10; pos++) {
+            exponent = exponent * 10 + (value[pos] - '0');
+        }
+        if (exponent > end - start + 1024) {
+            return negative;
+        }
+        scale += negative ? -exponent : exponent;
+    }
+    snprintf(number + digits, sizeof(number) - (size_t)digits, "e%td", scale - (digits == 753));
+    return strtod(number, NULL) == 0;
 }
 
 /* A valid floating-point number that is not below zero: an optional '-', digits, a '.' with digits, or both, then an
@@ -82,7 +127,7 @@ static inline int srcset_density(const uint32_t *value, ptrdiff_t start, ptrdiff
             return 0;
         }
     }
-    return pos == end && !(negative && nonzero);
+    return pos == end && (!negative || !nonzero || srcset_rounds_to_zero(value, start + 1, end));
 }
 
 static inline srcset_kind srcset_classify(const uint32_t *value, ptrdiff_t start, ptrdiff_t end) {
