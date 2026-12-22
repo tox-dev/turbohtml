@@ -1877,6 +1877,46 @@ def _repeated_schema(model: str) -> str:
     return f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element></xs:schema>'
 
 
+@pytest.mark.parametrize("one", ["+1", "1 ", "  +001 "])
+def test_occurrence_bounds_allow_sign_and_whitespace(one: str) -> None:
+    model = f'<xs:sequence><xs:element name="x" minOccurs="{one}" maxOccurs="{one}"/></xs:sequence>'
+    schema = XMLSchema(_repeated_schema(model))
+    assert [schema.is_valid(parse_xml(f"<r>{'<x/>' * count}</r>")) for count in range(3)] == [False, True, False]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("minOccurs", "unbounded"), ("minOccurs", "-1"), ("maxOccurs", ""), ("maxOccurs", "1x")]
+)
+def test_invalid_occurrence_bound(name: str, value: str) -> None:
+    with pytest.raises(ValueError, match=f"invalid {name} value"):
+        XMLSchema(_repeated_schema(f'<xs:sequence {name}="{value}"/>'))
+
+
+def test_oversized_occurrence_bound_does_not_wrap() -> None:
+    schema = XMLSchema(_repeated_schema('<xs:sequence maxOccurs="4294967296"><xs:element name="x"/></xs:sequence>'))
+    assert schema.is_valid(parse_xml("<r><x/></r>"))
+
+
+def test_occurrence_bounds_accept_negative_zero() -> None:
+    schema = XMLSchema(
+        _repeated_schema('<xs:sequence><xs:element name="x" minOccurs="-0" maxOccurs="-00"/></xs:sequence>')
+    )
+    assert schema.is_valid(parse_xml("<r/>"))
+    assert not schema.is_valid(parse_xml("<r><x/></r>"))
+
+
+def test_padded_occurrence_bound_is_not_rescanned() -> None:
+    document = parse_xml("<r><x/></r>")
+
+    def fastest(count: int) -> float:
+        model = f'<xs:sequence><xs:element name="x" minOccurs="{"0" * count}" maxOccurs="unbounded"/></xs:sequence>'
+        schema = XMLSchema(_repeated_schema(model))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=100, repeat=3))
+
+    assert fastest(80_000) < 20 * fastest(1)
+
+
 @pytest.mark.parametrize("model", _REPEATED_MODELS)
 def test_repeated_particle_peak_memory_is_linear(model: str, peak_bytes: PeakBytes) -> None:
     # the position sets of every repetition are reused, so the peak must not grow with the number of children
