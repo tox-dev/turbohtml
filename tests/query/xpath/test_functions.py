@@ -2720,6 +2720,17 @@ def test_regex_class_ranges_at_capacity() -> None:
     assert document.xpath("matches('B', '[ACEGIKMOQSUWYace]')") is False
 
 
+def test_regex_compilation_has_a_step_budget() -> None:
+    pattern = f"(?:a{'(?:)' * 2000}){{600000}}"
+    with pytest.raises(ValueError, match=r"needs more than \d+ compiling steps \(10000000 plus 100 per pattern"):
+        turbohtml.parse("<p>a</p>").xpath("//p[matches(., $search)]", search=pattern)
+
+
+def test_regex_compilation_budget_grows_with_the_programs_compiled() -> None:
+    expression = "count(//p[matches(., concat('[0-9]{1,10000}', position()))])"
+    assert turbohtml.parse("<p></p>" * 5000).xpath(expression) == 0
+
+
 def test_regex_step_allowance_can_exceed_signed_32_bits() -> None:
     assert parse_xml("<r/>").xpath("matches($text, 'a')", text="a" * 22_000_000) is True
 
@@ -2899,6 +2910,7 @@ def test_alternation_capture_priority(pattern: str, expected: str) -> None:
     [
         pytest.param(("a", "b", "a", "b"), ("i", "i", "i", "i"), ["0", "2"], id="changing-pattern"),
         pytest.param(("a", "a", "a", "a"), ("i", "", "i", ""), ["0", "2"], id="changing-flags"),
+        pytest.param((":", "a", ":"), ("", "i", ""), ["1"], id="colliding-pattern-flags"),
         pytest.param(("a", "aa", "aaa", "a"), ("i", "i", "i", "i"), ["0", "3"], id="changing-length"),
     ],
 )
