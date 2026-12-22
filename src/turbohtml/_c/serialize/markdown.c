@@ -3836,8 +3836,11 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         end--;
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
-    int block_start = end > 0 && data[0] != '\n' && md_leads_with_inline(ctx, frame->node, NULL, 0) == MD_LEAD_BLOCK;
-    int block_ended = ctx->block_ended || (!frame->in_run && end > 0);
+    /* link text, a heading and a cell hold no block of their own, so a block boundary there would split them */
+    int block_context = !saved->inline_only && !ctx->in_heading && !ctx->in_cell;
+    int block_start =
+        block_context && end > 0 && data[0] != '\n' && md_leads_with_inline(ctx, frame->node, NULL, 0) == MD_LEAD_BLOCK;
+    int block_ended = block_context && (ctx->block_ended || (!frame->in_run && end > 0));
     PyObject *content = NULL;
     if (!(ctx->out.failed | ctx->prefix.failed)) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         content = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, data, end);
