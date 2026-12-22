@@ -54,6 +54,46 @@ def test_conformance_checks_attributes_added_to_reopened_formatting(edited_index
     assert sum(message.code == "aria-invalid-role" for message in report.messages) == 1
 
 
+@pytest.mark.parametrize(
+    "attributes", [pytest.param("", id="attribute-less"), pytest.param(" class=c", id="attributes")]
+)
+def test_conformance_checks_renamed_reopened_formatting(attributes: str) -> None:
+    document = parse(f"<p><b{attributes}><p>x")
+    document.find_all("b")[1].tag = "img"
+    assert [message.code for message in check(document).messages if message.code == "img-missing-alt"] == [
+        "img-missing-alt"
+    ]
+
+
+@pytest.mark.parametrize("renamed_index", [0, 1])
+def test_conformance_checks_renamed_selectedcontent_copy(renamed_index: int) -> None:
+    document = parse(
+        "<select><button><selectedcontent></selectedcontent></button><option><x-a></x-a></option></select>"
+    )
+    document.find_all("x-a")[renamed_index].tag = "acronym"
+    assert [message.code for message in check(document).messages].count("obsolete-element") == 1
+
+
+def test_conformance_checks_edited_values_of_reopened_formatting() -> None:
+    document = parse("<p><font role=button id=a title=t><p>x<b id=z>")
+    clone = document.find_all("font")[1]
+    clone.attrs["role"] = "bogus"
+    clone.attrs["id"] = "z"
+    codes = [message.code for message in check(document).messages]
+    assert codes.count("aria-invalid-role") == 1
+    assert codes.count("duplicate-id") == 1
+
+
+@pytest.mark.parametrize("kept", [pytest.param({}, id="swapped"), pytest.param({"class": "c"}, id="added")])
+def test_conformance_checks_reopened_formatting_with_changed_attributes(kept: dict[str, str]) -> None:
+    document = parse("<p><b class=c><p>x")
+    clone = document.find_all("b")[1]
+    del clone.attrs["class"]
+    clone.attrs.update(kept)
+    clone.attrs["align"] = "left"
+    assert [message.code for message in check(document).messages].count("obsolete-attribute") == 1
+
+
 def test_duplicate_id_message_quotes_at_most_eighty_characters() -> None:
     report = check_html(f'<p id="{"x" * 1_000}"></p><p id="{"x" * 1_000}"></p>')
     message = next(message for message in report.messages if message.code == "duplicate-id")
