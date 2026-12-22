@@ -7,6 +7,31 @@ import pytest
 
 from turbohtml import annotation_surface, annotation_tags, parse
 
+
+def test_annotation_surface_limits_repeated_text() -> None:
+    text = "x" * 100_000
+    with pytest.raises(MemoryError, match="allowance"):
+        annotation_surface(text, [(0, len(text), "all")] * 480)
+
+
+def test_annotation_surface_preserves_nested_page_spans() -> None:
+    paragraph = "Paragraph i, with some ordinary prose text in it."
+    text, spans = parse("<div>" * 30 + f"<p>{paragraph}</p>" * 3000 + "</div>" * 30).to_annotated_text({
+        "div": ["block"],
+        "p": ["para"],
+    })
+    assert annotation_surface(text, spans) == {"block": [text] * 30, "para": [paragraph] * 3000}
+
+
+def test_annotation_surface_preserves_closed_spans() -> None:
+    text, spans = parse("<b>x</b>" * 480).to_annotated_text({"b": ["metric"]})
+    assert annotation_surface(text, spans) == {"metric": ["x"] * 480}
+
+
+def test_annotation_surface_accepts_long_input_with_short_spans() -> None:
+    assert annotation_surface("x" * 1_000_000, [(0, 1, "all")]) == {"all": ["x"]}
+
+
 _Spans = list[list[int | str] | tuple[int | str, ...]]
 
 

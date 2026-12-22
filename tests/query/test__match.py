@@ -115,6 +115,7 @@ def test_filter_resolves_dir_auto_through_a_shared_ancestor(selector: str) -> No
     [
         pytest.param([1], id="first"),
         pytest.param([_root(), 1], id="later"),
+        pytest.param([_root(), _root(), 1], id="after-tree-switch"),
     ],
 )
 def test_filter_rejects_non_elements(candidates: list[int | Element]) -> None:

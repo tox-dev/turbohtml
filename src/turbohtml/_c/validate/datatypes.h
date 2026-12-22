@@ -986,6 +986,7 @@ static dt_decimal dt_decimal_of(const Py_UCS4 *value, Py_ssize_t len) {
 /* The order of two digit runs read from the left, where a run that ends first sorts before a longer one it starts. */
 static int dt_digits_cmp(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *right, Py_ssize_t right_len) {
     for (Py_ssize_t index = 0; index < left_len && index < right_len; index++) {
+        TH_WORK_STEP();
         if (left[index] != right[index]) {
             return left[index] < right[index] ? -1 : 1;
         }
@@ -1036,7 +1037,8 @@ static double dt_month_days(double months) {
 }
 
 /* A date, dateTime or time on the timeline: its whole seconds, in UTC when the value carries a timezone, and the
-   digits of its fraction of a second, which the double has no bits left for once it holds a date. */
+   digits of its fraction of a second, which the double has no bits left for once it holds a date. The fraction drops
+   its trailing zeros, so a comparison stops within the shorter of two fractions. */
 typedef struct {
     double seconds;
     const Py_UCS4 *fraction;
@@ -1097,6 +1099,7 @@ static dt_moment dt_partial_moment_of(int id, const Py_UCS4 *value, Py_ssize_t l
 
 /* `value` has passed dt_check_lexical for `id`, which fixes where each field sits. */
 static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
+    TH_WORK_STEPS_ADD(len);
     if (dt_is_partial(id)) {
         return dt_partial_moment_of(id, value, len);
     }
@@ -1121,6 +1124,9 @@ static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
                 at++;
             }
             moment.fraction_len = value + at - moment.fraction;
+            while (moment.fraction_len > 0 && moment.fraction[moment.fraction_len - 1] == '0') {
+                moment.fraction_len--;
+            }
         }
     }
     dt_moment_zone(&moment, value, at, len);
@@ -1129,19 +1135,13 @@ static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
 
 /* How `left`, moved by `shift` seconds, stands to `right`. */
 static int dt_moment_cmp(const dt_moment *left, double shift, const dt_moment *right) {
-    int order = dt_cmp(left->seconds + shift, right->seconds);
-    const Py_ssize_t digits = left->fraction_len > right->fraction_len ? left->fraction_len : right->fraction_len;
-    for (Py_ssize_t index = 0; index < digits && order == 0; index++) {
-        const Py_UCS4 ours = index < left->fraction_len ? left->fraction[index] : '0';
-        const Py_UCS4 theirs = index < right->fraction_len ? right->fraction[index] : '0';
-        order = (ours > theirs) - (ours < theirs);
-    }
-    return order;
+    const int order = dt_cmp(left->seconds + shift, right->seconds);
+    return order != 0 ? order : dt_digits_cmp(left->fraction, left->fraction_len, right->fraction, right->fraction_len);
 }
 
 /* A duration as the months and the seconds it adds. The seconds' fraction stays as written, because a double cannot
-   hold every decimal fraction: `fraction` points at the digits after the point, and `fraction_sign` is -1, 0 or 1 for
-   a fraction that is negative, zero or positive. */
+   hold every decimal fraction: `fraction` points at the digits after the point without their trailing zeros, and
+   `fraction_sign` is -1, 0 or 1 for a fraction that is negative, zero or positive. */
 typedef struct {
     double months;
     double seconds;
@@ -1152,6 +1152,7 @@ typedef struct {
 
 /* `value` has passed lex_duration, which takes the components in any order and any number of times. */
 static dt_span dt_span_of(const Py_UCS4 *value, Py_ssize_t len) {
+    TH_WORK_STEPS_ADD(len);
     const int negative = value[0] == '-';
     dt_span span = {0, 0, NULL, 0, 0};
     int in_time = 0, nonzero = 0;
@@ -1168,6 +1169,9 @@ static dt_span dt_span_of(const Py_UCS4 *value, Py_ssize_t len) {
                 at++;
             }
             span.fraction_len = value + at - span.fraction;
+            while (span.fraction_len > 0 && span.fraction[span.fraction_len - 1] == '0') {
+                span.fraction_len--;
+            }
         }
         if (in_time) {
             span.seconds += count * (value[at] == 'H' ? 3600 : (value[at] == 'M' ? 60 : 1));
@@ -1185,19 +1189,13 @@ static dt_span dt_span_of(const Py_UCS4 *value, Py_ssize_t len) {
     return span;
 }
 
-/* How the fractions of two durations' seconds stand. The digits compare as written, padded with zeros. */
+/* How the fractions of two durations' seconds stand. The digits compare as written. */
 static int dt_fraction_cmp(const dt_span *left, const dt_span *right) {
     if (left->fraction_sign != right->fraction_sign) {
         return (left->fraction_sign > right->fraction_sign) - (left->fraction_sign < right->fraction_sign);
     }
-    const Py_ssize_t digits = left->fraction_len > right->fraction_len ? left->fraction_len : right->fraction_len;
-    int order = 0;
-    for (Py_ssize_t index = 0; index < digits && order == 0; index++) {
-        const Py_UCS4 ours = index < left->fraction_len ? left->fraction[index] : '0';
-        const Py_UCS4 theirs = index < right->fraction_len ? right->fraction[index] : '0';
-        order = (ours > theirs) - (ours < theirs);
-    }
-    return left->fraction_sign * order;
+    return left->fraction_sign *
+           dt_digits_cmp(left->fraction, left->fraction_len, right->fraction, right->fraction_len);
 }
 
 /* XSD 1.0 part 2 section 3.2.6.2: a month has no fixed length, so one duration is below another only when adding
@@ -1240,20 +1238,57 @@ static int dt_decimal_bound(const Py_UCS4 *bound, Py_ssize_t bound_len, dt_decim
     return 1;
 }
 
+typedef struct {
+    const Py_UCS4 *ptr;
+    Py_ssize_t len;
+    const struct rpattern *compiled;
+} strspan;
+
+enum { RANGE_MIN_INCLUSIVE, RANGE_MAX_INCLUSIVE, RANGE_MIN_EXCLUSIVE, RANGE_MAX_EXCLUSIVE, RANGE_COUNT };
+
+typedef struct {
+    strspan text;
+    int valid;
+    union {
+        dt_decimal digits;
+        dt_span span;
+        dt_moment moment;
+    };
+} facet_range;
+
+/* XSD can name a base declared later, so its range bounds wait for the resolved type. */
+static void facet_parse_bound(facet_range *range, int id) {
+    const Py_UCS4 *text = range->text.ptr;
+    Py_ssize_t len = range->text.len;
+    if (dt_is_decimal_family(id)) {
+        range->valid = dt_decimal_bound(text, len, &range->digits);
+    } else if (dt_is_ordered(id)) {
+        dt_trim_bound(&text, &len);
+        range->valid = dt_check_lexical(id, text, len);
+        if (range->valid) {
+            if (id == DT_DURATION) {
+                range->span = dt_span_of(text, len);
+            } else {
+                range->moment = dt_moment_of(id, text, len);
+            }
+        }
+    }
+}
+
 /* How `value`, which has passed dt_check_lexical for the dt_is_ordered type `id`, stands to a range facet's bound:
    -1 below, 0 equal, 1 above. 2 says that the type's order relation does not place the two -- a month against a
    count of days, a value with a timezone within fourteen hours of one without (XSD 1.0 part 2 sections 3.2.6.2 and
    3.2.7.4) -- or that the bound is no value of the type, and then no range facet holds. */
-static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 *bound, Py_ssize_t bound_len) {
-    dt_trim_bound(&bound, &bound_len);
-    if (!dt_check_lexical(id, bound, bound_len)) {
+static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const facet_range *bound) {
+    if (!bound->valid) {
         return 2;
     }
     if (id == DT_DURATION) {
-        const dt_span left = dt_span_of(value, len), right = dt_span_of(bound, bound_len);
-        return dt_span_cmp(&left, &right);
+        const dt_span left = dt_span_of(value, len);
+        return dt_span_cmp(&left, &bound->span);
     }
-    const dt_moment left = dt_moment_of(id, value, len), right = dt_moment_of(id, bound, bound_len);
+    const dt_moment left = dt_moment_of(id, value, len);
+    const dt_moment right = bound->moment;
     if (left.zoned == right.zoned) {
         return dt_moment_cmp(&left, 0, &right);
     }
@@ -1264,28 +1299,12 @@ static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 
     return dt_moment_cmp(&left, -14 * 3600, &right) == 1 ? 1 : 2;
 }
 
-/* ---- facets ---- */
-
-typedef struct {
-    const Py_UCS4 *ptr;
-    Py_ssize_t len;
-} strspan;
-
-enum { RANGE_MIN_INCLUSIVE, RANGE_MAX_INCLUSIVE, RANGE_MIN_EXCLUSIVE, RANGE_MAX_EXCLUSIVE, RANGE_COUNT };
-
-/* A range facet's bound as the schema wrote it. A decimal or integer type compares against `digits`, read once when the
-   schema compiles; `valid` is 0 when the bound is not a decimal literal, and such a bound admits no value. */
-typedef struct {
-    strspan text;
-    int valid;
-    dt_decimal digits;
-} facet_range;
-
 typedef struct {
     Py_ssize_t length, min_length, max_length, total_digits, fraction_digits;
 } facet_limits;
 
-typedef struct {
+typedef struct facetset {
+    struct facetset *pending;
     int base_id;
     int ws;
     int has_length, has_min_length, has_max_length;
@@ -1322,9 +1341,20 @@ static int strspan_push(arena *mem, strspan **items, Py_ssize_t *count, Py_ssize
         *items = grown;
         *cap = next;
     }
-    (*items)[*count].ptr = ptr;
-    (*items)[(*count)++].len = len;
+    (*items)[(*count)++] = (strspan){.ptr = ptr, .len = len};
     return 0;
+}
+
+static void facet_parse_ranges(facetset *facets) {
+    if (facets->ranges != NULL) {
+        const int present[] = {facets->has_min_inclusive, facets->has_max_inclusive, facets->has_min_exclusive,
+                               facets->has_max_exclusive};
+        for (int slot = 0; slot < RANGE_COUNT; slot++) {
+            if (present[slot]) {
+                facet_parse_bound(&facets->ranges[slot], facets->base_id);
+            }
+        }
+    }
 }
 
 static int facet_range_text(arena *mem, facetset *facets, int slot, const Py_UCS4 *value, Py_ssize_t value_len) {
@@ -1335,8 +1365,7 @@ static int facet_range_text(arena *mem, facetset *facets, int slot, const Py_UCS
         }
     }
     facet_range *range = &facets->ranges[slot];
-    range->text = (strspan){value, value_len};
-    range->valid = dt_decimal_bound(value, value_len, &range->digits);
+    range->text = (strspan){.ptr = value, .len = value_len};
     return 0;
 }
 
@@ -1370,14 +1399,28 @@ static int facet_limits_at(arena *mem, facetset *facets) {
     return 0;
 }
 
-/* Fold one facet (name, value) into the set. */
-static int facet_add(arena *mem, facetset *facets, const Py_UCS4 *name, Py_ssize_t name_len, const Py_UCS4 *value,
-                     Py_ssize_t value_len) {
+static const struct rpattern *regex_cache_find(const th_schema *schema, const Py_UCS4 *text, Py_ssize_t len);
+
+static int facet_add(th_schema *schema, facetset *facets, const Py_UCS4 *name, Py_ssize_t name_len,
+                     const Py_UCS4 *value, Py_ssize_t value_len) {
+    arena *mem = &schema->mem;
     if (u_eq_ascii(name, name_len, "enumeration")) {
         return strspan_push(mem, &facets->enums, &facets->enum_count, &facets->enum_cap, value, value_len);
     }
     if (u_eq_ascii(name, name_len, "pattern")) {
-        return strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len);
+        /* GCOVR_EXCL_BR_START: arena allocation failure */
+        if (strspan_push(mem, &facets->patterns, &facets->pattern_count, &facets->pattern_cap, value, value_len) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        if (schema->regex_sorted != NULL) {
+            /* RELAX NG definitions can be realized after compilation. */
+            facets->patterns[facets->pattern_count - 1].compiled = regex_cache_find(schema, value, value_len);
+        } else if (facets->pattern_count == 1) {
+            facets->pending = schema->pending_patterns;
+            schema->pending_patterns = facets;
+        }
+        return 0;
     }
     if (u_eq_ascii(name, name_len, "whiteSpace")) {
         facets->ws = u_eq_ascii(value, value_len, "replace") ? 1 : (u_eq_ascii(value, value_len, "collapse") ? 2 : 0);
@@ -1518,7 +1561,7 @@ static int facet_bound_ok(int id, const facetset *facets, int slot, const Py_UCS
     if (dt_is_decimal_family(id)) {
         order = range->valid ? dt_decimal_compare(number, &range->digits) : 2;
     } else {
-        order = dt_order(id, value, len, range->text.ptr, range->text.len);
+        order = dt_order(id, value, len, range);
     }
     return order == side || (inclusive && order == 0);
 }
@@ -1539,6 +1582,31 @@ static void count_digits(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *total
     }
 }
 
+enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
+
+static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
+    int errors = facets->has_length && units != facets->limits->length ? FACET_LENGTH : 0;
+    if (facets->has_total_digits || facets->has_fraction_digits) {
+        Py_ssize_t total, fraction;
+        /* A decimal counts the digits of its value. Other types take the digit facets only because the schema does not
+           check where they apply, and keep counting the digits they spell. */
+        if (dt_is_decimal_family(facets->base_id)) {
+            const dt_decimal number = dt_decimal_of(value, len);
+            total = Py_MAX(1, number.whole_len + number.fraction_len);
+            fraction = number.fraction_len;
+        } else {
+            count_digits(value, len, &total, &fraction);
+        }
+        if (facets->has_total_digits && total > facets->limits->total_digits) {
+            errors |= FACET_TOTAL;
+        }
+        if (facets->has_fraction_digits && fraction > facets->limits->fraction_digits) {
+            errors |= FACET_FRACTION;
+        }
+    }
+    return errors;
+}
+
 #include "validate/regex.h"
 
 /* The derivations of an XSD type's chain whose enumerations or patterns apply, for a kind stated on more than one of
@@ -1554,7 +1622,7 @@ typedef struct {
 static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_ssize_t count, const Py_UCS4 *value,
                                 Py_ssize_t len) {
     for (Py_ssize_t index = 0; index < count; index++) {
-        if (regex_full_match(schema, patterns[index].ptr, patterns[index].len, value, len)) {
+        if (regex_full_match(schema, patterns[index].compiled, value, len)) {
             return 1;
         }
     }
@@ -1567,7 +1635,8 @@ static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_s
 static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const facet_levels *levels,
                        const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
     int ok = 1;
-    if (facets->has_length && units != facets->limits->length) {
+    const int errors = facet_size_errors(facets, value, len, units);
+    if (errors & FACET_LENGTH) {
         report(ctx, node, "facet", "value length %zd does not equal length facet %zd", units, facets->limits->length);
         ok = 0;
     }
@@ -1619,19 +1688,15 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
             ok = 0;
         }
     }
-    if (facets->has_total_digits || facets->has_fraction_digits) {
-        Py_ssize_t total, fraction;
-        count_digits(value, len, &total, &fraction);
-        if (facets->has_total_digits && total > facets->limits->total_digits) {
-            report(ctx, node, "facet", "value has more than totalDigits %zd significant digits",
-                   facets->limits->total_digits);
-            ok = 0;
-        }
-        if (facets->has_fraction_digits && fraction > facets->limits->fraction_digits) {
-            report(ctx, node, "facet", "value has more than fractionDigits %zd fraction digits",
-                   facets->limits->fraction_digits);
-            ok = 0;
-        }
+    if (errors & FACET_TOTAL) {
+        report(ctx, node, "facet", "value has more than totalDigits %zd significant digits",
+               facets->limits->total_digits);
+        ok = 0;
+    }
+    if (errors & FACET_FRACTION) {
+        report(ctx, node, "facet", "value has more than fractionDigits %zd fraction digits",
+               facets->limits->fraction_digits);
+        ok = 0;
     }
     if (facets->enum_count > 0 || levels->enum_count > 0) {
         int matched = 0;
