@@ -21,7 +21,8 @@
 
 #include <string.h>
 
-/* Foreign scripts and styles need escaping, but collapsing whitespace can change their meaning. */
+/* Foreign scripts and styles need escaping, but collapsing whitespace can change their meaning. An XML tree carries no
+   tag atoms, so its elements go by local name, which also keeps the text of an XHTML pre, textarea or listing. */
 static int mini_is_preserve_atom(th_tree *tree, const th_node *node) {
     if (th_tree_is_xml(tree)) {
         Py_ssize_t start = node->text_len;
@@ -30,7 +31,9 @@ static int mini_is_preserve_atom(th_tree *tree, const th_node *node) {
         }
         const Py_UCS4 *local = node->text + start;
         Py_ssize_t length = node->text_len - start;
-        return ser_value_iequals(local, length, "script") || ser_value_iequals(local, length, "style");
+        return ser_value_iequals(local, length, "script") || ser_value_iequals(local, length, "style") ||
+               ser_value_iequals(local, length, "pre") || ser_value_iequals(local, length, "textarea") ||
+               ser_value_iequals(local, length, "listing");
     }
     if (node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_STYLE) {
         return 1;
