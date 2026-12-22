@@ -654,6 +654,14 @@ static pattern *trie_of(th_schema *schema, pattern *p, Py_ssize_t *work) {
     if (p->type != P_CHOICE || p->leaves > 0) {
         return p;
     }
+    /* Flush completed unions before descending again. Charging the descent too would count each choice twice. */
+    if (*work >= RNG_CHOICE_FLOOR) {
+        if (rng_event_spend(schema, *work)) {
+            return schema->p_notallowed;
+        }
+        TH_WORK_STEPS_ADD(*work);
+        *work = 0;
+    }
     return trie_union(schema, trie_of(schema, p->p1, work), trie_of(schema, p->p2, work), work);
 }
 

@@ -2835,6 +2835,33 @@ def _attribute_block_grammar(depth: int, tail: int) -> str:
     return rgrammar(f'<start><element name="r"><ref name="d{depth}"/></element></start>{"".join(defines)}')
 
 
+def test_rng_accepts_shared_choices_within_budget() -> None:
+    assert _shared_choices(13).is_valid(parse_xml("<r/>"))
+
+
+def _shared_choices(depth: int) -> RelaxNG:
+    definitions: Final[str] = "".join(
+        f'<define name="d{i}"><choice><ref name="d{i - 1}"/><ref name="d{i - 1}"/></choice></define>'
+        for i in range(1, depth + 1)
+    )
+    return RelaxNG(
+        grammar(
+            f'<start><element name="r"><optional><ref name="d{depth}"/></optional></element></start>'
+            f'<define name="d0"><text/></define>{definitions}'
+        )
+    )
+
+
+def test_rng_limits_shared_choice_expansion(work_steps: WorkSteps) -> None:
+    schema = _shared_choices(18)
+
+    def reject() -> None:
+        with pytest.raises(ValueError, match="too ambiguous"):
+            schema.is_valid(parse_xml("<r/>"))
+
+    assert 0 < work_steps(reject) < 50_000
+
+
 @pytest.mark.parametrize("width", [pytest.param(400, id="moderate"), pytest.param(1000, id="wide")])
 def test_rng_limits_repeated_ambiguity(width: int) -> None:
     alternatives: Final[str] = '<element name="a"><data type="string"/></element>' * width
