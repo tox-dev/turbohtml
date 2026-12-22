@@ -2332,6 +2332,10 @@ static void rw_pair_tree(rw_ctx *ctx) {
     /* only the top TH_MAX_TREE_DEPTH open elements are paired, so a pairing costs the same at any depth */
     for (Py_ssize_t index = count > TH_MAX_TREE_DEPTH ? count - TH_MAX_TREE_DEPTH : 0; index < count; index++) {
         TH_WORK_STEP();
+        /* the adoption agency leaves a hole where it took an element from under others that stay open */
+        if (open[index] == NULL) {
+            continue;
+        }
         /* an element the tree builder made up (html, a body, a tbody, a formatting element's clone) is at line 0 */
         Py_ssize_t at = rw_entry_at(ctx, node_pos(open[index])[0], node_pos(open[index])[1]);
         if (at >= 0) {

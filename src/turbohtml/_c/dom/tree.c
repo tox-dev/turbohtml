@@ -2836,11 +2836,12 @@ static void stack_replace_chain_node(th_tree *tree, th_node *old_node, th_node *
 static int stack_adopt_window(th_tree *tree, Py_ssize_t fmt_index, Py_ssize_t furthest_index, th_node *fmt_clone) {
     th_node *fmt = tree->open[fmt_index];
     th_stack_index *stack = tree->open_index;
-    if (th_node_map_reserve(&stack->positions, stack->positions.count + 1) <
-        0) {              /* GCOVR_EXCL_BR_LINE: allocation failure */
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (th_node_map_reserve(&stack->positions, stack->positions.count + 1) < 0) {
         tree->failed = 1; /* GCOVR_EXCL_LINE */
         return 0;         /* GCOVR_EXCL_LINE */
     }
+    /* GCOVR_EXCL_BR_STOP */
     fmt->left_stack = 1;
     tree->stack_slack++;
     if (tree->stack_slack + TH_HAS_MEMO_DEPTH + 1 >= TH_MAX_TREE_DEPTH) {
@@ -3478,9 +3479,8 @@ static int adoption_agency(th_tree *tree, uint16_t atom) {
         } else {
             stack_remove_at(tree, fs);
             furthest_now = stack_index_of(tree, furthest);
-            if (!stack_push(tree,
-                            fmt_clone)) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-                return 1;                 /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
+            if (!stack_push(tree, fmt_clone)) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return 1;                       /* GCOVR_EXCL_LINE: allocation-failure path */
             }
             stack_unlink_from(tree, furthest_now + 1);
             TH_WORK_STEPS_ADD(tree->open_len - furthest_now - 2);
@@ -5861,7 +5861,7 @@ static TH_TREE_INLINE void run_drain_with(th_tree *tree, th_tokenizer *sm, th_ru
 
     /* the <![CDATA[ decision depends on the adjusted current node, so the
        tokenizer is told before every pull whether it is foreign */
-    /* a failed resource limit stops the token loop as an allocation failure does */
+    /* tree->failed is only set on allocation failure */
     while (!tree->failed /* GCOVR_EXCL_BR_LINE */ &&
            (th_tok_set_cdata(sm, tree->open_len > 0 && current_node(tree)->ns != TH_NS_HTML),
             th_tok_next(sm, &tok) == TH_STEP_TOKEN)) {
@@ -6592,6 +6592,10 @@ static int shadow_compact(th_shadow *shadow, th_node **refs, Py_ssize_t count, s
     src->document->prev_sibling = dest->document;
     for (Py_ssize_t index = 0; index < src->open_len; index++) {
         TH_WORK_STEP();
+        /* a hole the adoption agency left is dropped, so the copy's stack has none */
+        if (src->open[index] == NULL) {
+            continue;
+        }
         th_node *copy = shadow_copy_rooted(dest, src, src->open[index]);
         if (copy == NULL || !stack_push(dest, copy)) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             th_tree_free(dest);                        /* GCOVR_EXCL_LINE: allocation-failure path */

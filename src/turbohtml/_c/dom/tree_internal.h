@@ -209,7 +209,7 @@ struct th_tree {
     const void *data;
     void *owned_data; /* normalized one-shot input retained when source spans need it */
     Py_ssize_t length;
-    int failed;              /* an allocation or work limit failed; abandon the parse */
+    int failed;              /* an allocation failed; abandon the parse */
     int input_errors_merged; /* set once the preprocessing errors are folded into errors */
     /* Dynamic intern table for attribute names outside attr_atom.h: the record
        for atom d is attr_recs[d - TH_ATTR__DYNAMIC_BASE]; attr_slots maps a name
