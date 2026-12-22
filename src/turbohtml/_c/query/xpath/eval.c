@@ -1462,10 +1462,11 @@ typedef struct {
     size_t count;
 } addr_map;
 
+/* Probes count no work step: the allocator, not the document, decides how long they run, so counting them would change
+   one input's step total from run to run. The other address-keyed tables leave their probes uncounted too. */
 static size_t addr_slot(const addr_map *map, const struct th_node *node) {
     size_t slot = (size_t)node_address_hash(node) & (map->capacity - 1);
     while (map->entries[slot].node != NULL && map->entries[slot].node != node) {
-        TH_WORK_STEP();
         slot = (slot + 1) & (map->capacity - 1);
     }
     return slot;
