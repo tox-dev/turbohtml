@@ -76,6 +76,17 @@ def test_find_across_multiple_nodes_deduplicates() -> None:
     assert _tags(divs.find("a")) == ["a"]
 
 
+def test_filter_alternating_documents_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], Query]:
+        left = parse("<p>" * size).select("p")
+        right = parse("<p>" * size).select("p")
+        return partial(
+            Query(node for pair in zip(left, right, strict=True) for node in pair).filter, "p:nth-of-type(odd)"
+        )
+
+    work_steps.assert_linear(build, (500, 2000))
+
+
 def test_find_spaced_roots_walks_siblings_once(work_steps: WorkSteps) -> None:
     nodes = parse("<p><img>" * 5000).select("p")
     roots = nodes[500::450]
@@ -643,6 +654,25 @@ def test_the_query_facade_still_composes() -> None:
     assert query.remove_class("a").attr("class") == "z"
 
 
+def test_query_text_bounds_nested_subtree_copies() -> None:
+    document = turbohtml.parse_xml(f"<root>{'<p>abc' * 8000}{'</p>' * 8000}</root>")
+    with pytest.raises(ValueError, match="allowance"):
+        Query(document.select("p")).text()
+
+
+def test_query_text_reads_html_nested_to_the_parser_cap() -> None:
+    divs = turbohtml.parse(f"{'<div>' * 600}{'x' * 140_000}").select("div")
+    expected = sum(len(div.text) + 1 for div in divs) - 1
+    assert expected > 64 * 2**20
+    assert len(Query(divs).text()) == expected
+
+
+def test_query_text_reads_members_that_do_not_nest_past_the_allowance() -> None:
+    paragraph = f"<p>{'a' * 2**20}</p>"
+    document = turbohtml.parse_xml(f"<root>{paragraph * 66}</root>")
+    assert Query(document.select("p")).text() == " ".join(["a" * 2**20] * 66)
+
+
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
 @pytest.mark.parametrize(
     "size", [pytest.param(1, id="single"), pytest.param(2, id="pair"), pytest.param(100, id="wide")]
@@ -1137,3 +1167,62 @@ def test_paths_and_index_follow_linkify_node() -> None:
     ]
     assert [first.xpath_path(), second.xpath_path()] == ["/html/body/div/a[1]", "/html/body/div/a[2]"]
     assert document.select(second.css_path()) == [second]
+
+
+def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], None]:
+        paragraphs = parse(f'<section id="main">{"<p>" * size}</section>').select("p")
+
+        def append() -> None:
+            for paragraph in paragraphs:
+                paragraph.append(Element("a", {"data-s": paragraph.css_path()}))
+
+        return append
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_css_path_tracks_duplicate_id_in_inserted_subtree() -> None:
+    first, second = parse('<p id="x">one</p><p>two</p>').select("p")
+    assert first.css_path() == "#x"
+    second.append(Element("b", children=[Element("i", {"id": "x"})]))
+    assert first.css_path() == "html > body > p:nth-of-type(1)"
+    second.clear()
+    assert first.css_path() == "#x"
+    first.attrs["id"] = "new"
+    first.append(turbohtml.Text("text"))
+    assert first.css_path() == "#new"
+    first.append(turbohtml.Text("more"))
+    assert first.css_path() == "#new"
+
+
+def test_positional_paths_track_sibling_changes() -> None:
+    parent = Element("p")
+    target = Element("x:y")
+    parent.append(target)
+    assert target.xpath_path() == "/p/*[1]"
+    first = Element("x:y")
+    target.insert_before(first)
+    assert target.xpath_path() == "/p/*[2]"
+    assert first.xpath_path() == "/p/*[1]"
+    target.extract()
+    assert target.xpath_path() == "/*[1]"
+    target.tag = "span"
+    assert target.xpath_path() == "/span"
+
+
+def test_moving_large_subtree_after_css_path_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], None]:
+        document = parse(f"<div></div><div><section>{'<p>' * size}</section></div>")
+        (section,) = document.select("section")
+        first, second = document.select("div")
+        section.css_path()
+
+        def move() -> None:
+            for index in range(size):
+                (second if index % 2 else first).append(section)
+            section.css_path()
+
+        return move
+
+    work_steps.assert_linear(build, (500, 2000))

@@ -28,6 +28,13 @@ typedef struct {
     th_src_span span;
 } bleach_origin;
 
+/* An xmlns or xmlns:P declaration on an element the walk is inside, and the declaration of the same name it shadows. */
+typedef struct {
+    uint32_t atom;
+    uint8_t ns; /* TH_NS_SVG or TH_NS_MATHML for those namespaces, TH_NS_HTML for any other */
+    Py_ssize_t shadowed;
+} ns_decl;
+
 typedef struct {
     th_tree *tree;
     PyObject *tags;           /* frozenset[str]: allowed element names */
@@ -84,6 +91,17 @@ typedef struct {
     bleach_origin *bleach_origins;
     Py_ssize_t bleach_origin_count;
     th_node_map integration_points; /* annotation-xml parent -> 1 (not an integration point) or 2 (is one) */
+    /* An XML tree written as XML under a policy that turns a namespace off resolves each element's namespace from the
+       declarations in scope: ns_decls holds those on the elements the walk is inside, outermost first, and
+       ns_innermost maps an attribute atom to the innermost declaration of that name, or -1. */
+    int ns_scope;
+    ns_decl *ns_decls;
+    Py_ssize_t ns_decl_count;
+    Py_ssize_t ns_decl_capacity;
+    Py_ssize_t *ns_innermost;
+    Py_ssize_t ns_innermost_len;
+    char *ns_name; /* scratch for the "xmlns:P" an element's prefix is declared by */
+    Py_ssize_t ns_name_capacity;
 } sanitizer;
 
 static PyObject *bleach_predicate(PyObject *bound, PyObject *args);
@@ -333,6 +351,130 @@ static PyObject *xml_view_str(PyObject *text) {
     return result;
 }
 
+static uint8_t namespace_of_uri(const Py_UCS4 *value, Py_ssize_t len) {
+    static const char svg[] = "http://www.w3.org/2000/svg";
+    static const char mathml[] = "http://www.w3.org/1998/Math/MathML";
+    const char *uri = len == (Py_ssize_t)(sizeof(svg) - 1)      ? svg
+                      : len == (Py_ssize_t)(sizeof(mathml) - 1) ? mathml
+                                                                : NULL;
+    if (uri == NULL) {
+        return TH_NS_HTML;
+    }
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (value[index] != (Py_UCS4)(unsigned char)uri[index]) {
+            return TH_NS_HTML;
+        }
+    }
+    return uri == svg ? TH_NS_SVG : TH_NS_MATHML;
+}
+
+/* Enter an element: its declarations shadow those of the same names until ns_scope_leave drops them. Any other name
+   that starts with xmlns rides along, since only xmlns and xmlns:P are ever looked up. */
+static int ns_scope_enter(sanitizer *s, const th_node *element) {
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        TH_WORK_STEP();
+        const th_node_attr *attr = &element->attrs[index];
+        Py_ssize_t len;
+        const char *name = th_attr_name(s->tree, attr->name_atom, &len);
+        if (len < 5 || memcmp(name, "xmlns", 5) != 0) {
+            continue;
+        }
+        if ((Py_ssize_t)attr->name_atom >= s->ns_innermost_len) {
+            Py_ssize_t grown = 2 * (Py_ssize_t)attr->name_atom + 16;
+            Py_ssize_t *innermost = PyMem_Realloc(s->ns_innermost, (size_t)grown * sizeof(*innermost));
+            if (innermost == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                PyErr_NoMemory();    /* GCOVR_EXCL_LINE: allocation-failure path */
+                return -1;           /* GCOVR_EXCL_LINE */
+            }
+            for (Py_ssize_t slot = s->ns_innermost_len; slot < grown; slot++) {
+                innermost[slot] = -1;
+            }
+            s->ns_innermost = innermost;
+            s->ns_innermost_len = grown;
+        }
+        if (s->ns_decl_count == s->ns_decl_capacity) {
+            Py_ssize_t grown = 2 * s->ns_decl_capacity + 16;
+            ns_decl *decls = PyMem_Realloc(s->ns_decls, (size_t)grown * sizeof(*decls));
+            if (decls == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
+                return -1;        /* GCOVR_EXCL_LINE */
+            }
+            s->ns_decls = decls;
+            s->ns_decl_capacity = grown;
+        }
+        s->ns_decls[s->ns_decl_count] = (ns_decl){attr->name_atom, namespace_of_uri(attr->value, attr->value_len),
+                                                  s->ns_innermost[attr->name_atom]};
+        s->ns_innermost[attr->name_atom] = s->ns_decl_count++;
+    }
+    return 0;
+}
+
+/* Leave the elements entered since the scope held `mark` declarations. */
+static void ns_scope_leave(sanitizer *s, Py_ssize_t mark) {
+    while (s->ns_decl_count > mark) {
+        const ns_decl *decl = &s->ns_decls[--s->ns_decl_count];
+        s->ns_innermost[decl->atom] = decl->shadowed;
+    }
+}
+
+/* Enter the root and the ancestors above it, outermost first. */
+static int ns_scope_enter_root(sanitizer *s, const th_node *root) {
+    Py_ssize_t depth = 0;
+    for (const th_node *node = root; node != NULL; node = node->parent) {
+        depth++;
+    }
+    const th_node **chain = PyMem_Malloc((size_t)depth * sizeof(*chain));
+    if (chain == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t index = depth;
+    for (const th_node *node = root; node != NULL; node = node->parent) {
+        chain[--index] = node;
+    }
+    for (; index < depth; index++) {
+        if (chain[index]->type == TH_NODE_ELEMENT && ns_scope_enter(s, chain[index]) < 0) { /* GCOVR_EXCL_BR_LINE */
+            PyMem_Free(chain); /* GCOVR_EXCL_LINE: allocation-failure path */
+            return -1;         /* GCOVR_EXCL_LINE */
+        }
+    }
+    PyMem_Free(chain);
+    return 0;
+}
+
+/* The namespace that binds the prefix of `name` (its first `prefix_len` bytes, or the default namespace when 0) on
+   `element`, whose own declarations are read as they stand and its ancestors' as the walk left them. Writes TH_NS_SVG,
+   TH_NS_MATHML, or TH_NS_HTML for any other or no namespace to *ns. Returns 0, or -1 on error. */
+static int ns_scope_resolve(sanitizer *s, const th_node *element, const char *name, Py_ssize_t prefix_len,
+                            uint8_t *ns) {
+    Py_ssize_t len = prefix_len == 0 ? 5 : prefix_len + 6;
+    if (len > s->ns_name_capacity) {
+        char *grown = PyMem_Realloc(s->ns_name, (size_t)len);
+        if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        s->ns_name = grown;
+        s->ns_name_capacity = len;
+    }
+    memcpy(s->ns_name, "xmlns:", (size_t)(len - prefix_len));
+    memcpy(s->ns_name + len - prefix_len, name, (size_t)prefix_len);
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        TH_WORK_STEP();
+        const th_node_attr *attr = &element->attrs[index];
+        Py_ssize_t attr_len;
+        const char *attr_name = th_attr_name(s->tree, attr->name_atom, &attr_len);
+        if (attr_len == len && memcmp(attr_name, s->ns_name, (size_t)len) == 0) {
+            *ns = namespace_of_uri(attr->value, attr->value_len);
+            return 0;
+        }
+    }
+    uint32_t atom = th_attr_lookup(s->tree, s->ns_name, len);
+    Py_ssize_t innermost = atom < (uint32_t)s->ns_innermost_len ? s->ns_innermost[atom] : -1;
+    *ns = innermost < 0 ? TH_NS_HTML : s->ns_decls[innermost].ns;
+    return 0;
+}
+
 static int is_url_attr(const char *name, Py_ssize_t len) {
     switch (len) {
     case 3:
@@ -350,6 +492,14 @@ static int is_url_attr(const char *name, Py_ssize_t len) {
     default:
         return 0;
     }
+}
+
+/* An XML parser reads P:href as XLink's href whenever P is bound to the XLink namespace, and dropping a shadowing
+   declaration, or the disallowed element that holds one, can bind P that way after this check. So every prefix gets
+   the checks an href gets, as an unprefixed href gets them on any element. The xmlns prefix declares a namespace. */
+static int is_prefixed_href(const char *name, Py_ssize_t len) {
+    return len > 5 && attr_name_is(name + len - 5, 5, ":href") && !attr_name_is(name, len, "xlink:href") &&
+           !attr_name_is(name, len, "xmlns:href");
 }
 
 /* Bytes to ignore when reading a URL scheme: the control characters and whitespace browsers strip, plus the
@@ -449,8 +599,7 @@ static int scheme_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len) {
     return s->allow_relative && authority_allowed(value, start, len) ? hidden_scheme_allowed(s, value, len) : 0;
 }
 
-/* Check the URL of each candidate the browser keeps (core/srcset.h): an internal comma belongs to the URL, and a
-   candidate with an invalid descriptor is not loaded, so its scheme is not checked. */
+/* A browser may round a negative density to zero. Never let a descriptor exempt its URL from the policy. */
 static int srcset_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len) {
     Py_ssize_t pos = 0;
     while (pos < len) {
@@ -468,9 +617,8 @@ static int srcset_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssize_t len) {
         while (value[end - 1] == ',') {
             end--;
         }
-        int valid = end < pos || srcset_descriptors_valid(value, len, &pos);
-        if (!valid) {
-            continue;
+        if (end == pos) {
+            (void)srcset_descriptors_valid(value, len, &pos);
         }
         int ok = scheme_allowed(s, value + start, end - start);
         if (ok < 0) {  /* GCOVR_EXCL_BR_LINE: scheme_allowed only fails on allocation failure */
@@ -2209,11 +2357,30 @@ static int url_bearing(sanitizer *s, th_node *element, PyObject *tag, int custom
     return attr_name_is(name, name_len, "content") ? is_refresh_meta(s, element, tag, custom) : 0;
 }
 
-/* The URL checks of one form of a URL-bearing value: an href-like attribute's scheme, through bleach's check when
-   `bleach_attr` is set, plus a media src's host; each srcset candidate's scheme; a refresh meta's target scheme.
+/* The URL checks of one form of a URL-bearing value: the scheme of each URL a ping lists; an href-like attribute's
+   scheme, through bleach's check when `bleach_attr` is set, plus a media src's host; each srcset candidate's scheme; a
+   refresh meta's target scheme.
    Returns 1 keep, 0 drop, -1 on error. */
 static int url_form_allowed(sanitizer *s, th_node *element, th_node_attr *bleach_attr, const char *name,
                             Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t len) {
+    if (attr_name_is(name, name_len, "ping")) {
+        Py_ssize_t pos = skip_space(value, 0, len);
+        if (pos == len) {
+            return scheme_allowed(s, value, len); /* no URL to split: judged whole, as an empty href is */
+        }
+        while (pos < len) {
+            Py_ssize_t start = pos;
+            while (pos < len && !is_space(value[pos])) {
+                pos++;
+            }
+            int allowed = scheme_allowed(s, value + start, pos - start);
+            if (allowed != 1) {
+                return allowed;
+            }
+            pos = skip_space(value, pos, len);
+        }
+        return 1;
+    }
     if (is_url_attr(name, name_len)) {
         int keep = bleach_attr != NULL ? bleach_url_allowed(s, element, bleach_attr, name, name_len)
                                        : scheme_allowed(s, value, len);
@@ -2277,13 +2444,16 @@ static enum attribute_safety_result apply_attribute_safety_at(sanitizer *s, th_n
         drop = !keep;
     }
     int url_disallowed = 0;
-    int bearing = drop ? 0 : url_bearing(s, element, tag, custom, name, name_len);
+    int prefixed_href = is_prefixed_href(name, name_len);
+    const char *url_name = prefixed_href ? "href" : name;
+    Py_ssize_t url_len = prefixed_href ? 4 : name_len;
+    int bearing = drop ? 0 : url_bearing(s, element, tag, custom, url_name, url_len);
     if (bearing < 0) {
         return ATTRIBUTE_SAFETY_ERROR;
     }
     if (bearing) {
         int bleach = s->bleach_url_policy && !isolate; /* GCOVR_EXCL_BR_LINE: migration does not rewrite attributes */
-        int keep = url_value_allowed(s, element, attr, name, name_len, bleach);
+        int keep = url_value_allowed(s, element, attr, url_name, url_len, bleach);
         if (keep < 0) {                    /* GCOVR_EXCL_BR_LINE: url_value_allowed only fails on allocation failure */
             return ATTRIBUTE_SAFETY_ERROR; /* GCOVR_EXCL_LINE: allocation-failure path */
         }
@@ -2345,6 +2515,14 @@ static TH_WALK_INLINE int attribute_name_kept(sanitizer *s, PyObject *tag, const
                                               Py_ssize_t name_len, int custom) {
     if (is_event_attribute(name, name_len)) {
         return 0;
+    }
+    if (s->strip_templates) {
+        for (Py_ssize_t index = 1; index < name_len; index++) {
+            if ((name[index] == '{' && (name[index - 1] == '{' || name[index - 1] == '$')) ||
+                (name[index] == '%' && name[index - 1] == '<')) {
+                return 0;
+            }
+        }
     }
     int keep = attr_allowed(s, tag, attr->name_atom, name, name_len);
     if (keep == 0 && custom && s->custom_attribute_check != Py_None) {
@@ -2940,7 +3118,7 @@ static int bleach_normalized_allowed(sanitizer *s, const Py_UCS4 *value, Py_ssiz
 
 static int apply_attribute_predicate(sanitizer *s, th_node *element, PyObject *tag) {
     Py_ssize_t kept = 0;
-    /* Safety checks can restart the attribute walk; predicates must run once on the original values. */
+    /* Safety checks can restart the attribute walk. Check both spellings before any edits. */
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         th_node_attr *attr = &element->attrs[index];
         Py_ssize_t name_len;
@@ -2956,6 +3134,16 @@ static int apply_attribute_predicate(sanitizer *s, th_node *element, PyObject *t
         }
         PyObject *args[3] = {tag, key, value};
         int keep = value_predicate_true(s->attribute_predicate, args, 3);
+        if (keep > 0 && s->bleach_raw_values) {
+            PyObject *decoded = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, attr->value, attr->value_len);
+            if (decoded == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                keep = -1;         /* GCOVR_EXCL_LINE: allocation failure */
+            } else if (PyUnicode_Compare(value, decoded) != 0) {
+                args[2] = decoded;
+                keep = value_predicate_true(s->attribute_predicate, args, 3);
+            }
+            Py_XDECREF(decoded);
+        }
         Py_DECREF(key);
         Py_DECREF(value);
         if (keep < 0) {
@@ -3194,8 +3382,12 @@ static inline int namespace_reachable_under(sanitizer *s, const th_node *element
         if (is_mathml_text_point(parent)) {
             return element->atom == TH_TAG_MATH || element->atom == TH_TAG_MGLYPH || element->atom == TH_TAG_MALIGNMARK;
         }
-        /* below an annotation-xml integration point the parser keeps only <math> foreign, so a MathML child there is
-           a mutation; elsewhere under MathML every element stays reachable */
+        /* below annotation-xml the parser reads an svg start tag as SVG, and below an annotation-xml integration
+           point it keeps only <math> foreign, so a MathML child there is a mutation; elsewhere under MathML every
+           element stays reachable */
+        if (parent->atom == TH_TAG_ANNOTATION_XML && reparsed_atom(element) == TH_TAG_SVG) {
+            return 0;
+        }
         return !cached_integration_point(s, parent) || element->atom == TH_TAG_MATH;
     }
     if (ns == TH_NS_SVG) {
@@ -3297,6 +3489,7 @@ static int apply_transform(sanitizer *s, th_node *element, PyObject **tag) {
             return -1;              /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
+    s->balance_edited |= PyUnicode_Compare(*tag, target_name) != 0;
     Py_SETREF(*tag, target_name);
     return 1;
 }
@@ -3412,9 +3605,31 @@ static TH_WALK_INLINE int sanitize_element(sanitizer *s, th_node *element, int p
                       : PySet_Contains(s->tags, tag);
     /* USE_PROFILES: a policy enables the HTML, SVG, and MathML namespaces independently, so a whole namespace can be
        dropped regardless of the tag allowlist (an SVG-only policy keeps <svg> and drops <math>, or the reverse) */
-    int ns_allowed = element->ns == TH_NS_HTML  ? s->allow_html
-                     : element->ns == TH_NS_SVG ? s->allow_svg
-                                                : s->allow_mathml;
+    uint8_t ns = element->ns;
+    if (th_tree_is_xml(s->tree) && !(s->allow_html && s->allow_svg && s->allow_mathml)) {
+        if (s->xml) {
+            Py_ssize_t len;
+            const char *name = PyUnicode_AsUTF8AndSize(tag, &len);
+            if (name == NULL) { /* GCOVR_EXCL_BR_LINE: XML names are valid Unicode */
+                Py_DECREF(tag); /* GCOVR_EXCL_LINE: allocation failure */
+                return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+            }
+            const char *colon = memchr(name, ':', (size_t)len);
+            uint8_t bound = TH_NS_HTML;
+            /* GCOVR_EXCL_BR_START: resolving only fails on allocation failure */
+            if (ns_scope_resolve(s, element, name, colon == NULL ? 0 : colon - name, &bound) < 0) {
+                Py_DECREF(tag); /* GCOVR_EXCL_LINE: allocation failure */
+                return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            if (bound != TH_NS_HTML) {
+                ns = bound;
+            }
+        } else if (atom == TH_TAG_SVG || atom == TH_TAG_MATH) {
+            ns = atom == TH_TAG_SVG ? TH_NS_SVG : TH_NS_MATHML;
+        }
+    }
+    int ns_allowed = ns == TH_NS_HTML ? s->allow_html : ns == TH_NS_SVG ? s->allow_svg : s->allow_mathml;
     if (allowed > 0 && !ns_allowed) {
         allowed = 0;
     }
@@ -3456,6 +3671,8 @@ static TH_WALK_INLINE int sanitize_element(sanitizer *s, th_node *element, int p
     } else if (allowed) {
         if (sanitize_attributes(s, element, tag, custom) < 0) {
             status = -1;
+        } else if (!is_html && !s->xml && th_foreign_breakout(s->tree, element, atom)) {
+            status = dispose_disallowed(s, element, tag, table_wrapper, action);
         } else {
             *action = SANITIZE_KEEP_CHILDREN;
         }
@@ -3795,6 +4012,7 @@ typedef struct {
     th_node *next;
     enum sanitize_action action;
     int parent_kept;
+    Py_ssize_t ns_mark; /* the namespace declarations in scope before the element's own */
 } sanitize_frame;
 
 /* The frames hold the walk's position's ancestors below its root, and `kept` is a kept element whose leaves are handled
@@ -3886,6 +4104,7 @@ static int sanitize_children(sanitizer *s, th_node *parent, int parent_kept) {
                 return 0;
             }
             sanitize_frame frame = frames[--depth];
+            ns_scope_leave(s, frame.ns_mark);
             if (frame.action != SANITIZE_KEEP_CHILDREN) {
                 th_node *grandparent = frame.element->parent;
                 th_node *before = frame.element->prev_sibling;
@@ -3940,7 +4159,13 @@ static int sanitize_children(sanitizer *s, th_node *parent, int parent_kept) {
                     frames = resized;
                     capacity = (Py_ssize_t)grown;
                 }
-                frames[depth++] = (sanitize_frame){child, next, action, parent_kept};
+                frames[depth++] = (sanitize_frame){child, next, action, parent_kept, s->ns_decl_count};
+                /* GCOVR_EXCL_BR_START: entering only fails on allocation failure */
+                if (s->ns_scope && ns_scope_enter(s, child) < 0) {
+                    PyMem_Free(frames); /* GCOVR_EXCL_LINE: allocation-failure path */
+                    return -1;          /* GCOVR_EXCL_LINE */
+                }
+                /* GCOVR_EXCL_BR_STOP */
                 parent_kept = action == SANITIZE_KEEP_CHILDREN;
                 child = child->first_child;
                 continue;
@@ -4540,7 +4765,7 @@ static int balancer_formatting_reopens(const th_node *element) {
     }
     for (const th_node *ancestor = element->parent; ancestor != NULL; ancestor = ancestor->parent) {
         if (ancestor->ns != TH_NS_HTML) {
-            return 0;
+            continue;
         }
         uint16_t atom = ancestor->atom;
         if (atom == element->atom) {
@@ -4591,7 +4816,8 @@ static int balancer_table_part_orphaned(const th_node *element) {
         return 0;
     }
     for (const th_node *ancestor = element->parent; ancestor != NULL; ancestor = ancestor->parent) {
-        if (ancestor->ns != TH_NS_HTML) {
+        if (ancestor->ns != TH_NS_HTML || ancestor->atom == TH_TAG_TD || ancestor->atom == TH_TAG_TH ||
+            ancestor->atom == TH_TAG_CAPTION) {
             return 1;
         }
         if (table_part_fits(part, ancestor->atom)) {
@@ -4746,10 +4972,10 @@ static inline int balancer_structurally_unstable_in(const th_node *element, bala
 
 /* The context bits a child of `element` sits in, given `outer`, the bits `element` itself sits in. Each bit follows its
    scan's own order: an ancestor the scan matches sets it before one that stops the scan clears it, and a foreign
-   ancestor ends every scan but the form pointer's. */
+   ancestor preserves the form pointer and active links. */
 static uint32_t balancer_child_bits(const th_node *element, uint32_t outer) {
     if (element->ns != TH_NS_HTML) {
-        return outer & (CONTEXT_FORM | CONTEXT_DETACHED | CONTEXT_RECORD | CONTEXT_QUIET);
+        return outer & (CONTEXT_FORM | CONTEXT_LINK | CONTEXT_DETACHED | CONTEXT_RECORD | CONTEXT_QUIET);
     }
     uint16_t atom = element->atom;
     uint8_t flags = element->tag_flags;
@@ -4798,10 +5024,12 @@ static uint32_t balancer_child_bits(const th_node *element, uint32_t outer) {
         break;
     case TH_TAG_APPLET:
     case TH_TAG_MARQUEE:
+        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR);
+        break;
     case TH_TAG_TD:
     case TH_TAG_TH:
     case TH_TAG_CAPTION:
-        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR);
+        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR | CONTEXT_IN_ROW | CONTEXT_IN_ROW_GROUP | CONTEXT_IN_TABLE);
         break;
     case TH_TAG_TR:
         bits |= CONTEXT_IN_ROW | CONTEXT_TABLE_PARENT | CONTEXT_FOSTERS;
@@ -5738,6 +5966,20 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
         th_tree_free(s.tree);    /* GCOVR_EXCL_LINE: allocation-failure path */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
     }
+    /* The output omits the root, so its namespace and raw-text rules must not affect the children. */
+    if (inner && !s.xml && !s.from_parse && root->type == TH_NODE_ELEMENT) {
+        th_node *fragment = th_tree_make_fragment(s.tree);
+        if (fragment == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            th_tree_free(s.tree);    /* GCOVR_EXCL_LINE: allocation-failure path */
+            return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        }
+        for (th_node *child = root->first_child, *next; child != NULL; child = next) {
+            next = child->next_sibling;
+            th_node_remove(child);
+            th_node_append_child(fragment, child);
+        }
+        root = fragment;
+    }
     s.star = PyUnicode_InternFromString("*");
     if (s.star == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         th_tree_free(s.tree); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -5768,7 +6010,11 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
      */
     int balance = !s.xml && (!s.from_parse || th_tree_reparse_hazard(s.tree));
     int balance_in_walk = balance && !balancer_defers(root, balancer_rule(root->atom));
-    if (!failed) { /* GCOVR_EXCL_BR_LINE: only origin-map allocation failure skips the walk */
+    s.ns_scope = th_tree_is_xml(s.tree) && s.xml && !(s.allow_html && s.allow_svg && s.allow_mathml);
+    if (!failed && s.ns_scope) { /* GCOVR_EXCL_BR_LINE: only origin-map allocation failure sets failed here */
+        failed = ns_scope_enter_root(&s, root) < 0; /* GCOVR_EXCL_BR_LINE: allocation failure */
+    }
+    if (!failed) { /* GCOVR_EXCL_BR_LINE: only allocation failure skips the walk */
         /* the fragment root is kept context */
         failed = (balance_in_walk ? sanitize_balanced_children(&s, root) : sanitize_children(&s, root, 1)) < 0;
     }
@@ -5784,29 +6030,15 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
     Py_XDECREF(s.prefix_tuple);
     PyMem_Free(s.bleach_origins);
     PyMem_Free(s.integration_points.entries);
+    PyMem_Free(s.ns_decls);
+    PyMem_Free(s.ns_innermost);
+    PyMem_Free(s.ns_name);
     Py_DECREF(s.star);
     Py_DECREF(s.re_search);
     if (failed) {
         th_tree_free(s.tree);
         /* a callback or Python API call sets its own exception; a failed tree allocation sets none */
         return PyErr_Occurred() ? NULL : PyErr_NoMemory(); /* GCOVR_EXCL_BR_LINE: allocation failure */
-    }
-    /* an inner caller serializes the root's children and leaves the root out, the way the str form drops the div its
-       fragment parsed under, so a node root's own content model must not shape that string: the walk keeps every text
-       node on the premise that it is written escaped, and the inner HTML of a raw-text root (xmp, style, script, ...)
-       writes its text verbatim. That caller gets the children under a plain fragment instead. */
-    if (inner && !s.xml && !s.from_parse && root->type == TH_NODE_ELEMENT) {
-        th_node *fragment = th_tree_make_fragment(s.tree);
-        if (fragment == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            th_tree_free(s.tree);    /* GCOVR_EXCL_LINE: allocation-failure path */
-            return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-        }
-        for (th_node *child = root->first_child, *next; child != NULL; child = next) {
-            next = child->next_sibling;
-            th_node_remove(child);
-            th_node_append_child(fragment, child);
-        }
-        root = fragment;
     }
     if (retained_source == NULL) {
         return wrap_fresh_tree_node(PyModule_GetState(module), s.tree, root);

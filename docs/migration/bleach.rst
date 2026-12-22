@@ -155,7 +155,9 @@ To retain bleach attribute rules alongside native CSS settings, use ``attribute_
 decides whether to keep the attribute. A tag-specific list admits its listed names and falls back to the ``"*"`` rule
 for others. Static lists and sets compile to native allowlists. Callable and custom membership rules retain the source
 mapping, so changes during sanitization affect later attributes. Pass the returned predicate to ``attribute_predicate``
-to inspect source values before URL and CSS checks.
+to inspect source values before URL and CSS checks. A callable sees the value as written in the source and, when
+character references change it, the decoded value as well; both calls must return true to keep the attribute, so a rule
+cannot pass ``/&#47;host`` that it would refuse as ``//host``.
 
 .. testcode::
 

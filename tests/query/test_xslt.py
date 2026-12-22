@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import os
 import re
 import string
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import ModuleType
 
+    from traced_bytes import PeakBytes
     from typing_extensions import TypedDict
     from work_steps import WorkSteps
 
@@ -66,6 +68,30 @@ def _sheet(body: str, *, method: str = "text", declare: str = "", prefix: str = 
         f"{output}{body}</{prefix}:stylesheet>"
     )
     return turbohtml.parse_xml(text)
+
+
+def test_stylesheet_expressions_share_namespace_uri() -> None:
+    tracing = pytest.importorskip("tracemalloc")
+    uri = f"urn:{'n' * 6000}"
+
+    def measure(prefix: str, declaration: str, source: str) -> tuple[int, str]:
+        selects = "".join(f'<xsl:value-of select="//{prefix}item[position() = {index}]"/>' for index in range(1, 401))
+        body = f'<xsl:template match="/">{selects}</xsl:template>'
+        gc.collect()
+        tracing.start()
+        try:
+            compiled = Transform(_sheet(body, declare=declaration))
+            gc.collect()
+            result = compiled(parse_xml(source))
+            peak = tracing.get_traced_memory()[1]
+        finally:
+            tracing.stop()
+        return peak, result
+
+    plain_peak, plain = measure("", "", "<r><item>x</item></r>")
+    prefixed_peak, prefixed = measure("p:", f'xmlns:p="{uri}"', f'<r xmlns:p="{uri}"><p:item>x</p:item></r>')
+    assert plain == prefixed == "x"
+    assert prefixed_peak < plain_peak * 2
 
 
 def test_transform_pattern_with_a_prefixed_positional_predicate_agrees_with_the_plain_walk() -> None:
@@ -863,6 +889,32 @@ def test_transform_namespaced_attribute_reuses_prefix_bound_on_parent(
     assert result == expected.format(attributes=f"{padding} {copied}", rebound=f'{padding} xmlns:a="urn:y"')
 
 
+@pytest.mark.parametrize(
+    "fillers", [pytest.param(0, id="few"), pytest.param(31, id="at-index-threshold"), pytest.param(40, id="indexed")]
+)
+@pytest.mark.parametrize(
+    "rebound",
+    [
+        pytest.param("urn:xy", id="longer"),
+        pytest.param("urn:z", id="same-length"),
+        pytest.param("urn:", id="shorter"),
+    ],
+)
+def test_transform_namespaced_attribute_skips_prefix_rebound_twice(fillers: int, rebound: str) -> None:
+    padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
+    body: Final[str] = (
+        '<xsl:template match="/"><xsl:for-each select="r/bag"><set><xsl:copy-of select="@*"/>'
+        '<xsl:copy-of select="../one/@*"/><xsl:attribute name="k" namespace="urn:x">1</xsl:attribute>'
+        '<xsl:copy-of select="../two/@*"/><xsl:attribute name="m" namespace="urn:x">2</xsl:attribute>'
+        "</set></xsl:for-each></xsl:template>"
+    )
+    source: Final[turbohtml.Document] = parse_xml(
+        f'<r><bag{padding} xmlns:a="urn:w"/><one xmlns:a="urn:x"/><two xmlns:a="{rebound}"/></r>'
+    )
+    result: Final[str] = Transform(_sheet(body, method="xml"))(source)
+    assert result == f'<set{padding} xmlns:a="{rebound}" a:k="1" xmlns:ns_1="urn:x" ns_1:m="2"/>'
+
+
 @pytest.mark.parametrize("fillers", [pytest.param(0, id="few"), pytest.param(40, id="indexed")])
 @pytest.mark.parametrize("empty", [pytest.param("", id="empty"), pytest.param(None, id="valueless")])
 def test_transform_namespaced_attribute_skips_empty_declaration_on_parent(fillers: int, empty: str | None) -> None:
@@ -1249,6 +1301,48 @@ def test_transform_key_union_keeps_attribute_items_in_document_order() -> None:
 def test_transform_number_attribute_context(number: str, expected: str) -> None:
     body = f'<xsl:template match="/"><xsl:for-each select="doc/@*">{number},</xsl:for-each></xsl:template>'
     assert _run('<doc lang="en" dir="ltr"/>', body) == expected
+
+
+@pytest.mark.parametrize("root", ["volume", "xml:volume"])
+def test_transform_number_from_starts_index_before_current_node(root: str) -> None:
+    source = f"<{root}><chapter><figure/><figure/></chapter><appendix><figure/></appendix></{root}>"
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//appendix/figure">'
+        '<xsl:number level="any" from="book/appendix"/>'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run(source, body) == "3"
+
+
+@pytest.mark.parametrize("root", ["r", "xml:r"])
+@pytest.mark.parametrize(
+    ("level", "from_pattern"),
+    [
+        pytest.param("any", "q/b", id="parent-step"),
+        pytest.param("single", "q/b[current()]", id="current-single"),
+        pytest.param("any", "q/b[current()]", id="current-any"),
+        pytest.param("multiple", "q/b[current()]", id="current-multiple"),
+    ],
+)
+def test_transform_number_from_keeps_default_name_index_complete(root: str, level: str, from_pattern: str) -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="/*/b[3]">'
+        f'<xsl:number level="{level}" from="{from_pattern}"/>'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run(f"<{root}><b/><b/><b/></{root}>", body) == "3"
+
+
+@pytest.mark.parametrize("root", ["r", "xml:r"])
+@pytest.mark.parametrize("level", ["single", "any", "multiple"])
+def test_transform_number_from_key_keeps_default_name_index_complete(root: str, level: str) -> None:
+    body = (
+        '<xsl:key name="k" match="/xml:r[self::node()]" use="\'x\'"/>'
+        '<xsl:template match="/"><xsl:for-each select="/*/b[3]">'
+        f"<xsl:number level=\"{level}\" from=\"*[key('k', 'no')]\"/>"
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run(f"<{root}><b/><b/><b/></{root}>", body) == "3"
 
 
 @pytest.mark.parametrize(
@@ -2262,12 +2356,14 @@ def test_transform_many_wildcard_rules_cache_their_dispatch() -> None:
 def test_transform_cached_dispatch_keeps_each_mode_apart() -> None:
     # the mode name hashes with its top 22 bits clear, so its lookup starts at the slot of the default-mode entry
     rules = "".join(f'<xsl:template match="*[@k={index}]">{index}</xsl:template>' for index in range(16))
+    named: Final[str] = '<xsl:template match="missing" mode="ewca"/>' * 16
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="r/*"/>|'
+        '<xsl:apply-templates select="r/*" mode="ewca"/>|'
         '<xsl:apply-templates select="r/*" mode="ewca"/></xsl:template>'
-        f'<xsl:template match="*" mode="ewca">M</xsl:template>{rules}'
+        f'<xsl:template match="*" mode="ewca">M</xsl:template>{rules}{named}'
     )
-    assert _run('<r><a k="3"/><b k="7"/></r>', body) == "37|MM"
+    assert _run('<r><a k="3"/><b k="7"/></r>', body) == "37|MM|MM"
 
 
 def test_transform_cached_dispatch_keeps_each_attribute_of_an_element_apart() -> None:
@@ -7455,6 +7551,52 @@ def test_number_pattern_reading_current_node_through_id() -> None:
     assert Transform(_sheet(body))(parse_xml(source)) == "1,2,2,1,"
 
 
+def test_number_pattern_with_key_keeps_match_set(work_steps: WorkSteps) -> None:
+    group = "item[generate-id() = generate-id(key('by-category', @category)[1])]"
+
+    def stylesheet(number: str) -> Transform:
+        body = (
+            '<xsl:key name="by-category" match="item" use="@category"/>'
+            f'<xsl:template match="/"><xsl:for-each select="//{group}">{number},</xsl:for-each></xsl:template>'
+        )
+        return Transform(_sheet(body))
+
+    numbered = stylesheet(f'<xsl:number level="any" count="{group}"/>')
+    control = stylesheet('<xsl:value-of select="position()"/>')
+    shared_items = '<item category="x"/>' * 200
+    other_items = "".join(f'<item category="{i}"/>' for i in range(100))
+    source = parse_xml(f"<r>{shared_items}{other_items}</r>")
+    work_steps.assert_within(partial(numbered, source), partial(control, source), factor=20)
+    assert numbered(source) == control(source) == f"{','.join(str(i) for i in range(1, 102))},"
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        pytest.param("format-number(1, '0') = '1'", id="format-number"),
+        pytest.param("string-length(system-property('xsl:version')) > 0", id="system-property"),
+        pytest.param("not(function-available('missing'))", id="function-available"),
+        pytest.param("not(element-available('missing'))", id="element-available"),
+    ],
+)
+def test_number_pattern_run_fixed_functions_keep_match_set(predicate: str, work_steps: WorkSteps) -> None:
+    numbered = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            f'<xsl:number level="any" count="item[{predicate}]"/>,</xsl:for-each></xsl:template>'
+        )
+    )
+    control = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            '<xsl:value-of select="position()"/>,</xsl:for-each></xsl:template>'
+        )
+    )
+    source = parse_xml(f"<r>{'<item/>' * 200}</r>")
+    work_steps.assert_within(partial(numbered, source), partial(control, source), factor=20)
+    assert numbered(source) == control(source) == f"{','.join(str(index) for index in range(1, 201))},"
+
+
 @pytest.mark.parametrize(
     ("attributes", "level", "expected"),
     [
@@ -10006,3 +10148,265 @@ def test_transform_pattern_skips_a_foreign_element_moved_into_an_xml_tree() -> N
         '<xsl:template match="/"><xsl:apply-templates select="//rect"/></xsl:template>'
     )
     assert not transform(sheet, document)
+
+
+def test_wildcard_path_stops_at_detached_fragment_root() -> None:
+    fragment = parse_fragment("<ul><li>a</li></ul>")
+    fragment.extract()
+    sheet = _sheet('<xsl:template match="*/*">[<xsl:value-of select="name()"/>]<xsl:apply-templates/></xsl:template>')
+    assert transform(sheet, fragment) == "[li]a"
+
+
+def test_wildcard_path_does_not_treat_the_fragment_document_as_an_element() -> None:
+    sheet = _sheet('<xsl:template match="*/*">[<xsl:value-of select="name()"/>]<xsl:apply-templates/></xsl:template>')
+    assert transform(sheet, parse_fragment("<ul><li>a</li></ul>")) == "[ul][li]a"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("*/*", "[head][body][svg][g]s[template][i]t"),
+        ("*/*/*", "[svg][g]s[template]t"),
+        ("svg/*", "[g]st"),
+    ],
+)
+def test_wildcard_path_on_html_source_keeps_full_pattern_semantics(pattern: str, expected: str) -> None:
+    source = turbohtml.parse("<svg><g>s</g></svg><template><b><i>t</i></b></template>")
+    rule = f'<xsl:template match="{pattern}">[<xsl:value-of select="name()"/>]<xsl:apply-templates/></xsl:template>'
+    assert transform(_sheet(rule), source) == expected
+
+
+@pytest.mark.parametrize("pattern", ["*/*", "r/*", "node()", "text()", "@*"])
+def test_wildcard_rules_do_not_store_a_match_set_per_rule(peak_bytes: PeakBytes, pattern: str) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+rules = f'<xsl:template match="{sys.argv[1]}">x</xsl:template>' * 100
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    '<xsl:template match="r" priority="2"><xsl:apply-templates select="b"/></xsl:template>'
+    f'<xsl:output method="text"/>{rules}</xsl:stylesheet>'
+))
+source = parse_xml("<r>" + '<b id="1">t</b>' * 1000 + "</r>")
+tracemalloc.start()
+assert convert(source) == ("t" if sys.argv[1] == "@*" else "x") * 1000
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, (pattern,)) < 1_500_000
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("*/b", "idBX"),
+        ("*/@id", "XBA"),
+        ("*/*[1]", "idXA"),
+        ("other/*", "idBA"),
+        ("*[@id]/*", "idXX"),
+        ("node()/*", "idXX"),
+        ("*//node()", "idXX"),
+        ("*/r/*", "idBA"),
+        ("*/@*", "XBA"),
+        ("@*[1]", "XBA"),
+        ("/descendant-or-self::r/@*", "XBA"),
+        ("/descendant-or-self::node()/self::a", "idXA"),
+        ("/descendant-or-self::node()[@id]/@*", "XBA"),
+        ("/descendant-or-self::node()/self::a/@*", "idBA"),
+    ],
+)
+def test_wildcard_paths_keep_attribute_name_and_position_tests(pattern: str, expected: str) -> None:
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="r/@id | r/*"/></xsl:template>'
+        '<xsl:template match="*"><xsl:value-of select="@name"/></xsl:template>'
+        f'<xsl:template match="{pattern}">X</xsl:template>'
+    )
+    assert _run('<r id="id"><a name="B"/><b name="A"/></r>', body) == expected
+
+
+def test_node_pattern_skips_doctype() -> None:
+    assert _run("<!DOCTYPE r><r/>", '<xsl:template match="node()">X</xsl:template>') == "X"
+
+
+def test_sort_shared_long_key_has_allowance() -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            '<xsl:sort select="../@key"/><xsl:value-of select="position()"/>'
+            "</xsl:for-each></xsl:template></xsl:stylesheet>"
+        )
+    )
+    source = parse_xml(f'<r key="{"k" * 12000}">{"<item/>" * 1000}</r>')
+    with pytest.raises(ValueError, match="sort keys exceed the allowance"):
+        sheet(source)
+
+
+def test_sort_flat_keys_of_comparable_size_succeed() -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="r/item">'
+            '<xsl:sort select="@key"/><xsl:value-of select="position()"/>'
+            "</xsl:for-each></xsl:template>"
+        )
+    )
+    item = '<item key="kkkkkkkkkkkk"/>'
+    source = parse_xml(f"<r>{item * 1000}</r>")
+    assert sheet(source) == "".join(str(position) for position in range(1, 1001))
+
+
+def test_sort_mutated_attribute_keys_have_allowance() -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="r/item">'
+            '<xsl:sort select="@key"/><xsl:value-of select="position()"/>'
+            "</xsl:for-each></xsl:template>"
+        )
+    )
+    source = parse_xml(f"<r>{'<item/>' * 900}</r>")
+    key = "k" * 12000
+    for item in source.select("item"):
+        item.attrs["key"] = key
+    with pytest.raises(ValueError, match="sort keys exceed the allowance"):
+        sheet(source)
+
+
+def test_key_table_long_derived_values_have_allowance() -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:key name="k" match="item" use="concat(../@shared,@n)"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k','none'))\"/>"
+            "</xsl:template></xsl:stylesheet>"
+        )
+    )
+    items = "".join(f'<item n="{index}"/>' for index in range(1000))
+    source = parse_xml(f'<r shared="{"v" * 12000}">{items}</r>')
+    with pytest.raises(ValueError, match="key values exceed the allowance"):
+        sheet(source)
+
+
+def test_transform_number_pattern_predicate_uses_element_context() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//item/@*">'
+        '<xsl:number level="any" count="group[name() != name(current())]/item/@*"/>, '
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run('<group><item a="1" b="2" c="3" d="4" e="5"/></group>', body) == "1, 1, 1, 1, 1, "
+
+
+def test_transform_number_pattern_ignores_numbered_attribute_index() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//item/@id">'
+        '<xsl:number count="group[name() != name(current())]/item/@id"/>'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert _run('<list><group><item id="i1"/></group></list>', body) == "1"
+
+
+def test_transform_repeated_runs_keep_namespace_memos_separate() -> None:
+    attributes = " ".join(f'a{index}=""' for index in range(120))
+    stylesheet = _sheet(
+        f'<xsl:template match="/"><r {attributes}><xsl:value-of select="//p:t"/></r></xsl:template>',
+        method="xml",
+        declare='xmlns:p="u"',
+    )
+    convert = Transform(stylesheet)
+    source = parse_xml('<item xmlns:p="u"><p:t>v</p:t></item>')
+    results = [convert(source) for _ in range(3)]
+    assert len(set(results)) == 1
+    assert results[0].endswith(">v</r>")
+    del convert
+
+
+def test_dispatch_cache_peak_across_modes(peak_bytes: PeakBytes) -> None:
+    script = """
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+calls = ''.join(f'<xsl:apply-templates select="//a" mode="m{i}"/>' for i in range(32))
+rules = ''.join(f'<xsl:template match="b" mode="m{i}"/>' * 16 for i in range(32))
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:template match="/">{calls}</xsl:template>{rules}</xsl:stylesheet>'
+))
+source = parse_xml("<r>" + "<a/>" * 1000 + "</r>")
+tracemalloc.start()
+convert(source)
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ()) < 1_500_000
+
+
+def test_number_any_on_detached_fragment_root() -> None:
+    fragment = parse_fragment("<ul><li>a<li>b</ul>")
+    fragment.extract()
+    body = '<xsl:template match="/"><xsl:for-each select="//li"><xsl:number level="any"/></xsl:for-each></xsl:template>'
+    assert Transform(_sheet(body))(fragment) == "12"
+
+
+def test_detached_fragment_keeps_wrapper_in_identity_transform() -> None:
+    fragment = parse_fragment("<ul><li>a</li></ul>")
+    fragment.extract()
+    sheet = _sheet(
+        '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>',
+        method="xml",
+    )
+    assert transform(sheet, fragment) == "<div><ul><li>a</li></ul></div>"
+
+
+def test_default_namespace_lookup_does_not_rescan_sheet(work_steps: WorkSteps) -> None:
+    declarations = " ".join(f'xmlns:n{index}="urn:x"' for index in range(500))
+    body = '<xsl:template match="/"><xsl:for-each select="//a"><xsl:element name="b"/></xsl:for-each></xsl:template>'
+    convert = Transform(_sheet(body, method="xml", declare=declarations))
+    source = parse_xml(f"<r>{'<a/>' * 100}</r>")
+    assert convert(source) == "<b/>" * 100
+    work_steps.assert_within(partial(convert, source), partial(Transform(_sheet(body, method="xml")), source), factor=2)
+
+
+def test_variable_read_cost_is_independent_of_unused_globals(work_steps: WorkSteps) -> None:
+    unused = "".join(f'<xsl:variable name="v{index}"/>' for index in range(500))
+    binding: Final[str] = '<xsl:variable name="u" select="1"/>'
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//b"><xsl:value-of select="$u"/></xsl:for-each></xsl:template>'
+    )
+    convert = Transform(_sheet(f"{binding}{unused}{body}"))
+    source = parse_xml(f"<r>{'<b/>' * 1000}</r>")
+    assert convert(source) == "1" * 1000
+    work_steps.assert_within(
+        partial(convert, source),
+        partial(Transform(_sheet(f"{binding}{body}")), source),
+        factor=16,
+    )
+
+
+def test_variable_read_does_not_copy_the_scope(peak_bytes: PeakBytes) -> None:
+    script = """
+import sys
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+unused = "".join(f'<xsl:variable name="v{index}" select="1"/>' for index in range(2000))
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:output method="text"/><xsl:variable name="u" select="1"/>{unused}'
+    f'<xsl:template match="/"><xsl:value-of select="{sys.argv[1]}"/></xsl:template></xsl:stylesheet>'
+))
+source = parse_xml("<r/>")
+tracemalloc.start()
+assert convert(source) == "1"
+print(tracemalloc.get_traced_memory()[1])
+"""
+    assert peak_bytes(script, ("$u",)) < peak_bytes(script, ("1",)) * 1.2
+
+
+def test_copy_of_local_value_shadows_global_fragment() -> None:
+    body = (
+        '<xsl:variable name="v"><b>global</b></xsl:variable>'
+        '<xsl:template match="/"><xsl:variable name="v" select="1"/><xsl:copy-of select="$v"/></xsl:template>'
+    )
+    assert _run("<r/>", body) == "1"

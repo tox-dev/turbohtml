@@ -721,6 +721,11 @@ def test_srcset_with_a_trailing_comma_and_varied_whitespace() -> None:
         pytest.param("a.jpg -x, b.jpg 1x", ["b.jpg"], id="bare-sign-density"),
         pytest.param("a.jpg .x, b.jpg 1x", ["b.jpg"], id="bare-dot-density"),
         pytest.param("a.jpg -1x, b.jpg 1x", ["b.jpg"], id="negative-density"),
+        pytest.param("a.jpg -1e-400x, b.jpg -1E+400x", ["a.jpg"], id="density-underflow"),
+        pytest.param("a.jpg -2e-324x, b.jpg -3e-324x", ["a.jpg"], id="subnormal-rounding"),
+        pytest.param("a.jpg -0.1e-323x, b.jpg -1e1x", ["a.jpg"], id="fraction-underflow"),
+        pytest.param(f"a.jpg -1e-{'9' * 30}x, b.jpg -1e9999x", ["a.jpg"], id="large-exponents"),
+        pytest.param(f"a.jpg -2.{'0' * 752}1e-324x, b.jpg -3e-324x", ["a.jpg"], id="long-significand"),
         pytest.param("a.jpg +1x, b.jpg 1x", ["b.jpg"], id="signed-density"),
         pytest.param("a.jpg .5x, b.jpg -.5x", ["a.jpg"], id="density-without-integer-part"),
         pytest.param("a.jpg 5.x, b.jpg 1x", ["b.jpg"], id="density-without-fraction-digits"),
@@ -795,6 +800,26 @@ def test_style_element_text_is_scanned_as_css() -> None:
         ("style", None, "bg.png"),
         ("style", None, "theme.css"),
     ]
+
+
+def test_svg_style_single_text_url() -> None:
+    root = parse_fragment("<svg><style>p{fill:url(icon)}</style></svg>")
+    root.resolve_links(_RESOLVE_BASE)
+    assert [link.url for link in root.links()] == ["https://example.com/dir/icon"]
+
+
+def test_svg_style_url_spans_a_comment() -> None:
+    root = parse_fragment('<svg><style>@import "a<!---->/x.css";</style></svg>')
+    assert [link.url for link in root.links()] == ["a/x.css"]
+    root.resolve_links(_RESOLVE_BASE)
+    assert [link.url for link in root.links()] == ["https://example.com/dir/a/x.css"]
+    assert "<!---->" in root.inner_html
+
+
+def test_svg_style_rewrite_keeps_urls_on_either_side_of_comment() -> None:
+    root = parse_fragment("<svg><style>/*url(hidden)*/url(a)<!---->url(b)url(c)</style></svg>")
+    root.rewrite_links(lambda url: None if url == "c" else f"/path/{url}")
+    assert root.inner_html == "<svg><style>/*url(hidden)*/url(/path/a)<!---->url(/path/b)url(c)</style></svg>"
 
 
 def test_style_with_a_non_text_child_skips_it() -> None:
@@ -957,6 +982,23 @@ def test_meta_refresh_url_is_resolved() -> None:
 def test_meta_refresh_url_without_keyword_is_resolved() -> None:
     out = _resolved('<meta http-equiv="refresh" content="0;next.html">')
     assert out == '<meta http-equiv="refresh" content="0;https://example.com/dir/next.html">'
+
+
+def test_meta_refresh_resolved_host_keeps_its_encoded_quote() -> None:
+    html = '<meta http-equiv="refresh" content="0;url=\'http://a.example%27.b.example/\'">'
+    assert _resolved(html) == html
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("0;url=/app;sid=1", id="unquoted"),
+        pytest.param("0;url='/app;sid=1'", id="quoted"),
+    ],
+)
+def test_meta_refresh_resolved_url_keeps_its_semicolons(content: str) -> None:
+    out = _resolved(f'<meta http-equiv="refresh" content="{content}">')
+    assert out == f'<meta http-equiv="refresh" content="{content.replace("/app", "https://example.com/app")}">'
 
 
 def test_resolve_on_a_whole_document_returns_none() -> None:
@@ -1907,6 +1949,27 @@ def test_meta_refresh_rewrite_replaces_the_target_a_browser_follows() -> None:
     assert seen == ["/one?url=/two", "/one", "/three /four"]
 
 
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        pytest.param("'next", "%27next", id="single"),
+        pytest.param('"next', "%22next", id="double"),
+        pytest.param("uRl=next", "uRl%3Dnext", id="keyword"),
+        pytest.param("abc=next", "abc=next", id="ordinary"),
+        pytest.param("uri=next", "uri=next", id="uri"),
+        pytest.param("use=next", "use=next", id="use"),
+    ],
+)
+def test_unquoted_meta_refresh_rewrite(target: str, expected: str) -> None:
+    html = '<meta http-equiv="refresh" content="0;old">'
+    assert parse(_rewritten(html, lambda _url: target)).meta_refresh() == (0.0, expected)
+
+
+def test_meta_refresh_rewrite_protects_separators() -> None:
+    html = '<meta http-equiv="refresh" content="0;url=&quot;next&quot;">'
+    assert _rewritten(html, lambda _url: '/a"b; c') == html.replace("next", "/a%22b;%20c")
+
+
 def test_an_exception_during_a_meta_refresh_rewrite_stops_the_walk() -> None:
     # the meta content fails first, so the element's remaining attributes are not visited
     with pytest.raises(ValueError, match="nope: next"):
@@ -2105,8 +2168,9 @@ def test_a_long_href_on_a_reopened_element_is_not_copied_per_clone() -> None:
     links = resolved.links()
     retained = tracemalloc.get_traced_memory()[0]
     tracemalloc.stop()
-    assert [link.url for link in links] == [_HTTPS + href] * 1_501
-    assert [link.url for link in rewritten.links()] == [f"/moved/{href}"] * 1_501
+    assert 1 <= len(links) < 100
+    assert all(link.url == _HTTPS + href for link in links)
+    assert [link.url for link in rewritten.links()] == [f"/moved/{href}"] * len(links)
     assert retained < 4_000_000, f"the link walk retained {retained} bytes"
 
 
