@@ -474,7 +474,6 @@ static int mini_is_p_follow(uint16_t atom) {
     case TH_TAG_FIGCAPTION:
     case TH_TAG_FIGURE:
     case TH_TAG_FOOTER:
-    case TH_TAG_FORM:
     case TH_TAG_H1:
     case TH_TAG_H2:
     case TH_TAG_H3:
@@ -637,6 +636,18 @@ static int mini_end_passes_child(const th_node *node) {
     }
 }
 
+/* A parser ignores a second form start tag while the first form is open outside a template. */
+static int mini_form_closes_p(const th_node *node) {
+    const th_node *up = node->parent;
+    for (int depth = 0; up != NULL && depth < TH_MAX_TREE_DEPTH; depth++, up = up->parent) {
+        TH_WORK_STEP();
+        if (up->ns == TH_NS_HTML && (up->atom == TH_TAG_FORM || up->atom == TH_TAG_TEMPLATE)) {
+            return up->atom == TH_TAG_TEMPLATE;
+        }
+    }
+    return up == NULL;
+}
+
 /* The WHATWG optional-tag rule for node's end tag, evaluated against next (the next
    content sibling, stripped comments already skipped). The formatting-reconstruction
    guard is applied separately, in ser_end_tag_omissible.
@@ -675,6 +686,9 @@ static int mini_end_tag_rule(th_tree *tree, th_node *node, th_node *next, int qu
     case TH_TAG_TH:
         return na == TH_TAG_TD || na == TH_TAG_TH || last;
     case TH_TAG_P:
+        if (na == TH_TAG_FORM) {
+            return mini_form_closes_p(node);
+        }
         /* a quirks-mode <table> nests inside an open <p> instead of closing it */
         return (mini_is_p_follow(na) && !(quirks && na == TH_TAG_TABLE)) ||
                (last && mini_end_closes_child(node->parent));
