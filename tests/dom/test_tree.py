@@ -2587,3 +2587,10 @@ def test_end_tag_can_cross_obsolete_elements(tag: str) -> None:
     assert parse_fragment(f"<span><{tag}><svg></span><title>x</title>").inner_html == (
         f"<span><{tag}><svg></svg></{tag}></span><title>x</title>"
     )
+
+
+@pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])
+def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> None:
+    assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
+        '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
+    )
