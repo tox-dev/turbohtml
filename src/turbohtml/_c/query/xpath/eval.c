@@ -4658,7 +4658,7 @@ static int position_prefix(const xp_program *prog, int32_t index, Py_ssize_t *li
         return 0;
     }
     double value = prog->nodes[number].num;
-    if (!isfinite(value) || value > 4503599627370496.0) {
+    if (value > 4503599627370496.0) { /* a parsed literal is never NaN, and an overflowing one is +Infinity */
         return 0;
     }
     *limit = value <= 0 ? 0 : (Py_ssize_t)(inclusive ? floor(value) : ceil(value) - 1);
