@@ -522,3 +522,8 @@ def test_source_rebuilds_moved_tags_inside_noscript(page: str) -> None:
     document = parse(page, source_locations=True)
     document.select("body")[0].children[0].wrap(Element("noscript"))
     assert not parse(document.to_source(), scripting=True).select("b")
+
+
+def test_unedited_noscript_children_keep_character_references() -> None:
+    markup = _DOC.format("<noscript><A HREF='?a=1&amp;b=2'>t</A></noscript>")
+    assert parse(markup, source_locations=True, scripting=False).to_source() == markup

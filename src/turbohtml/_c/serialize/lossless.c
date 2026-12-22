@@ -136,9 +136,18 @@ static int lossless_text_parent(const th_node *node) {
            (node->atom == TH_TAG_SCRIPT || (node->tag_flags & (TH_TAG_RAWTEXT | TH_TAG_RCDATA)));
 }
 
-/* A literal end tag inside an attribute closes a raw-text ancestor before the attribute ends. */
+/* A literal end tag inside an attribute closes a raw-text ancestor before the attribute ends. A "&" cannot, so a
+   character reference keeps the tag verbatim. */
 static int lossless_tag_safe(th_tree *tree, const lossless_walk *walk, th_src_span span) {
-    return !walk->text_depth || !source_has_markup(tree, span.start_offset + 1, span.end_offset);
+    if (!walk->text_depth) {
+        return 1;
+    }
+    for (Py_ssize_t index = span.start_offset + 1; index < span.end_offset; index++) {
+        if (PyUnicode_READ(tree->kind, tree->data, index) == '<') {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /* Write an element's start tag: its verbatim source bytes when the parse recorded a
