@@ -6,6 +6,7 @@ import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs 
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from timeit import repeat
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -295,7 +296,12 @@ def test_builtin_date_calendar_day(type_name: str, value: str, *, valid: bool) -
         ),
     ],
 )
-def test_facets(facets: str, base: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_facets(
+    facets: str,
+    base: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(restricted(facets, base), f"<v>{value}</v>").valid is ok
 
 
@@ -489,7 +495,13 @@ def restricted(facets: str, base: str = "xs:string") -> str:
         pytest.param("xs:gMonth", "maxInclusive", "--13", "--01", False, id="gMonth-bound-not-a-gMonth"),
     ],
 )
-def test_ordered_range_facets(base: str, facet: str, bound: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_ordered_range_facets(
+    base: str,
+    facet: str,
+    bound: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(restricted(f'<xs:{facet} value="{bound}"/>', base), f"<v>{value}</v>").valid is ok
 
 
@@ -689,7 +701,11 @@ def test_ordered_range_facets_inherited(value: str, messages: list[str]) -> None
         pytest.param("a{1,}b{1,2}", "aabb", True, id="repeat-from-one"),
     ],
 )
-def test_regex_pattern(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_regex_pattern(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(restricted(f'<xs:pattern value="{pattern}"/>'), f"<v>{value}</v>").valid is ok
 
 
@@ -1999,6 +2015,35 @@ def test_child_declarations_outlive_a_sibling_subtree() -> None:
     ]
 
 
+def test_repeated_attribute_names_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], bool]:
+        schema = XMLSchema(_type_schema(_WIDE_ATTRIBUTES + '<xs:attribute name="x"/>' * count))
+        return partial(schema.is_valid, parse_xml(f"<r {_EMPTY_ATTRIBUTES}/>"))
+
+    work_steps.assert_linear(build, (500, 4000))
+
+
+def test_duplicate_attribute_names_avoid_quadratic_probes() -> None:
+    document = parse_xml(f"<r {_EMPTY_ATTRIBUTES}/>")
+
+    def fastest(attributes: str) -> float:
+        schema = XMLSchema(_type_schema(_WIDE_ATTRIBUTES + attributes))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=2, repeat=3))
+
+    distinct = "".join(f'<xs:attribute name="x{index}"/>' for index in range(8000))
+    assert fastest('<xs:attribute name="x"/>' * 8000) < 10 * fastest(distinct)
+
+
+def test_attribute_index_keeps_both_namespaces_for_one_name() -> None:
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:t"><xs:element name="r"><xs:complexType>{_WIDE_ATTRIBUTES}'
+        '<xs:attribute name="x"/><xs:attribute name="x" form="qualified"/>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t" {_EMPTY_ATTRIBUTES} x="1" t:x="2"/>').valid
+
+
 def test_attribute_name_index_is_rebuilt_for_each_element() -> None:
     # <b> reuses the buffers <a> indexed its 200 declarations in, and must not find a0 there
     narrow: Final[str] = "".join(f'<xs:attribute name="b{index}"/>' for index in range(32))
@@ -2782,6 +2827,105 @@ def test_attribute_group_and_ref() -> None:
     assert not check(schema, "<r/>").valid
 
 
+@pytest.mark.parametrize("count", [12, 200])
+@pytest.mark.parametrize(
+    ("base", "declarations"),
+    [
+        pytest.param("", "{ref}{own}", id="type"),
+        pytest.param(
+            '<xs:attributeGroup name="nested">{ref}{own}</xs:attributeGroup>',
+            '<xs:attributeGroup ref="nested"/>',
+            id="group",
+        ),
+        pytest.param(
+            '<xs:complexType name="base"/>',
+            '<xs:complexContent><xs:extension base="base">{ref}{own}</xs:extension></xs:complexContent>',
+            id="extension",
+        ),
+        pytest.param(
+            '<xs:complexType name="base">{grouped}</xs:complexType>',
+            '<xs:complexContent><xs:extension base="base"/></xs:complexContent>{own}',
+            id="complex-content",
+        ),
+        pytest.param(
+            '<xs:simpleType name="base"><xs:restriction base="xs:string"/></xs:simpleType>',
+            '<xs:simpleContent><xs:extension base="base">{ref}</xs:extension></xs:simpleContent>{own}',
+            id="simple-content",
+        ),
+    ],
+)
+def test_attribute_group_before_own_attributes(count: int, base: str, declarations: str) -> None:
+    grouped = "".join(f'<xs:attribute name="g{index}"/>' for index in range(count))
+    own = "".join(f'<xs:attribute name="a{index}"/>' for index in range(count))
+    ref = '<xs:attributeGroup ref="ag"/>'
+    schema = (
+        f'<xs:schema {_XS}><xs:attributeGroup name="ag">{grouped}</xs:attributeGroup>'
+        f"{base.format(grouped=grouped, own=own, ref=ref)}"
+        f'<xs:element name="r"><xs:complexType>{declarations.format(grouped=grouped, own=own, ref=ref)}'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r a0="x"/>').valid
+    assert [error.message for error in check(schema, '<r extra="x"/>').errors] == ["attribute 'extra' is not declared"]
+
+
+def test_attribute_group_before_lax_wildcard() -> None:
+    grouped = "".join(f'<xs:attribute name="g{index}"/>' for index in range(7))
+    schema = (
+        f'<xs:schema {_XS}><xs:attributeGroup name="ag">{grouped}'
+        '<xs:anyAttribute processContents="lax"/></xs:attributeGroup>'
+        '<xs:element name="r"><xs:complexType><xs:attributeGroup ref="ag"/>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r extra="1"/>').valid
+
+
+def test_many_attribute_group_wildcards() -> None:
+    groups = "".join(
+        f'<xs:attributeGroup name="g{index}"><xs:anyAttribute processContents="lax"/></xs:attributeGroup>'
+        for index in range(9)
+    )
+    refs = "".join(f'<xs:attributeGroup ref="g{index}"/>' for index in range(9))
+    schema = (
+        f'<xs:schema {_XS}>{groups}<xs:element name="r"><xs:complexType>{refs}'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r extra="1"/>').valid
+
+
+def test_recursive_type_keeps_declared_attribute_with_wildcard() -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:complexType name="T"><xs:sequence>'
+        '<xs:element name="r" type="T" minOccurs="0"/></xs:sequence>'
+        '<xs:attribute name="a0"/><xs:anyAttribute namespace="##other"/>'
+        '</xs:complexType><xs:element name="r" type="T"/></xs:schema>'
+    )
+    assert check(schema, '<r><r a0="1"/></r>').valid
+    assert check(schema, '<r a0="1"><r a0="1"><r a0="1"/></r></r>').valid
+
+
+def test_attribute_wildcards_cost_no_memory_per_instance() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    wildcards = '<xs:anyAttribute processContents="skip"/>' * 30
+    group_refs = '<xs:attributeGroup ref="g"/>' * 30
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:attributeGroup name="g">'
+        f"{wildcards}"
+        '</xs:attributeGroup><xs:complexType name="t">'
+        f"{group_refs}"
+        '</xs:complexType><xs:element name="r"><xs:complexType><xs:sequence>'
+        '<xs:element name="e" type="t" maxOccurs="unbounded"/>'
+        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    document = parse_xml(f"<r>{'<e/>' * 100}</r>")
+    tracing.start()
+    try:
+        assert schema.validate(document).valid
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert peak < 1_000_000, f"validating 100 instances peaked at {peak} bytes"
+
+
 @pytest.mark.parametrize("namespaces", [pytest.param(False, id="attributes"), pytest.param(True, id="namespaces")])
 @pytest.mark.parametrize("count", [pytest.param(0, id="none"), pytest.param(3, id="few"), pytest.param(40, id="many")])
 def test_declaration_is_read_among_ignored_attributes(count: int, *, namespaces: bool) -> None:
@@ -3226,7 +3370,11 @@ def test_validate_element_directly() -> None:
         pytest.param("xs:NCName", "a b", False, id="ncname-space"),
     ],
 )
-def test_datatype_edges(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_datatype_edges(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3250,7 +3398,11 @@ def xsd_ok(schema: str, xml: str) -> bool:
         pytest.param("(a|)b", "b", True, id="empty-alternative"),
     ],
 )
-def test_regex_edges(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_regex_edges(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert pattern_ok(pattern, value) is ok
 
 
@@ -3476,7 +3628,11 @@ _EXTENDED_OVER_RESTRICTION: Final[str] = _extension_chain(
         pytest.param(_EXTENDED_OVER_RESTRICTION, "<r><a>1</a><b>2</b><c>3</c></r>", False, id="restriction-ends-chain"),
     ],
 )
-def test_extension_chain_keeps_every_base(schema: str, xml: str, valid: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_extension_chain_keeps_every_base(
+    schema: str,
+    xml: str,
+    valid: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     assert xsd_ok(schema, xml) is valid
 
 
@@ -3487,7 +3643,10 @@ def test_extension_chain_keeps_every_base(schema: str, xml: str, valid: bool) ->
         pytest.param("<r><a/><b/></r>", False, id="sequence-group-missing"),
     ],
 )
-def test_sequence_group_extends_base_with_content(xml: str, valid: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_sequence_group_extends_base_with_content(
+    xml: str,
+    valid: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     sequence_group: str = '<xs:group name="s"><xs:sequence><xs:element name="c"/></xs:sequence></xs:group>'
     schema = (
         f"<xs:schema {_XS}>{_SEQUENCE_BASE}{sequence_group}"
@@ -3612,7 +3771,11 @@ def test_instance_comment_before_root() -> None:
         pytest.param("xs:base64Binary", "$$$$", False, id="base64-bad-char"),
     ],
 )
-def test_datatype_boundary_edges(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_datatype_boundary_edges(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3673,7 +3836,11 @@ def test_datatype_error_message_non_ascii_value(type_name: str, value: str) -> N
         pytest.param("(x)?y", "y", True, id="optional-group"),
     ],
 )
-def test_regex_more(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_regex_more(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert pattern_ok(pattern, value) is ok
 
 
@@ -3687,7 +3854,11 @@ def test_regex_more(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[
         pytest.param("xs:duration", "P1DT2H", True, id="duration-day-and-time"),
     ],
 )
-def test_datatype_sign_and_tz(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_datatype_sign_and_tz(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3811,7 +3982,11 @@ def test_regex_star_loop_revisit() -> None:
         pytest.param("xs:base64Binary", "AB=C", False, id="base64-char-after-pad"),
     ],
 )
-def test_datatype_condition_boundaries(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_datatype_condition_boundaries(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3834,7 +4009,12 @@ def test_ncname_char_past_z() -> None:
         pytest.param('<xs:whatever value="x"/>', "xs:string", "anything", True, id="unknown-facet-ignored"),
     ],
 )
-def test_facet_condition_boundaries(facets: str, base: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize
+def test_facet_condition_boundaries(
+    facets: str,
+    base: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize
     assert xsd_ok(edge_restricted(facets, base), f"<v>{value}</v>") is ok
 
 
@@ -3851,7 +4031,11 @@ def test_facet_condition_boundaries(facets: str, base: str, value: str, ok: bool
         pytest.param("xs:integer", "-0", True, id="integer-neg-zero"),
     ],
 )
-def test_datatype_name_boundaries(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_datatype_name_boundaries(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -3872,7 +4056,11 @@ def test_datatype_name_boundaries(type_name: str, value: str, ok: bool) -> None:
         pytest.param(r"\w+", "a-b", False, id="word-excludes-dash"),
     ],
 )
-def test_regex_parser_boundaries(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_regex_parser_boundaries(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     assert pattern_ok(pattern, value) is ok
 
 
@@ -3925,7 +4113,11 @@ def test_datatype_all_subtypes_valid(type_name: str, value: str) -> None:
         pytest.param(r"[\S]", " ", False, id="class-not-space-vs-space"),
     ],
 )
-def test_regex_more_boundaries(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_regex_more_boundaries(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     assert pattern_ok(pattern, value) is ok
 
 
@@ -4069,7 +4261,11 @@ def test_long_numeric_value_for_digit_facet() -> None:
         pytest.param("xs:language", "en-a1b2", True, id="language-alnum-subtag"),
     ],
 )
-def test_more_datatype_ranges(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_more_datatype_ranges(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -4128,7 +4324,11 @@ def test_group_with_annotation_before_model() -> None:
         pytest.param("[\\s]", "x", False, id="class-space-vs-nonspace"),
     ],
 )
-def test_regex_parser_edge_boundaries(pattern: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_regex_parser_edge_boundaries(
+    pattern: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     assert pattern_ok(pattern, value) is ok
 
 
@@ -4279,7 +4479,11 @@ def test_xsd_group_ref_without_model_group_matches_nothing_beside_a_group_all(xm
         pytest.param("xs:double", "1e5z", False, id="double-exp-trailing-nondigit"),
     ],
 )
-def test_datatype_final_boundaries(type_name: str, value: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # parametrize value
+def test_datatype_final_boundaries(
+    type_name: str,
+    value: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # parametrize value
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
@@ -6210,6 +6414,13 @@ def test_xsd_compile_preserves_known_builtin_names(type_name: str, value: str) -
 def test_xsd_compile_preserves_declarations(declarations: str, document: str, *, expected: bool) -> None:
     validator: Final[XMLSchema] = XMLSchema(f"<xs:schema {_XS}>{declarations}</xs:schema>")
     assert [validator.is_valid(parse_xml(document)) for _ in range(2)] == [expected, expected]
+
+
+def test_subtracted_classes_charge_each_level() -> None:
+    nested = f"[a{'-[a' * 16}{']' * 17}"
+    schema = XMLSchema(restricted(f'<xs:pattern value="({nested}?){{40000}}"/>'))
+    with pytest.raises(ValueError, match="schema patterns need more than 100000000 NFA steps"):
+        schema.is_valid(parse_xml(f"<v>{'a' * 200}</v>"))
 
 
 _COUNTED_REPEAT_SCHEMA: Final[str] = (

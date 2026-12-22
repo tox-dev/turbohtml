@@ -1,0 +1,29 @@
+[
+  {
+    "input": "var calls=[];function q(x){calls.push(x);return 2}function f(x){var i=1;if(q)var k=q(),u=q(x);return k}console.log(f(3),calls.length)"
+  },
+  {
+    "input": "var calls=[];function q(x){calls.push(x);return 2}function f(x){var i=1;if(0);else var k=q(),u=q(x);return k}console.log(f(3),calls.length)"
+  },
+  {
+    "input": "var calls=[];function q(x){calls.push(x);return 2}function f(x){var i=1;for(var i=0;i<1;i++)var k=q(),u=q(x);return k}console.log(f(3),calls.length)"
+  },
+  {
+    "input": "var calls=[];function q(x){calls.push(x);return 2}function f(x){var i=1;while(i--)var k=q(),u=q(x);return k}console.log(f(3),calls.length)"
+  },
+  {
+    "input": "var calls=[];function q(x){calls.push(x);return 2}function f(x){var i=1;do var k=q(),u=q(x);while(i--);return k}console.log(f(3),calls.length)"
+  },
+  {
+    "input": "var calls=[];function q(x){calls.push(x);return 2}function f(x){var i=1;for(var i in {a:1})var k=q(),u=q(x);return k}console.log(f(3),calls.length)"
+  },
+  {
+    "input": "var calls=[];function q(x){calls.push(x);return 2}function f(x){var i=1;for(var i of [1])var k=q(),u=q(x);return k}console.log(f(3),calls.length)"
+  },
+  {
+    "input": "var calls=[];function q(x){calls.push(x);return 2}function f(x){var i=1;label:var k=q(),u=q(x);return k}console.log(f(3),calls.length)"
+  },
+  {
+    "input": "function z(w){function d(){var a,b,c,d,e;n=1}let n=5;w(n,n);function l(q,h){if(q)var k=q(),u=q(h);return k+k}w(l,l)}"
+  }
+]
