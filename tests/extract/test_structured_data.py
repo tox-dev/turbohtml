@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from functools import partial
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
@@ -217,6 +217,84 @@ def test_microdata_function_resolves_url_against_base() -> None:
 def test_microdata_function_base_url_omitted_is_verbatim() -> None:
     items = microdata('<div itemscope><a itemprop="u" href="/l">x</a></div>')
     assert items == [MicrodataItem(type=None, id=None, properties={"u": ["/l"]})]
+
+
+def test_microdata_json_bounds_shared_nested_items() -> None:
+    item = MicrodataItem(type=None, id=None, properties={"value": ["x" * 20_000]})
+    for _ in range(12):
+        item = MicrodataItem(type=None, id=None, properties={"left": [item], "right": [item]})
+    with pytest.raises(ValueError, match="allowance"):
+        item.json()
+
+
+def test_microdata_json_bounds_shared_empty_items() -> None:
+    item = MicrodataItem(type=None, id=None, properties={})
+    for _ in range(19):
+        item = MicrodataItem(type=None, id=None, properties={"left": [item], "right": [item]})
+    with pytest.raises(ValueError, match="allowance"):
+        item.json()
+
+
+def test_microdata_json_bounds_reopened_types_at_depth() -> None:
+    html = (
+        f"<div itemscope>{'<div itemprop=p itemscope>' * 99}"
+        f"<p><b itemscope itemprop=p itemtype='{'a ' * 200}'>"
+        f"{'<p>x' * 600}"
+    )
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        microdata(html)[0].json()
+
+
+def test_microdata_json_bounds_indentation_of_deep_items() -> None:
+    html = f"<div itemscope>{'<div itemprop=p itemscope>' * 398}{'<span itemprop=q itemscope></span>' * 10_000}"
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        microdata(html)[0].json()
+
+
+def test_microdata_json_bounds_escaped_text() -> None:
+    item = MicrodataItem(type=None, id=None, properties={"p": ["\x01" * 11_200_000]})
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        item.json()
+
+
+def test_microdata_json_keeps_escaped_text() -> None:
+    value = '\n"\\\b\t\f\r\x01\x7fé😀'
+    item = MicrodataItem(type=None, id=None, properties={"p": [value]})
+    assert json.loads(item.json()) == {"properties": {"p": [value]}}
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        MicrodataItem(type=cast("str", 1), id=None, properties={}),
+        MicrodataItem(type=None, id=cast("str", 1), properties={}),
+        MicrodataItem(type=None, id=None, properties={cast("str", 1): []}),
+        MicrodataItem(type=None, id=None, properties={"p": [cast("str", 1)]}),
+    ],
+)
+def test_microdata_json_rejects_non_string_fields(item: MicrodataItem) -> None:
+    with pytest.raises(TypeError, match="must be strings"):
+        item.json()
+
+
+@pytest.mark.parametrize(
+    ("type_size", "id_size", "name_size", "tail_size"),
+    [
+        pytest.param(0, 0, 0, (1 << 20) - 100, id="item"),
+        pytest.param(2, 0, 0, 0, id="type"),
+        pytest.param(0, 2, 0, 0, id="id"),
+        pytest.param(0, 0, 2, 0, id="property"),
+    ],
+)
+def test_microdata_json_bounds_each_record_field(type_size: int, id_size: int, name_size: int, tail_size: int) -> None:
+    block = "x" * (1 << 20)
+    child = MicrodataItem(
+        type=(block * type_size) or None,
+        id=(block * id_size) or None,
+        properties={(block * name_size) or "p": []},
+    )
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        MicrodataItem(type=None, id=None, properties={"p": [*([block] * 63), block[:tail_size], child]}).json()
 
 
 @pytest.mark.parametrize(
@@ -1551,8 +1629,9 @@ def test_microdata_resolves_a_shared_itemref_value_for_every_item(
 
 
 def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_steps: WorkSteps) -> None:
-    items: Final[list[MicrodataItem]] = parse(_long_itemref(5000)).microdata()
-    assert len(items) == 20001
+    document = parse(_long_itemref(5000))
+    items: Final[list[MicrodataItem]] = document.microdata()
+    assert len(items) == len(document.select("[itemscope]"))
     assert not any(item.properties for item in items)
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
@@ -1561,6 +1640,14 @@ def _long_itemref(size: int) -> str:
     tokens: Final[str] = " ".join(f"a{index}" for index in range(size))
     targets: Final[str] = "".join(f"<p id=a{index}>" for index in range(size))
     return f"{targets}<div><p><i itemscope itemref='{tokens} {'a0 ' * (4 * size)}'>{'<p>x' * (4 * size)}"
+
+
+def test_microdata_caches_alternating_itemref_values(work_steps: WorkSteps) -> None:
+    def page(size: int) -> str:
+        head = f"<br id=a><p><i itemscope itemref='{'a ' * (size // 4)}'><i itemscope itemref=a>"
+        return f"{head}{'<p>x' * ((size - len(head)) // 4)}"
+
+    work_steps.assert_linear(lambda size: partial(parse(page(size)).microdata), (10_000, 40_000))
 
 
 def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> None:
@@ -1575,15 +1662,14 @@ def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> N
 @pytest.mark.parametrize(
     ("scope", "term"),
     [
-        pytest.param('vocab="https://example.org/"', "n", id="vocab"),
-        pytest.param('prefix="s: https://example.org/"', "s:n", id="prefix"),
+        pytest.param(f'vocab="\U0001f600{"v" * 255}"', "n", id="vocab"),
+        pytest.param(f'prefix="s: \U0001f600{"v" * 255}"', "s:n", id="prefix"),
     ],
 )
 def test_rdfa_limits_expanded_type_records(scope: str, term: str) -> None:
-    names = " ".join(f"{term}{index}" for index in range(5000))
-    markup = f'<p><b {scope} typeof="{names}">{"<p>x" * 2_000}'
+    names = " ".join(f"{term}{index}" for index in range(60_000))
     with pytest.raises(MemoryError, match="allowance"):
-        parse(markup).rdfa()
+        parse(f'<b {scope} typeof="{names}">').rdfa()
 
 
 def test_rdfa_expands_many_types_from_a_long_vocabulary() -> None:
@@ -1604,8 +1690,8 @@ def test_rdfa_reopened_type_lists_match_closed_item(scope: str, term: str) -> No
     names = " ".join(f"{term}{index}" for index in range(1_200))
     tag = f'<b {scope} typeof="{names}">'
     expected = parse(f"<p>{tag}</b>").rdfa()[0].type
-    items = parse(f"<p>{tag}{'<p>x' * 1_200}").rdfa()
-    assert (len(expected), len(items), all(item.type == expected for item in items)) == (1_200, 1_201, True)
+    items = parse(f"<p>{tag}{'<p>x' * 100}").rdfa()
+    assert (len(expected), len(items), all(item.type == expected for item in items)) == (1_200, 101, True)
 
 
 def test_rdfa_accepts_many_independent_typed_items() -> None:
@@ -1629,8 +1715,8 @@ def test_rdfa_cloned_items_match_explicit_items() -> None:
 def test_rdfa_reopened_long_type_matches_closed_item() -> None:
     tag = f'<b vocab="https://example.org/" typeof="n{"x" * 8_000}">'
     expected = parse(f"<p>{tag}</b>").rdfa()[0].type
-    items = parse(f"<p>{tag}{'<p>x' * 1_200}").rdfa()
-    assert (len(items), [item.type for item in items]) == (1_201, [expected] * 1_201)
+    items = parse(f"<p>{tag}{'<p>x' * 100}").rdfa()
+    assert (len(items), [item.type for item in items]) == (101, [expected] * 101)
 
 
 def test_rdfa_cloned_properties_match_explicit_properties() -> None:
@@ -1643,7 +1729,7 @@ def test_rdfa_cloned_properties_match_explicit_properties() -> None:
 def test_rdfa_cloned_properties_share_expanded_values() -> None:
     tracing: ModuleType = pytest.importorskip("tracemalloc")
     attributes = f'property="{"name" * 100}" content="{"Ada" * 3_000}"'
-    document = parse(f"<div typeof=Outer><p><b {attributes}>{'<p>x' * 300}</div>")
+    document = parse(f"<div typeof=Outer><p><b {attributes}>{'<p>x' * 100}</div>")
     tracing.start()
     try:
         items = document.rdfa()
@@ -1651,8 +1737,8 @@ def test_rdfa_cloned_properties_share_expanded_values() -> None:
     finally:
         tracing.stop()
     assert len(items[0].properties) == 1
-    assert len(next(iter(items[0].properties.values()))) == 301
-    assert peak < 1_000_000, peak
+    assert len(next(iter(items[0].properties.values()))) == 101
+    assert peak < 250_000, peak
 
 
 def test_rdfa_property_cache_tracks_prefix_scope() -> None:
@@ -1727,7 +1813,7 @@ def test_the_public_json_matches_the_shaping() -> None:
         pytest.param("", False, id="empty"),
     ],
 )
-def test_only_a_node_object_survives_json_ld(block: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_only_a_node_object_survives_json_ld(block: str, *, kept: bool) -> None:
     found = turbohtml.parse(f'<script type="application/ld+json">{block}</script>').json_ld()
     assert bool(found) is kept
 

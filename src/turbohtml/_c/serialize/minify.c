@@ -21,10 +21,20 @@
 
 #include <string.h>
 
-/* pre/textarea/listing keep their text verbatim: a collapse inside them would
-   change rendered content. Raw-text elements (script/style/...) are emitted as
-   leaves by the walker, so they need no entry here. */
-static int mini_is_preserve_atom(const th_node *node) {
+/* Foreign scripts and styles need escaping, but collapsing whitespace can change their meaning. */
+static int mini_is_preserve_atom(th_tree *tree, const th_node *node) {
+    if (th_tree_is_xml(tree)) {
+        Py_ssize_t start = node->text_len;
+        while (start > 0 && node->text[start - 1] != ':') {
+            start--;
+        }
+        const Py_UCS4 *local = node->text + start;
+        Py_ssize_t length = node->text_len - start;
+        return ser_value_iequals(local, length, "script") || ser_value_iequals(local, length, "style");
+    }
+    if (node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_STYLE) {
+        return 1;
+    }
     return node->ns == TH_NS_HTML &&
            (node->atom == TH_TAG_PRE || node->atom == TH_TAG_TEXTAREA || node->atom == TH_TAG_LISTING);
 }
@@ -326,6 +336,11 @@ static Py_UCS4 *mini_style_attr_css(sbuf *out, const Py_UCS4 *value, Py_ssize_t 
     Py_ssize_t css_len;
     unsigned char *result = mini_css_bytes(value, len, 1, baseline, &css_len);
     *out_len = 0;
+    if (css_len < 0) { /* GCOVR_EXCL_BR_LINE: malformed token vectors cannot come from CSS input */
+        PyErr_SetString(PyExc_ValueError, "CSS raw span exceeds the input"); /* GCOVR_EXCL_LINE */
+        out->failed = 1;                                                     /* GCOVR_EXCL_LINE */
+        return NULL;                                                         /* GCOVR_EXCL_LINE */
+    }
     if (result == NULL && css_len != 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         out->failed = 1;                  /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;                      /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -334,7 +349,7 @@ static Py_UCS4 *mini_style_attr_css(sbuf *out, const Py_UCS4 *value, Py_ssize_t 
         PyMem_Free(result); /* the declarations minified to nothing: the caller renders an empty value */
         return NULL;
     }
-    sbuf decoded = {NULL, 0, 0, 0, 0, NULL};
+    sbuf decoded = {0};
     sbuf_put_utf8(&decoded, (const char *)result, css_len);
     PyMem_Free(result);
     Py_UCS4 *minified = sbuf_finish(&decoded, out_len);
@@ -464,7 +479,6 @@ static int mini_is_p_follow(uint16_t atom) {
     case TH_TAG_FIGCAPTION:
     case TH_TAG_FIGURE:
     case TH_TAG_FOOTER:
-    case TH_TAG_FORM:
     case TH_TAG_H1:
     case TH_TAG_H2:
     case TH_TAG_H3:
@@ -627,6 +641,18 @@ static int mini_end_passes_child(const th_node *node) {
     }
 }
 
+/* A parser ignores a second form start tag while the first form is open outside a template. */
+static int mini_form_closes_p(const th_node *node) {
+    const th_node *up = node->parent;
+    for (int depth = 0; up != NULL && depth < TH_MAX_TREE_DEPTH; depth++, up = up->parent) {
+        TH_WORK_STEP();
+        if (up->ns == TH_NS_HTML && (up->atom == TH_TAG_FORM || up->atom == TH_TAG_TEMPLATE)) {
+            return up->atom == TH_TAG_TEMPLATE;
+        }
+    }
+    return up == NULL;
+}
+
 /* The WHATWG optional-tag rule for node's end tag, evaluated against next (the next
    content sibling, stripped comments already skipped). The formatting-reconstruction
    guard is applied separately, in ser_end_tag_omissible.
@@ -665,6 +691,9 @@ static int mini_end_tag_rule(th_tree *tree, th_node *node, th_node *next, int qu
     case TH_TAG_TH:
         return na == TH_TAG_TD || na == TH_TAG_TH || last;
     case TH_TAG_P:
+        if (na == TH_TAG_FORM) {
+            return mini_form_closes_p(node);
+        }
         /* a quirks-mode <table> nests inside an open <p> instead of closing it */
         return (mini_is_p_follow(na) && !(quirks && na == TH_TAG_TABLE)) ||
                (last && mini_end_closes_child(node->parent));
@@ -886,6 +915,11 @@ static TH_NOINLINE int mini_emit_style_css(sbuf *out, th_tree *tree, th_node *no
     Py_ssize_t css_len;
     unsigned char *result = mini_css_bytes(src, total, 0, baseline, &css_len);
     PyMem_Free(src);
+    if (css_len < 0) { /* GCOVR_EXCL_BR_LINE: malformed token vectors cannot come from CSS input */
+        PyErr_SetString(PyExc_ValueError, "CSS raw span exceeds the input"); /* GCOVR_EXCL_LINE */
+        out->failed = 1;                                                     /* GCOVR_EXCL_LINE */
+        return 1;                                                            /* GCOVR_EXCL_LINE */
+    }
     if (result == NULL && css_len != 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         out->failed = 1;                  /* GCOVR_EXCL_LINE: allocation-failure path */
         return 1;                         /* GCOVR_EXCL_LINE */
@@ -1054,7 +1088,8 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             /* An outer call requests the root's tags even when HTML permits omission;
                inner scope retains the context without emitting those tags. */
             if (!(st->inner && node == root) &&
-                !(opts->omit_optional_tags && node != root && mini_omit_start_tag(tree, node, opts->strip_comments))) {
+                !(opts->omit_optional_tags && node != root && (source == NULL || node != source->keep_body) &&
+                  mini_omit_start_tag(tree, node, opts->strip_comments))) {
                 mini_open_tag(out, tree, node, st, opts->unquote_attributes, opts->minify_css,
                               opts->minify_css_baseline);
             }
@@ -1065,7 +1100,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             if (!(st->inner && node == root) && ser_leading_newline_at(tree, node, opts->strip_comments)) {
                 sbuf_putc(out, '\n');
             }
-            if (is_rawtext_element(node, tree->scripting)) {
+            if (ser_writes_rawtext(out, tree, node)) {
                 Py_ssize_t content = out->len;
                 /* the JS and CSS minifiers parse text alone, so a markup child keeps the content verbatim */
                 if (rawtext_markup_child(node) != NULL) {
@@ -1085,7 +1120,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 break;
             }
             if (node->first_child != NULL) {
-                if (mini_is_preserve_atom(node)) {
+                if (mini_is_preserve_atom(tree, node)) {
                     preserve++;
                 }
                 if (node->tag_flags & TH_TAG_FORMATTING) {
@@ -1123,7 +1158,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
         case TH_NODE_COMMENT:
             if (!opts->strip_comments) {
                 sbuf_puts(out, "<!--");
-                sbuf_put_comment(out, node->text, node->text_len);
+                sbuf_put_comment(out, node);
                 sbuf_puts(out, "-->");
                 last_was_space = 0;
             }
@@ -1134,7 +1169,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             break;
         case TH_NODE_PI:
             last_was_space = 0;
-            sbuf_put_html_pi(out, node->text, node->text_len);
+            sbuf_put_html_pi(out, node);
             break;
         case TH_NODE_CONTENT:
         case TH_NODE_DOCUMENT:
@@ -1161,7 +1196,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             trailing_formatting |= node->type == TH_NODE_ELEMENT && (node->tag_flags & TH_TAG_FORMATTING);
             node = node->parent;
             if (node->type == TH_NODE_ELEMENT) {
-                if (mini_is_preserve_atom(node)) {
+                if (mini_is_preserve_atom(tree, node)) {
                     preserve--;
                 }
                 if (node->tag_flags & TH_TAG_FORMATTING) {
@@ -1184,7 +1219,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
 
 Py_UCS4 *th_node_minify(th_tree *tree, th_node *node, const th_minify_opts *minify, const th_serialize_opts *opts,
                         Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     th_serialize_opts context = *opts;
     th_xml_unwrap unwrap = {.spend = {0, 0, TH_XML_NS_BASE}};
     context.xml_unwrap = &unwrap; /* markup inside a raw-text element goes through the XML walk under xml */
