@@ -2592,6 +2592,13 @@ def test_foreign_fragment_end_tag_closes_formatting(depth: int, context: str, po
     )
 
 
+@pytest.mark.parametrize("tag", ["isindex", "command"])
+def test_end_tag_can_cross_obsolete_elements(tag: str) -> None:
+    assert parse_fragment(f"<span><{tag}><svg></span><title>x</title>").inner_html == (
+        f"<span><{tag}><svg></svg></{tag}></span><title>x</title>"
+    )
+
+
 @pytest.mark.parametrize("tag", ["param", "source", "track"])
 def test_media_tags_do_not_reopen_formatting(tag: str) -> None:
     assert parse_fragment(f"<p><b></p><{tag}>x").inner_html == f"<p><b></b></p><{tag}><b>x</b>"
