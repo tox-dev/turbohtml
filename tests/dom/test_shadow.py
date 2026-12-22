@@ -827,6 +827,46 @@ def test_slot_reads_across_a_shadow_tree_stay_linear(read: Callable[[Element], o
     work_steps.assert_linear(read_each_paragraph, (500, 2000))
 
 
+def test_nested_fallback_slots_do_not_rebuild_index_per_paragraph(work_steps: WorkSteps) -> None:
+    def read_each_paragraph(count: int) -> Callable[[], object]:
+        host = Element("div")
+        host.append(Element("span", {"slot": "unused"}))
+        root = host.attach_shadow()
+        root.set_inner_html("<p><slot><slot></slot></slot></p>" * count)
+        paragraphs = root.select("p")
+        return lambda: [paragraph.flattened_children for paragraph in paragraphs]
+
+    work_steps.assert_linear(read_each_paragraph, (800, 3200))
+
+
+def test_aligned_named_slots_stay_linear(work_steps: WorkSteps) -> None:
+    def read_text(node: Node) -> str:
+        if isinstance(node, Text):
+            return node.data
+        return "".join(read_text(child) for child in node.flattened_children)
+
+    def read_page(size: int) -> Callable[[], str]:
+        filler = f"<object><p>{''.join(f'<b a{index}>' for index in range(16))}{'<p>x' * (size // 8)}</object>"
+        slots = f"<p><slot name=q>{'<p><slot>' * 63}"
+        source = f"<div><template shadowrootmode=open>{filler}{slots * (size // 2 // len(slots))}</template>x</div>"
+        document = parse(source)
+        return lambda: read_text(document)
+
+    work_steps.assert_linear(read_page, (12_000, 48_000))
+
+
+def test_nested_fallback_slot_reads_track_edits() -> None:
+    host = Element("div")
+    child = Element("span", {"slot": "unused"})
+    host.append(child)
+    root = host.attach_shadow()
+    root.set_inner_html("<p><slot><slot></slot></slot></p>" * 128)
+    paragraphs = root.select("p")
+    assert [paragraph.flattened_children for paragraph in paragraphs] == [[] for _ in paragraphs]
+    child.attrs["slot"] = ""
+    assert [paragraph.flattened_children for paragraph in paragraphs] == [[child], *([[]] * 127)]
+
+
 def test_slot_names_that_collide_stay_linear(work_steps: WorkSteps) -> None:
     def read_every_child(count: int) -> Callable[[], object]:
         names: Final[list[str]] = _colliding_names(count)
@@ -864,6 +904,44 @@ def test_slot_names_that_collide_find_their_own_slots() -> None:
     for _ in range(2):  # the second read copies a bucket
         assert [child.assigned_slot for child in children] == slots
     assert host.flattened_children == children
+
+
+def test_colliding_slot_names_keep_assignments_before_cache() -> None:
+    names = _colliding_names(16)
+    host = Element("div")
+    host.set_inner_html("".join(f'<b slot="{name}"></b>' for name in names))
+    root = host.attach_shadow()
+    root.set_inner_html("".join(f'<p><slot name="{name}"></slot></p>' for name in names))
+    assert [paragraph.flattened_children for paragraph in root.select("p")] == [[child] for child in host.children]
+
+
+def test_duplicate_colliding_slot_names_use_first_slot() -> None:
+    first, second = _colliding_names(2)
+    host = Element("div")
+    host.set_inner_html(f'<b slot="{second}"></b>')
+    root = host.attach_shadow()
+    root.set_inner_html(
+        f'<p><slot name="{first}"></slot><slot name="{second}"></slot><slot name="{second}"></slot></p>'
+    )
+    assert root.select("p")[0].flattened_children == list(host.children)
+
+
+def test_slotable_name_beyond_probe_run_uses_keyed_index() -> None:
+    names = _colliding_names(66)
+    host = Element("div")
+    host.set_inner_html(f'<b slot="{names[-1]}"></b>')
+    root = host.attach_shadow()
+    root.set_inner_html(f"<p>{''.join(f'<slot name={name!r}></slot>' for name in names[:-1])}</p>")
+    assert root.select("p")[0].flattened_children == []
+
+
+def test_keyed_index_finds_colliding_slot_names() -> None:
+    names = _colliding_names(200)
+    host = Element("div")
+    host.set_inner_html("".join(f'<b slot="{name}"></b>' for name in names))
+    root = host.attach_shadow()
+    root.set_inner_html("".join(f'<p><slot name="{name}"></slot></p>' for name in names))
+    assert [paragraph.flattened_children for paragraph in root.select("p")] == [[child] for child in host.children]
 
 
 def test_flattened_children_alternate_between_two_shadow_trees() -> None:

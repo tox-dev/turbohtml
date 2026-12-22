@@ -152,9 +152,8 @@ typedef struct {
     uint64_t css_sheet_attr_version; /* the tree's attribute version the <style> types were last checked at */
     int css_sheets_ready;
     void *css_computed;
-    void *slot_cache;       /* the slot tables of the shadow roots read through it (dom/shadow.c), or NULL */
-    uint32_t slot_scans;    /* long slot scans since the slot cache was last dropped */
-    int32_t slot_scan_wait; /* plain slot scans left before the next counted one or cache read */
+    void *slot_cache;    /* the slot tables of the shadow roots read through it (dom/shadow.c), or NULL */
+    uint32_t slot_scans; /* nodes scanned for slot assignment since the cache was dropped */
     uint64_t mutation_version;
     /* The attribute values imported nodes copied into this tree, kept for the handle's life so that a later import
        from the same source shares a value an earlier one copied (see import_node). */
