@@ -1273,6 +1273,7 @@ static PyObject *node_markdown_render(PyObject *self, PyObject *spec) {
        its own once the converters are unpacked, so the walk and the elements it wraps stay on the tree it started in */
     PyObject *handle = Py_NewRef(((NodeObject *)self)->handle);
     wrap_ctx.handle = handle;
+    opt.mutation_version = &((HandleObject *)handle)->mutation_version;
     Py_ssize_t out_len;
     Py_UCS4 *data;
     Py_BEGIN_CRITICAL_SECTION(handle);
@@ -1679,6 +1680,32 @@ static PyObject *article_tags(const th_article_tag *tags, Py_ssize_t count) {
     return tuple;
 }
 
+/* Every article on the page shares these immutable fields. Structural edits and text writes
+   clear the tuple, while attribute edits advance the version checked here. */
+static PyObject *article_metadata(HandleObject *handle) {
+    th_tree *tree = handle->tree;
+    uint64_t version = th_tree_attr_version(tree);
+    if (handle->article_meta != NULL && handle->article_attr_version == version) {
+        return Py_NewRef(handle->article_meta);
+    }
+    th_article_meta meta = {0};
+    th_article_metadata(tree, th_tree_document(tree), &meta);
+    if (th_tree_failed(tree)) {       /* GCOVR_EXCL_BR_LINE: allocation failure */
+        th_article_meta_clear(&meta); /* GCOVR_EXCL_LINE: allocation failure */
+        return PyErr_NoMemory();      /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    PyObject *fields = Py_BuildValue(
+        "(NNNNNNNNN)", article_field(meta.title, meta.title_len), article_field(meta.byline, meta.byline_len),
+        article_field(meta.date, meta.date_len), article_field(meta.description, meta.description_len),
+        article_field(meta.lang, meta.lang_len), article_field(meta.canonical, meta.canonical_len),
+        article_field(meta.site_name, meta.site_name_len), article_tags(meta.tags, meta.tags_count),
+        article_field(meta.image, meta.image_len));
+    th_article_meta_clear(&meta);
+    Py_XSETREF(handle->article_meta, fields);
+    handle->article_attr_version = version;
+    return Py_XNewRef(fields);
+}
+
 PyDoc_STRVAR(article_doc, "article()\n--\n\n"
                           "Return an Article record for the dominant content under this node: the\n"
                           "scored content body (element), its layout-aware plain text (text, as\n"
@@ -1702,7 +1729,7 @@ TH_NODE_API(static, PyObject *, node_article, (PyObject * self, PyObject *ignore
     th_node *winner = NULL;
     Py_UCS4 *text_data = NULL;
     Py_ssize_t text_len = 0;
-    th_article_meta meta = {0};
+    PyObject *fields = NULL;
     int failed;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     winner = th_node_main_content(tree, ((NodeObject *)self)->node);
@@ -1712,39 +1739,29 @@ TH_NODE_API(static, PyObject *, node_article, (PyObject * self, PyObject *ignore
     }
     /* GCOVR_EXCL_BR_START: failed or a NULL text_data only when out of memory */
     if (!failed && (winner == NULL || text_data != NULL)) {
-        th_article_metadata(tree, th_tree_document(tree), &meta);
-        failed = th_tree_failed(tree);
+        fields = article_metadata((HandleObject *)((NodeObject *)self)->handle);
     }
     Py_END_CRITICAL_SECTION();
-    if (failed || (winner != NULL && text_data == NULL)) {
+    if (fields == NULL) {
         /* GCOVR_EXCL_BR_STOP */
-        th_article_meta_clear(&meta); /* GCOVR_EXCL_LINE: allocation-failure path */
-        return PyErr_NoMemory();      /* GCOVR_EXCL_LINE: allocation-failure path */
+        PyMem_Free(text_data);   /* GCOVR_EXCL_LINE: allocation failure */
+        return PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
     }
 
     PyObject *element = winner != NULL ? turbohtml_node_wrap_in(self, winner) : Py_NewRef(Py_None);
     PyObject *text = winner != NULL ? ucs4_to_str(text_data, text_len) : ucs4_to_str(NULL, 0);
     PyMem_Free(text_data);
-    PyObject *title = article_field(meta.title, meta.title_len);
-    PyObject *byline = article_field(meta.byline, meta.byline_len);
-    PyObject *date = article_field(meta.date, meta.date_len);
-    PyObject *description = article_field(meta.description, meta.description_len);
-    PyObject *lang = article_field(meta.lang, meta.lang_len);
-    PyObject *canonical = article_field(meta.canonical, meta.canonical_len);
-    PyObject *site_name = article_field(meta.site_name, meta.site_name_len);
-    PyObject *image = article_field(meta.image, meta.image_len);
-    PyObject *tags = article_tags(meta.tags, meta.tags_count);
-    th_article_meta_clear(&meta);
-
-    /* Py_BuildValue("(N...)") steals each reference and, if any field is NULL from
-       an (unforceable) allocation failure, propagates the error and frees the rest. */
-    PyObject *args = Py_BuildValue("(NNNNNNNNNNN)", element, text, title, byline, date, description, lang, canonical,
-                                   site_name, tags, image);
-    if (args == NULL) { /* GCOVR_EXCL_BR_LINE: a field is NULL only on an unforceable allocation failure */
-        return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
+    PyObject *result = NULL;
+    if (element != NULL && text != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyObject *args[11] = {element, text};
+        for (Py_ssize_t index = 0; index < 9; index++) {
+            args[index + 2] = PyTuple_GET_ITEM(fields, index);
+        }
+        result = PyObject_Vectorcall(state_of(self)->article_type, args, 11, NULL);
     }
-    PyObject *result = PyObject_CallObject(state_of(self)->article_type, args);
-    Py_DECREF(args);
+    Py_XDECREF(element);
+    Py_XDECREF(text);
+    Py_DECREF(fields);
     return result;
 }
 
@@ -2730,7 +2747,9 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
     if ((unstable != NULL && !unstable->cut) || th_tree_depth_capped(tree)) {
         result = Py_NewRef(html);
     } else {
-        th_minify_source source = {track.spans, track.count};
+        /* A body tag keeps a frameset copied in the tail from replacing the body on reparse. */
+        const th_node *body = unstable != NULL && track.has_frameset && !unstable->frameset_ok ? unstable->body : NULL;
+        th_minify_source source = {track.spans, track.count, body};
         minify_opts.source = track.count > 0 ? &source : NULL; /* with no noscript, the walk skips the source checks */
         th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0};
         Py_ssize_t out_len;

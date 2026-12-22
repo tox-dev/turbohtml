@@ -2484,6 +2484,7 @@ static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, e
                 return;           /* GCOVR_EXCL_LINE: arena allocation failure */
             }
             /* GCOVR_EXCL_BR_STOP */
+            names.items[index].qualified = item->uri_len != 0;
         }
         if (named_index(ctx->schema, &names) < 0) { /* GCOVR_EXCL_BR_LINE: arena allocation failure */
             ctx->failed = 1;                        /* GCOVR_EXCL_LINE */
