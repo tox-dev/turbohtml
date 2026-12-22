@@ -1687,6 +1687,7 @@ typedef struct {
 
 struct xp_caches {
     xr_cache regex;
+    xp_regex_gather regex_gather;
     xp_number_verdict *numbers;
     const struct th_tree *numbers_tree;
     uint64_t numbers_version;
@@ -1756,6 +1757,22 @@ xr_cache *xp_regex_cache(xp_ctx *ctx) {
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     return &caches->regex;
+}
+
+xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx) {
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return NULL;      /* GCOVR_EXCL_LINE */
+    }
+    xp_regex_gather *state = &caches->regex_gather;
+    uint64_t version = th_tree_id_version(ctx->tree);
+    uint64_t unlinks = th_tree_unlinks();
+    if (state->tree != ctx->tree || state->version != version || state->unlinks != unlinks) {
+        PyMem_Free(state->set.items);
+        *state = (xp_regex_gather){.tree = ctx->tree, .version = version, .unlinks = unlinks};
+    }
+    return state;
 }
 
 static Py_ssize_t growth_spent(xp_caches *const *caches) {
@@ -6649,6 +6666,7 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
    callers, which cost 6.4% on the transform-key benchmark. */
 static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
+    PyMem_Free(caches->regex_gather.set.items);
     PyMem_Free(caches->numbers);
     PyMem_Free(caches->positions.entries);
     PyMem_Free(caches->roots.entries);
@@ -6676,6 +6694,9 @@ void xp_shared_caches_free(xp_caches *caches) {
 static void xp_caches_clear_transient(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
     caches->regex = (xr_cache){0};
+    /* The gathered elements and their running total belong to the evaluation just finished. */
+    PyMem_Free(caches->regex_gather.set.items);
+    caches->regex_gather = (xp_regex_gather){0};
     PyMem_Free(caches->positions.entries);
     caches->positions = (addr_map){0};
     PyMem_Free(caches->roots.entries);

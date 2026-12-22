@@ -214,6 +214,33 @@ typedef struct {
 /* What one evaluation caches (eval.c): compiled regexes and the sibling positions the document-order sort numbered.
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
 
+/* How far a function that gathers the string-value of each member has read its node-set. */
+typedef struct {
+    xp_caches **caches;
+    const xp_nodeset *set;
+    Py_ssize_t budget;      /* the steps comparing positions may still walk, as many as a sort of the set may */
+    th_node *top;           /* the last member that no earlier member contains */
+    th_node *at;            /* how far the walk of top's subtree has come: the last member met, NULL before the first */
+    Py_ssize_t last;        /* the index of the last member the walk met */
+    Py_ssize_t reach;       /* how far past top's subtree to look for the next member before comparing positions */
+    Py_ssize_t settled;     /* once the set is ranked, the index of its first member out of place; 0 before */
+    int unordered;          /* a member came before the one ahead of it, so the walk cannot tell what the rest repeat */
+    Py_ssize_t next;        /* the index of the first member the walk has not read */
+    const xp_nodeset *kept; /* the members whose text the caller kept, when it keeps only some */
+    Py_ssize_t kept_at;     /* how many of the kept members the walk has read */
+} xp_gather;
+
+typedef struct {
+    const struct th_tree *tree;
+    uint64_t version;
+    uint64_t unlinks;
+    xp_nodeset set;
+    xp_gather walk;
+    Py_ssize_t repeated; /* characters the walk has charged across calls, see regex_charge_element */
+    Py_ssize_t total;
+    int started;
+} xp_regex_gather;
+
 /* Drop the sibling positions once Python runs, since Python can move nodes. */
 void xp_order_forget(xp_caches *caches);
 
@@ -292,6 +319,7 @@ static inline int xp_before_python(xp_ctx *ctx) {
 
 /* The evaluation's regex cache slot, or NULL with MemoryError set. */
 struct xr_cache *xp_regex_cache(xp_ctx *ctx);
+xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx);
 Py_ssize_t xp_gather_spent(xp_ctx *ctx);
 int xp_gather_add(xp_ctx *ctx, Py_ssize_t length);
 void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent);
