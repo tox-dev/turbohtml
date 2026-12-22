@@ -219,7 +219,10 @@ struct th_tree {
     uint64_t id_version;
     /* set while the handle keeps a slot cache, cleared by a write or removal of slot=, or of name= on a <slot>: the
        attribute edits that change slot assignment */
-    int slot_cache_valid;
+    uint16_t slot_cache_valid;
+    /* set while the handle keeps a radio group index, cleared by a write or removal of an attribute it reads (checked,
+       name, type, form or id); shares the int slot_cache_valid had so th_tree stays at 512 bytes */
+    uint16_t radio_index_valid;
     uint32_t attr_slot_mask;
     /* attr_slots while the name table is on FNV-1a; NULL while it is not built and once it has moved to
        th_name_hash for good, so the one test the lookup made for an unbuilt table also sends a keyed one

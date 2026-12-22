@@ -2967,6 +2967,52 @@ def test_radio_group_assignments_stay_linear(group_size: int, work_steps: WorkSt
     work_steps.assert_linear(select_all, (1000, 4000))
 
 
+def test_radio_group_index_survives_unrelated_attribute_writes(work_steps: WorkSteps) -> None:
+    def fill(size: int) -> Callable[[], None]:
+        questions = "".join(
+            f"<p><input type=radio name=q{i}><input type=radio name=q{i}><input name=t{i}>" for i in range(size)
+        )
+        inputs = parse(f"<form>{questions}</form>").select("input")
+
+        def answer() -> None:
+            for index in range(0, len(inputs), 3):
+                inputs[index].checked = True
+                inputs[index + 2].attrs["value"] = "answer"
+
+        return answer
+
+    work_steps.assert_linear(fill, (250, 1000))
+
+
+def test_radio_group_follows_attribute_edits_between_checks() -> None:
+    first, second = parse("<form id=f><p><input type=radio name=q></p><p><input type=radio name=q></p></form>").select(
+        "input"
+    )
+    states: list[tuple[bool, bool]] = []
+    first.checked = True
+    second.attrs["value"] = "v"
+    del second.attrs["value"]
+    second.attrs["checked"] = ""
+    first.checked = True
+    states.append((first.checked, second.checked))
+    del first.attrs["name"]
+    first.attrs["checked"] = ""
+    second.checked = True
+    states.append((first.checked, second.checked))
+    first.attrs["name"] = "q"
+    first.checked = True
+    states.append((first.checked, second.checked))
+    first.attrs["type"] = "checkbox"
+    second.checked = True
+    states.append((first.checked, second.checked))
+    first.attrs["type"] = "radio"
+    first.checked = True
+    second.attrs["form"] = "g"
+    second.checked = True
+    states.append((first.checked, second.checked))
+    assert states == [(True, False), (True, True), (True, False), (True, True), (True, True)]
+
+
 def test_radio_group_changes_ignore_unrelated_forms(work_steps: WorkSteps) -> None:
     def select_first(size: int) -> Callable[[], None]:
         forms = "<form><input type=radio name=q><input type=radio name=q></form>" * size

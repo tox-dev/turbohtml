@@ -1239,7 +1239,6 @@ typedef struct radio_member {
 } radio_member;
 
 struct radio_index {
-    uint64_t attr_version;
     th_node_map by_node;
     radio_member *members;
 };
@@ -1471,7 +1470,7 @@ TH_NODE_API(static, int, element_set_checked, (PyObject * self, PyObject *value,
     HandleObject *handle = (HandleObject *)((NodeObject *)self)->handle;
     int rc = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
-    if (handle->radios != NULL && handle->radios->attr_version != th_tree_attr_version(tree)) {
+    if (handle->radios != NULL && !th_tree_radio_index_valid(tree)) {
         handle_drop_radios(handle);
     }
     if (value == Py_True) {
@@ -1483,7 +1482,7 @@ TH_NODE_API(static, int, element_set_checked, (PyObject * self, PyObject *value,
         th_node_attr_del(tree, node, "checked", 7);
     }
     if (handle->radios != NULL) {
-        handle->radios->attr_version = th_tree_attr_version(tree);
+        th_tree_set_radio_index_valid(tree);
     }
     Py_END_CRITICAL_SECTION();
     if (rc < 0) {         /* GCOVR_EXCL_BR_LINE: the attribute store and the radio scan fail only to allocate */

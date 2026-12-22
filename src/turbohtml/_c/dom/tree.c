@@ -347,7 +347,15 @@ int th_tree_slot_cache_valid(const th_tree *tree) {
 }
 
 void th_tree_set_slot_cache(th_tree *tree, int valid) {
-    tree->slot_cache_valid = valid;
+    tree->slot_cache_valid = (uint16_t)valid;
+}
+
+int th_tree_radio_index_valid(const th_tree *tree) {
+    return tree->radio_index_valid;
+}
+
+void th_tree_set_radio_index_valid(th_tree *tree) {
+    tree->radio_index_valid = 1;
 }
 
 int th_tree_quirks(const th_tree *tree) {
