@@ -18,6 +18,12 @@ typedef struct {
     int ok;
 } csum;
 
+struct calc_result {
+    int count;
+    int signed_zero;
+    cterm terms[];
+};
+
 typedef struct {
     token_vec *vec;
     Py_ssize_t pos;
@@ -183,7 +189,30 @@ static void calc_skip_ws(calc_parser *parser) {
    returning one, and an operator's right operand lives on the heap. */
 static void calc_parse_sum(calc_parser *parser, csum *out);
 
+/* If an outer expression fails, the renderer tries each inner calc again in its own property context. */
+static void calc_save(token_vec *vec, Py_ssize_t open, const csum *sum, int signed_zero) {
+    if (vec->calcs == NULL) {
+        vec->calcs = css_calloc((size_t)vec->len, sizeof(*vec->calcs));
+        if (vec->calcs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            *vec->oom = 1;        /* GCOVR_EXCL_LINE */
+            return;               /* GCOVR_EXCL_LINE */
+        }
+    }
+    size_t bytes = sum->ok ? (size_t)sum->count * sizeof(cterm) : 0;
+    struct calc_result *result = css_malloc(sizeof(*result) + bytes);
+    if (result == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        *vec->oom = 1;    /* GCOVR_EXCL_LINE */
+        return;           /* GCOVR_EXCL_LINE */
+    }
+    result->count = sum->ok ? sum->count : -1;
+    result->signed_zero = signed_zero;
+    memcpy(result->terms, sum->terms, bytes);
+    css_free(vec->calcs[open]);
+    vec->calcs[open] = result;
+}
+
 static void calc_parse_value(calc_parser *parser, csum *out) {
+    TH_WORK_STEP();
     out->count = 0;
     out->ok = 0;
     calc_skip_ws(parser);
@@ -223,6 +252,9 @@ static void calc_parse_value(calc_parser *parser, csum *out) {
             return;
         }
         parser->pos += nested_calc ? 2 : 1;
+        Py_ssize_t open = parser->pos - 1;
+        int outer_zero = parser->signed_zero;
+        parser->signed_zero = 0;
         calc_parse_sum(parser, out);
         css_nesting_leave(parser->vec);
         calc_skip_ws(parser);
@@ -233,6 +265,10 @@ static void calc_parse_value(calc_parser *parser, csum *out) {
         } else if (parser->pos < parser->end) {
             out->ok = 0;
         }
+        if (nested_calc) {
+            calc_save(parser->vec, open, out, parser->signed_zero);
+        }
+        parser->signed_zero |= outer_zero;
     }
     /* anything else is an opaque term (var/min/max/clamp/ident/...) the parser cannot evaluate, and out stays not-ok */
 }
@@ -487,11 +523,26 @@ static int css_calc_negative_literal_allowed(const css_char *prop, Py_ssize_t pr
 CSS_NOINLINE static int css_try_calc(css_buf *pool, token_vec *vec, Py_ssize_t start, Py_ssize_t end,
                                      const css_calc_context *context, Py_ssize_t *out_off, Py_ssize_t *out_len,
                                      css_compkind *kind) {
-    calc_parser parser = {vec, start, end, 0};
     csum sum;
-    calc_parse_sum(&parser, &sum);
-    calc_skip_ws(&parser);
-    if (!sum.ok || parser.pos != end || (parser.signed_zero && context->nested_math)) {
+    int signed_zero;
+    const struct calc_result *saved = vec->calcs == NULL ? NULL : vec->calcs[start - 1];
+    if (saved != NULL) {
+        if (saved->count < 0) {
+            return 0;
+        }
+        sum.count = saved->count;
+        memcpy(sum.terms, saved->terms, (size_t)sum.count * sizeof(cterm));
+        signed_zero = saved->signed_zero;
+    } else {
+        calc_parser parser = {vec, start, end, 0};
+        calc_parse_sum(&parser, &sum);
+        calc_skip_ws(&parser);
+        if (!sum.ok || parser.pos != end) {
+            return 0;
+        }
+        signed_zero = parser.signed_zero;
+    }
+    if (signed_zero && context->nested_math) {
         return 0;
     }
     /* a unitless <number> summed with a dimensioned term (e.g. calc(100% - 30px - 0)) is a type error the whole
@@ -705,9 +756,8 @@ static void css_minify_func_args(css_buf *pool, token_vec *vec, Py_ssize_t start
             if (before == start || vec->items[before - 1].kind != CSS_WS || after == end ||
                 vec->items[after].kind != CSS_WS) {
                 const css_char *source = vec->items[start - 1].text + 1;
-                /* Synthetic end-tag whitespace precedes a slash, so it cannot end this argument range. */
                 out->len = 0;
-                cbuf_put_run(out, source, css_raw_end(vec, start, end) - source);
+                cbuf_put_run(out, source, css_raw_end(vec, start, end, source) - source);
                 *raw_fallback = 1;
                 return;
             }
@@ -753,7 +803,7 @@ static void css_minify_func_args(css_buf *pool, token_vec *vec, Py_ssize_t start
             } else {
                 /* past the nesting cap the nested call goes out as its source text, which reparses to the same value */
                 Py_ssize_t span_end = close_index < vec->len ? close_index + 1 : vec->len;
-                cbuf_put_run(out, token->text, css_raw_end(vec, index, span_end) - token->text);
+                cbuf_put_run(out, token->text, css_raw_end(vec, index, span_end, token->text) - token->text);
                 if (close_index == vec->len) {
                     css_close_raw_blocks(vec, index + 1, close_index, out);
                 }
@@ -794,7 +844,8 @@ static void css_minify_func_args(css_buf *pool, token_vec *vec, Py_ssize_t start
             css_minify_string(pool, token->text, token->text_len, &off, &len);
             /* local(<font-family-name>): a quoted name drops its quotes only when it is a valid identifier (Fonts 4
                §src local()); local("123") must keep its quotes since 123 is a <number>, not a <custom-ident>. */
-            if (!is_var && css_run_ieq(name, name_len, "local") && css_is_ident_string(pool->data + off + 1, len - 2)) {
+            if (!is_var && css_run_ieq(name, name_len, "local") &&
+                css_can_unquote(pool->data + off + 1, len - 2, vec, index + 1, end)) {
                 cbuf_put_run(out, pool->data + off + 1, len - 2);
             } else {
                 cbuf_put_run(out, pool->data + off, len);

@@ -128,9 +128,9 @@ class Markdown:  # simplint: ignore[too-many-attributes]  # each field is a publ
         :param block_style: ``fenced`` (triple-backtick) or ``indented`` (four-space). With ``indented``, a block that
             four-space lines cannot hold where it stands (opening a list item, right after a list, past the nesting cap,
             or with a blank first line) is fenced.
-        :param language: default fence language when the element declares none; a language containing a backtick is not
-            written.
-        :param mark: wrap inline code in ``[code]``/``[/code]`` markers.
+        :param language: default fence language when the element declares none; a language with a character other than
+            an ASCII letter, digit, ``_``, ``+``, ``.``, ``#`` or ``-`` is not written.
+        :param mark: wrap fenced code blocks in ``[code]``/``[/code]`` markers.
         """
 
         block_style: Literal["fenced", "indented"] = "fenced"

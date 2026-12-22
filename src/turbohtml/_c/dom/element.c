@@ -9,6 +9,7 @@
 #include "core/vec.h" /* th_grow_cap overflow-safe buffer growth */
 
 #include "css/select/selector.h"
+#include "tokenizer/xml_names.h"
 
 static uint64_t path_id_hash(const Py_UCS4 *value, Py_ssize_t len, int ci, int keyed);
 
@@ -1121,15 +1122,11 @@ typedef struct {
 } radio_id;
 
 typedef struct {
-    th_tree *tree;
     th_node *root;
     radio_id *ids;
     size_t mask;
     int keyed; /* 1 once a walk on FNV-1a passed TH_FAST_PROBE_LIMIT and ids moved to path_id_keyed */
     int connected;
-    th_node_map ancestors;
-    int local_form;
-    th_node *resolved_form;
 } radio_group;
 
 /* Seat every id under the root. 1 when a walk on FNV-1a went past TH_FAST_PROBE_LIMIT, which stops the fill, so the
@@ -1208,26 +1205,11 @@ static TH_NOINLINE int radio_form_owner_keyed(radio_group *group, const th_node_
     return 0;
 }
 
-/* The form owner of radio, whose form attribute the caller already looked up. */
-static int radio_form_owner(radio_group *group, th_node *radio, const th_node_attr *form, th_node **owner,
-                            int initial) {
-    *owner = NULL;
-    if (form != NULL && group->connected < 0) {
-        group->connected = radio_tree_connected(group->tree, group->root);
-    }
+static int radio_form_owner(radio_group *group, th_node *ancestor, const th_node_attr *form, th_node **owner) {
+    *owner = ancestor;
     if (form != NULL && group->connected) {
+        *owner = NULL;
         if (form->value_len == 0) {
-            return 0;
-        }
-        if (initial) {
-            for (th_node *node = group->root; node != NULL; node = preorder_next(node, group->root)) {
-                const th_node_attr *id = node->type == TH_NODE_ELEMENT ? find_node_attr(node, TH_ATTR_ID) : NULL;
-                if (id != NULL && ucs4_runs_equal(form->value, form->value_len, id->value, id->value_len)) {
-                    *owner = node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM ? node : NULL;
-                    group->resolved_form = *owner;
-                    break;
-                }
-            }
             return 0;
         }
         if (group->ids == NULL && radio_ids_build(group) < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
@@ -1249,120 +1231,220 @@ static int radio_form_owner(radio_group *group, th_node *radio, const th_node_at
                    ? radio_form_owner_keyed(group, form, owner)
                    : 0;
     }
-    for (th_node *ancestor = radio->parent; ancestor != NULL; ancestor = ancestor->parent) {
-        if (ancestor->ns == TH_NS_HTML && ancestor->atom == TH_TAG_FORM) {
-            *owner = ancestor;
-            break;
-        }
-    }
     return 0;
 }
 
-static int radio_owner_matches(radio_group *group, th_node *radio, th_node *form, int *matches) {
-    const th_node_attr *explicit_form = find_node_attr(radio, TH_ATTR_FORM);
-    if (explicit_form != NULL && group->connected < 0) {
-        group->connected = radio_tree_connected(group->tree, group->root);
+typedef struct radio_member {
+    th_node *node;
+    struct radio_member *next;
+} radio_member;
+
+struct radio_index {
+    th_node_map by_node;
+    radio_member *members;
+};
+
+typedef struct {
+    th_node *owner;
+    const th_node_attr *name;
+    Py_ssize_t first;
+    radio_member *last;
+} radio_bucket;
+
+void handle_drop_radios(HandleObject *handle) {
+    if (handle->radios != NULL) {
+        PyMem_Free(handle->radios->by_node.entries);
+        PyMem_Free(handle->radios->members);
+        PyMem_Free(handle->radios);
+        handle->radios = NULL;
     }
-    if (explicit_form != NULL && group->connected) {
-        if (form != NULL && form == group->resolved_form) {
-            const th_node_attr *id = find_node_attr(form, TH_ATTR_ID);
-            *matches = ucs4_runs_equal(explicit_form->value, explicit_form->value_len, id->value, id->value_len);
-            return 0;
+}
+
+static int radio_index_add(struct radio_index *index, radio_bucket *buckets, size_t mask, th_node *node, th_node *owner,
+                           const th_node_attr *name) {
+    size_t slot = (size_t)th_key_mix(path_id_hash(name->value, name->value_len, 0, 1) ^ (uintptr_t)owner) & mask;
+    while (buckets[slot].name != NULL) {
+        const th_node_attr *other = buckets[slot].name;
+        if (buckets[slot].owner == owner &&
+            ucs4_runs_equal(name->value, name->value_len, other->value, other->value_len)) {
+            break;
         }
-        th_node *owner;
-        if (radio_form_owner(group, radio, explicit_form, &owner, 0) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                      /* GCOVR_EXCL_LINE */
-        }
-        *matches = owner == form;
-        return 0;
+        slot = (slot + 1) & mask;
     }
-    if (group->local_form) {
-        *matches = 1;
-        return 0;
+    radio_bucket *bucket = &buckets[slot];
+    radio_member *member = &index->members[index->by_node.count];
+    member->node = node;
+    if (bucket->last == NULL) {
+        bucket->owner = owner;
+        bucket->name = name;
+        bucket->first = (Py_ssize_t)index->by_node.count + 1;
+    } else {
+        bucket->last->next = member;
     }
-    *matches = form == NULL;
-    th_node *ancestor = radio->parent;
+    bucket->last = member;
+    return th_node_map_insert(&index->by_node, node, bucket->first);
+}
+
+/* Keep the enclosing forms on the traversal stack. An explicit form attribute overrides the nearest form only
+   in a connected tree. The temporary buckets borrow attributes until the first checked attribute changes. */
+static int radio_index_build(HandleObject *handle, th_node *radio) {
+    th_node *root = radio;
+    while (root->parent != NULL) {
+        root = root->parent;
+    }
+    radio_group group = {.root = root, .connected = radio_tree_connected(handle->tree, root)};
+    size_t count = 0, form_count = 0;
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        TH_WORK_STEP();
+        count += node->atom == TH_TAG_INPUT;
+        form_count += node->atom == TH_TAG_FORM;
+    }
+    size_t capacity = 8;
+    while (capacity < count * 2) {
+        capacity *= 2;
+    }
+    radio_bucket *buckets = PyMem_Calloc(capacity, sizeof(*buckets));
+    th_node **forms = PyMem_Calloc(form_count + 1, sizeof(*forms));
+    handle->radios = PyMem_Calloc(1, sizeof(*handle->radios));
+    if (buckets == NULL || forms == NULL || handle->radios == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        goto fail;                                                    /* GCOVR_EXCL_LINE */
+    }
+    handle->radios->members = PyMem_Calloc(count, sizeof(radio_member));
+    if (handle->radios->members == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        goto fail;                         /* GCOVR_EXCL_LINE */
+    }
     size_t depth = 0;
-    for (; ancestor != NULL; ancestor = ancestor->parent) {
-        if (ancestor->ns == TH_NS_HTML && ancestor->atom == TH_TAG_FORM) {
-            *matches = ancestor == form;
-            break;
-        }
-        Py_ssize_t cached = th_node_map_find(&group->ancestors, ancestor);
-        if (cached != 0) {
-            *matches = cached == 2;
-            break;
-        }
-        depth++;
-    }
-    /* Shallow groups avoid an allocation; deeper groups share ancestor walks. */
-    if (depth > 8 || group->ancestors.capacity != 0) {
-        for (th_node *node = radio->parent; node != ancestor; node = node->parent) {
-            if (th_node_map_insert(&group->ancestors, node, *matches + 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                PyErr_NoMemory();                                                /* GCOVR_EXCL_LINE */
-                return -1;                                                       /* GCOVR_EXCL_LINE */
+    for (th_node *node = root;;) {
+        if (node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM) {
+            forms[++depth] = node;
+        } else if (node->atom == TH_TAG_INPUT && input_type_is(node, "radio")) {
+            const th_node_attr *name = find_node_attr(node, TH_ATTR_NAME);
+            if (name != NULL && name->value_len != 0) {
+                th_node *owner;
+                const th_node_attr *form = find_node_attr(node, TH_ATTR_FORM);
+                if (radio_form_owner(&group, forms[depth], form, &owner) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+                    goto fail;                                                  /* GCOVR_EXCL_LINE */
+                }
+                int added = radio_index_add(handle->radios, buckets, capacity - 1, node, owner, name);
+                if (added < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    goto fail;   /* GCOVR_EXCL_LINE */
+                }
             }
         }
-    }
-    return 0;
-}
-
-static th_node *radio_next(th_node *node, th_node *scope, int local_form) {
-    if (local_form && node != scope && node->ns == TH_NS_HTML && node->atom == TH_TAG_FORM) {
-        while (node != scope && node->next_sibling == NULL) {
+        if (node->first_child != NULL) {
+            node = node->first_child;
+            continue;
+        }
+        while (node != root && node->next_sibling == NULL) {
+            depth -= node == forms[depth];
             node = node->parent;
         }
-        return node == scope ? NULL : node->next_sibling;
+        if (node == root) {
+            break;
+        }
+        depth -= node == forms[depth];
+        node = node->next_sibling;
     }
-    return preorder_next(node, scope);
+    PyMem_Free(group.ids);
+    PyMem_Free(forms);
+    PyMem_Free(buckets);
+    return 0;
+fail: /* GCOVR_EXCL_START: allocation failure */
+    PyMem_Free(group.ids);
+    PyMem_Free(forms);
+    PyMem_Free(buckets);
+    handle_drop_radios(handle);
+    return -1;
+    /* GCOVR_EXCL_STOP */
+}
+
+/* A small form without an id cannot own external radios. The document's input list also gives a complete
+   group when all inputs are siblings. Bound both scans so larger forms pay for the index only once. */
+static int clear_sibling_radios(HandleObject *handle, th_node *radio, const th_node_attr *name) {
+    enum { limit = 32 };
+    th_node *parent = radio->parent;
+    if (parent == NULL || find_node_attr(radio, TH_ATTR_FORM) != NULL) {
+        return 0;
+    }
+    th_node *checked[limit];
+    int count = 0;
+    if (parent->ns == TH_NS_HTML && parent->atom == TH_TAG_FORM && find_node_attr(parent, TH_ATTR_ID) == NULL) {
+        int visited = 0;
+        for (th_node *node = parent->first_child; node != NULL; node = node->next_sibling) {
+            if (++visited > limit || node->first_child != NULL) {
+                return 0;
+            }
+            if (node != radio && node->atom == TH_TAG_INPUT && find_node_attr(node, TH_ATTR_CHECKED) != NULL) {
+                checked[count++] = node;
+            }
+        }
+    } else {
+        if (!handle->index_built) {
+            return 0;
+        }
+        Py_ssize_t start = handle->index_offsets[TH_TAG_INPUT];
+        Py_ssize_t end = handle->index_offsets[TH_TAG_INPUT + 1];
+        if (end - start > limit) {
+            return 0;
+        }
+        int found = 0;
+        for (Py_ssize_t index = start; index < end; index++) {
+            th_node *node = handle->index_nodes[index];
+            if (node->parent != parent) {
+                return 0;
+            }
+            if (node == radio) {
+                found = 1;
+            } else if (find_node_attr(node, TH_ATTR_CHECKED) != NULL) {
+                checked[count++] = node;
+            }
+        }
+        if (!found) {
+            return 0;
+        }
+    }
+    for (int index = 0; index < count; index++) {
+        if (find_node_attr(checked[index], TH_ATTR_FORM) != NULL) {
+            return 0;
+        }
+    }
+    for (int index = 0; index < count; index++) {
+        th_node *node = checked[index];
+        const th_node_attr *other = find_node_attr(node, TH_ATTR_NAME);
+        if (other != NULL && input_type_is(node, "radio") &&
+            ucs4_runs_equal(name->value, name->value_len, other->value, other->value_len)) {
+            th_node_attr_del(handle->tree, node, "checked", 7);
+        }
+    }
+    return 1;
 }
 
 static int clear_radio_group(HandleObject *handle, th_node *radio) {
-    th_tree *tree = handle->tree;
     const th_node_attr *name = find_node_attr(radio, TH_ATTR_NAME);
     if (name == NULL || name->value == NULL || name->value_len == 0) {
         return 0;
     }
-    th_node *root = radio;
-    for (th_node *ancestor = radio->parent; ancestor != NULL; ancestor = ancestor->parent) {
-        root = ancestor;
-    }
-    radio_group group = {.tree = tree, .root = root, .connected = -1};
-    th_node *form;
-    if (radio_form_owner(&group, radio, find_node_attr(radio, TH_ATTR_FORM), &form, 1) < 0) { /* GCOVR_EXCL_BR_LINE */
-        return -1; /* GCOVR_EXCL_LINE: allocation cannot be forced */
-    }
-    /* Forms without IDs cannot own controls outside their subtree. The loop reads a copy, as group's address escapes
-       to the owner lookups and reading the field would reload it every step. */
-    const int local_form = form != NULL && find_node_attr(form, TH_ATTR_ID) == NULL;
-    group.local_form = local_form;
-    th_node *scope = local_form ? form : root;
-    const int indexed = scope == root && handle->index_built && handle_index_usable(handle, root);
-    Py_ssize_t cursor = indexed ? handle->index_offsets[TH_TAG_INPUT] : 0;
-    const Py_ssize_t end = indexed ? handle->index_offsets[TH_TAG_INPUT + 1] : 0;
-    int status = 0;
-    for (th_node *node = indexed ? handle->index_nodes[cursor] : scope; node != NULL;
-         node = indexed ? (++cursor < end ? handle->index_nodes[cursor] : NULL) : radio_next(node, scope, local_form)) {
-        if (node == radio || node->atom != TH_TAG_INPUT || !input_type_is(node, "radio")) {
-            continue;
+    Py_ssize_t first = handle->radios == NULL ? 0 : th_node_map_find(&handle->radios->by_node, radio);
+    if (first == 0) {
+        if (clear_sibling_radios(handle, radio, name)) {
+            return 0;
         }
-        const th_node_attr *other = find_node_attr(node, TH_ATTR_NAME);
-        if (other != NULL && other->value != NULL &&
-            ucs4_runs_equal(name->value, name->value_len, other->value, other->value_len) &&
-            find_node_attr(node, TH_ATTR_CHECKED) != NULL) {
-            int matches;
-            status = radio_owner_matches(&group, node, form, &matches);
-            if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
-                break;        /* GCOVR_EXCL_LINE */
-            }
-            if (matches) {
-                th_node_attr_del(tree, node, "checked", 7);
-            }
+        handle_drop_radios(handle);
+        if (radio_index_build(handle, radio) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                              /* GCOVR_EXCL_LINE */
+        }
+        first = th_node_map_find(&handle->radios->by_node, radio);
+    }
+    /* Clear initial checks in document order for observers. From now on only the last selection can be checked. */
+    radio_member *head = &handle->radios->members[first - 1];
+    for (radio_member *member = head; member != NULL; member = member->next) {
+        TH_WORK_STEP();
+        if (member->node != radio && find_node_attr(member->node, TH_ATTR_CHECKED) != NULL) {
+            th_node_attr_del(handle->tree, member->node, "checked", 7);
         }
     }
-    PyMem_Free(group.ids);
-    PyMem_Free(group.ancestors.entries);
-    return status;
+    *head = (radio_member){radio, NULL};
+    return 0;
 }
 
 TH_NODE_API(static, int, element_set_checked, (PyObject * self, PyObject *value, void *closure), (self, value, closure),
@@ -1386,15 +1468,22 @@ TH_NODE_API(static, int, element_set_checked, (PyObject * self, PyObject *value,
         return element_set_checked(self, on ? Py_True : Py_False, NULL);
     }
     th_tree *tree = tree_of(self);
+    HandleObject *handle = (HandleObject *)((NodeObject *)self)->handle;
     int rc = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
+    if (handle->radios != NULL && !th_tree_radio_index_valid(tree)) {
+        handle_drop_radios(handle);
+    }
     if (value == Py_True) {
         rc = th_node_attr_set(tree, node, "checked", 7, NULL, 0, 0);
         if (rc >= 0 && input_type_is(node, "radio")) { /* GCOVR_EXCL_BR_LINE: attr_set only fails on OOM */
-            rc = clear_radio_group((HandleObject *)((NodeObject *)self)->handle, node);
+            rc = clear_radio_group(handle, node);
         }
     } else {
         th_node_attr_del(tree, node, "checked", 7);
+    }
+    if (handle->radios != NULL) {
+        th_tree_set_radio_index_valid(tree);
     }
     Py_END_CRITICAL_SECTION();
     if (rc < 0) {         /* GCOVR_EXCL_BR_LINE: the attribute store and the radio scan fail only to allocate */
@@ -1559,9 +1648,29 @@ static int emit_pair(form_pairs *pairs, const th_node_attr *name, PyObject *valu
     return rc;
 }
 
+/* Charge the text an option without a value attribute submits against allowance. Returns 0, or -1 with ValueError
+   once the text exceeds it. */
+static int charge_option_text(th_node *option, Py_ssize_t *allowance) {
+    const th_node_attr *value = find_node_attr(option, TH_ATTR_VALUE);
+    if (value != NULL) {
+        return 0;
+    }
+    for (th_node *child = option->first_child; child != NULL; child = preorder_next(child, option)) {
+        if (child->type == TH_NODE_TEXT) {
+            if (child->text_len > *allowance) {
+                PyErr_SetString(PyExc_ValueError, "form data exceeds text allowance");
+                return -1;
+            }
+            *allowance -= child->text_len;
+        }
+    }
+    return 0;
+}
+
 /* Append the submitted option(s) of a select as (name, value) pairs: every selected
    non-disabled option for a multiple select, else the resolved single selection. */
-static int collect_select(th_tree *tree, th_node *select, const th_node_attr *name, form_pairs *pairs) {
+static int collect_select(th_tree *tree, th_node *select, const th_node_attr *name, form_pairs *pairs,
+                          Py_ssize_t *allowance) {
     optgroup_memo memo;
     optgroup_memo_init(&memo);
     if (find_node_attr(select, TH_ATTR_MULTIPLE) != NULL) {
@@ -1576,6 +1685,10 @@ static int collect_select(th_tree *tree, th_node *select, const th_node_attr *na
             if (option_disabled(tree, option, &memo) || find_node_attr(option, TH_ATTR_SELECTED) == NULL) {
                 continue;
             }
+            if (charge_option_text(option, allowance) < 0) {
+                rc = -1;
+                break;
+            }
             rc = emit_named_pair(pairs, name_obj, option_value_str(tree, option));
             if (rc < 0) { /* GCOVR_EXCL_BR_LINE: OOM only */
                 break;    /* GCOVR_EXCL_LINE: alloc-failure */
@@ -1588,11 +1701,11 @@ static int collect_select(th_tree *tree, th_node *select, const th_node_attr *na
     if (use == NULL || option_disabled(tree, use, &memo)) { /* a disabled resolved option is not submittable */
         return 0;
     }
-    return emit_pair(pairs, name, option_value_str(tree, use));
+    return charge_option_text(use, allowance) < 0 ? -1 : emit_pair(pairs, name, option_value_str(tree, use));
 }
 
 /* Append node's submission pair(s) to pairs when it is a successful control. */
-static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pairs *pairs) {
+static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pairs *pairs, Py_ssize_t *allowance) {
     uint16_t atom = node->atom;
     /* Atoms span namespaces: an SVG or MathML element named like a control is not one. Unlike an HTML textarea those
        nest, so each in a chain would submit the text of every one below it. */
@@ -1612,7 +1725,7 @@ static int collect_control(th_tree *tree, th_node *form, th_node *node, form_pai
     (void)form;
 #endif
     if (atom == TH_TAG_SELECT) {
-        return collect_select(tree, node, name, pairs);
+        return collect_select(tree, node, name, pairs, allowance);
     }
     if (atom == TH_TAG_TEXTAREA) {
         return emit_pair(pairs, name, th_form_textarea_value(tree, node));
@@ -1705,28 +1818,37 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
 #endif
     int error = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
+    /* Options do not nest in a conforming form, so each text node is charged at most once there; only options nested
+       through other elements charge text again, and those may repeat it up to a fixed 1 MiB characters. The values
+       then never hold more text than the form itself plus that allowance, whatever the source or later edits. */
+    Py_ssize_t allowance = 1048576;
+    for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
+        if (child->type == TH_NODE_TEXT) {
+            allowance += child->text_len;
+        }
+    }
     th_node *control = next_form_control(node, node);
     while (control != NULL) {
-        if (collect_control(tree, node, control, pairs) < 0) { /* GCOVR_EXCL_BR_LINE: fails only on OOM */
-            error = 1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
-            break;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (collect_control(tree, node, control, pairs, &allowance) < 0) {
+            error = 1;
+            break;
         }
         control = next_form_control(control, node);
     }
     Py_END_CRITICAL_SECTION();
 #ifdef FORM_WALKS_ANCESTOR_FIELDSETS
-    if (error) {          /* GCOVR_EXCL_BR_LINE: error is set only on an allocation failure */
-        Py_DECREF(pairs); /* GCOVR_EXCL_LINE: allocation-failure path */
-        return NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (error) {
+        Py_DECREF(pairs);
+        return NULL;
     }
     return pairs;
 #else
-    PyObject *out = error ? NULL : PyList_New(pairs->count);        /* GCOVR_EXCL_BR_LINE: allocation failure */
-    if (out == NULL) {                                              /* GCOVR_EXCL_BR_LINE: allocation failure */
-        for (Py_ssize_t index = 0; index < pairs->count; index++) { /* GCOVR_EXCL_LINE */
-            Py_DECREF(pairs->items[index]);                         /* GCOVR_EXCL_LINE */
-        } /* GCOVR_EXCL_LINE */
-    } else { /* GCOVR_EXCL_LINE: allocation failure cleanup */
+    PyObject *out = error ? NULL : PyList_New(pairs->count);
+    if (out == NULL) {
+        for (Py_ssize_t index = 0; index < pairs->count; index++) {
+            Py_DECREF(pairs->items[index]);
+        }
+    } else {
         for (Py_ssize_t index = 0; index < pairs->count; index++) {
             PyList_SET_ITEM(out, index, pairs->items[index]);
         }
@@ -1818,7 +1940,8 @@ TH_NODE_API(static, PyObject *, element_attr, (PyObject * self, PyObject *args, 
 
 static void drop_index(HandleObject *handle) {
     handle->mutation_version++;
-    th_tree_note_element_edit(handle->tree);
+    handle_drop_radios(handle);
+    Py_CLEAR(handle->article_meta);
     /* only a whole-tree query builds the index, and most edits find none to free */
     if (handle->index_offsets != NULL) {
         PyMem_Free(handle->index_offsets);
@@ -1829,21 +1952,9 @@ static void drop_index(HandleObject *handle) {
         handle->index_nodes = NULL;
     }
     handle->index_built = 0;
-    if (handle->path_ids != NULL) {
-        path_id_map_free(handle->path_ids);
-        handle->path_ids = NULL;
-    }
-    if (handle->path_positions != NULL) {
-        path_positions_free(handle->path_positions);
-        handle->path_positions = NULL;
-    }
     if (handle->md_ordinals != NULL) {
         th_markdown_ordinals_free(handle->md_ordinals);
         handle->md_ordinals = NULL;
-    }
-    if (handle->path_child_positions != NULL) {
-        path_positions_free(handle->path_child_positions);
-        handle->path_child_positions = NULL;
     }
 }
 
@@ -1852,7 +1963,25 @@ static void drop_index(HandleObject *handle) {
 void handle_drop_index(PyObject *handle_obj) {
     HandleObject *handle = (HandleObject *)handle_obj;
     handle_clear_css_cache(handle);
+    th_tree_note_element_edit(handle->tree);
     drop_index(handle);
+}
+
+/* Past this many nodes an edit counts as touching ids: the next css_path() rebuilds the id map, and later edits find
+   it stale and skip the walk, so moving a large subtree back and forth stays constant time per move. */
+#define EDIT_ID_SCAN_NODES 256
+
+static int edit_has_id(th_node *const *nodes, Py_ssize_t count) {
+    Py_ssize_t budget = EDIT_ID_SCAN_NODES;
+    for (Py_ssize_t index = 0; index < count; index++) {
+        for (th_node *node = nodes[index]; node != NULL; node = preorder_next(node, nodes[index])) {
+            TH_WORK_STEP();
+            if (--budget < 0 || (node->type == TH_NODE_ELEMENT && find_node_attr(node, TH_ATTR_ID) != NULL)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 /* handle_drop_index for a mutator that only unlinks nodes, each with its subtree, or links them under parent (NULL
@@ -1861,6 +1990,10 @@ void handle_drop_index(PyObject *handle_obj) {
 void handle_drop_index_edit(PyObject *handle_obj, const th_node *parent, th_node *const *nodes, Py_ssize_t count) {
     HandleObject *handle = (HandleObject *)handle_obj;
     handle_clear_css_edit(handle, parent, nodes, count);
+    if (handle->path_ids == NULL || handle->path_ids->id_version != th_tree_id_version(handle->tree) ||
+        edit_has_id(nodes, count)) {
+        th_tree_note_element_edit(handle->tree);
+    }
     drop_index(handle);
 }
 
@@ -2285,6 +2418,8 @@ static void path_put_int(path_buf *buf, Py_ssize_t value) {
     }
 }
 
+#define PATH_NAME_LIMIT 1024
+
 static int path_id_safe(const Py_UCS4 *value, Py_ssize_t len, int *escaped) {
     if (len == 0) {
         return 0;
@@ -2441,18 +2576,23 @@ void path_positions_free(void *positions) {
 
 /* The slot of node's type, or the free slot it would take, hashed over what sel_same_type compares. */
 static path_type_slot *path_type_find(path_type_slot *slots, size_t capacity, uint64_t seed, const th_node *node) {
-    uint64_t hash = (seed ^ UINT64_C(14695981039346656037) ^ node->ns) * UINT64_C(1099511628211);
-    hash = (hash ^ node->atom) * UINT64_C(1099511628211);
+    uint64_t hash = seed ^ ((uint64_t)node->ns << 32) ^ node->atom;
     if (node->atom == TH_TAG_UNKNOWN) {
-        for (Py_ssize_t index = 0; index < node->text_len; index++) {
-            hash = (hash ^ node->text[index]) * UINT64_C(1099511628211);
-        }
+        hash ^= (uint64_t)th_name_hash(node->text, node->text_len * (Py_ssize_t)sizeof(Py_UCS4)) << 32;
     }
     size_t slot = th_hash_slot(th_fibonacci_hash((uint32_t)(hash >> 32)), capacity);
     while (slots[slot].first != NULL && !sel_same_type(slots[slot].first, node)) {
         slot = (slot + 1) & (capacity - 1);
     }
     return &slots[slot];
+}
+
+static int path_position_store(th_node_map *map, const th_node *node, Py_ssize_t position) {
+    if (th_node_map_find(map, node) == 0) {
+        return th_node_map_insert(map, node, position);
+    }
+    map->entries[th_node_map_slot(map, node)].value = position;
+    return 0;
 }
 
 /* Resolve every element child of parent in one pass. Resolving one element at a time walks back to the previous
@@ -2496,10 +2636,7 @@ static int path_positions_fill(path_position_map *cache, const th_node *parent) 
             cache->map.entries[th_node_map_slot(&cache->map, slot->first)].value |= 1;
         }
         slot->count++;
-        /* the first path after a mutation entered its own steps; the map is reserved, so the insert cannot fail */
-        if (th_node_map_find(&cache->map, child) == 0) {
-            (void)th_node_map_insert(&cache->map, child, (slot->count << 1) | (slot->count > 1));
-        }
+        (void)path_position_store(&cache->map, child, (slot->count << 1) | (slot->count > 1));
     }
     if (slots != local) {
         PyMem_Free(slots);
@@ -2508,7 +2645,7 @@ static int path_positions_fill(path_position_map *cache, const th_node *parent) 
 }
 
 /* The 1-based position of node among the siblings of its type, setting *needs_index when there is more than one of
-   them. alone is set for the first path after a mutation, which counts its own steps by walking the siblings, so one
+   them. alone is set for the first path, which counts its own steps by walking the siblings, so one
    path on a fresh tree does not pay to resolve every list it passes through; any later step resolves its list. */
 static int path_step_index(HandleObject *handle, th_node *node, int alone, int *needs_index) {
     if (node->parent == NULL) {
@@ -2531,7 +2668,7 @@ static int path_step_index(HandleObject *handle, th_node *node, int alone, int *
         Py_DECREF(salt);
         handle->path_positions = cache;
     }
-    Py_ssize_t value = th_node_map_find(&cache->map, node);
+    Py_ssize_t value = node->parent->path_types_valid ? th_node_map_find(&cache->map, node) : 0;
     if (value == 0 && alone) {
         Py_ssize_t position = 1;
         for (const th_node *sibling = node->prev_sibling; sibling != NULL; sibling = sibling->prev_sibling) {
@@ -2548,6 +2685,7 @@ static int path_step_index(HandleObject *handle, th_node *node, int alone, int *
         }
         value = th_node_map_find(&cache->map, node);
     }
+    node->parent->path_types_valid = 1;
     *needs_index = (int)(value & 1);
     return (int)(value >> 1);
 }
@@ -2556,6 +2694,9 @@ static int path_step_index(HandleObject *handle, th_node *node, int alone, int *
    tag name XPath cannot spell. Cached like path_step_index, and a miss places every element of the child list in one
    pass, so taking the path of every child stays linear in any order. Returns -1 on allocation failure. */
 static Py_ssize_t path_child_index(HandleObject *handle, th_node *node) {
+    if (node->parent == NULL) {
+        return 1;
+    }
     th_node_map *map = handle->path_child_positions;
     if (map == NULL) {
         map = PyMem_Calloc(1, sizeof(*map));
@@ -2564,20 +2705,21 @@ static Py_ssize_t path_child_index(HandleObject *handle, th_node *node) {
         }
         handle->path_child_positions = map;
     }
-    Py_ssize_t value = th_node_map_find(map, node);
+    Py_ssize_t value = node->parent->path_children_valid ? th_node_map_find(map, node) : 0;
     if (value == 0) {
-        const th_node *first = node->parent == NULL ? node : node->parent->first_child;
+        const th_node *first = node->parent->first_child;
         Py_ssize_t position = 0;
         for (const th_node *sibling = first; sibling != NULL; sibling = sibling->next_sibling) {
             if (sibling->type != TH_NODE_ELEMENT) {
                 continue;
             }
             position++;
-            if (th_node_map_insert(map, sibling, position) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1;                                        /* GCOVR_EXCL_LINE: allocation failure */
+            if (path_position_store(map, sibling, position) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                         /* GCOVR_EXCL_LINE: allocation failure */
             }
             value = sibling == node ? position : value;
         }
+        node->parent->path_children_valid = 1;
     }
     return value;
 }
@@ -2610,7 +2752,9 @@ PyDoc_STRVAR(css_path_doc, "css_path()\n--\n\n"
                            ":nth-of-type() steps (\"html > body > div > p:nth-of-type(3)\"). Feeding the\n"
                            "result back to select() on the document returns exactly this element.\n"
                            "An element outside the document gets the positional path from its topmost\n"
-                           "ancestor, with no id anchor.");
+                           "ancestor, with no id anchor. The id and custom tag names of one path share\n"
+                           "1024 characters: an id past them does not anchor, and a custom name past\n"
+                           "them becomes a *:nth-child() step.");
 
 TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ignored), (self, ignored),
             (PyObject * self, PyObject *Py_UNUSED(ignored)), (NodeObject *)self, NULL) {
@@ -2646,13 +2790,16 @@ TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ig
         Py_ssize_t top = count - 1;
         int anchored = 0;
         /* select() searches the document's descendants only, so a detached fragment root never anchors itself */
+        Py_ssize_t remaining = PATH_NAME_LIMIT;
         const Py_ssize_t anchors = chain[count - 1] == document ? count - 1 : count;
         for (Py_ssize_t index = 0; index < anchors; index++) {
             const th_node_attr *id = find_node_attr(chain[index], TH_ATTR_ID);
             int escaped;
-            if (id != NULL && id->value != NULL && path_id_safe(id->value, id->value_len, &escaped) && id_map != NULL &&
+            if (id != NULL && id->value != NULL && id->value_len <= remaining &&
+                path_id_safe(id->value, id->value_len, &escaped) && id_map != NULL &&
                 path_id_unique(id_map, id->value, id->value_len)) {
                 top = index;
+                remaining -= id->value_len;
                 anchored = escaped ? 2 : 1;
                 break;
             }
@@ -2670,7 +2817,20 @@ TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ig
                 } else {
                     path_put_ucs4(&buf, id->value, id->value_len);
                 }
+            } else if (element->atom == TH_TAG_UNKNOWN && element->text_len > remaining) {
+                const Py_ssize_t position = path_child_index(handle_obj, element);
+                if (position < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    error = 1;      /* GCOVR_EXCL_LINE */
+                    break;          /* GCOVR_EXCL_LINE */
+                }
+                path_puts(&buf, index == top ? ":root" : "*");
+                path_puts(&buf, ":nth-child(");
+                path_put_int(&buf, position);
+                path_puts(&buf, ")");
             } else {
+                if (element->atom == TH_TAG_UNKNOWN) {
+                    remaining -= element->text_len;
+                }
                 if (element->atom == TH_TAG_UNKNOWN && element->css_name_safety != 1) {
                     if (element->css_name_safety == 0) {
                         element->css_name_safety = path_css_ident_safe(element->text, element->text_len) ? 1 : 2;
@@ -2730,6 +2890,7 @@ TH_NODE_API(static, PyObject *, element_xpath_path, (PyObject * self, PyObject *
     } else {         /* GCOVR_EXCL_LINE: brace of the never-taken alloc-failure branch */
         HandleObject *handle = (HandleObject *)((NodeObject *)self)->handle;
         const int alone = handle->path_positions == NULL;
+        Py_ssize_t remaining = PATH_NAME_LIMIT;
         for (Py_ssize_t index = count - 1; index >= 0; index--) {
             th_node *element = chain[index];
             path_puts(&buf, "/");
@@ -2738,7 +2899,11 @@ TH_NODE_API(static, PyObject *, element_xpath_path, (PyObject * self, PyObject *
                other takes a positional "*[n]" step, the form lxml's getpath uses for a name it cannot write */
             int needs_index = 1;
             Py_ssize_t sibling_index;
-            if (element->atom != TH_TAG_UNKNOWN || xp_is_plain_name(element->text, element->text_len)) {
+            if (element->atom != TH_TAG_UNKNOWN ||
+                (element->text_len <= remaining && xp_is_plain_name(element->text, element->text_len))) {
+                if (element->atom == TH_TAG_UNKNOWN) {
+                    remaining -= element->text_len;
+                }
                 path_put_ucs4(&buf, element->text, element->text_len);
                 sibling_index = path_step_index(handle, element, alone, &needs_index);
             } else {
@@ -4556,6 +4721,31 @@ static int resolve_adjacency(PyObject *position, enum th_adjacency *out) {
     return rc;
 }
 
+/* Collect possible prefixes in one pass, including those on the context tag used as the wrapper.
+   A colon in ordinary text can add a redundant declaration but cannot change a name's binding. */
+static int xml_fragment_prefixes(PyObject *names, PyObject *source) {
+    Py_ssize_t start = 0;
+    for (Py_ssize_t at = 0; at < PyUnicode_GET_LENGTH(source); at++) {
+        Py_UCS4 ch = PyUnicode_READ_CHAR(source, at);
+        if (ch == ':') {
+            if (at > start && is_name_start(PyUnicode_READ_CHAR(source, start))) {
+                PyObject *prefix = PyUnicode_Substring(source, start, at);
+                PyObject *name = prefix == NULL ? NULL : th_str_format("xmlns:%U", prefix); /* GCOVR_EXCL_BR_LINE */
+                Py_XDECREF(prefix);
+                if (name == NULL || PyDict_SetItem(names, name, Py_None) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                    Py_XDECREF(name);                                           /* GCOVR_EXCL_LINE: OOM */
+                    return -1;                                                  /* GCOVR_EXCL_LINE: OOM */
+                }
+                Py_DECREF(name);
+            }
+            start = at + 1;
+        } else if (!is_name_char(ch)) {
+            start = at + 1;
+        }
+    }
+    return 0;
+}
+
 /* Whether an attribute name declares a namespace: xmlns, or xmlns:prefix. */
 static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
     if (name_len < 5 || memcmp(name, "xmlns", 5) != 0) {
@@ -4564,52 +4754,99 @@ static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
     return name_len == 5 || (name_len > 6 && name[5] == ':');
 }
 
-/* Add scope's own xmlns declarations to declarations unless a nearer scope already declared the name. Returns 0, or
-   -1 on allocation failure. */
-static int add_scope_declarations(th_tree *tree, th_node *scope, PyObject *declarations) {
+/* Scan scope's attributes for declarations of keys still mapped to None. Returns how many it resolved, or -1 with an
+   exception on allocation failure. */
+static Py_ssize_t scan_scope_declarations(th_tree *tree, th_node *scope, PyObject *declarations) {
+    Py_ssize_t resolved = 0;
     for (Py_ssize_t index = 0; index < scope->attr_count; index++) {
+        TH_WORK_STEP();
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, scope->attrs[index].name_atom, &name_len);
         if (!is_xmlns_name(name, name_len)) {
             continue;
         }
         PyObject *key = PyUnicode_DecodeUTF8(name, name_len, "surrogatepass");
-        int seen = key == NULL ? -1 : PyDict_Contains(declarations, key); /* GCOVR_EXCL_BR_LINE: OOM only */
-        PyObject *value = seen == 0 ? attr_value_obj(&scope->attrs[index]) : NULL;
+        PyObject *seen = key == NULL ? NULL : PyDict_GetItemWithError(declarations, key); /* GCOVR_EXCL_BR_LINE */
+        PyObject *value = seen == Py_None ? attr_value_obj(&scope->attrs[index]) : NULL;
         /* allocation failure cannot be forced from a test */
-        int failed =
-            seen < 0 ||                                                                     /* GCOVR_EXCL_BR_LINE */
-            (seen == 0 && (value == NULL || PyDict_SetItem(declarations, key, value) < 0)); /* GCOVR_EXCL_BR_LINE */
+        int failed = key == NULL || (seen == NULL && PyErr_Occurred()) ||               /* GCOVR_EXCL_BR_LINE */
+                     (seen == Py_None &&                                                /* GCOVR_EXCL_BR_LINE */
+                      (value == NULL || PyDict_SetItem(declarations, key, value) < 0)); /* GCOVR_EXCL_BR_LINE */
         Py_XDECREF(key);
         Py_XDECREF(value);
         if (failed) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
         }
+        resolved += seen == Py_None;
     }
-    return 0;
+    return resolved;
 }
 
-/* The xmlns declarations in scope at context, as {attribute name: value} with the nearest declaration winning,
-   read under the per-tree lock. NULL with an exception on allocation failure. */
-static PyObject *xml_declarations_in_scope(PyObject *self, th_node *context) {
-    PyObject *declarations = PyDict_New();
-    if (declarations == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    int failed = 0;
-    Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
-    for (th_node *scope = context; scope != NULL && scope->type == TH_NODE_ELEMENT; scope = scope->parent) {
-        if (add_scope_declarations(tree_of(self), scope, declarations) < 0) { /* GCOVR_EXCL_BR_LINE: OOM only */
-            failed = 1;                                                       /* GCOVR_EXCL_LINE: OOM path */
-            break;                                                            /* GCOVR_EXCL_LINE: OOM path */
+/* Look up each of the count names in pending that is still mapped to None on scope, and compact pending to the ones
+   scope does not declare. Returns how many it resolved, or -1 with an exception on allocation failure. */
+static Py_ssize_t find_scope_declarations(th_tree *tree, th_node *scope, PyObject *declarations, PyObject **pending,
+                                          Py_ssize_t *count) {
+    Py_ssize_t resolved = 0;
+    Py_ssize_t kept = 0;
+    for (Py_ssize_t at = 0; at < *count; at++) {
+        PyObject *key = pending[at];
+        if (PyDict_GetItemWithError(declarations, key) != Py_None) {
+            continue;
         }
+        TH_WORK_STEP();
+        Py_ssize_t len;
+        const char *name = PyUnicode_AsUTF8AndSize(key, &len);
+        if (name == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        Py_ssize_t index = th_node_attr_find(tree, scope, name, len);
+        if (index < 0) {
+            pending[kept++] = key;
+            continue;
+        }
+        PyObject *value = attr_value_obj(&scope->attrs[index]);
+        if (value == NULL || PyDict_SetItem(declarations, key, value) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+            Py_XDECREF(value);                                               /* GCOVR_EXCL_LINE: OOM */
+            return -1;                                                       /* GCOVR_EXCL_LINE: OOM */
+        }
+        Py_DECREF(value);
+        resolved++;
     }
-    Py_END_CRITICAL_SECTION();
-    if (failed) {                /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        Py_DECREF(declarations); /* GCOVR_EXCL_LINE: allocation-failure path */
-        return NULL;             /* GCOVR_EXCL_LINE: allocation-failure path */
+    *count = kept;
+    return resolved;
+}
+
+/* Give each declarations key still mapped to None the value of its nearest declaration at or above context. An
+   element with no more attributes than names left unresolved is scanned, otherwise each unresolved name is looked up,
+   so an element costs the smaller of the two: neither declarations the fragment does not use nor colons in its text
+   make one call scale with their product. Returns 0, or -1 with an exception on allocation failure. */
+static int xml_resolve_declarations(th_tree *tree, th_node *context, PyObject *declarations) {
+    Py_ssize_t remaining = PyDict_GET_SIZE(declarations);
+    PyObject **pending = PyMem_New(PyObject *, remaining); /* GCOVR_EXCL_BR_LINE: size-overflow guard */
+    if (pending == NULL) {                                 /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();                                  /* GCOVR_EXCL_LINE: allocation-failure path */
+        return -1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    return declarations;
+    Py_ssize_t count = 0;
+    Py_ssize_t position = 0;
+    PyObject *key;
+    while (PyDict_Next(declarations, &position, &key, NULL)) {
+        pending[count++] = key;
+    }
+    for (th_node *scope = context; remaining > 0 && scope != NULL && scope->type == TH_NODE_ELEMENT;
+         scope = scope->parent) {
+        TH_WORK_STEP();
+        Py_ssize_t resolved = scope->attr_count <= remaining
+                                  ? scan_scope_declarations(tree, scope, declarations)
+                                  : find_scope_declarations(tree, scope, declarations, pending, &count);
+        if (resolved < 0) {      /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(pending); /* GCOVR_EXCL_LINE: allocation-failure path */
+            return -1;           /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        remaining -= resolved;
+    }
+    PyMem_Free(pending);
+    return 0;
 }
 
 /* value escaped for a double-quoted XML attribute: the three characters it cannot hold become references. NULL with
@@ -4632,16 +4869,33 @@ static PyObject *escape_attribute_value(PyObject *value) {
    inside the context. *start_len receives the start tag's length, for shifting error columns. NULL with an exception
    on allocation failure. */
 static PyObject *xml_fragment_source(PyObject *self, th_node *context, PyObject *html, Py_ssize_t *start_len) {
-    PyObject *declarations = xml_declarations_in_scope(self, context);
-    if (declarations == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        return NULL;            /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
     PyObject *tag = ucs4_to_str(context->text, context->text_len);
+    PyObject *declarations = Py_BuildValue("{sO}", "xmlns", Py_None);
+    /* GCOVR_EXCL_START: allocation failure */
+    if (tag == NULL || declarations == NULL || xml_fragment_prefixes(declarations, tag) < 0 ||
+        xml_fragment_prefixes(declarations, html) < 0) {
+        Py_XDECREF(declarations);
+        Py_XDECREF(tag);
+        return NULL;
+    }
+    /* GCOVR_EXCL_STOP */
+    int failed;
+    Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
+    failed = xml_resolve_declarations(tree_of(self), context, declarations);
+    Py_END_CRITICAL_SECTION();
+    if (failed < 0) {            /* GCOVR_EXCL_BR_LINE: allocation failure */
+        Py_DECREF(declarations); /* GCOVR_EXCL_LINE: OOM */
+        Py_DECREF(tag);          /* GCOVR_EXCL_LINE: OOM */
+        return NULL;             /* GCOVR_EXCL_LINE: OOM */
+    }
     PyObject *parts = Py_BuildValue("[sO]", "<", tag);
     PyObject *name;
     PyObject *value;
     Py_ssize_t position = 0;
     while (parts != NULL && PyDict_Next(declarations, &position, &name, &value)) { /* GCOVR_EXCL_BR_LINE: OOM */
+        if (value == Py_None) {
+            continue;
+        }
         PyObject *escaped = escape_attribute_value(value);
         if (escaped == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             Py_CLEAR(parts);   /* GCOVR_EXCL_LINE: allocation-failure path */

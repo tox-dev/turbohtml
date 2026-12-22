@@ -540,6 +540,25 @@ def test_unedited_noscript_children_keep_character_references() -> None:
     assert parse(markup, source_locations=True, scripting=False).to_source() == markup
 
 
+def test_source_keeps_paragraph_end_after_doctype_removal() -> None:
+    document = parse("<!DOCTYPE html><p>one<table></table>two", source_locations=True)
+    document.children[0].decompose()
+    assert parse(document.to_source()).serialize() == document.serialize()
+
+
+def test_source_keeps_paragraph_end_in_subtree_without_doctype() -> None:
+    document = parse("<!DOCTYPE html><div><p>one<table></table>two</div>", source_locations=True)
+    assert document.select("div")[0].to_source() == "<div><p>one</p><table></table>two</div>"
+
+
+def test_source_closes_foster_parented_plaintext_before_table() -> None:
+    page = '<a href="/">About</a><table><!--</noscript><b>comment</b>--><noscript><plaintext>'
+    document = parse(page, source_locations=True)
+    document.select("a")[0].attrs["rel"] = "nofollow"
+    expected = parse(document.serialize(), scripting=True).serialize()
+    assert parse(document.to_source(), scripting=True).serialize() == expected
+
+
 @pytest.mark.parametrize("wrapper", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
 def test_source_closes_style_after_foreign_wrapper_removed(wrapper: str) -> None:
     page = f"<{wrapper}><style/></{wrapper}><p title='</style><b>title text</b>'>Hello</p>"
