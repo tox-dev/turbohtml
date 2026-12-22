@@ -2980,17 +2980,25 @@ static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_
                               Py_ssize_t value_len);
 static int pattern_declaration(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
                                Py_ssize_t prefix_len, const th_node_attr **declared);
-static void declarations_free(xslt_declarations *decls);
 
 static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
     return (name_len == 5 && memcmp(name, "xmlns", 5) == 0) || (name_len > 6 && memcmp(name, "xmlns:", 6) == 0);
 }
 
+/* A declaration added below an answered climb changes only the answers for its own prefix; clearing every prefix
+   would let one generated declaration per element repeat the full climbs. */
 static void output_ns_cache_invalidate(engine *eng, const th_node *node, const char *name, Py_ssize_t name_len) {
-    if (node->first_child != NULL && is_xmlns_name(name, name_len)) {
-        declarations_free(&eng->out_declarations);
-        eng->out_declarations = (xslt_declarations){0};
+    if (node->first_child == NULL || name_len <= 6 || memcmp(name, "xmlns:", 6) != 0) {
+        return;
     }
+    uint32_t atom = th_attr_lookup(eng->out_tree, name, name_len);
+    if (atom >= eng->out_declarations.capacity) {
+        return;
+    }
+    xslt_prefix_memo *memo = &eng->out_declarations.prefixes[atom];
+    PyMem_Free(memo->resolved.entries);
+    memo->resolved = (th_node_map){0};
+    memo->declared_count = 0;
 }
 
 static int declares_namespace(th_tree *tree, const th_node *node) {

@@ -10030,6 +10030,40 @@ def test_copy_output_namespace_lookup_scales_with_depth(work_steps: WorkSteps) -
     work_steps.assert_within(partial(sheet, source), partial(flat, source), factor=2)
 
 
+def test_copy_output_namespace_lookup_survives_generated_declarations(work_steps: WorkSteps) -> None:
+    # each copy is followed by an attribute in a new namespace, which declares a fresh prefix on the parent
+    copies = (
+        '<xsl:for-each select="/r/item"><xsl:copy-of select="."/>'
+        '<xsl:attribute name="z:k{position()}" namespace="urn:{position()}">1</xsl:attribute></xsl:for-each>'
+    )
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:call-template name="nest">'
+            '<xsl:with-param name="n" select="80"/></xsl:call-template></xsl:template>'
+            '<xsl:template name="nest"><xsl:param name="n"/><div>'
+            '<xsl:choose><xsl:when test="$n &gt; 0"><xsl:call-template name="nest">'
+            '<xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:when>'
+            f"<xsl:otherwise>{copies}</xsl:otherwise></xsl:choose>"
+            "</div></xsl:template>",
+            method="xml",
+        )
+    )
+    flat = Transform(_sheet(f'<xsl:template match="/"><div>{copies}</div></xsl:template>', method="xml"))
+    declarations = " ".join(f'xmlns:p{index}="urn:x"' for index in range(40))
+    source = parse_xml(f"<r {declarations}>{'<item/>' * 100}</r>")
+    work_steps.assert_within(partial(sheet, source), partial(flat, source), factor=2)
+
+
+def test_copy_output_namespace_sees_a_prefix_declared_after_children() -> None:
+    body = (
+        '<xsl:template match="/"><out><first><xsl:copy-of select="r/item[1]"/></first><xsl:copy-of select="r/item[1]"/>'
+        '<xsl:attribute name="p:x" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="r/item[2]"/></out>'
+        "</xsl:template>"
+    )
+    result = _run('<r xmlns:ns_1="urn:x"><item ns_1:a="1"/><item ns_1:a="2"/></r>', body, method="xml")
+    assert result.endswith('<item ns_1:a="2"/></out>')
+
+
 def test_copy_output_namespace_lookup_after_attributes_stays_linear(work_steps: WorkSteps) -> None:
     sheet = Transform(
         _sheet(
