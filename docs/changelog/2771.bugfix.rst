@@ -1,0 +1,1 @@
+End tags can now close an ancestor across ``<isindex>`` and ``<command>``.
