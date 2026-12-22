@@ -6,7 +6,6 @@ import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs 
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from timeit import repeat
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -1338,18 +1337,20 @@ def test_regex_large_pattern_compiles_and_matches(pattern: str, value: str, outc
         ),
     ],
 )
-def test_reference_length_does_not_affect_validation(declaration: str, use: str, xml: str) -> None:
+def test_reference_length_does_not_affect_validation(
+    declaration: str, use: str, xml: str, work_steps: WorkSteps
+) -> None:
     document = parse_xml(xml)
 
-    def fastest(name: str) -> float:
+    def validate(name: str) -> Callable[[], bool]:
         schema = XMLSchema(
             f'<xs:schema {_XS}>{declaration.format(name)}<xs:element name="r"><xs:complexType>'
             f"{use.format(name)}</xs:complexType></xs:element></xs:schema>"
         )
         assert schema.is_valid(document)
-        return min(repeat(partial(schema.is_valid, document), number=100, repeat=3))
+        return partial(schema.is_valid, document)
 
-    assert fastest("g" * 100_000) < 10 * fastest("g")
+    work_steps.assert_within(validate("g" * 100_000), validate("g"), factor=2)
 
 
 def test_sequence_and_occurs() -> None:

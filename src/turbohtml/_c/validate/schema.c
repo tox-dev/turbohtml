@@ -1272,6 +1272,7 @@ static th_node *named_find(const named_vec *vec, const Py_UCS4 *name, Py_ssize_t
 
 /* The XSD cycle checks key per-definition state by index, so they need the slot, not only its node. */
 static Py_ssize_t named_find_index(const named_vec *vec, const Py_UCS4 *name, Py_ssize_t len) {
+    TH_WORK_STEPS_ADD(len);
     if (vec->slots == NULL) {
         for (Py_ssize_t index = 0; index < vec->len; index++) {
             if (u_eq_u(vec->items[index].name, vec->items[index].len, name, len)) {

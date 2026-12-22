@@ -1383,7 +1383,6 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
     const Py_UCS4 *local, *prefix;
     Py_ssize_t local_len = 0, prefix_len = 0;
     split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-    TH_WORK_STEPS_ADD(local_len);
     own->reference = named_find(table, local, local_len);
     if (own->reference != NULL) {
         return 0;
