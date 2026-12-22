@@ -9,8 +9,8 @@
    punycode-encode any that carries a non-ASCII code point. An already-ASCII "xn--" label is decoded to validate and
    canonicalize it, and a label the decoder rejects is kept verbatim (an advisory error the best-effort cleaner
    ignores), so the mechanical output matches the UTS #46 conformance vectors' toASCII column for every well-formed,
-   in-limit host. The host fails, and the shim falls back to the lowercased form, on a disallowed code point, an
-   unpaired surrogate, or an input that is past TH_IDNA_MAX_INPUT or that mapping and normalizing lengthen past it. */
+   in-limit host. The crawl normalizer can retain hosts with disallowed code points, but a size limit failure must
+   not leave callers with a host whose spelling has yet to be mapped. */
 
 /* The ToASCII core (map_host, nfc, puny_encode/decode, emit_label) is pure Py_UCS4 buffer arithmetic and touches
    CPython only through the two boundary functions at the foot of the file. Defining TH_IDNA_STANDALONE swaps the
@@ -1006,25 +1006,34 @@ static idna_status idna_to_ascii(const Py_UCS4 *input, Py_ssize_t in_len, Py_UCS
 }
 
 #ifndef TH_IDNA_STANDALONE
-PyObject *th_url_to_ascii(PyObject *host) {
+PyObject *th_url_to_ascii(PyObject *host, int *too_long) {
     Py_ssize_t in_len = PyUnicode_GET_LENGTH(host);
-    if (in_len > TH_IDNA_MAX_INPUT) {
-        PyErr_Format(PyExc_ValueError, "host of %zd code points exceeds the IDNA input limit of %d; shorten the host",
-                     in_len, TH_IDNA_MAX_INPUT);
-        return NULL;
-    }
-    Py_UCS4 *input = PyMem_Malloc((size_t)(in_len + 1) * sizeof(Py_UCS4));
+    *too_long = 0;
+    Py_UCS4 *input = PyMem_Malloc((size_t)(Py_MIN(in_len, TH_IDNA_MAX_INPUT) + 1) * sizeof(Py_UCS4));
     if (input == NULL) {         /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     int kind = PyUnicode_KIND(host);
     const void *data = PyUnicode_DATA(host);
+    Py_ssize_t length = 0;
     for (Py_ssize_t index = 0; index < in_len; index++) {
-        input[index] = PyUnicode_READ(kind, data, index);
+        Py_UCS4 cp = PyUnicode_READ(kind, data, index);
+        if (in_len > TH_IDNA_MAX_INPUT && cp >= 0x80 && map_row(cp)->status == 2) {
+            continue;
+        }
+        if (length == TH_IDNA_MAX_INPUT) {
+            PyMem_Free(input);
+            *too_long = 1;
+            PyErr_Format(PyExc_ValueError,
+                         "host of %zd code points exceeds the IDNA input limit of %d; shorten the host", in_len,
+                         TH_IDNA_MAX_INPUT);
+            return NULL;
+        }
+        input[length++] = cp;
     }
     Py_UCS4 *output;
     Py_ssize_t output_len;
-    idna_status status = idna_to_ascii(input, in_len, &output, &output_len);
+    idna_status status = idna_to_ascii(input, length, &output, &output_len);
     PyMem_Free(input);
     if (status == IDNA_DISALLOWED) {
         PyErr_SetString(PyExc_ValueError, "host contains a code point UTS #46 disallows; remove it");
@@ -1035,6 +1044,7 @@ PyObject *th_url_to_ascii(PyObject *host) {
         return NULL;
     }
     if (status == IDNA_TOO_LONG) {
+        *too_long = 1;
         PyErr_Format(PyExc_ValueError, "host maps past the IDNA input limit of %d code points; shorten the host",
                      TH_IDNA_MAX_INPUT);
         return NULL;
@@ -1050,6 +1060,7 @@ PyObject *th_url_to_ascii(PyObject *host) {
 /* _url_to_ascii(host): the shim's domain-to-ASCII entry, a str host in, its ASCII form out; raises ValueError when a
    label carries a code point punycode cannot encode. */
 PyObject *turbohtml_url_to_ascii(PyObject *Py_UNUSED(module), PyObject *arg) {
-    return th_url_to_ascii(arg);
+    int too_long;
+    return th_url_to_ascii(arg, &too_long);
 }
 #endif /* TH_IDNA_STANDALONE */
