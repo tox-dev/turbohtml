@@ -1868,6 +1868,31 @@ def test_minify_preserves_shadow_templates(count: int) -> None:
     assert len(host.select("template")) == count - 1
 
 
+def test_nested_form_does_not_close_paragraph() -> None:
+    page = (
+        "<form><math><mi><p></form><form></form><mglyph><style>"
+        "<!--</style><script>x()</script>--></style></mglyph></mi></math>"
+    )
+    document = parse(page, source_locations=True)
+    expected = parse(document.serialize()).serialize()
+    assert parse(document.to_source()).serialize() == expected
+    assert parse(minify(page, Minify(strip_comments=False))).serialize() == expected
+
+
+def test_form_closes_paragraph_outside_another_form() -> None:
+    assert minify("<p>x</p><form></form>") == "<p>x<form></form>"
+
+
+def test_template_allows_form_to_close_paragraph() -> None:
+    assert "<p>x<form>" in minify("<form><template><p>x</p><form></form></template></form>")
+
+
+def test_minify_preserves_paragraph_before_form_beyond_parse_depth() -> None:
+    document = parse("<div>" * _PARSER_DEPTH)
+    document.select("div")[-1].append(Element("section", children=[Element("p"), Element("form")]))
+    assert "</p><form>" in document.serialize(Html(layout=Minify()))
+
+
 @pytest.mark.parametrize(
     ("tag", "content"),
     [
