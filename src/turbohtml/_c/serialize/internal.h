@@ -15,6 +15,7 @@
 
 #include "core/ascii.h"      /* is_space, the shared HTML ASCII-whitespace predicate */
 #include "core/common.h"     /* SWAR lane probes for the serializer's clean-run scan */
+#include "core/node_map.h"   /* th_node_map, the walked elements of ser_in_text_only */
 #include "core/vec.h"        /* th_grow_cap overflow-safe buffer growth */
 #include "core/work_steps.h" /* TH_WORK_STEP, the loop counter the complexity tests read */
 #include "data/entity_names.h"
@@ -471,7 +472,57 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
-static inline void sbuf_put_html_pi(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
+static inline int ser_text_only_parent(const th_node *parent) {
+    if (parent->type != TH_NODE_ELEMENT || parent->ns != TH_NS_HTML) {
+        return 0;
+    }
+    uint16_t atom = parent->atom;
+    if (atom == TH_TAG_UNKNOWN) {
+        /* XML nodes carry their original name without an HTML tag atom. */
+        char name[sizeof("textarea") - 1];
+        if (parent->text_len > (Py_ssize_t)sizeof(name)) {
+            return 0;
+        }
+        for (Py_ssize_t index = 0; index < parent->text_len; index++) {
+            if (parent->text[index] >= 128) {
+                return 0;
+            }
+            name[index] = (char)lower_ascii(parent->text[index]);
+        }
+        atom = th_tag_lookup(name, parent->text_len);
+    }
+    return atom == TH_TAG_SCRIPT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA));
+}
+
+/* The elements ser_in_text_only has walked: TH_TEXT_ONLY_OUTSIDE when no text-only element encloses one,
+   TH_TEXT_ONLY_INSIDE when one does. */
+struct th_text_only_seen {
+    th_node_map map;
+};
+
+enum { TH_TEXT_ONLY_OUTSIDE = 1, TH_TEXT_ONLY_INSIDE = 2 };
+
+int ser_in_text_only(sbuf *out, const th_node *element);
+
+/* In a text-only element, the tokenizer recognizes its end tag even inside comment or PI data. */
+static inline int ser_comment_as_text(sbuf *out, const th_node *node) {
+    for (Py_ssize_t index = 1; index < node->text_len; index++) {
+        if (node->text[index - 1] == '<' && node->text[index] == '/') {
+            return ser_in_text_only(out, node->parent);
+        }
+    }
+    return 0;
+}
+
+static inline void sbuf_put_html_pi(sbuf *out, const th_node *node) {
+    const Py_UCS4 *text = node->text;
+    Py_ssize_t len = node->text_len;
+    if (ser_comment_as_text(out, node)) {
+        sbuf_puts(out, "<?");
+        sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
+        sbuf_putc(out, '>');
+        return;
+    }
     if (ucs4_has_gt(text, len)) {
         sbuf_puts(out, "<!--?");
         sbuf_put_xml_comment(out, text, len);
@@ -533,7 +584,13 @@ static inline void sbuf_put_rawtext_node(sbuf *out, th_tree *tree, th_node *node
 }
 
 /* The HTML tokenizer also ends a comment at `-->` or `--!>`; parsed data does not hold these, DOM-built data can. */
-static inline void sbuf_put_comment(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
+static inline void sbuf_put_comment(sbuf *out, const th_node *node) {
+    const Py_UCS4 *text = node->text;
+    Py_ssize_t len = node->text_len;
+    if (ser_comment_as_text(out, node)) {
+        sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
+        return;
+    }
     sbuf_put_comment_start(out, text, len);
     Py_ssize_t start = 0;
     for (Py_ssize_t index = 1; index + 1 < len; index++) {
@@ -614,6 +671,40 @@ static inline int is_rawtext_element(const th_node *node, int scripting) {
     return node->ns == TH_NS_HTML && is_rawtext_tag(node->atom, node->tag_flags, scripting);
 }
 
+/* Foster parenting can place an HTML mglyph directly under a MathML text integration point. A nested form
+   ignored on reparse can also pop an SVG form and move later siblings into foreign content. */
+static inline int ser_rawtext_allowed(const th_node *up) {
+    int foreign_form = 0;
+    for (int depth = 0; up != NULL && depth < TH_MAX_TREE_DEPTH; depth++, up = up->parent) {
+        TH_WORK_STEP();
+        if ((up->atom == TH_TAG_MGLYPH || up->atom == TH_TAG_MALIGNMARK) && up->ns == TH_NS_HTML &&
+            up->parent != NULL && up->parent->ns == TH_NS_MATHML && up->parent->atom != TH_TAG_ANNOTATION_XML) {
+            return 0;
+        }
+        if (up->atom == TH_TAG_FORM) {
+            if (foreign_form && up->ns == TH_NS_HTML) {
+                return 0;
+            }
+            foreign_form = up->ns != TH_NS_HTML;
+        }
+    }
+    return 1;
+}
+
+static inline int ser_writes_rawtext(sbuf *out, const th_tree *tree, const th_node *node) {
+    if (!is_rawtext_element(node, tree->scripting)) {
+        return 0;
+    }
+    if (!th_tree_reparse_hazard(tree)) {
+        return 1;
+    }
+    if (out->rawtext_parent != node->parent) {
+        out->rawtext_parent = node->parent;
+        out->rawtext_blocked = !ser_rawtext_allowed(node->parent);
+    }
+    return !out->rawtext_blocked;
+}
+
 /* A raw-text element's first child that is not text, or NULL: a parse gives such an element only text children, so
    anything else came from the DOM API. */
 static inline th_node *rawtext_markup_child(const th_node *node) {
@@ -635,6 +726,7 @@ void ser_put_rawtext_markup(sbuf *out, th_tree *tree, th_node *element, th_node 
 /* Write a doctype in HTML syntax with the public and system identifiers that choose the document mode, or the
    shortest malformed spelling that keeps a forced quirks mode; an identifier HTML cannot spell is left out. */
 void ser_put_html_doctype(sbuf *out, th_tree *tree, th_node *node);
+int ser_reparses_quirks(th_tree *tree, th_node *root);
 
 /* Whether a reparse closes node where the tree does once its end tag is left out: the WHATWG optional-tag rule on the
    tree as it stands, for the minifier and for the lossless serializer. formatting_depth counts the formatting elements
@@ -1416,7 +1508,7 @@ static inline int ser_xml_ns_copy(sbuf *out, th_tree *tree, const ser_xml_ns_bin
     Py_ssize_t name_len;
     const char *name = th_attr_name(tree, binding->attr->name_atom, &name_len);
     Py_ssize_t start = out->len;
-    if (spend != NULL && !xml_ns_copy_funded(spend->copied, spend->flushed + start,
+    if (spend != NULL && !xml_ns_copy_funded(spend->copied + out->clone_copied, spend->flushed + start,
                                              name_len + binding->attr->value_len + 4, spend->base)) {
         PyErr_Format(PyExc_ValueError,
                      "the namespace declarations the children inherit exceed the allowance of %zd characters "
@@ -1431,7 +1523,18 @@ static inline int ser_xml_ns_copy(sbuf *out, th_tree *tree, const ser_xml_ns_bin
     sbuf_put_xml_text(out, binding->attr->value, binding->attr->value_len, 1);
     sbuf_putc(out, '"');
     if (spend != NULL) {
-        spend->copied += out->len - start; /* what was written: escaping can lengthen the value */
+        Py_ssize_t cost = out->len - start;
+        if (!xml_ns_copy_funded(spend->copied + out->clone_copied, spend->flushed + start, cost, spend->base)) {
+            PyErr_Format(PyExc_ValueError,
+                         "the namespace declarations the children inherit exceed the allowance of %zd characters "
+                         "plus %d per character of other output; serialize the element itself to write them once",
+                         spend->base, TH_XML_NS_PER_CHAR);
+            out->failed = 1;
+            return 0;
+        }
+        spend->copied += cost;
+        out->clone_credit -= 2 * cost;
+        out->namespace_copied += cost;
     }
     return 1;
 }
@@ -1537,7 +1640,7 @@ static inline const th_xml_unwrap_frame *ser_xml_unwrapped(const th_xml_unwrap *
 }
 
 void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
-                                th_xml_unwrap *unwrap, Py_ssize_t chain);
+                                th_xml_unwrap *unwrap, Py_ssize_t chain, th_xml_ns_spend *spend);
 
 /* Copy onto node the namespace declarations of what its tag stands in for: the ancestors above the boundary when node
    is written right below it, after those of a left-out run between the two, or the left-out run node is a child of. */
@@ -1546,7 +1649,8 @@ static inline void ser_xml_copied_ns_decls(sbuf *out, th_tree *tree, const th_no
                                            const th_node *parent) {
     th_xml_unwrap *unwrap = opts->xml_unwrap;
     if (unwrapped != NULL && unwrapped->chain < unwrap->decls_len) {
-        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, unwrap, unwrapped->chain);
+        ser_xml_unwrapped_ns_decls(out, tree, node, emitted, unwrap, unwrapped->chain,
+                                   opts->xml_ns_spend != NULL ? opts->xml_ns_spend : &unwrap->spend);
     }
     if (opts->xml_scope != NULL && parent == opts->xml_scope->boundary) {
         ser_xml_inherited_ns_decls(
@@ -1675,7 +1779,8 @@ static inline int commonmark_attr_name_valid(const char *name, Py_ssize_t name_l
 /* The tree builder reopens an unclosed formatting element in every block after it, attributes and all. The output a
    writer has produced funds the attributes of those clones, so a value spelled once cannot multiply the output. This is
    where a clone's attributes start in out, or -1 for an element the source wrote, which pays for itself. */
-static inline Py_ssize_t ser_clone_start(const sbuf *out, const th_node *node) {
+static inline Py_ssize_t ser_clone_start(sbuf *out, const th_node *node) {
+    out->clone_namespace_start = out->namespace_copied;
     return node->tag_flags & TH_ELEM_IMPLIED ? out->len : -1;
 }
 
@@ -1701,7 +1806,9 @@ static inline int ser_clone_admit(sbuf *out, Py_ssize_t start, const th_node *no
    allowance; a no-op for an element the source wrote. */
 static inline void ser_clone_settle(sbuf *out, Py_ssize_t start) {
     if (start >= 0) {
-        out->clone_credit -= 2 * (out->len - start);
+        Py_ssize_t copied = out->len - start - (out->namespace_copied - out->clone_namespace_start);
+        out->clone_credit -= 2 * copied;
+        out->clone_copied += copied;
     }
 }
 
@@ -1861,6 +1968,8 @@ static inline void ser_close_tag(sbuf *out, th_node *node) {
 static inline Py_UCS4 *sbuf_finish(sbuf *out, Py_ssize_t *out_len) {
     th_clone_seen_free(out->clone_seen);
     out->clone_seen = NULL;
+    th_text_only_seen_free(out->text_only_seen);
+    out->text_only_seen = NULL;
     if (out->failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(out->data); /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;           /* GCOVR_EXCL_LINE: allocation-failure path */

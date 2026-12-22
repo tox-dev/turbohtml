@@ -2867,6 +2867,18 @@ def test_apex_writes_long_inherited_xml_attribute_once(build: Callable[[], Node]
     assert build().canonicalize() == expected.encode()
 
 
+def test_scoped_escaped_namespace_copy_has_allowance() -> None:
+    source = f'<x@y xmlns:q="urn:{"&amp;" * 1000}">{"<p q:z=1>" * 2500}'
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        parse(source).canonicalize()
+
+
+def test_cloned_attributes_and_namespace_copies_share_allowance() -> None:
+    source = f'<x@y xmlns:q="urn:{"u" * 800}"><p q:z><b class="{"c" * 800}">x{"<p>x" * 300}'
+    with pytest.raises(ValueError, match="allowance"):
+        parse(source).canonicalize()
+
+
 def test_left_out_namespace_scheme_is_checked_once(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda size: _shadowed_namespace(size, size), (100, 400))
 

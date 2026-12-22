@@ -33,6 +33,7 @@ typedef int (*scanner_fn)(const Py_UCS4 *value, Py_ssize_t len, link_emit emit, 
 /* An unquoted url() token goes by the parenthesis that opens it, which like the quote of a string is a code point the
    token cannot hold unescaped. */
 #define CSS_BARE_URL ((Py_UCS4)'(')
+#define REFRESH_URL ((Py_UCS4)0x100)
 #define CSS_NO_CODE_POINT ((Py_UCS4) - 1) /* what css_escape_end decodes a backslash that escapes nothing to */
 
 /* A CSS/identifier byte, used to reject url(/@import matches that are only the tail of a longer identifier (e.g.
@@ -387,7 +388,7 @@ static int scan_meta_refresh(const Py_UCS4 *value, Py_ssize_t len, link_emit emi
     if (!refresh_read(value, len, &span) || span.target_end == span.target_start) {
         return 0;
     }
-    return emit(ctx, span.target_start, span.target_end, 0);
+    return emit(ctx, span.target_start, span.target_end, REFRESH_URL | span.quote);
 }
 
 typedef struct {
@@ -400,7 +401,7 @@ typedef struct {
    reopens an unclosed formatting element in every block that follows it, and each of those clones borrows the value
    buffers of the one start tag (node_clone). A str per link per clone, or a rewritten copy of the value per clone, then
    costs value length x clones for an input of value length + clones, so the clones share what the first of them got
-   as they share the source. A value is never written in place and the arena keeps it until the tree is freed, so its
+   as they share the source. The arena keeps shared values unchanged until the tree is freed, so each buffer's
    address identifies its content. */
 typedef struct {
     const Py_UCS4 *from; /* the value, by its address in the tree's arena; NULL marks a free slot */
@@ -432,6 +433,9 @@ typedef struct {
     th_node **nodes;       /* a pure-C snapshot of the elements to process, so no structural pointer */
     Py_ssize_t node_count; /* is dereferenced across a Python call that could suspend the critical section */
     Py_ssize_t node_cap;
+    th_node **style_children;
+    Py_ssize_t style_count;
+    Py_ssize_t *style_ends;
 } link_walk;
 
 /* Append a node to a growable pointer array (the element snapshot, or a <style>'s text children). */
@@ -488,6 +492,9 @@ static PyObject *ucs4_slice(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t e
 
 /* Whether a CSS span spells its URL with an escape, so that its text is not the URL itself. */
 static int span_is_escaped(const Py_UCS4 *value, const link_span *span) {
+    if (span->css & REFRESH_URL) {
+        return 0;
+    }
     for (Py_ssize_t index = span->start; span->css && index < span->end; index++) {
         if (value[index] == '\\') {
             return 1;
@@ -547,7 +554,20 @@ static Py_ssize_t spell_url(PyObject *url, Py_UCS4 css, Py_UCS4 *out) {
         Py_UCS4 codepoint = PyUnicode_READ_CHAR(url, at);
         Py_UCS4 spelled[4];
         int count = 0;
-        if (codepoint < 0x20 || codepoint == 0x7F || (bare && codepoint == ' ')) {
+        if (css & REFRESH_URL) {
+            static const char digits[] = "0123456789ABCDEF";
+            int leading_quote = css == REFRESH_URL && at == 0 && (codepoint == '"' || codepoint == '\'');
+            int keyword =
+                css == REFRESH_URL && at == 3 && codepoint == '=' && lower_ascii(PyUnicode_READ_CHAR(url, 0)) == 'u' &&
+                lower_ascii(PyUnicode_READ_CHAR(url, 1)) == 'r' && lower_ascii(PyUnicode_READ_CHAR(url, 2)) == 'l';
+            if (leading_quote || keyword || codepoint == (css & ~REFRESH_URL) || is_space(codepoint)) {
+                spelled[count++] = '%';
+                spelled[count++] = (Py_UCS4)digits[codepoint >> 4];
+                spelled[count++] = (Py_UCS4)digits[codepoint & 15];
+            } else {
+                spelled[count++] = codepoint;
+            }
+        } else if (codepoint < 0x20 || codepoint == 0x7F || (bare && codepoint == ' ')) {
             spelled[count++] = '\\';
             if (codepoint >= 0x10) {
                 spelled[count++] = (Py_UCS4)hex[codepoint >> 4];
@@ -692,6 +712,39 @@ static int emit_enumerated(link_walk *walk, PyObject **report_element, th_node *
     return 0;
 }
 
+static int write_style(link_walk *walk, PyObject **replacements, const Py_UCS4 *out, Py_ssize_t len) {
+    Py_ssize_t next = 0;
+    Py_ssize_t delta = 0;
+    for (Py_ssize_t index = 0; index < walk->style_count; index++) {
+        Py_ssize_t end = walk->style_ends[index];
+        while (next < walk->span_count && walk->spans[next].start < end) {
+            const link_span *span = &walk->spans[next];
+            if (replacements[next] != NULL) {
+                if (span->end > end) {
+                    /* No text node owns the entire URL. Keep the comments and put the sheet in the first node. */
+                    for (Py_ssize_t child = 0; child < walk->style_count; child++) {
+                        walk->style_ends[child] = len;
+                    }
+                    goto write;
+                }
+                delta += spell_url(replacements[next], span->css, NULL) - (span->end - span->start);
+            }
+            next++;
+        }
+        walk->style_ends[index] += delta;
+    }
+write:
+    for (Py_ssize_t index = 0; index < walk->style_count; index++) {
+        Py_ssize_t start = index ? walk->style_ends[index - 1] : 0;
+        Py_ssize_t size = walk->style_ends[index] - start;
+        int status = th_node_set_data(walk->tree, walk->style_children[index], out + start, size);
+        if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;    /* GCOVR_EXCL_LINE: allocation failure */
+        }
+    }
+    return 0;
+}
+
 /* Build the value with each recorded replacement spliced over its span and write it back, to the named attribute or
    (attr_name == NULL) to the target text node. Returns the tree edit's status: 0, or -1 on allocation failure. */
 static int splice_value(link_walk *walk, th_node *target, const char *attr_name, Py_ssize_t attr_len,
@@ -724,7 +777,8 @@ static int splice_value(link_walk *walk, th_node *target, const char *attr_name,
     if (attr_name != NULL) {
         status = th_node_attr_set(walk->tree, target, attr_name, attr_len, out, out_len, 1);
     } else {
-        status = th_node_set_data(walk->tree, target, out, out_len);
+        status = walk->style_ends != NULL ? write_style(walk, replacements, out, out_len)
+                                          : th_node_set_data(walk->tree, target, out, out_len);
         /* the text node is a <style>'s, and computed_style() keeps that sheet compiled across edits */
         handle_clear_css_cache((HandleObject *)walk->handle);
     }
@@ -787,6 +841,7 @@ static int url_drops_port(const Py_UCS4 *value, Py_ssize_t start, Py_ssize_t col
    in any case counting as a dot (https://url.spec.whatwg.org/#single-dot-path-segment). */
 static int url_path_has_dot_segment(const Py_UCS4 *value, Py_ssize_t from, Py_ssize_t end) {
     for (Py_ssize_t index = from; index + 1 < end && value[index] != '?' && value[index] != '#'; index++) {
+        TH_WORK_STEP();
         if (value[index] != '/') {
             continue;
         }
@@ -844,9 +899,8 @@ static Py_ssize_t url_find_char(const Py_UCS4 *value, Py_ssize_t start, Py_ssize
 static int url_path_has_dot_candidate(const Py_UCS4 *value, Py_ssize_t from, Py_ssize_t end) {
     Py_ssize_t at = from;
     while ((at = url_find_char(value, at, end, '/')) >= 0) {
-        if (at + 1 < end && (value[at + 1] == '.' || value[at + 1] == '%') &&
-            url_path_has_dot_segment(value, from, end)) {
-            return 1;
+        if (at + 1 < end && (value[at + 1] == '.' || value[at + 1] == '%')) {
+            return url_path_has_dot_segment(value, from, end);
         }
         at++;
     }
@@ -1263,20 +1317,43 @@ static int process_element(link_walk *walk, th_node *element) {
                 continue;
             }
             if (collect_node(&children, &child_count, &child_cap, child) < 0) { /* GCOVR_EXCL_BR_LINE: alloc only */
-                failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
-                break;      /* GCOVR_EXCL_LINE */
+                PyMem_Free(children); /* GCOVR_EXCL_LINE: allocation-failure path */
+                return -1;            /* GCOVR_EXCL_LINE */
             }
         }
-        for (Py_ssize_t index = 0; index < child_count && !failed; index++) {
+        if (element->ns == TH_NS_SVG && child_count > 1) {
             Py_ssize_t text_len = 0;
-            Py_UCS4 *text = th_node_data(walk->tree, children[index], &text_len);
-            if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-                failed = 1;     /* GCOVR_EXCL_LINE: allocation-failure path */
-                break;          /* GCOVR_EXCL_LINE */
+            Py_UCS4 *text = th_node_child_text(walk->tree, element, &text_len);
+            walk->style_ends = PyMem_Malloc((size_t)child_count * sizeof(Py_ssize_t));
+            if (text == NULL || walk->style_ends == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                PyErr_NoMemory();                           /* GCOVR_EXCL_LINE: allocation failure */
+                failed = 1;                                 /* GCOVR_EXCL_LINE */
+            } else {
+                walk->style_children = children;
+                walk->style_count = child_count;
+                Py_ssize_t end = 0;
+                for (Py_ssize_t index = 0; index < child_count; index++) {
+                    end += children[index]->text_len;
+                    walk->style_ends[index] = end;
+                }
+                failed = handle_value(walk, &report_element, element, Py_None, children[0], NULL, 0, text, text_len,
+                                      scan_css) < 0;
             }
-            failed = handle_value(walk, &report_element, element, Py_None, children[index], NULL, 0, text, text_len,
-                                  scan_css) < 0;
             PyMem_Free(text);
+            PyMem_Free(walk->style_ends);
+            walk->style_ends = NULL;
+        } else {
+            for (Py_ssize_t index = 0; index < child_count && !failed; index++) {
+                Py_ssize_t text_len = 0;
+                Py_UCS4 *text = th_node_data(walk->tree, children[index], &text_len);
+                if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                    failed = 1;     /* GCOVR_EXCL_LINE: allocation-failure path */
+                    break;          /* GCOVR_EXCL_LINE */
+                }
+                failed = handle_value(walk, &report_element, element, Py_None, children[index], NULL, 0, text, text_len,
+                                      scan_css) < 0;
+                PyMem_Free(text);
+            }
         }
         PyMem_Free(children);
     }

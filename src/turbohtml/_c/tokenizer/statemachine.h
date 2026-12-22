@@ -273,7 +273,7 @@ enum th_initial_state th_tok_content_model(const th_tokenizer *self, const th_bu
 /* Tell the tokenizer whether <![CDATA[ opens a real CDATA section (the
    adjusted current node is a foreign element) or a bogus comment. The tree
    builder and the streaming rewriter update this before pulling each token. */
-void th_tok_set_cdata(th_tokenizer *self, int allowed);
+void th_tok_set_cdata(th_tokenizer *self, int allowed, int flush_before_cdata);
 
 /* Append code points read from a unicode object's storage. An allocation
    failure is reported by the next th_tok_next call as TH_STEP_ERROR. */

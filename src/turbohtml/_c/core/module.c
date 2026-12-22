@@ -205,7 +205,8 @@ PyDoc_STRVAR(annotation_surface_doc, "annotation_surface(text, spans, /)\n--\n\n
                                      ":param text: the rendered text from Node.to_annotated_text().\n"
                                      ":param spans: the (start, end, label) spans from the same call.\n"
                                      ":returns: a dict mapping each label to the list of text[start:end] slices\n"
-                                     "    its spans cover, in document order.");
+                                     "    its spans cover, in document order.\n"
+                                     ":raises MemoryError: if the total surface text exceeds the allowance.");
 
 PyDoc_STRVAR(annotation_tags_doc, "annotation_tags(text, spans, /)\n--\n\n"
                                   "Weave the annotated spans back into the text as inline markup, the\n"
@@ -641,6 +642,10 @@ static int html_exec(PyObject *module) {
     if (observe_register(module, state) < 0) { /* GCOVR_EXCL_BR_LINE: module initialization allocation failure */
         return -1;                             /* GCOVR_EXCL_LINE: allocation failure */
     }
+    state->reverse_tables = PyDict_New();
+    if (state->reverse_tables == NULL) { /* GCOVR_EXCL_BR_LINE: module initialization allocation failure */
+        return -1;                       /* GCOVR_EXCL_LINE: allocation failure */
+    }
     state->codec_shift_cache = PyDict_New();
     if (state->codec_shift_cache == NULL) { /* GCOVR_EXCL_BR_LINE: module initialization allocation failure */
         return -1;                          /* GCOVR_EXCL_LINE: allocation failure */
@@ -738,6 +743,7 @@ static int html_traverse(PyObject *module, visitproc visit, void *arg) {
         Py_VISIT(state->formatters[index]); /* GCOVR_EXCL_BR_LINE: same */
     }
     Py_VISIT(state->codec_shift_cache); /* GCOVR_EXCL_BR_LINE: same */
+    Py_VISIT(state->reverse_tables);    /* GCOVR_EXCL_BR_LINE: same */
     return 0;
 }
 
@@ -831,6 +837,7 @@ static int html_clear(PyObject *module) {
         Py_CLEAR(state->formatters[index]);
     }
     Py_CLEAR(state->codec_shift_cache);
+    Py_CLEAR(state->reverse_tables);
     return 0;
 }
 
