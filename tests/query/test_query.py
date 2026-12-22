@@ -633,6 +633,12 @@ def test_query_text_bounds_nested_subtree_copies() -> None:
         Query(document.select("p")).text()
 
 
+def test_query_text_reads_members_that_do_not_nest_past_the_allowance() -> None:
+    paragraph = f"<p>{'a' * 2**20}</p>"
+    document = turbohtml.parse_xml(f"<root>{paragraph * 66}</root>")
+    assert Query(document.select("p")).text() == " ".join(["a" * 2**20] * 66)
+
+
 @pytest.mark.parametrize("kind", [pytest.param("css", id="css"), pytest.param("xpath", id="xpath")])
 @pytest.mark.parametrize(
     "size", [pytest.param(1, id="single"), pytest.param(2, id="pair"), pytest.param(100, id="wide")]

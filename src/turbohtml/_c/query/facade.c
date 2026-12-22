@@ -463,8 +463,41 @@ static PyObject *facade_join(PyObject *parts) {
     return joined;
 }
 
+/* The characters of every Text node in the trees that hold nodes, the most a set whose members do not nest can
+   collect. A climb ends at a node an earlier climb passed, so each tree's depth is climbed once. */
+static int facade_tree_text(PyObject *module, PyObject *nodes, Py_ssize_t *held) {
+    th_node_map passed = {0};
+    int failed = 0;
+    *held = 0;
+    for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
+        PyObject *element = PyList_GET_ITEM(nodes, index);
+        th_node *node = facade_node(module, element);
+        if (node == NULL) { /* GCOVR_EXCL_BR_LINE: the set holds the elements _query_unique checked */
+            failed = 1;     /* GCOVR_EXCL_LINE */
+            break;          /* GCOVR_EXCL_LINE */
+        }
+        Py_BEGIN_CRITICAL_SECTION(((NodeObject *)element)->handle);
+        th_node *root = node;
+        for (; node != NULL && th_node_map_find(&passed, node) == 0; node = node->parent) {
+            TH_WORK_STEP();
+            failed |= th_node_map_insert(&passed, node, 1) < 0;
+            root = node;
+        }
+        for (th_node *text = node == NULL ? root : NULL; text != NULL; text = preorder_next(text, root)) {
+            TH_WORK_STEP();
+            *held += text->type == TH_NODE_TEXT ? text->text_len : 0;
+        }
+        Py_END_CRITICAL_SECTION();
+    }
+    PyMem_Free(passed.entries);
+    if (failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    return -failed;
+}
+
 /* _query_text(module, nodes) -> str: the wrapped elements' text, joined with a space. */
-PyObject *turbohtml_query_text(PyObject *Py_UNUSED(module), PyObject *args) {
+PyObject *turbohtml_query_text(PyObject *module, PyObject *args) {
     PyObject *nodes;
     if (!PyArg_ParseTuple(args, "O!", &PyList_Type, &nodes)) {
         return NULL;
@@ -475,12 +508,26 @@ PyObject *turbohtml_query_text(PyObject *Py_UNUSED(module), PyObject *args) {
         return NULL; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
+    /* Nested members repeat the text below them once per level, which the allowance bounds. Members that do not
+       nest collect at most the text of their trees, so the allowance grows to that before it rejects anything. */
+    Py_ssize_t allowance = 64 * 1024 * 1024;
+    int scaled = 0;
     Py_ssize_t total = 0;
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
         PyObject *text = PyObject_GetAttrString(PyList_GET_ITEM(nodes, index), "text");
         if (text != NULL) { /* GCOVR_EXCL_BR_LINE: the text property only fails on allocation */
             Py_ssize_t length = PyUnicode_GET_LENGTH(text);
-            if (length > 67108864 - total) {
+            if (!scaled && length > allowance - total) {
+                Py_ssize_t held;
+                if (facade_tree_text(module, nodes, &held) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    Py_DECREF(text);                              /* GCOVR_EXCL_LINE: allocation failure */
+                    Py_DECREF(parts);                             /* GCOVR_EXCL_LINE: allocation failure */
+                    return NULL;                                  /* GCOVR_EXCL_LINE: allocation failure */
+                }
+                allowance = held > allowance ? held : allowance;
+                scaled = 1;
+            }
+            if (length > allowance - total) {
                 Py_DECREF(text);
                 Py_DECREF(parts);
                 PyErr_SetString(PyExc_ValueError, "query text exceeds allowance");
