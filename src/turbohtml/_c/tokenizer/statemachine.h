@@ -132,7 +132,7 @@ typedef struct {
    A negative cap records a dropped error, so a reader fails instead of handing
    back an incomplete list, and checking it once at the end keeps every push site
    as cheap as a push that cannot fail. The flag reuses cap because a separate
-   field would grow th_tree past pymalloc's 512-byte small-object limit. */
+   field would grow th_tree. */
 typedef struct {
     th_parse_error *items;
     Py_ssize_t len;

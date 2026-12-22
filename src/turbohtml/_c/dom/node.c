@@ -254,7 +254,9 @@ static int element_walk_matches(th_node *node, ElementWalkerObject *walker) {
     if (walker->tags == NULL) {
         return 1;
     }
-    if (node->atom != TH_TAG_UNKNOWN) {
+    /* an HTML element with a builtin atom is spelled as that atom; a foreign one keeps the case the tree builder gave
+       it, so the SVG element spelled foreignObject holds the foreignobject atom and only its spelling can decide */
+    if (node->atom != TH_TAG_UNKNOWN && node->ns == TH_NS_HTML) {
         return (walker->tag_atoms[node->atom >> 6] & ((uint64_t)1 << (node->atom & 63))) != 0;
     }
     PyObject *tags = walker->tags;
@@ -651,6 +653,7 @@ static PyObject *serialize_iter_new(module_state *state, PyObject *handle, th_no
     self->indent = indent;
     self->mutation_version = ((HandleObject *)handle)->mutation_version;
     self->data_version = th_tree_data_version(((HandleObject *)handle)->tree);
+    self->attr_version = th_tree_attr_version(((HandleObject *)handle)->tree);
     return (PyObject *)self;
 }
 
@@ -691,6 +694,7 @@ static PyObject *serialize_iter_next(PyObject *self) {
     Py_BEGIN_CRITICAL_SECTION(iter->handle);
     changed = handle->mutation_version != iter->mutation_version ||
               th_tree_data_version(handle->tree) != iter->data_version ||
+              th_tree_attr_version(handle->tree) != iter->attr_version ||
               !cursor_reaches_root(iter->cursor.node, iter->root);
     if (!changed) {
         data = th_node_serialize_chunk(handle->tree, iter->root, &iter->opts, iter->indent, &iter->cursor, &out_len);
