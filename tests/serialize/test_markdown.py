@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sys
+from dataclasses import replace
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
@@ -4543,6 +4544,62 @@ def test_converter_output_in_a_table_cell_escapes_its_pipes() -> None:
     html = "<table><tr><td><span>x</span></td></tr></table>"
     out = parse(html).to_markdown(Markdown(converters={"span": lambda _e, text: f"{text}|y"}))
     assert out == "| x\\|y |\n| --- |"
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "options", "expected"),
+    [
+        pytest.param(
+            "<p>x <u>a</u>&lt;img src=x onerror=alert(1)&gt;</p>",
+            "a\\",
+            Markdown(),
+            "x a\\\\\\<img src=x onerror=alert(1)>",
+            id="escaped-tag",
+        ),
+        pytest.param("<p>x <u>a</u>*b*</p>", "a\\", Markdown(), "x a\\\\\\*b\\*", id="escaped-emphasis"),
+        pytest.param("<p>x <u>a</u>&amp;lt;</p>", "a\\", Markdown(), "x a\\\\\\&lt;", id="escaped-entity"),
+        pytest.param("<p>x <u>a</u><code>b</code></p>", "a\\", Markdown(), "x a\\\\`b`", id="code-span"),
+        pytest.param("<p><em>x <u>a</u></em> y</p>", "a\\", Markdown(), "*x a\\\\* y", id="emphasis-close"),
+        pytest.param('<p><a href="/u">x <u>a</u></a> y</p>', "a\\", Markdown(), "[x a\\\\](/u) y", id="link-text"),
+        pytest.param(
+            "<p>x <u>a</u><br>y</p>",
+            "a\\",
+            Markdown(document=Markdown.Document(line_break="backslash")),
+            "x a\\\\\\\ny",
+            id="hard-break",
+        ),
+        pytest.param(
+            "<p>x <u>a</u> yy</p>", "a\\", Markdown(wrapping=Markdown.Wrapping(width=4)), "x a\\\\\nyy", id="wrap"
+        ),
+        pytest.param("<p>x <u>a</u><u>b</u></p>", "a\\", Markdown(), "x a\\\\*b*", id="next-result"),
+        pytest.param("<p>x <u>a</u></p>", "a\\", Markdown(), "x a\\\\", id="end-of-document"),
+        pytest.param(
+            "<table><tr><th>h</th></tr><tr><td>x <u>a</u></td></tr></table>",
+            "a\\",
+            Markdown(),
+            "| h |\n| --- |\n| x a\\\\ |",
+            id="table-cell",
+        ),
+        pytest.param("<p>x <u>a</u>&lt;i&gt;</p>", "a\\\\\\", Markdown(), "x a\\\\\\\\\\<i>", id="odd-run"),
+        pytest.param("<p>x <u>a</u>&lt;i&gt;</p>", "a\\\\", Markdown(), "x a\\\\\\<i>", id="even-run"),
+        pytest.param("<p>x <u>a</u>&lt;i&gt;</p>", "a\\b", Markdown(), "x a\\b\\<i>", id="inner-backslash"),
+        pytest.param("<p>x <u>a</u>&lt;i&gt;</p>", "\\", Markdown(), "x \\\\\\<i>", id="only-a-backslash"),
+        pytest.param("<p><u>a</u>&lt;i&gt;</p>", "<div>a\\", Markdown(), "<div>a\\\n\n\\<i>", id="html-block"),
+        pytest.param(
+            "<p>x <u>a</u>*b*</p>",
+            "a\\",
+            Markdown(escaping=Markdown.Escaping(mode="none")),
+            "x a\\\\\\*b\\*",
+            id="asterisks-escaped-without-other-escaping",
+        ),
+    ],
+)
+def test_converter_result_ending_in_a_backslash_escapes_nothing_after_it(
+    html: str, result: str, options: Markdown, expected: str
+) -> None:
+    results = {"a": result, "b": "*b*"}
+    markdown = parse(html).to_markdown(replace(options, converters={"u": lambda _element, text: results[text]}))
+    assert markdown == expected
 
 
 def test_reference_link_inside_converter_registers() -> None:

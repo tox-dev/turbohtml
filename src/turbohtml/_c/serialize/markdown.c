@@ -4668,7 +4668,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     Py_ssize_t spliced = ctx->out.len;
     int continued = ctx->line_has_content;
     md_emit_converted(ctx, node, result, blank, open, open_count);
-    if (PyUnicode_GET_LENGTH(result) > 0) {
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    if (len > 0) {
         const char *close = NULL;
         /* the result can finish a tag that an earlier result on its line began, so it is read without a `<` too */
         int isolated = md_html_block_open(ctx, spliced, continued, &close) || (raw_ended && has_tag);
@@ -4684,6 +4685,15 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             }
             ctx->html_head += before;
             ctx->html_mark += open_count;
+        }
+        /* a backslash that ends the result escapes whatever the writer puts next, the backslash of an escape or a
+           hard break included; a second one makes both a literal backslash, which is what the lone one shows */
+        Py_ssize_t slashes = 0;
+        while (slashes < len && PyUnicode_READ_CHAR(result, len - 1 - slashes) == '\\') {
+            slashes++;
+        }
+        if (slashes % 2 == 1 && !isolated) {
+            sbuf_putc(&ctx->out, '\\');
         }
         /* a converter that hands its content back leaves a table that ended it at the end of the output; text
            after it would run on along the table's last line, as one more row of a pipe table or inside the HTML
