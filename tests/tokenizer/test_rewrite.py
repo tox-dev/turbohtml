@@ -4146,6 +4146,14 @@ def test_edit_after_implied_body_preserves_template_textarea(prefix: str) -> Non
     assert rewrite(f"{prefix}<a></a>{template}", elements=[("a", _remove)]) == f"{prefix}{template}"
 
 
+@pytest.mark.parametrize("attr", ["color", "face", "size"])
+def test_self_closing_svg_font_edit_preserves_cdata_as_text(attr: str) -> None:
+    page = "<svg><desc><b></b><svg><font/><![CDATA[><script>x</script>]]>"
+    result = rewrite(page, elements=[("font", _set_attr(attr, "red"))])
+    assert f'<font {attr}="red"/>' in result
+    assert "&lt;script&gt;x&lt;/script&gt;" in result
+
+
 def test_replacing_nonbreaking_space_in_head_keeps_ignored_frameset_out() -> None:
     page = "<!doctype html><html><head><title>t</title>\n&nbsp;\n<frameset onload=f()></frameset>"
     assert rewrite(page, text=lambda text: text.set_text(text.text.replace("\xa0", " "))) == (
