@@ -1990,15 +1990,31 @@ static inline Py_UCS4 *sbuf_finish(sbuf *out, Py_ssize_t *out_len) {
 /* When serializing a whole parsed document, the output length tracks the input
    length closely, so reserve it up front. That turns the buffer's geometric
    doubling (about ten reallocs and ~2x the output in memmoves for a 235 kB page)
-   into a single allocation. A subtree serialize keeps the default growth, since
-   the input length would wildly over-reserve. */
+   into a single allocation. A subtree reserves the share of the input its nodes
+   take: a parse stamps seq in document order, so the seqs from the node to its
+   last descendant count its subtree, and reserving the whole input would wildly
+   over-reserve for a small one. */
 static inline void sbuf_presize_for_root(sbuf *out, th_tree *tree, th_node *node) {
-    if (node == th_tree_document(tree)) {
-        /* the end tags, quotes and escapes the serializer adds can run the output a little past the input; that
-           overshoot would double the buffer through one realloc whose copy depends on whether the heap happens to
-           leave room to grow in place, so the headroom keeps the common case to the one allocation */
-        sbuf_reserve(out, tree->length + tree->length / 16 + 64);
+    Py_ssize_t expected = tree->length;
+    if (expected == 0) {
+        return; /* a programmatic tree has no input to size by, and the first write allocates as much as the headroom */
     }
+    if (node != th_tree_document(tree)) {
+        th_node *last = node;
+        while (last->last_child != NULL) {
+            last = last->last_child;
+        }
+        /* an edit can move older nodes below a newer one; the unsigned span then exceeds every count, and is skipped */
+        uint32_t span = last->seq - node->seq;
+        if (span >= tree->node_seq) {
+            return;
+        }
+        expected = (Py_ssize_t)((double)tree->length * span / tree->node_seq);
+    }
+    /* the end tags, quotes and escapes the serializer adds can run the output a little past the input; that
+       overshoot would double the buffer through one realloc whose copy depends on whether the heap happens to
+       leave room to grow in place, so the headroom keeps the common case to the one allocation */
+    sbuf_reserve(out, expected + expected / 16 + 64);
 }
 
 /* The NAMED formatter writes most non-ASCII characters as a reference several times their length, so its output
