@@ -489,10 +489,6 @@ const void *th_tree_source_data(th_tree *tree, int *kind, int *has_nul) {
     return tree->data;
 }
 
-Py_ssize_t th_tree_source_length(const th_tree *tree) {
-    return tree->length;
-}
-
 /* A shallow element clone (same atom/name/attrs, no children) for the adoption
    agency and active-formatting-element reconstruction. */
 static th_node *node_clone(th_tree *tree, th_node *src, int with_attrs);

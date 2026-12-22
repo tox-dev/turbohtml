@@ -1559,8 +1559,8 @@ static int emit_pair(form_pairs *pairs, const th_node_attr *name, PyObject *valu
     return rc;
 }
 
-/* Append the submitted option(s) of a select as (name, value) pairs: every selected
-   non-disabled option for a multiple select, else the resolved single selection. */
+/* Charge the text an option without a value attribute submits against allowance. Returns 0, or -1 with ValueError
+   once the text exceeds it. */
 static int charge_option_text(th_node *option, Py_ssize_t *allowance) {
     const th_node_attr *value = find_node_attr(option, TH_ATTR_VALUE);
     if (value != NULL) {
@@ -1578,6 +1578,8 @@ static int charge_option_text(th_node *option, Py_ssize_t *allowance) {
     return 0;
 }
 
+/* Append the submitted option(s) of a select as (name, value) pairs: every selected
+   non-disabled option for a multiple select, else the resolved single selection. */
 static int collect_select(th_tree *tree, th_node *select, const th_node_attr *name, form_pairs *pairs,
                           Py_ssize_t *allowance) {
     optgroup_memo memo;
@@ -1727,23 +1729,14 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
 #endif
     int error = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
-    Py_ssize_t text_len = 0;
+    /* Options do not nest in a conforming form, so each text node is charged at most once there; only options nested
+       through other elements charge text again, and those may repeat it up to a fixed 1 MiB characters. The values
+       then never hold more text than the form itself plus that allowance, whatever the source or later edits. */
+    Py_ssize_t allowance = 1048576;
     for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
         if (child->type == TH_NODE_TEXT) {
-            if (child->text_len > PY_SSIZE_T_MAX - text_len) { /* GCOVR_EXCL_BR_LINE: size overflow */
-                text_len = PY_SSIZE_T_MAX;                     /* GCOVR_EXCL_LINE */
-            } else {
-                text_len += child->text_len;
-            }
+            allowance += child->text_len;
         }
-    }
-    Py_ssize_t source_len = th_tree_source_length(tree);
-    if (source_len > 0 && text_len > source_len) {
-        text_len = source_len;
-    }
-    Py_ssize_t allowance = PY_SSIZE_T_MAX;
-    if (text_len <= (PY_SSIZE_T_MAX - 1048576) / 16) { /* GCOVR_EXCL_BR_LINE: size overflow */
-        allowance = text_len * 16 + 1048576;
     }
     th_node *control = next_form_control(node, node);
     while (control != NULL) {

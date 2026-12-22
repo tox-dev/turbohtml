@@ -1,2 +1,0 @@
-Bound option text collected by form_data() on nested selects. It raises ValueError when repeated option text exceeds the
-input-based allowance.
