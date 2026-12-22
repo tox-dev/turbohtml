@@ -2137,25 +2137,11 @@ static int view_strip_collect(th_node *root, PyObject *filter, int unwrap, strip
     return status;
 }
 
-/* Edits the collected nodes with the tree's observed removals, the same calls node_unwrap and node_extract make. An
-   unwrap splices a match's children into its parent first; a strip_elements() match takes its tail text with it when
-   with_tail is set. Unwrapping only relinks, so a nested match is reparented to a surviving ancestor and its parent is
-   read here, when its turn comes. */
-static void view_strip_edit(th_tree *tree, const strip_targets *targets, int unwrap, int with_tail) {
+/* Removes the collected nodes with the tree's observed removals, the same calls node_extract makes; a strip_elements()
+   match takes its tail text with it when with_tail is set. */
+static void view_strip_edit(th_tree *tree, const strip_targets *targets, int with_tail) {
     for (Py_ssize_t at = 0; at < targets->count; at++) {
         th_node *node = targets->items[at];
-        if (unwrap) {
-            th_node *parent = node->parent;
-            while (node->first_child != NULL) {
-                th_node *child = th_unwrap_child(node);
-                th_node_remove_observed(tree, child);
-                if (child->type != TH_NODE_CONTENT) {
-                    th_node_insert_before_observed(tree, parent, child, node);
-                }
-            }
-            th_node_remove_observed(tree, node);
-            continue;
-        }
         if (with_tail) {
             th_node *tail = node->next_sibling;
             while (tail != NULL && tail->type == TH_NODE_TEXT) {
@@ -2179,7 +2165,15 @@ TH_NODE_API(static, int, view_strip_locked, (NodeObject * owner, PyObject *filte
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
     } else if (targets.count > 0) {
         handle_drop_index(owner->handle);
-        view_strip_edit(tree_of((PyObject *)owner), &targets, unwrap, with_tail);
+        th_tree *tree = tree_of((PyObject *)owner);
+        if (!unwrap) {
+            view_strip_edit(tree, &targets, with_tail);
+            /* GCOVR_EXCL_BR_START: allocation failure */
+        } else if (th_node_unwrap_all(tree, owner->node, targets.items, targets.count, 1) < 0) {
+            /* GCOVR_EXCL_BR_STOP */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
+            status = -1;      /* GCOVR_EXCL_LINE: allocation failure */
+        }
     }
     PyMem_Free(targets.items);
     return status;

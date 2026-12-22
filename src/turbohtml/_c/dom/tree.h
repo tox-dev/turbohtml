@@ -539,6 +539,13 @@ typedef struct th_node_iterator {
    -1 on allocation failure. */
 int th_tree_add_node_iterator(th_tree *tree, th_node_iterator *iterator);
 void th_tree_remove_node_iterator(th_tree *tree, th_node_iterator *iterator);
+
+/* Unwrap count elements, strict descendants of origin listed in document order, one after another: each one's children
+   (a template's contents in place of its content node) move before it, then it leaves the tree, queuing mutation
+   records when observed is set. Live iterators end where those single unwraps would leave them, worked out from one
+   pre-order pass over origin's subtree rather than by running the pre-removing steps for every move. Returns 0, or -1
+   on allocation failure before any edit. */
+int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py_ssize_t count, int observed);
 /* The DOM "ensure pre-insertion validity" hierarchy rules (steps 4-6, and the replace variant): may nodes (count of
    them, gathered into one fragment when there are several) go into parent before child (NULL appends), or in place of
    the sibling run [run_first, run_last] when run_first is not NULL? A doctype belongs only under a Document, which
