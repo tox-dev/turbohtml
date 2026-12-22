@@ -354,6 +354,15 @@ def test_clone_contents_copies_children_without_moving() -> None:
     assert _tags(div.children) == ["p", "p", "span"]
 
 
+def test_clone_contents_preserves_xml_attribute_values_across_trees() -> None:
+    source = _found(parse_xml(f'<feed><entry id="1" class="" title="{"A" * 200}">€</entry></feed>'), "feed")
+    boundary = Range(source)
+    boundary.select_node_contents(source)
+    page = _found(parse_xml("<page/>"), "page")
+    page.append(boundary.clone_contents())
+    assert page.serialize() == f'<page><entry id="1" class="" title="{"A" * 200}">€</entry></page>'
+
+
 def test_clone_contents_of_collapsed_range_is_empty() -> None:
     fragment = Range(Element("div"), 0).clone_contents()
     assert list(fragment.children) == []
@@ -1662,3 +1671,61 @@ def test_live_parent_boundaries_during_deep_removals_scale_linearly(work_steps: 
 
     work_steps.assert_linear(build, (500, 2000))
     assert build(4)() == 4
+
+
+def test_live_boundary_follows_reverse_insertions_in_linear_steps(work_steps: WorkSteps) -> None:
+    def insert(parent: Element, kids: list[Node]) -> int:
+        boundary = Range(parent, len(kids))
+        for child in reversed(kids):
+            child.insert_before(Element("b"))
+        return boundary.start_offset
+
+    def build(count: int) -> Callable[[], int]:
+        parent = _found(parse_xml(f"<r>{'<s/>' * count}</r>"), "r")
+        return partial(insert, parent, list(parent.children))
+
+    work_steps.assert_linear(build, (300, 1200))
+    assert build(10)() == 20
+
+
+def test_live_split_moves_range_ending_on_parent() -> None:
+    text = Text("ab")
+    parent = Element("p", children=[text])
+    span = Range(text, 0)
+    span.set_end(parent, 1)
+    Range(text, 1).insert_node(Element("br"))
+    assert (span.start_container, span.end_container, span.end_offset) == (text, parent, 3)
+
+
+def test_range_moves_child_after_external_edit() -> None:
+    parent = Element("p", children=[Element("i")])
+    boundary = Range(parent)
+    last = Element("b")
+    parent.append(last)
+    boundary.insert_node(last)
+    assert (parent[0], boundary.end_offset) == (last, 1)
+
+
+def _surround_each(body: Element) -> None:
+    for text in [child for child in body.children if isinstance(child, Text)]:
+        span = Range(text, 0)
+        span.set_end(text, 1)
+        span.surround_contents(Element("mark"))
+
+
+def _wrap_each_under_held_range(body: Element) -> None:
+    held = Range(body, 0)
+    held.set_end(body, len(body))
+    for text in [child for child in body.children if isinstance(child, Text)]:
+        text.wrap(Element("mark"))
+    assert (held.start_offset, held.end_offset) == (0, len(body))
+
+
+@pytest.mark.parametrize("wrap", [_surround_each, _wrap_each_under_held_range])
+def test_wrapping_every_text_of_one_parent_takes_linear_steps(
+    wrap: Callable[[Element], None], work_steps: WorkSteps
+) -> None:
+    def build(count: int) -> Callable[[], None]:
+        return partial(wrap, _found(parse("7<!>" * count), "body"))
+
+    work_steps.assert_linear(build, (300, 1200))

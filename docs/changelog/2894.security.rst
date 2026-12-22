@@ -1,0 +1,3 @@
+An XPath expression with many distinct ``preceding``, ``following`` or sibling steps no longer allocates gigabytes for
+its walk memo: the evaluation raises :exc:`ValueError` once the memo outgrows the larger of 64 MiB and 400 bytes per
+document node for each distinct step, counting at most ten steps. Repeated identical steps share one memo.

@@ -23,6 +23,7 @@
 #include "dom/ownership.h"
 #include "core/vec.h"
 #include "core/work_steps.h"
+#include "core/hash.h"
 #include "core/stack.h"
 
 #include "tokenizer/binding.h" /* Py_BEGIN_CRITICAL_SECTION shim for the GIL/pre-3.13 build */
@@ -794,6 +795,8 @@ typedef struct {
     const Py_UCS4 *name;
     Py_ssize_t len;
     th_node *node;
+    int is_id;
+    int qualified; /* Attribute declarations use the target namespace or no namespace. */
 } named_node;
 
 typedef struct {
@@ -945,8 +948,9 @@ typedef struct th_schema {
                                memo */
     Py_ssize_t choice_limit; /* leaves a choice built during validation may hold: 0 until a wide merge computes it, -1
                                 once a merge ran past it */
-    Py_ssize_t event_work;   /* merge steps and memoized derivatives of the event in progress, against the limit
-                                rng_event_spend() takes from the choice limit */
+    int64_t validation_work;
+    Py_ssize_t event_work; /* merge steps and memoized derivatives of the event in progress, against the limit
+                              rng_event_spend() takes from the choice limit */
     /* the schema tree's attribute scope; a compile and every validate() call bring their own, so a schema shared
        across threads stays read-only */
     attr_scope *tree_ns;
@@ -956,7 +960,8 @@ typedef struct th_schema {
     /* each schema element node's sqnames position, by its th_node seq; a parsed schema numbers its nodes uniquely */
     int32_t *sqname_by_seq;
     /* every pattern facet and RELAX NG pattern param in document order, and the distinct ones sorted by text for
-       regex_full_match to search */
+       compilation and lazy definitions to search */
+    struct facetset *pending_patterns;
     struct rpattern *regex_patterns, **regex_sorted;
     size_t regex_count, regex_cap, regex_distinct;
     size_t regex_states;            /* states in all compiled patterns, drawn from the one RX_MAX_STATES budget */
@@ -968,9 +973,8 @@ typedef struct th_schema {
     /* the buffer one validate() call copies a long number into to convert it; see dt_value_double */
     char *number_buffer;
     Py_ssize_t number_cap;
-    /* XSD position sets of one validate() call that no matcher holds, and the length they were made for */
-    struct posset_spare *posset_spares;
-    Py_ssize_t posset_size;
+    /* Position sets released by the matcher, grouped by the power of two they can hold. */
+    struct posset_spare *posset_spares[sizeof(size_t) * CHAR_BIT];
     /* the xs:any particle that consumed each child of the complex element a validate() call matches */
     th_node **wild_claims;
     size_t wild_claim_cap;
@@ -980,7 +984,10 @@ typedef struct th_schema {
        with many attributes builds */
     struct edecl *edecl_items;
     Py_ssize_t edecl_cap;
+    struct edecl *wild_items;
+    Py_ssize_t wild_cap;
     named_vec attr_names;
+    named_vec identities;
     struct xfacet_entry *facet_entries;
     size_t facet_count, facet_cap;
     /* every xs:all group's members indexed by name, sorted by the group's node pointer */
@@ -1192,8 +1199,14 @@ static int schema_build_qname_cache(th_schema *schema) {
 
 static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py_ssize_t len, th_node *node) {
     if (vec->len == vec->cap) {
-        Py_ssize_t cap = vec->cap ? vec->cap * 2 : TH_INITIAL_CAPACITY(8);
-        named_node *items = arena_alloc(&schema->mem, (size_t)cap * sizeof(named_node));
+        size_t cap, bytes;
+        const int fits = th_grow_cap((size_t)vec->len + 1, (size_t)vec->cap, TH_INITIAL_CAPACITY(8), sizeof(named_node),
+                                     &cap, &bytes);
+        if (!fits) {                   /* GCOVR_EXCL_BR_LINE: size overflow */
+            schema->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
+            return -1;                 /* GCOVR_EXCL_LINE */
+        }
+        named_node *items = arena_alloc(&schema->mem, bytes);
         if (items == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;       /* GCOVR_EXCL_LINE */
         }
@@ -1201,10 +1214,11 @@ static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py
             memcpy(items, vec->items, (size_t)vec->len * sizeof(named_node));
         }
         vec->items = items;
-        vec->cap = cap;
+        vec->cap = (Py_ssize_t)cap;
     }
     vec->items[vec->len].name = name;
     vec->items[vec->len].len = len;
+    vec->items[vec->len].qualified = 0;
     vec->items[vec->len].node = node;
     vec->len++;
     return 0;
@@ -1254,9 +1268,16 @@ static int named_index(th_schema *schema, named_vec *vec) {
         named_node *item = &vec->items[index];
         size_t slot = (size_t)named_hash(item->name, item->len) & (cap - 1);
         while (slots[slot] != NULL) {
+            TH_WORK_STEP();
+            if (slots[slot]->qualified == item->qualified &&
+                u_eq_u(slots[slot]->name, slots[slot]->len, item->name, item->len)) {
+                break;
+            }
             slot = (slot + 1) & (cap - 1);
         }
-        slots[slot] = item;
+        if (slots[slot] == NULL) {
+            slots[slot] = item;
+        }
     }
     vec->slots = slots;
     vec->slot_cap = cap;
@@ -1685,13 +1706,16 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     local.mem = (arena){0};
     local.ns = (nsscope){0};
     local.regex_scratch = NULL;
+    local.validation_work = 0;
     local.ws_buffer = NULL;
     local.ws_cap = 0;
     local.number_buffer = NULL;
     local.number_cap = 0;
-    local.posset_spares = NULL;
+    memset(local.posset_spares, 0, sizeof(local.posset_spares));
     local.edecl_items = NULL;
     local.edecl_cap = 0;
+    local.wild_items = NULL;
+    local.wild_cap = 0;
     local.attr_names = (named_vec){0};
     attr_scope tree_ns = {.tree = local.tree, .mem = &local.mem};
     local.tree_ns = &tree_ns;

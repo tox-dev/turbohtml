@@ -308,9 +308,17 @@ static RNG_NOINLINE Py_ssize_t rng_choice_limit(th_schema *schema) {
    residual holds many nodes that each stay under the choice limit, or merges a wide choice once per place. The nested
    optional places that stay under the choice limit spend up to five units per alternative. */
 #define RNG_EVENT_WORK_PER_LEAF 8
+#define RNG_EVENT_FLOOR ((int64_t)RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF)
+#define RNG_VALIDATION_RESERVE 2
+
+static RNG_FORCEINLINE void rng_begin_work(th_schema *schema) {
+    schema->event_work = 0;
+    schema->validation_work -= RNG_EVENT_FLOOR;
+}
 
 static RNG_NOINLINE int rng_event_over(th_schema *schema) {
-    if (schema->event_work <= rng_choice_limit(schema) * RNG_EVENT_WORK_PER_LEAF) {
+    int64_t limit = (int64_t)rng_choice_limit(schema) * RNG_EVENT_WORK_PER_LEAF;
+    if (schema->event_work <= limit && schema->validation_work <= limit * RNG_VALIDATION_RESERVE) {
         return 0;
     }
     schema->choice_limit = -1;
@@ -321,7 +329,10 @@ static RNG_NOINLINE int rng_event_over(th_schema *schema) {
    like a merge past it. Under the floor the limit cannot be reached, so the common event never computes it. */
 static RNG_FORCEINLINE int rng_event_spend(th_schema *schema, Py_ssize_t units) {
     schema->event_work += units;
-    return schema->event_work > (Py_ssize_t)RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF && rng_event_over(schema);
+    schema->validation_work += units;
+    return (schema->event_work > RNG_EVENT_FLOOR ||
+            schema->validation_work > RNG_EVENT_FLOOR * RNG_VALIDATION_RESERVE) &&
+           rng_event_over(schema);
 }
 
 typedef struct memo_key {
@@ -369,7 +380,7 @@ static void memo_begin_event(th_schema *schema, pattern *root) {
         rng_routing_event(schema, root);
     }
     schema->memo_budget = schema->memo_free;
-    schema->event_work = 0;
+    rng_begin_work(schema);
 }
 
 /* Every derivative call takes one step off the budget, so only the first call past the free steps sees -1. The memo
@@ -1338,7 +1349,7 @@ static th_node *rng_build_next(th_schema *schema, rng_build_frame *frame) {
             Py_ssize_t vlen = 0;
             const Py_UCS4 *value = element_text_raw(schema->tree, child, &vlen);
             if (pname != NULL) {
-                facet_add(&schema->mem, frame->made->facets, pname->value, pname->value_len, value, vlen);
+                facet_add(schema, frame->made->facets, pname->value, pname->value_len, value, vlen);
             }
         } else if (is_schema_el(schema, child, RNG_NS, "except")) {
             frame->next = child->next_sibling;
@@ -1500,10 +1511,14 @@ static int rng_combines_by_interleave(th_schema *schema, th_node *component) {
 
 #define RNG_JOIN_TYPES ((1u << P_CHOICE) | (1u << P_GROUP) | (1u << P_INTERLEAVE))
 
+static RNG_FORCEINLINE const rng_route *rng_join_route(const pattern *p) {
+    return ((RNG_JOIN_TYPES >> p->type) & 1) ? p->route : NULL;
+}
+
 /* Whether a step takes the group, choice or interleave `p` through its route: only once rng_routing_event started
    routing, so a validation whose events stay small pays one test of a NULL pointer per join. */
 static RNG_FORCEINLINE int rng_routed(const th_schema *schema, const pattern *p) {
-    return schema->routing != NULL && p->route != NULL;
+    return schema->routing != NULL && rng_join_route(p) != NULL;
 }
 
 /* The mark rng_covers leaves on a derived group or interleave that a join of its route over the same operands does
@@ -1520,15 +1535,15 @@ static RNG_FORCEINLINE int route_side_refused(const pattern *p, const rng_route 
    operand ranges of `src` when it has them: a derivative of a side matches nothing the side could not. A join that
    absorbed a side, or a shared node already routed, stays as it is. */
 static RNG_FORCEINLINE pattern *route_inherit(pattern *node, const pattern *src, const pattern *p1, const pattern *p2) {
-    if (src->route != NULL && node->p1 == p1 && node->p2 == p2 && node->route == NULL) {
-        node->route = src->route;
+    const rng_route *route = rng_join_route(src);
+    if (route != NULL && node->p1 == p1 && node->p2 == p2 && rng_join_route(node) == NULL) {
+        node->route = route;
         node->lo = src->lo;
         node->mid = src->mid;
         node->hi = src->hi;
-        node->derived =
-            node->type != P_CHOICE && (route_side_refused(p1, src->route) || route_side_refused(p2, src->route))
-                ? 1 | RNG_REFUSED
-                : 1;
+        node->derived = node->type != P_CHOICE && (route_side_refused(p1, route) || route_side_refused(p2, route))
+                            ? 1 | RNG_REFUSED
+                            : 1;
     }
     return node;
 }
@@ -1627,14 +1642,16 @@ static int rng_covers_sides(th_schema *schema, pattern *x, pattern *y, int *budg
 /* rng_covers for a group, choice or interleave `y`. A routed `x` says by its operand range, or by the position of its
    route among the operands of `y`, which side of `y` it stands for, so the check descends one side. */
 static int rng_covers_join(th_schema *schema, pattern *x, pattern *y, int *budget) {
-    if (x->route != NULL && x->route == y->route) {
+    const rng_route *x_route = rng_join_route(x);
+    const rng_route *y_route = rng_join_route(y);
+    if (x_route != NULL && x_route == y_route) {
         if (x->hi <= y->mid || x->lo >= y->mid) {
             return rng_covers_side(schema, x, y, x->lo, budget);
         }
         return rng_covers_sides(schema, x, y, budget);
     }
-    if (x->route != NULL && y->route != NULL) {
-        int index = route_locate(schema, y->route, x->route);
+    if (x_route != NULL && y_route != NULL) {
+        int index = route_locate(schema, y_route, x_route);
         if (index >= 0) {
             return rng_covers_side(schema, x, y, index, budget);
         }
@@ -1867,6 +1884,9 @@ static int rng_datatype_ok(th_schema *schema, int datatype_id, facetset *facets,
         return 0;
     }
     const Py_ssize_t units = dt_is_list(datatype_id) ? dt_list_count(norm, norm_len) : norm_len;
+    if (facet_size_errors(facets, norm, norm_len, units)) {
+        return 0;
+    }
     if (facets->has_min_length && units < facets->limits->min_length) {
         return 0;
     }
@@ -1910,7 +1930,7 @@ static int rng_datatype_ok(th_schema *schema, int datatype_id, facetset *facets,
         }
     }
     for (Py_ssize_t index = 0; index < facets->pattern_count; index++) {
-        if (!regex_full_match(schema, facets->patterns[index].ptr, facets->patterns[index].len, norm, norm_len)) {
+        if (!regex_full_match(schema, facets->patterns[index].compiled, norm, norm_len)) {
             return 0;
         }
     }
@@ -2018,7 +2038,7 @@ static RNG_NOINLINE pattern *rng_list_deriv(th_schema *schema, pattern *p, const
         if (index > start) {
             memo_reset(schema->memo);
             schema->memo_budget = steps;
-            schema->event_work = 0;
+            rng_begin_work(schema);
             derived = rng_text_deriv(schema, derived, value + start, index - start);
             spent += steps - schema->memo_budget;
             work += schema->event_work;
@@ -2288,7 +2308,7 @@ static RNG_NOINLINE pattern *rng_start_tag_close_walk(th_schema *schema, pattern
    its ranges otherwise. A closed content model is the pattern its element's events derive, so a copy that no route
    holds would leave each of them a walk of the whole model. */
 static RNG_FORCEINLINE int rng_close_kept(const pattern *p, const pattern *left, const pattern *right) {
-    return p->route != NULL && left == p->p1 && right == p->p2;
+    return rng_join_route(p) != NULL && left == p->p1 && right == p->p2;
 }
 
 /* A routed choice keeps its sides in order, as a container's choice does, so the closed one can keep its ranges. */
@@ -4001,9 +4021,9 @@ static RNG_FORCEINLINE int nodevec_push(nodevec *vec, th_node *node) {
 #define RNG_INTERLEAVE_WORK_LIMIT (1 << 25)
 #define RNG_INTERLEAVE_NODE_LIMIT (1 << 21)
 
-static int nc_overlap(const nameclass *left, const nameclass *right, Py_ssize_t *work);
+static int nc_overlap(th_schema *schema, const nameclass *left, const nameclass *right);
 static int nc_name_eq(const nameclass *left, const nameclass *right);
-static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *work);
+static int nc_holds(th_schema *schema, const nameclass *nc, const nameclass *probe);
 static nameclass *rng_pattern_nameclass(th_schema *schema, th_node *node, int is_attr);
 static int rng_names_node(th_schema *schema, th_node *node, nameset *out);
 static int rng_names_define(th_schema *schema, def_entry *entry, nameset *out);
@@ -4336,12 +4356,7 @@ static int ns_wild_holds_visit(th_schema *schema, const nsnode *node, void *cont
     if (rng_spend(schema, nc_size(node->name) + nc_size(probe->nc)) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int holds = nc_holds(node->name, probe->nc, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return holds;
+    return nc_holds(schema, node->name, probe->nc);
 }
 
 static int ns_exact_holds_visit(th_schema *schema, const nsnode *node, void *context) {
@@ -4349,12 +4364,7 @@ static int ns_exact_holds_visit(th_schema *schema, const nsnode *node, void *con
     if (rng_spend(schema, nc_size(probe->nc) + nc_size(node->name)) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int holds = nc_holds(probe->nc, node->name, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return holds;
+    return nc_holds(schema, probe->nc, node->name);
 }
 
 static int ns_wild_pair_visit(th_schema *schema, const nsnode *node, void *context) {
@@ -4363,12 +4373,7 @@ static int ns_wild_pair_visit(th_schema *schema, const nsnode *node, void *conte
     if (rng_spend(schema, size * size / 2) < 0) {
         return -1;
     }
-    Py_ssize_t work = 0;
-    int overlap = nc_overlap(probe->nc, node->name, &work);
-    if (rng_spend(schema, work) < 0) { /* GCOVR_EXCL_BR_LINE: budget in a name compare; reachable, hard to pin */
-        return -1;                     /* GCOVR_EXCL_LINE */
-    }
-    return overlap;
+    return nc_overlap(schema, probe->nc, node->name);
 }
 
 /* An exact name of the smaller side against the larger side: the same name, or a wildcard that holds it. */
@@ -5375,7 +5380,7 @@ static int nc_name_eq(const nameclass *left, const nameclass *right) {
 /* Whether `nc` holds the name leaf `probe` stands for: its own name for a <name>, a name nothing mentions in its
    namespace for an <nsName>, and a name in a namespace nothing mentions for an <anyName>. Loops down the left spine,
    which is as long as a <choice> has names. */
-static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *work) {
+static int nc_holds(th_schema *schema, const nameclass *nc, const nameclass *probe) {
     TH_WORK_STEP();
     for (;; nc = nc->a) {
         switch (nc->type) {
@@ -5385,46 +5390,46 @@ static int nc_holds(const nameclass *nc, const nameclass *probe, Py_ssize_t *wor
             if (probe->type != NC_NAME || nc->hash != probe->hash) {
                 return 0;
             }
-            *work += probe->local_len + probe->uri_len;
+            if (rng_spend(schema, probe->local_len + probe->uri_len) < 0) { /* GCOVR_EXCL_BR_LINE: exact name budget */
+                return -1;                                                  /* GCOVR_EXCL_LINE */
+            }
             return nc_name_eq(nc, probe);
         case NC_NS:
             if (probe->type == NC_ANY) {
                 return 0;
             }
-            if (nc->uri_len == probe->uri_len) {
-                *work += nc->uri_len;
+            if (nc->uri_len == probe->uri_len && rng_spend(schema, nc->uri_len) < 0) {
+                return -1;
             }
             return u_eq_u(nc->uri, nc->uri_len, probe->uri, probe->uri_len);
-        case NC_CHOICE:
-            if (nc_holds(nc->b, probe, work)) {
-                return 1;
+        default: { /* NC_CHOICE or NC_EXCEPT */
+            int holds = nc_holds(schema, nc->b, probe);
+            if (holds != 0) {
+                return holds < 0 ? -1 : nc->type == NC_CHOICE;
             }
             break;
-        default: /* NC_EXCEPT */
-            if (nc_holds(nc->b, probe, work)) {
-                return 0;
-            }
-            break;
+        }
         }
     }
 }
 
 /* Whether both classes hold the name some leaf under `part` stands for. */
-static int nc_overlap_at(const nameclass *part, const nameclass *left, const nameclass *right, Py_ssize_t *work) {
+static int nc_overlap_at(th_schema *schema, const nameclass *part, const nameclass *left, const nameclass *right) {
     for (; part->type == NC_CHOICE || part->type == NC_EXCEPT; part = part->a) {
-        if (nc_overlap_at(part->b, left, right, work)) {
-            return 1;
+        int overlap = nc_overlap_at(schema, part->b, left, right);
+        if (overlap != 0) {
+            return overlap;
         }
     }
-    return nc_holds(left, part, work) && nc_holds(right, part, work);
+    int holds = nc_holds(schema, left, part);
+    return holds > 0 ? nc_holds(schema, right, part) : holds;
 }
 
-/* Whether some name belongs to both classes. Membership only changes at a name or namespace that one of them mentions,
-   so testing one representative per leaf decides it, as jing's OverlapDetector does. The comparisons read names, and
-   their length is added to `work`. */
-static int nc_overlap(const nameclass *left, const nameclass *right, Py_ssize_t *work) {
+/* Membership only changes at a name or namespace that one of the classes mentions. */
+static int nc_overlap(th_schema *schema, const nameclass *left, const nameclass *right) {
     TH_WORK_STEP();
-    return nc_overlap_at(left, left, right, work) | nc_overlap_at(right, left, right, work);
+    int overlap = nc_overlap_at(schema, left, left, right);
+    return overlap != 0 ? overlap : nc_overlap_at(schema, right, left, right);
 }
 
 static void rng_validate_root(valctx *ctx, th_node *root) {
