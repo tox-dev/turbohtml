@@ -893,6 +893,34 @@ def test_find_root_document_order(count: int, order: Callable[[list[Element]], l
     assert [node.attrs["id"] for node in Query(nodes).find(selector)] == [str(index) for index in range(count)]
 
 
+@pytest.mark.parametrize("selector", ["p:nth-of-type(2) a", "p:nth-of-type(2) :scope > a"])
+def test_find_many_roots_reuses_sibling_positions(selector: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], Query]:
+        return partial(Query(parse(f"{'<p>' * size}<object>{'<li><a></a>' * size}"))("li").find, selector)
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_find_scoped_positions_across_roots() -> None:
+    roots = Query(parse("<p><a>1</a><p><a>2</a><p><a>3</a>"))("p")
+    assert [node.text for node in roots.find(":scope:nth-of-type(2) > a")] == ["2"]
+    assert [node.text for node in roots.find(":scope:has(a):nth-of-type(2) > a")] == ["2"]
+
+
+def test_find_releases_has_results_between_roots() -> None:
+    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
+    section = f"<section>{'<div>' * 100}{'</div>' * 100}</section>"
+    roots = Query(parse(f"{section * 100}<section><div><a>link</a></div></section>"))("section")
+    tracing.start()
+    try:
+        found = roots.find("div:has(a)")
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert [node.text for node in found] == ["link"]
+    assert peak < 200_000
+
+
 def test_find_duplicate_roots_preserve_document_order() -> None:
     nodes: Final[list[Element]] = parse(
         f"""<main>{"".join(f'<div><i id="{index}"></i></div>' for index in range(32))}</main>"""
