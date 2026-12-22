@@ -4147,6 +4147,12 @@ def test_replacing_nonbreaking_space_in_head_keeps_ignored_frameset_out() -> Non
     )
 
 
+@pytest.mark.parametrize("count", [65535, 65536])
+def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
+    source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
+    assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
+
+
 @pytest.mark.parametrize(
     "tail",
     [
