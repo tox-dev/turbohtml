@@ -718,8 +718,9 @@ def test_unicode_space_with_escaping_disabled(html: str, expected: str) -> None:
     ("html", "expected"),
     [
         pytest.param("<p>x&nbsp;</p>", "x", id="trailing"),
-        pytest.param("<p>&nbsp;x</p>", " x", id="leading"),
+        pytest.param("<p>&nbsp;x</p>", "x", id="leading"),
         pytest.param("<p>x&nbsp;y</p>", "x y", id="middle"),
+        pytest.param("<p>a<br>&nbsp;# b</p>", "a  \n\\# b", id="heading-after-break"),
     ],
 )
 def test_unicode_space_with_transliteration(html: str, expected: str) -> None:
@@ -4821,6 +4822,11 @@ def test_transliterate_leaves_code_verbatim() -> None:
     assert (
         _mode_markdown("<p><code>café</code></p>", Markdown(document=Markdown.Document(transliterate=True))) == "`café`"
     )
+
+
+def test_wrap_before_transliterated_space() -> None:
+    options = Markdown(wrapping=Markdown.Wrapping(width=5), document=Markdown.Document(transliterate=True))
+    assert parse("<p>a abc&nbsp;d</p>").to_markdown(options) == "a abc\nd"
 
 
 def test_wrap_and_transliterate_compose() -> None:
