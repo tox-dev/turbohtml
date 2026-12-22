@@ -365,18 +365,19 @@ typedef struct {
     int g_bold;                 /* google_doc: a CSS font-weight bold is in force from an ancestor */
     int g_italic;               /* google_doc: a CSS font-style italic is in force from an ancestor */
     int converting;             /* rendering a converted element's children, which its converter extends */
-    int failed;                 /* a reference buffer allocation failed */
-    int escape_prose;           /* escape what a reader would parse in prose; off under Escaping(mode="none") */
-    int amp_open;               /* the last text node ended in an `&` and name, which the next can finish */
-    int deep_block_span;        /* nested inline tags crossed a block boundary */
-    int raw_emphasis;           /* HTML tags keep nested delimiters and breaks from changing on reparse */
-    th_node *br_from;           /* the node md_br_trailing last answered for... */
-    th_node *br_link;           /* ...the link it was in... */
-    int br_trailing;            /* ...and the answer, which a scan from there has for every node it steps over */
-    uint8_t escape_mask;        /* the MD_ASCII classes the options escape */
-    uint8_t run_stop;           /* the MD_ASCII classes that end a bulk-copied run */
-    Py_ssize_t break_start;     /* where the last hard break was written in out... */
-    Py_ssize_t break_end;       /* ...and where it ended, -1 when there is none */
+    int code_open;          /* a converter's result left a backtick run that the rest of the paragraph could close */
+    int failed;             /* a reference buffer allocation failed */
+    int escape_prose;       /* escape what a reader would parse in prose; off under Escaping(mode="none") */
+    int amp_open;           /* the last text node ended in an `&` and name, which the next can finish */
+    int deep_block_span;    /* nested inline tags crossed a block boundary */
+    int raw_emphasis;       /* HTML tags keep nested delimiters and breaks from changing on reparse */
+    th_node *br_from;       /* the node md_br_trailing last answered for... */
+    th_node *br_link;       /* ...the link it was in... */
+    int br_trailing;        /* ...and the answer, which a scan from there has for every node it steps over */
+    uint8_t escape_mask;    /* the MD_ASCII classes the options escape */
+    uint8_t run_stop;       /* the MD_ASCII classes that end a bulk-copied run */
+    Py_ssize_t break_start; /* where the last hard break was written in out... */
+    Py_ssize_t break_end;   /* ...and where it ended, -1 when there is none */
 } md_ctx;
 
 static int md_is_emphasis_node(const th_node *node) {
@@ -660,10 +661,12 @@ static int md_after_table(md_ctx *ctx) {
    collapsing the margin with the previous block (a blank line when either side
    is loose). loose marks whether this block wants blank lines around it. */
 static void md_suspend_markers(md_ctx *ctx, Py_ssize_t base);
+static void md_close_open_syntax(md_ctx *ctx);
 
 static void md_start_line(md_ctx *ctx, int loose) {
     md_suspend_markers(ctx, ctx->marker_base);
     ctx->block_ended = 0;
+    md_close_open_syntax(ctx);
     if (!ctx->started) {
         ctx->started = 1;
         md_write_prefix(ctx);
@@ -1000,6 +1003,7 @@ enum {
     MD_CH_ALL = 8,        /* escaped only by the "all" mode */
     MD_CH_CONTEXT = 16,   /* escaped by what follows it (md_escape_by_context) */
     MD_CH_SPACE = 32,     /* part of a whitespace run */
+    MD_CH_PAREN = 64,     /* escaped while a converter's result leaves a link destination open */
 };
 
 static const uint8_t MD_ASCII[128] = {
@@ -1024,6 +1028,7 @@ static const uint8_t MD_ASCII[128] = {
     ['='] = MD_CH_ALL,
     ['|'] = MD_CH_ALL,
     ['!'] = MD_CH_ALL,
+    [')'] = MD_CH_PAREN,
 };
 
 /* Whether the `&` at text[index] opens something CommonMark decodes as a character
@@ -1095,6 +1100,26 @@ static const char *md_translit(Py_UCS4 ch) {
     return NULL;
 }
 
+/* A code span or link destination a converter's result left open ends with its paragraph. */
+static void md_close_open_syntax(md_ctx *ctx) {
+    ctx->code_open = 0;
+    ctx->escape_mask &= (uint8_t)~MD_CH_PAREN;
+    ctx->run_stop &= (uint8_t)~MD_CH_PAREN;
+}
+
+/* Whether the output ends with a `]` no backslash escapes. */
+static int md_after_bracket(const md_ctx *ctx) {
+    Py_ssize_t at = ctx->out.len;
+    if (at == 0 || ctx->out.data[at - 1] != ']') {
+        return 0;
+    }
+    Py_ssize_t slashes = 0;
+    while (at - 2 - slashes >= 0 && ctx->out.data[at - 2 - slashes] == '\\') {
+        slashes++;
+    }
+    return slashes % 2 == 0;
+}
+
 /* Write one code point of running text. escape says the caller found it escapes
    wherever it sits: an escaped character under the options, or a `<` or `&` that
    what follows turns into markup. A transliterated "<-" passes that on to its `<`.
@@ -1114,7 +1139,14 @@ static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
     int line_start_marker = !ctx->line_has_content &&
                             (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=' || ch == '|' || ch == ':') &&
                             ctx->escape_prose;
-    if (escape || line_start_marker || (ctx->in_cell && ch == '|')) {
+    if ((escape || line_start_marker) && ch == '`' && ctx->code_open) {
+        md_puts8(&ctx->out, "&#96;"); /* a backslash does not escape inside a code span, so `\`` would close it */
+        ctx->line_has_content = 1;
+        return;
+    }
+    /* after a `]` a converter left, `(` would open an inline link's destination and `:` a link reference definition */
+    if (escape || line_start_marker || (ctx->in_cell && ch == '|') ||
+        ((ch == '(' || ch == ':') && ctx->escape_prose && md_after_bracket(ctx))) {
         sbuf_putc(&ctx->out, '\\');
     }
     sbuf_putc(&ctx->out, ch);
@@ -1356,8 +1388,12 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
             if (index == len || text[index] >= 0x80 || !(MD_ASCII[text[index]] & ctx->escape_mask)) {
                 break;
             }
-            sbuf_putc(&ctx->out, '\\');
-            sbuf_putc(&ctx->out, text[index]);
+            if (text[index] == '`' && ctx->code_open) {
+                md_puts8(&ctx->out, "&#96;");
+            } else {
+                sbuf_putc(&ctx->out, '\\');
+                sbuf_putc(&ctx->out, text[index]);
+            }
             index++;
         }
     }
@@ -4080,6 +4116,26 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, const
 /* Hand the rendered children to the converter and splice in what it returns. The
    walk never begins a block with whitespace, so only a trailing hard break and
    whitespace are trimmed off the children's Markdown. */
+/* What the writer puts after a converter's result could finish Markdown the result leaves open: a backtick run
+   closes on an escaped backtick, since a backslash is literal in a code span; a `)` ends a link destination after
+   `](`; a name or number after an `&` completes a character reference. Which of them are open is not worked out:
+   the writer spells the closer another way that renders the same, for the rest of the paragraph. */
+static void md_note_open_syntax(md_ctx *ctx, PyObject *result) {
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    if (PyUnicode_FindChar(result, '`', 0, len, 1) >= 0) {
+        ctx->code_open = 1;
+    }
+    for (Py_ssize_t at = PyUnicode_FindChar(result, ']', 0, len, 1); at >= 0 && at + 1 < len;
+         at = PyUnicode_FindChar(result, ']', at + 1, len, 1)) {
+        if (PyUnicode_READ_CHAR(result, at + 1) == '(') {
+            ctx->escape_mask |= MD_CH_PAREN;
+            ctx->run_stop |= MD_CH_PAREN;
+            break;
+        }
+    }
+    ctx->amp_open = 1;
+}
+
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -4202,6 +4258,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
                 ctx->line_has_content = 1;
             }
             ctx->interrupt_blank = 1;
+        } else if (ctx->escape_prose) {
+            md_note_open_syntax(ctx, result);
         }
         if (list_marker != 0) {
             ctx->list_end_marker = list_marker;
