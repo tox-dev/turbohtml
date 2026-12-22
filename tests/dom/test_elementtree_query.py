@@ -119,11 +119,23 @@ def test_element_tree_standalone_xpath_remembers_document(standalone_tree: Eleme
     child = standalone_tree[1]
 
     @document_context
-    def detach() -> tuple[ElementView, ElementView | None]:
+    def detach() -> tuple[ElementView | None, ElementView | None]:
         standalone_tree.remove(child)
         return child.getroottree().getroot(), child.find("//h1")
 
     assert detach() == (standalone_tree, standalone_tree[0])
+
+
+@document_context
+def test_element_tree_iter_after_dropping_root() -> None:
+    root = Element("a")
+    root.drop_tree()
+    tree = root.getroottree()
+    assert tree.getroot() is None
+    assert list(tree.iter()) == []
+    assert list(tree.iter("a")) == []
+    with pytest.raises(TypeError, match="tags must be strings"):
+        tree.iter(cast("str", [42]))
 
 
 @pytest.mark.parametrize("markup", [pytest.param("<b></b>", id="element"), pytest.param("", id="text-only")])

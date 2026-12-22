@@ -211,6 +211,10 @@ static int fill_row(th_tree *tree, table_grid *grid, Py_ssize_t row_index, th_no
                 return -1;
             }
             for (Py_ssize_t col_offset = 0; col_offset < colspan; col_offset++) {
+                /* Width accounts for each slot once. An overlapping span pays again for the overwrite. */
+                if (target->cells[column + col_offset] != NULL && spend_slots(spare, 1) < 0) {
+                    return -1;
+                }
                 target->cells[column + col_offset] = text;
             }
         }
@@ -438,6 +442,12 @@ static PyObject *grid_to_records(const table_grid *grid) {
         PyErr_NoMemory();  /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    PyObject *seen = PyDict_New();
+    if (seen == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        PyMem_Free(headers); /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(result);   /* GCOVR_EXCL_LINE: allocation-failure path */
+        return NULL;         /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
     int failed = 0;
     for (Py_ssize_t col = 0; col < width; col++) {
         headers[col] = cell_to_str(&grid->rows[0], col);
@@ -445,7 +455,16 @@ static PyObject *grid_to_records(const table_grid *grid) {
             failed = 1;             /* GCOVR_EXCL_LINE: allocation-failure path */
             break;                  /* GCOVR_EXCL_LINE: allocation-failure path */
         }
+        PyObject *canonical = PyDict_SetDefault(seen, headers[col], headers[col]);
+        if (canonical == NULL) { /* GCOVR_EXCL_BR_LINE: dict insertion fails only on allocation */
+            failed = 1;          /* GCOVR_EXCL_LINE: allocation-failure path */
+            break;               /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        Py_INCREF(canonical);
+        Py_DECREF(headers[col]);
+        headers[col] = canonical;
     }
+    Py_XDECREF(seen);
     if (!failed) { /* GCOVR_EXCL_BR_LINE: failed is set only on an allocation failure building the header */
         for (Py_ssize_t row = 1; row < grid->row_count; row++) {
             PyObject *record = PyDict_New();
