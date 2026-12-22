@@ -3824,6 +3824,20 @@ def test_rewrite_follows_the_tree_builder_through_a_long_document(prefix: str) -
     assert _misread(prefix + mixed * 3000) == []
 
 
+_ADOPTION_HOLES: Final[str] = f"{'<div>' * 70}<b><i><s><u><a>{'<x><ul>' * 10}{'<z>' * 20}</a></u>"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(f"{_ADOPTION_HOLES}<svg><p>w", id="paired"),
+        pytest.param(f"<svg><foreignObject>{_ADOPTION_HOLES}{'<p>x</p>' * 40_000}", id="compacted"),
+    ],
+)
+def test_rewrite_follows_the_tree_builder_past_elements_the_adoption_agency_moved(source: str) -> None:
+    assert rewrite(source) == source
+
+
 @pytest.mark.parametrize(
     "prefix",
     [
@@ -4117,9 +4131,10 @@ def test_stray_end_tags_under_open_elements_scan_in_linear_time(work_steps: Work
     )
 
 
-def test_stray_end_tags_under_open_foreign_elements_scan_in_linear_time(work_steps: WorkSteps) -> None:
+@pytest.mark.parametrize("tag", [pytest.param("svg", id="svg"), pytest.param("math", id="math")])
+def test_stray_end_tags_under_open_foreign_elements_scan_in_linear_time(work_steps: WorkSteps, tag: str) -> None:
     work_steps.assert_linear(
-        lambda count: partial(rewrite, f"<svg>{'<x-open>' * count}{'</x-stray>' * count}", elements=[("p", _mark)]),
+        lambda count: partial(rewrite, f"<{tag}>{'<x-open>' * count}{'</x-stray>' * count}", elements=[("p", _mark)]),
         (500, 4000),
     )
 
@@ -4184,3 +4199,20 @@ def test_custom_names_opened_after_the_counts_are_built_grow_the_table() -> None
 def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     source = f"<b>{'</q>' * 100}</b></x-after>"
     assert rewrite(source, elements=[("p", _mark)]) == source
+
+
+@pytest.mark.parametrize("count", [65535, 65536])
+def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
+    source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
+    assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<math><mi><span><b>x</span></b> <mglyph></mglyph></mi></math>", id="formatting"),
+        pytest.param("<form><svg><desc></form></desc></svg><form>", id="form"),
+    ],
+)
+def test_foreign_end_tag_can_change_parser_without_popping_elements(tail: str) -> None:
+    assert rewrite(f"<script>x</script>{tail}", elements=[("script", _remove)]) == tail
