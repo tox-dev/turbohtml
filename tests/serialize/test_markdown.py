@@ -3652,6 +3652,19 @@ def test_converter_edge_skips_empty_text_nodes() -> None:
     assert document.to_markdown(Markdown(converters={"u": wrap("_")})) == "x _t_ y"
 
 
+@pytest.mark.parametrize("tag", [pytest.param("ul", id="bullet"), pytest.param("ol", id="ordered")])
+def test_converted_list_after_same_kind(tag: str) -> None:
+    page = parse(f"<{tag}><li>a</li></{tag}><blockquote><{tag}><li>b</li></{tag}></blockquote>")
+    markdown = page.to_markdown(Markdown(converters={"blockquote": _keep_content}))
+    assert [item.text.strip() for item in parse(_render(markdown)).select(tag)] == ["a", "b"]
+
+
+def test_code_follows_converted_list() -> None:
+    page = parse("<blockquote><ul><li>item</li></ul></blockquote><pre>&lt;b&gt;</pre>")
+    options = Markdown(code=Markdown.Code(block_style="indented"), converters={"blockquote": lambda _e, text: text})
+    assert page.to_markdown(options) == "- item\n\n```\n<b>\n```"
+
+
 def test_converter_on_inline_root_owes_no_leading_space() -> None:
     span = parse("<p><span> hi </span></p>").find("span")
     assert span is not None
