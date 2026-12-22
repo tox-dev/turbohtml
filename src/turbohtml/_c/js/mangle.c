@@ -1446,7 +1446,15 @@ static Py_ssize_t literal_print_len(jm_program *prog, int32_t idx) {
     if (node->kind == JN_NUM) {
         Py_UCS4 buf[JM_NUMBER_SPELL_MAX];
         Py_ssize_t len = jm_number_spell(node, buf);
-        return len < 0 ? node->str_len : len;
+        if (len < 0) {
+            return node->str_len;
+        }
+        for (Py_ssize_t index = 0; index < node->str_len; index++) {
+            if (node->str[index] == '_') {
+                return len < node->str_len ? node->str_len : len;
+            }
+        }
+        return len;
     }
     return node->str_len;
 }
