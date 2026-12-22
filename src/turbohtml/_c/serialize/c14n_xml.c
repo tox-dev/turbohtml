@@ -827,7 +827,13 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         c14n_put_attr(out, namespace->uri, namespace->uri_len);
         sbuf_putc(out, '"');
         if (copy) {
+            if (!c14n_ns_copy_funded_at(out, scope->copied, out->len - start, start)) {
+                out->failed = 1;
+                break;
+            }
             scope->copied += out->len - start; /* what was written: escaping can lengthen the URI */
+            out->clone_credit -= 2 * (out->len - start);
+            out->namespace_copied += out->len - start;
         }
     }
     for (Py_ssize_t index = 0; index < count; index++) {
