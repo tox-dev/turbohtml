@@ -5634,6 +5634,17 @@ def test_transform_renames(fragment: str, transform: dict[str, Transform | str],
     assert sanitize(fragment, Policy(tags=frozenset(tags), transform_tags=transform)) == expected
 
 
+@pytest.mark.parametrize("tag", [pytest.param("p", id="paragraph"), pytest.param("li", id="list-item")])
+def test_renamed_elements_balance(tag: str) -> None:
+    policy = Policy(tags=frozenset({tag}), transform_tags={"div": tag})
+    source = "<div><div>inner</div>outer</div>"
+    assert (
+        sanitize(source, policy)
+        == sanitize(parse_fragment(source), policy)
+        == (f"<{tag}>&lt;{tag}&gt;inner&lt;/{tag}&gt;outer</{tag}>")
+    )
+
+
 def test_transform_nests_and_recurses() -> None:
     policy = Policy(tags=frozenset({"strong", "em"}), transform_tags={"b": "strong", "i": "em"})
     assert sanitize("<b>a<i>b</i>c</b>", policy) == "<strong>a<em>b</em>c</strong>"
