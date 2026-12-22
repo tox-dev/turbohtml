@@ -143,15 +143,28 @@ def test_absolute_path_in_a_parsed_fragment_starts_at_the_fragment() -> None:
 
 def test_node_set_equality_does_not_retain_nested_text_copies() -> None:
     tracing = pytest.importorskip("tracemalloc")
-    document = parse_xml(f"<root>{'<keyword>X</keyword>' * 16}{'<body>' * 300}{'Y' * 100000}{'</body>' * 300}</root>")
+    # Each level adds a character, so no two string-values match, and one character outside the BMP stores every
+    # copy of the text at four bytes a character.
+    text = f"\N{GRINNING FACE}{'Y' * 100_000}"
+    document = parse_xml(f"<root>{'<keyword>X</keyword>' * 16}{'<body>1' * 300}{text}{'</body>' * 300}</root>")
     tracing.start()
     try:
-        with pytest.raises(ValueError, match="repeat more than"):
-            document.xpath("//keyword = //body//*")
+        found = document.xpath("//keyword = //body//*")
         peak = tracing.get_traced_memory()[1]
     finally:
         tracing.stop()
+    assert found is False
     assert peak < 50 << 20
+
+
+def test_node_set_equality_compares_deeply_nested_text() -> None:
+    opening = "".join(f"<d{level}>" for level in range(30))
+    closing = "".join(f"</d{level}>" for level in reversed(range(30)))
+    paragraphs = "".join(
+        f"{opening}paragraph {index} {'lorem ipsum dolor sit amet ' * 4}{closing}" for index in range(1_000)
+    )
+    document = parse_xml(f"<root>{'<keyword>absent</keyword>' * 16}{paragraphs}</root>")
+    assert document.xpath("//keyword = //*[not(self::keyword)]") is False
 
 
 def test_node_set_equality_streams_left_values() -> None:

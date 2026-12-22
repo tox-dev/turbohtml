@@ -5411,13 +5411,12 @@ static int item_as_string(struct th_tree *tree, xp_item item, xp_result *out) {
     return 0;
 }
 
-static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_nodeset *right, int *result);
+static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result);
 static int compare_unequal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result);
 static int compare_ordered_sets(struct th_tree *tree, int op, const xp_nodeset *left, const xp_nodeset *right,
                                 int *result);
 
-static int compare(xp_ctx *ctx, int op, xp_result *first, xp_result *second, int *result) {
-    struct th_tree *tree = ctx->tree;
+static int compare(struct th_tree *tree, int op, xp_result *first, xp_result *second, int *result) {
     int a_ns = first->kind == XP_NODESET;
     int b_ns = second->kind == XP_NODESET;
     if (!a_ns && !b_ns) {
@@ -5434,7 +5433,7 @@ static int compare(xp_ctx *ctx, int op, xp_result *first, xp_result *second, int
     *result = 0;
     if (a_ns && b_ns) {
         if (op == XN_EQ && left->len >= 16 && right->len >= 16) {
-            return compare_equal_sets(ctx, left, right, result);
+            return compare_equal_sets(tree, left, right, result);
         }
         if (op == XN_NE && left->len > 0 && right->len > 0) {
             return compare_unequal_sets(tree, left, right, result);
@@ -5480,8 +5479,7 @@ typedef struct {
     Py_ssize_t next;
 } xp_hash_member;
 
-static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_nodeset *right, int *result) {
-    struct th_tree *tree = ctx->tree;
+static int compare_equal_sets(struct th_tree *tree, const xp_nodeset *left, const xp_nodeset *right, int *result) {
     if (left->items[0].node == right->items[0].node && left->items[0].attr == right->items[0].attr) {
         *result = 1;
         return 0;
@@ -5504,12 +5502,6 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
         return -1;                            /* GCOVR_EXCL_LINE */
     }
     int rc = 0;
-    size_t source = (size_t)tree->length;
-    size_t limit = source > SIZE_MAX / 8 ? SIZE_MAX : source * 8; /* GCOVR_EXCL_BR_LINE: address-space limit */
-    if (limit < ((size_t)10 << 20) / sizeof(Py_UCS4)) {
-        limit = ((size_t)10 << 20) / sizeof(Py_UCS4);
-    }
-    size_t held = 0;
     for (Py_ssize_t index = 0; index < right->len; index++) {
         PyObject *text = comparison_string(tree, right->items[index]);
         if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -5521,14 +5513,6 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
             Py_DECREF(text);
             break;
         }
-        size_t length = (size_t)PyUnicode_GET_LENGTH(text);
-        if (length > limit - held) {
-            Py_DECREF(text);
-            PyErr_SetString(PyExc_ValueError, "xpath: node-set values repeat more than the input allowance");
-            rc = -1;
-            break;
-        }
-        held += length;
         Py_hash_t hash = PyObject_Hash(text);
         Py_DECREF(text);
         if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
@@ -6002,7 +5986,7 @@ static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
             xp_live_enter(ctx, &comparison);
             rc = xp_before_python(ctx);
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                rc = compare(ctx, expr->kind, &left, &right, &cmp);
+                rc = compare(ctx->tree, expr->kind, &left, &right, &cmp);
             }
             xp_live_leave(ctx, &comparison);
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */
