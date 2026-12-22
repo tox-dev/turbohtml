@@ -642,7 +642,8 @@ static PyObject *domain_to_ascii(PyObject *host, int checked) {
     if (PyUnicode_IS_ASCII(host)) {
         return PyObject_CallMethod(host, "lower", NULL);
     }
-    PyObject *encoded = th_url_to_ascii(host);
+    int too_long;
+    PyObject *encoded = th_url_to_ascii(host, &too_long);
     if (encoded != NULL) {
         if (PyUnicode_GET_LENGTH(encoded) == 0) {
             Py_DECREF(encoded);
@@ -654,7 +655,7 @@ static PyObject *domain_to_ascii(PyObject *host, int checked) {
     if (!PyErr_ExceptionMatches(PyExc_ValueError)) { /* GCOVR_EXCL_BR_LINE: ToASCII raises nothing else */
         return NULL;                                 /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    if (checked) {
+    if (checked || too_long) {
         return NULL;
     }
     PyErr_Clear();

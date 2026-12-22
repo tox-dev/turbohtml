@@ -2034,6 +2034,35 @@ def test_child_declarations_outlive_a_sibling_subtree() -> None:
     ]
 
 
+def test_repeated_attribute_names_scale_linearly(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], bool]:
+        schema = XMLSchema(_type_schema(_WIDE_ATTRIBUTES + '<xs:attribute name="x"/>' * count))
+        return partial(schema.is_valid, parse_xml(f"<r {_EMPTY_ATTRIBUTES}/>"))
+
+    work_steps.assert_linear(build, (500, 4000))
+
+
+def test_duplicate_attribute_names_avoid_quadratic_probes() -> None:
+    document = parse_xml(f"<r {_EMPTY_ATTRIBUTES}/>")
+
+    def fastest(attributes: str) -> float:
+        schema = XMLSchema(_type_schema(_WIDE_ATTRIBUTES + attributes))
+        assert schema.is_valid(document)
+        return min(repeat(partial(schema.is_valid, document), number=2, repeat=3))
+
+    distinct = "".join(f'<xs:attribute name="x{index}"/>' for index in range(8000))
+    assert fastest('<xs:attribute name="x"/>' * 8000) < 10 * fastest(distinct)
+
+
+def test_attribute_index_keeps_both_namespaces_for_one_name() -> None:
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:t"><xs:element name="r"><xs:complexType>{_WIDE_ATTRIBUTES}'
+        '<xs:attribute name="x"/><xs:attribute name="x" form="qualified"/>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t" {_EMPTY_ATTRIBUTES} x="1" t:x="2"/>').valid
+
+
 def test_attribute_name_index_is_rebuilt_for_each_element() -> None:
     # <b> reuses the buffers <a> indexed its 200 declarations in, and must not find a0 there
     narrow: Final[str] = "".join(f'<xs:attribute name="b{index}"/>' for index in range(32))
@@ -6260,6 +6289,13 @@ def test_xsd_compile_preserves_known_builtin_names(type_name: str, value: str) -
 def test_xsd_compile_preserves_declarations(declarations: str, document: str, *, expected: bool) -> None:
     validator: Final[XMLSchema] = XMLSchema(f"<xs:schema {_XS}>{declarations}</xs:schema>")
     assert [validator.is_valid(parse_xml(document)) for _ in range(2)] == [expected, expected]
+
+
+def test_subtracted_classes_charge_each_level() -> None:
+    nested = f"[a{'-[a' * 16}{']' * 17}"
+    schema = XMLSchema(restricted(f'<xs:pattern value="({nested}?){{40000}}"/>'))
+    with pytest.raises(ValueError, match="schema patterns need more than 100000000 NFA steps"):
+        schema.is_valid(parse_xml(f"<v>{'a' * 200}</v>"))
 
 
 _COUNTED_REPEAT_SCHEMA: Final[str] = (
