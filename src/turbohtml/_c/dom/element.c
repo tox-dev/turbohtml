@@ -1843,11 +1843,16 @@ void handle_drop_index(PyObject *handle_obj) {
     drop_index(handle);
 }
 
+/* Past this many nodes an edit counts as touching ids: the next css_path() rebuilds the id map, and later edits find
+   it stale and skip the walk, so moving a large subtree back and forth stays constant time per move. */
+#define EDIT_ID_SCAN_NODES 256
+
 static int edit_has_id(th_node *const *nodes, Py_ssize_t count) {
+    Py_ssize_t budget = EDIT_ID_SCAN_NODES;
     for (Py_ssize_t index = 0; index < count; index++) {
         for (th_node *node = nodes[index]; node != NULL; node = preorder_next(node, nodes[index])) {
             TH_WORK_STEP();
-            if (node->type == TH_NODE_ELEMENT && find_node_attr(node, TH_ATTR_ID) != NULL) {
+            if (--budget < 0 || (node->type == TH_NODE_ELEMENT && find_node_attr(node, TH_ATTR_ID) != NULL)) {
                 return 1;
             }
         }

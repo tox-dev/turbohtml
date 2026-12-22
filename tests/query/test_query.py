@@ -1163,3 +1163,20 @@ def test_positional_paths_track_sibling_changes() -> None:
     assert target.xpath_path() == "/*[1]"
     target.tag = "span"
     assert target.xpath_path() == "/span"
+
+
+def test_moving_large_subtree_after_css_path_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], None]:
+        document = parse(f"<div></div><div><section>{'<p>' * size}</section></div>")
+        (section,) = document.select("section")
+        first, second = document.select("div")
+        section.css_path()
+
+        def move() -> None:
+            for index in range(size):
+                (second if index % 2 else first).append(section)
+            section.css_path()
+
+        return move
+
+    work_steps.assert_linear(build, (500, 2000))
