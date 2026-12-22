@@ -85,12 +85,11 @@ struct xp_program {
     size_t references;
     int has_python_calls;
     int has_extensions;
-    int has_variables;
     xn *nodes;
     int32_t count;
     int32_t cap;
     int32_t root;        /* index of the root expression */
-    xp_namespaces bound; /* the prefix bindings xp_bind_namespaces kept, owned by the program */
+    xp_namespaces bound; /* copied prefixes and borrowed URIs kept by xp_bind_namespaces */
 };
 
 /* Append a blank node, returning its index or -1 on OOM. */

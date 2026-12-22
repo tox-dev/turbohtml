@@ -1,0 +1,1 @@
+Surface annotation now rejects nested input that would multiply copied text beyond its output allowance.
