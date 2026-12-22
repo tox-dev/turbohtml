@@ -29,6 +29,46 @@ _RELAXNG_NS: Final[str] = "http://relaxng.org/ns/structure/1.0"
 _DT: Final[str] = "http://www.w3.org/2001/XMLSchema-datatypes"
 
 
+def test_routed_data_pattern_with_facets() -> None:
+    names = [
+        "width",
+        "height",
+        "viewBox",
+        "fill",
+        "fill-opacity",
+        "fill-rule",
+        "stroke",
+        "stroke-width",
+        "stroke-opacity",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "stroke-miterlimit",
+        "opacity",
+        "color",
+        "transform",
+        "clip-path",
+        "mask",
+        "filter",
+        "font-family",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "text-anchor",
+        "visibility",
+    ]
+    attributes = "".join(f'<optional><attribute name="{name}"/></optional>' for name in names)
+    schema = (
+        f'<element name="drawing" xmlns="{_RELAXNG_NS}" datatypeLibrary="{_DT}">'
+        f'{attributes}<optional><element name="title"><attribute name="lang"/><text/></element></optional>'
+        '<element name="dashes"><list><zeroOrMore><data type="decimal"/>'
+        '<optional><data type="NMTOKEN"><param name="minLength">1</param>'
+        '<param name="maxLength">3</param></data></optional></zeroOrMore></list></element></element>'
+    )
+    validator = RelaxNG(schema)
+    assert validator.is_valid(parse_xml("<drawing><dashes>1 px</dashes></drawing>"))
+    assert validator.is_valid(parse_xml('<drawing><title lang="en">Plan</title><dashes>1 px</dashes></drawing>'))
+
+
 @pytest.mark.parametrize(
     ("body", "xml", "ok"),
     [
@@ -71,7 +111,11 @@ _DT: Final[str] = "http://www.w3.org/2001/XMLSchema-datatypes"
         pytest.param("<notAllowed/>", "<doc/>", False, id="notAllowed"),
     ],
 )
-def test_pattern(body: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_pattern(
+    body: str,
+    xml: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(wrap(body), xml).valid is ok
 
 
@@ -141,7 +185,11 @@ def test_value_pattern() -> None:
         pytest.param("<value>ab</value>", "a", False, id="collapse-shorter"),
     ],
 )
-def test_value_whitespace(value: str, text: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_value_whitespace(
+    value: str,
+    text: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(wrap(f'<element name="s">{value}</element>'), f"<doc><s>{text}</s></doc>").valid is ok
 
 
@@ -163,7 +211,11 @@ def test_data_with_xsd_library() -> None:
         pytest.param("gDay", "---32", False, id="gDay-day"),
     ],
 )
-def test_data_xsd_scalar_builtins(datatype: str, text: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_data_xsd_scalar_builtins(
+    datatype: str,
+    text: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = grammar(
         f'<start><element name="n"><data type="{datatype}"/></element></start>', attrs=f'datatypeLibrary="{_DT}"'
     )
@@ -291,7 +343,11 @@ _NESTED_REF: Final[str] = (
         pytest.param(_NESTED_REF, "<doc>x z</doc>", False, id="ref-outside-choice"),
     ],
 )
-def test_nested_list(body: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_nested_list(
+    body: str,
+    xml: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     assert check(grammar(body), xml).valid is ok
 
 
@@ -368,7 +424,11 @@ def test_combine_interleave() -> None:
         ),
     ],
 )
-def test_name_classes(nameclass: str, xml: str, ok: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_name_classes(
+    nameclass: str,
+    xml: str,
+    ok: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest parametrizes this value
+) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = wrap(f"<oneOrMore><element>{nameclass}<text/></element></oneOrMore>")
     assert check(schema, xml).valid is ok
 
@@ -2722,6 +2782,18 @@ def _attribute_block_grammar(depth: int, tail: int) -> str:
         ref = f'<ref name="d{level - 1}"/>'
         defines.append(f'<define name="d{level}"><group>{ref}{ref}</group></define>')
     return rgrammar(f'<start><element name="r"><ref name="d{depth}"/></element></start>{"".join(defines)}')
+
+
+@pytest.mark.parametrize("width", [pytest.param(400, id="moderate"), pytest.param(1000, id="wide")])
+def test_rng_limits_repeated_ambiguity(width: int) -> None:
+    alternatives: Final[str] = '<element name="a"><data type="string"/></element>' * width
+    content = f"<choice>{alternatives}</choice>"
+    for _ in range(96):
+        content = f'<group>{content}<optional><element name="z"><empty/></element></optional></group>'
+    schema: Final[RelaxNG] = RelaxNG(wrap(f'<zeroOrMore>{content}<element name="b"><empty/></element></zeroOrMore>'))
+    assert schema.is_valid(parse_xml("<doc><a/><b/></doc>"))
+    with pytest.raises(ValueError, match="too ambiguous"):
+        schema.is_valid(parse_xml(f"<doc>{'<a/><b/>' * 400}</doc>"))
 
 
 def test_rng_required_places_past_the_choice_cap_raise() -> None:
@@ -5647,3 +5719,37 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("datatype", "facet", "valid", "invalid"),
+    [
+        pytest.param("string", "length", "éx", "xyz", id="characters"),
+        pytest.param("NMTOKENS", "length", "abc def", "ab", id="items"),
+        pytest.param("decimal", "totalDigits", "0012.00", "12.3", id="total"),
+        pytest.param("decimal", "fractionDigits", "1.500", "1.234", id="fraction"),
+        pytest.param("string", "totalDigits", "abcd", "a123", id="string-digits"),
+    ],
+)
+def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, invalid: str) -> None:
+    schema = grammar(
+        f'<start><element name="r"><data type="{datatype}"><param name="{facet}">2</param></data></element></start>',
+        attrs=f'datatypeLibrary="{_DT}"',
+    )
+    assert check(schema, f"<r>{valid}</r>").valid
+    assert not check(schema, f"<r>{invalid}</r>").valid
+
+
+def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> None:
+    shared = "u" * 8000
+    choices = f"<choice>{'<nsName/>' * 400}</choice>"
+    schema = wrap(
+        f'<interleave><element ns="{shared}x">{choices}<empty/></element>'
+        f'<element ns="{shared}y">{choices}<empty/></element></interleave>'
+    )
+
+    def compile_schema() -> None:
+        with pytest.raises(ValueError, match="too large to check interleave"):
+            RelaxNG(schema)
+
+    assert 0 < work_steps(compile_schema) < 100_000

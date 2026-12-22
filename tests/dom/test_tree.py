@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import itertools
+import string
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -484,6 +486,17 @@ def test_frameset_follows_template_frameset_ok(html: str, expected: str) -> None
 
 
 @pytest.mark.parametrize(
+    "title", [pytest.param("EUR", id="ascii"), pytest.param("€", id="bmp"), pytest.param("𐀀", id="supplementary")]
+)
+@pytest.mark.parametrize(
+    "attribute", [pytest.param('type="hidden"', id="lower"), pytest.param("TYPE=HIDDEN", id="upper")]
+)
+def test_hidden_input_keeps_frameset_ok(title: str, attribute: str) -> None:
+    document = parse(f"<!DOCTYPE html><title>{title}</title><input {attribute}><frameset></frameset>")
+    assert document.select_one("frameset") is not None
+
+
+@pytest.mark.parametrize(
     ("source", "equivalent"),
     [
         pytest.param("<table><caption></body>a</caption>v", "<table><caption>a</caption>v", id="caption-ignores-body"),
@@ -499,13 +512,18 @@ def test_end_body_without_body_in_scope_is_ignored(source: str, equivalent: str)
     assert parse(source).serialize() == parse(equivalent).serialize()
 
 
-@pytest.mark.parametrize("tag", ["caption", "table", "tbody", "tfoot", "thead", "tr", "td", "th"])
-def test_table_family_start_tag_pops_select_in_table(tag: str) -> None:
-    # "in select in table": a table-family start tag pops the open select and reprocesses,
-    # so it never nests inside the select (the select is left empty as a sibling)
+@pytest.mark.parametrize("tag", ["caption", "tbody", "tfoot", "thead", "tr", "td", "th"])
+def test_table_section_start_tag_closes_cell(tag: str) -> None:
     select = parse(f"<table><tr><td><select><{tag}>").find("select")
     assert select is not None
     assert not select.inner_html
+
+
+def test_nested_table_keeps_select_open() -> None:
+    fragment = parse_fragment("<table><tr><td><select><table></table><i>x</i></select></td></tr></table>")
+    assert fragment.inner_html == (
+        "<table><tbody><tr><td><select><table></table><i>x</i></select></td></tr></tbody></table>"
+    )
 
 
 def test_non_table_start_tag_stays_in_select_in_table() -> None:
@@ -880,9 +898,36 @@ def test_nul_in_table_text_keeps_whitespace_inside(html: str, expected: str) -> 
     assert body.inner_html == expected
 
 
-def test_fostered_whitespace_reopens_active_formatting() -> None:
-    assert parse_fragment("<table><ul><h1><b>x</h1>\n").inner_html == (
-        "<ul><h1><b>x</b></h1><b>\n</b></ul><table></table>"
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("\x00", "", id="nul"),
+        pytest.param("\x00\x00", "", id="multiple-nuls"),
+        pytest.param("\x00 ", "<b> </b>", id="space"),
+        pytest.param("\x00y\x00", "<b>y</b>", id="letter"),
+    ],
+)
+def test_only_non_nul_text_reopens_formatting(text: str, expected: str) -> None:
+    assert parse_fragment(f"<p><b></p>{text}").inner_html == f"<p><b></b></p>{expected}"
+
+
+def test_nul_keeps_following_text_outside_svg_desc() -> None:
+    assert parse_fragment("<svg><desc><p><b></p>\x00</desc>x</svg>").inner_html == (
+        "<svg><desc><p><b></b></p></desc>x</svg>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("\n", "<b>\n</b>", id="newline"),
+        pytest.param("\x00", "", id="nul"),
+        pytest.param("\x00 ", "<b> </b>", id="nul-then-space"),
+    ],
+)
+def test_fostered_whitespace_reopens_active_formatting(text: str, expected: str) -> None:
+    assert parse_fragment(f"<table><ul><h1><b>x</h1>{text}").inner_html == (
+        f"<ul><h1><b>x</b></h1>{expected}</ul><table></table>"
     )
 
 
@@ -1130,6 +1175,42 @@ def test_fragment_html_start_tag_leaves_context_element_bare(context: str) -> No
     # reach the caller; here the root is returned as the context element and must not take them from the markup
     root = parse_fragment("<html hidden id=y><b>z</b><html class=k>", context)
     assert dict(root.attrs) == {}
+
+
+def test_form_fragment_ignores_nested_form_until_end_tag() -> None:
+    assert parse_fragment("<form><input name=a></form><form></form>", "form").inner_html == (
+        '<input name="a"><form></form>'
+    )
+
+
+def test_fragment_edits_inside_form_ignore_nested_form() -> None:
+    host = parse("<form><div></div></form>").find("div")
+    assert host is not None
+    host.set_inner_html("<form><input></form>")
+    host.insert_adjacent_html("beforeend", "<form><button></button></form>")
+    assert host.inner_html == "<input><button></button>"
+    shadow = host.attach_shadow()
+    shadow.set_inner_html("<form><input></form>")
+    assert shadow.children[0].html == "<input>"
+
+
+def test_form_fragment_preserves_mathml_context() -> None:
+    source = "<math><mtext><form><mglyph><textarea><img src=x></textarea></mglyph></form></mtext></math>"
+    assert parse_fragment(source, "form").inner_html == (
+        '<math><mtext><mglyph><textarea></textarea></mglyph><img src="x"></mtext></math>'
+    )
+
+
+def test_detached_element_allows_form_in_fragment() -> None:
+    host = Element("div")
+    host.set_inner_html("<form><input></form>")
+    assert host.inner_html == "<form><input></form>"
+
+
+def test_template_contents_do_not_inherit_outer_form() -> None:
+    host = parse("<form><template><div></div></template></form>").select("template div")[0]
+    host.set_inner_html("<form><input></form>")
+    assert host.inner_html == "<form><input></form>"
 
 
 def test_deeply_nested_serializers_are_iterative() -> None:
@@ -2114,6 +2195,52 @@ def test_deeply_nested_parse_keeps_every_element() -> None:
     assert len(doc.find_all("div")) == _PATHOLOGICAL  # capped elements survive as siblings
 
 
+def test_active_formatting_set_rekeys_colliding_ids(work_steps: WorkSteps) -> None:
+    candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
+    colliding = list(itertools.islice((value for value in candidates if _formatting_hash_id(value) % 4096 < 32), 1_000))
+    control = [f"x{index:03x}" for index in range(1_000)]
+    suffix = f"<object></object><b disabled>{'<object></object><b>' * 100}"
+    source = f"{''.join(f'<b id={value}>' for value in colliding)}{suffix}"
+    work_steps.assert_within(
+        partial(parse, source),
+        partial(parse, f"{''.join(f'<b id={value}>' for value in control)}{suffix}"),
+        factor=3,
+    )
+    assert sum("disabled" in element.attrs for element in parse(source).find_all("b")) == 1
+
+
+def _formatting_hash_id(value: str) -> int:
+    result = 14695981039346656037 ^ 10
+    for part in (48, len(value), *(ord(character) for character in value)):
+        result = ((result ^ part) * 1099511628211) & ((1 << 64) - 1)
+    return result | 1
+
+
+def test_formatting_rekey_preserves_entries_before_marker() -> None:
+    candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
+    colliding = list(itertools.islice((value for value in candidates if _formatting_hash_id(value) % 4096 < 32), 1_000))
+    outer = "".join(f"<b id=o{index}>" for index in range(8)) + "<i>" * 3
+    source = f"<p>{outer}<object>{''.join(f'<b id={value}>' for value in colliding)}</object><i></p>x"
+    tail = parse(source).html.split("</p>")[-1]
+    assert tail.count("<i>") == 3
+
+
+def test_formatting_rekey_keeps_structure_when_clone_loses_attributes() -> None:
+    target = ((14695981039346656037 ^ 41) | 1) & 255
+    candidates = ("".join(chars) for chars in itertools.product(string.ascii_letters + string.digits, repeat=4))
+    colliding = list(
+        itertools.islice((value for value in candidates if _formatting_hash_id(value) & 255 == target), 65)
+    )
+    attributes = " ".join(f"k{index}" for index in range(5000))
+    document = parse(
+        f"{''.join(f'<b id={value}>' for value in colliding)}<h1><em {attributes}></h1>{'<h2>y</h2>' * 16}"
+    )
+    assert (len(document.find_all("b")), [len(element.attrs) for element in document.find_all("em")]) == (
+        65,
+        [5000] * 14 + [0] * 3,
+    )
+
+
 _DEPTH_CAP: Final[int] = 512
 
 
@@ -2670,3 +2797,10 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
         threading.stack_size(previous)
     assert [entry[:4] for entry in captured] == [("bottom",) * 4] * 2
     assert all("bottom" in entry[4] for entry in captured)
+
+
+@pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])
+def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> None:
+    assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
+        '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
+    )

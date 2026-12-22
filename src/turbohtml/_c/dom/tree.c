@@ -1211,7 +1211,7 @@ static TH_NOINLINE void cap_insertion_walk(th_tree *tree, th_node **parent, th_n
         return;
     }
     th_node *anchor = (*parent)->type == TH_NODE_CONTENT ? (*parent)->parent : *parent;
-    if (anchor->parent == NULL ||
+    if (anchor == NULL || anchor->parent == NULL ||
         (!anchor->cap_refused && !(deep && has_ancestors_at_least(*parent, TH_MAX_TREE_DEPTH)))) {
         return;
     }
@@ -1444,6 +1444,12 @@ int th_builder_reads_attr(uint8_t ns, uint16_t tag, const char *name, Py_ssize_t
                name_iequals_ascii(name, len, "size");
     }
     return 0;
+}
+
+int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom) {
+    return is_foreign_breakout(atom) || (atom == TH_TAG_FONT && (th_node_attr_find(tree, element, "color", 5) >= 0 ||
+                                                                 th_node_attr_find(tree, element, "face", 4) >= 0 ||
+                                                                 th_node_attr_find(tree, element, "size", 4) >= 0));
 }
 
 /* Record a <meta> element's encoding declarations in the order the tree-construction rule tries them: its charset
@@ -1760,26 +1766,9 @@ static int atom_breaks_frameset(uint16_t atom) {
 static int input_is_hidden(const th_token *token) {
     for (Py_ssize_t index = 0; index < token->attr_count; index++) {
         const th_attr *attr = &token->attrs[index];
-        if (attr->name.len != 4 || attr->name.kind != PyUnicode_1BYTE_KIND || memcmp(attr->name.data, "type", 4) != 0 ||
-            !attr->has_value) {
-            continue;
+        if (buf_iequals_ascii(&attr->name, "type", 4)) {
+            return attr->has_value && buf_iequals_ascii(&attr->value, "hidden", 6);
         }
-        const th_buf *value = &attr->value;
-        if (value->len != 6 || value->kind != PyUnicode_1BYTE_KIND) {
-            return 0;
-        }
-        static const char hidden[6] = {'h', 'i', 'd', 'd', 'e', 'n'};
-        const unsigned char *bytes = value->data;
-        for (int pos = 0; pos < 6; pos++) {
-            unsigned char character = bytes[pos];
-            if (character >= 'A' && character <= 'Z') {
-                character = (unsigned char)(character + 32);
-            }
-            if (character != (unsigned char)hidden[pos]) {
-                return 0;
-            }
-        }
-        return 1;
     }
     return 0;
 }
@@ -2121,6 +2110,9 @@ static th_node *node_clone(th_tree *tree, th_node *src, int with_attrs) {
         node->values_seq = src->values_seq;
         node->attr_count = src->attr_count;
     }
+    if (node->attr_count == 0) {
+        node->values_seq = src->values_seq != 0 ? src->values_seq : src->seq;
+    }
     if (tree->track_positions) {
         /* an adoption-agency clone stands in for the same source start tag, so it
            keeps the original's position */
@@ -2141,20 +2133,33 @@ static th_node *node_clone(th_tree *tree, th_node *src, int with_attrs) {
    from it. */
 #define TH_CLONE_ATTR_ALLOWANCE 65536
 #define TH_CLONE_ATTRS_PER_NODE 16
+#define TH_CLONE_CHAR_ALLOWANCE 1048576
+#define TH_CLONE_CHARS_PER_NODE 16
 
-static TH_NOINLINE th_node *clone_formatting_counted(th_tree *tree, th_node *src) {
+static TH_NOINLINE th_node *clone_formatting_counted(th_tree *tree, th_node *src, uint64_t chars) {
     uint64_t copied = tree->clone_attr_slots + (uint64_t)src->attr_count;
     uint64_t bound = TH_CLONE_ATTR_ALLOWANCE + TH_CLONE_ATTRS_PER_NODE * ((uint64_t)tree->node_seq + 1);
-    int with_attrs = copied <= bound && copied <= UINT32_MAX; /* GCOVR_EXCL_BR_LINE: no test copies 2^32 slots */
+    uint64_t char_bound = TH_CLONE_CHAR_ALLOWANCE + TH_CLONE_CHARS_PER_NODE * ((uint64_t)tree->node_seq + 1);
+    int with_attrs = copied <= bound && chars <= char_bound - tree->clone_attr_chars;
+    if (with_attrs && copied > UINT32_MAX) { /* GCOVR_EXCL_BR_LINE: needs billions of cloned attributes */
+        with_attrs = 0;                      /* GCOVR_EXCL_LINE */
+    }
     if (with_attrs) {
         tree->clone_attr_slots = (uint32_t)copied;
+        tree->clone_attr_chars += chars;
     }
     return node_clone(tree, src, with_attrs);
 }
 
 static inline th_node *clone_formatting(th_tree *tree, th_node *src) {
-    if (TH_UNLIKELY(src->attr_count > TH_CLONE_ATTRS_PER_NODE)) {
-        return clone_formatting_counted(tree, src);
+    uint64_t chars = 0;
+    for (Py_ssize_t index = 0; index < src->attr_count; index++) {
+        Py_ssize_t name_len;
+        th_attr_name(tree, src->attrs[index].name_atom, &name_len);
+        chars += (uint64_t)name_len + (uint64_t)src->attrs[index].value_len;
+    }
+    if (TH_UNLIKELY(src->attr_count > TH_CLONE_ATTRS_PER_NODE || chars > TH_CLONE_CHARS_PER_NODE)) {
+        return clone_formatting_counted(tree, src, chars);
     }
     return node_clone(tree, src, 1);
 }
@@ -2460,7 +2465,7 @@ static th_node *copy_node_in_tree(th_tree *tree, th_node *source) {
 }
 
 /* Deep-copy src's children into dst without consuming one C stack frame per level. */
-static void deep_copy_children(th_tree *tree, const th_node *src, th_node *dst) {
+static int deep_copy_children(th_tree *tree, const th_node *src, th_node *dst) {
     tree->nest_bound = 0; /* the copy can sit deeper than the source the stack measured */
     const th_node *from = src;
     th_node *copy = dst;
@@ -2475,16 +2480,20 @@ static void deep_copy_children(th_tree *tree, const th_node *src, th_node *dst) 
                 copy = copy->parent;
             }
             if (from == src) {
-                return;
+                return 1;
             }
             from = from->next_sibling;
             parent = copy->parent;
         }
+        if ((uint64_t)tree->clone_nodes >= 4096 + 2 * ((uint64_t)tree->node_seq - tree->clone_nodes)) {
+            return 0;
+        }
         /* one copy site, so the copy inlines into the walk */
         copy = copy_node_in_tree(tree, (th_node *)from);
         if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return;         /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
+            return 0;       /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
         }
+        tree->clone_nodes++;
         node_append(parent, copy);
     }
 }
@@ -2565,7 +2574,17 @@ static void replace_target_children(th_tree *tree, th_select_cache *cache, th_no
         while (target->first_child != NULL) {
             node_remove(target->first_child);
         }
-        deep_copy_children(tree, option, target);
+        if (!deep_copy_children(tree, option, target)) {
+            while (target->first_child != NULL) {
+                node_remove(target->first_child);
+            }
+            for (Py_ssize_t remaining = index + 1; remaining < cache->target_count; remaining++) {
+                while (cache->targets[remaining]->first_child != NULL) {
+                    node_remove(cache->targets[remaining]->first_child);
+                }
+            }
+            break;
+        }
         if (tree->depth_near_cap) {
             cap_moved_subtree(tree, target);
         }
@@ -2890,7 +2909,19 @@ static int stack_adopt_window(th_tree *tree, Py_ssize_t fmt_index, Py_ssize_t fu
     return 1;
 }
 
-static uint64_t afe_hash(const th_node *node) {
+static uint64_t afe_hash(const th_tree *tree, const th_node *node) {
+    if (tree->afe_hash_keyed) {
+        uint64_t hash = th_key_mix(node->atom);
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            const th_node_attr *attr = &node->attrs[index];
+            TH_WORK_STEPS_ADD(attr->value_len);
+            hash = th_key_mix(hash ^ attr->name_atom ^ (uint64_t)attr->value_len);
+            if (attr->value != NULL) {
+                hash = th_key_mix(hash ^ th_name_hash(attr->value, attr->value_len * (Py_ssize_t)sizeof(Py_UCS4)));
+            }
+        }
+        return hash | 1;
+    }
     uint64_t hash = UINT64_C(14695981039346656037) ^ node->atom;
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         const th_node_attr *attr = &node->attrs[index];
@@ -2949,7 +2980,7 @@ static int afe_hash_reseed(th_tree *tree, Py_ssize_t start) {
     uint64_t *keys = afe_keys(tree);
     for (Py_ssize_t index = start; index < tree->afe_len; index++) {
         if (keys[index] == 0) {
-            keys[index] = afe_hash(tree->afe[index]);
+            keys[index] = afe_hash(tree, tree->afe[index]);
         }
         if (afe_hash_insert(tree, keys[index]) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                                /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -3004,10 +3035,24 @@ static int afe_hash_insert(th_tree *tree, uint64_t key) {
         }
     }
     size_t slot = (size_t)key & (tree->afe_hash_capacity - 1);
+    size_t probes = 0;
     while (tree->afe_hashes[slot] != 0) {
         TH_WORK_STEP();
         if (tree->afe_hashes[slot] == key) {
             return 1;
+        }
+        if (++probes > TH_FAST_PROBE_LIMIT) {
+            if (!tree->afe_hash_keyed) { /* GCOVR_EXCL_BR_LINE: a second keyed overflow needs a separate collision flood */
+                tree->afe_hash_keyed = 1;
+                Py_ssize_t start = afe_segment_start(tree);
+                for (Py_ssize_t index = 0; index < tree->afe_len; index++) {
+                    afe_keys(tree)[index] = 0;
+                }
+                if (afe_hash_reseed(tree, start) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;                          /* GCOVR_EXCL_LINE */
+                }
+                return 2;
+            }
         }
         slot = (slot + 1) & (tree->afe_hash_capacity - 1);
     }
@@ -3053,8 +3098,12 @@ static int afe_push(th_tree *tree, th_node *node) {
             }
             tree->afe_hash_valid = 1;
         }
-        key = afe_hash(node);
+        key = afe_hash(tree, node);
         seen = afe_hash_insert(tree, key);
+        if (seen == 2) {
+            key = afe_hash(tree, node);
+            seen = afe_hash_insert(tree, key);
+        }
         if (seen < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             return 0;   /* GCOVR_EXCL_LINE: allocation-failure path */
         }
@@ -3107,10 +3156,13 @@ static int afe_push(th_tree *tree, th_node *node) {
    it hashes apart from its source, and the slot (which a reseed reads) and the set in use (which must hold the key of
    every entry after the last marker) both take its own key. A failed insert has set tree->failed. */
 static TH_NOINLINE void afe_rekey(th_tree *tree, Py_ssize_t index) {
-    uint64_t key = afe_hash(tree->afe[index]);
+    uint64_t key = afe_hash(tree, tree->afe[index]);
     afe_keys(tree)[index] = key;
     if (tree->afe_hash_valid) {
-        (void)afe_hash_insert(tree, key);
+        if (afe_hash_insert(tree, key) == 2) {
+            afe_keys(tree)[index] = afe_hash(tree, tree->afe[index]);
+            (void)afe_hash_insert(tree, afe_keys(tree)[index]);
+        }
     }
 }
 
@@ -3923,9 +3975,16 @@ static int all_whitespace(const Py_UCS4 *text, Py_ssize_t len) {
     return 1;
 }
 
-/* Like all_whitespace, but a U+0000 counts as ignorable: in "in table text" a NUL is
-   a parse error that is dropped, so an otherwise-whitespace run is still inserted in
-   the table rather than foster-parented out of it. */
+static int has_non_nul(const Py_UCS4 *text, Py_ssize_t len) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (text[index] != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* In table text, dropping NULs leaves a whitespace run inside the table instead of foster-parenting it. */
 static int all_whitespace_or_nul(const Py_UCS4 *text, Py_ssize_t len) {
     for (Py_ssize_t index = 0; index < len; index++) {
         Py_UCS4 character = text[index];
@@ -4445,6 +4504,10 @@ static enum th_drain drain_in_frameset(th_tree *tree, th_token *tok, th_insert *
     }
     if (tok->kind == TH_START_TAG) {
         uint16_t atom = tok_atom(tok);
+        if (atom == TH_TAG_HTML) {
+            merge_attrs(tree, tree->open[0], tok);
+            return TH_DRAIN_NEXT;
+        }
         if (atom == TH_TAG_FRAMESET) {
             th_node *fs = insert_element(tree, tok);
             stack_push(tree, fs);
@@ -4485,6 +4548,10 @@ static enum th_drain drain_after_frameset(th_tree *tree, th_token *tok, th_inser
     }
     if (tok->kind == TH_COMMENT || tok->kind == TH_PI) {
         insert_comment_or_pi(tree, tok, NULL);
+        return TH_DRAIN_NEXT;
+    }
+    if (tok->kind == TH_START_TAG && tok_atom(tok) == TH_TAG_HTML) {
+        merge_attrs(tree, tree->open[0], tok);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_START_TAG && tok_atom(tok) == TH_TAG_NOFRAMES) {
@@ -4560,6 +4627,9 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
             len--;
         }
         tree->drop_newline = 0;
+        if (!has_non_nul(text, len)) {
+            return TH_DRAIN_NEXT;
+        }
         reconstruct_afe(tree);
         /* a U+0000 is dropped and, like whitespace, does not clear
            frameset-ok; only a real visible character does */
@@ -4820,6 +4890,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         if (atom == TH_TAG_A) {
             th_node *existing = afe_find_atom(tree, TH_TAG_A);
             if (existing != NULL) {
+                tree->reparse_hazard = 1;
                 adoption_agency(tree, TH_TAG_A);
                 Py_ssize_t ai = afe_index_of(tree, existing);
                 if (ai >= 0) {
@@ -4945,7 +5016,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
                 }
                 if (!in_scope) {
                     /* the form stays open with its pointer cleared, so a later <form> nests inside it */
-                    if (node != NULL) {
+                    if (node != NULL && node != tree->document) {
                         tree->reparse_hazard = 1;
                     }
                     return TH_DRAIN_NEXT; /* parse error, ignored */
@@ -5056,7 +5127,7 @@ static enum th_drain drain_in_table(th_tree *tree, th_token *tok, th_insert *dc)
         }
         tree->drop_newline = 0;
         if (all_whitespace_or_nul(text, len)) {
-            if (tree->afe_len > 0) {
+            if (tree->afe_len > 0 && has_non_nul(text, len)) {
                 uint16_t atom = current_node(tree)->atom;
                 if (atom != TH_TAG_TABLE && atom != TH_TAG_TBODY && atom != TH_TAG_TEMPLATE && atom != TH_TAG_TFOOT &&
                     atom != TH_TAG_THEAD && atom != TH_TAG_TR) {
@@ -5594,21 +5665,6 @@ reprocess:;
         dc->mode = M_IN_TEMPLATE;
         goto token_done;
     }
-    /* "in select in table": a select opened in a table context does not get its own
-       mode here, so a table-family start tag would nest inside the still-open select.
-       Per the spec it pops the select, resets the insertion mode, and reprocesses, so
-       the table element becomes a sibling of the closed select (#90). */
-    if (tok->kind == TH_START_TAG && (dc->mode == M_IN_TABLE || dc->mode == M_IN_TABLE_BODY || dc->mode == M_IN_ROW ||
-                                      dc->mode == M_IN_CELL || dc->mode == M_IN_CAPTION)) {
-        uint16_t atom = tok_atom(tok);
-        if ((atom == TH_TAG_CAPTION || atom == TH_TAG_TABLE || atom == TH_TAG_TBODY || atom == TH_TAG_TFOOT ||
-             atom == TH_TAG_THEAD || atom == TH_TAG_TR || atom == TH_TAG_TD || atom == TH_TAG_TH) &&
-            has_in_scope(tree, TH_TAG_SELECT)) {
-            pop_until_atom(tree, TH_TAG_SELECT);
-            dc->mode = reset_insertion_mode(tree);
-            goto reprocess;
-        }
-    }
     /* a DOCTYPE in any insertion mode other than "initial" is a parse error that is
        ignored without changing the insertion mode (foreign content already handled
        its own DOCTYPE above); only the initial mode builds the doctype node */
@@ -5767,6 +5823,7 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
     span->end = -1;
     span->stable = 0;
     span->cut = 0;
+    span->frameset_ok = tree->frameset_ok;
     span->html = tree->open[0];
     span->html_attrs = span->html->attr_count;
     span->body = tree->open[1]->atom == TH_TAG_BODY ? tree->open[1] : NULL;
@@ -5778,7 +5835,6 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
         track->afe_len = tree->afe_len;
         track->afe_last = tree->afe_len > 0 ? tree->afe[tree->afe_len - 1] : NULL;
         track->form = tree->form;
-        track->frameset_ok = tree->frameset_ok;
         track->html_attrs = span->html_attrs;
         track->body = span->body;
         track->body_attrs = span->body_attrs;
@@ -5794,7 +5850,7 @@ static void noscript_opened(th_tree *tree, th_insert *dc, th_noscript_track *tra
    matters to a later <frameset>. Every comparison is evaluated, so the result does not depend on which one fails. */
 static void noscript_closed(th_tree *tree, th_insert *dc, th_noscript_track *track, Py_ssize_t end) {
     th_noscript_span *span = &track->spans[track->open];
-    if (track->frameset_ok && !tree->frameset_ok) {
+    if (span->frameset_ok && !tree->frameset_ok) {
         track->frameset_span = track->open;
     }
     track->open = -1;
@@ -5820,8 +5876,11 @@ static TH_NOINLINE void drain_tracked(th_tree *tree, th_insert *dc, th_token *to
     Py_ssize_t offset = tok->src_off; /* stamped on every tag token, read before drain_token reuses the token */
     Py_ssize_t open_before = tree->open_len;
     uint32_t seq_before = tree->node_seq;
-    if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET && track->frameset_span >= 0) {
-        track->spans[track->frameset_span].stable = 0;
+    if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET) {
+        track->has_frameset = 1;
+        if (track->frameset_span >= 0) {
+            track->spans[track->frameset_span].stable = 0;
+        }
     }
     if (tok->kind == TH_START_TAG && tok->atom == TH_TAG_FRAMESET && track->open >= 0 && tree->frameset_ok) {
         /* a frameset that replaces the body detaches the open noscript, which minify would never copy */
@@ -6161,12 +6220,12 @@ th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, c
                                 Py_ssize_t context_len, int positions, int locations, int scripting,
                                 int declarative_shadow) {
     return th_tree_parse_fragment_ex(kind, data, length, context, context_len, positions, locations, scripting,
-                                     declarative_shadow, 0);
+                                     declarative_shadow, 0, 0);
 }
 
 th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length, const char *context,
                                    Py_ssize_t context_len, int positions, int locations, int scripting,
-                                   int declarative_shadow, int html_integration) {
+                                   int declarative_shadow, int html_integration, int in_form) {
     th_tree *tree = PyMem_Calloc(1, sizeof(th_tree));
     if (tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
@@ -6242,6 +6301,10 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
     }
     tree->fragment_root = root;
     tree->ctx_atom = ctx_atom;
+    if (in_form || (ctx_ns == TH_NS_HTML && ctx_atom == TH_TAG_FORM)) {
+        /* A context form is outside the open stack. The document stands in until a form end tag clears it. */
+        tree->form = tree->document;
+    }
     if (ctx_atom == TH_TAG_TEMPLATE) {
         tree->head = root;              /* keep reset logic happy */
         tmpl_push(tree, M_IN_TEMPLATE); /* a template context starts in "in template" */
@@ -6278,6 +6341,9 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
        the fragment root standing in for the <html> element */
     if (ctx_atom == TH_TAG_HTML) {
         ensure_head_body(tree, tree->fragment_root);
+    } else if (ctx_ns == TH_NS_HTML && (ctx_atom == TH_TAG_SVG || ctx_atom == TH_TAG_MATH)) {
+        /* The synthetic html root is no longer needed for scope checks. Its serialized tag enters foreign content. */
+        root->atom = ctx_atom;
     }
 
     if (tree->failed) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -6445,7 +6511,7 @@ struct th_shadow {
     Py_ssize_t budget;    /* allocated past which th_shadow_compact copies the tree */
     th_node gone;         /* stands in for an element the tree let go of: it has left the stack */
     int mirror;           /* sm is the shadow's own, fed by th_shadow_mirror_feed, and its input moves */
-    int built;            /* the last token th_shadow_step read built a node */
+    int ignored;          /* the last token th_shadow_step read left the tree builder as it was */
     int discarded;        /* the last token th_shadow_step read detached the body, as a frameset replacing it does */
     int body_open;        /* the tree has opened a body, by the token at body_line:body_col */
     Py_ssize_t body_line;
@@ -6713,8 +6779,16 @@ int th_shadow_step(th_shadow *shadow, th_token *token) {
     }
     th_node *body = tree->open_len > 1 && tree->open[1]->atom == TH_TAG_BODY ? tree->open[1] : NULL;
     uint32_t seq_before = tree->node_seq;
+    uint64_t stack_before = tree->stack_version;
+    Py_ssize_t afe_before = tree->afe_len;
+    const th_node *form_before = tree->form;
+    enum mode mode_before = shadow->dc.mode;
     shadow_take(shadow, token);
-    shadow->built = tree->node_seq != seq_before;
+    shadow->ignored = tree->node_seq == seq_before;
+    if (kind == TH_END_TAG) {
+        shadow->ignored &= (tree->stack_version == stack_before) & (tree->afe_len == afe_before) &
+                           (tree->form == form_before) & (shadow->dc.mode == mode_before);
+    }
     shadow->discarded = body != NULL && body->parent == NULL;
     token->kind = kind;
     /* the tag the shadow started at put <html> on the stack, and nothing takes it off */
@@ -6722,8 +6796,8 @@ int th_shadow_step(th_shadow *shadow, th_token *token) {
     return tree->failed ? -1 : 0; /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
 }
 
-int th_shadow_built(const th_shadow *shadow) {
-    return shadow->built;
+int th_shadow_ignored(const th_shadow *shadow) {
+    return shadow->ignored;
 }
 
 int th_shadow_discarded(const th_shadow *shadow) {
