@@ -1436,18 +1436,11 @@ static int url_authority_port_fixed(const Py_UCS4 *buf, Py_ssize_t start, Py_ssi
     if (def < 0) {
         return 0;
     }
-    Py_ssize_t host_start = start;
-    for (Py_ssize_t index = start; index < end; index++) {
-        if (buf[index] == '@') {
-            host_start = index + 1;
-        }
-    }
-    Py_ssize_t digits = end;
-    /* the byte before host_start is a slash, a backslash or '@', so the digit run stops there */
-    while ((Py_UCS4)(buf[digits - 1] - '0') < 10) {
-        digits--;
-    }
-    int has_port = buf[digits - 1] == ':';
+    th_authority authority;
+    th_url_authority(buf, start, end, &authority);
+    Py_ssize_t host_start = authority.host_start - (authority.kind == TH_HOST_IPV6);
+    Py_ssize_t digits = authority.port_start;
+    int has_port = authority.has_port;
     Py_ssize_t host_end = has_port ? digits - 1 : end;
     if (host_end == host_start) {
         return 0;
@@ -1464,6 +1457,9 @@ static int url_authority_port_fixed(const Py_UCS4 *buf, Py_ssize_t start, Py_ssi
     } else if (has_port) {
         zeros = end - digits > 1 && buf[digits] == '0';
         for (Py_ssize_t index = digits; index < end; index++) {
+            if (!is_ascii_digit(buf[index])) {
+                return 0;
+            }
             port = port * 10 + (buf[index] - '0');
             if (port > 65535) {
                 port = 65536;
