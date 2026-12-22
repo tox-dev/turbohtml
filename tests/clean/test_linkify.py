@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Final, assert_type, cast
 import pytest
 from bench.operations import INPUTS
 
-from turbohtml import Document, Element, Range, Text, parse, parse_fragment
+from turbohtml import Document, Element, Range, Text, parse, parse_fragment, parse_xml
 from turbohtml.clean import (
     DEFAULT_CALLBACKS,
     LinkCandidate,
@@ -421,6 +421,20 @@ def test_linker_is_reusable_across_concurrent_callbacks() -> None:
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(linker.linkify, urls))
     assert results == [f'<a href="{url}" data-url="{url}">{url.upper()}</a>' for url in urls]
+
+
+def test_linkify_string_keeps_noscript_raw() -> None:
+    html = '<noscript><p title="x">https://example.com</p></noscript>'
+    assert linkify(html) == html
+
+
+@pytest.mark.parametrize(
+    "title",
+    [pytest.param("https://example.com/", id="url"), pytest.param("plain", id="text")],
+)
+def test_noscript_boundary_preserves_attributes(title: str) -> None:
+    html = f'<noscript><!--</noscript><b title="-->{title}"></b>'
+    assert dict(parse_fragment(linkify(html), scripting=True).select("b")[0].attrs) == {"title": f"-->{title}"}
 
 
 def test_default_callbacks_is_nofollow() -> None:
@@ -1183,9 +1197,74 @@ def test_link_existing_can_be_set() -> None:
     assert LinkCandidate("http://x.com", "x", existing=True).existing is True
 
 
+@pytest.mark.parametrize(
+    "tag", [pytest.param("script", id="script"), pytest.param("style", id="style"), pytest.param("code", id="skip")]
+)
+def test_linkify_skips_the_owner(tag: str) -> None:
+    owner = Element(tag, children=[Text("example.com")])
+    assert linkify_node(owner, Linkify(skip_tags=["code"])).inner_html == "example.com"
+
+
+def test_xml_link_targets_use_tag_names() -> None:
+    source = (
+        '<root><script>example.com</script><style>example.com</style><a href="https://x.com">example.com</a></root>'
+    )
+    result = linkify_node(parse_xml(source), Linkify(process_existing=True))
+    assert result.inner_xml == source.replace('">example.com</a>', '" rel="nofollow">example.com</a>')
+
+
+@pytest.mark.parametrize("tag", [pytest.param("script", id="script"), pytest.param("a", id="anchor")])
+def test_xml_prefixed_exclusions(tag: str) -> None:
+    source = f'<html:{tag} xmlns:html="http://www.w3.org/1999/xhtml">example.com</html:{tag}>'
+    assert linkify_node(parse_xml(source)).inner_xml == source
+
+
+@pytest.mark.parametrize("tag", [pytest.param("h:code", id="prefixed"), pytest.param("CODE", id="uppercase")])
+def test_xml_skip_tags_match_local_names(tag: str) -> None:
+    source = f'<p xmlns:h="http://www.w3.org/1999/xhtml"><{tag}>example.com</{tag}></p>'
+    assert linkify_node(parse_xml(source), Linkify(skip_tags=["code"])).inner_xml == source
+
+
+@pytest.mark.parametrize("tag", [pytest.param("textarea", id="textarea"), pytest.param("code", id="skip")])
+def test_linkify_copy_respects_excluded_roots(tag: str) -> None:
+    assert linkify(Element(tag, children=[Text("example.com")]), Linkify(skip_tags=["code"])) == "example.com"
+
+
+def test_html_colon_does_not_qualify_a_tag() -> None:
+    assert linkify_node(parse("<h:script>example.com</h:script>")).select("a")[0].attr("href") == "http://example.com"
+
+
+def test_xml_custom_tags_remain_linkable() -> None:
+    root = parse_xml("<long-element><名>example.com</名></long-element>")
+    assert linkify_node(root).select("a")[0].attr("href") == "http://example.com"
+
+
 def test_existing_anchor_untouched_without_flag() -> None:
     html = '<a href="http://x.com">x</a>'
     assert linkify(html, Linkify(callbacks=[nofollow])) == html
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        pytest.param("<table><tr><td>{}</td></tr></table>", id="cell"),
+        pytest.param("<object>{}</object>", id="object"),
+        pytest.param("<marquee>{}</marquee>", id="marquee"),
+        pytest.param("<svg>{}</svg>", id="svg"),
+        pytest.param("<math>{}</math>", id="math"),
+    ],
+)
+def test_existing_nested_anchors_are_processed_inside_out(wrapper: str) -> None:
+    seen: list[str] = []
+
+    def veto(link: LinkCandidate) -> None:
+        seen.append(link.url)
+
+    nested = wrapper.format('<a href="/inner">example.com</a>')
+    result = linkify(f'<a href="/outer">{nested}</a>', Linkify(callbacks=[veto], process_existing=True))
+    assert seen == ["/inner", "/outer"]
+    assert "<a " not in result
+    assert "example.com" in result
 
 
 def test_process_existing_runs_callbacks_over_anchor() -> None:
@@ -1202,6 +1281,25 @@ def test_process_existing_keeps_a_lone_surrogate_attribute(name: str) -> None:
     assert linkify(tree, Linkify(process_existing=True)) == (
         f'<html><head></head><body><a href="http://x.com" {name}="1" rel="nofollow">x</a></body></html>'
     )
+
+
+@pytest.mark.parametrize(
+    "parent", [pytest.param("mi", id="id"), pytest.param("annotation-xml", id="html"), pytest.param("mrow", id="row")]
+)
+def test_veto_unwraps_plain_text_in_math(parent: str) -> None:
+    source = f'<math><{parent} encoding="text/html"><a href="/x">plain</a></{parent}></math>'
+    assert linkify(source, Linkify(callbacks=[lambda _link: None], process_existing=True)) == (
+        f'<math><{parent} encoding="text/html">plain</{parent}></math>'
+    )
+
+
+@pytest.mark.parametrize("tag", [pytest.param("mglyph", id="glyph"), pytest.param("malignmark", id="alignment")])
+def test_veto_keeps_math_text_point_children_in_html(tag: str) -> None:
+    content = f'<{tag}><style>p{{font-family:"<i>"}}</style></{tag}>'
+    source = f'<math><mtext><a href="/x" id="old">before{content}</a></mtext></math>'
+    result = linkify(source, Linkify(callbacks=[lambda _link: None], process_existing=True))
+    assert result == f"<math><mtext><span>before{content}</span></mtext></math>"
+    assert parse_fragment(result).find("i") is None
 
 
 def test_process_existing_veto_unwraps_anchor() -> None:
