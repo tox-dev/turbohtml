@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
@@ -20,6 +20,11 @@ from turbohtml import (
     parse_xml,
 )
 from turbohtml.clean import CSSMinify, JSMinify
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from work_steps import WorkSteps
 
 _RAW_TEXT_TAGS: Final[tuple[str, ...]] = ("script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext")
 
@@ -232,3 +237,28 @@ def test_standalone_comment_serializes_without_a_text_parent() -> None:
 def test_svg_title_preserves_comments() -> None:
     page = "<svg><title><!--</title>--></title></svg>"
     assert parse_fragment(page).inner_html == page
+
+
+def test_xml_comments_escape_only_inside_text_parent() -> None:
+    inner = "<!--</title><b>in</b>-->"
+    page = f"<r><a><!--</title>--><title>C<span>{inner}{inner}</span></title><!--</title>--></a></r>"
+    output = parse_xml(page).serialize()
+    assert output.count("<!--</title>-->") == 2
+    assert not parse(output).select("b")
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(Document.serialize, id="serialize"),
+        pytest.param(Document.to_source, id="to_source"),
+        pytest.param(lambda document: document.serialize(Html(layout=Minify(strip_comments=False))), id="minify"),
+        pytest.param(lambda document: "".join(document.serialize_iter()), id="serialize_iter"),
+    ],
+)
+def test_xml_comments_in_deep_tree_steps_grow_linearly(write: Callable[[Document], str], work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], str]:
+        document = parse_xml(f"{'<a><!--</x-->' * depth}{'</a>' * depth}")
+        return lambda: write(document)
+
+    work_steps.assert_linear(build, (1000, 4000))

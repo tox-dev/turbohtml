@@ -31,6 +31,8 @@ typedef struct {
     Py_ssize_t clone_credit;
     /* the value sets this output has already written a clone of, allocated by the first clone that needs one */
     struct th_clone_seen *clone_seen;
+    /* whether a text-only element encloses each element ser_in_text_only has walked (internal.h) */
+    struct th_text_only_seen *text_only_seen;
 } sbuf;
 
 /* Grow the buffer so at least extra more code points fit, doubling so a run of
