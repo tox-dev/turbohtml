@@ -2592,3 +2592,17 @@ def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> No
     assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
         '<html lang="en" dir="rtl"><head></head><frameset></frameset></html>'
     )
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        pytest.param("\n", '<a href="#">\n</a>', id="newline"),
+        pytest.param("x y", '<a href="#"> </a>', id="mixed"),
+        pytest.param("x", "", id="ignored"),
+    ],
+)
+def test_whitespace_after_frameset_html_reopens_formatting(suffix: str, expected: str) -> None:
+    assert parse(f'<a href="#"><frameset></frameset></html>{suffix}').html == (
+        f"<html><head></head><frameset></frameset>{expected}</html>"
+    )
