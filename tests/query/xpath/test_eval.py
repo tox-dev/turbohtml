@@ -209,6 +209,18 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     assert tags(document.xpath("//b[/p]")) == ["b"]
 
 
+def test_repeated_union_ranks_detached_roots() -> None:
+    document = parse_xml("<r><g><a/><b/></g><g><a/><b/></g></r>")
+    groups = document.select("g")
+    first = groups[0].select("a, b")
+    second = groups[1].select("a, b")
+    groups[0].extract()
+    groups[1].extract()
+    assert (
+        document.xpath("count($first | $first) + count($second | $second)", first=first[::-1], second=second[::-1]) == 4
+    )
+
+
 def test_union_condition_stops_after_first_matching_operand(work_steps: WorkSteps) -> None:
     document = parse("<p>" * 2000)
     union = "//p[preceding-sibling::p | following-sibling::p]"
@@ -3219,6 +3231,56 @@ def test_document_order_grows_linearly(
     build: Callable[[int], Document], expression: str, work_steps: WorkSteps
 ) -> None:
     work_steps.assert_linear(lambda size: partial(build(size).xpath, expression), (1000, 4000))
+
+
+def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -> None:
+    row = '<tr class="x">'
+    tables = f"<table>{row * 10}</table>" * 300
+    deep = parse("<div>" * 450 + tables)
+    flat = parse("<br/>" * 450 + tables)
+    expression = "//tr[@class = (//tr)[1]/@class]"
+    assert len(node_list(deep.xpath(expression))) == len(node_list(flat.xpath(expression))) == 3000
+    work_steps.assert_within(partial(deep.xpath, expression), partial(flat.xpath, expression), factor=3)
+
+
+def test_repeated_union_ranks_the_same_nodes_within_one_evaluation() -> None:
+    document = parse_xml(f"<r>{'<c/>' * 100}</r>")
+    children = document.select("c")
+    assert (
+        document.xpath("count($odd | $even) + count($odd | $even)", odd=children[::2][::-1], even=children[1::2][::-1])
+        == 200
+    )
+
+
+def test_union_orders_ranked_nodes_against_another_tree() -> None:
+    document = parse_xml(f"<r>{'<c/>' * 100}<g><d/><e/></g></r>")
+    children = document.select("c")
+    group = document.select("g")[0]
+    group.extract()
+    others = group.select("d, e")
+    expression = "count($many | $many) + count($others | $many) + count($many | $others)"
+    assert document.xpath(expression, many=children[::-1], others=others) == 304
+
+
+def test_small_scoped_union_does_not_rank_whole_tree(work_steps: WorkSteps) -> None:
+    section = node_list(parse_xml(f"<r>{'<section/>' * 10_000}</r>").xpath("//section"))[5000]
+    assert isinstance(section, Element)
+    before = "preceding-sibling::section[1]"
+    after = "following-sibling::section[1]"
+    assert len(node_list(section.xpath(f"{before} | {after}"))) == 2
+    axes = work_steps(partial(section.xpath, before)) + work_steps(partial(section.xpath, after))
+    assert work_steps(partial(section.xpath, f"{before} | {after}")) <= 4 * axes
+
+
+def test_scoped_union_sort_does_not_rank_whole_tree(work_steps: WorkSteps) -> None:
+    def build(groups: int) -> Callable[[], object]:
+        group_xml = f"<g>{'<a/><b/>' * 40}</g>"
+        group = node_list(parse_xml(f"<r>{group_xml * groups}</r>").xpath("//g"))[0]
+        assert isinstance(group, Element)
+        return partial(group.xpath, "$nodes | b", nodes=list(group.children)[::-1])
+
+    assert len(node_list(build(1)())) == 80
+    work_steps.assert_within(build(1000), build(1), factor=2)
 
 
 @pytest.mark.parametrize(

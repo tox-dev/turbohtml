@@ -22,6 +22,7 @@
 #include "dom/tree.h"
 
 typedef struct xp_program xp_program;
+typedef struct xp_caches xp_caches;
 
 /* Compile an XPath expression given as code points. Returns the program, or NULL
    with a NUL-terminated message in errbuf (errlen is its capacity). A depth limit
@@ -205,10 +206,12 @@ void xp_lang_memo_free(xp_lang_memo *memo);
    ancestor about once per run rather than once per evaluation. ids is NULL, or a zeroed cache the caller owns
    and ends with xp_id_cache_clear, so the id() index outlives the call: the engine indexes its source once
    per run rather than walk it once per node. */
+/* shared_caches is NULL for an isolated evaluation, or a caller-owned slot retained across XSLT evaluations and
+   released with xp_shared_caches_free. The evaluator clears expression-local state after each call. */
 int xp_eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *context, struct th_node *known_root,
                Py_ssize_t pos, Py_ssize_t size, const xp_bindings *vars, const xp_namespaces *namespaces,
-               xp_extension_fn extension, void *extension_ctx, xp_lang_memo **langs, xp_id_cache *ids, xp_result *out,
-               const char **feature);
+               xp_extension_fn extension, void *extension_ctx, xp_lang_memo **langs, xp_id_cache *ids,
+               xp_caches **shared_caches, xp_result *out, const char **feature);
 
 /* xp_eval_at for an expression the caller only converts to a boolean, as the test of xsl:if and xsl:when is: a
    location path stops at the first node it selects rather than collecting them all, so a node-set in *out is empty
@@ -216,7 +219,10 @@ int xp_eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *cont
 int xp_eval_condition_at(const xp_program *prog, struct th_tree *tree, const xp_item *context,
                          struct th_node *known_root, Py_ssize_t pos, Py_ssize_t size, const xp_bindings *vars,
                          const xp_namespaces *namespaces, xp_extension_fn extension, void *extension_ctx,
-                         xp_lang_memo **langs, xp_id_cache *ids, xp_result *out, const char **feature);
+                         xp_lang_memo **langs, xp_id_cache *ids, xp_caches **shared_caches, xp_result *out,
+                         const char **feature);
+
+void xp_shared_caches_free(xp_caches *caches);
 
 typedef int (*xp_name_test_fn)(void *context, struct th_node *node, Py_ssize_t attr, const Py_UCS4 *name,
                                Py_ssize_t name_len);
