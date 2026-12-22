@@ -5455,3 +5455,18 @@ def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
 
     assert len(node_list(build(2)())) == 1
     work_steps.assert_linear(build, (100, 400))
+
+
+def test_multistep_existence_path_shares_sibling_walks(work_steps: WorkSteps) -> None:
+    expression = css_to_xpath("p:has(~ p ~ h2)")
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(parse(f"<section>{'<p>' * size}<h2></h2></section>").xpath, expression)
+
+    assert len(cast("list[Element]", build(100)())) == 99
+    work_steps.assert_linear(build, (500, 2000))
+
+
+def test_relative_axis_path_rest_missing_match() -> None:
+    context = parse_xml("<r><a/><b/><c/></r>").select("c")[0]
+    assert context.xpath("boolean(preceding-sibling::a/following-sibling::missing)") is False
