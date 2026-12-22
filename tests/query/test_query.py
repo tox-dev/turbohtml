@@ -1013,6 +1013,28 @@ def test_find_many_roots_reuses_sibling_positions(selector: str, work_steps: Wor
     work_steps.assert_linear(build, (250, 1000))
 
 
+def test_find_many_roots_shares_sibling_walks(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], Query]:
+        document = parse(f"{'<p>' * size}<object><li><a>x{'<li>x' * (size - 1)}")
+        return partial(Query(document)("li").find, "p:first-of-type ~ p:last-of-type a")
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+@pytest.mark.parametrize(
+    ("markup", "selector"),
+    [
+        # 1,000 sibling walks from each of 1,700 siblings keep more answers than the memo the roots share holds
+        (f"<main>{'<b></b>' * 1700}</main><main></main>", ",".join(f".t{index} ~ b" for index in range(1000))),
+        (f"<main>{'<p>' * 5500}</main><main></main>", f":has(~x{',~x' * 5500})"),
+    ],
+)
+def test_find_many_roots_limits_sibling_memo(markup: str, selector: str) -> None:
+    roots = parse(markup).find_all("main")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        Query(roots).find(selector)
+
+
 def test_find_scoped_positions_across_roots() -> None:
     roots = Query(parse("<p><a>1</a><p><a>2</a><p><a>3</a>"))("p")
     assert [node.text for node in roots.find(":scope:nth-of-type(2) > a")] == ["2"]
