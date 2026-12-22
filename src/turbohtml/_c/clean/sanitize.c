@@ -3748,6 +3748,10 @@ static int strip_tree_templates(sanitizer *s, th_node *root) {
             if (strip_text_run(s, node) < 0) { /* GCOVR_EXCL_BR_LINE: only allocation failures reach this path */
                 return -1;                     /* GCOVR_EXCL_LINE: allocation-failure path */
             }
+        } else if (node->type == TH_NODE_COMMENT) {
+            if (strip_text_templates(s, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                           /* GCOVR_EXCL_LINE: allocation failure */
+            }
         } else if (node->first_child != NULL) {
             node = node->first_child;
             continue;

@@ -209,6 +209,18 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     assert tags(document.xpath("//b[/p]")) == ["b"]
 
 
+def test_repeated_union_ranks_detached_roots() -> None:
+    document = parse_xml("<r><g><a/><b/></g><g><a/><b/></g></r>")
+    groups = document.select("g")
+    first = groups[0].select("a, b")
+    second = groups[1].select("a, b")
+    groups[0].extract()
+    groups[1].extract()
+    assert (
+        document.xpath("count($first | $first) + count($second | $second)", first=first[::-1], second=second[::-1]) == 4
+    )
+
+
 def test_union_condition_stops_after_first_matching_operand(work_steps: WorkSteps) -> None:
     document = parse("<p>" * 2000)
     union = "//p[preceding-sibling::p | following-sibling::p]"
@@ -1680,6 +1692,57 @@ def test_xml_namespace_attribute_test_on_html_tree_matches_foreign_elements_only
     assert document.xpath("//@xml:lang") == ["it"]
 
 
+@pytest.mark.parametrize("expression", ["boolean(ancestor::article)", "boolean(../nav) and boolean(self::a)"])
+def test_xml_name_tests_between_attribute_writes(expression: str, work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], int]:
+        links = parse_xml(f'<article xmlns:x="urn:x"><nav/>{"<a/>" * size}</article>').select("a")
+
+        def update() -> int:
+            for link in links:
+                assert link.xpath(expression) is True
+                link.attrs["rel"] = "nofollow"
+            return len(links)
+
+        return update
+
+    assert build(2)() == 2
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_attribute_name_after_namespace_edit() -> None:
+    document = parse_xml('<r xmlns:x="urn:x"><a x:href="one"/></r>')
+    assert document.xpath("//@x:href", namespaces={"x": "urn:x"}) == ["one"]
+    one(document, "/r").attrs["xmlns:x"] = "urn:y"
+    assert document.xpath("//@x:href", namespaces={"x": "urn:y"}) == ["one"]
+
+
+def test_xml_name_after_removing_declaration() -> None:
+    document = parse_xml('<r xmlns:x="urn:x"><x:a/></r>')
+    assert document.xpath("count(//x:a)", namespaces={"x": "urn:x"}) == 1
+    del one(document, "/r").attrs["xmlns:x"]
+    assert document.xpath("count(//x:a)", namespaces={"x": "urn:x"}) == 0
+
+
+def test_xml_attribute_renamed_between_name_tests() -> None:
+    document = parse_xml('<r xmlns:x="urn:x"><a x:old="one"/></r>')
+    assert document.xpath("//@x:old", namespaces={"x": "urn:x"}) == ["one"]
+    element = one(document, "//a")
+    del element.attrs["x:old"]
+    element.attrs["x:new"] = "two"
+    assert document.xpath("//@x:new", namespaces={"x": "urn:x"}) == ["two"]
+
+
+@pytest.mark.parametrize("edits", [pytest.param({}, id="rename"), pytest.param({"k": "2"}, id="rename-then-write")])
+def test_xml_name_after_rename(edits: dict[str, str]) -> None:
+    document = parse_xml('<r xmlns:x="urn:x" xmlns:y="urn:y"><x:a k="1"/></r>')
+    namespaces = {"x": "urn:x", "y": "urn:y"}
+    assert document.xpath("count(//x:a)", namespaces=namespaces) == 1
+    element = one(document, "/r/*")
+    element.tag = "y:a"
+    element.attrs.update(edits)
+    assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 10
+
+
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"
 
 
@@ -2290,6 +2353,7 @@ def test_unbound_variable_in_a_walked_predicate_raises(
         ),
         pytest.param("//x[count(following::b[boolean($missing)]) = 0]", _chain_with_x_before_b, id="following"),
         pytest.param("//a[ancestor::b/c[$missing]]", _chain_under_b_with_c, id="rest-of-path"),
+        pytest.param("//a[ancestor::b[boolean($missing)][2]]", _chain_under_b, id="positional"),
     ],
 )
 @pytest.mark.parametrize("size", [3, 40])
@@ -2300,10 +2364,65 @@ def test_unbound_variable_in_a_counted_or_rest_walk_raises(
         build(size).xpath(expression)
 
 
-@pytest.mark.parametrize("expression", ["//a[ancestor::zz:b]", "//a[count(ancestor::zz:b) = 0]"])
+@pytest.mark.parametrize(
+    "expression",
+    ["//a[ancestor::zz:b]", "//a[count(ancestor::zz:b) = 0]", "//a[ancestor::zz:b[2]]", "//@x[preceding::zz:b[2]]"],
+)
 def test_undefined_prefix_in_a_walked_predicate_raises(expression: str) -> None:
     with pytest.raises(ValueError, match="undefined namespace prefix"):
-        _chain_under_b(3).xpath(expression)
+        parse_xml('<r><b x="1"><a><a/></a></b></r>').xpath(expression)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("boolean(.//a)", [False, False, False], id="short-descendant"),
+        pytest.param("boolean(descendant::a)", [False, False, False], id="descendant"),
+        pytest.param("boolean(descendant::a) or boolean(descendant::b)", [False, False, False], id="two-tests"),
+        pytest.param("boolean(preceding-sibling::p[2])", [False, False, True], id="preceding"),
+        pytest.param("boolean(following-sibling::p[2])", [True, False, False], id="following"),
+        pytest.param("boolean(ancestor::*[2])", [True, True, True], id="ancestor"),
+        pytest.param("boolean(descendant::*[last()][self::i])", [True, True, True], id="descendant-last"),
+        pytest.param("boolean(descendant::*[2]/self::i)", [True, True, True], id="descendant-rest"),
+        pytest.param("boolean(*[descendant::a])", [False, False, False], id="child-contexts"),
+        pytest.param("boolean(*[following-sibling::*[last()]])", [True, True, True], id="child-contexts-last"),
+    ],
+)
+def test_element_scoped_axis_tests(expression: str, expected: list[bool], work_steps: WorkSteps) -> None:
+    evaluate = XPath(expression)
+
+    def build(size: int) -> Callable[[], list[XPathResult]]:
+        paragraphs = parse("<p><span>x</span><i>y</i>" * size).select("p")
+        return lambda: [evaluate(paragraph) for paragraph in paragraphs]
+
+    assert build(3)() == expected
+    work_steps.assert_linear(build, (100, 400))
+
+
+@pytest.mark.parametrize(
+    ("markup", "expression"),
+    [
+        pytest.param(lambda size: f"<r>{'<p/>' * size}</r>", "//p[preceding-sibling::x[2]]", id="sibling"),
+        pytest.param(lambda size: f"{'<d>' * size}{'</d>' * size}", "//d[descendant-or-self::x]", id="descendant"),
+    ],
+)
+def test_existence_tests_from_many_contexts_switch_to_the_index(
+    markup: Callable[[int], str], expression: str, work_steps: WorkSteps
+) -> None:
+    # every test walks a long way and finds nothing, so only the index keeps the evaluation linear
+    work_steps.assert_linear(lambda size: partial(parse_xml(markup(size)).xpath, expression), (500, 2000))
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(//*[preceding-sibling::*[2]]) + count(//@id[preceding::b[2]])", 3, id="element-first"),
+        pytest.param("count(//@id[preceding::b[2]]) + count(//*[preceding-sibling::*[2]])", 3, id="index-built"),
+        pytest.param("count(//*[preceding-sibling::*[0.5]])", 0, id="no-position"),
+    ],
+)
+def test_positional_existence_tests_from_elements_and_attributes(expression: str, expected: float) -> None:
+    assert parse('<b></b><b></b><b id="x"></b><b></b>').xpath(expression) == expected
 
 
 # A Python call anywhere in an expression turns the walks off, so each existence test below takes the plain step route;
@@ -3112,6 +3231,56 @@ def test_document_order_grows_linearly(
     build: Callable[[int], Document], expression: str, work_steps: WorkSteps
 ) -> None:
     work_steps.assert_linear(lambda size: partial(build(size).xpath, expression), (1000, 4000))
+
+
+def test_repeated_node_set_sort_is_independent_of_depth(work_steps: WorkSteps) -> None:
+    row = '<tr class="x">'
+    tables = f"<table>{row * 10}</table>" * 300
+    deep = parse("<div>" * 450 + tables)
+    flat = parse("<br/>" * 450 + tables)
+    expression = "//tr[@class = (//tr)[1]/@class]"
+    assert len(node_list(deep.xpath(expression))) == len(node_list(flat.xpath(expression))) == 3000
+    work_steps.assert_within(partial(deep.xpath, expression), partial(flat.xpath, expression), factor=3)
+
+
+def test_repeated_union_ranks_the_same_nodes_within_one_evaluation() -> None:
+    document = parse_xml(f"<r>{'<c/>' * 100}</r>")
+    children = document.select("c")
+    assert (
+        document.xpath("count($odd | $even) + count($odd | $even)", odd=children[::2][::-1], even=children[1::2][::-1])
+        == 200
+    )
+
+
+def test_union_orders_ranked_nodes_against_another_tree() -> None:
+    document = parse_xml(f"<r>{'<c/>' * 100}<g><d/><e/></g></r>")
+    children = document.select("c")
+    group = document.select("g")[0]
+    group.extract()
+    others = group.select("d, e")
+    expression = "count($many | $many) + count($others | $many) + count($many | $others)"
+    assert document.xpath(expression, many=children[::-1], others=others) == 304
+
+
+def test_small_scoped_union_does_not_rank_whole_tree(work_steps: WorkSteps) -> None:
+    section = node_list(parse_xml(f"<r>{'<section/>' * 10_000}</r>").xpath("//section"))[5000]
+    assert isinstance(section, Element)
+    before = "preceding-sibling::section[1]"
+    after = "following-sibling::section[1]"
+    assert len(node_list(section.xpath(f"{before} | {after}"))) == 2
+    axes = work_steps(partial(section.xpath, before)) + work_steps(partial(section.xpath, after))
+    assert work_steps(partial(section.xpath, f"{before} | {after}")) <= 4 * axes
+
+
+def test_scoped_union_sort_does_not_rank_whole_tree(work_steps: WorkSteps) -> None:
+    def build(groups: int) -> Callable[[], object]:
+        group_xml = f"<g>{'<a/><b/>' * 40}</g>"
+        group = node_list(parse_xml(f"<r>{group_xml * groups}</r>").xpath("//g"))[0]
+        assert isinstance(group, Element)
+        return partial(group.xpath, "$nodes | b", nodes=list(group.children)[::-1])
+
+    assert len(node_list(build(1)())) == 80
+    work_steps.assert_within(build(1000), build(1), factor=2)
 
 
 @pytest.mark.parametrize(
@@ -4619,7 +4788,7 @@ def test_xpath_frame_path_candidates_keep_adopted_nodes(expression: str) -> None
     "expression",
     [
         pytest.param("(.//b)[adopt()]", id="callback-first"),
-        pytest.param("(@id | .//b)[self::b and adopt()]", id="attribute-first"),
+        pytest.param("(@id | .//b)[self::b and adopt()]", id="element-first"),
     ],
 )
 def test_xpath_frame_filter_compaction_keeps_adopted_node(expression: str) -> None:

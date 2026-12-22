@@ -149,8 +149,7 @@ typedef struct {
     /* 1 when a match walks ancestors, as far as the tree nests: a descendant combinator, :lang() or :dir() somewhere;
        2 when a match walks ancestors from each ancestor such a walk passes, a square of how far the tree nests */
     int climbs;
-    /* the most compounds a match recurses through: one complex selector's compounds plus the longest chain of a
-       functional pseudo-class list nested in them (sel_alts_chain) */
+    /* Maximum stack estimate in KiB, including nested pseudo-classes (sel_alts_chain). */
     Py_ssize_t chain;
 } sel_compiled;
 
@@ -269,7 +268,7 @@ typedef struct {
     int depth;              /* nesting level of the functional-pseudo lists being parsed */
     Py_ssize_t err_pos;     /* the position the failing token starts at, for the error message */
     const char *err_reason; /* a human-readable reason for the failure */
-    Py_ssize_t compounds;   /* every compound parsed, nested lists included: no chain is longer than this */
+    Py_ssize_t compounds;   /* every compound parsed, nested lists included */
     int scoped;             /* a :scope was parsed, nested lists included */
     int max_depth;
 } sel_parser;

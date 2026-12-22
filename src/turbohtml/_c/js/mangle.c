@@ -20,8 +20,13 @@
    sibling scopes reuse slots), then the shortest names go to the slots whose bindings
    are referenced most -- the frequency ordering esbuild/terser/swc use. */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+
 #include "core/work_steps.h"
 #include "js/internal.h"
+#include "core/stack.h"
 
 #ifndef JM_STANDALONE
 #include "core/hash.h"
@@ -560,6 +565,11 @@ static void walk_stmt(M *mangler, int32_t idx, int32_t scope);
 static TH_FORCEINLINE void walk(M *mangler, int32_t idx, int32_t scope, int bind) {
     if (idx < 0) {
         return;
+    }
+    if (TH_FRAME_ADDRESS() < mangler->prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: final stack safety net */
+        mangler->failed = 1;                               /* GCOVR_EXCL_LINE */
+        mangler->prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                            /* GCOVR_EXCL_LINE */
     }
     if (++mangler->depth > mangler->deepest) {
         mangler->deepest = mangler->depth;
@@ -1220,9 +1230,7 @@ static void order_by_uses(const jm_program *prog, int32_t *members, int32_t coun
    A binding takes the lowest slot no other binding of its scope holds and no binding read or written inside its scope
    but declared further out holds: that outer binding's name would be captured there. Any other outer binding is
    shadowed harmlessly, so a nested function reuses the names of the outer bindings it never names, as terser does,
-   and a scope's most-used bindings come first so they gather in the low slots. The scopes between a reference and its
-   binding are collected per binding, a scope once each, by walking up from every crossing reference until a scope
-   already marked for it. A parent scope is created before its children, so index order visits it first. */
+   and a scope's most-used bindings come first so they gather in the low slots. */
 static void assign_slots(M *mangler, int32_t global) {
     jm_program *prog = mangler->prog;
     if (prog->scope_count < 2) {
@@ -1231,68 +1239,40 @@ static void assign_slots(M *mangler, int32_t global) {
     int32_t scopes = prog->scope_count;
     int32_t pairs = mangler->crossing_count / 2;
     size_t syms = (size_t)prog->sym_count + 1;
-    /* one zeroed block holds starts, taken, members and the sort's scratch, order, marked and heads */
-    int32_t *block = jm_calloc(syms * 4 + (size_t)pairs + 1 + (size_t)scopes * 2, sizeof(int32_t));
-    int32_t links_cap = pairs; /* every crossing marks one scope at least, and a deep one more */
-    int32_t *links = pairs > 0 ? jm_malloc((size_t)links_cap * 2 * sizeof(int32_t)) : NULL; /* (binding, next) */
-    if (block == NULL || (pairs > 0 && links == NULL)) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-        mangler->failed = 1;                             /* GCOVR_EXCL_LINE */
-        goto done;                                       /* GCOVR_EXCL_LINE */
+    int32_t *block = jm_calloc(syms * 4 + (size_t)pairs + (size_t)scopes * 2, sizeof(int32_t));
+    if (block == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation failure */
+        mangler->failed = 1; /* GCOVR_EXCL_LINE */
+        return;              /* GCOVR_EXCL_LINE */
     }
-    int32_t *starts = block;
-    int32_t *taken = starts + syms;
+    int32_t *counts = block;
+    int32_t *taken = counts + syms;
     int32_t *members = taken + syms; /* then the sort's scratch */
     int32_t *order = members + syms * 2;
-    int32_t *marked = order + pairs + 1;
-    int32_t *heads = marked + scopes;
-    for (int32_t scope = 0; scope < scopes; scope++) {
-        marked[scope] = -1;
-        heads[scope] = -1;
-    }
-    int32_t entries = 0;
+    int32_t *sizes = order + pairs;
+    int32_t *starts = sizes + scopes;
+    /* A parent precedes its children. Size each subtree from the leaves up, then carve each child's range
+       out of its parent's. Each reference occupies one entry however many scopes it crosses. */
     for (int32_t at = 0; at < pairs * 2; at += 2) {
-        starts[mangler->crossings[at] + 1]++;
+        sizes[mangler->crossings[at + 1]]++;
     }
-    for (int32_t sym = 0; pairs > 0 && sym < prog->sym_count; sym++) {
-        starts[sym + 1] += starts[sym];
+    for (int32_t scope = scopes - 1; scope > global; scope--) {
+        sizes[prog->scopes[scope].parent] += sizes[scope];
+    }
+    starts[global] = pairs;
+    for (int32_t scope = global + 1; scope < scopes; scope++) {
+        int32_t parent = prog->scopes[scope].parent;
+        starts[scope] = starts[parent];
+        starts[parent] -= sizes[scope];
     }
     for (int32_t at = 0; at < pairs * 2; at += 2) {
-        order[starts[mangler->crossings[at]]++] = mangler->crossings[at + 1];
+        TH_WORK_STEP();
+        order[--starts[mangler->crossings[at + 1]]] = mangler->crossings[at];
     }
-    for (int32_t sym = 0, first = 0; pairs > 0 && sym < prog->sym_count; sym++) {
-        int32_t last = starts[sym]; /* the fill above advanced each start to the next binding's */
-        int32_t home = prog->syms[sym].scope;
-        for (int32_t index = first; index < last && renamable(&prog->syms[sym]) && home != global; index++) {
-            for (int32_t scope = order[index]; scope != home && marked[scope] != sym;
-                 scope = prog->scopes[scope].parent) {
-                if (entries == links_cap) {
-                    size_t cap;
-                    size_t bytes;
-                    int grew =
-                        th_grow_cap((size_t)entries + 1, (size_t)links_cap, 256, 2 * sizeof(int32_t), &cap, &bytes);
-                    int32_t *grown =
-                        grew && cap <= INT32_MAX ? jm_realloc(links, bytes) : NULL; /* GCOVR_EXCL_BR_LINE */
-                    if (grown == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation-failure path or a billion entries */
-                        mangler->failed = 1; /* GCOVR_EXCL_LINE */
-                        goto done;           /* GCOVR_EXCL_LINE */
-                    }
-                    links = grown;
-                    links_cap = (int32_t)cap;
-                }
-                marked[scope] = sym;
-                links[(size_t)entries * 2] = sym;
-                links[(size_t)entries * 2 + 1] = heads[scope];
-                heads[scope] = entries++;
-            }
-        }
-        first = last;
-    }
-    for (int32_t scope = 0; scope < scopes; scope++) {
+    for (int32_t scope = global + 1; scope < scopes; scope++) {
         int32_t stamp = scope + 1;
         int32_t count = 0;
         int32_t *listed = members + syms; /* the chain runs latest first, so the list fills down to index order */
-        for (int32_t sym = prog->scopes[scope].first_sym; scope != global && sym >= 0;
-             sym = prog->syms[sym].scope_next) {
+        for (int32_t sym = prog->scopes[scope].first_sym; sym >= 0; sym = prog->syms[sym].scope_next) {
             if (renamable(&prog->syms[sym])) {
                 *--listed = sym;
                 count++;
@@ -1301,10 +1281,14 @@ static void assign_slots(M *mangler, int32_t global) {
         if (count == 0) {
             continue;
         }
-        for (int32_t entry = heads[scope]; entry >= 0; entry = links[(size_t)entry * 2 + 1]) {
-            taken[prog->syms[links[(size_t)entry * 2]].slot] = stamp;
+        for (int32_t entry = starts[scope]; entry < starts[scope] + sizes[scope]; entry++) {
+            TH_WORK_STEP();
+            const jm_sym *binding = &prog->syms[order[entry]];
+            if (binding->scope < scope && binding->scope != global && renamable(binding)) {
+                taken[binding->slot] = stamp;
+            }
         }
-        order_by_uses(prog, listed, count, starts, members + syms);
+        order_by_uses(prog, listed, count, counts, members + syms);
         int32_t slot = 0;
         for (int32_t index = 0; index < count; index++) {
             while (taken[slot] == stamp) {
@@ -1317,9 +1301,7 @@ static void assign_slots(M *mangler, int32_t global) {
             mangler->slot_count = slot + 1;
         }
     }
-done:
     jm_free(block);
-    jm_free(links);
 }
 
 /* A slot paired with the total number of references the bindings sharing it make, so
@@ -2100,6 +2082,10 @@ static int32_t hoist_call(jm_program *prog, int32_t idx, int *changed) {
 }
 
 static void collapse_walk(jm_program *prog, int32_t idx, int *changed) {
+    if (TH_FRAME_ADDRESS() < prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: final stack safety net */
+        prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                   /* GCOVR_EXCL_LINE */
+    }
     if (idx < 0) {
         return;
     }

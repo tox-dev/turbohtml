@@ -62,6 +62,21 @@ def test_deep_foreign_pairing_stays_linear(tag: str, work_steps: WorkSteps) -> N
     )
 
 
+@pytest.mark.parametrize("count", [73, 86])
+def test_frameset_body_offset_excludes_discarded_end_tags(count: int) -> None:
+    def spoiler(element: Element) -> None:
+        element.before("<details><summary>spoiler</summary>", html=True)
+        element.after("</details>", html=True)
+
+    handlers = [(".spoiler", spoiler)]
+    harmless = f'{"<p>" * 32}<frameset class="spoiler">'
+    expected = rewrite(harmless, elements=handlers)
+    rewrite("token=9b2e61c07fd4", elements=handlers)
+    actual = rewrite("</>" * count + harmless, elements=handlers)
+    assert actual == expected
+    assert "token=9b2e61c07fd4" not in actual
+
+
 def test_rewrite_noop_returns_input_unchanged() -> None:
     src = '<!DOCTYPE html><html><body><?pi data?><p class=x>Hi &amp; bye</p><img src="a.png"></body></html>'
     assert rewrite(src) == src
@@ -4190,6 +4205,32 @@ def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
 def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
     source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
     assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
+
+
+def test_svg_annotation_xml_keeps_math_in_svg() -> None:
+    source = "<svg><annotation-xml><math><desc><noscript><img></noscript>"
+    assert rewrite(source, elements=[("noscript", _unwrap)]) == "<svg><annotation-xml><math><desc>&lt;img&gt;"
+
+
+def test_replacing_nonbreaking_space_in_head_keeps_ignored_frameset_out() -> None:
+    page = "<!doctype html><html><head><title>t</title>\n&nbsp;\n<frameset onload=f()></frameset>"
+    assert rewrite(page, text=lambda text: text.set_text(text.text.replace("\xa0", " "))) == (
+        "<!doctype html><html><head><title>t</title>\n \n"
+    )
+
+
+@pytest.mark.parametrize("attr", ["color", "face", "size"])
+def test_self_closing_svg_font_edit_preserves_cdata_as_text(attr: str) -> None:
+    page = "<svg><desc><b></b><svg><font/><![CDATA[><script>x</script>]]>"
+    result = rewrite(page, elements=[("font", _set_attr(attr, "red"))])
+    assert f'<font {attr}="red"/>' in result
+    assert "&lt;script&gt;x&lt;/script&gt;" in result
+
+
+@pytest.mark.parametrize("prefix", ["<svg></svg>", "<math></math>", "x", "&nbsp;", "<div></div>"])
+def test_edit_after_implied_body_preserves_template_textarea(prefix: str) -> None:
+    template = "<template><textarea></template><b>text</b></textarea></template>"
+    assert rewrite(f"{prefix}<a></a>{template}", elements=[("a", _remove)]) == f"{prefix}{template}"
 
 
 @pytest.mark.parametrize(

@@ -2907,3 +2907,48 @@ with ThreadPoolExecutor(max_workers=1) as pool:
     )
     expected = f"{method}() nests items deeper than this thread's C stack holds"
     assert (result.returncode, result.stdout.strip()) == (0, expected), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        pytest.param("\n", '<a href="#">\n</a>', id="newline"),
+        pytest.param("x y", '<a href="#"> </a>', id="mixed"),
+        pytest.param("x", "", id="ignored"),
+    ],
+)
+def test_whitespace_after_frameset_html_reopens_formatting(suffix: str, expected: str) -> None:
+    assert parse(f'<a href="#"><frameset></frameset></html>{suffix}').html == (
+        f"<html><head></head><frameset></frameset>{expected}</html>"
+    )
+
+
+@pytest.mark.parametrize("tag", ["param", "source", "track"])
+def test_media_tags_do_not_reopen_formatting(tag: str) -> None:
+    assert parse_fragment(f"<p><b></p><{tag}>x").inner_html == f"<p><b></b></p><{tag}><b>x</b>"
+
+
+@pytest.mark.parametrize("tag", ["isindex", "command"])
+def test_end_tag_can_cross_obsolete_elements(tag: str) -> None:
+    assert parse_fragment(f"<span><{tag}><svg></span><title>x</title>").inner_html == (
+        f"<span><{tag}><svg></svg></{tag}></span><title>x</title>"
+    )
+
+
+@pytest.mark.parametrize("tag", ["hr", "option", "optgroup"])
+@pytest.mark.parametrize("depth", [0, 80])
+def test_select_fragment_respects_scope_boundaries(tag: str, depth: int) -> None:
+    markup = f"{'<span>' * depth}<svg><desc><li><{tag}></desc>t</li></desc></svg>"
+    select = parse(f"<select>{markup}").find("select")
+    assert select is not None
+    assert parse_fragment(markup, "select").html == select.html
+
+
+@pytest.mark.parametrize("depth", [1, 300])
+@pytest.mark.parametrize(("context", "point"), [("svg svg", "desc"), ("math math", "mtext")])
+def test_foreign_fragment_end_tag_closes_formatting(depth: int, context: str, point: str) -> None:
+    source = f"{'<g>' * depth}<{point}><p><i></p></{point}></i><{point}>y</{point}><style><img></style>"
+    fragment = parse_fragment(source, context)
+    assert fragment.inner_html == (
+        f"{'<g>' * depth}<{point}><p><i></i></p></{point}><{point}>y</{point}><style></style>{'</g>' * depth}<img>"
+    )

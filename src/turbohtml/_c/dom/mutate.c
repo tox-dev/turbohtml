@@ -246,6 +246,7 @@ int th_node_rename(th_tree *tree, th_node *node, const Py_UCS4 *tag, Py_ssize_t 
         node->text_len = th_tag_table[atom - 1].name_len;
     }
     node->atom = atom;
+    tree->xmlns_version++; /* the XPath namespace index holds the old name resolved */
     node->css_name_safety = 0;
     node->xml_name_class = 0;
     if (node->parent != NULL) {
@@ -670,6 +671,7 @@ static TH_NOINLINE int node_attr_write(th_tree *tree, th_node *node, const char 
         return -1;                 /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     if (tree->xml && is_xml_namespace_decl(name, name_len)) {
+        tree->xmlns_version++;
         tree->has_xml_ns = 1;
     }
     th_node_attr *slot = existing >= 0 ? &node->attrs[existing] : NULL;
@@ -999,6 +1001,11 @@ static void node_attr_drop(th_tree *tree, th_node *node, Py_ssize_t index) {
     mark_start_dirty(tree, node);
     th_mo_attr_changed(tree, node, node->attrs[index].name_atom, node->attrs[index].value, node->attrs[index].value_len,
                        1);
+    if (tree->has_xml_ns) {
+        Py_ssize_t length;
+        const char *name = th_attr_name(tree, node->attrs[index].name_atom, &length);
+        tree->xmlns_version += is_xml_namespace_decl(name, length);
+    }
     tree->id_version += node->attrs[index].name_atom == TH_ATTR_ID;
     if (tree->slot_cache_valid) {
         const uint32_t atom = node->attrs[index].name_atom;
@@ -1032,6 +1039,7 @@ void th_node_attrs_clear(th_tree *tree, th_node *node) {
     tree->attr_version++;
     tree->id_version++;
     tree->radio_index_valid = 0;
+    tree->xmlns_version++;
     node->attr_count = 0;
 }
 
@@ -1200,6 +1208,245 @@ void th_node_remove_observed(th_tree *tree, th_node *child) {
         th_mo_child_removed(tree, child->parent, child, child->prev_sibling, child->next_sibling);
     }
     th_node_remove_silent(tree, child);
+}
+
+/* origin's subtree in pre-order before a bulk unwrap edits it, origin first. last[at] is the position of the last node
+   of order[at]'s subtree, gone[at] marks a node the unwraps drop (a wrapper or a template content node of one), and
+   wrappers holds each wrapper's position. Unwrapping keeps the order of the nodes that stay, and a wrapper's turn comes
+   after the wrappers ahead of it (its ancestors and nodes before it) and before those inside it, so at its turn its
+   subtree still spans the same positions and every later position still holds a node of the tree. */
+typedef struct {
+    th_node **order;
+    Py_ssize_t *last;
+    unsigned char *gone;
+    Py_ssize_t *wrappers;
+    Py_ssize_t size;
+} unwrap_index;
+
+static void unwrap_index_free(unwrap_index *index) {
+    PyMem_Free(index->order);
+    PyMem_Free(index->last);
+    PyMem_Free(index->gone);
+    PyMem_Free(index->wrappers);
+}
+
+static int unwrap_index_build(unwrap_index *index, th_node *origin, th_node *const *nodes, Py_ssize_t count) {
+    Py_ssize_t size = 0;
+    for (th_node *node = origin; node != NULL; node = preorder_next(node, origin)) {
+        TH_WORK_STEP();
+        size++;
+    }
+    index->size = size;
+    index->order = PyMem_Malloc((size_t)size * sizeof(th_node *));
+    index->last = PyMem_Malloc((size_t)size * sizeof(Py_ssize_t));
+    index->gone = PyMem_Calloc((size_t)size, 1);
+    index->wrappers = PyMem_Malloc((size_t)count * sizeof(Py_ssize_t));
+    Py_ssize_t *ancestors = PyMem_Malloc((size_t)size * sizeof(Py_ssize_t));
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (index->order == NULL || index->last == NULL || index->gone == NULL || index->wrappers == NULL ||
+        ancestors == NULL) {
+        /* GCOVR_EXCL_BR_STOP */
+        PyMem_Free(ancestors);    /* GCOVR_EXCL_LINE: allocation failure */
+        unwrap_index_free(index); /* GCOVR_EXCL_LINE: allocation failure */
+        return -1;                /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    Py_ssize_t depth = 0;
+    Py_ssize_t matched = 0;
+    Py_ssize_t at = 0;
+    th_node *node = origin;
+    for (;;) {
+        TH_WORK_STEP();
+        index->order[at] = node;
+        index->last[at] = at;
+        if (matched < count && nodes[matched] == node) {
+            index->wrappers[matched++] = at;
+            index->gone[at] = 1;
+        }
+        if (node->first_child != NULL) {
+            ancestors[depth++] = at++;
+            node = node->first_child;
+            continue;
+        }
+        at++;
+        while (node != origin && node->next_sibling == NULL) {
+            node = node->parent;
+            index->last[ancestors[--depth]] = at - 1;
+        }
+        if (node == origin) {
+            break;
+        }
+        node = node->next_sibling;
+    }
+    PyMem_Free(ancestors);
+    for (Py_ssize_t wrapper = 0; wrapper < count; wrapper++) {
+        Py_ssize_t parent = index->wrappers[wrapper];
+        for (Py_ssize_t child = parent + 1; child <= index->last[parent]; child = index->last[child] + 1) {
+            TH_WORK_STEP();
+            if (index->order[child]->type == TH_NODE_CONTENT) {
+                index->gone[child] = 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Where unwrapping each wrapper in turn moves an iterator pointer at position at, by the pre-removing steps
+   (adjust_node_pointer) that each child's move and the wrapper's own removal run. Only a wrapper whose subtree holds
+   the pointer moves it, by a rule that needs no walk:
+   - the wrapper or one of its template contents is the iterator's root: each node under the root moves out of it, so
+     the pointer ends on the root;
+   - the root lies deeper inside the wrapper: no removal reaches the pointer;
+   - otherwise, a pointer before its node hops from each moved child to the next, and past the last to the first node
+     after the wrapper. With no such node inside the root, or a pointer after its node, it ends on the last node the
+     moves carry out, as they empty the wrapper first; when nothing moves, on the node before the wrapper.
+   Returns the new position, or -1 when the pointer leaves origin's subtree for *past. */
+static Py_ssize_t unwrap_track(const unwrap_index *index, Py_ssize_t count, const th_node_iterator *iterator,
+                               Py_ssize_t root_at, Py_ssize_t at, int *before, th_node **past) {
+    for (Py_ssize_t wrapper = 0; wrapper < count; wrapper++) {
+        TH_WORK_STEP();
+        Py_ssize_t start = index->wrappers[wrapper];
+        Py_ssize_t end = index->last[start];
+        if (at < start || at > end) {
+            continue;
+        }
+        th_node *node = index->order[start];
+        if (root_at >= start) {
+            th_node *root = index->order[root_at];
+            if (at != root_at && (root_at == start || (root->type == TH_NODE_CONTENT && root->parent == node))) {
+                at = root_at;
+                *before = 0;
+            }
+            continue;
+        }
+        if (*before) {
+            if (end < (root_at < 0 ? index->size - 1 : index->last[root_at])) {
+                at = end + 1;
+                continue;
+            }
+            if (root_at < 0) {
+                /* the root lies above origin, and the first node after origin inside it holds no later wrapper */
+                for (th_node *walk = index->order[0]; walk != iterator->root; walk = walk->parent) {
+                    TH_WORK_STEP();
+                    if (walk->next_sibling != NULL) {
+                        *past = walk->next_sibling;
+                        return -1;
+                    }
+                }
+            }
+        }
+        *before = 0;
+        Py_ssize_t moved = end;
+        while (moved > start && index->order[moved]->type == TH_NODE_CONTENT && index->order[moved]->parent == node) {
+            TH_WORK_STEP();
+            moved--;
+        }
+        if (moved > start) {
+            at = moved;
+            continue;
+        }
+        /* every node a later wrapper holds comes after this one, so the pointer stays here */
+        at = start - 1;
+        while (index->gone[at]) {
+            TH_WORK_STEP();
+            at--;
+        }
+        return at;
+    }
+    return at;
+}
+
+static Py_ssize_t unwrap_position(const th_node_map *positions, const th_node *node) {
+    return th_node_map_find(positions, node) - 1;
+}
+
+static void unwrap_move_pointer(const unwrap_index *index, Py_ssize_t count, const th_node_map *positions,
+                                const th_node_iterator *iterator, th_node **node, int *before) {
+    Py_ssize_t at = unwrap_position(positions, *node);
+    if (at < 0) {
+        return;
+    }
+    th_node *past = NULL;
+    at = unwrap_track(index, count, iterator, unwrap_position(positions, iterator->root), at, before, &past);
+    *node = at < 0 ? past : index->order[at];
+}
+
+/* Map every iterator node to its position plus one, or to -1 when it lies outside origin's subtree. */
+static int unwrap_positions(th_tree *tree, const unwrap_index *index, th_node_map *positions) {
+    for (Py_ssize_t slot = 0; slot < tree->node_iterator_count; slot++) {
+        th_node_iterator *iterator = tree->node_iterators[slot];
+        th_node *nodes[3] = {iterator->root, iterator->reference, iterator->candidate};
+        for (int pick = 0; pick < 3; pick++) {
+            /* GCOVR_EXCL_BR_START: the untested arm requires allocation failure */
+            if (nodes[pick] != NULL && th_node_map_find(positions, nodes[pick]) == 0 &&
+                th_node_map_insert(positions, nodes[pick], -1) < 0) {
+                /* GCOVR_EXCL_BR_STOP */
+                return -1; /* GCOVR_EXCL_LINE: allocation failure */
+            }
+        }
+    }
+    for (Py_ssize_t at = 0; at < index->size; at++) {
+        TH_WORK_STEP();
+        th_node_map_entry *entry = &positions->entries[th_node_map_slot(positions, index->order[at])];
+        if (entry->node != NULL) {
+            entry->value = at + 1;
+        }
+    }
+    return 0;
+}
+
+/* th_node_remove_silent, or th_node_remove_observed when observed, without the pre-removing steps: the caller has
+   already moved the iterators to where the whole unwrap leaves them. */
+static void unwrap_unlink(th_tree *tree, th_node *child, int observed) {
+    if (observed) {
+        th_mo_child_removed(tree, child->parent, child, child->prev_sibling, child->next_sibling);
+    }
+    if (tree->live_ranges != NULL) {
+        th_live_removed(tree, child);
+    }
+    node_remove(child);
+}
+
+int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py_ssize_t count, int observed) {
+    if (tree->node_iterator_count > 0) {
+        unwrap_index index;
+        if (unwrap_index_build(&index, origin, nodes, count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                              /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        th_node_map positions = {NULL, 0, 0};
+        if (unwrap_positions(tree, &index, &positions) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(positions.entries);                    /* GCOVR_EXCL_LINE: allocation failure */
+            unwrap_index_free(&index);                        /* GCOVR_EXCL_LINE: allocation failure */
+            return -1;                                        /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        for (Py_ssize_t slot = 0; slot < tree->node_iterator_count; slot++) {
+            th_node_iterator *iterator = tree->node_iterators[slot];
+            unwrap_move_pointer(&index, count, &positions, iterator, &iterator->reference, &iterator->reference_before);
+            if (iterator->candidate != NULL) {
+                unwrap_move_pointer(&index, count, &positions, iterator, &iterator->candidate,
+                                    &iterator->candidate_before);
+            }
+        }
+        PyMem_Free(positions.entries);
+        unwrap_index_free(&index);
+    }
+    for (Py_ssize_t at = 0; at < count; at++) {
+        th_node *node = nodes[at];
+        th_node *parent = node->parent;
+        while (node->first_child != NULL) {
+            th_node *child = th_unwrap_child(node);
+            unwrap_unlink(tree, child, observed);
+            if (child->type == TH_NODE_CONTENT) {
+                continue;
+            }
+            if (observed) {
+                th_node_insert_before_observed(tree, parent, child, node);
+            } else {
+                th_node_insert_before_live(tree, parent, child, node);
+            }
+        }
+        unwrap_unlink(tree, node, observed);
+    }
+    return 0;
 }
 
 void th_tree_note_observed(th_tree *tree) {

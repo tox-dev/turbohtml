@@ -5613,6 +5613,10 @@ def test_templates_in_attribute_names(marker: str) -> None:
     assert sanitize(f'<b data-{marker}="x" data-{{%="y">ok</b>', policy) == '<b data-{%="y">ok</b>'
 
 
+def test_templates_in_comments() -> None:
+    assert sanitize("<!--a{{x}}b-->", Policy(strip_template_markers=True, strip_comments=False)) == "<!--a b-->"
+
+
 def test_templates_valueless_attribute_survives() -> None:
     assert sanitize("<input disabled>", _SANITIZER_TEMPLATES_ON) == '<input disabled="">'
 

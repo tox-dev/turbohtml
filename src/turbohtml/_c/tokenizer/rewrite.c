@@ -443,6 +443,11 @@ typedef struct {
     th_node *mirrored;
 } rw_closed;
 
+typedef struct {
+    Py_ssize_t input;
+    Py_ssize_t output;
+} rw_offset;
+
 /* The whole streaming rewrite: the tokenizer, the shared interning tree, the compiled
    selector rules, the open-element spine, and the growing output. */
 typedef struct {
@@ -490,6 +495,12 @@ typedef struct {
     Py_ssize_t edit_line;
     Py_ssize_t edit_col;
     Py_ssize_t edit_at;
+    rw_offset *offsets;
+    Py_ssize_t offset_count;
+    Py_ssize_t offset_capacity;
+    Py_ssize_t offset_input;
+    Py_ssize_t offset_line;
+    Py_ssize_t offset_col;
     Py_ssize_t body_at;     /* the output offset the input's body opened at, or -1 before it does (rw_note_body) */
     int frameset_hazard;    /* a removed element would have made a parse ignore a later <frameset> */
     Py_ssize_t *attr_index; /* position + 1 per slot, 0 when free; NULL until a by-name call needs it */
@@ -2256,8 +2267,9 @@ static uint8_t rw_start_ns(const rw_ctx *ctx, uint16_t atom) {
         return rw_opened_ns(atom);
     }
     const rw_open *current = &ctx->stack[ctx->depth - 1];
-    int html_rules = (atom == TH_TAG_SVG || atom == TH_TAG_MATH) &&
-                     (current->integration != 0 || current->node->atom == TH_TAG_ANNOTATION_XML);
+    int html_rules =
+        ((atom == TH_TAG_SVG || atom == TH_TAG_MATH) && current->integration != 0) ||
+        (atom == TH_TAG_SVG && current->ns == TH_NS_MATHML && current->node->atom == TH_TAG_ANNOTATION_XML);
     return html_rules ? rw_opened_ns(atom) : current->ns;
 }
 
@@ -2313,7 +2325,54 @@ static Py_ssize_t rw_body_at(const rw_ctx *ctx, Py_ssize_t line, Py_ssize_t col)
     if (line == ctx->edit_line && col == ctx->edit_col) {
         return ctx->edit_at;
     }
-    return rw_input_offset(ctx, line, col);
+    Py_ssize_t input = rw_input_offset(ctx, line, col);
+    for (Py_ssize_t index = ctx->offset_count; index > 0; index--) { /* GCOVR_EXCL_BR_LINE: body follows first offset */
+        if (ctx->offsets[index - 1].input <= input) {
+            return ctx->offsets[index - 1].output + input - ctx->offsets[index - 1].input;
+        }
+    }
+    return input; /* GCOVR_EXCL_LINE: body cannot precede the first recorded token */
+}
+
+static int rw_note_offset(rw_ctx *ctx, const th_token *token) {
+    if (ctx->body_at >= 0 || ctx->track != 0 || ctx->changed) {
+        return 0;
+    }
+    int kind;
+    const void *data = th_tok_input_data(ctx->sm, &kind);
+    while (ctx->offset_line != token->line || ctx->offset_col != token->col) {
+        if (PyUnicode_READ(kind, data, ctx->offset_input) == '\n') {
+            ctx->offset_line++;
+            ctx->offset_col = 0;
+        } else {
+            ctx->offset_col++;
+        }
+        ctx->offset_input++;
+    }
+    Py_ssize_t input = ctx->offset_input;
+    Py_ssize_t output = ctx->out.len;
+    if (ctx->offset_count > 0 &&
+        output - input == ctx->offsets[ctx->offset_count - 1].output - ctx->offsets[ctx->offset_count - 1].input) {
+        return 0;
+    }
+    if (ctx->offset_count == ctx->offset_capacity) {
+        size_t capacity;
+        size_t bytes;
+        /* GCOVR_EXCL_BR_START: offset count cannot reach allocation overflow */
+        if (!th_grow_cap((size_t)ctx->offset_count + 1, (size_t)ctx->offset_capacity, 16, sizeof(rw_offset), &capacity,
+                         &bytes)) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        rw_offset *grown = PyMem_Realloc(ctx->offsets, bytes);
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;       /* GCOVR_EXCL_LINE */
+        }
+        ctx->offsets = grown;
+        ctx->offset_capacity = (Py_ssize_t)capacity;
+    }
+    ctx->offsets[ctx->offset_count++] = (rw_offset){input, output};
+    return 0;
 }
 
 /* Record the output offset of the token that opened the body, the first time the tree has one. */
@@ -2490,6 +2549,9 @@ static TH_NOINLINE uint8_t rw_foreign_start(rw_ctx *ctx, th_token *token, uint16
     if (now == before || now->atom != atom) {
         *self_terminating = token->self_closing_acknowledged || th_tag_is_void(atom);
         *ignored = th_shadow_ignored(ctx->shadow);
+        if (atom == TH_TAG_FONT && token->self_closing_acknowledged) {
+            return now->ns;
+        }
         return TH_NS_HTML;
     }
     *self_terminating = 0;
@@ -2613,6 +2675,11 @@ static TH_NOINLINE void rw_mirror_opened(rw_ctx *ctx, rw_open *open, rw_handle *
    before it for one, stays. Then start the mirror over on what is left. */
 static TH_NOINLINE void rw_drop_body(rw_ctx *ctx, Py_ssize_t written) {
     rw_out *out = &ctx->out;
+    if (ctx->body_at < 0 || ctx->body_at > written || written > out->len) { /* GCOVR_EXCL_BR_LINE: internal invariant */
+        PyErr_SetString(PyExc_RuntimeError, "invalid body output offset");  /* GCOVR_EXCL_LINE */
+        ctx->error = 1;                                                     /* GCOVR_EXCL_LINE */
+        return;                                                             /* GCOVR_EXCL_LINE */
+    }
     memmove(out->data + ctx->body_at, out->data + written, (size_t)(out->len - written) * sizeof(Py_UCS4));
     out->len -= written - ctx->body_at;
     out->tail = 0;
@@ -2743,7 +2810,7 @@ static void rw_handle_element(rw_ctx *ctx, th_token *token) {
     }
     /* once an edit has changed the markup, the output can read a tag the tree builder ignored as an element (an edit
        may have let a later <frameset> replace the body), so such a tag keeps neither its start nor its end tag */
-    int ignored_dropped = ignored && closed == 0 && ctx->changed;
+    int ignored_dropped = ignored && (closed == 0 || atom == TH_TAG_FRAMESET) && ctx->changed;
     if (ignored_dropped) {
         open.drop_end_tag = 1;
     }
@@ -3403,6 +3470,7 @@ static void rw_ctx_clear(rw_ctx *ctx) {
     }
     PyMem_Free(ctx->rules);
     PyMem_Free(ctx->out.data);
+    PyMem_Free(ctx->offsets);
     if (ctx->tree != NULL) { /* GCOVR_EXCL_BR_LINE: the tree is set before any clear runs, never NULL here */
         th_tree_free(ctx->tree);
     }
@@ -3513,6 +3581,7 @@ PyObject *turbohtml_rewrite(PyObject *module, PyObject *args) {
     Py_DECREF(salt);
     ctx.edit_line = -1;
     ctx.body_at = -1;
+    ctx.offset_line = 1;
     Py_ssize_t length = PyUnicode_GET_LENGTH(source);
     th_tok_feed(ctx.sm, PyUnicode_KIND(source), PyUnicode_DATA(source), length);
     th_tok_close(ctx.sm);
@@ -3524,6 +3593,11 @@ PyObject *turbohtml_rewrite(PyObject *module, PyObject *args) {
         step = th_tok_next(ctx.sm, &token);
         if (step != TH_STEP_TOKEN) {
             break;
+        }
+        if (rw_note_offset(&ctx, token) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            ctx.error = 1;                     /* GCOVR_EXCL_LINE */
+            PyErr_NoMemory();                  /* GCOVR_EXCL_LINE */
+            break;                             /* GCOVR_EXCL_LINE */
         }
         if (ctx.track == 1) {
             rw_start_following(&ctx, token);

@@ -1186,6 +1186,8 @@ static int sel_is_legend_pseudo(int pseudo) {
            pseudo == PSEUDO_READ_WRITE;
 }
 
+static int sel_alts_write_scope(const sel_complex *alts, int count);
+
 /* How far matching alts walks ancestors (sel_compiled.climbs). A walk comes from a descendant combinator between two
    compounds or leading a relative selector (the argument of :has()), and from a :lang() or :dir(), which reads what an
    ancestor declares. A compound left of a descendant combinator between two compounds is tested at each ancestor that
@@ -1196,6 +1198,9 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
         const sel_complex *complex = &alts[alt];
         int walked_from = 0; /* the compounds left of this one are tested along a walk */
         for (int index = 0; index < complex->count; index++) {
+            if (!relative && complex->compounds[index].combinator == '~' && sel_alts_write_scope(complex, 1)) {
+                return 2;
+            }
             if (complex->compounds[index].combinator == ' ' && (index > 0 || relative)) {
                 climbs = 1; /* climbs is 0 or 1 here: the loop below returns 2 for any deeper walk */
                 walked_from = index;
@@ -1646,10 +1651,9 @@ static int sel_alts_nest(sel_complex *alts, int count, int asked_again, int in_o
     return walks;
 }
 
-/* The C stack one compound of a chain may take in any matcher family: about three times the most measured with gcc
-       -O2 and LTO (a :has() sibling split, 0.33 KiB), leaving room for the frames of unoptimized and other compilers.
-     */
-enum { SEL_CHAIN_BYTES = 1024 };
+/* With the sweep tables on the heap, a :has() level still holds the frames for the anchor and the sibling
+   walk as well as the compound itself. */
+enum { SEL_CHAIN_BYTES = 1024, SEL_HAS_WEIGHT = 3 };
 
 #ifndef TH_STACK_FLOOR
 /* Where the platform reports no stack bounds, the room assumed left: a 512 KiB thread less the margin other stack
@@ -1657,9 +1661,7 @@ enum { SEL_CHAIN_BYTES = 1024 };
 enum { SEL_FALLBACK_STACK = 384 * 1024 };
 #endif
 
-/* The most compounds a match of alts recurses through. Each combinator step of the matcher goes one call deeper per
-   compound, and the list of a functional pseudo-class starts its own chain on top, so the chains add up along the
-   nesting. */
+/* Combinator steps and nested pseudo-classes share the same stack, so their costs add up along each chain. */
 static Py_ssize_t sel_alts_chain(const sel_complex *alts, int count) {
     Py_ssize_t longest = 0;
     for (int alt = 0; alt < count; alt++) {
@@ -1670,7 +1672,8 @@ static Py_ssize_t sel_alts_chain(const sel_complex *alts, int count) {
             for (int at = 0; at < compound->count; at++) {
                 const sel_simple *simple = &compound->simples[at];
                 if (simple->kind == ':' && simple->sub != NULL) {
-                    const Py_ssize_t inner = sel_alts_chain(simple->sub, simple->sub_count);
+                    const Py_ssize_t inner = sel_alts_chain(simple->sub, simple->sub_count) +
+                                             (simple->pseudo == PSEUDO_HAS ? SEL_HAS_WEIGHT - 1 : 0);
                     nested = inner > nested ? inner : nested;
                 }
             }
@@ -1690,10 +1693,8 @@ TH_NOINLINE int sel_stack_check_chain(Py_ssize_t chain) {
     if (room / SEL_CHAIN_BYTES >= chain) {
         return 0;
     }
-    PyErr_Format(PyExc_RecursionError,
-                 "the selector chains %zd compound selectors, more than the C stack this thread has left can match; "
-                 "split it, or run it on a thread with a larger stack",
-                 chain);
+    PyErr_SetString(PyExc_RecursionError, "not enough C stack to match this selector; split it or run it on a "
+                                          "thread with a larger stack");
     return -1;
 }
 
@@ -1710,60 +1711,6 @@ static int sel_alts_nest_has(const sel_complex *alts, int count, int inside) {
                     if ((has && inside) || sel_alts_nest_has(simple->sub, simple->sub_count, inside || has)) {
                         return 1;
                     }
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-/* Whether a :has() argument leads with a sibling combinator. */
-static int sel_alts_lead_sibling(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        const char combinator = alts[alt].compounds[0].combinator;
-        if (combinator == '~' || combinator == '+') {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* Whether a :has() led by a sibling combinator sits anywhere in alts. */
-static int sel_alts_sibling_has_at(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        for (int index = 0; index < alts[alt].count; index++) {
-            const sel_compound *compound = &alts[alt].compounds[index];
-            for (int at = 0; at < compound->count; at++) {
-                const sel_simple *simple = &compound->simples[at];
-                if (simple->kind == ':' && simple->sub != NULL &&
-                    ((simple->pseudo == PSEUDO_HAS && sel_alts_lead_sibling(simple->sub, simple->sub_count)) ||
-                     sel_alts_sibling_has_at(simple->sub, simple->sub_count))) {
-                    return 1;
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-/* Whether a :has() led by a sibling combinator, outside any other :has(), holds another such :has(). The sibling
-   table of the non-deep matcher keeps those walks, which the deep matcher does not reproduce. */
-static int sel_alts_nest_sibling_has(const sel_complex *alts, int count) {
-    for (int alt = 0; alt < count; alt++) {
-        for (int index = 0; index < alts[alt].count; index++) {
-            const sel_compound *compound = &alts[alt].compounds[index];
-            for (int at = 0; at < compound->count; at++) {
-                const sel_simple *simple = &compound->simples[at];
-                if (simple->kind != ':' || simple->sub == NULL) {
-                    continue;
-                }
-                if (simple->pseudo == PSEUDO_HAS) {
-                    if (sel_alts_lead_sibling(simple->sub, simple->sub_count) &&
-                        sel_alts_sibling_has_at(simple->sub, simple->sub_count)) {
-                        return 1;
-                    }
-                } else if (sel_alts_nest_sibling_has(simple->sub, simple->sub_count)) {
-                    return 1;
                 }
             }
         }
@@ -1830,9 +1777,10 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->reads_legend = sel_alts_have_pseudo(compiled->alts, compiled->count, sel_is_legend_pseudo);
     compiled->reads_dir = sel_alts_have_pseudo(compiled->alts, compiled->count, sel_is_dir_pseudo);
     compiled->climbs = sel_alts_climb(compiled->alts, compiled->count, 0);
-    /* the parsed total bounds the chain, so the walk runs only for a selector long enough to reach the check */
-    compiled->chain =
-        parser.compounds > SEL_CHAIN_CHECK ? sel_alts_chain(compiled->alts, compiled->count) : parser.compounds;
+    /* Skip the walk when even an all-:has() chain would fit in the stack margin. */
+    compiled->chain = parser.compounds > SEL_CHAIN_CHECK / SEL_HAS_WEIGHT
+                          ? sel_alts_chain(compiled->alts, compiled->count)
+                          : parser.compounds;
     if (sel_alts_need_nest(compiled->alts, compiled->count)) {
         compiled->nests_has = sel_alts_nest_has(compiled->alts, compiled->count, 0);
         /* the clauses number on from a hash of the selector (sel_simple.nest), so those of selectors compiled apart,
@@ -1840,7 +1788,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
         sel_nesting nesting = {.slots = (int)(((uint64_t)(uintptr_t)compiled * 0x9E3779B97F4A7C15ull) >> 34),
                                .scoped = parser.scoped};
         sel_alts_nest(compiled->alts, compiled->count, 0, 0, &nesting);
-        if (nesting.routes != 0 && !sel_alts_nest_sibling_has(compiled->alts, compiled->count)) {
+        if (nesting.routes != 0) {
             /* only the deep matcher keeps the answers of a list asked again */
             compiled->climbs = SEL_CLIMBS_LISTS;
         }
@@ -2211,6 +2159,7 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     int index = 1;
     for (th_node *sibling = from_end ? node->next_sibling : node->prev_sibling; sibling != NULL;
          sibling = from_end ? sibling->next_sibling : sibling->prev_sibling) {
+        TH_WORK_STEP();
         if (sibling->type == TH_NODE_ELEMENT && sel_matches_alts(sibling, simple->sub, simple->sub_count, ctx)) {
             index++;
         }
@@ -4032,12 +3981,8 @@ static sel_deep_run *sel_deep_run_find(const sel_deep_memo *table, const void *k
 }
 
 /* The record of key over the children of parent, added when missing with nothing known yet, or NULL when the table
-   could not keep it. rising picks the bounds of a backward walk. */
-static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, const th_node *parent, int rising) {
-    sel_deep_run *run = sel_deep_run_find(table, key, parent);
-    if (run != NULL) {
-        return run;
-    }
+   could not keep it. */
+static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, const th_node *parent) {
     if ((table->runs == NULL || (table->runs_count + 1) * 4 > (table->runs_mask + 1) * 3) &&
         !sel_deep_run_grow(table)) {
         return NULL;
@@ -4046,8 +3991,8 @@ static sel_deep_run *sel_deep_run_of(sel_deep_memo *table, const void *key, cons
     while (table->runs[index].key != NULL) {
         index = (index + 1) & table->runs_mask;
     }
-    run = &table->runs[index];
-    *run = (sel_deep_run){key, parent, rising ? 0 : SEL_DEEP_RUN_END, rising ? SEL_DEEP_RUN_END : 0};
+    sel_deep_run *run = &table->runs[index];
+    *run = (sel_deep_run){key, parent, 0, SEL_DEEP_RUN_END};
     table->runs_count++;
     return run;
 }
@@ -4426,15 +4371,14 @@ static int sel_deep_position(const th_node *node, const sel_ctx *ctx, sel_deep_m
 /* The record a walk of key over the children of parent stops on once it has passed *from siblings: an existing one,
    or a new one past the table's threshold (SEL_DEEP_RUN_MIN, raised past limit). NULL while the walk has to go on to
    that threshold (raising *from) or when the table cannot keep one. */
-static sel_deep_run *sel_deep_run_take(sel_deep_memo *table, const void *key, const th_node *parent, int rising,
-                                       int *from) {
+static sel_deep_run *sel_deep_run_take(sel_deep_memo *table, const void *key, const th_node *parent, int *from) {
     if (table == NULL) { /* GCOVR_EXCL_BR_LINE: NULL only on allocation failure */
         return NULL;     /* GCOVR_EXCL_LINE: allocation failure */
     }
     sel_deep_run *run = sel_deep_run_find(table, key, parent);
     const int keep_from = SEL_DEEP_RUN_MIN << table->runs_doubled;
     if (run != NULL || *from >= keep_from) {
-        return run != NULL ? run : sel_deep_run_of(table, key, parent, rising);
+        return run != NULL ? run : sel_deep_run_of(table, key, parent);
     }
     *from = keep_from;
     return NULL;
@@ -4465,7 +4409,7 @@ static enum sel_status sel_deep_siblings(th_node *node, const sel_complex *compl
         TH_WORK_STEP();
         if (walked == from) {
             const sel_deep_run *run = sel_deep_run_take(sel_deep_sibling_table(complex, index, anchor, ctx, memo),
-                                                        target, node->parent, 1, &from);
+                                                        target, node->parent, &from);
             position = run != NULL ? sel_deep_position(prev, ctx, memo) : 0;
             if (position != 0) {
                 subject = position + walked + 1;
@@ -4728,39 +4672,29 @@ static int sel_deep_has_desc(th_node *node, const sel_complex *rel, int index, c
    sibling depends only on that sibling, so past the first SEL_SIBLING_MEMO_MIN_RUN siblings the walk keeps a record
    of the run (sel_deep_run), stops where it decides and moves a bound past the siblings it passed: the anchors of a
    long sibling run pass each sibling a bounded number of times. */
-static int sel_deep_has_from(th_node *first, const th_node *parent, const sel_complex *rel, int index,
-                             const sel_ctx *ctx, sel_deep_memo *memo) {
+static int sel_deep_has_from(th_node *first, const sel_complex *rel, int index, const sel_ctx *ctx,
+                             sel_deep_memo *memo) {
     const void *key = sel_deep_has_key(rel, index);
-    int from = SEL_SIBLING_MEMO_MIN_RUN;
-    int position = 0; /* the sibling's, once the walk keeps a record */
-    int start = 0;
-    int above = SEL_DEEP_RUN_END; /* no sibling passes from this position on */
     int found = 0;
-    int walked = 0;
-    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling), walked++, position++) {
+    th_node *last = NULL;
+    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling)) {
         TH_WORK_STEP();
-        if (walked == from) {
-            const sel_deep_run *run = sel_deep_run_take(memo, key, parent, 0, &from);
-            position = run != NULL ? sel_deep_position(sibling, ctx, memo) : 0;
-            if (position != 0) {
-                start = position - walked;
-                above = run->no;
-                if (position <= run->yes) {
-                    return 1;
-                }
-            }
+        last = sibling;
+        if (sel_deep_get(memo, key, sibling, &found)) {
+            break;
         }
-        if (position >= above || (found = sel_deep_has_step(sibling, rel, index, ctx, memo)) != 0) {
+        if ((found = sel_deep_has_step(sibling, rel, index, ctx, memo)) != 0) {
             break;
         }
     }
-    /* a failed memo (-1) is not asked again: sel_deep_has_anchor walks directly from then on. The walk went on past
-       the record's yes, and no walk under the same key runs inside it, so a found position raises yes. */
-    sel_deep_run *run = start != 0 ? sel_deep_run_of(memo, key, parent, 0) : NULL;
-    if (run != NULL && found) {
-        run->yes = position;
-    } else if (run != NULL) {
-        run->no = start < run->no ? start : run->no;
+    if (found < 0) {  /* GCOVR_EXCL_BR_LINE: requires the 256 MiB memo limit or allocation failure */
+        return found; /* GCOVR_EXCL_LINE: resource-limit path */
+    }
+    for (th_node *sibling = first; sibling != NULL; sibling = sel_next_element_sibling(sibling)) {
+        sel_deep_put(memo, key, sibling, found);
+        if (sibling == last) {
+            break;
+        }
     }
     return found;
 }
@@ -4773,7 +4707,7 @@ static int sel_deep_has_later(th_node *node, const sel_complex *rel, int index, 
                               sel_deep_memo *memo) {
     th_node *sibling = sel_next_element_sibling(node);
     if (rel->scope_reach == 0 || sibling == NULL || (rel->sweep_at != 0 && index >= rel->sweep_at)) {
-        return sel_deep_has_from(sibling, node->parent, rel, index, ctx, memo);
+        return sel_deep_has_from(sibling, rel, index, ctx, memo);
     }
     const int anchor_at = sel_deep_position(ctx->scope, ctx, memo);
     int at = sel_deep_position(sibling, ctx, memo);
@@ -4801,7 +4735,7 @@ static int sel_deep_has_later(th_node *node, const sel_complex *rel, int index, 
         }
     }
     if (!known && found == 0 && sibling != NULL) {
-        found = sel_deep_has_from(sibling, node->parent, rel, index, ctx, memo);
+        found = sel_deep_has_from(sibling, rel, index, ctx, memo);
     }
     for (th_node *passed = first; passed != sibling; passed = sel_next_element_sibling(passed)) {
         sel_deep_put(sel_deep_scoped(kept, ctx->scope), key, passed, found);
@@ -5520,6 +5454,7 @@ static void sel_sweep_free(sel_sweep *sweep) {
     PyMem_Free(sweep->marks);
     PyMem_Free(sweep->pool);
     PyMem_Free(sweep->nodes);
+    PyMem_Free(sweep);
 }
 
 /* Reads rel (sel_complex.sweep_at) at every element sibling of parent, and keeps its answer for every one of them as
@@ -5627,9 +5562,14 @@ static int sel_deep_has_sweep(th_node *anchor, const sel_complex *rel, const sel
     if (later < SEL_SIBLING_MEMO_MIN_RUN || sel_deep_get(memo, &rel->scope_reach, anchor->parent, &found)) {
         return -1;
     }
-    sel_sweep sweep = {.ctx = ctx, .memo = memo};
-    found = sel_sweep_run(&sweep, anchor, rel, key);
-    sel_sweep_free(&sweep);
+    sel_sweep *sweep = PyMem_Calloc(1, sizeof(*sweep));
+    if (sweep == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    sweep->ctx = ctx;
+    sweep->memo = memo;
+    found = sel_sweep_run(sweep, anchor, rel, key);
+    sel_sweep_free(sweep);
     if (found < 0) {
         sel_deep_put(memo, &rel->scope_reach, anchor->parent, 1);
     }

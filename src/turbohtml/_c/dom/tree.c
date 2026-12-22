@@ -3669,6 +3669,11 @@ static int is_select_fragment(const th_tree *tree) {
     return tree->fragment_root != NULL && tree->fragment_root->ns == TH_NS_HTML && tree->ctx_atom == TH_TAG_SELECT;
 }
 
+static int select_in_scope(th_tree *tree) {
+    /* The fragment root carries the html atom on the stack. */
+    return has_in_scope(tree, TH_TAG_SELECT) || (is_select_fragment(tree) && has_in_scope(tree, TH_TAG_HTML));
+}
+
 /* Start tags that close an open <p> in button scope before being inserted. */
 static int is_p_closing_block(uint16_t atom) {
     switch (atom) {
@@ -3822,17 +3827,13 @@ static Py_ssize_t other_end_tag_match(th_tree *tree, uint16_t atom, const th_tok
 static int foreign_end_tag_indexed(th_tree *tree, const th_token *token) {
     Py_ssize_t html = stack_position(tree, top_link(tree)->html);
     Py_ssize_t found = names_top(tree, token, 1);
-    if (found > html) {
-        /* a foreign context root: its own end tag is ignored, never popped */
-        if (tree->open[found] != tree->fragment_root) {
-            while (tree->open_len > found) {
-                stack_pop(tree);
-            }
+    if (found > html && tree->open[found] != tree->fragment_root) {
+        while (tree->open_len > found) {
+            stack_pop(tree);
         }
         return 1;
     }
-    /* no HTML element below means a foreign fragment root ends the walk */
-    return html < 0;
+    return tree->open_len == 1;
 }
 
 /* Pop to the match after implied end tags, or ignore the end tag. */
@@ -3997,13 +3998,16 @@ static enum mode reset_insertion_mode(th_tree *tree) {
 
 /* The frameset modes keep a text token's whitespace characters and drop the
    rest (per-character, not per-token); compacts in place and inserts. */
-static void insert_whitespace_only(th_tree *tree, Py_UCS4 *text, Py_ssize_t len) {
+static void insert_whitespace_only(th_tree *tree, Py_UCS4 *text, Py_ssize_t len, int in_body) {
     Py_ssize_t write_pos = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
         Py_UCS4 character = text[index];
         if (is_space(character)) {
             text[write_pos++] = character;
         }
+    }
+    if (in_body && write_pos > 0) {
+        reconstruct_afe(tree);
     }
     insert_text(tree, text, write_pos);
 }
@@ -4539,7 +4543,7 @@ static enum th_drain drain_in_frameset(th_tree *tree, th_token *tok, th_insert *
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 0);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_COMMENT || tok->kind == TH_PI) {
@@ -4587,7 +4591,7 @@ static enum th_drain drain_after_frameset(th_tree *tree, th_token *tok, th_inser
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 0);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_COMMENT || tok->kind == TH_PI) {
@@ -4809,7 +4813,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         }
         if (atom == TH_TAG_HR) {
             close_p_in_button_scope(tree);
-            if (has_in_scope(tree, TH_TAG_SELECT) || is_select_fragment(tree)) {
+            if (select_in_scope(tree)) {
                 /* in a select (or a select-context fragment) close the open option/optgroup
                    first, so the hr lands at select level rather than inside the option */
                 generate_implied_end_tags(tree, TH_TAG_UNKNOWN);
@@ -4829,7 +4833,7 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
         }
         if (atom == TH_TAG_OPTION || atom == TH_TAG_OPTGROUP) {
             tree->reparse_hazard = 1; /* nested option markup can reopen as elements after serialization */
-            if (has_in_scope(tree, TH_TAG_SELECT) || is_select_fragment(tree)) {
+            if (select_in_scope(tree)) {
                 /* inside a select (or a select-context fragment, where no select node
                    is on the stack), implied end tags close open option and (for an
                    optgroup start) optgroup elements */
@@ -4978,7 +4982,9 @@ static enum th_drain drain_in_body(th_tree *tree, th_token *tok, th_insert *dc) 
             dc->mode = M_IN_TEMPLATE;
             return TH_DRAIN_NEXT;
         }
-        reconstruct_afe(tree);
+        if (atom != TH_TAG_PARAM && atom != TH_TAG_SOURCE && atom != TH_TAG_TRACK) {
+            reconstruct_afe(tree);
+        }
         th_node *node = is_void_atom(atom) ? insert_void_element(tree, tok) : insert_element(tree, tok);
         if (is_void_atom(atom)) {
             return TH_DRAIN_NEXT; /* void: inserted, not pushed (a stray "/" on any
@@ -5348,7 +5354,7 @@ static enum th_drain drain_in_column_group(th_tree *tree, th_token *tok, th_inse
         if (current_node(tree)->atom != TH_TAG_COLGROUP) {
             /* a fragment or template root ignores each non-whitespace character and stays in this mode, so the
                whitespace after it is still inserted */
-            insert_whitespace_only(tree, text, len);
+            insert_whitespace_only(tree, text, len, 0);
             return TH_DRAIN_NEXT;
         }
         Py_ssize_t ws = 0;
@@ -5627,7 +5633,7 @@ static enum th_drain drain_after_after_frameset(th_tree *tree, th_token *tok, th
     if (tok->kind == TH_TEXT) {
         Py_ssize_t len;
         Py_UCS4 *text = token_text(tree, tok, &len);
-        insert_whitespace_only(tree, text, len);
+        insert_whitespace_only(tree, text, len, 1);
         return TH_DRAIN_NEXT;
     }
     if (tok->kind == TH_START_TAG) {
@@ -6194,7 +6200,7 @@ th_tree *th_tree_parse_noscript(int kind, const void *data, Py_ssize_t length, t
     if (tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
     }
-    tree->declarative_shadow = 1;
+    tree->declarative_shadow = 0;
     tree->kind = kind;
     tree->data = data;
     tree->length = length;
@@ -6792,6 +6798,7 @@ static int shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs,
         return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* the tree stopped after a tag and the consumer is at one, so the replay starts and ends in the data state */
+    th_tok_set_options(replay, 1, to_body, 1);
     th_tok_borrow_input(replay, tree->kind, tree->data, offset);
     th_tok_seek(replay, shadow->synced, shadow->line, shadow->col);
     th_tok_close(replay);
@@ -6809,7 +6816,8 @@ static int shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs,
             break;      /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         /* GCOVR_EXCL_BR_STOP */
-        if (to_body && shadow->body_open) {
+        /* A text run has no source span. Park only at a tag with a known end offset. */
+        if (to_body && shadow->body_open && token->has_source) {
             th_shadow_park(shadow, token);
             stopped = 1;
             break;
