@@ -4059,6 +4059,23 @@ def test_block_converter_multiline_keeps_prefix() -> None:
     assert out == "- one\n\n  line1\n  line2"
 
 
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param("<p>x <u>a</u> y</p>", "a\nb", "x a\nb y", id="space-in-text"),
+        pytest.param("<p>x <u>a </u>y</p>", "a\nb", "x a\nb y", id="space-at-element-edge"),
+        pytest.param("<p>x <u>a</u> <em>y</em></p>", "a\nb", "x a\nb *y*", id="space-before-emphasis"),
+        pytest.param("<blockquote>x <u>a</u> y</blockquote>", "a\nb", "> x a\n> b y", id="quote"),
+        pytest.param("<ul><li>x <u>a</u> y</li></ul>", "a\nb", "- x a\n  b y", id="list-item"),
+        pytest.param("<p>x <u>a</u> y</p>", "a\n", "x a\ny", id="result-ends-its-line"),
+        pytest.param("<p>x <u>a</u>y</p>", "a\nb", "x a\nby", id="no-space"),
+    ],
+)
+def test_converter_result_over_lines_keeps_the_space_after_it(html: str, result: str, expected: str) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+
+
 def test_nested_converter_can_replace_itself() -> None:
     def replace(converters: dict[str, Converter], _element: Element, content: str) -> str:
         converters["u"] = wrap("_")
