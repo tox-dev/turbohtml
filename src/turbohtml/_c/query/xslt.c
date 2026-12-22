@@ -831,10 +831,9 @@ typedef struct {
     Py_ssize_t value_len;
 } xslt_ns_decl;
 
-/* One xmlns:prefix attribute of a large result element, keyed by the element and the URI it bound when recorded.
-   position stays valid because result attributes are never removed; uri is the value buffer that was there then. A
-   later write that rebinds the prefix either leaves a different buffer or length at position, which marks the entry
-   stale, or rewrites the buffer in place at the same length, which the lookup's comparison of the text rejects. */
+/* One xmlns:prefix attribute of a large result element, keyed by the element and the URI it binds. position stays
+   valid because result attributes are never removed, and the binding because no write rebinds a prefix a result
+   element declares (see copy_attribute and attribute_ns_prefix). */
 typedef struct {
     const th_node *element; /* NULL marks a free slot */
     const Py_UCS4 *uri;
@@ -3192,17 +3191,9 @@ static int scope_nearest(engine *eng, th_node *node, th_node **nearest) {
     return 0;
 }
 
-/* Writes source declaration `decl` onto the copy unless the output parent already binds its prefix to the same URI. */
-static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, const th_node_attr *decl) {
-    Py_ssize_t name_len = 0;
-    const char *name = th_attr_name(eng->src_tree, decl->name_atom, &name_len);
-    int in_scope = output_ns_in_scope(eng, out_parent, name, name_len, decl->value, decl->value_len);
-    if (in_scope < 0) {                    /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-    }
-    if (in_scope) {
-        return 0;
-    }
+/* Writes source declaration `decl`, named `name`, onto result element `element`. */
+static int add_copied_declaration(engine *eng, th_node *element, const char *name, Py_ssize_t name_len,
+                                  const th_node_attr *decl) {
     /* the serializer's ratio for inherited declarations: copies in the wild stay inside it, a crafted source cannot
        multiply its own size past it */
     if ((int64_t)name_len + decl->value_len >
@@ -3211,12 +3202,23 @@ static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, 
         eng->py_error = 1;
         return -1;
     }
-    int rc = th_node_attr_set(eng->out_tree, copy, name, name_len, decl->value, decl->value_len, 1);
+    int rc = th_node_attr_set(eng->out_tree, element, name, name_len, decl->value, decl->value_len, 1);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     eng->copied_namespace_chars += name_len + decl->value_len;
     return 0;
+}
+
+/* Writes source declaration `decl` onto the copy unless the output parent already binds its prefix to the same URI. */
+static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, const th_node_attr *decl) {
+    Py_ssize_t name_len = 0;
+    const char *name = th_attr_name(eng->src_tree, decl->name_atom, &name_len);
+    int in_scope = output_ns_in_scope(eng, out_parent, name, name_len, decl->value, decl->value_len);
+    if (in_scope < 0) {                    /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    return in_scope ? 0 : add_copied_declaration(eng, copy, name, name_len, decl);
 }
 
 /* Copies the declarations of declaring node `node` that bind their prefix for source element `src`: a prefix counts
@@ -3319,6 +3321,8 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
     return rc;
 }
 
+static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, const th_node_attr *attr);
+
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (item.attr == -2) {
@@ -3339,17 +3343,9 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
         return 0;
     }
     if (xp_is_attribute(item.attr)) {
-        const th_node_attr *attr = xp_item_attribute(eng->src_tree, item);
-        Py_ssize_t name_len = 0;
-        const char *attr_name = th_attr_name(eng->src_tree, attr->name_atom, &name_len);
-        if (out_parent->type == TH_NODE_ELEMENT) {
-            int rc = th_node_attr_set(eng->out_tree, out_parent, attr_name, name_len, attr->value, attr->value_len, 1);
-            if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
-                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-            }
-            output_ns_cache_invalidate(eng, out_parent, attr_name, name_len);
-        }
-        return 0;
+        return out_parent->type == TH_NODE_ELEMENT
+                   ? copy_attribute(eng, out_parent, item.node, xp_item_attribute(eng->src_tree, item))
+                   : 0;
     }
     th_node *copy = th_tree_copy_node(eng->out_tree, eng->src_tree, item.node);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
@@ -3900,11 +3896,6 @@ static xslt_out_binding *out_binding_slot(const engine *eng, const th_node *elem
     }
 }
 
-static int out_binding_current(const th_node *element, const xslt_out_binding *entry) {
-    const th_node_attr *attr = &element->attrs[entry->position];
-    return (attr->value == entry->uri) & (attr->value_len == entry->uri_len);
-}
-
 static int out_bindings_reserve(engine *eng) {
     if (eng->out_bindings_len + 1 <= eng->out_bindings_cap / 2) {
         return 0;
@@ -3936,7 +3927,7 @@ static int out_bindings_reserve(engine *eng) {
 }
 
 /* Record the xmlns:prefix attributes element gained since the last call. The first position recorded for a URI is
-   kept while it still binds that URI, which is the declaration a scan of the array meets first. */
+   kept, which is the declaration a scan of the array meets first. */
 static int out_bindings_record(engine *eng, th_node *element) {
     Py_ssize_t seen = th_node_map_find(&eng->out_bindings_seen, element);
     if (seen == 0) {
@@ -3964,9 +3955,6 @@ static int out_bindings_record(engine *eng, th_node *element) {
         if (entry->element == NULL) {
             *entry = (xslt_out_binding){element, attr->value, attr->value_len, index, hash};
             eng->out_bindings_len++;
-        } else if (!out_binding_current(element, entry)) {
-            entry->uri = attr->value;
-            entry->position = index;
         }
     }
     eng->out_bindings_seen.entries[th_node_map_slot(&eng->out_bindings_seen, element)].value = element->attr_count + 1;
@@ -3974,9 +3962,8 @@ static int out_bindings_record(engine *eng, th_node *element) {
 }
 
 /* The prefix out_parent already binds to nsuri, or NULL in *prefix. A large element answers from out_bindings, since
-   each namespaced xsl:attribute can add a declaration and an attribute to the same element. When a recorded
-   declaration was since rebound, the answer is NULL even if another declaration of the element binds nsuri, and the
-   caller declares a fresh prefix. Returns -1 on allocation failure. */
+   each namespaced xsl:attribute can add a declaration and an attribute to the same element. Returns -1 on allocation
+   failure. */
 static int output_prefix_for_uri(engine *eng, th_node *out_parent, const Py_UCS4 *nsuri, Py_ssize_t nsuri_len,
                                  const char **prefix, Py_ssize_t *prefix_len) {
     *prefix = NULL;
@@ -3986,7 +3973,7 @@ static int output_prefix_for_uri(engine *eng, th_node *out_parent, const Py_UCS4
         }
         const xslt_out_binding *entry =
             out_binding_slot(eng, out_parent, out_binding_hash(out_parent, nsuri, nsuri_len), nsuri, nsuri_len);
-        if (entry->element != NULL && out_binding_current(out_parent, entry)) {
+        if (entry->element != NULL) {
             Py_ssize_t decl_len = 0;
             const char *decl = th_attr_name(eng->out_tree, out_parent->attrs[entry->position].name_atom, &decl_len);
             *prefix = decl + 6;
@@ -4026,6 +4013,63 @@ static int output_prefix_for_uri(engine *eng, th_node *out_parent, const Py_UCS4
     return 0;
 }
 
+/* The attribute of `node` named by atom, or NULL. A large node of `indexed`, the output tree, answers from its
+   attribute index; a source or stylesheet node, or a small one, is scanned. Returns -1 on allocation failure. */
+static int own_attr(th_tree *indexed, th_node *node, uint32_t atom, const th_node_attr **found) {
+    *found = NULL;
+    if (atom == UINT32_MAX) {
+        return 0;
+    }
+    if (indexed == NULL || node->attr_count < TH_ATTR_INDEX_MIN) {
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            TH_WORK_STEP();
+            if (node->attrs[index].name_atom == atom) {
+                *found = &node->attrs[index];
+                return 0;
+            }
+        }
+        return 0;
+    }
+    Py_ssize_t index = th_node_attr_find_atom(indexed, node, atom);
+    if (index < -1) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;    /* GCOVR_EXCL_LINE */
+    }
+    *found = index < 0 ? NULL : &node->attrs[index];
+    return 0;
+}
+
+/* The prefix a namespaced attribute takes on out_parent under section 7.1.3: one the element already binds to nsuri,
+   else a fresh ns_N it declares, spelled into generated. A copied source declaration can hold an ns_N name, which is
+   skipped so the attributes already in it keep their namespace. */
+static int attribute_ns_prefix(engine *eng, th_node *out_parent, const Py_UCS4 *nsuri, Py_ssize_t nsuri_len,
+                               char generated[32], const char **prefix, Py_ssize_t *prefix_len) {
+    if (output_prefix_for_uri(eng, out_parent, nsuri, nsuri_len, prefix, prefix_len) < 0) { /* GCOVR_EXCL_BR_LINE */
+        return fail(eng, "out of memory");                                                  /* GCOVR_EXCL_LINE */
+    }
+    if (*prefix != NULL) {
+        return 0;
+    }
+    char decl[40];
+    int made;
+    int decl_len;
+    const th_node_attr *taken;
+    do {
+        made = snprintf(generated, 32, "ns_%d", ++eng->ns_counter);
+        decl_len = snprintf(decl, sizeof(decl), "xmlns:%s", generated);
+        uint32_t atom = th_attr_lookup(eng->out_tree, decl, decl_len);
+        if (own_attr(eng->out_tree, out_parent, atom, &taken) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return fail(eng, "out of memory");                       /* GCOVR_EXCL_LINE */
+        }
+    } while (taken != NULL);
+    if (th_node_attr_set(eng->out_tree, out_parent, decl, decl_len, nsuri, nsuri_len, 1) < 0) { /* GCOVR_EXCL_BR_LINE */
+        return fail(eng, "out of memory");                                                      /* GCOVR_EXCL_LINE */
+    }
+    output_ns_cache_invalidate(eng, out_parent, decl, decl_len);
+    *prefix = generated;
+    *prefix_len = made;
+    return 0;
+}
+
 /* xsl:attribute name={avt}: set an attribute on the containing result element. */
 /* Place a namespaced attribute (xsl:attribute with a namespace) on out_parent under section
    7.1.3: reuse a prefix the element already binds to that URI, else declare a fresh generated
@@ -4040,21 +4084,10 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
     }
     const char *prefix;
     Py_ssize_t prefix_len = 0;
-    if (output_prefix_for_uri(eng, out_parent, nsuri, nsuri_len, &prefix, &prefix_len) < 0) { /* GCOVR_EXCL_BR_LINE */
-        return fail(eng, "out of memory");                                                    /* GCOVR_EXCL_LINE */
-    }
     char generated[32];
-    if (prefix == NULL) {
-        int made = snprintf(generated, sizeof(generated), "ns_%d", ++eng->ns_counter);
-        char decl[40];
-        int decl_len = snprintf(decl, sizeof(decl), "xmlns:%s", generated);
-        int rc = th_node_attr_set(eng->out_tree, out_parent, decl, decl_len, nsuri, nsuri_len, 1);
-        if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
-            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-        }
-        output_ns_cache_invalidate(eng, out_parent, decl, decl_len);
-        prefix = generated;
-        prefix_len = made;
+    int chosen = attribute_ns_prefix(eng, out_parent, nsuri, nsuri_len, generated, &prefix, &prefix_len);
+    if (chosen < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;    /* GCOVR_EXCL_LINE */
     }
     xb qname = {0};
     for (Py_ssize_t index = 0; index < prefix_len; index++) {
@@ -4155,16 +4188,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
     }
     if (xp_is_attribute(eng->cur_attr)) {
         const th_node_attr *attr = xp_item_attribute(eng->src_tree, (xp_item){eng->cur_node, eng->cur_attr});
-        Py_ssize_t name_len = 0;
-        const char *name = th_attr_name(eng->src_tree, attr->name_atom, &name_len);
-        if (out_parent->type == TH_NODE_ELEMENT) {
-            int rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, attr->value, attr->value_len, 1);
-            if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
-                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-            }
-            output_ns_cache_invalidate(eng, out_parent, name, name_len);
-        }
-        return 0;
+        return out_parent->type == TH_NODE_ELEMENT ? copy_attribute(eng, out_parent, eng->cur_node, attr) : 0;
     }
     th_node *node = eng->cur_node;
     if (node->type == TH_NODE_ELEMENT) {
@@ -5342,7 +5366,8 @@ static int decl_event_cmp(const void *left, const void *right) {
     return (a->order > b->order) - (a->order < b->order); /* GCOVR_EXCL_LINE: unique attribute names per node */
 }
 
-static int declarations_resolve(xslt_declarations *decls, th_node *node, uint32_t atom, const th_node_attr **declared);
+static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
+                                const th_node_attr **declared);
 
 static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
     size_t active_count = (size_t)TH_ATTR__DYNAMIC_BASE + th_tree_attr_generation(tree);
@@ -5439,7 +5464,7 @@ static int declarations_index_resolve(xslt_declarations *decls, th_tree *tree, t
     }
     Py_ssize_t position = th_node_map_find(&decls->positions, node);
     if (position == 0) {
-        return declarations_resolve(decls, node, atom, declared);
+        return declarations_resolve(decls, NULL, node, atom, declared);
     }
     size_t lo = 0, hi = decls->event_count;
     while (lo < hi) {
@@ -5463,23 +5488,16 @@ static int declarations_index_resolve(xslt_declarations *decls, th_tree *tree, t
     return 0;
 }
 
-static const th_node_attr *own_declaration(const th_node *node, uint32_t atom) {
-    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
-        if (node->attrs[index].name_atom == atom) {
-            return &node->attrs[index];
-        }
-    }
-    return NULL;
-}
-
 static const th_node_attr *declared_attr(xslt_declared_at at) {
     return at.node == NULL ? NULL : &at.node->attrs[at.index];
 }
 
 /* Resolves the declaration of a prefix in scope at node once the climb has given up. The memo records the answer at
    every node the climb passes, so a climb stops at the first node already answered and each node of a tree is passed
-   once per prefix, however many names test it. */
-static int declarations_resolve(xslt_declarations *decls, th_node *node, uint32_t atom, const th_node_attr **declared) {
+   once per prefix, however many names test it. indexed is the output tree, whose elements can take any number of
+   attributes, and NULL for the source and stylesheet (see own_attr). */
+static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
+                                const th_node_attr **declared) {
     if (atom >= decls->capacity) {
         size_t capacity;
         size_t bytes;
@@ -5506,7 +5524,9 @@ static int declarations_resolve(xslt_declarations *decls, th_node *node, uint32_
         if (cached != 0) {
             break;
         }
-        found = own_declaration(stop, atom);
+        if (own_attr(indexed, stop, atom, &found) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                   /* GCOVR_EXCL_LINE */
+        }
         if (found != NULL) {
             break;
         }
@@ -7230,7 +7250,7 @@ static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_
             return 0;
         }
         const th_node_attr *declared = NULL;
-        int rc = declarations_resolve(&eng->out_declarations, start, atom, &declared);
+        int rc = declarations_resolve(&eng->out_declarations, eng->out_tree, start, atom, &declared);
         if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1; /* GCOVR_EXCL_LINE */
         }
@@ -7263,6 +7283,90 @@ static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_
                 return ns_binding_matches(attr, value, value_len);
             }
         }
+    }
+    return 0;
+}
+
+/* The declaration of `name` (an "xmlns:prefix" spelling) in scope at result element `element`, or NULL. Its own
+   declarations are looked up directly, since attributes still land on it, and its ancestors' through the memo. Returns
+   -1 on allocation failure. */
+static int output_binding(engine *eng, th_node *element, const char *name, Py_ssize_t name_len,
+                          const th_node_attr **declared) {
+    uint32_t atom = th_attr_lookup(eng->out_tree, name, name_len);
+    if (own_attr(eng->out_tree, element, atom, declared) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                              /* GCOVR_EXCL_LINE */
+    }
+    if (*declared != NULL || atom == UINT32_MAX) {
+        return 0;
+    }
+    return declarations_resolve(&eng->out_declarations, eng->out_tree, element->parent, atom, declared);
+}
+
+/* Copies attribute `attr` of source element `owner` onto result element out_parent. A copied declaration never rebinds
+   a prefix out_parent declares itself, since names already placed rely on it, and repeating one changes nothing. A
+   prefixed name keeps the namespace it has in the source: a prefix nothing binds in the output is declared, one bound
+   to another URI gives way to a prefix bound to the attribute's URI or a generated ns_N, as for xsl:attribute. */
+static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, const th_node_attr *attr) {
+    Py_ssize_t name_len = 0;
+    const char *name = th_attr_name(eng->src_tree, attr->name_atom, &name_len);
+    const char *colon = memchr(name, ':', (size_t)name_len);
+    char *renamed = NULL;
+    if (is_xmlns_name(name, name_len)) {
+        const th_node_attr *own;
+        int found = own_attr(eng->out_tree, out_parent, th_attr_lookup(eng->out_tree, name, name_len), &own);
+        if (found < 0) {                       /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+        if (own != NULL) {
+            return 0;
+        }
+    } else if (colon != NULL && !(colon - name == 3 && memcmp(name, "xml", 3) == 0)) {
+        const th_node_attr *source_decl;
+        int resolved =
+            pattern_declaration(&eng->src_declarations, eng->src_tree, owner, name, colon - name, &source_decl);
+        if (resolved < 0) {                    /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+        if (source_decl != NULL) {
+            Py_ssize_t decl_len = 0;
+            const char *decl = th_attr_name(eng->src_tree, source_decl->name_atom, &decl_len);
+            const th_node_attr *output_decl;
+            if (output_binding(eng, out_parent, decl, decl_len, &output_decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                return fail(eng, "out of memory");                                   /* GCOVR_EXCL_LINE */
+            }
+            if (output_decl == NULL) {
+                if (add_copied_declaration(eng, out_parent, decl, decl_len, source_decl) < 0) {
+                    return -1;
+                }
+                output_ns_cache_invalidate(eng, out_parent, decl, decl_len);
+            } else if (!ns_binding_matches(output_decl, source_decl->value, source_decl->value_len)) {
+                const char *prefix;
+                Py_ssize_t prefix_len = 0;
+                char generated[32];
+                int chosen = attribute_ns_prefix(eng, out_parent, source_decl->value, source_decl->value_len, generated,
+                                                 &prefix, &prefix_len);
+                if (chosen < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;    /* GCOVR_EXCL_LINE */
+                }
+                Py_ssize_t local_len = name_len - (colon - name);
+                renamed = PyMem_Malloc((size_t)(prefix_len + local_len));
+                if (renamed == NULL) {                 /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+                }
+                memcpy(renamed, prefix, (size_t)prefix_len);
+                memcpy(renamed + prefix_len, colon, (size_t)local_len);
+                name = renamed;
+                name_len = prefix_len + local_len;
+            }
+        }
+    }
+    int rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, attr->value, attr->value_len, 1);
+    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        output_ns_cache_invalidate(eng, out_parent, name, name_len);
+    }
+    PyMem_Free(renamed);
+    if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     return 0;
 }
