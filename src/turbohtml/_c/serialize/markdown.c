@@ -5543,11 +5543,14 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         ctx->in_heading = 1;
         return;
     }
-    case TH_TAG_HR:
+    case TH_TAG_HR: {
+        const char *rule = ctx->item_marker || (ctx->converting && !ctx->started) ? "___" : "---";
+        ctx->interrupt_blank = ctx->line_has_content;
         md_block_line(ctx, 1);
-        sbuf_puts(&ctx->out, "---");
+        sbuf_puts(&ctx->out, rule);
         ctx->line_has_content = 1;
         return;
+    }
     case TH_TAG_UL:
     case TH_TAG_MENU:
     case TH_TAG_OL:
