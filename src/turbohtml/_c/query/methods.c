@@ -806,6 +806,53 @@ static th_node *climb_deep_root(th_node_map *tops, th_node *node, th_node **root
     return root_tops[position - 1];
 }
 
+/* A selector that writes :scope matches against each root on its own, so a root inside another root reports matches
+   the outer one does not, as `:scope > b` does from a section inside a div. Every member of the group runs, and a walk
+   of the outermost roots, which sort_roots left in tops, sends each match out once in document order. */
+static int append_nested_scoped(PyObject *out, module_state *state, PyObject *handle, const multi_root *roots,
+                                Py_ssize_t head, th_node **tops, Py_ssize_t top_count, sel_compiled *compiled,
+                                sel_position_memo *positions) {
+    PyObject *found = PyList_New(0);
+    if (found == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    int error = 0;
+    for (Py_ssize_t member = head; member != 0 && !error; member = roots[member - 1].next) {
+        sel_deep_query deep;
+        sel_compiled *matcher = sel_deep_enter(compiled, &deep);
+        const int append_error = append_selected(found, state, handle, roots[member - 1].node->node, matcher, 0,
+                                                 sel_single_simple(matcher), positions);
+        error = sel_deep_leave(&deep) || append_error < 0;
+    }
+    th_node_map seen = {0};
+    for (Py_ssize_t index = 0; !error && index < PyList_GET_SIZE(found); index++) {
+        const th_node *node = ((NodeObject *)PyList_GET_ITEM(found, index))->node;
+        if (th_node_map_find(&seen, node) != 0) {
+            continue;
+        }
+        if (th_node_map_insert(&seen, node, index + 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();                                 /* GCOVR_EXCL_LINE */
+            error = 1;                                        /* GCOVR_EXCL_LINE */
+        }
+    }
+    for (Py_ssize_t top = 0; !error && top < top_count; top++) {
+        for (th_node *node = tops[top]->first_child; node != NULL; node = preorder_next(node, tops[top])) {
+            TH_WORK_STEP();
+            const Py_ssize_t index = th_node_map_find(&seen, node);
+            if (index == 0) {
+                continue;
+            }
+            if (PyList_Append(out, PyList_GET_ITEM(found, index - 1)) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+                error = 1;                                                   /* GCOVR_EXCL_LINE */
+                break;                                                       /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
+    PyMem_Free(seen.entries);
+    Py_DECREF(found);
+    return error ? -1 : 0;
+}
+
 PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
     PyObject *roots_obj;
     PyObject *selector;
@@ -916,11 +963,11 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
                 Py_ssize_t tree_first = head - 1;
                 ordered = ordered && tree_first >= previous_group;
                 previous_group = tree_first;
-                Py_ssize_t group_count = 0;
+                Py_ssize_t member_count = 0;
                 for (Py_ssize_t member = head; member != 0; member = roots[member - 1].next) {
-                    group[group_count++] = roots[member - 1].node->node;
+                    group[member_count++] = roots[member - 1].node->node;
                 }
-                group_count = sort_roots(group, group_count);
+                const Py_ssize_t group_count = sort_roots(group, member_count);
                 if (group_count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     PyErr_NoMemory();  /* GCOVR_EXCL_LINE */
                     error = 1;         /* GCOVR_EXCL_LINE */
@@ -928,20 +975,25 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
                 }
                 batches[tree_first].offset = PyList_GET_SIZE(out);
                 sel_position_memo positions = {0};
-                for (Py_ssize_t index = 0; index < group_count; index++) {
-                    th_node *origin = group[index];
-                    /* each root is its own :scope, so each takes a stand-in of its own */
-                    sel_deep_query deep;
-                    sel_compiled *matcher = sel_deep_enter(compiled, &deep);
-                    int append_error = append_selected(out, state, anchor->handle, origin, matcher, 0,
-                                                       sel_single_simple(matcher), &positions);
-                    if (sel_deep_leave(&deep)) {
-                        error = 1;
-                        break;
-                    }
-                    if (append_error < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                        error = 1;          /* GCOVR_EXCL_LINE */
-                        break;              /* GCOVR_EXCL_LINE */
+                if (group_count < member_count && selector_uses_scope(compiled)) {
+                    error = append_nested_scoped(out, state, anchor->handle, roots, head, group, group_count, compiled,
+                                                 &positions) < 0;
+                } else {
+                    for (Py_ssize_t index = 0; index < group_count; index++) {
+                        th_node *origin = group[index];
+                        /* each root is its own :scope, so each takes a stand-in of its own */
+                        sel_deep_query deep;
+                        sel_compiled *matcher = sel_deep_enter(compiled, &deep);
+                        int append_error = append_selected(out, state, anchor->handle, origin, matcher, 0,
+                                                           sel_single_simple(matcher), &positions);
+                        if (sel_deep_leave(&deep)) {
+                            error = 1;
+                            break;
+                        }
+                        if (append_error < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                            error = 1;          /* GCOVR_EXCL_LINE */
+                            break;              /* GCOVR_EXCL_LINE */
+                        }
                     }
                 }
                 sel_position_memo_free(&positions);
