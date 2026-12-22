@@ -549,8 +549,7 @@ static Py_ssize_t spell_url(PyObject *url, Py_UCS4 css, Py_UCS4 *out) {
             int keyword =
                 css == REFRESH_URL && at == 3 && codepoint == '=' && lower_ascii(PyUnicode_READ_CHAR(url, 0)) == 'u' &&
                 lower_ascii(PyUnicode_READ_CHAR(url, 1)) == 'r' && lower_ascii(PyUnicode_READ_CHAR(url, 2)) == 'l';
-            if (leading_quote || keyword || codepoint == (css & ~REFRESH_URL) || codepoint == ';' ||
-                is_space(codepoint)) {
+            if (leading_quote || keyword || codepoint == (css & ~REFRESH_URL) || is_space(codepoint)) {
                 spelled[count++] = '%';
                 spelled[count++] = (Py_UCS4)digits[codepoint >> 4];
                 spelled[count++] = (Py_UCS4)digits[codepoint & 15];

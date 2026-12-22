@@ -945,6 +945,18 @@ def test_meta_refresh_resolved_host_keeps_its_encoded_quote() -> None:
     assert _resolved(html) == html
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("0;url=/app;sid=1", id="unquoted"),
+        pytest.param("0;url='/app;sid=1'", id="quoted"),
+    ],
+)
+def test_meta_refresh_resolved_url_keeps_its_semicolons(content: str) -> None:
+    out = _resolved(f'<meta http-equiv="refresh" content="{content}">')
+    assert out == f'<meta http-equiv="refresh" content="{content.replace("/app", "https://example.com/app")}">'
+
+
 def test_resolve_on_a_whole_document_returns_none() -> None:
     doc = parse('<html><body><a href="a.html">x</a></body></html>')
     assert doc.resolve_links(_RESOLVE_BASE) is None
@@ -1910,7 +1922,7 @@ def test_unquoted_meta_refresh_rewrite(target: str, expected: str) -> None:
 
 def test_meta_refresh_rewrite_protects_separators() -> None:
     html = '<meta http-equiv="refresh" content="0;url=&quot;next&quot;">'
-    assert _rewritten(html, lambda _url: '/a"b; c') == html.replace("next", "/a%22b%3B%20c")
+    assert _rewritten(html, lambda _url: '/a"b; c') == html.replace("next", "/a%22b;%20c")
 
 
 def test_an_exception_during_a_meta_refresh_rewrite_stops_the_walk() -> None:
