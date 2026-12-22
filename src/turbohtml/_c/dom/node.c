@@ -2157,6 +2157,9 @@ PyDoc_STRVAR(find_doc,
              "    predicate); filter a literal text attribute through attrs={'text': ...}.\n"
              ":param filters: further attribute filters given as keyword arguments.\n"
              ":returns: the first matching Element, or None.\n"
+             ":raises ValueError: if a nonliteral text filter reads over 67,108,864 characters of candidates\n"
+             "    nested inside 512 or more other candidates. Only that nesting counts toward the limit,\n"
+             "    so trees the HTML parser builds never reach it.\n"
              ":raises TypeError: if axis is not an Axis, or a filter is not a str, bool, regex,\n"
              "    callable, or a list of those.");
 
@@ -2177,7 +2180,9 @@ PyDoc_STRVAR(find_all_doc,
              ":returns: the matching Elements in document order.\n"
              ":raises TypeError: if axis is not an Axis, limit is not an int or None, or a\n"
              "    filter is not a str, bool, regex, callable, or a list of those.\n"
-             ":raises ValueError: if limit is negative.");
+             ":raises ValueError: if limit is negative or a nonliteral text filter reads over 67,108,864\n"
+             "    characters of candidates nested inside 512 or more other candidates. Only that nesting\n"
+             "    counts toward the limit, so trees the HTML parser builds never reach it.");
 
 PyDoc_STRVAR(insert_before_doc, "insert_before(*nodes)\n--\n\n"
                                 "Insert each node into this node's parent right before this node, in order. A\n"
