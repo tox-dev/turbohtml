@@ -1910,6 +1910,89 @@ static int xsd_link_facets(th_schema *schema) {
     return 0;
 }
 
+static void xsd_record_identity(th_schema *schema, th_node *node, int type, const Py_UCS4 *value, Py_ssize_t len) {
+    Py_UCS4 *copy = arena_alloc(&schema->mem, (size_t)len * sizeof(Py_UCS4));
+    if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+        return;         /* GCOVR_EXCL_LINE */
+    }
+    memcpy(copy, value, (size_t)len * sizeof(Py_UCS4));
+    for (Py_ssize_t at = 0; at < len;) {
+        const Py_ssize_t end = xsd_name_end(copy, len, at);
+        named_vec *names = &schema->identities;
+        if (named_push(schema, names, copy + at, end - at, node) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+            return;                                                     /* GCOVR_EXCL_LINE */
+        }
+        names->items[names->len - 1].is_id = type == DT_ID;
+        at = end + 1;
+    }
+}
+
+/* The slot of name in the table of IDs, or the empty slot it would take. The document picks its IDs, and under the
+   fixed FNV-1a of named_index it could pick ones that share one run of slots, so the table hashes under th_name_hash
+   (core/hash.h). */
+static size_t xsd_id_slot(const named_node **slots, size_t mask, const Py_UCS4 *name, Py_ssize_t len) {
+    size_t slot = th_name_hash(name, len * (Py_ssize_t)sizeof(Py_UCS4)) & mask;
+    while (slots[slot] != NULL && !u_eq_u(slots[slot]->name, slots[slot]->len, name, len)) {
+        TH_WORK_STEP();
+        slot = (slot + 1) & mask;
+    }
+    return slot;
+}
+
+static void xsd_check_identities(valctx *ctx, th_node *root) {
+    const named_vec *names = &ctx->schema->identities;
+    if (names->len == 0) {
+        return;
+    }
+    size_t cap = 8;
+    while (cap < (size_t)names->len * 2) {
+        cap *= 2;
+    }
+    const named_node **slots = arena_alloc(&ctx->schema->mem, cap * sizeof(*slots));
+    if (slots == NULL) {  /* GCOVR_EXCL_BR_LINE: arena OOM */
+        ctx->failed = 1;  /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return;           /* GCOVR_EXCL_LINE */
+    }
+    memset(slots, 0, cap * sizeof(*slots));
+    for (Py_ssize_t i = 0; i < names->len; i++) {
+        const named_node *entry = names->items + i;
+        if (entry->is_id) {
+            const size_t slot = xsd_id_slot(slots, cap - 1, entry->name, entry->len);
+            if (slots[slot] == NULL) {
+                slots[slot] = entry;
+            }
+        }
+    }
+    for (Py_ssize_t i = 0; i < names->len; i++) {
+        const named_node *entry = names->items + i;
+        const named_node *first = slots[xsd_id_slot(slots, cap - 1, entry->name, entry->len)];
+        if (entry->is_id ? first == entry : first != NULL) {
+            continue;
+        }
+        th_node *path[TH_VALIDATE_MAX_DEPTH + 1];
+        size_t depth = 0;
+        for (th_node *node = entry->node; node != root->parent; node = node->parent) {
+            path[depth++] = node;
+        }
+        ctx->path.len = 0;
+        while (depth > 0) {
+            const th_node *node = path[--depth];
+            const Py_UCS4 *local, *prefix;
+            Py_ssize_t len, prefix_len;
+            split_prefix(node->text, node->text_len, &local, &len, &prefix, &prefix_len);
+            if (path_push(&ctx->path, local, len) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                ctx->failed = 1;                         /* GCOVR_EXCL_LINE */
+                PyErr_NoMemory();                        /* GCOVR_EXCL_LINE */
+                return;                                  /* GCOVR_EXCL_LINE */
+            }
+        }
+        char buffer[128];
+        report(ctx, entry->node, "structure", entry->is_id ? "duplicate ID '%s'" : "IDREF '%s' names no ID",
+               name_utf8(entry->name, entry->len, buffer, sizeof(buffer)));
+    }
+}
+
 static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node *simpletype, const Py_UCS4 *value,
                             Py_ssize_t len, int item);
 
@@ -1948,7 +2031,11 @@ static int xsd_check_union(valctx *ctx, th_node *node, const xfacet_entry *choic
     int ws = -1;
     ctx->collect_errors = 0;
     for (Py_ssize_t index = 0; index < choice->member_count && ws < 0; index++) {
+        const Py_ssize_t mark = ctx->schema->identities.len;
         ws = xsd_check_simple(ctx, node, choice->members[index].builtin, choice->members[index].type, value, len, item);
+        if (ws < 0) {
+            ctx->schema->identities.len = mark;
+        }
     }
     ctx->collect_errors = collect_errors;
     ctx->error_count = error_count;
@@ -1997,14 +2084,30 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
         return -1;
     }
     const Py_ssize_t units = dt_is_list(facets->base_id) ? dt_list_count(norm, norm_len) : norm_len;
-    return facet_check(ctx, node, facets, levels, norm, norm_len, units) ? facets->ws : -1;
+    if (!facet_check(ctx, node, facets, levels, norm, norm_len, units)) {
+        return -1;
+    }
+    if (facets->base_id == DT_ID || facets->base_id == DT_IDREF || facets->base_id == DT_IDREFS) {
+        xsd_record_identity(schema, node, facets->base_id, norm, norm_len);
+    }
+    return facets->ws;
 }
 
-/* Validate a text value against a simple type (built-in id, or a named/inline
-   simpleType node, or the simpleContent node of a complexType). Reports on `node`. */
-static void xsd_validate_simple(valctx *ctx, th_node *node, int builtin_id, th_node *simpletype, const Py_UCS4 *value,
-                                Py_ssize_t len) {
-    xsd_check_simple(ctx, node, builtin_id, simpletype, value, len, 0);
+static int xsd_matches_fixed(th_schema *schema, int builtin, th_node *simple, int ws, const Py_UCS4 *value,
+                             Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+    value = dt_normalize_ws_arena(&schema->mem, ws, value, len, &len);
+    fixed = dt_normalize_ws(schema, ws, fixed, fixed_len, &fixed_len);
+    const int type = simple == NULL ? builtin : xsd_facet_entry(schema, simple)->facets.base_id;
+    if (dt_is_decimal_family(type)) {
+        const dt_decimal number = dt_decimal_of(value, len);
+        dt_decimal expected;
+        return dt_decimal_bound(fixed, fixed_len, &expected) && dt_decimal_compare(&number, &expected) == 0;
+    }
+    if (type == DT_BOOLEAN) {
+        return dt_check_lexical(type, fixed, fixed_len) &&
+               (value[0] == 't' || value[0] == '1') == (fixed[0] == 't' || fixed[0] == '1');
+    }
+    return u_eq_u(value, len, fixed, fixed_len);
 }
 
 /* ---- attributes ---- */
@@ -2135,7 +2238,6 @@ static int xsd_index_attrs(valctx *ctx, th_node *instance, xattr_index *index) {
     return 0;
 }
 
-/* The value an instance attribute holds against its declaration: the fixed value, then the type. */
 static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *effective, const th_node_attr *present,
                                     const char *name_bytes) {
     th_schema *schema = ctx->schema;
@@ -2145,28 +2247,28 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
         value = EMPTY_UCS4; /* GCOVR_EXCL_LINE */
     } /* GCOVR_EXCL_LINE: llvm miscredits the closing brace of the unexecuted guard */
     Py_ssize_t value_len = present->value_len;
-    Py_ssize_t fixed_len = 0;
-    const Py_UCS4 *fixed = xsd_attr(tree, effective, "fixed", &fixed_len);
-    if (fixed != NULL && !u_eq_u(value, value_len, fixed, fixed_len)) {
-        report(ctx, instance, "structure", "attribute '%s' must equal its fixed value", name_bytes);
-    }
     Py_ssize_t type_len = 0;
     const Py_UCS4 *type = xsd_attr(tree, effective, "type", &type_len);
-    th_node *inline_type = xsd_child(schema, effective, XSD_SIMPLE_TYPE);
+    int base_id = DT_STRING;
+    th_node *named = NULL;
     if (type != NULL) {
-        th_node *named = NULL;
         const qname written = schema_node_entry(schema, effective)->type;
         const Py_UCS4 *local = written.local, *uri = written.uri;
         Py_ssize_t local_len = written.local_len, uri_len = written.uri_len;
-        int base_id = DT_STRING;
         if (is_xsd_uri(uri, uri_len)) {
             base_id = xsd_builtin_id(local, local_len);
         } else {
             named = named_find(&schema->simple_types, local, local_len);
         }
-        xsd_validate_simple(ctx, instance, base_id, named, value, value_len);
-    } else if (inline_type != NULL) {
-        xsd_validate_simple(ctx, instance, DT_STRING, inline_type, value, value_len);
+    } else {
+        named = xsd_child(schema, effective, XSD_SIMPLE_TYPE);
+    }
+    const int ws = xsd_check_simple(ctx, instance, base_id, named, value, value_len, 0);
+    Py_ssize_t fixed_len = 0;
+    const Py_UCS4 *fixed = xsd_attr(tree, effective, "fixed", &fixed_len);
+    if (fixed != NULL && ws >= 0 &&
+        !xsd_matches_fixed(schema, base_id, named, ws, value, value_len, fixed, fixed_len)) {
+        report(ctx, instance, "structure", "attribute '%s' must equal its fixed value", name_bytes);
     }
 }
 
@@ -2590,7 +2692,23 @@ static th_node *xsd_wild_decl(valctx *ctx, th_node *child, th_node *wild) {
     return decl;
 }
 
-static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *ctype, xsd_frame *frame) {
+static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int builtin, th_node *simple) {
+    Py_ssize_t fixed_len = 0;
+    const Py_UCS4 *fixed = xsd_attr(ctx->schema->tree, decl, "fixed", &fixed_len);
+    Py_ssize_t len = 0;
+    const Py_UCS4 *value = element_text(ctx, instance, &len);
+    if (fixed != NULL && len == 0) {
+        value = fixed;
+        len = fixed_len;
+    }
+    const int ws = xsd_check_simple(ctx, instance, builtin, simple, value, len, 0);
+    if (fixed != NULL && ws >= 0 &&
+        !xsd_matches_fixed(ctx->schema, builtin, simple, ws, value, len, fixed, fixed_len)) {
+        report(ctx, instance, "structure", "element must equal its fixed value");
+    }
+}
+
+static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, th_node *ctype, xsd_frame *frame) {
     th_schema *schema = ctx->schema;
     th_tree *inst = ctx->tree;
     edecl_vec declared = edecl_list(schema);
@@ -2604,9 +2722,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *ctype,
                 break;
             }
         }
-        Py_ssize_t text_len = 0;
-        const Py_UCS4 *text = element_text(ctx, instance, &text_len);
-        xsd_validate_simple(ctx, instance, DT_STRING, simple_content, text, text_len);
+        xsd_element_value(ctx, instance, decl, DT_STRING, simple_content);
         return;
     }
 
@@ -2829,7 +2945,7 @@ static void xsd_validate_element(valctx *ctx, th_node *instance, th_node *decl, 
         int is_xsd_ns = is_xsd_uri(uri, uri_len);
         th_node *complex = is_xsd_ns ? NULL : named_find(&schema->complex_types, local, local_len);
         if (complex != NULL) {
-            xsd_validate_complex(ctx, instance, complex, frame);
+            xsd_validate_complex(ctx, instance, decl, complex, frame);
         } else {
             th_node *simple = is_xsd_ns ? NULL : named_find(&schema->simple_types, local, local_len);
             if (instance->attr_count > 0) {
@@ -2841,16 +2957,13 @@ static void xsd_validate_element(valctx *ctx, th_node *instance, th_node *decl, 
                     break;
                 }
             }
-            Py_ssize_t text_len = 0;
-            const Py_UCS4 *text = element_text(ctx, instance, &text_len);
-            xsd_validate_simple(ctx, instance, is_xsd_ns ? xsd_builtin_id(local, local_len) : DT_STRING, simple, text,
-                                text_len);
+            xsd_element_value(ctx, instance, decl, is_xsd_ns ? xsd_builtin_id(local, local_len) : DT_STRING, simple);
         }
         return;
     }
     const xchild_entry *inline_types = xsd_child_entry(schema, decl);
     if (inline_types->first[XSD_COMPLEX_TYPE] != NULL) {
-        xsd_validate_complex(ctx, instance, inline_types->first[XSD_COMPLEX_TYPE], frame);
+        xsd_validate_complex(ctx, instance, decl, inline_types->first[XSD_COMPLEX_TYPE], frame);
     } else if (inline_types->first[XSD_SIMPLE_TYPE] != NULL) {
         if (instance->attr_count > 0) {
             xsd_check_simple_attrs(ctx, instance);
@@ -2861,9 +2974,9 @@ static void xsd_validate_element(valctx *ctx, th_node *instance, th_node *decl, 
                 break;
             }
         }
-        Py_ssize_t text_len = 0;
-        const Py_UCS4 *text = element_text(ctx, instance, &text_len);
-        xsd_validate_simple(ctx, instance, DT_STRING, inline_types->first[XSD_SIMPLE_TYPE], text, text_len);
+        xsd_element_value(ctx, instance, decl, DT_STRING, inline_types->first[XSD_SIMPLE_TYPE]);
+    } else if (xsd_attr(tree, decl, "fixed", &type_len) != NULL) {
+        xsd_element_value(ctx, instance, decl, DT_STRING, NULL);
     }
 }
 
@@ -3628,6 +3741,7 @@ static void xsd_validate_root(valctx *ctx, th_node *root) {
         return;
     }
     xsd_validate_tree(ctx, root, decl, 0);
+    xsd_check_identities(ctx, root);
 }
 
 #endif /* TURBOHTML_VALIDATE_XSD_H */

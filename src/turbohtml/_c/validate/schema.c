@@ -23,6 +23,7 @@
 #include "dom/ownership.h"
 #include "core/vec.h"
 #include "core/work_steps.h"
+#include "core/hash.h"
 #include "core/stack.h"
 
 #include "tokenizer/binding.h" /* Py_BEGIN_CRITICAL_SECTION shim for the GIL/pre-3.13 build */
@@ -794,6 +795,7 @@ typedef struct {
     const Py_UCS4 *name;
     Py_ssize_t len;
     th_node *node;
+    int is_id;
     int qualified; /* Attribute declarations use the target namespace or no namespace. */
 } named_node;
 
@@ -984,6 +986,7 @@ typedef struct th_schema {
     struct edecl *wild_items;
     Py_ssize_t wild_cap;
     named_vec attr_names;
+    named_vec identities;
     struct xfacet_entry *facet_entries;
     size_t facet_count, facet_cap;
     /* every xs:all group's members indexed by name, sorted by the group's node pointer */
@@ -1195,8 +1198,14 @@ static int schema_build_qname_cache(th_schema *schema) {
 
 static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py_ssize_t len, th_node *node) {
     if (vec->len == vec->cap) {
-        Py_ssize_t cap = vec->cap ? vec->cap * 2 : TH_INITIAL_CAPACITY(8);
-        named_node *items = arena_alloc(&schema->mem, (size_t)cap * sizeof(named_node));
+        size_t cap, bytes;
+        const int fits = th_grow_cap((size_t)vec->len + 1, (size_t)vec->cap, TH_INITIAL_CAPACITY(8), sizeof(named_node),
+                                     &cap, &bytes);
+        if (!fits) {                   /* GCOVR_EXCL_BR_LINE: size overflow */
+            schema->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
+            return -1;                 /* GCOVR_EXCL_LINE */
+        }
+        named_node *items = arena_alloc(&schema->mem, bytes);
         if (items == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;       /* GCOVR_EXCL_LINE */
         }
@@ -1204,7 +1213,7 @@ static int named_push(th_schema *schema, named_vec *vec, const Py_UCS4 *name, Py
             memcpy(items, vec->items, (size_t)vec->len * sizeof(named_node));
         }
         vec->items = items;
-        vec->cap = cap;
+        vec->cap = (Py_ssize_t)cap;
     }
     vec->items[vec->len].name = name;
     vec->items[vec->len].len = len;
