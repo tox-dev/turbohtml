@@ -6006,7 +6006,7 @@ static int copy_result(xp_ctx *ctx, const xp_result *src, xp_result *dst) {
 /* The parser builds `a | b | c` as a left-leaning spine of XN_UNION nodes. Walking that spine here, instead of
    recursing into eval_expr once per operand, keeps a long selector list from counting against XP_MAX_DEPTH, while
    the operands still evaluate left to right as before. */
-static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_result *out) {
+static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_result *out, int exists) {
     size_t count = 1;
     int32_t leftmost = expr->first;
     while (prog->nodes[leftmost].kind == XN_UNION) {
@@ -6023,7 +6023,12 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
         node = &prog->nodes[node->first];
     }
     xp_result left;
-    int rc = eval_expr(prog, leftmost, ctx, &left);
+    int rc = eval_guarded(prog, leftmost, ctx, &left, exists);
+    if (rc == 0 && exists && left.kind == XP_NODESET && left.nodes.len > 0) {
+        PyMem_Free(operands);
+        *out = left;
+        return 0;
+    }
     xp_nodeset pending = {0};
     int collect = ctx->live != NULL && count > 1;
     xp_live_frame frame = {.results = &left, .result_count = 1, .append = &pending};
@@ -6031,7 +6036,7 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
     Py_ssize_t deferred = 0;
     for (size_t index = 0; rc == 0 && index < count; index++) {
         xp_result right;
-        rc = eval_expr(prog, operands[index], ctx, &right);
+        rc = eval_guarded(prog, operands[index], ctx, &right, exists);
         if (rc < 0) {
             xp_result_free(&left);
             break;
@@ -6041,6 +6046,11 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             xp_result_free(&right);
             *ctx->feature = "a union of non-node-sets";
             rc = -4;
+            break;
+        }
+        if (exists && right.nodes.len > 0) {
+            xp_result_free(&left);
+            left = right;
             break;
         }
         int defer = 0;
@@ -6210,7 +6220,7 @@ static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
         return 0;
     }
     case XN_UNION:
-        return eval_union(prog, expr, ctx, out);
+        return eval_union(prog, expr, ctx, out, exists);
     case XN_OR:
     case XN_AND:
         return eval_logical(prog, expr, ctx, out);

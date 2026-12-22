@@ -209,6 +209,21 @@ def test_absolute_path_above_a_parsed_fragment_starts_at_the_document_over_it() 
     assert tags(document.xpath("//b[/p]")) == ["b"]
 
 
+def test_union_condition_stops_after_first_matching_operand(work_steps: WorkSteps) -> None:
+    document = parse("<p>" * 2000)
+    union = "//p[preceding-sibling::p | following-sibling::p]"
+    control = "//p[preceding-sibling::p or following-sibling::p]"
+    work_steps.assert_within(partial(document.xpath, union), partial(document.xpath, control), factor=3)
+    assert len(node_list(document.xpath(union))) == 2000
+    middle = parse("<p/><p/><p/>").select("p")[1]
+    assert middle.xpath("count(preceding-sibling::p | following-sibling::p)") == 2
+
+
+def test_union_predicate_rejects_non_node_set_left_operand() -> None:
+    with pytest.raises(TypeError, match="a union of non-node-sets"):
+        parse("<p>x").xpath("//p[1 | //p]")
+
+
 @pytest.mark.parametrize("repetitions", [1000, 2000])
 def test_xpath_index_memory_reuses_identical_steps(repetitions: int) -> None:
     document = parse("<p>" * 5000)
