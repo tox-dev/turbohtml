@@ -1893,6 +1893,7 @@ static int xsd_link_facets(th_schema *schema) {
         if (xsd_fold_facets(&schema->mem, entry, facets, &fold) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
             return -1;                                                 /* GCOVR_EXCL_LINE */
         }
+        facet_parse_ranges(facets);
         if (fold.enums.count == 1) {
             facets->enums = fold.enums.items[0]->enums;
             facets->enum_count = fold.enums.items[0]->enum_count;

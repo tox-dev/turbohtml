@@ -317,6 +317,27 @@ def restricted(facets: str, base: str = "xs:string") -> str:
 
 
 @pytest.mark.parametrize(
+    ("kind", "bound", "value"),
+    [
+        pytest.param("duration", "P{}9Y", "P1Y", id="duration"),
+        pytest.param("duration", "PT1.1{}1S", "PT1.1S", id="duration-fraction"),
+        pytest.param("dateTime", "2026-01-01T00:00:00.1{}", "2026-01-01T00:00:00", id="date-time"),
+        pytest.param("dateTime", "2026-01-01T00:00:00.1{}1", "2026-01-01T00:00:00.1", id="date-time-fraction"),
+    ],
+)
+def test_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps, kind: str, bound: str, value: str) -> None:
+    document = parse_xml(f"<v>{value}</v>")
+
+    def validate(padding: int) -> Callable[[], bool]:
+        minimum = bound.format("0" * padding)
+        schema = XMLSchema(restricted(f'<xs:minInclusive value="{minimum}"/>', f"xs:{kind}"))
+        assert not schema.is_valid(document)
+        return partial(schema.is_valid, document)
+
+    work_steps.assert_within(validate(40_000), validate(0), factor=2)
+
+
+@pytest.mark.parametrize(
     ("base", "facet", "bound", "value", "ok"),
     [
         pytest.param("xs:date", "minInclusive", "1990-01-01", "1989-12-31", False, id="date-min-inclusive-below"),

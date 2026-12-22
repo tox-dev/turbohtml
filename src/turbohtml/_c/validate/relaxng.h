@@ -1364,6 +1364,7 @@ static th_node *rng_build_next(th_schema *schema, rng_build_frame *frame) {
 /* The pattern a container stands for once its children are built. */
 static pattern *rng_build_close(th_schema *schema, const rng_build_frame *frame) {
     if (frame->wrap == RNG_WRAP_DATA) {
+        facet_parse_ranges(frame->made->facets);
         return frame->made;
     }
     pattern *joined = frame->route != NULL ? route_fold(schema, frame->join, frame->route) : frame->joined;
