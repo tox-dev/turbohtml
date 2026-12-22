@@ -463,37 +463,51 @@ static PyObject *facade_join(PyObject *parts) {
     return joined;
 }
 
-/* The characters of every Text node in the trees that hold nodes, the most a set whose members do not nest can
-   collect. A climb ends at a node an earlier climb passed, so each tree's depth is climbed once. */
-static int facade_tree_text(PyObject *module, PyObject *nodes, Py_ssize_t *held) {
-    th_node_map passed = {0};
-    int failed = 0;
-    *held = 0;
-    for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
+/* How many other members of nodes enclose each member, as a PyMem array the caller frees, or NULL with an exception
+   set. above maps a climbed node to one more than the members at or above it, so a climb stops at a node an earlier
+   climb passed and each ancestor is climbed once. */
+static Py_ssize_t *facade_member_depths(PyObject *module, PyObject *nodes) {
+    Py_ssize_t count = PyList_GET_SIZE(nodes);
+    Py_ssize_t *depths = PyMem_Calloc((size_t)count, sizeof(Py_ssize_t));
+    th_node_map members = {0};
+    th_node_map above = {0};
+    int failed = depths == NULL;
+    for (Py_ssize_t index = 0; !failed && index < count; index++) {
+        th_node *member = facade_node(module, PyList_GET_ITEM(nodes, index));
+        if (member == NULL) {            /* GCOVR_EXCL_BR_LINE: the set holds the elements _query_unique checked */
+            PyMem_Free(depths);          /* GCOVR_EXCL_LINE */
+            PyMem_Free(members.entries); /* GCOVR_EXCL_LINE */
+            return NULL;                 /* GCOVR_EXCL_LINE */
+        }
+        failed = th_node_map_insert(&members, member, 1) < 0;
+    }
+    for (Py_ssize_t index = 0; !failed && index < count; index++) {
         PyObject *element = PyList_GET_ITEM(nodes, index);
-        th_node *node = facade_node(module, element);
-        if (node == NULL) { /* GCOVR_EXCL_BR_LINE: the set holds the elements _query_unique checked */
-            failed = 1;     /* GCOVR_EXCL_LINE */
-            break;          /* GCOVR_EXCL_LINE */
-        }
         Py_BEGIN_CRITICAL_SECTION(((NodeObject *)element)->handle);
-        th_node *root = node;
-        for (; node != NULL && th_node_map_find(&passed, node) == 0; node = node->parent) {
+        th_node *member = ((NodeObject *)element)->node;
+        Py_ssize_t enclosing = 1;
+        th_node *stop = member;
+        for (; stop != NULL && th_node_map_find(&above, stop) == 0; stop = stop->parent) {
             TH_WORK_STEP();
-            failed |= th_node_map_insert(&passed, node, 1) < 0;
-            root = node;
+            enclosing += th_node_map_find(&members, stop);
         }
-        for (th_node *text = node == NULL ? root : NULL; text != NULL; text = preorder_next(text, root)) {
+        enclosing += stop == NULL ? 0 : th_node_map_find(&above, stop) - 1;
+        for (th_node *node = member; node != stop; node = node->parent) {
             TH_WORK_STEP();
-            *held += text->type == TH_NODE_TEXT ? text->text_len : 0;
+            failed |= th_node_map_insert(&above, node, enclosing) < 0;
+            enclosing -= th_node_map_find(&members, node);
         }
+        depths[index] = th_node_map_find(&above, member) - 2;
         Py_END_CRITICAL_SECTION();
     }
-    PyMem_Free(passed.entries);
-    if (failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
+    PyMem_Free(members.entries);
+    PyMem_Free(above.entries);
+    if (failed) {           /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        PyMem_Free(depths); /* GCOVR_EXCL_LINE: allocation-failure path */
+        PyErr_NoMemory();   /* GCOVR_EXCL_LINE: allocation-failure path */
+        return NULL;        /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    return -failed;
+    return depths;
 }
 
 /* _query_text(module, nodes) -> str: the wrapped elements' text, joined with a space. */
@@ -508,43 +522,56 @@ PyObject *turbohtml_query_text(PyObject *module, PyObject *args) {
         return NULL; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
-    /* Nested members repeat the text below them once per level, which the allowance bounds. Members that do not
-       nest collect at most the text of their trees, so the allowance grows to that before it rejects anything. */
-    Py_ssize_t allowance = 64 * 1024 * 1024;
-    int scaled = 0;
-    Py_ssize_t total = 0;
+    /* A member's text is collected again for each member it is nested in. The HTML parser nests no deeper than
+       TH_MAX_TREE_DEPTH, so only members past that depth, which only XML or built trees reach, draw on the allowance.
+       Every member draws on it until it first runs out, so a small result never measures the depths. */
+    Py_ssize_t remaining = (Py_ssize_t)64 * 1024 * 1024;
+    Py_ssize_t *depths = NULL;
+    int status = 0;
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
         PyObject *text = PyObject_GetAttrString(PyList_GET_ITEM(nodes, index), "text");
-        if (text != NULL) { /* GCOVR_EXCL_BR_LINE: the text property only fails on allocation */
-            Py_ssize_t length = PyUnicode_GET_LENGTH(text);
-            if (!scaled && length > allowance - total) {
-                Py_ssize_t held;
-                if (facade_tree_text(module, nodes, &held) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                    Py_DECREF(text);                              /* GCOVR_EXCL_LINE: allocation failure */
-                    Py_DECREF(parts);                             /* GCOVR_EXCL_LINE: allocation failure */
-                    return NULL;                                  /* GCOVR_EXCL_LINE: allocation failure */
-                }
-                allowance = held > allowance ? held : allowance;
-                scaled = 1;
-            }
-            if (length > allowance - total) {
-                Py_DECREF(text);
-                Py_DECREF(parts);
-                PyErr_SetString(PyExc_ValueError, "query text exceeds allowance");
-                return NULL;
-            }
-            total += length;
+        /* GCOVR_EXCL_BR_START: the text property only fails on allocation failure */
+        if (text == NULL) {
+            status = -1; /* GCOVR_EXCL_LINE */
+            break;       /* GCOVR_EXCL_LINE */
         }
-        /* GCOVR_EXCL_BR_START: the text property and the append only fail on allocation failure */
-        int status = text == NULL ? -1 : PyList_Append(parts, text);
-        Py_XDECREF(text);
+        /* GCOVR_EXCL_BR_STOP */
+        Py_ssize_t length = PyUnicode_GET_LENGTH(text);
+        if (depths == NULL && length > remaining) {
+            depths = facade_member_depths(module, nodes);
+            /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
+            if (depths == NULL) {
+                Py_DECREF(text); /* GCOVR_EXCL_LINE */
+                status = -1;     /* GCOVR_EXCL_LINE */
+                break;           /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            remaining = (Py_ssize_t)64 * 1024 * 1024;
+            for (Py_ssize_t before = 0; before < index; before++) {
+                if (depths[before] >= TH_MAX_TREE_DEPTH) {
+                    remaining -= PyUnicode_GET_LENGTH(PyList_GET_ITEM(parts, before));
+                }
+            }
+        }
+        if (depths == NULL || depths[index] >= TH_MAX_TREE_DEPTH) {
+            if (length > remaining) {
+                PyErr_SetString(PyExc_ValueError, "query text exceeds allowance");
+                Py_DECREF(text);
+                status = -1;
+                break;
+            }
+            remaining -= length;
+        }
+        status = PyList_Append(parts, text);
+        Py_DECREF(text);
+        /* GCOVR_EXCL_BR_START: the append only fails on allocation failure */
         if (status < 0) {
-            Py_DECREF(parts); /* GCOVR_EXCL_LINE */
-            return NULL;      /* GCOVR_EXCL_LINE */
+            break; /* GCOVR_EXCL_LINE */
         }
         /* GCOVR_EXCL_BR_STOP */
     }
-    PyObject *joined = facade_join(parts);
+    PyMem_Free(depths);
+    PyObject *joined = status < 0 ? NULL : facade_join(parts);
     Py_DECREF(parts);
     return joined;
 }

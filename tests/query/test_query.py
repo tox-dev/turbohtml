@@ -628,9 +628,16 @@ def test_the_query_facade_still_composes() -> None:
 
 
 def test_query_text_bounds_nested_subtree_copies() -> None:
-    document = turbohtml.parse_xml(f"<root>{'<p>abc' * 7000}{'</p>' * 7000}</root>")
+    document = turbohtml.parse_xml(f"<root>{'<p>abc' * 8000}{'</p>' * 8000}</root>")
     with pytest.raises(ValueError, match="allowance"):
         Query(document.select("p")).text()
+
+
+def test_query_text_reads_html_nested_to_the_parser_cap() -> None:
+    divs = turbohtml.parse(f"{'<div>' * 600}{'x' * 140_000}").select("div")
+    expected = sum(len(div.text) + 1 for div in divs) - 1
+    assert expected > 64 * 2**20
+    assert len(Query(divs).text()) == expected
 
 
 def test_query_text_reads_members_that_do_not_nest_past_the_allowance() -> None:

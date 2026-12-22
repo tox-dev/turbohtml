@@ -1,1 +1,3 @@
-Query text collection now rejects output that exceeds its memory allowance on deeply nested XML.
+:meth:`~turbohtml.query.Query.text` raises :exc:`ValueError` when it collects over 67,108,864 characters of elements
+nested inside 512 or more other elements of the set. Only that nesting counts toward the limit, so trees the HTML parser
+builds never reach it.
