@@ -210,7 +210,7 @@ PyObject *turbohtml_url_language_matches(PyObject *module, PyObject *args);
    reaches _url_to_ascii(host) for its registered-name hosts instead of the IDNA-2003 str.encode("idna") codec; the host
    is a borrowed str, the result a new ASCII str, NULL with a ValueError when a label holds a code point punycode cannot
    encode (an unpaired surrogate). METH_O. */
-PyObject *th_url_to_ascii(PyObject *host);
+PyObject *th_url_to_ascii(PyObject *host, int *too_long);
 PyObject *turbohtml_url_to_ascii(PyObject *module, PyObject *arg);
 
 /* Implemented in url/url.c. th_url_host_canonical runs the rest of the WHATWG host parser
