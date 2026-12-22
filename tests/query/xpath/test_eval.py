@@ -5455,6 +5455,12 @@ def test_xpath_regex_on_detached_text_with_nested_predicates() -> None:
     assert text.xpath(query, article=article) is True
 
 
+def test_xpath_extension_on_detached_text_gets_no_parent() -> None:
+    # a Python call pins each context node and the parent of a text node, which a detached text does not have
+    text = Text("Sale")
+    assert text.xpath("f() and . = 'Sale'", extensions={(None, "f"): lambda _context: True}) is True
+
+
 def test_xpath_ancestor_callbacks_share_pins(work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], XPathResult]:
         document = parse_xml(f'<chapter lang="en">{"<a>x" * size}{"<b/>" * size}{"</a>" * size}</chapter>')
