@@ -3189,8 +3189,10 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
         }
         Py_ssize_t size = set->len;
         Py_ssize_t write_pos = 0;
+        /* GCOVR_EXCL_BR_START: only 3.11, PyPy and free-threaded builds run built-in functions in Python */
         int memo = prog->nodes[pr].revisits && !prog->nodes[pr].positional && !prog->has_python_calls &&
                    ctx->extension == NULL;
+        /* GCOVR_EXCL_BR_STOP */
         for (Py_ssize_t index = 0; index < set->len; index++) {
             xp_pred_verdict *verdict = NULL;
             if (memo && ctx->before_python == NULL && ctx->name_test == NULL) { /* GCOVR_EXCL_BR_LINE: name tests */
@@ -4661,7 +4663,7 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
                         .seen = seen,
                         .tests = step->first,
                         .trailing = -1,
-                        .each = !step->offsets || ctx->live != NULL,
+                        .each = !step->offsets || (ctx->live != NULL && !step->scalar),
                         .spent = &caches->overlap_spent};
     while (!prog->nodes[state.tests].positional) {
         state.tests = prog->nodes[state.tests].next;
@@ -5892,7 +5894,9 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
                 *picked = (xp_item){ctx->node, ctx->attr};
             }
         } else {
-            number = chain_pick(&steps->ancestor, from, target == XP_POSITION_LAST ? target : target - own, &total);
+            /* the attribute or namespace node holds position 1, so later positions shift by one; last() and 0 (a number
+               no position equals) do not */
+            number = chain_pick(&steps->ancestor, from, target < 1 ? target : target - own, &total);
         }
         break;
     }
@@ -6224,8 +6228,8 @@ static int prefix_value_path(const xp_program *prog, int32_t path_idx, xp_ctx *c
     struct th_node *node = step->axis == AX_ANCESTOR_OR_SELF ? start : axis_link(start, step->axis);
     for (; node != NULL && out->len < limit; node = axis_link(node, step->axis)) {
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1) < 0) {
-            return -3;
+        if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+            return -3;               /* GCOVR_EXCL_LINE */
         }
 #endif
         int good = walk_good(&plan, node);
@@ -6386,7 +6390,7 @@ static int item_as_string(xp_ctx *ctx, xp_item item, xp_result *out, int *borrow
     return 0;
 }
 
-static double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
+double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
     if (attribute->value == NULL || attribute->value_len < 128) {
         return parse_number(attribute->value, attribute->value == NULL ? 0 : attribute->value_len);
     }
@@ -7245,7 +7249,13 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
     if (namespaces == NULL && prog->bound.len > 0) {
         namespaces = &prog->bound;
     }
-    xp_caches *caches = shared_caches == NULL ? NULL : *shared_caches;
+    xp_caches *caches = NULL;
+    if (shared_caches != NULL) {
+        /* an evaluation nested in this one, such as a key() build, takes caches of its own: sharing these, it would
+           clear the allowances this one still holds, and this one would overwrite the caches it leaves */
+        caches = *shared_caches;
+        *shared_caches = NULL;
+    }
 #ifdef XP_OPERATION_LIMIT
     size_t operations = 0;
 #endif
@@ -7263,6 +7273,11 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
     int rc = eval_guarded(prog, prog->root, &ctx, out, exists);
     string_scope_leave(&strings, outer);
     if (shared_caches != NULL) {
+        if (caches == NULL) {
+            caches = *shared_caches;
+        } else if (*shared_caches != NULL) {
+            xp_caches_free(*shared_caches);
+        }
         *shared_caches = caches;
         if (caches != NULL) {
             xp_caches_clear_transient(caches);

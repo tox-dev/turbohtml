@@ -7229,7 +7229,13 @@ def _string_values(
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        pytest.param("a{filter:drop-shadow(calc(0\\}", "a{filter:drop-shadow(0\\}))}", id="unclosed-calc-after-escape"),
+        pytest.param("a{filter:drop-shadow(calc(0\\}", "a{filter:drop-shadow(0\\})}", id="unclosed-calc-after-escape"),
+        pytest.param("a{filter:blur(calc(1px + 2px", "a{filter:blur(3px)}", id="unclosed-calc-in-function"),
+        pytest.param(
+            "a{filter:blur(calc(1px + 2px) brightness(calc(1 + 1",
+            "a{filter:blur(3px brightness(2))}",
+            id="unclosed-calc-after-closed-calc",
+        ),
         pytest.param("a{b:calc(1px)2\\}1px}", "a{b:1px 2\\}1px}", id="folded-value-before-number"),
         pytest.param("a{b:calc(2\\31 )a}", "a{b:2\\31  a}", id="hex-escape-folded-before-identifier"),
         pytest.param(

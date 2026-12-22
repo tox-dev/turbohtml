@@ -2644,18 +2644,25 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             double total = 0;
             xp_gather seen;
             for (Py_ssize_t index = 0; index < args[0].nodes.len; index++) {
-                Py_ssize_t length;
-                Py_UCS4 *text = item_string(ctx->tree, args[0].nodes.items[index], &length);
-                if (text == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    rc = -1;        /* GCOVR_EXCL_LINE */
-                    break;          /* GCOVR_EXCL_LINE */
+                xp_item item = args[0].nodes.items[index];
+                /* A long attribute value is often shared by many members, as the parser's reconstructed formatting
+                   elements share it, so its number comes from the per-evaluation memo instead of a copy per member. */
+                const th_node_attr *attribute = xp_is_attribute(item.attr) ? xp_item_attribute(ctx->tree, item) : NULL;
+                Py_ssize_t length = attribute == NULL || attribute->value == NULL ? 0 : attribute->value_len;
+                Py_UCS4 *text = NULL;
+                if (attribute == NULL) {
+                    text = item_string(ctx->tree, item, &length);
+                    if (text == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+                        rc = -1;        /* GCOVR_EXCL_LINE */
+                        break;          /* GCOVR_EXCL_LINE */
+                    }
                 }
                 if (charge_repeated(&seen, ctx, &args[0].nodes, NULL, index, length, index == 0) < 0) {
                     PyMem_Free(text);
                     rc = -1;
                     break;
                 }
-                total += parse_number(text, length);
+                total += attribute == NULL ? parse_number(text, length) : attribute_number(ctx, attribute);
                 PyMem_Free(text);
             }
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: alloc */

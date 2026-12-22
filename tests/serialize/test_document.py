@@ -3200,7 +3200,8 @@ def register_codec() -> Iterator[Callable[[str, codecs.CodecInfo], None]]:
 def test_encode_refuses_a_shift_code_past_a_codec_switch_for_a_later_character(
     register_codec: Callable[[str, codecs.CodecInfo], None],
 ) -> None:
-    # the CJK samples are outside the codec's repertoire, so only the sweep reaches U+0100 and its switch
+    # the CJK samples are outside the codec's repertoire, so only the sweep reaches U+0100 and its switch; each sweep
+    # run holds characters the codec refuses, so the probe tries them one at a time, past unshifted ones to U+0100
     register_codec("turbohtml_esc_latin", _codec_info(_EscLatinEncoder))
     doc: Final[Document] = parse("<p>a\x1b</p>")
     with pytest.raises(UnicodeEncodeError, match="shift code") as refused:
@@ -3233,7 +3234,9 @@ class _EscLatinEncoder(codecs.IncrementalEncoder):
                     out += b"\x1b(B"
                     self.extended = False
                 out += character.encode("ascii")
-            elif 0x100 <= code <= 0x17F:
+            elif 0xA0 <= code <= 0xBF:
+                out.append(code)
+            elif 0x100 <= code <= 0x13F:
                 if not self.extended:
                     out += b"\x1b$B"
                     self.extended = True
@@ -3691,6 +3694,23 @@ def test_serialize_iter_stops_after_range_text_deletion() -> None:
     stream = document.serialize_iter()
     next(stream)
     boundary.delete_contents()
+    with pytest.raises(RuntimeError, match=_ITER_CHANGED):
+        next(stream)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda element: element.attrs.__setitem__("class", "changed"), id="set"),
+        pytest.param(lambda element: element.attrs.__delitem__("class"), id="delete"),
+        pytest.param(lambda element: element.attrs.clear(), id="clear"),
+    ],
+)
+def test_serialize_iter_stops_after_attribute_edit(edit: Callable[[Element], None]) -> None:
+    document = parse(f"<p>{'x' * 9000}</p><p class='kept'>trailing</p>")
+    stream = document.serialize_iter()
+    next(stream)
+    edit(document.select("p")[-1])
     with pytest.raises(RuntimeError, match=_ITER_CHANGED):
         next(stream)
 

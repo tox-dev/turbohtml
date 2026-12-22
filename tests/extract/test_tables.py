@@ -488,10 +488,11 @@ def test_records_with_equal_long_headers_do_not_rescan_each_row() -> None:
     assert equal is not None
     assert distinct is not None
 
+    # wall time, since Windows counts process time in 15.6 ms ticks and the control finishes inside one
     def elapsed(table: Element) -> int:
-        start = time.process_time_ns()
+        start = time.perf_counter_ns()
         records = table.records()
-        duration = time.process_time_ns() - start
+        duration = time.perf_counter_ns() - start
         assert len(records) == 20_000
         assert records[0][header] == ("last" if table is equal else "first")
         return duration
