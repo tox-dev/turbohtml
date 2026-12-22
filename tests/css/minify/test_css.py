@@ -2031,6 +2031,13 @@ def test_minify_css_live_rule_search_unlinks_dropped_rules(group: str, expected:
     assert (minify_css(group), minify_css(expected)) == (expected, expected)
 
 
+def test_unfoldable_nested_calc_scales_linearly(work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], str]:
+        return partial(minify_css, f"a{{width:{'calc(' * depth}1{'*1' * (depth * 10)}*x{')' * depth}}}")
+
+    work_steps.assert_linear(build, (16, 64))
+
+
 def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> None:
     group = "u{k:v}w{k:v}u{m:n}w{m:n}"
     work_steps.assert_linear(lambda count: partial(minify_css, group * count), (1000, 4000))
