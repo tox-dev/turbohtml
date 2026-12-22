@@ -388,8 +388,8 @@ typedef struct {
     uint32_t col;
     uint32_t name_hash;     /* the keyed hash of a custom name (rw_open_name), unused for a known tag */
     int32_t followed;       /* index of the nearest entry from here down that follows one, or -1 */
-    uint16_t foreign_open;  /* SVG/MathML entries from here down */
-    uint16_t points_open;   /* integration point entries from here down */
+    uint8_t foreign_open;   /* SVG/MathML entries from here down */
+    uint8_t points_open;    /* integration point entries from here down */
     uint8_t edited;         /* an attribute changed: rebuild the start tag instead of verbatim */
     uint8_t reads_attr;     /* an attribute the tree builder reads changed (th_builder_reads_attr) */
     uint8_t drop_content;   /* suppress this element's inner tokens */
@@ -2493,14 +2493,14 @@ static TH_NOINLINE uint8_t rw_foreign_start(rw_ctx *ctx, th_token *token, uint16
 }
 
 /* The bookkeeping of a start tag rw_foreign_start read: its integration point, the nearest followed entry, and the
-   SVG/MathML and integration point entries from it down. A start tag outside foreign content leaves the counts at 0:
+   SVG/MathML and integration point entries from it down. A start tag outside foreign content leaves the flags at 0:
    without a th_shadow running the spine has no HTML entry above a foreign one, as such a tag starts one first. */
 static TH_NOINLINE void rw_track_start(const rw_ctx *ctx, rw_open *open) {
     open->integration = open->ns != TH_NS_HTML ? rw_integration(open->ns, open->node) : 0;
     const rw_open *below = ctx->depth > 0 ? &ctx->stack[ctx->depth - 1] : NULL;
     open->followed = (int32_t)(open->shadow != NULL ? ctx->depth : below != NULL ? below->followed : -1);
-    open->foreign_open = (uint16_t)((below != NULL ? below->foreign_open : 0) + (open->ns != TH_NS_HTML));
-    open->points_open = (uint16_t)((below != NULL ? below->points_open : 0) + (open->integration != 0));
+    open->foreign_open = open->ns != TH_NS_HTML || (below != NULL && below->foreign_open);
+    open->points_open = open->integration != 0 || (below != NULL && below->points_open);
 }
 
 /* Hand the input back to the spine after a tag, when it reads what follows as the tree builder would until a tag it
@@ -2513,7 +2513,7 @@ static TH_NOINLINE void rw_park(rw_ctx *ctx, const th_token *token) {
     }
     if (ctx->depth > 0) {
         const rw_open *top = &ctx->stack[ctx->depth - 1];
-        if (top->points_open > 0 || (top->foreign_open > 0 && top->shadow != rw_shadow_current(ctx))) {
+        if (top->points_open || (top->foreign_open && top->shadow != rw_shadow_current(ctx))) {
             return;
         }
     }
