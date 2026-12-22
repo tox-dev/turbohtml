@@ -117,11 +117,14 @@ def test_host_at_the_input_cap_still_encodes() -> None:
     assert normalize_url("http://" + "\u3400" * 16384 + "/").startswith("http://xn--")
 
 
-def test_oversize_host_keeps_its_unicode_form() -> None:
-    # past the 16384-code-point cap the host skips the O(n^2) reorder and punycode passes and keeps its Unicode form;
-    # U+0316 then U+0301 alternate combining classes 220 and 230, the input an insertion-sort reorder is O(n^2) on
-    url: Final[str] = "http://" + "\u0316\u0301" * 60000 + "/"
-    assert normalize_url(url) == url
+def test_oversize_host_exceeds_input_cap() -> None:
+    with pytest.raises(ValueError, match="IDNA input limit"):
+        normalize_url("http://" + "\u0316\u0301" * 60000 + "/")
+
+
+@pytest.mark.parametrize("length", [16384, 16385])
+def test_ignored_characters_do_not_count_towards_input_cap(length: int) -> None:
+    assert normalize_url("http://" + "localhost".ljust(length, "\xad") + "/") == "http://localhost/"
 
 
 @pytest.mark.parametrize(
@@ -218,6 +221,6 @@ def test_long_mark_runs_reorder_like_short_ones(host: str, ordered: str) -> None
         pytest.param("\u01d8\u0323" * (_INPUT_CAP // 3 + 11), id="normalization"),
     ],
 )
-def test_host_lengthened_past_the_input_cap_keeps_its_unicode_form(host: str) -> None:
-    url: Final[str] = f"http://{host}/"
-    assert normalize_url(url) == url
+def test_host_lengthened_past_the_input_cap_raises(host: str) -> None:
+    with pytest.raises(ValueError, match="IDNA input limit"):
+        normalize_url(f"http://{host}/")
