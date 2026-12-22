@@ -22,6 +22,29 @@ def test_undeclared_bytes_default_to_windows_1252() -> None:
     assert parse(b"<p>hi</p>").encoding == "windows-1252"
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(b'<?xml version="1.0" encoding = "utf-8"?><p>\xc3\xa9', "UTF-8", id="xml"),
+        pytest.param(b"<?xml encoding='UTF-16'?>", "UTF-8", id="utf16-label"),
+        pytest.param(b"<?xml encoding='UTF-16BE'?>", "UTF-8", id="utf16be-label"),
+        pytest.param(b"<?xml encoding='utf-8'?><meta charset=koi8-r>", "KOI8-R", id="meta-wins"),
+        pytest.param("<?xml?>".encode("utf-16-le"), "UTF-16LE", id="little-endian"),
+        pytest.param("<?xml?>".encode("utf-16-be"), "UTF-16BE", id="big-endian"),
+        pytest.param(b'<meta charset="iso-2022-kr"', "windows-1252", id="unfinished-meta"),
+        pytest.param(b"<?xml encoding='utf-8'", "windows-1252", id="unfinished-declaration"),
+        pytest.param(b"<?xml?>", "windows-1252", id="missing-label"),
+        pytest.param(b"<?xml encoding?>", "windows-1252", id="missing-equals"),
+        pytest.param(b"<?xml encoding=utf-8?>", "windows-1252", id="unquoted"),
+        pytest.param(b"<?xml encoding='utf-8?>", "windows-1252", id="missing-quote"),
+        pytest.param(b"<?xml encoding=' utf-8'?>", "windows-1252", id="space"),
+        pytest.param(b"<?xml encoding='unknown'?>", "windows-1252", id="unknown"),
+    ],
+)
+def test_encoding_prescan(source: bytes, expected: str) -> None:
+    assert (detect(source).encoding, parse(source).encoding) == (expected, expected)
+
+
 def test_meta_charset_is_decoded() -> None:
     doc = parse('<meta charset="utf-8"><p>café</p>'.encode())
     assert doc.encoding == "UTF-8"

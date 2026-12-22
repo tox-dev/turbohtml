@@ -581,6 +581,10 @@ def test_select_chained_has_siblings(selector: str, html: str, expected: list[st
         pytest.param(lambda links: f"b:has({'~ b ' * links}~ q)", (2, 6), id="chain"),
         pytest.param(lambda links: f"b:has(+ b {'~ b ' * links}~ q)", (2, 6), id="adjacent-lead"),
         pytest.param(lambda links: f"b:has({'~ b ' * links}~ b q)", (2, 6), id="descendant-tail"),
+        pytest.param(lambda links: f"div:has(> b {'~ b ' * links}q)", (2, 6), id="child-led-descendant-tail"),
+        pytest.param(lambda links: f"div:has(b {'~ b ' * links}q)", (2, 6), id="descendant-led-descendant-tail"),
+        pytest.param(lambda links: f"b:has({'~ b ' * links}~ b:is(x q))", (2, 6), id="is-descendant-tail"),
+        pytest.param(lambda links: f"b:has({'~ b ' * links}~ b:lang(en))", (2, 6), id="lang-tail"),
         pytest.param(lambda depth: _wrapped("b:has(~ ", ")", depth, "q"), (2, 5), id="nested"),
     ],
 )

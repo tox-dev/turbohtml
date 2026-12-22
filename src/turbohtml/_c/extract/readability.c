@@ -86,12 +86,8 @@ typedef struct {
     int strip_landmarks;
 } read_scorer;
 
-/* The text statistics gathered over a subtree: total code points, comma count
-   (each comma marks a clause, a weak signal of prose), and the share that sits
-   inside an <a>. */
 typedef struct {
     Py_ssize_t chars;
-    Py_ssize_t commas;
     Py_ssize_t link_chars;
 } read_stats;
 
@@ -216,6 +212,7 @@ static int read_should_skip(th_tree *tree, th_node *node, int strip_landmarks) {
 }
 
 static th_node *read_preorder_next(th_node *node, th_node *root) {
+    TH_WORK_STEP();
     if (node->type == TH_NODE_ELEMENT && node->first_child != NULL) {
         return node->first_child;
     }
@@ -239,24 +236,15 @@ static th_node *read_visible_next(th_tree *tree, th_node *node, th_node *root, i
 /* Accumulate the text statistics over node's subtree, excluding boilerplate
    subtrees; text inside an <a> also counts toward link_chars. `strip_landmarks`
    mirrors the walk so a retry that keeps landmarks also counts their text. */
-static void read_text_stats(th_tree *tree, th_node *node, int in_anchor, int strip_landmarks, read_stats *stats) {
+static void read_text_stats(th_node *node, int strip_landmarks, read_stats *stats) {
+    int in_anchor = 0;
     th_node *current = node->first_child;
     while (current != NULL) {
+        TH_WORK_STEP();
         if (current->type == TH_NODE_TEXT) {
             stats->chars += current->text_len;
             if (in_anchor > 0) {
                 stats->link_chars += current->text_len;
-            }
-            if (current->text_len > 0) {
-                const Py_UCS4 *text = need_text(tree, current);
-                if (text == NULL) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
-                    return;         /* GCOVR_EXCL_LINE: the caller raises on the tree's failure */
-                }
-                for (Py_ssize_t index = 0; index < current->text_len; index++) {
-                    if (text[index] == ',') {
-                        stats->commas++;
-                    }
-                }
             }
         }
         if (current->type == TH_NODE_ELEMENT && current->ns == TH_NS_HTML &&
@@ -279,9 +267,9 @@ static void read_text_stats(th_tree *tree, th_node *node, int in_anchor, int str
 
 /* The fraction of a candidate's text that lives inside links; prose scores high
    when little of it is link text. */
-static double read_link_density(th_tree *tree, th_node *node, int strip_landmarks) {
-    read_stats stats = {0, 0, 0};
-    read_text_stats(tree, node, 0, strip_landmarks, &stats);
+static double read_link_density(th_node *node, int strip_landmarks) {
+    read_stats stats = {0};
+    read_text_stats(node, strip_landmarks, &stats);
     if (stats.chars == 0) { /* GCOVR_EXCL_BR_LINE: a scored candidate always holds a >=25-char paragraph */
         return 0;           /* GCOVR_EXCL_LINE: the guard only prevents a division by zero that cannot occur */
     }
@@ -320,62 +308,47 @@ static void read_add(read_scorer *scorer, th_node *node, double delta) {
     scorer->count++;
 }
 
-/* Score one paragraph and propagate its contribution to the parent (full) and the
-   grandparent (half), the candidates that compete to be the content root. */
-static void read_score_paragraph(read_scorer *scorer, th_node *paragraph, th_node *parent, th_node *grandparent) {
-    read_stats stats = {0, 0, 0};
-    read_text_stats(scorer->tree, paragraph, 0, scorer->strip_landmarks, &stats);
-    if (stats.chars < READ_MIN_PARAGRAPH_CHARS) {
-        return;
-    }
-    Py_ssize_t length_bonus = stats.chars / 100;
-    if (length_bonus > READ_CHAR_SCORE_CAP) {
-        length_bonus = READ_CHAR_SCORE_CAP;
-    }
-    double contribution = 1.0 + (double)(stats.commas + 1) + (double)length_bonus;
-    read_add(scorer, parent, contribution);
-    if (grandparent != NULL) {
-        read_add(scorer, grandparent, contribution / 2.0);
-    }
-}
-
-static void read_walk(read_scorer *scorer, th_node *root) {
-    for (th_node *node = root->first_child; node != NULL;
-         node = read_visible_next(scorer->tree, node, root, scorer->strip_landmarks)) {
-        if (node->type != TH_NODE_ELEMENT || read_should_skip(scorer->tree, node, scorer->strip_landmarks)) {
-            continue;
-        }
-        th_node *parent = node->parent;
-        if (parent->type == TH_NODE_ELEMENT &&
-            read_atom_in(node->atom, read_paragraph_tags, sizeof(read_paragraph_tags) / sizeof(uint16_t))) {
-            th_node *grandparent = parent->parent;
-            while (grandparent != NULL && grandparent->type != TH_NODE_ELEMENT) {
-                grandparent = grandparent->parent;
-            }
-            read_score_paragraph(scorer, node, parent, grandparent);
-        }
-    }
-}
-
 typedef struct {
     th_node *node;
     Py_ssize_t chars;
     Py_ssize_t links;
+    Py_ssize_t commas;
 } read_frame;
 
-static void read_cache_densities(read_scorer *scorer, th_node *root);
+static void read_measure(read_scorer *scorer, th_node *root, int strip_landmarks, th_node_map *paragraphs,
+                         th_node_map *containers);
+
+static void read_walk(read_scorer *scorer, th_node *root) {
+    /* Scores depend on descendants, but ties between candidates follow document order. */
+    th_node_map paragraphs = {0};
+    read_measure(scorer, root, scorer->strip_landmarks, &paragraphs, NULL);
+    for (th_node *node = root->first_child; node != NULL;
+         node = read_visible_next(scorer->tree, node, root, scorer->strip_landmarks)) {
+        Py_ssize_t score = th_node_map_find(&paragraphs, node);
+        if (score == 0 || read_should_skip(scorer->tree, node, scorer->strip_landmarks)) {
+            continue;
+        }
+        th_node *parent = node->parent;
+        if (parent->type == TH_NODE_ELEMENT) {
+            read_add(scorer, parent, (double)score);
+            if (parent != root && parent->parent->type == TH_NODE_ELEMENT) {
+                read_add(scorer, parent->parent, (double)score / 2.0);
+            }
+        }
+    }
+    PyMem_Free(paragraphs.entries);
+}
 
 static th_node *read_best(read_scorer *scorer, th_node *root) {
     if (scorer->count >= 32) {
-        read_cache_densities(scorer, root);
+        read_measure(scorer, root, scorer->strip_landmarks, NULL, NULL);
     }
     th_node *best = NULL;
     double best_score = 0;
     for (Py_ssize_t index = 0; index < scorer->count; index++) {
-        const double density =
-            scorer->candidates[index].density >= 0
-                ? scorer->candidates[index].density
-                : read_link_density(scorer->tree, scorer->candidates[index].node, scorer->strip_landmarks);
+        const double density = scorer->candidates[index].density >= 0
+                                   ? scorer->candidates[index].density
+                                   : read_link_density(scorer->candidates[index].node, scorer->strip_landmarks);
         double score = scorer->candidates[index].score * (1.0 - density);
         if (score > best_score) {
             best_score = score;
@@ -385,51 +358,85 @@ static th_node *read_best(read_scorer *scorer, th_node *root) {
     return best;
 }
 
-/* Postorder totals avoid rescanning nested candidates; temporary storage grows with depth. */
-static void read_cache_densities(read_scorer *scorer, th_node *root) {
+/* Each paragraph and fallback container inherits its descendants' totals. The density pass needs only lengths. */
+static void read_measure(read_scorer *scorer, th_node *root, int strip_landmarks, th_node_map *paragraphs,
+                         th_node_map *containers) {
     size_t capacity = TH_INITIAL_CAPACITY(16);
     read_frame *frames = PyMem_Malloc(capacity * sizeof(*frames));
-    if (frames == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure falls back to individual scans */
-        return;           /* GCOVR_EXCL_LINE: allocation failure */
+    if (frames == NULL) {         /* GCOVR_EXCL_BR_LINE: allocation failure */
+        scorer->tree->failed = 1; /* GCOVR_EXCL_LINE: allocation failure */
+        return;                   /* GCOVR_EXCL_LINE: allocation failure */
     }
     size_t depth = 1;
-    frames[0] = (read_frame){root, 0, 0};
+    frames[0] = (read_frame){.node = root};
     th_node *node = root->first_child;
     for (;;) {
         if (node != NULL) {
             if (node->type == TH_NODE_TEXT) {
                 frames[depth - 1].chars += node->text_len;
+                if (paragraphs != NULL && node->text_len > 0) {
+                    const Py_UCS4 *text = need_text(scorer->tree, node);
+                    if (text == NULL) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
+                        break;          /* GCOVR_EXCL_LINE: allocation failure */
+                    }
+                    TH_WORK_STEPS_ADD(node->text_len);
+                    for (Py_ssize_t i = 0; i < node->text_len; i++) {
+                        frames[depth - 1].commas += text[i] == ',';
+                    }
+                }
             }
             if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML &&
-                !read_is_skip_tag(node->atom, scorer->strip_landmarks) && node->first_child != NULL) {
+                !read_is_skip_tag(node->atom, strip_landmarks) && node->first_child != NULL) {
                 if (depth == capacity) {
                     size_t bytes;
                     const int fits = th_grow_cap(depth + 1, capacity, 16, sizeof(*frames), &capacity, &bytes);
-                    if (!fits) {            /* GCOVR_EXCL_BR_LINE: allocation size overflow */
-                        PyMem_Free(frames); /* GCOVR_EXCL_LINE: allocation size overflow */
-                        return;             /* GCOVR_EXCL_LINE: allocation size overflow */
+                    if (!fits) {                  /* GCOVR_EXCL_BR_LINE: allocation size overflow */
+                        scorer->tree->failed = 1; /* GCOVR_EXCL_LINE: allocation failure */
+                        PyMem_Free(frames);       /* GCOVR_EXCL_LINE: allocation size overflow */
+                        return;                   /* GCOVR_EXCL_LINE: allocation size overflow */
                     }
                     read_frame *grown = PyMem_Realloc(frames, bytes);
-                    if (grown == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure */
-                        PyMem_Free(frames); /* GCOVR_EXCL_LINE: allocation failure */
-                        return;             /* GCOVR_EXCL_LINE: allocation failure */
+                    if (grown == NULL) {          /* GCOVR_EXCL_BR_LINE: allocation failure */
+                        scorer->tree->failed = 1; /* GCOVR_EXCL_LINE: allocation failure */
+                        PyMem_Free(frames);       /* GCOVR_EXCL_LINE: allocation failure */
+                        return;                   /* GCOVR_EXCL_LINE: allocation failure */
                     }
                     frames = grown;
                 }
-                frames[depth++] = (read_frame){node, 0, 0};
+                frames[depth++] = (read_frame){.node = node};
                 node = node->first_child;
             } else {
                 node = node->next_sibling;
             }
         } else {
+            TH_WORK_STEP();
             const read_frame frame = frames[--depth];
-            const Py_ssize_t candidate = th_node_map_find(&scorer->index, frame.node);
-            if (candidate != 0) {
-                scorer->candidates[candidate - 1].density = (double)frame.links / (double)frame.chars;
+            if (paragraphs == NULL && containers == NULL) {
+                Py_ssize_t candidate = th_node_map_find(&scorer->index, frame.node);
+                if (candidate != 0) {
+                    scorer->candidates[candidate - 1].density = (double)frame.links / (double)frame.chars;
+                }
             }
             if (depth == 0) {
                 break;
             }
+            if (paragraphs != NULL && frame.chars >= READ_MIN_PARAGRAPH_CHARS &&
+                read_atom_in(frame.node->atom, read_paragraph_tags, sizeof(read_paragraph_tags) / sizeof(uint16_t))) {
+                Py_ssize_t score = 2 + frame.commas + Py_MIN(frame.chars / 100, READ_CHAR_SCORE_CAP);
+                if (th_node_map_insert(paragraphs, frame.node, score) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                    scorer->tree->failed = 1;                                /* GCOVR_EXCL_LINE: allocation failure */
+                    break;                                                   /* GCOVR_EXCL_LINE: allocation failure */
+                }
+            }
+            if (containers != NULL && (frame.node->atom == TH_TAG_ARTICLE || frame.node->atom == TH_TAG_MAIN) &&
+                frame.chars >= READ_FALLBACK_MIN_CHARS) {
+                Py_ssize_t effective = frame.chars - frame.links;
+                if (th_node_map_insert(containers, frame.node, effective) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                    scorer->tree->failed = 1; /* GCOVR_EXCL_LINE: allocation failure */
+                    break;                    /* GCOVR_EXCL_LINE: allocation failure */
+                }
+            }
+            frames[depth - 1].commas += frame.commas;
             frames[depth - 1].chars += frame.chars;
             frames[depth - 1].links += frame.node->atom == TH_TAG_A ? frame.chars : frame.links;
             node = frame.node->next_sibling;
@@ -439,7 +446,7 @@ static void read_cache_densities(read_scorer *scorer, th_node *root) {
 }
 
 /* The <article>/<main> element under root that holds the most visible text, tracked
-   into `pick`. Reuses read_text_stats and discounts by link density so a link farm
+   into `pick`. Reads the totals read_measure gathered and discounts link text so a link farm
    dressed as an <article> stays out. Landmark subtrees stay pruned even here, so the
    fallback never surfaces a <footer>/<nav> body. */
 typedef struct {
@@ -447,20 +454,17 @@ typedef struct {
     double effective;
 } read_pick;
 
-static void read_scan_containers(read_scorer *scorer, th_node *root, uint16_t wanted, read_pick *pick) {
+static void read_scan_containers(read_scorer *scorer, th_node *root, uint16_t wanted, const th_node_map *totals,
+                                 read_pick *pick) {
     for (th_node *node = root->first_child; node != NULL; node = read_visible_next(scorer->tree, node, root, 1)) {
         if (node->type != TH_NODE_ELEMENT || read_should_skip(scorer->tree, node, 1)) {
             continue;
         }
         if (node->atom == wanted) {
-            read_stats stats = {0, 0, 0};
-            read_text_stats(scorer->tree, node, 0, 1, &stats);
-            if (stats.chars >= READ_FALLBACK_MIN_CHARS) {
-                double effective = (double)stats.chars - (double)stats.link_chars;
-                if (effective > pick->effective) {
-                    pick->effective = effective;
-                    pick->node = node;
-                }
+            double effective = (double)th_node_map_find(totals, node);
+            if (effective > pick->effective) {
+                pick->effective = effective;
+                pick->node = node;
             }
         }
     }
@@ -472,12 +476,14 @@ static void read_scan_containers(read_scorer *scorer, th_node *root, uint16_t wa
    instead of extracting to empty. <article> wins ties with <main> as the more
    specific content unit. */
 static th_node *read_semantic_fallback(read_scorer *scorer, th_node *root) {
+    th_node_map totals = {0};
+    read_measure(scorer, root, 1, NULL, &totals);
     read_pick pick = {NULL, 0};
-    read_scan_containers(scorer, root, TH_TAG_ARTICLE, &pick);
-    if (pick.node != NULL) {
-        return pick.node;
+    read_scan_containers(scorer, root, TH_TAG_ARTICLE, &totals, &pick);
+    if (pick.node == NULL) {
+        read_scan_containers(scorer, root, TH_TAG_MAIN, &totals, &pick);
     }
-    read_scan_containers(scorer, root, TH_TAG_MAIN, &pick);
+    PyMem_Free(totals.entries);
     return pick.node;
 }
 
