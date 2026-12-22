@@ -1436,16 +1436,20 @@ static void css_apply_decl(css_slot slots[NUM_PROPS], const css_decl *decl, int 
 }
 
 /* One longhand's computed value. In the cache it borrows text that outlives the cache: a stylesheet's buffer, a
-   parsed style attribute or the initial values, all of which the cache holds. A map handed to the caller owns copies,
-   since the caller reads them after it lets go of the tree. */
+   parsed style attribute or the initial values, all of which the cache holds. */
 typedef struct {
     const Py_UCS4 *data;
     Py_ssize_t len;
 } css_value;
 
-static void css_free_map(css_value *map) {
+typedef struct {
+    const Py_UCS4 *data;
+    PyObject *text;
+} css_string;
+
+static void css_free_map(PyObject **map) {
     for (int index = 0; index < NUM_PROPS; index++) {
-        PyMem_Free((Py_UCS4 *)map[index].data);
+        Py_XDECREF(map[index]);
     }
 }
 
@@ -1501,6 +1505,7 @@ typedef struct {
     Py_ssize_t slot;  /* where entries holds it */
     int deep;         /* the path once reached CSS_CHECKPOINT_STRIDE levels below it */
     int on_path;
+    unsigned char *descendants;
     css_value values[NUM_PROPS];
 } css_computed_entry;
 
@@ -1594,12 +1599,103 @@ typedef struct {
     th_node_map inline_index;
     Py_UCS4 *initial_text;
     css_value initial[NUM_PROPS];
+    css_string *strings;
+    size_t string_count;
+    size_t string_capacity;
     sel_memo legend_memo;
     /* one answer per rule and long attribute value, a product the page sets both factors of, so capped as has_memo */
     sel_memo value_memo;
     /* the answers of the ancestor walks on a tree that may nest deep (sel_deep_query), capped at CSS_DEEP_MEMO_LIMIT */
     sel_deep_memo deep_memo;
+    /* per alternative of the sheets, in cascade order: 0, or 1 + the id of its css_descendant_left test */
+    size_t *descendant_of;
+    sel_compound **descendant_lefts; /* one per id */
+    size_t descendant_count;
+    const unsigned char *active_descendants;
 } css_computed_cache;
+
+/* The left compound of an alternative "A B" whose A is one type, id, class or attribute-presence test, or NULL.
+   css_path_push records on each level which of these tests some ancestor passes, so the cascade tests only B. */
+static sel_compound *css_descendant_left(const sel_complex *alt) {
+    if (alt->count != 2 || alt->compounds[1].combinator != ' ' || alt->compounds[0].count != 1) {
+        return NULL;
+    }
+    const sel_simple *simple = &alt->compounds[0].simples[0];
+    const int eligible = simple->kind == 'e' || simple->kind == '#' || simple->kind == '.' ||
+                         (simple->kind == '[' && simple->op == OP_EXISTS);
+    return eligible ? &alt->compounds[0] : NULL;
+}
+
+/* Each of these tests carries its name, and the parser derives the tag and attribute atoms from it. */
+static int css_same_left(const sel_simple *one, const sel_simple *other) {
+    return one->kind == other->kind && one->name_len == other->name_len &&
+           memcmp(one->name, other->name, (size_t)one->name_len * sizeof(Py_UCS4)) == 0;
+}
+
+static uint32_t css_left_hash(const sel_simple *simple) {
+    return th_name_hash(simple->name, simple->name_len * (Py_ssize_t)sizeof(Py_UCS4)) ^ (unsigned char)simple->kind;
+}
+
+/* Rules that repeat one left test share its id, so a level tests each distinct test once. */
+static int css_prepare_descendants(css_computed_cache *cache, const css_sheet *sheets, Py_ssize_t sheet_count) {
+    size_t alts = 0;
+    size_t eligible = 0;
+    for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
+        for (Py_ssize_t rule = 0; rule < sheets[sheet].rule_count; rule++) {
+            const sel_compiled *compiled = sheets[sheet].compiled[rule];
+            if (compiled == NULL) {
+                continue;
+            }
+            for (int alt = 0; alt < compiled->count; alt++) {
+                alts++;
+                eligible += css_descendant_left(&compiled->alts[alt]) != NULL;
+            }
+        }
+    }
+    if (eligible == 0) {
+        return 0;
+    }
+    size_t capacity = 16;
+    while (capacity < eligible * 2) {
+        capacity *= 2;
+    }
+    size_t *slots = PyMem_Calloc(capacity, sizeof(size_t));
+    cache->descendant_of = PyMem_Calloc(alts, sizeof(size_t));
+    cache->descendant_lefts = PyMem_Malloc(eligible * sizeof(sel_compound *));
+    if (slots == NULL || cache->descendant_of == NULL || /* GCOVR_EXCL_BR_LINE: allocation failure */
+        cache->descendant_lefts == NULL) {               /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(slots);                               /* GCOVR_EXCL_LINE: allocation failure */
+        PyErr_NoMemory();                                /* GCOVR_EXCL_LINE: allocation failure */
+        return -1;                                       /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    size_t ordinal = 0;
+    for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
+        for (Py_ssize_t rule = 0; rule < sheets[sheet].rule_count; rule++) {
+            const sel_compiled *compiled = sheets[sheet].compiled[rule];
+            if (compiled == NULL) {
+                continue;
+            }
+            for (int alt = 0; alt < compiled->count; alt++, ordinal++) {
+                sel_compound *left = css_descendant_left(&compiled->alts[alt]);
+                if (left == NULL) {
+                    continue;
+                }
+                size_t at = css_left_hash(left->simples) & (capacity - 1);
+                while (slots[at] != 0 &&
+                       !css_same_left(cache->descendant_lefts[slots[at] - 1]->simples, left->simples)) {
+                    at = (at + 1) & (capacity - 1);
+                }
+                if (slots[at] == 0) {
+                    cache->descendant_lefts[cache->descendant_count] = left;
+                    slots[at] = ++cache->descendant_count;
+                }
+                cache->descendant_of[ordinal] = slots[at];
+            }
+        }
+    }
+    PyMem_Free(slots);
+    return 0;
+}
 
 static css_computed_cache *css_computed_new(uint64_t version) {
     css_computed_cache *cache = PyMem_Calloc(1, sizeof(*cache));
@@ -1643,6 +1739,7 @@ static void css_path_drop(css_computed_cache *cache, Py_ssize_t from, Py_ssize_t
         }
         cache->entries[entry->slot] = NULL;
         cache->live--;
+        PyMem_Free(entry->descendants);
         PyMem_Free(entry);
     }
     memmove(cache->path + from, cache->path + to, (size_t)(cache->path_len - to) * sizeof(css_computed_entry *));
@@ -1789,10 +1886,15 @@ static void css_free_computed(HandleObject *handle) {
         sel_deep_memo_free(&cache->deep_memo);
         sel_position_memo_free(&cache->position_memo);
         for (Py_ssize_t slot = 0; slot < cache->entry_count; slot++) {
+            if (cache->entries[slot] != NULL) {
+                PyMem_Free(cache->entries[slot]->descendants);
+            }
             PyMem_Free(cache->entries[slot]);
         }
         PyMem_Free(cache->entries);
         PyMem_Free(cache->entry_index.entries);
+        PyMem_Free(cache->descendant_of);
+        PyMem_Free(cache->descendant_lefts);
         PyMem_Free(cache->path);
         PyMem_Free(cache->pending);
         for (Py_ssize_t index = 0; index < cache->inline_count; index++) {
@@ -1801,22 +1903,59 @@ static void css_free_computed(HandleObject *handle) {
         }
         PyMem_Free(cache->inline_styles);
         PyMem_Free(cache->inline_index.entries);
+        for (size_t index = 0; index < cache->string_capacity; index++) {
+            Py_XDECREF(cache->strings[index].text);
+        }
+        PyMem_Free(cache->strings);
         PyMem_Free(cache->initial_text);
         PyMem_Free(cache);
         handle->css_computed = NULL;
     }
 }
 
-/* Copy source into dest as buffers dest owns. */
-static int css_copy_map(css_value *dest, const css_value *source) {
-    /* every length slices the stripped sheet or style, which css_strip_comments bounds to (len + 1) * 4 <= SIZE_MAX */
-    for (int index = 0; index < NUM_PROPS; index++) {
-        Py_UCS4 *copy = PyMem_Malloc((size_t)(source[index].len + 1) * sizeof(Py_UCS4));
-        if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+static css_string *css_string_slot(css_string *strings, size_t capacity, const Py_UCS4 *data, Py_ssize_t len) {
+    size_t slot = (size_t)th_key_mix((uintptr_t)data ^ (uint64_t)len) & (capacity - 1);
+    while (strings[slot].text != NULL) {
+        const int same_data = strings[slot].data == data;
+        const int same_length = PyUnicode_GET_LENGTH(strings[slot].text) == len;
+        if (same_data & same_length) {
+            break;
         }
-        memcpy(copy, source[index].data, (size_t)source[index].len * sizeof(Py_UCS4));
-        dest[index] = (css_value){copy, source[index].len};
+        slot = (slot + 1) & (capacity - 1);
+    }
+    return &strings[slot];
+}
+
+/* Keep a strong reference for the caller, which builds its result after releasing the tree lock. */
+static int css_copy_map(css_computed_cache *cache, PyObject **dest, const css_value *source) {
+    for (int index = 0; index < NUM_PROPS; index++) {
+        if (cache->string_count * 2 == cache->string_capacity) {
+            size_t capacity = cache->string_capacity ? cache->string_capacity * 2 : 256;
+            css_string *strings = PyMem_Calloc(capacity, sizeof(*strings));
+            if (strings == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;         /* GCOVR_EXCL_LINE: allocation failure */
+            }
+            for (size_t old = 0; old < cache->string_capacity; old++) {
+                const css_string entry = cache->strings[old];
+                if (entry.text != NULL) {
+                    *css_string_slot(strings, capacity, entry.data, PyUnicode_GET_LENGTH(entry.text)) = entry;
+                }
+            }
+            PyMem_Free(cache->strings);
+            cache->strings = strings;
+            cache->string_capacity = capacity;
+        }
+        const css_value value = source[index];
+        css_string *entry = css_string_slot(cache->strings, cache->string_capacity, value.data, value.len);
+        if (entry->text == NULL) {
+            entry->text = css_slice_str(value.data, value.len);
+            if (entry->text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;             /* GCOVR_EXCL_LINE: allocation failure */
+            }
+            entry->data = value.data;
+            cache->string_count++;
+        }
+        dest[index] = Py_NewRef(entry->text);
     }
     return 0;
 }
@@ -2117,6 +2256,8 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                    &cache->value_memo};
     cache->deep_memo.failed |= th_tree_seq_wrapped(tree);
     long order = 0;
+    /* css_prepare_descendants numbers the alternatives in this same order */
+    size_t sheet_first = 0;
     for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
         const css_sheet *current = &sheets[sheet];
         Py_ssize_t offset = 0;
@@ -2126,15 +2267,28 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                 continue;
             }
             const css_specificity *specificities = current->specificities + offset;
+            const size_t *lefts = cache->descendant_of != NULL ? cache->descendant_of + sheet_first + offset : NULL;
             offset += compiled->count;
             ctx.has_memo = selector_uses_has_memo(compiled) ? &cache->has_memo : NULL;
             int best_a = -1;
             int best_b = 0;
             int best_c = 0;
             for (int alt = 0; alt < compiled->count; alt++) {
-                if (!((deep && compiled->climbs) || (compiled->alts[alt].walks & SEL_ALT_SIBLINGS)
-                          ? sel_deep_matches_alt(element, &compiled->alts[alt], &ctx, &cache->deep_memo)
-                          : selector_matches_alt(element, &compiled->alts[alt], &ctx))) {
+                const sel_complex *alternative = &compiled->alts[alt];
+                const size_t left = lefts != NULL ? lefts[alt] : 0;
+                int matched;
+                if (left != 0) {
+                    if ((cache->active_descendants[(left - 1) >> 3] & (1u << ((left - 1) & 7))) == 0) {
+                        continue;
+                    }
+                    const sel_complex right = {.compounds = &alternative->compounds[1], .count = 1};
+                    matched = selector_matches_alt(element, &right, &ctx);
+                } else {
+                    matched = (deep && compiled->climbs) || (alternative->walks & SEL_ALT_SIBLINGS)
+                                  ? sel_deep_matches_alt(element, alternative, &ctx, &cache->deep_memo)
+                                  : selector_matches_alt(element, alternative, &ctx);
+                }
+                if (!matched) {
                     continue;
                 }
                 int spec_a = specificities[alt].ids;
@@ -2155,6 +2309,7 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                 css_apply_decl(slots, &rule_data->decls[decl], 0, best_a, best_b, best_c, order++);
             }
         }
+        sheet_first += (size_t)offset;
     }
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         if (element->attrs[index].name_atom != TH_ATTR_STYLE || element->attrs[index].value == NULL) {
@@ -2202,13 +2357,39 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
     }
     const css_computed_entry *const parent = cache->path_len > 0 ? cache->path[cache->path_len - 1] : NULL;
     *entry = (css_computed_entry){.node = element, .depth = parent != NULL ? parent->depth + 1 : 0};
+    if (cache->descendant_count != 0) {
+        const size_t bytes = (cache->descendant_count + 7) / 8;
+        entry->descendants = PyMem_Calloc(bytes, 1);
+        if (entry->descendants == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(entry);            /* GCOVR_EXCL_LINE: allocation failure */
+            return -1;                    /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        if (parent != NULL) {
+            memcpy(entry->descendants, parent->descendants, bytes);
+            sel_ctx ctx = {
+                .tree = tree, .scope = parent->node, .quirks = th_tree_quirks(tree), .value_memo = &cache->value_memo};
+            for (size_t index = 0; index < cache->descendant_count; index++) {
+                if (entry->descendants[index >> 3] & (1u << (index & 7))) {
+                    continue;
+                }
+                const sel_complex left = {.compounds = cache->descendant_lefts[index], .count = 1};
+                if (selector_matches_alt(parent->node, &left, &ctx)) {
+                    entry->descendants[index >> 3] |= (unsigned char)(1u << (index & 7));
+                }
+            }
+        }
+    }
+    cache->active_descendants = entry->descendants;
     const int resolved = css_cascade_element(element, sheets, sheet_count, tree, th_tree_quirks(tree),
                                              parent != NULL ? parent->values : no_parent, entry->values, cache);
-    if (resolved < 0) {    /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyMem_Free(entry); /* GCOVR_EXCL_LINE: allocation failure */
-        return -1;         /* GCOVR_EXCL_LINE: allocation failure */
+    cache->active_descendants = NULL;
+    if (resolved < 0) {                 /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(entry->descendants); /* GCOVR_EXCL_LINE: allocation failure */
+        PyMem_Free(entry);              /* GCOVR_EXCL_LINE: allocation failure */
+        return -1;                      /* GCOVR_EXCL_LINE: allocation failure */
     }
     if (cache->deep_memo.over) {
+        PyMem_Free(entry->descendants);
         PyMem_Free(entry);
         PyErr_Format(PyExc_ValueError,
                      "the :has() walks of the page's style rules exceed the allowance of %zu compound tests plus %d "
@@ -2222,7 +2403,7 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
 }
 
 /* Returns 0, -1 on allocation failure, or -2 with RecursionError or ValueError set. */
-static int css_compute_map(module_state *state, HandleObject *handle, th_node *element, css_value *out) {
+static int css_compute_map(module_state *state, HandleObject *handle, th_node *element, PyObject **out) {
     Py_ssize_t sheet_count = 0;
     const css_sheet *const sheets = css_cached_sheets(state, handle, &sheet_count);
     if (sheet_count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -2243,6 +2424,10 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
             return -1;       /* GCOVR_EXCL_LINE: allocation failure */
         }
         handle->css_computed = cache;
+        if (css_prepare_descendants(cache, sheets, sheet_count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            css_free_computed(handle);                                 /* GCOVR_EXCL_LINE: allocation failure */
+            return -1;                                                 /* GCOVR_EXCL_LINE: allocation failure */
+        }
         size_t rules = 0;
         size_t selector_chars = 0;
         for (Py_ssize_t sheet = 0; sheet < sheet_count; sheet++) {
@@ -2254,7 +2439,7 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
         cache->deep_memo.allowance = css_walk_allowance(nodes, selector_chars);
     }
     if (cache->path_len > 0 && cache->path[cache->path_len - 1]->node == element) {
-        return css_copy_map(out, cache->path[cache->path_len - 1]->values);
+        return css_copy_map(cache, out, cache->path[cache->path_len - 1]->values);
     }
     /* Climb to the nearest kept ancestor-or-self: a walk in document order finds the parent on the path, and any other
        order is fewer than 2 * CSS_CHECKPOINT_STRIDE levels from a checkpoint or from levels never cascaded before. */
@@ -2284,7 +2469,7 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
         cache->pending[pending++] = node;
     }
     if (pending == 0) {
-        return css_copy_map(out, kept->values);
+        return css_copy_map(cache, out, kept->values);
     }
     /* The path is one chain, so a kept ancestor on it sits at the index its depth gives; one off it is a checkpoint
        the path restarts from. */
@@ -2303,7 +2488,7 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
             return pushed;
         }
     }
-    return css_copy_map(out, cache->path[cache->path_len - 1]->values);
+    return css_copy_map(cache, out, cache->path[cache->path_len - 1]->values);
 }
 
 PyObject *turbohtml_css_computed_style(PyObject *module, PyObject *arg) {
@@ -2315,7 +2500,7 @@ PyObject *turbohtml_css_computed_style(PyObject *module, PyObject *arg) {
     PyObject *handle_obj = ((NodeObject *)arg)->handle;
     HandleObject *handle = (HandleObject *)handle_obj;
     th_node *element = ((NodeObject *)arg)->node;
-    css_value final_map[NUM_PROPS] = {0};
+    PyObject *final_map[NUM_PROPS] = {0};
     int status = 0;
     Py_BEGIN_CRITICAL_SECTION(handle_obj); /* per-tree lock: sheet collection and matching read the tree */
     status = css_compute_map(state, handle, element, final_map);
@@ -2331,17 +2516,13 @@ PyObject *turbohtml_css_computed_style(PyObject *module, PyObject *arg) {
     }
     for (int index = 0; index < NUM_PROPS; index++) {
         PyObject *name = PyUnicode_FromStringAndSize(CSS_PROPS[index].name, CSS_PROPS[index].name_len);
-        PyObject *value = css_slice_str(final_map[index].data, final_map[index].len);
-        if (name == NULL || value == NULL) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-            Py_XDECREF(name);                /* GCOVR_EXCL_LINE: allocation-failure path */
-            Py_XDECREF(value);               /* GCOVR_EXCL_LINE: allocation-failure path */
-            Py_DECREF(result);               /* GCOVR_EXCL_LINE: allocation-failure path */
-            css_free_map(final_map);         /* GCOVR_EXCL_LINE: allocation-failure path */
-            return NULL;                     /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (name == NULL) {          /* GCOVR_EXCL_BR_LINE: allocation-failure path */
+            Py_DECREF(result);       /* GCOVR_EXCL_LINE: allocation-failure path */
+            css_free_map(final_map); /* GCOVR_EXCL_LINE: allocation-failure path */
+            return NULL;             /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        PyObject *pair = PyTuple_Pack(2, name, value);
+        PyObject *pair = PyTuple_Pack(2, name, final_map[index]);
         Py_DECREF(name);
-        Py_DECREF(value);
         if (pair == NULL) {          /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             Py_DECREF(result);       /* GCOVR_EXCL_LINE: allocation-failure path */
             css_free_map(final_map); /* GCOVR_EXCL_LINE: allocation-failure path */
