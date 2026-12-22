@@ -6269,7 +6269,7 @@ static int item_as_string(xp_ctx *ctx, xp_item item, xp_result *out, int *borrow
     return 0;
 }
 
-static double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
+double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
     if (attribute->value == NULL || attribute->value_len < 128) {
         return parse_number(attribute->value, attribute->value == NULL ? 0 : attribute->value_len);
     }
