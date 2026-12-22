@@ -398,6 +398,7 @@ typedef struct {
     const th_indent_opts *indent;
     uint64_t mutation_version; /* the handle's mutation_version when the stream started */
     uint64_t data_version;
+    uint64_t attr_version;
 } SerializeIterObject;
 
 typedef struct {

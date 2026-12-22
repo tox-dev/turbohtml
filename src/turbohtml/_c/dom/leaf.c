@@ -61,6 +61,8 @@ static PyObject *node_copy_impl(PyObject *self) {
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     th_tree_set_xml(tree, th_tree_is_xml(tree_of(self)));
+    /* noscript content is raw text under the scripting flag, so a copy reads and reparses it as its source does */
+    th_tree_set_scripting(tree, th_tree_scripting(tree_of(self)));
     NodeObject *source = (NodeObject *)self;
     if (source->node->type == TH_NODE_DOCUMENT) {
         /* the document mode decides quirks-mode selector matching, so a copied document keeps it */

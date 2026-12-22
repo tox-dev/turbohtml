@@ -72,6 +72,7 @@ typedef struct {
     uint8_t positional; /* XN_STEP and XN_PRED: a predicate may depend on the context's position, see parser.c;
                            inside an offset formula, the expression reads position() */
     uint8_t offsets;    /* XN_STEP: its positional predicates read offsets into shared walks (offset_formula) */
+    uint8_t scalar;     /* XN_STEP: its predicates compute with scalars only and run no Python (scalar_expression) */
     uint8_t revisits;   /* XN_PRED: may be asked about one node again in an evaluation (mark_revisiting_predicates) */
     int32_t first;      /* first child / operand */
     int32_t second;     /* second child */
@@ -383,6 +384,8 @@ Py_UCS4 *ucs4_dup(const Py_UCS4 *src, Py_ssize_t len);
 Py_UCS4 *ucs4_from_ascii(const char *src, Py_ssize_t length, Py_ssize_t *len);
 Py_UCS4 *ucs4_from_utf8(const char *src, Py_ssize_t length, Py_ssize_t *len);
 double parse_number(const Py_UCS4 *text, Py_ssize_t len);
+/* The number of an attribute value, memoized per evaluation for long values that many members share (eval.c). */
+double attribute_number(xp_ctx *ctx, const th_node_attr *attribute);
 /* The correctly rounded value of a decimal run of ASCII digits with at most one '.' and
    at least one digit (XPath's Number production, which the lexer and parse_number
    validate first). */
