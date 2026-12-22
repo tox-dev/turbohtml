@@ -97,8 +97,10 @@ typedef struct {
     bleach_origin *bleach_origins;
     Py_ssize_t bleach_origin_count;
     th_node_map integration_points; /* annotation-xml parent -> 1 (not an integration point) or 2 (is one) */
+    th_node *root;
     struct th_clone_seen *clone_seen;
     uint64_t clone_credit;
+    int clone_output_funded;
     safe_attr *safe_attrs;
     size_t safe_attr_count;
     size_t safe_attr_capacity;
@@ -2649,6 +2651,8 @@ static int safe_attr_add(sanitizer *s, th_node *element) {
     return 0;
 }
 
+static uint64_t clone_output_bound(const sanitizer *s);
+
 static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, int custom) {
     int first = element->attr_values_shared ? th_clone_seen_add(&s->clone_seen, th_node_values_seq(element)) : 1;
     if (first < 0) { /* GCOVR_EXCL_BR_LINE: clone-set allocation failure */
@@ -2665,13 +2669,18 @@ static int sanitize_attributes(sanitizer *s, th_node *element, PyObject *tag, in
     }
     if (first) {
         s->clone_credit += cost;
-    } else if (cost > 256 && cost > s->clone_credit) {
-        if (s->replayable_attributes && safe_attr_matches(s, element)) {
+    } else if (cost > 256) {
+        if (cost > s->clone_credit && !s->clone_output_funded) {
+            s->clone_credit += clone_output_bound(s);
+            s->clone_output_funded = 1;
+        }
+        if (cost > s->clone_credit) {
+            if (s->replayable_attributes && safe_attr_matches(s, element)) {
+                return 0;
+            }
+            th_node_attrs_clear(s->tree, element);
             return 0;
         }
-        th_node_attrs_clear(s->tree, element);
-        return 0;
-    } else if (cost > 256) {
         s->clone_credit -= cost;
     }
     uint64_t version = th_tree_attr_version(s->tree);
@@ -2699,6 +2708,26 @@ static th_node *next_sanitizer_node(th_node *node, th_node *root) {
         node = node->parent;
     }
     return node == root ? NULL : node->next_sibling;
+}
+
+/* At least what the serializer writes for the tree being sanitized, the output that funds the clone attributes it
+   writes (ser_clone_fits): each node's name or text at up to six code points a character (`&quot;`) plus its markup,
+   and the attributes of every element the source wrote. Crediting it once lets the clones of a page with real content
+   keep their attributes while the attribute work on clones stays linear in the tree. */
+static uint64_t clone_output_bound(const sanitizer *s) {
+    uint64_t bound = 0;
+    for (th_node *node = s->root; node != NULL; node = next_sanitizer_node(node, s->root)) {
+        TH_WORK_STEP();
+        bound += 6 * (uint64_t)node->text_len + 8;
+        if (node->type == TH_NODE_ELEMENT && !(node->tag_flags & TH_ELEM_IMPLIED)) {
+            for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+                Py_ssize_t name_len;
+                th_attr_name(s->tree, node->attrs[index].name_atom, &name_len);
+                bound += 6 * (uint64_t)(name_len + node->attrs[index].value_len) + 4;
+            }
+        }
+    }
+    return bound;
 }
 
 static int compare_bleach_origins(const void *left, const void *right) {
@@ -5907,6 +5936,7 @@ TH_NODE_API(, PyObject *, turbohtml_sanitize, (PyObject * module, PyObject *args
         th_tree_free(s.tree);                           /* GCOVR_EXCL_LINE */
         return NULL;                                    /* GCOVR_EXCL_LINE */
     }
+    s.root = root;
     int failed = 0;
     if ((s.bleach_raw_values || s.bleach_raw_urls) &&
         retained_source != NULL) {                     /* GCOVR_EXCL_BR_LINE: raw checks require source text */

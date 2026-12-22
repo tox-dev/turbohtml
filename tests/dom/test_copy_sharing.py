@@ -31,9 +31,10 @@ _SHEET: Final[str] = (
 
 def test_sanitize_report_bounds_reopened_attribute_records() -> None:
     attributes = " ".join(f'data-{index}="x"' for index in range(18))
-    output, removed = sanitize_report((f"<b {attributes}>" * 16) + "<p>1" * 2_000)
+    output, removed = sanitize_report(f"<p>{f'<b {attributes}>' * 16}{'<p>1' * 2_000}")
+    closed = sanitize_report(f"<p>{f'<b {attributes}></b>' * 16}{'<p>1' * 2_000}")[1]
     assert output.count("1") == 2_000
-    assert len(removed) < 3_000
+    assert len(removed) == len(closed)
 
 
 def test_sanitize_report_records_shared_removal_once_and_edited_copy() -> None:
@@ -51,7 +52,7 @@ def test_sanitize_report_records_shared_removal_once_and_edited_copy() -> None:
 def test_sanitizing_reopened_attributes_stays_linear(work_steps: WorkSteps) -> None:
     attributes = " ".join(f'data-{index}="x"' for index in range(18))
     work_steps.assert_linear(
-        lambda count: partial(sanitize_report, (f"<b {attributes}>" * 16) + "<p>1" * count), (500, 2_000)
+        lambda count: partial(sanitize_report, f"<p>{f'<b {attributes}>' * 16}{'<p>1' * count}"), (500, 2_000)
     )
 
 
@@ -78,6 +79,21 @@ def test_sanitize_node_drops_over_budget_reopened_attributes() -> None:
     sanitized = sanitize_node(page)
     assert 0 < sum("href" in anchor.attrs for anchor in sanitized.find_all("a")) < 101
     assert sum("href" in anchor.attrs for anchor in page.find_all("a")) == 101
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        pytest.param(Policy(), id="default"),
+        pytest.param(Policy.relaxed(), id="relaxed"),
+        pytest.param(Policy(add_link_rel=frozenset({"noopener"})), id="link-rel"),
+    ],
+)
+def test_sanitizer_keeps_long_reopened_links_over_text(policy: Policy) -> None:
+    text = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. " * 5
+    source = f'<p><a href="https://example.com/{"a" * 240}">{f"<p>{text}" * 20}'
+    assert sanitize(source, policy).count("href=") == 21
+    assert len(sanitize_node(parse(source), policy).select("a[href]")) == 21
 
 
 def test_sanitizer_keeps_attributes_the_serializer_can_write() -> None:
