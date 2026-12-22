@@ -1267,6 +1267,24 @@ def test_position_test_from_many_contexts_below_the_node_limit() -> None:
     assert len(node_list(_siblings(2000).xpath("//c/following-sibling::c[position() mod 2 = 0]"))) == 1998
 
 
+@pytest.mark.parametrize("predicate", ["1", "last()", "position() < 3", "-position() > -round(2.5)"])
+def test_position_step_after_an_extension_call_shares_the_walk(predicate: str) -> None:
+    # the extension runs in an earlier step, so this step reads offsets into one sibling walk as without extensions
+    document: Final[Document] = _siblings(5000)
+    extensions: Final[XPathExtensions] = {(None, "t"): lambda _context: True}
+    assert document.xpath(f"//c[t()]/following-sibling::c[{predicate}]/@k", extensions=extensions) == document.xpath(
+        f"//c/following-sibling::c[{predicate}]/@k"
+    )
+
+
+def test_position_step_calling_an_extension_reads_each_context_on_its_own() -> None:
+    # Python code the step's own predicate calls could move the nodes a shared walk holds
+    document: Final[Document] = _siblings(6)
+    extensions: Final[XPathExtensions] = {(None, "t"): lambda _context: True}
+    expression: Final[str] = "//c[t()]/following-sibling::c[boolean(t())][2]/@k"
+    assert document.xpath(expression, extensions=extensions) == ["2", "3", "4", "5"]
+
+
 _SIBLING_COUNT: Final[int] = 12
 
 
@@ -2935,6 +2953,16 @@ def _elements(result: XPathResult) -> list[Element]:
             "//*/@i[ancestor-or-self::node()[c][2]]",
             "//*/@i[ancestor-or-self::node()[c][position() > 0][2]]",
             id="self-node-predicate-second",
+        ),
+        pytest.param(
+            "//*/@i[ancestor-or-self::node()[0.5]]",
+            "//*/@i[ancestor-or-self::node()[position() > 0][0.5]]",
+            id="self-node-fraction",
+        ),
+        pytest.param(
+            "//*/@i[ancestor-or-self::node()[0]]",
+            "//*/@i[ancestor-or-self::node()[position() > 0][0]]",
+            id="self-node-zero",
         ),
         pytest.param("//*/@i[ancestor::b[2]]", "//*/@i[ancestor::*[self::b][position() > 0][2]]", id="ancestor-second"),
         pytest.param(
