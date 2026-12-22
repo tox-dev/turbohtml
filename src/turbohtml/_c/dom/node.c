@@ -2945,27 +2945,119 @@ static int run_writes_shift(PyObject *info, const Py_UCS4 *code_points, Py_ssize
     return 0;
 }
 
-static int codec_sweep_writes_shift(PyObject *info) {
-    static const Py_UCS4 samples[] = {0x3042, 0xAC00, 0x4E2D};
-    int shifting = run_writes_shift(info, samples, Py_ARRAY_LENGTH(samples));
-    Py_UCS4 run[256];
-    Py_ssize_t count = 0;
-    for (Py_UCS4 code = 0x80; shifting == 0 && code <= 0xFFFF; code++) {
-        if (code >= 0xD800 && code <= 0xDFFF) {
-            continue;
-        }
-        run[count++] = code;
-        if (count == Py_ARRAY_LENGTH(run)) {
-            shifting = run_writes_shift(info, run, count);
-            count = 0;
+static PyObject *codec_probe_bytes(PyObject *info, const Py_UCS4 *run, Py_ssize_t length) {
+    PyObject *text = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, run, length);
+    if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;    /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    PyObject *pair = PyObject_CallFunction(PyTuple_GET_ITEM(info, 0), "Os", text, "ignore");
+    Py_DECREF(text);
+    PyObject *data = pair == NULL ? NULL : PySequence_GetItem(pair, 0);
+    Py_XDECREF(pair);
+    if (data == NULL) {
+        PyErr_Clear(); /* A codec may reject mixed runs even with errors="ignore". */
+        return Py_NewRef(Py_None);
+    }
+    return data;
+}
+
+static int codec_may_alias(PyObject *data) {
+    if (!PyBytes_Check(data)) {
+        return 1;
+    }
+    const unsigned char *bytes = (const unsigned char *)PyBytes_AS_STRING(data);
+    for (Py_ssize_t index = 0; index < PyBytes_GET_SIZE(data); index++) {
+        if (bytes[index] < 128) {
+            return 1;
         }
     }
-    return shifting == 0 ? run_writes_shift(info, run, count) : shifting;
+    return 0;
+}
+
+/* A multibyte character can end in an ASCII byte. Only a single-byte encoding is an alias. */
+static int codec_ascii_aliases(PyObject *info, PyObject *table, const Py_UCS4 *run, Py_ssize_t length) {
+    PyObject *data = codec_probe_bytes(info, run, length);
+    if (data == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    int possible = codec_may_alias(data);
+    Py_DECREF(data);
+    if (!possible) {
+        return 0;
+    }
+    for (Py_ssize_t index = 0; index < length; index++) {
+        PyObject *encoded = codec_probe_bytes(info, run + index, 1);
+        if (encoded == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;         /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        int alias = PyBytes_Check(encoded) && PyBytes_GET_SIZE(encoded) == 1 &&
+                    (unsigned char)PyBytes_AS_STRING(encoded)[0] < 128;
+        Py_DECREF(encoded);
+        if (alias) {
+            PyObject *key = PyLong_FromUnsignedLong(run[index]);
+            PyObject *reference = PyUnicode_FromFormat("&#%u;", (unsigned)run[index]);
+            int result = -1;
+            if (key != NULL && reference != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                result = PyDict_SetItem(table, key, reference);
+            }
+            Py_XDECREF(key);
+            Py_XDECREF(reference);
+            if (result < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;    /* GCOVR_EXCL_LINE: allocation failure */
+            }
+        }
+    }
+    return 0;
+}
+
+/* HTML's ASCII-compatible encodings write these characters as their ASCII bytes. EBCDIC code pages do not: they write
+   Latin letters as bytes below 128 that stand for no ASCII character there, so such a byte aliases nothing. */
+static int codec_ascii_compatible(PyObject *info) {
+    static const char ascii[] =
+        "\t\n\f\r !\"&',-./0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    Py_UCS4 run[sizeof(ascii) - 1];
+    for (size_t index = 0; index < Py_ARRAY_LENGTH(run); index++) {
+        run[index] = (unsigned char)ascii[index];
+    }
+    PyObject *data = codec_probe_bytes(info, run, Py_ARRAY_LENGTH(run));
+    if (data == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    int compatible = PyBytes_Check(data) && PyBytes_GET_SIZE(data) == (Py_ssize_t)Py_ARRAY_LENGTH(run) &&
+                     memcmp(PyBytes_AS_STRING(data), ascii, Py_ARRAY_LENGTH(run)) == 0;
+    Py_DECREF(data);
+    return compatible;
+}
+
+static int codec_sweep(PyObject *info, PyObject *table) {
+    static const Py_UCS4 samples[] = {0x3042, 0xAC00, 0x4E2D};
+    int shifting = run_writes_shift(info, samples, Py_ARRAY_LENGTH(samples));
+    int compatible = codec_ascii_compatible(info);
+    if (compatible < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;        /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    Py_UCS4 run[128];
+    for (Py_UCS4 start = 0x80; start < 0x10000; start += Py_ARRAY_LENGTH(run)) {
+        if (start >= 0xD800 && start <= 0xDFFF) {
+            continue;
+        }
+        for (Py_UCS4 index = 0; index < Py_ARRAY_LENGTH(run); index++) {
+            run[index] = start + index;
+        }
+        if (shifting == 0) {
+            shifting = run_writes_shift(info, run, Py_ARRAY_LENGTH(run));
+        }
+        int status = compatible ? codec_ascii_aliases(info, table, run, Py_ARRAY_LENGTH(run)) : 0;
+        if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;    /* GCOVR_EXCL_LINE: allocation failure */
+        }
+    }
+    return shifting;
 }
 
 /* The entry holds info, so its address, the cache key, cannot be taken by another codec while the entry stands. */
-static int codec_remember(module_state *state, PyObject *key, PyObject *info, int shifting) {
-    PyObject *entry = Py_BuildValue("(OO)", info, shifting ? Py_True : Py_False);
+static int codec_remember(module_state *state, PyObject *key, PyObject *info, PyObject *table) {
+    PyObject *entry = PyTuple_Pack(2, info, table);
     if (entry == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
@@ -2977,54 +3069,41 @@ static int codec_remember(module_state *state, PyObject *key, PyObject *info, in
     return stored;
 }
 
-/* Whether the codec writes U+000E, U+000F or U+001B as bytes that switch a decoder's state: 1 or 0, or -1 with an
-   exception set. A codec writes its switch bytes only for characters in its repertoire, which nothing exposes, so the
-   three CJK samples are tried first (every ISO-2022 codec switches for them) and then the whole BMP outside ASCII is
-   encoded through the incremental encoder, final flush included. The answer is cached per codec object, keyed by its
-   identity: CodecInfo compares as a tuple of its four functions and streams, so two codecs can compare equal while
-   their incremental encoders differ. codecs.lookup returns the same object until the codec is unregistered. hz and
-   UTF-7 spell their switches as "~{" and "+" and write no raw shift byte. */
-static int codec_emits_shift_bytes(module_state *state, const char *encoding) {
+/* CodecInfo compares as a tuple of its four functions and streams. Cache by identity because equal tuples
+   can still have different incremental encoders. */
+static PyObject *markup_codec_table(module_state *state, const char *encoding) {
     PyObject *info = codec_lookup(encoding);
     if (info == NULL) {
-        return -1;
+        return NULL;
     }
     PyObject *key = PyLong_FromVoidPtr(info);
     if (key == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         Py_DECREF(info); /* GCOVR_EXCL_LINE: allocation-failure path */
-        return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
+        return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    int shifting = -1;
+    PyObject *table = NULL;
     Py_BEGIN_CRITICAL_SECTION(state->codec_shift_cache);
     PyObject *entry = PyDict_GetItem(state->codec_shift_cache, key);
-    shifting = entry == NULL ? -1 : PyTuple_GET_ITEM(entry, 1) == Py_True;
+    if (entry != NULL) {
+        table = Py_NewRef(PyTuple_GET_ITEM(entry, 1));
+    }
     Py_END_CRITICAL_SECTION();
-    if (shifting < 0) {
-        /* the sweep calls into codec code, so it runs outside the critical section */
-        shifting = codec_sweep_writes_shift(info);
-        /* GCOVR_EXCL_START: the sweep and the store fail only on allocation */
-        if (shifting >= 0 && codec_remember(state, key, info, shifting) < 0) {
-            shifting = -1;
+    if (table == NULL) {
+        /* The sweep calls into codec code, so it runs outside the critical section. */
+        table = PyDict_New();
+        int shifting = table == NULL ? -1 : codec_sweep(info, table); /* GCOVR_EXCL_BR_LINE: allocation failure */
+        if (shifting > 0) {
+            PyObject *controls = Py_BuildValue("{i:s,i:s,i:s}", 0x0E, "&#14;", 0x0F, "&#15;", 0x1B, "&#27;");
+            shifting = controls == NULL ? -1 : PyDict_Update(table, controls); /* GCOVR_EXCL_BR_LINE: OOM */
+            Py_XDECREF(controls);
         }
-        /* GCOVR_EXCL_STOP */
+        if (shifting < 0 || codec_remember(state, key, info, table) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            Py_CLEAR(table);                                               /* GCOVR_EXCL_LINE: allocation failure */
+        }
     }
     Py_DECREF(key);
     Py_DECREF(info);
-    return shifting;
-}
-
-/* The first U+000E, U+000F or U+001B in text, or -1: each sweep stops where the one before it matched. */
-static Py_ssize_t shift_code_find(PyObject *text) {
-    static const Py_UCS4 shift_codes[] = {0x0E, 0x0F, 0x1B};
-    Py_ssize_t first = -1;
-    for (size_t index = 0; index < sizeof(shift_codes) / sizeof(shift_codes[0]); index++) {
-        Py_ssize_t end = first < 0 ? PyUnicode_GET_LENGTH(text) : first;
-        Py_ssize_t found = PyUnicode_FindChar(text, shift_codes[index], 0, end, 1);
-        if (found >= 0) {
-            first = found;
-        }
-    }
-    return first;
+    return table;
 }
 
 /* CPython's ISO-2022 encoders write U+000E, U+000F and U+001B unchanged, and a decoder reads those bytes as shift
@@ -3033,30 +3112,42 @@ static Py_ssize_t shift_code_find(PyObject *text) {
    (https://encoding.spec.whatwg.org/#iso-2022-jp-encoder), so under those codecs they are characters the encoding
    cannot represent: a strict encode raises UnicodeEncodeError, and charrefs writes them the way "xmlcharrefreplace"
    writes every other such character. The codec probe is cached per codec, so the scan of the text runs only for
-   codecs that switch. */
+   codecs with shift bytes or ASCII aliases. */
 PyObject *markup_encode(module_state *state, PyObject *text, const char *encoding, int charrefs) {
     const char *errors = charrefs ? "xmlcharrefreplace" : NULL;
-    int stateful = codec_emits_shift_bytes(state, encoding);
-    if (stateful < 0) {
+    PyObject *table = markup_codec_table(state, encoding);
+    if (table == NULL) {
         return NULL;
     }
-    Py_ssize_t shift = stateful ? shift_code_find(text) : -1;
+    Py_ssize_t shift = -1;
+    Py_ssize_t pos = 0;
+    PyObject *key;
+    while (PyDict_Next(table, &pos, &key, NULL)) {
+        Py_ssize_t end = shift < 0 ? PyUnicode_GET_LENGTH(text) : shift;
+        Py_ssize_t found = PyUnicode_FindChar(text, (Py_UCS4)PyLong_AsLong(key), 0, end, 1);
+        if (found >= 0) {
+            shift = found;
+        }
+    }
     if (shift < 0) {
+        Py_DECREF(table);
         return PyUnicode_AsEncodedString(text, encoding, errors);
     }
     if (!charrefs) {
+        Py_DECREF(table);
+        int stateful = PyUnicode_READ_CHAR(text, shift) < 128;
         PyObject *error = PyObject_CallFunction(PyExc_UnicodeEncodeError, "sOnns", encoding, text, shift, shift + 1,
-                                                "a shift code would change the decoder's state");
+                                                stateful ? "a shift code would change the decoder's state"
+                                                         : "character would decode as ASCII");
         if (error != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             PyErr_SetObject(PyExc_UnicodeEncodeError, error);
             Py_DECREF(error);
         }
         return NULL;
     }
-    PyObject *table = Py_BuildValue("{i:s,i:s,i:s}", 0x0E, "&#14;", 0x0F, "&#15;", 0x1B, "&#27;");
+    PyObject *inert = PyObject_CallMethod(text, "translate", "O", table);
+    Py_DECREF(table);
     /* GCOVR_EXCL_BR_START: the untested arms require allocation failure */
-    PyObject *inert = table == NULL ? NULL : PyObject_CallMethod(text, "translate", "O", table);
-    Py_XDECREF(table);
     PyObject *encoded = inert == NULL ? NULL : PyUnicode_AsEncodedString(inert, encoding, errors);
     /* GCOVR_EXCL_BR_STOP */
     Py_XDECREF(inert);
