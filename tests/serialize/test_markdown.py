@@ -4539,6 +4539,35 @@ def test_google_list_indent_must_be_positive() -> None:
         parse("<p>x</p>").to_markdown(Markdown(google=Markdown.GoogleDoc(list_indent=0)))
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<ol><li>Install<li style="margin-left:72px">Run<pre>&lt;i&gt;</pre></ol>', id="ordered"),
+        pytest.param('<p>Install</p><ul><li style="margin-left:144px">Run<pre>&lt;i&gt;</pre></ul>', id="first"),
+    ],
+)
+def test_google_doc_indentation_keeps_item_and_code(source: str) -> None:
+    rendered = MarkdownIt("commonmark").render(parse(source).to_markdown(Markdown.google_doc()))
+    assert "<li>Run" in rendered
+    assert "<pre><code>&lt;i&gt;\n</code></pre>" in rendered
+
+
+def test_google_doc_limits_growth_between_nested_margins() -> None:
+    page = parse(f"<ul>{'<li style=margin-left:720px>item' * 10}</ul>")
+    assert [len(line) - len(line.lstrip()) for line in page.to_markdown(Markdown.google_doc()).splitlines()] == [
+        2,
+        4,
+        6,
+        8,
+        10,
+        12,
+        14,
+        16,
+        16,
+        16,
+    ]
+
+
 def test_google_doc_preset_enables_styling_and_drops_struck_text() -> None:
     preset = Markdown.google_doc()
     assert preset.google.enabled
