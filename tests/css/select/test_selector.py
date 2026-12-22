@@ -3059,16 +3059,15 @@ def test_long_selector_chain_matches_when_the_stack_holds_it(selector: str, expe
     assert [element.tag for element in document.select(selector)] == expected
 
 
-def test_select_long_values_nested_past_probe_run_limit() -> None:
+def test_select_long_values_nested() -> None:
     document: Final[Document] = _long_values_nested(300)
     assert len(document.select(f'group[pad~="{"x" * 262}"] group')) == 299
     assert document.select('group[pad~="zz"] group') == []
 
 
 def _long_values_nested(groups: int) -> Document:
-    # nested groups with long attribute values, each memoized under its sequence, and the sequences hash into the lowest
-    # eighth of the memo's home slots, so the entries form one probe run past the fast run limit; a group's ancestors
-    # are tested again under each descendant, so later lookups hit entries deep in that run
+    # nested groups with long attribute values, each memoized under its buffer; a group's ancestors are tested again
+    # under each descendant, so later lookups hit the memoized values
     pad: Final[str] = "x" * 262
     parts: list[str] = []
     sequence = 1
@@ -3076,3 +3075,20 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+def test_select_sibling_has_past_probe_run_limit() -> None:
+    document: Final[Document] = _siblings_sequence_clustered(300)
+    assert len(document.select("g:has(~ h)")) == 300
+    assert document.select("g:has(~ x)") == []
+
+
+def _siblings_sequence_clustered(siblings: int) -> Document:
+    # each sibling's :has() answer is memoized under its sequence, and these sequences hash into the lowest eighth of
+    # the memo's home slots, so the entries form one probe run past the fast run limit
+    parts: list[str] = []
+    sequence = 1
+    while parts.count("<g/>") < siblings:
+        sequence += 1
+        parts.append("<g/>" if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
+    return parse_xml(f"<r>{''.join(parts)}<h/></r>")
