@@ -22,6 +22,7 @@ static int c14n_absolute_uri(const Py_UCS4 *uri, Py_ssize_t len) {
         return 0;
     }
     for (Py_ssize_t index = 1; index < len; index++) {
+        TH_WORK_STEP();
         Py_UCS4 character = uri[index] | 0x20;
         if (character == ':') {
             return 1;
@@ -39,8 +40,8 @@ static int c14n_absolute_uri(const Py_UCS4 *uri, Py_ssize_t len) {
    multiplies the output. The rest of the output funds these copies as it funds the inner XML ones (dom/tree.h). Returns
    1 when a copy of about `cost` code points fits after the `copied` code points already written as copies; otherwise
    sets ValueError and returns 0. */
-static int c14n_ns_copy_funded(const sbuf *out, Py_ssize_t copied, Py_ssize_t cost) {
-    if (xml_ns_copy_funded(copied, out->len, cost, TH_XML_NS_BASE)) {
+static int c14n_ns_copy_funded_at(const sbuf *out, Py_ssize_t copied, Py_ssize_t cost, Py_ssize_t written) {
+    if (xml_ns_copy_funded(copied + out->clone_copied + out->inherited_copied, written, cost, TH_XML_NS_BASE)) {
         return 1;
     }
     PyErr_Format(PyExc_ValueError,
@@ -48,6 +49,10 @@ static int c14n_ns_copy_funded(const sbuf *out, Py_ssize_t copied, Py_ssize_t co
                  "characters plus %d per character of other output",
                  TH_XML_NS_BASE, TH_XML_NS_PER_CHAR);
     return 0;
+}
+
+static int c14n_ns_copy_funded(const sbuf *out, Py_ssize_t copied, Py_ssize_t cost) {
+    return c14n_ns_copy_funded_at(out, copied, cost, out->len);
 }
 
 static const th_node_attr *c14n_base_attribute(th_tree *tree, const th_node *node) {

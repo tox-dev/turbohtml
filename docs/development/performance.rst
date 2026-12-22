@@ -597,8 +597,8 @@ the libxml2 path builder devtools' "copy selector" mirrors, and (for the positio
 timed call walks every element in a pre-parsed page and serializes its path. Both methods lead ``getpath`` by roughly
 six times across these pages, narrowing to under threefold on the spec. :meth:`~turbohtml.Element.css_path` previously
 rescanned the whole document to test each element's id uniqueness, an O(N\ :sup:`2`) cost over a page that made it
-slower than ``getpath`` on id-heavy pages; a cached per-tree id-occurrence map (dropped with the element index on any
-mutation) now answers that test in O(1), so ``css_path`` keeps pace with the positional ``xpath_path``.
+slower than ``getpath`` on id-heavy pages. A per-tree map now counts ids. Appending or removing a subtree without ids
+keeps the map and invalidates sibling positions only under the affected parents.
 
 .. bench-table::
     :file: bench/node-paths.json
