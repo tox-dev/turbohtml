@@ -2478,7 +2478,7 @@ static TH_NOINLINE uint8_t rw_foreign_start(rw_ctx *ctx, th_token *token, uint16
     th_node *now = rw_shadow_current(ctx);
     if (now == before || now->atom != atom) {
         *self_terminating = token->self_closing_acknowledged || th_tag_is_void(atom);
-        *ignored = !th_shadow_built(ctx->shadow);
+        *ignored = th_shadow_ignored(ctx->shadow);
         if (atom == TH_TAG_FONT && token->self_closing_acknowledged) {
             return now->ns;
         }
@@ -2975,13 +2975,8 @@ static TH_NOINLINE Py_ssize_t rw_foreign_end(rw_ctx *ctx, th_token *token, uint1
             return -1;                                 /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
-    Py_ssize_t open_before;
-    Py_ssize_t open_after;
-    th_shadow_open(ctx->shadow, &open_before);
     rw_shadow_step(ctx, token);
-    th_shadow_open(ctx->shadow, &open_after);
-    /* a stray end tag the tree builder ignored builds and closes nothing: the output must not read it as an element */
-    int ignored = !th_shadow_built(ctx->shadow) && open_before == open_after && ctx->changed;
+    int ignored = th_shadow_ignored(ctx->shadow) && ctx->changed;
     /* the element the tag names, unless one the tree builder keeps open sits above it */
     Py_ssize_t match = -1;
     for (Py_ssize_t index = ctx->depth - 1; named && index >= rw_window_floor(ctx); index--) {

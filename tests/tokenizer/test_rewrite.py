@@ -4146,3 +4146,14 @@ def test_self_closing_svg_font_edit_preserves_cdata_as_text(attr: str) -> None:
     result = rewrite(page, elements=[("font", _set_attr(attr, "red"))])
     assert f'<font {attr}="red"/>' in result
     assert "&lt;script&gt;x&lt;/script&gt;" in result
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("<math><mi><span><b>x</span></b> <mglyph></mglyph></mi></math>", id="formatting"),
+        pytest.param("<form><svg><desc></form></desc></svg><form>", id="form"),
+    ],
+)
+def test_foreign_end_tag_can_change_parser_without_popping_elements(tail: str) -> None:
+    assert rewrite(f"<script>x</script>{tail}", elements=[("script", _remove)]) == tail
