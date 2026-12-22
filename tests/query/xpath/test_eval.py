@@ -2954,6 +2954,16 @@ def _elements(result: XPathResult) -> list[Element]:
             "//*/@i[ancestor-or-self::node()[c][position() > 0][2]]",
             id="self-node-predicate-second",
         ),
+        pytest.param(
+            "//*/@i[ancestor-or-self::node()[0.5]]",
+            "//*/@i[ancestor-or-self::node()[position() > 0][0.5]]",
+            id="self-node-fraction",
+        ),
+        pytest.param(
+            "//*/@i[ancestor-or-self::node()[0]]",
+            "//*/@i[ancestor-or-self::node()[position() > 0][0]]",
+            id="self-node-zero",
+        ),
         pytest.param("//*/@i[ancestor::b[2]]", "//*/@i[ancestor::*[self::b][position() > 0][2]]", id="ancestor-second"),
         pytest.param(
             "//*/@i[ancestor-or-self::b[c][2]]",
@@ -3896,6 +3906,7 @@ def test_ordered_comparison_uses_valueless_html_attribute() -> None:
         pytest.param("1" * 16_000, "1", "//div[.//a/@href = 5]", id="number"),
         pytest.param(" " * 16_000, " ", "//div[.//a/@href > 5]", id="ordered"),
         pytest.param(" " * 16_000, " ", "//div[5 < .//a/@href]", id="ordered-reversed"),
+        pytest.param("1" * 16_000, "1", "//div[sum(.//a/@href) = 5]", id="sum"),
     ],
 )
 def test_reconstructed_link_attribute_comparison_cost(
