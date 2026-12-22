@@ -1,0 +1,1 @@
+Link resolution now sizes output for expanded internationalized host names before copying them.
