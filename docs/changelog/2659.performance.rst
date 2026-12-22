@@ -1,0 +1,1 @@
+Writing ``Text.data`` keeps computed styles when the edit leaves selector matches and stylesheets unchanged.

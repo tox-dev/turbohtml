@@ -718,6 +718,8 @@ def test_has_skips_non_element_following_sibling() -> None:
         # is skipped and the direct walk runs even on a deep tree
         pytest.param("div:has(:scope)", "none", id="scope-argument-skips-memo"),
         pytest.param("div:has(:is(:scope))", "none", id="nested-scope-skips-memo"),
+        pytest.param("div:has(> :is(:scope ~ a))", "none", id="nested-sibling-scope"),
+        pytest.param("div:has(> :is(:is(:scope > div)))", "all-but-last", id="nested-child-scope"),
         pytest.param("div:has(a:scope)", "none", id="typed-scope-skips-memo"),
     ],
 )
@@ -744,6 +746,11 @@ def test_has_memo_deep_sibling_chains() -> None:
     chain = f"{'<div>' * 40}<a>x</a>{'</div>' * 40}"
     doc = parse(f"<body>{chain}{chain}</body>")
     assert len(doc.select("div:has(a)")) == 80
+
+
+def test_has_nested_scope_analysis_scales_linearly(work_steps: WorkSteps) -> None:
+    document = parse("<p><a></a></p>")
+    work_steps.assert_linear(lambda size: partial(document.select, f":scope :has(> :is({'a ' * size}))"), (20, 80))
 
 
 # a hash that ignores the key chains one node's memo entries into a single probe run, so a selector list with many
@@ -2427,6 +2434,13 @@ def test_default_query_mutation_uses_original_matches(operation: str, expected: 
     assert [node.attrs["id"] for node in document.select(":default")] == expected
 
 
+def test_default_query_on_deep_imported_form() -> None:
+    document = parse("<main></main>")
+    depth = 300_000
+    document.select("main")[0].append(_root(f"<form>{'<i>' * depth}{'</i>' * depth}<button/></form>"))
+    assert [node.tag for node in document.select(":default")] == ["button"]
+
+
 def test_default_query_rechecks_changed_type() -> None:
     document: Final[Document] = parse('<form><button id="a">a</button><button id="b">b</button></form>')
     first: Final[Element] = document.select(":default")[0]
@@ -3075,6 +3089,74 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        pytest.param(":disabled", "input", id="disabled"),
+        pytest.param(":enabled", "missing", id="enabled"),
+        pytest.param(":read-only", "input", id="read-only"),
+        pytest.param(":read-write", "missing", id="read-write"),
+    ],
+)
+def test_query_closest_state_pseudo_has_legend_memo(selector: str, expected: str) -> None:
+    document = parse("<fieldset disabled><div><input></div></fieldset>")
+    assert list(Query(document.select("input")).closest(selector)) == document.select(expected)
+
+
+def test_query_closest_disabled_legend() -> None:
+    code = (
+        "from turbohtml import parse\n"
+        "from turbohtml.query import Query\n"
+        "document = parse('<fieldset disabled><legend><input></legend></fieldset>')\n"
+        "print([element.tag for element in Query(document.select('*')).closest(':disabled')])\n"
+    )
+    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=10, check=False
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "['fieldset']"), result.stderr
+
+
+def test_query_closest_nth_child_reuses_positions(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"<div>{'<p><b></b></p>' * size}</div>").select("b")).closest, "p:nth-child(-n+3)"
+        ),
+        (250, 1000),
+    )
+
+
+def test_has_sibling_sweep_bounds_nested_negation() -> None:
+    document = parse(f"<div>{'<p></p>' * 100}</div>")
+    assert document.select(":has(~ p:not(:scope + p + p ~ p):not(p:scope ~ p))") == []
+
+
+def test_css_path_skips_long_id_and_limits_names_after_anchor() -> None:
+    name = "a" * 1024
+    document = parse(f'<div id="{name}"><x-p id="{name}x"><p></p></x-p></div>')
+    custom = document.select("x-p")[0]
+    assert custom.css_path() == f"#{name} > *:nth-child(1)"
+    assert document.select(custom.css_path()) == [custom]
+    paragraph = document.select("p")[0]
+    assert paragraph.css_path() == f"#{name} > *:nth-child(1) > p"
+    assert document.select(paragraph.css_path()) == [paragraph]
+
+
+def test_long_xml_names_use_positional_steps() -> None:
+    name = "a" * 1025
+    document = parse_xml(f"<{name}><b/>x<{name}/></{name}>")
+    element = document.select("*")[-1]
+    assert element.css_path() == ":root:nth-child(1) > *:nth-child(2)"
+    assert element.xpath_path() == "/*[1]/*[2]"
+    assert document.select(element.css_path()) == [element]
+    assert document.xpath(element.xpath_path()) == [element]
+
+
+def test_paths_name_deeply_nested_standard_tags() -> None:
+    paragraph = parse(f"{'<section>' * 200}<p></p>").select("p")[0]
+    assert paragraph.css_path() == f"html > body > {'section > ' * 200}p"
+    assert paragraph.xpath_path() == f"/html/body/{'section/' * 200}p"
 
 
 def test_select_sibling_has_past_probe_run_limit() -> None:

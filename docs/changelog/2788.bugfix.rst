@@ -1,0 +1,1 @@
+Leading pipes and colons in prose no longer turn two lines into a Markdown table.
