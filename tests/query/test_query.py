@@ -697,6 +697,12 @@ def test_the_query_facade_still_composes() -> None:
     assert query.remove_class("a").attr("class") == "z"
 
 
+def test_query_limits_scoped_has_sibling_walk() -> None:
+    selector = ":has(~:is(:scope~p~p).x~:is(:scope~p~p))"
+    with pytest.raises(ValueError, match="walk allowance"):
+        parse("<p>" * 8000).select(selector)
+
+
 def test_scoped_sibling_filter_work_stays_linear(work_steps: WorkSteps) -> None:
     selector = ":is(h1, h2, h3, h4, h5, h6) ~ :scope"
 
@@ -1301,6 +1307,45 @@ def test_paths_and_index_follow_linkify_node() -> None:
     ]
     assert [first.xpath_path(), second.xpath_path()] == ["/html/body/div/a[1]", "/html/body/div/a[2]"]
     assert document.select(second.css_path()) == [second]
+
+
+@pytest.mark.parametrize("method", ["select_one", "remove", "prune"])
+def test_node_queries_limit_scoped_has_sibling_walk(method: str) -> None:
+    document = parse("<p>" * 8000)
+    with pytest.raises(ValueError, match="walk allowance"):
+        getattr(document, method)(":has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+
+
+def test_query_filter_limits_scoped_has_sibling_walk() -> None:
+    document = parse("<p>" * 8000)
+    with pytest.raises(ValueError, match="walk allowance"):
+        Query(document.find_all("p")).filter(":has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+
+
+def test_query_find_limits_scoped_has_sibling_walk() -> None:
+    document = parse(f"<main>{'<p>' * 8000}</main><main></main>")
+    with pytest.raises(ValueError, match="walk allowance"):
+        Query(document.find_all("main")).find(":has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+
+
+@pytest.mark.parametrize("scope", ["", ":scope"])
+def test_query_closest_limits_scoped_has_sibling_walk(scope: str) -> None:
+    document = parse("<p>" * 8000)
+    with pytest.raises(ValueError, match="walk allowance"):
+        Query(document.find_all("p")).closest(f"{scope}:has(~:is(:scope~p~p).x~:is(:scope~p~p))")
+
+
+def test_query_closest_from_text_limits_scoped_has_sibling_walk() -> None:
+    document = parse("<p>x" * 8000)
+    nodes = cast("list[Element]", [paragraph.children[0] for paragraph in document.find_all("p")])
+    with pytest.raises(ValueError, match="walk allowance"):
+        Query(nodes).closest(":is(:scope, :has(~:is(:scope~p~p).x~:is(:scope~p~p)))")
+
+
+def test_element_closest_limits_scoped_has_sibling_walk() -> None:
+    document = turbohtml.parse_xml(f"<r>{'<li/>' * 50000}</r>")
+    with pytest.raises(ValueError, match="(memo|walk) allowance"):
+        document.select("li")[0].closest(f"li{':has(~ li:nth-child(49999 of :scope ~ li))' * 1200}")
 
 
 def test_query_memo_limits_many_has_alternatives() -> None:

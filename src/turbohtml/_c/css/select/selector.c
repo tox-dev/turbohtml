@@ -1777,10 +1777,10 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
         PyMem_Free(compiled);       /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;                /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    compiled->source_len = PyUnicode_GET_LENGTH(selector_str);
     compiled->quirks = th_tree_quirks(tree);
     compiled->tree = tree;
-    sel_parser parser = {
-        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0, 0};
+    sel_parser parser = {compiled->source, 0, compiled->source_len, tree, 0, 0, 0, "unexpected token", 0, 0, 0};
     if (sel_parse_alts(&parser, &compiled->alts, &compiled->count, 0, 0, 0) < 0) {
         sel_raise(selector_error, selector_str, &parser);
         PyMem_Free(compiled->source);
@@ -3268,7 +3268,8 @@ enum sel_status {
    so the sibling runs of ordinary markup never pay for a hash probe. */
 #define SEL_SIBLING_MEMO_MIN_RUN 32
 
-static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compound, th_node *anchor) {
+static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compound, th_node *anchor,
+                                        sel_deep_memo *memo) {
     /* an explicit :scope in the leftmost compound already matched the anchor (the
        scope was rebound to it), so it pins the compound to the anchor: :has(:scope >
        p) equals :has(> p), and the leading combinator adds nothing (issue #431) */
@@ -3281,16 +3282,31 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
     case '+':
         return sel_prev_element(node) == anchor;
     case '~':
-        for (th_node *prev = sel_prev_element(node); prev != NULL; prev = sel_prev_element(prev)) {
+        if (node->parent != anchor->parent) {
+            return SEL_FAILS_LOCALLY;
+        }
+        for (th_node *prev = sel_prev_element(node);
+             prev != NULL && (memo == NULL || !memo->over); /* GCOVR_EXCL_BR_LINE: compound budget stops first */
+             prev = sel_prev_element(prev)) {
             TH_WORK_STEP();
+            if (memo != NULL && memo->allowance-- == 0) { /* GCOVR_EXCL_BR_LINE: compound budget stops first */
+                memo->over = SEL_DEEP_OVER_WALK;          /* GCOVR_EXCL_LINE: compound budget stops first */
+                break;                                    /* GCOVR_EXCL_LINE: compound budget stops first */
+            }
             if (prev == anchor) {
                 return SEL_MATCHES;
             }
         }
         return SEL_FAILS_LOCALLY;
     default: /* descendant */
-        for (th_node *ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
+        for (th_node *ancestor = node->parent;
+             ancestor != NULL && (memo == NULL || !memo->over); /* GCOVR_EXCL_BR_LINE: compound budget stops first */
+             ancestor = ancestor->parent) {
             TH_WORK_STEP();
+            if (memo != NULL && memo->allowance-- == 0) { /* GCOVR_EXCL_BR_LINE: compound budget stops first */
+                memo->over = SEL_DEEP_OVER_WALK;          /* GCOVR_EXCL_LINE: compound budget stops first */
+                break;                                    /* GCOVR_EXCL_LINE: compound budget stops first */
+            }
             if (ancestor == anchor) {
                 return SEL_MATCHES;
             }
@@ -3309,7 +3325,7 @@ static enum sel_status sel_match_left(th_node *node, const sel_complex *complex,
 static inline enum sel_status sel_match_from(th_node *node, const sel_complex *complex, int index, th_node *anchor,
                                              const sel_ctx *ctx) {
     if (index == 0) {
-        return anchor == NULL ? SEL_MATCHES : sel_match_anchor(node, &complex->compounds[0], anchor);
+        return anchor == NULL ? SEL_MATCHES : sel_match_anchor(node, &complex->compounds[0], anchor, NULL);
     }
     return sel_match_left(node, complex, index, anchor, ctx);
 }
@@ -4448,7 +4464,7 @@ static int sel_deep_count(th_node *node, int direction, const sel_simple *simple
             continue;
         }
         if (!sel_deep_reserve(memo, 3 * sizeof(th_node_map_entry))) {
-            memo->over = 1;
+            memo->over = SEL_DEEP_OVER_MEMO;
             memo->failed = 1;
             kept->subject_scope = subject_scope;
             return 0;
@@ -4559,8 +4575,8 @@ static int sel_deep_simple(th_node *node, const sel_simple *simple, const sel_ct
 
 /* Charge one compound test to memo's allowance: 0 once it is spent. */
 static int sel_deep_spend(sel_deep_memo *memo) {
-    if (++memo->spent > memo->allowance) {
-        memo->over = 1;
+    if (++memo->spent > memo->allowance && !memo->over) {
+        memo->over = SEL_DEEP_OVER_WALK;
     }
     return !memo->over;
 }
@@ -4589,7 +4605,7 @@ static int sel_deep_target(th_node *node, const sel_compound *target, uint16_t t
 static enum sel_status sel_deep_from(th_node *node, const sel_complex *complex, int index, th_node *anchor,
                                      const sel_ctx *ctx, sel_deep_memo *memo) {
     if (index == 0) {
-        return anchor == NULL ? SEL_MATCHES : sel_match_anchor(node, &complex->compounds[0], anchor);
+        return anchor == NULL ? SEL_MATCHES : sel_match_anchor(node, &complex->compounds[0], anchor, memo);
     }
     return sel_deep_left(node, complex, index, anchor, ctx, memo);
 }
@@ -5955,10 +5971,19 @@ TH_NOINLINE void sel_deep_memo_free(sel_deep_memo *memo) {
 
 /* The most bytes of pages a query's memo holds: 256 MiB, about 1e9 answers. Past it the matcher walks directly. */
 #define SEL_DEEP_MEMO_LIMIT ((size_t)256 << 20)
+#define SEL_WALK_BASE ((size_t)1 << 26)
+#define SEL_WALK_PER_UNIT 64
 
 TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *deep) {
+    const size_t chars = (size_t)compiled->source_len;
+    const size_t nodes = (size_t)th_tree_node_count(compiled->tree);
+    const size_t max_units = (SIZE_MAX - SEL_WALK_BASE) / SEL_WALK_PER_UNIT;
+    /* A selector and tree beyond the address space cannot fund more work. */
+    const size_t allowance = chars > max_units || nodes > max_units - chars             /* GCOVR_EXCL_BR_LINE */
+                                 ? SIZE_MAX                                             /* GCOVR_EXCL_LINE */
+                                 : SEL_WALK_BASE + (chars + nodes) * SEL_WALK_PER_UNIT; /* GCOVR_EXCL_BR_LINE */
     deep->memo = (sel_deep_memo){
-        .limit = SEL_DEEP_MEMO_LIMIT, .failed = th_tree_seq_wrapped(compiled->tree), .allowance = SIZE_MAX};
+        .limit = SEL_DEEP_MEMO_LIMIT, .failed = th_tree_seq_wrapped(compiled->tree), .allowance = allowance};
     deep->simple = (sel_simple){.kind = ':',
                                 .pseudo = compiled->climbs == SEL_CLIMBS_LISTS ? PSEUDO_DEEP_LISTS : PSEUDO_DEEP,
                                 .sub = compiled->alts,
@@ -6032,7 +6057,6 @@ TH_NOINLINE int selector_matches_deep(th_node *node, sel_compiled *compiled, th_
     sel_deep_query deep;
     const int matched = selector_matches(node, sel_deep_wrap(compiled, &deep), scope, NULL);
     if (sel_deep_leave(&deep)) {
-        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
         return -1;
     }
     return matched;
