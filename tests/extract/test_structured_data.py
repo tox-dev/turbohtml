@@ -1563,18 +1563,40 @@ def _long_itemref(size: int) -> str:
     return f"{targets}<div><p><i itemscope itemref='{tokens} {'a0 ' * (4 * size)}'>{'<p>x' * (4 * size)}"
 
 
-def test_rdfa_limits_expanded_type_records() -> None:
-    names = " ".join(f"n{index}" for index in range(5000))
-    markup = f'<p><b vocab="https://example.org/" typeof="{names}">{"<p>x" * 450}'
+@pytest.mark.parametrize(
+    ("scope", "term"),
+    [
+        pytest.param('vocab="https://example.org/"', "n", id="vocab"),
+        pytest.param('prefix="s: https://example.org/"', "s:n", id="prefix"),
+    ],
+)
+def test_rdfa_limits_expanded_type_records(scope: str, term: str) -> None:
+    names = " ".join(f"{term}{index}" for index in range(5000))
+    markup = f'<p><b {scope} typeof="{names}">{"<p>x" * 2_000}'
     with pytest.raises(MemoryError, match="allowance"):
         parse(markup).rdfa()
 
 
-def test_rdfa_limits_expansion_from_a_shared_vocabulary() -> None:
+def test_rdfa_expands_many_types_from_a_long_vocabulary() -> None:
     names = " ".join(f"n{index}" for index in range(2000))
-    markup = f'<b vocab="https://example.org/{"x" * 200}" typeof="{names}"></b>'
-    with pytest.raises(MemoryError, match="allowance"):
-        parse(markup).rdfa()
+    vocabulary = f"https://example.org/{'x' * 200}"
+    item = parse(f'<b vocab="{vocabulary}" typeof="{names}"></b>').rdfa()[0]
+    assert (len(item.type), item.type[0], item.type[-1]) == (2000, f"{vocabulary}n0", f"{vocabulary}n1999")
+
+
+@pytest.mark.parametrize(
+    ("scope", "term"),
+    [
+        pytest.param(f'vocab="\U0001f600{"v" * 255}"', "n", id="vocab"),
+        pytest.param(f'prefix="s: \U0001f600{"v" * 255}"', "s:n", id="prefix"),
+    ],
+)
+def test_rdfa_reopened_type_lists_match_closed_item(scope: str, term: str) -> None:
+    names = " ".join(f"{term}{index}" for index in range(1_200))
+    tag = f'<b {scope} typeof="{names}">'
+    expected = parse(f"<p>{tag}</b>").rdfa()[0].type
+    items = parse(f"<p>{tag}{'<p>x' * 1_200}").rdfa()
+    assert (len(expected), len(items), all(item.type == expected for item in items)) == (1_200, 1_201, True)
 
 
 def test_rdfa_accepts_many_independent_typed_items() -> None:
