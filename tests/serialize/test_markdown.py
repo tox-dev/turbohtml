@@ -1893,7 +1893,7 @@ def test_converter_suffix_after_raw_list() -> None:
 
 def test_converter_replacing_raw_list_keeps_text_inline() -> None:
     page = parse(f"<i>x{'<ol><li>' * 9}x{'</li></ol>' * 9}</i>z")
-    assert page.to_markdown(Markdown(converters={"i": lambda _element, _text: "Q"})) == "Qz"
+    assert page.to_markdown(Markdown(converters={"i": lambda _element, _text: "Q"})) == "Q\n\nz"
 
 
 @pytest.mark.parametrize(
@@ -3745,13 +3745,50 @@ def test_markdown_wrapping_after_blocks(html: str, expected: str) -> None:
     assert parse(html).to_markdown(Markdown(wrapping=Markdown.Wrapping(width=5))) == expected
 
 
-def test_markdown_wrapping_after_converter_content() -> None:
-    config: Final[Markdown] = Markdown(wrapping=Markdown.Wrapping(width=5), converters={"span": _keep_content})
-    assert parse("<p>aa bb <span>cc dd ee</span>! ff gg</p>").to_markdown(config) == "aa bb\ncc dd\nee!\nff gg"
+def test_converter_after_inline_code_block_keeps_closing_fence() -> None:
+    page = parse("<span><pre>make</pre><mark>CI</mark></span><pre>&lt;b&gt;</pre>")
+    options = Markdown(converters={"mark": lambda _element, text: text})
+    assert page.to_markdown(options) == "```\nmake\n```\n\nCI\n\n```\n<b>\n```"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        pytest.param("<pre>x</pre>", id="direct"),
+        pytest.param("<span><pre>x</pre></span>", id="nested"),
+    ],
+)
+def test_converter_preserves_both_edges_of_code_block(block: str) -> None:
+    page = parse(f"a<mark>{block}</mark>b<pre>&lt;i&gt;</pre>")
+    options = Markdown(converters={"mark": _keep_content})
+    assert page.to_markdown(options) == "a\n\n```\nx\n```\n\nb\n\n```\n<i>\n```"
 
 
 def _keep_content(_element: Element, content: str) -> str:
     return content
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<a href=/x>a<mark><p>p</p></mark>b</a>", "[apb](/x)", id="link"),
+        pytest.param("<h1>a<mark><p>p</p></mark>b</h1>", "# apb", id="heading"),
+        pytest.param("<table><tr><td>a<mark><p>p</p></mark>b</td></tr></table>", "| apb |\n| --- |", id="cell"),
+    ],
+)
+def test_converted_block_stays_inline_where_no_block_opens(html: str, expected: str) -> None:
+    assert parse(html).to_markdown(Markdown(converters={"mark": _keep_content})) == expected
+
+
+def test_converter_returning_raw_table_ends_block() -> None:
+    page = parse("<mark>x</mark>y")
+    options = Markdown(converters={"mark": lambda _, text: f"<table><tr><td>{text}</td></tr></table>"})
+    assert page.to_markdown(options) == "<table><tr><td>x</td></tr></table>\n\ny"
+
+
+def test_markdown_wrapping_after_converter_content() -> None:
+    config: Final[Markdown] = Markdown(wrapping=Markdown.Wrapping(width=5), converters={"span": _keep_content})
+    assert parse("<p>aa bb <span>cc dd ee</span>! ff gg</p>").to_markdown(config) == "aa bb\ncc dd\nee!\nff gg"
 
 
 def wrap(marker: str) -> Converter:

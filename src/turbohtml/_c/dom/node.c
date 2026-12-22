@@ -646,6 +646,7 @@ static PyObject *serialize_iter_new(module_state *state, PyObject *handle, th_no
     self->cursor.unwrap = (th_xml_unwrap){.spend = {0, 0, TH_XML_NS_BASE}};
     self->cursor.clone_credit = 0;
     self->cursor.clone_seen = NULL;
+    self->cursor.text_only_seen = NULL;
     self->cursor.pretty_runs = (th_pretty_runs){0};
     self->indent = indent;
     self->mutation_version = ((HandleObject *)handle)->mutation_version;
@@ -658,6 +659,7 @@ static void serialize_iter_dealloc(PyObject *self) {
     Py_XDECREF(((SerializeIterObject *)self)->layout);
     th_xml_unwrap_free(&((SerializeIterObject *)self)->cursor.unwrap);
     th_clone_seen_free(((SerializeIterObject *)self)->cursor.clone_seen);
+    th_text_only_seen_free(((SerializeIterObject *)self)->cursor.text_only_seen);
     PyMem_Free(((SerializeIterObject *)self)->cursor.pretty_runs.levels);
     type->tp_free(self);
     Py_DECREF(type);
@@ -2761,7 +2763,11 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
         th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0};
         Py_ssize_t out_len;
         Py_UCS4 *data = th_node_minify(tree, th_tree_document(tree), &minify_opts, &opts, &out_len);
-        result = data == NULL ? PyErr_NoMemory() : ucs4_to_str(data, out_len); /* GCOVR_EXCL_BR_LINE: OOM */
+        if (data == NULL) {                                      /* GCOVR_EXCL_BR_LINE: OOM or malformed CSS */
+            result = PyErr_Occurred() ? NULL : PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
+        } else {
+            result = ucs4_to_str(data, out_len);
+        }
         PyMem_Free(data);
         if (result != NULL && renest_in_tree(tree)) { /* GCOVR_EXCL_BR_LINE: OOM leaves no result */
             int kept = minified_keeps_structure(tree, result);

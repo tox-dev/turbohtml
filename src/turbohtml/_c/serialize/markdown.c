@@ -238,6 +238,7 @@ typedef struct {
     int pending_loose;
     int suppress_break;
     int interrupt_blank;
+    int block_ended;
     int tight;
     int list_depth;
     int g_bold;
@@ -3781,6 +3782,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .pending_loose = ctx->pending_loose,
         .suppress_break = ctx->suppress_break,
         .interrupt_blank = ctx->interrupt_blank,
+        .block_ended = ctx->block_ended,
         .tight = ctx->tight,
         .list_depth = ctx->list_depth,
         .g_bold = ctx->g_bold,
@@ -3813,6 +3815,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->pending_loose = 0;
     ctx->suppress_break = 0;
     ctx->interrupt_blank = 0;
+    ctx->block_ended = 0;
     ctx->tight = 0;
     ctx->list_depth = 0;
     ctx->g_bold = 0;
@@ -3918,6 +3921,11 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
     int raw_ended = ctx->interrupt_blank;
+    /* link text, a heading and a cell hold no block of their own, so a block boundary there would split them */
+    int block_context = !saved->inline_only && !ctx->in_heading && !ctx->in_cell;
+    int block_start =
+        block_context && end > 0 && data[0] != '\n' && md_leads_with_inline(ctx, frame->node, NULL, 0) == MD_LEAD_BLOCK;
+    int block_ended = block_context && (ctx->block_ended || (!frame->in_run && end > 0));
     Py_UCS4 list_marker = end > 0 && end == ctx->list_end ? ctx->list_end_marker : 0;
     PyObject *content = NULL;
     if (!(ctx->out.failed | ctx->prefix.failed)) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
@@ -3942,6 +3950,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->pending_loose = saved->pending_loose;
     ctx->suppress_break = saved->suppress_break;
     ctx->interrupt_blank = saved->interrupt_blank;
+    ctx->block_ended = saved->block_ended;
     ctx->tight = saved->tight;
     ctx->list_depth = saved->list_depth;
     ctx->g_bold = saved->g_bold;
@@ -4000,6 +4009,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         return;
     }
     Py_DECREF(tag);
+    if (ctx->line_has_content && block_start) {
+        ctx->block_ended = 1;
+    }
     md_emit_converted(ctx, node, result, blank);
     if (PyUnicode_GET_LENGTH(result) > 0) {
         /* a converter that hands its content back leaves a table that ended it at the end of the output; text
@@ -4017,7 +4029,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->list_end = ctx->list_over = ctx->out.len;
             ctx->list_end_prefix = ctx->prefix.len;
         }
-        if (ctx->interrupt_blank || table_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
+        if (ctx->interrupt_blank || table_ended || block_ended || md_line_opens_html(ctx) == MD_HTML_LINE_BLOCK) {
             ctx->block_ended = 1;
         }
     }

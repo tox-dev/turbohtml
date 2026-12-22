@@ -288,7 +288,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         break;
     case TH_NODE_COMMENT:
         sbuf_puts(out, "<!--");
-        sbuf_put_comment(out, node->text, node->text_len);
+        sbuf_put_comment(out, node);
         sbuf_puts(out, "-->");
         break;
     case TH_NODE_DOCTYPE:
@@ -296,7 +296,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         ser_put_html_doctype(out, tree, node);
         break;
     case TH_NODE_PI:
-        sbuf_put_html_pi(out, node->text, node->text_len);
+        sbuf_put_html_pi(out, node);
         break;
     case TH_NODE_CDATA:
         if (lossless_in_rawtext(out, tree, node, root)) {

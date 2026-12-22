@@ -1064,6 +1064,12 @@ void th_clone_seen_free(struct th_clone_seen *seen);
  * the table cannot grow. */
 int th_clone_seen_add(struct th_clone_seen **seen_slot, uint32_t values_seq);
 
+/* The elements an output's comment checks have walked, owned by the output that allocated it (serialize/internal.h). */
+struct th_text_only_seen;
+
+/* Free a walked-elements memo; NULL is a no-op. */
+void th_text_only_seen_free(struct th_text_only_seen *seen);
+
 /* The namespace declarations in scope where a subtree is cut out of an XML tree (serialize/internal.h). */
 typedef struct th_xml_ns_scope th_xml_ns_scope;
 
@@ -1141,6 +1147,7 @@ typedef struct {
     th_xml_ns_spend xml_ns;
     Py_ssize_t clone_credit;          /* sbuf clone_credit of the next chunk: what the earlier chunks funded and kept */
     struct th_clone_seen *clone_seen; /* the value sets the earlier chunks wrote a clone of */
+    struct th_text_only_seen *text_only_seen; /* the elements the earlier chunks' comment checks walked */
     th_xml_unwrap unwrap;
     th_pretty_runs pretty_runs;
 } th_ser_cursor;

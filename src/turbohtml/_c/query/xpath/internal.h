@@ -72,6 +72,7 @@ typedef struct {
     uint8_t positional; /* XN_STEP and XN_PRED: a predicate may depend on the context's position, see parser.c;
                            inside an offset formula, the expression reads position() */
     uint8_t offsets;    /* XN_STEP: its positional predicates read offsets into shared walks (offset_formula) */
+    uint8_t revisits;   /* XN_PRED: may be asked about one node again in an evaluation (mark_revisiting_predicates) */
     int32_t first;      /* first child / operand */
     int32_t second;     /* second child */
     int32_t next;       /* sibling chain: steps, predicates, args */
@@ -197,6 +198,12 @@ int xp_too_deep(int depth);
 #define XP_HELD_DEPTH 1
 #define XP_PREDICATE_DEPTH 1
 
+#ifdef TH_OPERATION_LIMIT
+#define XP_OPERATION_LIMIT TH_OPERATION_LIMIT
+#else
+#define XP_OPERATION_LIMIT 100000000
+#endif
+
 /* The evaluation context: the tree, the current node, its 1-based proximity
    position and the context size, plus where to report an unimplemented feature. */
 typedef struct {
@@ -245,7 +252,7 @@ typedef struct {
     int strict_no_ns;
     xp_root *root;        /* shared by the predicate contexts of one top-level evaluation */
     xp_lang_memo **langs; /* the caller's lang() memo (xp_eval_at), or NULL for the evaluation's own in caches */
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
     size_t *operations; /* shared by the predicate contexts of one top-level evaluation */
 #endif
 } xp_ctx;
@@ -289,19 +296,15 @@ Py_ssize_t xp_gather_spent(xp_ctx *ctx);
 int xp_gather_add(xp_ctx *ctx, Py_ssize_t length);
 void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent);
 
-#ifdef TH_OPERATION_LIMIT
-/* Fuzz builds pass -DTH_OPERATION_LIMIT so a super-linear expression stops with a ValueError instead of a timeout that
-   hides other findings. libxml2 charges each evaluated operation and each node a step yields the same way
-   (xpath.c xmlXPathCheckOpLimit); release builds compile none of this. */
+/* The release budget also stops paths whose repeated predicates cannot be memoized. Fuzz builds override the limit. */
 static inline int xp_charge(xp_ctx *ctx, size_t count) {
-    *ctx->operations += count;
-    if (*ctx->operations <= TH_OPERATION_LIMIT) {
+    if (count <= XP_OPERATION_LIMIT - *ctx->operations) {
+        *ctx->operations += count;
         return 0;
     }
     *ctx->feature = "evaluation exceeded the operation limit";
     return -3;
 }
-#endif
 
 /* Pre-order successor, shared by the evaluator and id(). ns_push is declared in the
    public xpath.h because the marshaling boundary also builds node-sets through it. */
