@@ -1793,7 +1793,7 @@ struct xp_caches {
     size_t verdict_count;
     int counted_descendants;
     xp_name_memo names;
-    struct th_node *walk_counted; /* how far direct_exists has counted the tree, see count_tree */
+    addr_map walk_counted; /* per tree root, how far direct_exists has counted it, see count_tree */
     int tree_counted;
 };
 
@@ -5780,16 +5780,28 @@ static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp
     return walk_answer(&plan, nearest, out);
 }
 
-/* Counts visited more nodes of the tree under root, from where the last count stopped, and sets tree_counted once the
-   count passes the last node. */
-static void count_tree(xp_caches *caches, struct th_node *root, Py_ssize_t visited) {
-    struct th_node *node = caches->walk_counted == NULL ? root : caches->walk_counted;
+/* Counts visited more nodes of the tree under root, from where the last count of that tree stopped, and sets
+   tree_counted once a count passes the last node. Each root keeps its own place: the contexts of one evaluation can
+   lie in different trees, such as detached subtrees a variable holds, and a place in one tree means nothing in another.
+   Returns 0, or -1 with a Python error set. */
+static int count_tree(xp_caches *caches, struct th_node *root, Py_ssize_t visited) {
+    addr_map *counted = &caches->walk_counted;
+    if (counted->capacity == 0 || counted->entries[addr_slot(counted, root)].node == NULL) {
+        if (addr_map_insert(counted, root, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();                        /* GCOVR_EXCL_LINE */
+            return -1;                               /* GCOVR_EXCL_LINE */
+        }
+        counted->entries[addr_slot(counted, root)].root = root;
+    }
+    addr_entry *entry = &counted->entries[addr_slot(counted, root)];
+    struct th_node *node = entry->root;
     for (; visited > 0 && node != NULL; visited--) {
         TH_WORK_STEP();
         node = subtree_next(node, root);
     }
-    caches->walk_counted = node;
+    entry->root = node;
     caches->tree_counted = node == NULL;
+    return 0;
 }
 
 /* An existence test path_route sends to the positional index, answered by walking the axis from the context instead.
@@ -5834,7 +5846,9 @@ static int direct_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, 
         }
         visited = PY_SSIZE_T_MAX - budget;
     }
-    count_tree(caches, tree_root(ctx), visited);
+    if (count_tree(caches, tree_root(ctx), visited) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                         /* GCOVR_EXCL_LINE */
+    }
     return walk_answer(&plan, nearest, out);
 }
 
@@ -6858,6 +6872,7 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     PyMem_Free(caches->ranks.entries);
     PyMem_Free(caches->rank_roots.entries);
     PyMem_Free(caches->indexes.entries);
+    PyMem_Free(caches->walk_counted.entries);
     PyMem_Free(caches->walks.entries);
     PyMem_Free(caches->canonical_steps);
     PyMem_Free(caches->verdicts);
@@ -6914,7 +6929,8 @@ static void xp_caches_clear_transient(xp_caches *caches) {
     }
     caches->index = NULL;
     caches->counted_descendants = 0;
-    caches->walk_counted = NULL;
+    PyMem_Free(caches->walk_counted.entries);
+    caches->walk_counted = (addr_map){0};
     caches->tree_counted = 0;
     name_memo_clear(&caches->names);
     caches->names = (xp_name_memo){0};
