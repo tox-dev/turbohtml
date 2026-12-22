@@ -1269,6 +1269,7 @@ static void fold_if_return_chain(F *folder, int32_t first) {
    declaration, which a block around it would scope to the block instead (a function also stops hoisting to the
    body). A var hoists out of any block. */
 static int binds_in_body(const jm_program *prog, int32_t stmt) {
+    TH_WORK_STEP();
     const jm_node *node = &prog->nodes[stmt];
     switch (node->kind) {
     case JN_VAR:
@@ -1292,7 +1293,15 @@ static int binds_in_body(const jm_program *prog, int32_t stmt) {
    folded. jump_kind is JN_RETURN (function body) or JN_CONTINUE (loop body). */
 static void fold_guard_jump(F *folder, int32_t first, int jump_kind) {
     jm_program *prog = folder->prog;
-    for (int32_t idx = first; idx >= 0; idx = prog->nodes[idx].next) {
+    Py_ssize_t last_binding = -1;
+    Py_ssize_t position = 0;
+    for (int32_t stmt = first; stmt >= 0; stmt = prog->nodes[stmt].next, position++) {
+        if (binds_in_body(prog, stmt)) {
+            last_binding = position;
+        }
+    }
+    position = 0;
+    for (int32_t idx = first; idx >= 0; idx = prog->nodes[idx].next, position++) {
         if (prog->nodes[idx].kind != JN_IF || prog->nodes[idx].c >= 0) {
             continue;
         }
@@ -1304,14 +1313,7 @@ static void fold_guard_jump(F *folder, int32_t first, int jump_kind) {
         if (jump_kind == JN_RETURN ? prog->nodes[then].a >= 0 : prog->nodes[then].str != NULL) {
             continue; /* a valued return or a labeled continue is not a plain skip-the-rest */
         }
-        int movable = 1;
-        for (int32_t stmt = rest; stmt >= 0; stmt = prog->nodes[stmt].next) {
-            if (binds_in_body(prog, stmt)) {
-                movable = 0;
-                break;
-            }
-        }
-        if (!movable) {
+        if (position < last_binding) {
             continue;
         }
         int32_t block = jm_node_new(prog, JN_BLOCK);

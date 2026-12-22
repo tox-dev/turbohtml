@@ -239,17 +239,18 @@ def test_script_nested_in_a_raw_text_element_adds_no_end_tag(nested: Element, wr
     [
         pytest.param(
             Element("script", children=[Text("<!--<script>")]),
-            "<html><head></head><body><plaintext>a<script><!--<script>",
+            "<html><head></head><body><plaintext>a</plaintext><script><!--<script></script></script></body></html>",
             id="text",
         ),
         pytest.param(
             Element("script", children=[Text("<!--<script>"), Element("i")]),
-            "<html><head></head><body><plaintext>a<script><!--<script><i>",
+            "<html><head></head><body><plaintext>a</plaintext><script><!--<script><i></i>"
+            "</script></script></body></html>",
             id="markup",
         ),
     ],
 )
-def test_script_after_a_parsed_plaintext_gets_no_end_tag(script: Element, expected: str) -> None:
+def test_script_after_a_parsed_plaintext_gets_end_tags(script: Element, expected: str) -> None:
     doc: Final[Document] = parse("<plaintext>a", source_locations=True)
     body: Final[Element | None] = doc.select_one("body")
     assert body is not None

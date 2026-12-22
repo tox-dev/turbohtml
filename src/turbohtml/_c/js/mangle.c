@@ -655,8 +655,15 @@ static void walk_block(M *mangler, int32_t first, int32_t scope) {
     undo_to(mangler, mark);
 }
 
+static void mark_lone_var(M *mangler, int32_t stmt) {
+    if (stmt >= 0 && mangler->prog->nodes[stmt].kind == JN_VAR) {
+        mangler->prog->nodes[stmt].flags |= JN_F_LOOP_HEAD;
+    }
+}
+
 /* Annex B.3.3: a function declaration as a sloppy if clause scopes as the sole statement of a block. */
 static void walk_if_clause(M *mangler, int32_t clause, int32_t scope) {
+    mark_lone_var(mangler, clause);
     if (clause >= 0 && mangler->prog->nodes[clause].kind == JN_FUNC) {
         walk_block(mangler, clause, scope);
     } else {
@@ -734,6 +741,8 @@ static void walk_function(M *mangler, int32_t idx, int32_t parent) {
     mangler->fn_scope = own_scope;
     undo_to(mangler, mark);
 }
+
+static int inert_init(const jm_program *prog, int32_t idx, int height);
 
 /* Walk node idx in scope. bind selects how an identifier is counted: 0 a read reference, 1 a
    declaration target (already declared, only resolved here), 2 an assignment/update/for-in write
@@ -839,6 +848,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             mangler->failed = 1; /* GCOVR_EXCL_LINE */
             return;              /* GCOVR_EXCL_LINE */
         }
+        mark_lone_var(mangler, node->kind == JN_DOWHILE ? node->a : node->b);
         walk(mangler, node->a, inner, 0);
         walk(mangler, node->b, inner, 0);
         return;
@@ -858,6 +868,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             return;              /* GCOVR_EXCL_LINE */
         }
         int32_t mark = mangler->undo_count;
+        mark_lone_var(mangler, node->kind == JN_FOR ? node->d : node->c);
         if (node->kind == JN_FOR) {
             if (node->a >= 0 && mangler->prog->nodes[node->a].kind == JN_VAR) {
                 mangler->prog->nodes[node->a].flags |= JN_F_LOOP_HEAD;
@@ -870,6 +881,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             walk(mangler, node->c, inner, 0);
             walk(mangler, node->d, inner, 0);
         } else {
+            mark_lone_var(mangler, node->a);
             if (mangler->prog->nodes[node->a].kind == JN_VAR && mangler->prog->nodes[node->a].decl != 0) {
                 hoist_block(mangler, node->a, inner);
             }
@@ -915,7 +927,8 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
         }
         walk(mangler, node->d, scope, 0);
         return;
-    case JN_VAR:
+    case JN_VAR: {
+        int opens = idx == mangler->prog->scopes[scope].first_stmt;
         for (int32_t declarator = node->a, previous = -1; declarator >= 0;
              previous = declarator, declarator = mangler->prog->nodes[declarator].next) {
             /* a destructuring declaration assigns each name it binds, as an assignment target does; without the write
@@ -933,9 +946,14 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
                     mangler->prog->syms[target].decl_node = idx;
                     mangler->prog->syms[target].declr_node = declarator;
                     mangler->prog->syms[target].declr_prev = previous;
+                    mangler->prog->syms[target].opens_function = (uint8_t)opens;
                     /* Preserve traversal order when compression moves expression nodes. */
                     mangler->prog->syms[target].read_before_init = mangler->prog->syms[target].refs != 0;
                 }
+            }
+            /* A previous initializer could call a closure before the next binding is initialized. */
+            if (opens && mangler->prog->nodes[declarator].next >= 0) {
+                opens = inert_init(mangler->prog, mangler->prog->nodes[declarator].b, 8);
             }
         }
         if (mangler->catch_depth > 0 && node->decl == 0) {
@@ -944,6 +962,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
             }
         }
         return;
+    }
     case JN_MEMBER_EXPR:
         walk(mangler, node->a, scope, 0);
         if (node->flags & JN_F_COMPUTED) {
@@ -1048,6 +1067,7 @@ static void walk_node(M *mangler, int32_t idx, int32_t scope, int bind) {
         walk(mangler, node->b, scope, 0);
         return;
     case JN_LABEL: {
+        mark_lone_var(mangler, node->a);
         /* labels are their own namespace (a label and a variable may share a name) and are always
            statically resolved, so they rename safely even under poison. The n-th enclosing label
            takes the n-th single-letter name (none of which is a reserved word); past 52 the label
@@ -1446,7 +1466,15 @@ static Py_ssize_t literal_print_len(jm_program *prog, int32_t idx) {
     if (node->kind == JN_NUM) {
         Py_UCS4 buf[JM_NUMBER_SPELL_MAX];
         Py_ssize_t len = jm_number_spell(node, buf);
-        return len < 0 ? node->str_len : len;
+        if (len < 0) {
+            return node->str_len;
+        }
+        for (Py_ssize_t index = 0; index < node->str_len; index++) {
+            if (node->str[index] == '_') {
+                return len < node->str_len ? node->str_len : len;
+            }
+        }
+        return len;
     }
     return node->str_len;
 }
@@ -1617,6 +1645,7 @@ static int fuse_unread_tail(jm_program *prog, int32_t stmt, int *open) {
             /* a var redeclaring a parameter leaves the parameter, to be named from what the tree now holds, which only
                a fresh analysis counts */
             *open = 1;
+            gone->decl_node = -1;
         } else {
             gone->decl_node = -2;
         }
@@ -1883,7 +1912,7 @@ static int settle_declarations(jm_program *prog, int *open) {
             int32_t stmt = sym->decl_node;
             if (stmt < 0 || prog->nodes[stmt].kind != JN_VAR || (prog->nodes[stmt].flags & JN_F_LOOP_HEAD) ||
                 prog->nodes[sym->declr_node].next >= 0) {
-                continue; /* a for head is no statement, and only the last declarator stands for its declaration */
+                continue; /* only declarations in a statement list can be split through next */
             }
             int32_t scope = sym->scope;
             int rewrote = fuse_unread_tail(prog, stmt, open);
@@ -2283,6 +2312,7 @@ static int expand_shorthand_ref(jm_program *prog, int32_t sym) {
    array, an object with plain keys or a template without substitutions built of such values. height levels bound the
    descent. */
 static int inert_init(const jm_program *prog, int32_t idx, int height) {
+    TH_WORK_STEP();
     if (idx < 0) {
         return 1;
     }
@@ -2332,20 +2362,6 @@ static int inert_init(const jm_program *prog, int32_t idx, int height) {
     }
 }
 
-/* Whether nothing before the declarator declr runs code of the program, when its statement opens its function's
-   body: only the initializers of the declarators left of it run, so no closure that reads it can be called first. */
-static int opens_function(const jm_program *prog, int32_t sym, int32_t stmt, int32_t declr) {
-    if (stmt != prog->scopes[prog->syms[sym].scope].first_stmt) {
-        return 0;
-    }
-    for (int32_t before = prog->nodes[stmt].a; before != declr; before = prog->nodes[before].next) {
-        if (!inert_init(prog, prog->nodes[before].b, 8)) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 /* Whether the binding's declaration dominates its one read with a value that survives the move:
    a value let/const must have no read before initialization. Cross-scope reads require the first
    initializer in the function, before a caller could run. A regex may ride only into the very next
@@ -2357,7 +2373,7 @@ static int read_sees_initialized(jm_program *prog, int32_t sym, int32_t stmt, in
     TH_WORK_STEP();
     if (prog->syms[sym].decl >= 1 && is_value_literal(prog, init)) {
         return prog->syms[sym].min_ref >= declr &&
-               (prog->syms[sym].ref_scope == prog->syms[sym].scope || opens_function(prog, sym, stmt, declr));
+               (prog->syms[sym].ref_scope == prog->syms[sym].scope || prog->syms[sym].opens_function);
     }
     if (prog->nodes[init].kind == JN_REGEX && prog->syms[sym].ref_scope == prog->syms[sym].scope &&
         prog->nodes[stmt].next >= 0 && single_shot_stmt(prog, prog->nodes[stmt].next) &&
@@ -2366,7 +2382,7 @@ static int read_sees_initialized(jm_program *prog, int32_t sym, int32_t stmt, in
     }
     if (prog->syms[sym].decl != 0 || !is_value_literal(prog, init) ||
         stmt != prog->scopes[prog->syms[sym].scope].first_stmt ||
-        (prog->syms[sym].ref_scope != prog->syms[sym].scope && !opens_function(prog, sym, stmt, declr))) {
+        (prog->syms[sym].ref_scope != prog->syms[sym].scope && !prog->syms[sym].opens_function)) {
         return 0;
     }
     return !prog->syms[sym].read_before_init;
@@ -2513,7 +2529,8 @@ static void replace_reads(jm_program *prog, int32_t idx, jm_propagation *plans) 
                 prog->nodes[idx].flags &= ~(uint32_t)JN_F_SHORTHAND;
             }
         }
-        if (prog->nodes[idx].kind == JN_IDENT && prog->nodes[idx].sym >= 0) {
+        if (prog->nodes[idx].kind == JN_IDENT && prog->nodes[idx].sym >= 0 &&
+            prog->nodes[idx].sym < prog->sym_count) { /* GCOVR_EXCL_BR_LINE: stale ids require a malformed rewrite */
             jm_propagation *plan = &plans[prog->nodes[idx].sym];
             if (plan->target >= 0 && idx != plan->target) {
                 jm_node_replace(prog, idx, plan->init);
@@ -2554,7 +2571,7 @@ static int propagate_value_literals(jm_program *prog, int32_t global) {
         }
         if (prog->syms[sym].min_ref < declr ||
             (prog->syms[sym].decl == 0 && stmt != prog->scopes[prog->syms[sym].scope].first_stmt) ||
-            (prog->syms[sym].ref_scope != prog->syms[sym].scope && !opens_function(prog, sym, stmt, declr))) {
+            (prog->syms[sym].ref_scope != prog->syms[sym].scope && !prog->syms[sym].opens_function)) {
             continue;
         }
         if (plans == NULL) {

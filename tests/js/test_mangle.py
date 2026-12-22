@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import shutil
+import string
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
+import time
 from functools import partial
+from time import thread_time
+from timeit import timeit
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -540,6 +544,21 @@ def _catch_var_redeclarations(count: int) -> str:
     return f"function f(){{var {_locals(count)};try{{h()}}catch(c){{var c=1{',c=2' * count}}}}}"
 
 
+def test_closure_reads_do_not_rescan_large_initializers() -> None:
+    source = _closure_reads(4000)
+    control = source.replace("a=[", "b=g(),a=[").replace("],b=g(),", "],")
+    assert minify_js(source).count("a()") == 1
+    # The old scan counted no work steps. Compare CPU time on this thread with the same call moved before the array.
+    baseline = timeit(partial(minify_js, control), timer=thread_time, number=4)
+    assert timeit(partial(minify_js, source), timer=thread_time, number=4) < 8 * baseline + 0.1
+
+
+def _closure_reads(count: int) -> str:
+    names = [f"v{index}" for index in range(count)]
+    constants = ",".join(f"{name}=1" for name in names)
+    return f"function f(g){{let a=[{',' * (count * 8)}],b=g(),{constants};return ()=>[{','.join(names)}]}}"
+
+
 def _arguments_reads(count: int) -> str:
     return f"function f(){{var {_locals(count)};return[{'arguments,' * count}arguments]}}"
 
@@ -549,10 +568,42 @@ def _arguments_reads(count: int) -> str:
     [
         pytest.param(_catch_var_redeclarations, id="catch-var-redeclarations"),
         pytest.param(_arguments_reads, id="arguments-reads"),
+        pytest.param(_closure_reads, id="closure-reads"),
     ],
 )
 def test_scope_analysis_of_many_bindings_stays_linear(build: Callable[[int], str], work_steps: WorkSteps) -> None:
     work_steps.assert_linear(lambda n: partial(minify_js, build(n)), (1000, 4000))
+
+
+def test_redeclared_parameters_do_not_repeat_declaration_scan(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda count: partial(minify_js, _redeclared_parameter_script(count, redeclare_parameters=True)), (100, 400)
+    )
+
+
+def _redeclared_parameter_script(count: int, *, redeclare_parameters: bool) -> str:
+    alphabet = string.ascii_letters + string.digits
+
+    def name(letter: str, index: int) -> str:
+        return letter + alphabet[index // len(alphabet)] + alphabet[index % len(alphabet)]
+
+    parameters = [name("p" if redeclare_parameters else "q", index) for index in range(count)]
+    declarations = [f"{name('z', index)}=_,{name('p', index)}=g({name('z', index)})" for index in range(count)]
+    chain = [f"{name('c', index + 1)}={name('c', index)}" for index in range(count * 3 - 1)]
+    return (
+        f"function f(g,_,{','.join(parameters)}){{var {','.join(['[]=_'] * (count * 3) + declarations)}}}"
+        f"function h({name('c', 0)}){{var {','.join(chain)};return {name('c', count * 3 - 1)}}}"
+    )
+
+
+def test_redeclared_parameters_finish_within_cpu_budget() -> None:
+    attack = _redeclared_parameter_script(1000, redeclare_parameters=True)
+    control = _redeclared_parameter_script(1000, redeclare_parameters=False)
+    start = time.process_time()
+    actual = minify_js(attack)
+    assert time.process_time() - start < 5
+    assert len(attack) == len(control) == 60_043
+    assert actual == minify_js(control)
 
 
 @pytest.mark.skipif(_NODE is None, reason="node not available")
@@ -635,3 +686,38 @@ def test_escaped_identifier_binds_as_stringvalue(source: str, expected: str) -> 
 )
 def test_escaped_identifier_preserves_behavior(snippet: str) -> None:
     assert _run(snippet) == _run(minify_js(snippet))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("if(q)var k=q(),u=q(x)", id="if"),
+        pytest.param("if(0);else var k=q(),u=q(x)", id="else"),
+        pytest.param("for(var i=0;i<1;i++)var k=q(),u=q(x)", id="for"),
+        pytest.param("while(i--)var k=q(),u=q(x)", id="while"),
+        pytest.param("do var k=q(),u=q(x);while(i--)", id="do-while"),
+        pytest.param("for(var i in {a:1})var k=q(),u=q(x)", id="for-in"),
+        pytest.param("for(var i of [1])var k=q(),u=q(x)", id="for-of"),
+        pytest.param("label:var k=q(),u=q(x)", id="label"),
+    ],
+)
+@pytest.mark.skipif(_NODE is None, reason="node not available")
+def test_unbraced_var_tail_preserves_call(body: str) -> None:
+    snippet = (
+        "var calls=[];function q(x){calls.push(x);return 2}"
+        f"function f(x){{var i=1;{body};return k}}console.log(f(3),calls.length)"
+    )
+    assert _run(snippet) == _run(minify_js(snippet))
+
+
+def test_unbraced_var_tail_keeps_split_off_call() -> None:
+    assert minify_js("function f(q,x){if(q)var k=q(),u=q(x);return k+k}") == (
+        "function f(a,c){if(a)var b=a(),d=a(c);return b+b}"
+    )
+    assert (
+        minify_js(
+            "function z(w){function d(){var a,b,c,d,e;n=1}let n=5;w(n,n);"
+            "function l(q,h){if(q)var k=q(),u=q(h);return k+k}w(l,l)}"
+        )
+        == "function z(a){a(5,5);function b(a,c){if(a)var b=a(),d=a(c);return b+b}a(b,b)}"
+    )
