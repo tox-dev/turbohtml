@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import sys
+import sysconfig
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -41,6 +42,10 @@ def test_query_across_documents_preserves_order(operation: str, tag: str) -> Non
     assert list(getattr(bodies, operation)()) == [document.select(tag)[0] for document in documents]
 
 
+@pytest.mark.skipif(
+    bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
+    reason="free-threaded builds dedupe through a set, not the node map",
+)
 @pytest.mark.parametrize("operation", ["parent", "siblings"])
 def test_query_across_documents_scales_linearly(operation: str, work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], Query]:

@@ -3072,8 +3072,10 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
         }
         Py_ssize_t size = set->len;
         Py_ssize_t write_pos = 0;
+        /* GCOVR_EXCL_BR_START: only 3.11, PyPy and free-threaded builds run built-in functions in Python */
         int memo = prog->nodes[pr].revisits && !prog->nodes[pr].positional && !prog->has_python_calls &&
                    ctx->extension == NULL;
+        /* GCOVR_EXCL_BR_STOP */
         for (Py_ssize_t index = 0; index < set->len; index++) {
             xp_pred_verdict *verdict = NULL;
             if (memo && ctx->before_python == NULL && ctx->name_test == NULL) { /* GCOVR_EXCL_BR_LINE: name tests */
@@ -6109,8 +6111,8 @@ static int prefix_value_path(const xp_program *prog, int32_t path_idx, xp_ctx *c
     struct th_node *node = step->axis == AX_ANCESTOR_OR_SELF ? start : axis_link(start, step->axis);
     for (; node != NULL && out->len < limit; node = axis_link(node, step->axis)) {
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1) < 0) {
-            return -3;
+        if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+            return -3;               /* GCOVR_EXCL_LINE */
         }
 #endif
         int good = walk_good(&plan, node);
