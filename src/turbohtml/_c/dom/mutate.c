@@ -2173,6 +2173,10 @@ uint32_t th_tree_node_count(const th_tree *tree) {
     return tree->node_seq;
 }
 
+Py_ssize_t th_tree_input_length(const th_tree *tree) {
+    return tree->length;
+}
+
 int th_tree_seq_wrapped(const th_tree *tree) {
     return tree->seq_wrapped;
 }

@@ -10131,3 +10131,61 @@ def test_wildcard_paths_keep_attribute_name_and_position_tests(pattern: str, exp
 
 def test_node_pattern_skips_doctype() -> None:
     assert _run("<!DOCTYPE r><r/>", '<xsl:template match="node()">X</xsl:template>') == "X"
+
+
+def test_sort_shared_long_key_has_allowance() -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:template match="/"><xsl:for-each select="//item">'
+            '<xsl:sort select="../@key"/><xsl:value-of select="position()"/>'
+            "</xsl:for-each></xsl:template></xsl:stylesheet>"
+        )
+    )
+    source = parse_xml(f'<r key="{"k" * 12000}">{"<item/>" * 1000}</r>')
+    with pytest.raises(ValueError, match="sort keys exceed the allowance"):
+        sheet(source)
+
+
+def test_sort_flat_keys_of_comparable_size_succeed() -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="r/item">'
+            '<xsl:sort select="@key"/><xsl:value-of select="position()"/>'
+            "</xsl:for-each></xsl:template>"
+        )
+    )
+    item = '<item key="kkkkkkkkkkkk"/>'
+    source = parse_xml(f"<r>{item * 1000}</r>")
+    assert sheet(source) == "".join(str(position) for position in range(1, 1001))
+
+
+def test_sort_mutated_attribute_keys_have_allowance() -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="r/item">'
+            '<xsl:sort select="@key"/><xsl:value-of select="position()"/>'
+            "</xsl:for-each></xsl:template>"
+        )
+    )
+    source = parse_xml(f"<r>{'<item/>' * 900}</r>")
+    key = "k" * 12000
+    for item in source.select("item"):
+        item.attrs["key"] = key
+    with pytest.raises(ValueError, match="sort keys exceed the allowance"):
+        sheet(source)
+
+
+def test_key_table_long_derived_values_have_allowance() -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:key name="k" match="item" use="concat(../@shared,@n)"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k','none'))\"/>"
+            "</xsl:template></xsl:stylesheet>"
+        )
+    )
+    items = "".join(f'<item n="{index}"/>' for index in range(1000))
+    source = parse_xml(f'<r shared="{"v" * 12000}">{items}</r>')
+    with pytest.raises(ValueError, match="key values exceed the allowance"):
+        sheet(source)
