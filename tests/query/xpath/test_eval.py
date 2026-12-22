@@ -4475,6 +4475,20 @@ def test_attribute_owned_axis_in_boolean_path(axis: str, *, expected: bool) -> N
     assert document.xpath(f"boolean(/r/a/@x/{axis})") is expected
 
 
+@pytest.mark.parametrize(
+    ("rest", "expected"),
+    [
+        pytest.param("following::c", 1, id="following"),
+        pytest.param("ancestor::a", 1, id="ancestor"),
+        pytest.param("following-sibling::b", 0, id="following-sibling"),
+        pytest.param("preceding-sibling::b", 0, id="preceding-sibling"),
+    ],
+)
+def test_attribute_context_path_rest_keeps_attribute_axes(rest: str, expected: int) -> None:
+    document = parse_xml('<r><b/><a x="x"><c/></a><b/></r>')
+    assert document.xpath(f"count(//@x[descendant-or-self::node()/{rest}])") == expected
+
+
 @pytest.mark.parametrize("axis", ["following", "preceding", "following-sibling", "preceding-sibling"])
 def test_multi_context_existence_shares_unmatched_axes(axis: str, work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], object]:

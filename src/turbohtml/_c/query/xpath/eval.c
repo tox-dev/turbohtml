@@ -4268,10 +4268,12 @@ static struct th_node *walk_next(struct th_node *node, enum xp_walk_kind kind) {
 
 static int walk_search(const walk_plan *plan, struct th_node *node, struct th_node **nearest);
 
-/* The nodes the rest of the path selects from item, into out, which is empty on entry. */
+/* The nodes the rest of the path selects from item, into out, which is empty on entry. A rest step on an axis the walk
+   memo answers puts only its nearest node there, which is all an existence test needs. An attribute's axes start at its
+   owner element but reach other nodes than the element's do, so an attribute item takes eval_steps. */
 static int walk_rest_item(const walk_plan *plan, xp_item item, xp_nodeset *out) {
     const xn *step = &plan->prog->nodes[plan->rest];
-    if (!step->positional &&
+    if (item.attr == -1 && !step->positional &&
         (step->axis == AX_ANCESTOR || step->axis == AX_ANCESTOR_OR_SELF || step->axis == AX_PRECEDING ||
          step->axis == AX_FOLLOWING || step->axis == AX_PRECEDING_SIBLING || step->axis == AX_FOLLOWING_SIBLING)) {
         xp_ctx sub = *plan->ctx;
