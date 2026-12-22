@@ -3111,6 +3111,30 @@ def _long_values_nested(groups: int) -> Document:
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
 
 
+def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(Query(parse(f"{'<div>' * 28}{'<p></p>' * size}").select("p")).closest, "div:has(img)"),
+        (500, 2000),
+    )
+
+
+def test_query_closest_has_returns_shared_ancestor() -> None:
+    document = parse("<div id=outer><p></p><p></p></div>")
+    assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
+
+
+def test_query_closest_flat_xml_tags_avoid_memo_allocation() -> None:
+    tracemalloc = pytest.importorskip("tracemalloc")
+    query = Query(parse_xml(f"<r>{'<d/>' * 50000}</r>").select("d"))
+    tracemalloc.start()
+    try:
+        assert list(query.closest("x")) == []
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024
+
+
 def test_select_bounds_nth_count_maps_before_direct_fallback() -> None:
     code = (
         "from turbohtml import parse\n"
