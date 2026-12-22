@@ -2787,11 +2787,11 @@ def test_regex_reuses_large_computed_strings(expression: str, href_length: int) 
 
 
 def test_regex_large_computed_string_work_stays_bounded(work_steps: WorkSteps) -> None:
-    opening = f'<p><a href="{"x" * 100_000}">x'
-    closed = parse(f"{opening}</a>{'<p>y' * 3_000}")
-    reopened = parse(f"{opening}{'<p>y' * 3_000}")
-    expression = r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]"
-    work_steps.assert_within(partial(reopened.xpath, expression), partial(closed.xpath, expression), factor=5)
+    # each reopened link copies its href for string(), so the control copies the same text without searching it
+    reopened = parse(f'<p><a href="{"x" * 100_000}">x{"<p>y" * 3_000}')
+    searched = partial(reopened.xpath, r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]")
+    copied = partial(reopened.xpath, "//a[string-length(string(@href)) = 0]")
+    work_steps.assert_within(searched, copied, factor=1.5)
 
 
 @pytest.mark.parametrize(
