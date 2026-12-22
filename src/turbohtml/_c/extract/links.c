@@ -1308,8 +1308,9 @@ static int process_element(link_walk *walk, th_node *element) {
     /* a <style>'s text children are a stylesheet, scanned for url()/@import like a style attribute. A parsed text node
        holds a zero-copy span, not a ready buffer, so its data is materialized (and freed) per child. The children are
        snapshotted in a pure-C pass first so a concurrent mutation cannot relink the child list while handle_value runs
-       a Python callback (which can suspend the per-tree critical section) below. */
-    if (element->atom == TH_TAG_STYLE) {
+       a Python callback (which can suspend the per-tree critical section) below. A MathML element named style is no
+       stylesheet: browsers neither load nor apply its text. */
+    if (element->atom == TH_TAG_STYLE && element->ns != TH_NS_MATHML) {
         th_node **children = NULL;
         Py_ssize_t child_count = 0, child_cap = 0;
         for (th_node *child = element->first_child; child != NULL; child = child->next_sibling) {

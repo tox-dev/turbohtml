@@ -502,3 +502,18 @@ def test_iterfind_matches_findall_for_mixed_case_svg_names(path: str, count: int
 def test_find_matches_mixed_case_svg_descendant() -> None:
     root = fromstring("<div><svg><foreignObject/></svg></div>")
     assert root.find(".//foreignObject") is root.findall(".//foreignObject")[0]
+
+
+@pytest.mark.parametrize(
+    ("tag", "count"),
+    [
+        pytest.param("foreignObject", 1, id="svg-case"),
+        pytest.param("foreignobject", 0, id="lowercase"),
+        pytest.param("title", 1, id="svg-title"),
+    ],
+)
+def test_iter_matches_findall_for_known_svg_names(tag: str, count: int) -> None:
+    root = fromstring("<div><svg><foreignObject/><title/></svg></div>")
+    items = root.findall(f".//{tag}")
+    assert len(items) == count
+    assert list(root.iter(tag)) == items

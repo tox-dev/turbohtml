@@ -1303,6 +1303,39 @@ def test_transform_key_over_node_set_is_a_union() -> None:
 
 
 @pytest.mark.parametrize(
+    ("selects", "expected"),
+    [
+        pytest.param("<xsl:value-of select=\"count(key('k', 'b'))\"/>", "2", id="first-evaluation"),
+        pytest.param(
+            "<xsl:value-of select=\"replace('a', 'a', 'b')\"/><xsl:value-of select=\"count(key('k', 'b'))\"/>",
+            "b2",
+            id="after-an-evaluation-with-caches",
+        ),
+    ],
+)
+def test_transform_key_built_inside_a_select_releases_its_caches(selects: str, expected: str) -> None:
+    # the key's use expression runs a regex, so its build allocates caches while the select is still evaluating
+    tracing = pytest.importorskip("tracemalloc")
+    body = (
+        '<xsl:key name="k" match="item" use="replace(@cat, \'a\', \'b\')"/>'
+        f'<xsl:template match="/">{selects}</xsl:template>'
+    )
+    stylesheet = Transform(_sheet(body))
+    source = parse_xml('<r><item cat="a"/><item cat="a"/></r>')
+    assert stylesheet(source) == expected
+    gc.collect()
+    tracing.start()
+    try:
+        for _ in range(200):
+            stylesheet(source)
+        gc.collect()
+        retained = tracing.get_traced_memory()[0]
+    finally:
+        tracing.stop()
+    assert retained < 100_000
+
+
+@pytest.mark.parametrize(
     ("template", "expected"),
     [
         pytest.param(

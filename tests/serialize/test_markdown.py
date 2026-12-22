@@ -1903,12 +1903,62 @@ def test_converter_replacing_raw_list_keeps_text_inline() -> None:
         pytest.param("ul", id="unordered"),
         pytest.param("menu", id="menu"),
         pytest.param("blockquote", id="quote"),
+        pytest.param("div", id="div"),
+        pytest.param("section", id="section"),
+        pytest.param("p", id="paragraph"),
+        pytest.param("h1", id="heading"),
+        pytest.param("pre", id="pre"),
+        pytest.param("textarea", id="textarea"),
     ],
 )
 def test_converter_returns_a_raw_block(tag: str) -> None:
     page = parse("<p><u>items</u>&lt;i&gt;</p>")
     markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: f"<{tag}>{text}</{tag}>"}))
     assert markdown == f"<{tag}>items</{tag}>\n\n\\<i>"
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!-- x -->", "<!-- x -->\n\n\\<i>", id="comment"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<?x?>", "<?x?>\n\n\\<i>", id="instruction"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!X>", "<!X>\n\n\\<i>", id="declaration"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<![CDATA[x]]>", "<![CDATA[x]]>\n\n\\<i>", id="cdata"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!1>", "<!1>\\<i>", id="no-declaration"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n</DIV >", "a\n</DIV >\n\n\\<i>", id="later-line"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<div/>", "a\n<div/>\n\n\\<i>", id="self-closing"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<x-a>\nb", "<x-a>\nb\n\n\\<i>", id="lone-tag"),
+        pytest.param(
+            "<p><u>u</u>&lt;i&gt;</p>", 'a\n<x-a b="c>d">\ne', 'a\n<x-a b="c>d">\ne\n\n\\<i>', id="quoted-bracket"
+        ),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<x-a> <b>\nc", "a\n<x-a> <b>\nc\\<i>", id="two-tags"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<1\nb", "a\n<1\nb\\<i>", id="no-tag-name"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<\nb", "a\n<\nb\\<i>", id="bare-bracket"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<a\nb", "a\n<a\nb\\<i>", id="open-tag"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<x-a>", "<x-a>\\<i>", id="tag-joins-text"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<div>\n\nb", "<div>\n\nb\\<i>", id="blank-line-ends"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<pre>\n</pre>\nb", "<pre>\n</pre>\nb\\<i>", id="end-tag-ends"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!--\n-->\nb", "<!--\n-->\nb\\<i>", id="comment-ends"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<div>\n", "<div>\n\n\n\\<i>", id="trailing-newline"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<!", "a\n<!\\<i>", id="bare-declaration"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "\u00e9\n<div>", "\u00e9\n<div>\n\n\\<i>", id="non-ascii-line"),
+        pytest.param("<p>a <u>u</u>&lt;i&gt;</p>", "<div>", "a <div>\\<i>", id="mid-line"),
+        pytest.param("<p>a <u>u</u>&lt;i&gt;</p>", "\n<div>", "a \n<div>\n\n\\<i>", id="mid-line-then-block"),
+        pytest.param("<blockquote><u>u</u>&lt;i&gt;</blockquote>", "<div>\nb", "> <div>\n> b\n>\n> \\<i>", id="quote"),
+        pytest.param(
+            "<blockquote><u>u</u>&lt;i&gt;</blockquote>", "<div>\n\nb", "> <div>\n> \n> b\\<i>", id="quote-blank"
+        ),
+        pytest.param("<ul><li><u>u</u>&lt;i&gt;</li></ul>", "<div>\nb", "- <div>\n  b\n\n  \\<i>", id="item"),
+        pytest.param(
+            "<blockquote><p>a</p><u>u</u>&lt;i&gt;</blockquote>",
+            "<div>",
+            "> a\n>\n> <div>\n>\n> \\<i>",
+            id="quote-after-paragraph",
+        ),
+    ],
+)
+def test_converter_html_block_ends_before_text(html: str, result: str, expected: str) -> None:
+    assert parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result})) == expected
 
 
 def test_quote_after_raw_list_in_tight_item() -> None:
@@ -3774,6 +3824,13 @@ def _keep_content(_element: Element, content: str) -> str:
         pytest.param("<a href=/x>a<mark><p>p</p></mark>b</a>", "[apb](/x)", id="link"),
         pytest.param("<h1>a<mark><p>p</p></mark>b</h1>", "# apb", id="heading"),
         pytest.param("<table><tr><td>a<mark><p>p</p></mark>b</td></tr></table>", "| apb |\n| --- |", id="cell"),
+        pytest.param("<a href=/x>a<mark><pre>&lt;i&gt;</pre></mark>b</a>", "[a`<i>`b](/x)", id="link-code"),
+        pytest.param("<h1>a<mark><pre>&lt;i&gt;</pre></mark>b</h1>", "# a`<i>`b", id="heading-code"),
+        pytest.param(
+            "<table><tr><td>a<mark><pre>&lt;i&gt;</pre></mark>b</td></tr></table>",
+            "| a`<i>`b |\n| --- |",
+            id="cell-code",
+        ),
     ],
 )
 def test_converted_block_stays_inline_where_no_block_opens(html: str, expected: str) -> None:

@@ -174,7 +174,7 @@ struct th_tree {
     uint8_t seq_wrapped; /* node_seq has wrapped to 0: a seq no longer numbers one node of the tree */
     int8_t source_ascii; /* data[0:length] is ASCII (1) or not (-1); 0 until a text read first needs it */
     uint32_t node_seq;   /* next value for node_new to stamp onto th_node::seq; fills the
-                            padding after afe_hash_valid so th_tree stays <= 512 bytes */
+                            padding after afe_hash_valid so th_tree does not grow */
     Py_ssize_t afe_cap;
     th_node *head;          /* the <head> element once inserted */
     th_node *fragment_root; /* the html root in fragment parsing; NULL otherwise */
@@ -187,7 +187,7 @@ struct th_tree {
     Py_ssize_t text_offset; /* leading code points of a reprocessed text token already consumed */
     int foster;             /* when set, inserts are foster-parented out of a table */
     /* set on the rare tree-construction branches whose result its own serialization can re-parse differently (see
-       th_tree_reparse_hazard); it fills the padding before the next pointer, so th_tree stays at 512 bytes */
+       th_tree_reparse_hazard); it fills the padding before the next pointer, so th_tree does not grow */
     int reparse_hazard;
     /* the end-tag token currently being processed, or NULL; stack_pop flags the
        element it closes with TH_ELEM_CLOSED_BY_END_TAG so the sanitizer can tell a
@@ -209,7 +209,7 @@ struct th_tree {
     int kind;              /* borrowed input storage */
     int small_arena;       /* made by th_tree_new_small: the arena starts with an ARENA_SMALL_BLOCK */
     /* attribute slots copied onto formatting-element clones so far, which clone_formatting bounds; it fills the
-       padding before data, so th_tree stays at 512 bytes */
+       padding before cap_scans, so th_tree does not grow */
     uint32_t clone_attr_slots;
     th_cap_scan *cap_scans;
     Py_ssize_t cap_scan_capacity;
@@ -238,7 +238,7 @@ struct th_tree {
        attribute edits that change slot assignment */
     uint16_t slot_cache_valid;
     /* set while the handle keeps a radio group index, cleared by a write or removal of an attribute it reads (checked,
-       name, type, form or id); shares the int slot_cache_valid had so th_tree stays at 512 bytes */
+       name, type, form or id); shares the int slot_cache_valid had so th_tree does not grow */
     uint16_t radio_index_valid;
     uint32_t attr_slot_mask;
     /* attr_slots while the name table is on FNV-1a; NULL while it is not built and once it has moved to
@@ -280,14 +280,13 @@ struct th_tree {
        asks for errors from should not pay to find them. */
     th_error_sink errors;
     /* Per-select state for cloning a selected option into selectedcontent, released when
-       parsing closes. One pointer keeps th_tree at 512 bytes, inside pymalloc's
-       small-object limit, so every parse still allocates its tree from pymalloc. */
+       parsing closes. Few documents need it, so th_tree holds one pointer to it rather than the state. */
     th_select_state *select_state;
     /* Attribute names of the elements merge_attrs searches by hash, allocated on the first such merge. */
     th_attr_names *attr_names;
     /* What a failed element construction hands the insertion modes in place of NULL: never linked into the
        document, it absorbs the rest of the failing token's pushes and edits until tree->failed ends the drain, so
-       stack_push and the modes need no NULL checks. ctx_atom sits beside scope_atom to keep th_tree at 512 bytes. */
+       stack_push and the modes need no NULL checks. ctx_atom sits beside scope_atom so th_tree does not grow. */
     th_node *sink;
 };
 

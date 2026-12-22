@@ -1502,6 +1502,19 @@ def test_iter_elements_matches_known_and_custom_tags() -> None:
     assert [node.tag for node in root.iter_elements(("p", "widget"))] == ["p", "widget"]
 
 
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        pytest.param("foreignObject", ["foreignObject"], id="svg-case"),
+        pytest.param("foreignobject", [], id="lowercase"),
+        pytest.param(("p", "foreignObject"), ["foreignObject", "p"], id="mixed"),
+    ],
+)
+def test_iter_elements_matches_foreign_spelling(tags: str | tuple[str, ...], expected: list[str]) -> None:
+    root: Final[Element] = parse("<svg><foreignObject><p>x</p></foreignObject></svg>").select("body")[0]
+    assert [node.tag for node in root.iter_elements(tags)] == expected
+
+
 def test_iter_elements_snapshots_tag_list() -> None:
     root: Final[Element] = Element("main", children=[Element("p"), Element("li")])
     tags: Final[list[str]] = ["p"]

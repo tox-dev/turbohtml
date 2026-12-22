@@ -1672,36 +1672,6 @@ TH_NODE_API(static, int, view_needs_namespaces, (NodeObject * owner), (owner), (
     return result;
 }
 
-/* iter_elements matches a known tag by its atom, so the SVG foreignObject element, whose atom is foreignobject, also
-   answers to "foreignobject". Each candidate is checked against its exact tag, as findall does. */
-static PyObject *view_descendants_by_tag(PyObject *self, PyObject *args) {
-    ViewIterator *result = (ViewIterator *)view_descendants(self, args);
-    PyObject *filter = result == NULL ? NULL : view_filter(args); /* GCOVR_EXCL_BR_LINE: allocation failure */
-    if (filter == NULL) {                                         /* GCOVR_EXCL_BR_LINE: allocation failure */
-        Py_XDECREF(result);                                       /* GCOVR_EXCL_LINE: allocation failure */
-        return NULL;                                              /* GCOVR_EXCL_LINE: allocation failure */
-    }
-    Py_SETREF(result->filter, filter);
-    return (PyObject *)result;
-}
-
-/* Whether a descendant search for tag must go through findall: the atom match never yields an element for a name
-   that only differs in case from a known tag, such as foreignObject. */
-static int view_name_folds_to_known_tag(PyObject *tag) {
-    PyObject *lower = PyObject_CallMethod(tag, "lower", NULL);
-    if (lower == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;       /* GCOVR_EXCL_LINE: allocation failure */
-    }
-    int folds = 0;
-    if (PyUnicode_Compare(lower, tag) != 0) {
-        Py_ssize_t length = 0;
-        const char *name = PyUnicode_AsUTF8AndSize(lower, &length);
-        folds = name == NULL ? -1 : th_tag_lookup(name, length) != TH_TAG_UNKNOWN; /* GCOVR_EXCL_BR_LINE: OOM */
-    }
-    Py_DECREF(lower);
-    return folds;
-}
-
 static PyObject *view_iterfind(PyObject *self, PyObject *path) {
     if (PyUnicode_Check(path) && !view_needs_namespaces(((ElementView *)self)->node)) {
         Py_UCS4 *text = PyUnicode_AsUCS4Copy(path);
@@ -1719,22 +1689,16 @@ static PyObject *view_iterfind(PyObject *self, PyObject *path) {
         if (simple && tag == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return NULL;             /* GCOVR_EXCL_LINE */
         }
-        int folds = tag != NULL && offset == 3 ? view_name_folds_to_known_tag(tag) : 0;
-        if (folds < 0) {    /* GCOVR_EXCL_BR_LINE: allocation failure */
-            Py_DECREF(tag); /* GCOVR_EXCL_LINE */
-            return NULL;    /* GCOVR_EXCL_LINE */
-        }
-        if (tag != NULL && !folds) {
+        if (tag != NULL) {
             PyObject *args = PyTuple_Pack(1, tag);
             Py_DECREF(tag);
             if (args == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return NULL;    /* GCOVR_EXCL_LINE */
             }
-            PyObject *result = offset == 3 ? view_descendants_by_tag(self, args) : view_axis_iterator(self, args, 1, 1);
+            PyObject *result = offset == 3 ? view_descendants(self, args) : view_axis_iterator(self, args, 1, 1);
             Py_DECREF(args);
             return result;
         }
-        Py_XDECREF(tag);
     }
     PyObject *items = view_findall(self, path);
     if (items == NULL) {

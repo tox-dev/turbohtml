@@ -4546,7 +4546,7 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
                         .seen = seen,
                         .tests = step->first,
                         .trailing = -1,
-                        .each = !step->offsets || ctx->live != NULL,
+                        .each = !step->offsets || (ctx->live != NULL && !step->scalar),
                         .spent = &caches->overlap_spent};
     while (!prog->nodes[state.tests].positional) {
         state.tests = prog->nodes[state.tests].next;
@@ -5777,7 +5777,9 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
                 *picked = (xp_item){ctx->node, ctx->attr};
             }
         } else {
-            number = chain_pick(&steps->ancestor, from, target == XP_POSITION_LAST ? target : target - own, &total);
+            /* the attribute or namespace node holds position 1, so later positions shift by one; last() and 0 (a number
+               no position equals) do not */
+            number = chain_pick(&steps->ancestor, from, target < 1 ? target : target - own, &total);
         }
         break;
     }
@@ -6271,7 +6273,7 @@ static int item_as_string(xp_ctx *ctx, xp_item item, xp_result *out, int *borrow
     return 0;
 }
 
-static double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
+double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
     if (attribute->value == NULL || attribute->value_len < 128) {
         return parse_number(attribute->value, attribute->value == NULL ? 0 : attribute->value_len);
     }
@@ -7130,7 +7132,13 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
     if (namespaces == NULL && prog->bound.len > 0) {
         namespaces = &prog->bound;
     }
-    xp_caches *caches = shared_caches == NULL ? NULL : *shared_caches;
+    xp_caches *caches = NULL;
+    if (shared_caches != NULL) {
+        /* an evaluation nested in this one, such as a key() build, takes caches of its own: sharing these, it would
+           clear the allowances this one still holds, and this one would overwrite the caches it leaves */
+        caches = *shared_caches;
+        *shared_caches = NULL;
+    }
 #ifdef XP_OPERATION_LIMIT
     size_t operations = 0;
 #endif
@@ -7145,6 +7153,11 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
     };
     int rc = eval_guarded(prog, prog->root, &ctx, out, exists);
     if (shared_caches != NULL) {
+        if (caches == NULL) {
+            caches = *shared_caches;
+        } else if (*shared_caches != NULL) {
+            xp_caches_free(*shared_caches);
+        }
         *shared_caches = caches;
         if (caches != NULL) {
             xp_caches_clear_transient(caches);
