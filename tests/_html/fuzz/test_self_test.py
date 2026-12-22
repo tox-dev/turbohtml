@@ -1181,8 +1181,9 @@ if TYPE_CHECKING:
     from turbohtml import Document
 
 _SIBLINGS: Final[Document] = parse_xml(f"<r>{'<a/>' * 100}</r>")
-# each inner count depends on its context node, so the evaluation cannot reuse one result across the outer step
-_NESTED: Final[str] = "count(//a[count(../a[count(../a) > 0]) > 0])"
+# each inner count depends on its context node and the inner predicate reads its position, so the evaluation can
+# neither reuse one result across the outer step nor keep a verdict per node
+_NESTED: Final[str] = "count(//a[count(../a[count(../a) > position()]) > 0])"
 _DOUBLING: Final[Document] = parse_xml(
     '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
     '<xsl:output method="text"/><xsl:param name="depth"/>'
