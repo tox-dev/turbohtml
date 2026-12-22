@@ -1,1 +1,3 @@
-RDFa extraction now rejects expanded type records that exceed its memory allowance.
+``rdfa()`` charges the type records it expands to a memory allowance and raises ``MemoryError`` past it. Parser copies
+of an unclosed element reuse that element's expanded ``typeof``, ``property``, ``about``, ``resource`` and ``content``
+values instead of expanding them again.
