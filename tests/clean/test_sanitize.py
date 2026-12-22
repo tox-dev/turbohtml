@@ -3793,6 +3793,30 @@ def test_foreign_child_moved_under_a_point_is_a_mutation(
     assert sanitize_node(root, _MUTATION_POLICY).html == expected
 
 
+@pytest.mark.parametrize(
+    "point",
+    [
+        pytest.param("mi", id="identifier"),
+        pytest.param("mtext", id="text"),
+        pytest.param("annotation-xml", id="annotation"),
+    ],
+)
+def test_foreign_content_does_not_close_an_outer_anchor(point: str) -> None:
+    source = (
+        "<math><mtext><a><x><span><math>"
+        f'<{point} encoding="text/html"><a>inner</a></{point}></math></span></x></a></mtext></math>'
+    )
+    result = sanitize(
+        source,
+        Policy(
+            tags=frozenset({"a", "math", "span", "mtext", point}),
+            attributes={"annotation-xml": frozenset({"encoding"})},
+        ),
+    )
+    assert result.count("<a>") == 1
+    assert parse_fragment(result).inner_html == result
+
+
 def test_xml_tree_keeps_mathml_children_of_an_annotation_xml() -> None:
     # an XML tree serializes each node in its own namespace, so the HTML integration point rules leave it alone
     policy = Policy(
