@@ -2592,6 +2592,11 @@ def test_foreign_fragment_end_tag_closes_formatting(depth: int, context: str, po
     )
 
 
+@pytest.mark.parametrize("tag", ["param", "source", "track"])
+def test_media_tags_do_not_reopen_formatting(tag: str) -> None:
+    assert parse_fragment(f"<p><b></p><{tag}>x").inner_html == f"<p><b></b></p><{tag}><b>x</b>"
+
+
 @pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])
 def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> None:
     assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (
