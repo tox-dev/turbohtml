@@ -3141,6 +3141,15 @@ def test_link_title_and_destination_escape_inline_delimiters() -> None:
     assert markdown == r'[word](/\[a\]\` "\`\[b\]")'
 
 
+def test_bare_link_keeps_emphasis_and_image_markers() -> None:
+    assert md('<a href="a*!_">word</a>') == "[word](a*!_)"
+
+
+def test_deep_destination_renders_as_link() -> None:
+    href = f"https://example.org/{'(' * 33}x{')' * 33}"
+    assert parse(_render(md(f'<a href="{href}">word</a>'))).select("a")[0].attr("href") == href
+
+
 def test_link_title_angle_renders_source_title() -> None:
     html: Final[str] = '<a href="t" title="&lt;b&gt; a &lt; b &lt;">x</a>'
     assert parse(_render(md(html))).select("a")[0].attr("title") == "<b> a < b <"
@@ -3152,18 +3161,48 @@ _REFERENCE_LINKS: Final[Markdown] = Markdown(links=Markdown.Links(style="referen
 
 
 @pytest.mark.parametrize(
-    ("html", "config"),
+    ("html", "config", "attr", "expected"),
     [
-        pytest.param(f'<a href="http://a/{_DEEP}" title="{_SCRIPT}">t</a>', Markdown(), id="link-title"),
-        pytest.param(f'<img src="http://a/{_DEEP}" alt="t" title="{_SCRIPT}">', Markdown(), id="image-title"),
-        pytest.param(f'<a href="http://a/{_DEEP}{_SCRIPT}">t</a>', Markdown(), id="destination"),
-        pytest.param(f'<a href="http://a/{_DEEP}" title="{_SCRIPT}">t</a>', _REFERENCE_LINKS, id="definition-title"),
-        pytest.param(f'<a href="http://a/{_DEEP}{_SCRIPT}">t</a>', _REFERENCE_LINKS, id="definition-destination"),
+        pytest.param(
+            f'<a href="http://a/{_DEEP}" title="{_SCRIPT}">t</a>',
+            Markdown(),
+            "title",
+            "<script>x</script>",
+            id="link-title",
+        ),
+        pytest.param(
+            f'<img src="http://a/{_DEEP}" alt="t" title="{_SCRIPT}">',
+            Markdown(),
+            "title",
+            "<script>x</script>",
+            id="image-title",
+        ),
+        pytest.param(
+            f'<a href="http://a/{_DEEP}{_SCRIPT}">t</a>',
+            Markdown(),
+            "href",
+            f"http://a/{_DEEP}%3Cscript%3Ex%3C/script%3E",
+            id="destination",
+        ),
+        pytest.param(
+            f'<a href="http://a/{_DEEP}" title="{_SCRIPT}">t</a>',
+            _REFERENCE_LINKS,
+            "title",
+            "<script>x</script>",
+            id="definition-title",
+        ),
+        pytest.param(
+            f'<a href="http://a/{_DEEP}{_SCRIPT}">t</a>',
+            _REFERENCE_LINKS,
+            "href",
+            f"http://a/{_DEEP}%3Cscript%3Ex%3C/script%3E",
+            id="definition-destination",
+        ),
     ],
 )
-def test_refused_link_leaves_no_raw_html(html: str, config: Markdown) -> None:
+def test_deep_link_leaves_no_raw_html(html: str, config: Markdown, attr: str, expected: str) -> None:
     rendered: Final[Document] = parse(MarkdownIt("commonmark", {"html": True}).render(parse(html).to_markdown(config)))
-    assert "<script>x</script>" in rendered.text
+    assert rendered.select("a, img")[0].attr(attr) == expected
     assert rendered.select("script") == []
 
 

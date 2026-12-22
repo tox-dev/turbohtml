@@ -2315,13 +2315,14 @@ static int md_space_in_run(const Py_UCS4 *text, Py_ssize_t len, Py_ssize_t index
    destination cannot hold a space or an ASCII control character or start with `<`,
    and takes parentheses only in balanced pairs; anything else goes in the `<...>`
    form, which takes any parenthesis but no unescaped angle bracket. Parentheses stay
-   bare while they balance, so a `wiki/Foo_(bar)` URL reads as written. A backslash,
-   and a `&` that would decode as a character reference, are escaped in either form.
-   So is a `<`, which the bare form would take as written: a reader that does not take
-   the link (a destination nested past its parenthesis limit, a link inside the link
-   text) reads the destination as running text, where that `<` would open raw HTML. A
-   tab or line break is left out: no destination form holds a line ending (CommonMark
-   6.3), and the URL parser removes every tab and newline anyway (URL Standard 4.4). */
+   bare while they balance, so a `wiki/Foo_(bar)` URL reads as written, up to the 32
+   nesting levels readers take in a bare destination. A backslash, and a `&` that would
+   decode as a character reference, are escaped in either form. So are a `<`, which the
+   bare form would take as written, and a backtick or square bracket: a reader that does
+   not take the link (a link inside the link text) reads the destination as running
+   text, where they would open raw HTML, a code span or another link. A tab or line
+   break is left out: no destination form holds a line ending (CommonMark 6.3), and the
+   URL parser removes every tab and newline anyway (URL Standard 4.4). */
 static void md_emit_url(md_ctx *ctx, const char *base, const Py_UCS4 *url, Py_ssize_t len) {
     /* an empty destination is spelled "<>": bare, a following title or a reference
        definition's line end would be read in its place (CommonMark 4.7, 6.3) */
@@ -2341,6 +2342,7 @@ static void md_emit_url(md_ctx *ctx, const char *base, const Py_UCS4 *url, Py_ss
             angle = 1;
         } else if (kind & MD_URL_OPEN) {
             depth++;
+            angle |= depth > 32; /* markdown-it stops reading a bare destination beyond this depth */
         } else if (kind & MD_URL_CLOSE) {
             unbalanced |= depth == 0;
             depth -= depth > 0;
