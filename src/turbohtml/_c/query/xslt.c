@@ -394,6 +394,8 @@ typedef struct {
     strmap_slot *slots;
     size_t cap;
     size_t count;
+    Py_ssize_t *held_chars;
+    Py_ssize_t max_chars;
     /* A str_hash map takes the inline paths while count < fast, one below half of cap. fast is 0 while the map is
        empty and once it moved to th_name_hash, so the one comparison the inline paths already made against the load
        limit also sends those maps out of line, and a map on str_hash pays nothing for the keyed mode. */
@@ -472,6 +474,10 @@ static size_t strmap_keyed_slot(const strmap *map, const Py_UCS4 *str, Py_ssize_
 }
 
 static TH_NOINLINE nodevec *strmap_seat(strmap *map, size_t probe, const Py_UCS4 *str, Py_ssize_t str_len) {
+    if (map->held_chars != NULL && str_len > map->max_chars - *map->held_chars) {
+        PyErr_SetString(PyExc_ValueError, "xslt: key values exceed the allowance");
+        return NULL;
+    }
     Py_UCS4 *owned = ucs4_dup(str, str_len);
     if (owned == NULL) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
         return NULL;     /* GCOVR_EXCL_LINE */
@@ -480,6 +486,9 @@ static TH_NOINLINE nodevec *strmap_seat(strmap *map, size_t probe, const Py_UCS4
     map->slots[probe].str_len = str_len;
     map->slots[probe].used = 1;
     map->count++;
+    if (map->held_chars != NULL) {
+        *map->held_chars += str_len;
+    }
     return &map->slots[probe].nodes;
 }
 
@@ -748,6 +757,8 @@ typedef struct {
     th_node *body;
     Py_UCS4 *mode;
     Py_ssize_t mode_len;
+    const xn *wildcard;
+    Py_ssize_t wildcard_depth;
     const Py_UCS4 *key; /* the element name the pattern can only match, NULL for a rule any node may match */
     Py_ssize_t key_len;
     Py_ssize_t next; /* the next rule in the chain best_rule walks for this rule, or -1 */
@@ -1080,6 +1091,8 @@ typedef struct engine {
     th_tree *out_tree;
     th_tree *merged_tree; /* holds copies of the principal + imported stylesheets when importing */
     th_node *src_root;
+    Py_ssize_t source_length;
+    Py_ssize_t held_key_chars;
     xp_id_cache src_ids; /* id() over the source, which a run leaves alone: indexed once per run, not walked per node */
     xp_lang_memo *src_langs; /* lang()'s answers over the source, kept across the run's evaluations */
 
@@ -2240,6 +2253,8 @@ static TH_NOINLINE int fill_key_items(engine *eng, xslt_key *key, xp_result *mat
    pattern selects, evaluate the use expression and index the node under each
    resulting string value. */
 static int fill_key(engine *eng, xslt_key *key) {
+    key->table.held_chars = &eng->held_key_chars;
+    key->table.max_chars = (Py_ssize_t)10 * 1024 * 1024 + eng->source_length;
     xp_result matched;
     const char *feature = NULL;
     xslt_pattern_scope scope = {.eng = eng, .instruction = key->instruction};
@@ -2537,6 +2552,41 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
         }
         if (!want_default && !str_eq(rule->mode, rule->mode_len, mode, mode_len)) {
             continue;
+        }
+        const xn *first = rule->wildcard == NULL ? NULL : &rule->prog->nodes[rule->prog->nodes[rule->prog->root].first];
+        /* an HTML source matches a name by its tag atom and namespace, which only build_rule() evaluates */
+        if (first != NULL && (first->test != NT_NAME || th_tree_is_xml(eng->src_tree))) {
+            const xn *last = rule->wildcard;
+            if (last->axis == AX_ATTRIBUTE ? !xp_is_attribute(attr) : attr != -1) {
+                continue;
+            }
+            if (last->axis != AX_ATTRIBUTE && ((last->test == NT_STAR && node->type != TH_NODE_ELEMENT) ||
+                                               (last->test == NT_TEXT && node->type != TH_NODE_TEXT) ||
+                                               (last->test == NT_NODE && node->type == TH_NODE_DOCTYPE))) {
+                continue;
+            }
+            th_node *ancestor = node;
+            Py_ssize_t remaining = rule->wildcard_depth;
+            while (remaining > 0 && ancestor->parent != NULL && ancestor->parent->type == TH_NODE_ELEMENT) {
+                ancestor = ancestor->parent;
+                remaining--;
+            }
+            if (remaining > 0 || (last->axis != AX_ATTRIBUTE && ancestor->parent == NULL)) {
+                continue;
+            }
+            if (first->test == NT_NAME) {
+                xslt_pattern_scope scope = {.eng = eng, .instruction = rule->body};
+                int found = pattern_name_test(&scope, ancestor, -1, first->str, first->str_len);
+                if (found < 0) {  /* GCOVR_EXCL_BR_LINE: unprefixed names only fail on allocation */
+                    fail_py(eng); /* GCOVR_EXCL_LINE */
+                    return NULL;  /* GCOVR_EXCL_LINE */
+                }
+                if (!found) {
+                    continue;
+                }
+            }
+            winner = rule;
+            break;
         }
         if (!rule->built && build_rule(eng, rule) < 0) {
             if (!PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: match-set allocation failure */
@@ -4238,6 +4288,7 @@ static int sort_nodeset(engine *eng, xp_nodeset *set, sort_spec *specs, int nspe
     if (items == NULL) {                   /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
+    Py_ssize_t sort_chars = 0;
     for (Py_ssize_t index = 0; index < set->len; index++) {
         for (int spec = 0; spec < nspecs; spec++) {
             sort_item *slot = &items[index * nspecs + spec];
@@ -4262,6 +4313,15 @@ static int sort_nodeset(engine *eng, xp_nodeset *set, sort_spec *specs, int nspe
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
                 slot->key_len = text_len;
+                if (text_len > (Py_ssize_t)10 * 1024 * 1024 + eng->source_length - eng->held_key_chars - sort_chars) {
+                    for (Py_ssize_t done = 0; done <= index * nspecs + spec; done++) {
+                        PyMem_Free(items[done].key);
+                    }
+                    PyMem_Free(items);
+                    PyErr_SetString(PyExc_ValueError, "xslt: sort keys exceed the allowance");
+                    return fail_py(eng);
+                }
+                sort_chars += text_len;
                 slot->number = parse_number(slot->key, slot->key_len);
                 if (nspecs == 1 && specs[spec].numeric) {
                     slot->index = index;
@@ -4309,6 +4369,15 @@ static int sort_nodeset(engine *eng, xp_nodeset *set, sort_spec *specs, int nspe
                 PyMem_Free(items);                 /* GCOVR_EXCL_LINE */
                 return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
             }
+            if (slot->key_len > (Py_ssize_t)10 * 1024 * 1024 + eng->source_length - eng->held_key_chars - sort_chars) {
+                for (Py_ssize_t done = 0; done <= index * nspecs + spec; done++) {
+                    PyMem_Free(items[done].key);
+                }
+                PyMem_Free(items);
+                PyErr_SetString(PyExc_ValueError, "xslt: sort keys exceed the allowance");
+                return fail_py(eng);
+            }
+            sort_chars += slot->key_len;
             slot->number = parse_number(slot->key, slot->key_len);
             if (nspecs == 1 && specs[spec].numeric) {
                 slot->index = index;
@@ -4761,10 +4830,9 @@ static int number_namespace_atom(engine *eng, const th_node *node, const xslt_nu
     return 0;
 }
 
-/* Salted FNV-1a finished with the splitmix64 mix, as the XML parser hashes the names of its own tables
-   (tokenizer/xml.c): the source document picks the names and namespaces hashed here, and unsalted ones could be
-   chosen to share a slot. Python's randomized bytes hash is the salt: unpredictable per process, yet fixed under
-   PYTHONHASHSEED. */
+/* The source document picks the names and namespaces hashed here, so their text goes through the keyed th_name_hash
+   and the integer fields are folded over a salt from Python's randomized bytes hash, finished with the splitmix64
+   mix. */
 static int number_hash_seed(uint64_t *seed) {
     PyObject *salt = PyBytes_FromStringAndSize("turbohtml:xslt-number", 21);
     if (salt == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -4776,10 +4844,7 @@ static int number_hash_seed(uint64_t *seed) {
 }
 
 static uint64_t number_hash_text(uint64_t hash, const Py_UCS4 *text, Py_ssize_t len) {
-    for (Py_ssize_t index = 0; index < len; index++) {
-        hash = (hash ^ text[index]) * UINT64_C(1099511628211);
-    }
-    return hash;
+    return hash ^ ((uint64_t)th_name_hash(text, len * (Py_ssize_t)sizeof(Py_UCS4)) << 32);
 }
 
 static uint32_t number_hash_finish(uint64_t hash) {
@@ -4961,9 +5026,10 @@ static int number_index_extend(engine *eng, const th_node *target) {
     xslt_number_index *index = &eng->number_index;
     if (index->positions.count == 0) {
         index->next = eng->src_root;
-        /* A node remembered while there was no index is not in it, and number_name expects every element it is asked
-           about to be: forget the node, so the next default count extends the index up to it. */
-        eng->current_number_node = NULL;
+        if (eng->current_number_node != NULL && eng->current_number_node != target && /* GCOVR_EXCL_BR_LINE: alloc */
+            number_index_extend(eng, eng->current_number_node) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
     }
     if (th_node_map_find(&index->positions, target) != 0) {
         return 0;
@@ -8449,8 +8515,12 @@ static void engine_clear(engine *eng) {
 
 static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree, th_node *src_node) {
     *eng = *model;
+    eng->src_declarations = (xslt_declarations){0};
+    eng->sheet_declarations = (xslt_declarations){0};
     eng->owns_model = 0;
     eng->src_tree = src_tree;
+    eng->source_length = th_tree_input_length(src_tree);
+    eng->held_key_chars = 0;
     eng->src_root = th_tree_document(src_tree);
     eng->src_ids = (xp_id_cache){0};
     eng->src_langs = NULL;
@@ -8955,11 +9025,31 @@ static void rule_element_key(xslt_rule *rule) {
     if (path->first < 0) {
         return;
     }
+    const xn *first = &nodes[path->first];
     int32_t last = path->first;
     while (nodes[last].next >= 0) {
         last = nodes[last].next;
     }
     const xn *step = &nodes[last];
+    if (first->axis == AX_DESCENDANT_OR_SELF && first->test == NT_NODE && first->first < 0 && first->next == last &&
+        step->axis == AX_ATTRIBUTE && step->test == NT_STAR && step->first < 0) {
+        rule->wildcard = step;
+        return;
+    }
+    if (first->axis == AX_DESCENDANT && step->first < 0 &&
+        (step->test == NT_STAR || step->test == NT_NODE || step->test == NT_TEXT)) {
+        Py_ssize_t depth = 0;
+        for (const xn *part = first; part != step; part = &nodes[part->next]) {
+            if (part->first >= 0 || (part->test != NT_STAR && !(part == first && part->test == NT_NAME)) ||
+                nodes[part->next].axis != AX_CHILD) {
+                return;
+            }
+            depth++;
+        }
+        rule->wildcard = step;
+        rule->wildcard_depth = depth;
+        return;
+    }
     if (step->test != NT_NAME || (step->axis != AX_CHILD && step->axis != AX_DESCENDANT)) {
         return;
     }

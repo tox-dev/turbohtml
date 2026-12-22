@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from functools import partial
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
@@ -216,6 +216,84 @@ def test_microdata_function_resolves_url_against_base() -> None:
 def test_microdata_function_base_url_omitted_is_verbatim() -> None:
     items = microdata('<div itemscope><a itemprop="u" href="/l">x</a></div>')
     assert items == [MicrodataItem(type=None, id=None, properties={"u": ["/l"]})]
+
+
+def test_microdata_json_bounds_shared_nested_items() -> None:
+    item = MicrodataItem(type=None, id=None, properties={"value": ["x" * 20_000]})
+    for _ in range(12):
+        item = MicrodataItem(type=None, id=None, properties={"left": [item], "right": [item]})
+    with pytest.raises(ValueError, match="allowance"):
+        item.json()
+
+
+def test_microdata_json_bounds_shared_empty_items() -> None:
+    item = MicrodataItem(type=None, id=None, properties={})
+    for _ in range(19):
+        item = MicrodataItem(type=None, id=None, properties={"left": [item], "right": [item]})
+    with pytest.raises(ValueError, match="allowance"):
+        item.json()
+
+
+def test_microdata_json_bounds_reopened_types_at_depth() -> None:
+    html = (
+        f"<div itemscope>{'<div itemprop=p itemscope>' * 99}"
+        f"<p><b itemscope itemprop=p itemtype='{'a ' * 200}'>"
+        f"{'<p>x' * 600}"
+    )
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        microdata(html)[0].json()
+
+
+def test_microdata_json_bounds_indentation_of_deep_items() -> None:
+    html = f"<div itemscope>{'<div itemprop=p itemscope>' * 398}{'<span itemprop=q itemscope></span>' * 10_000}"
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        microdata(html)[0].json()
+
+
+def test_microdata_json_bounds_escaped_text() -> None:
+    item = MicrodataItem(type=None, id=None, properties={"p": ["\x01" * 11_200_000]})
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        item.json()
+
+
+def test_microdata_json_keeps_escaped_text() -> None:
+    value = '\n"\\\b\t\f\r\x01\x7fé😀'
+    item = MicrodataItem(type=None, id=None, properties={"p": [value]})
+    assert json.loads(item.json()) == {"properties": {"p": [value]}}
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        MicrodataItem(type=cast("str", 1), id=None, properties={}),
+        MicrodataItem(type=None, id=cast("str", 1), properties={}),
+        MicrodataItem(type=None, id=None, properties={cast("str", 1): []}),
+        MicrodataItem(type=None, id=None, properties={"p": [cast("str", 1)]}),
+    ],
+)
+def test_microdata_json_rejects_non_string_fields(item: MicrodataItem) -> None:
+    with pytest.raises(TypeError, match="must be strings"):
+        item.json()
+
+
+@pytest.mark.parametrize(
+    ("type_size", "id_size", "name_size", "tail_size"),
+    [
+        pytest.param(0, 0, 0, (1 << 20) - 100, id="item"),
+        pytest.param(2, 0, 0, 0, id="type"),
+        pytest.param(0, 2, 0, 0, id="id"),
+        pytest.param(0, 0, 2, 0, id="property"),
+    ],
+)
+def test_microdata_json_bounds_each_record_field(type_size: int, id_size: int, name_size: int, tail_size: int) -> None:
+    block = "x" * (1 << 20)
+    child = MicrodataItem(
+        type=(block * type_size) or None,
+        id=(block * id_size) or None,
+        properties={(block * name_size) or "p": []},
+    )
+    with pytest.raises(ValueError, match="microdata JSON exceeds output allowance"):
+        MicrodataItem(type=None, id=None, properties={"p": [*([block] * 63), block[:tail_size], child]}).json()
 
 
 @pytest.mark.parametrize(
@@ -1550,8 +1628,9 @@ def test_microdata_resolves_a_shared_itemref_value_for_every_item(
 
 
 def test_microdata_resolves_a_long_itemref_once_for_its_reopened_copies(work_steps: WorkSteps) -> None:
-    items: Final[list[MicrodataItem]] = parse(_long_itemref(5000)).microdata()
-    assert len(items) == 20001
+    document = parse(_long_itemref(5000))
+    items: Final[list[MicrodataItem]] = document.microdata()
+    assert len(items) == len(document.select("[itemscope]"))
     assert not any(item.properties for item in items)
     work_steps.assert_linear(lambda n: partial(parse(_long_itemref(n)).microdata), (1_000, 4_000))
 
@@ -1560,6 +1639,15 @@ def _long_itemref(size: int) -> str:
     tokens: Final[str] = " ".join(f"a{index}" for index in range(size))
     targets: Final[str] = "".join(f"<p id=a{index}>" for index in range(size))
     return f"{targets}<div><p><i itemscope itemref='{tokens} {'a0 ' * (4 * size)}'>{'<p>x' * (4 * size)}"
+
+
+def test_microdata_caches_shared_item_property_crawl(work_steps: WorkSteps) -> None:
+    def page(count: int) -> str:
+        filler = f"<object><p>{''.join(f'<u n={index}>' for index in range(16))}{'<p>x' * count}"
+        claimers = f"<object><p>{''.join(f'<i itemscope itemref=x n={index}>' for index in range(16))}"
+        return f"<div id=x itemscope itemprop=a>{filler}</object></div>{claimers}{'<p>x' * (count // 20)}"
+
+    work_steps.assert_linear(lambda count: partial(parse(page(count)).microdata), (200, 800))
 
 
 def test_microdata_resolves_itemref_in_a_copied_document() -> None:
@@ -1624,7 +1712,7 @@ def test_the_public_json_matches_the_shaping() -> None:
         pytest.param("", False, id="empty"),
     ],
 )
-def test_only_a_node_object_survives_json_ld(block: str, kept: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_only_a_node_object_survives_json_ld(block: str, *, kept: bool) -> None:
     found = turbohtml.parse(f'<script type="application/ld+json">{block}</script>').json_ld()
     assert bool(found) is kept
 
