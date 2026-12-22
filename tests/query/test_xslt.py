@@ -8384,11 +8384,11 @@ def test_copy_of_repeated_namespaces_has_allowance(instruction: str) -> None:
 
 
 def test_copied_attribute_namespaces_have_allowance() -> None:
+    items = '<item p:a="1"/>' * 1000
     body = (
         '<xsl:template match="/"><out><xsl:for-each select="//item"><e><xsl:copy-of select="@*"/></e>'
         "</xsl:for-each></out></xsl:template>"
     )
-    items = '<item p:a="1"/>' * 1000
     with pytest.raises(ValueError, match="copied namespace declarations exceed the allowance"):
         _run(f'<r xmlns:p="urn:{"p" * 12000}">{items}</r>', body, method="xml")
 
