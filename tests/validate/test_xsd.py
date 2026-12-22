@@ -259,6 +259,8 @@ def test_builtin_date_calendar_day(type_name: str, value: str, *, valid: bool) -
         pytest.param('<xs:totalDigits value="6"/>', "xs:decimal", "123456.0", True, id="totalDigits-zero"),
         pytest.param('<xs:fractionDigits value="2"/>', "xs:decimal", "1.500", True, id="fractionDigits-zero"),
         pytest.param('<xs:totalDigits value="1"/>', "xs:string", "", True, id="empty-string"),
+        pytest.param('<xs:totalDigits value="2"/>', "xs:string", "abcd", True, id="totalDigits-string-letters"),
+        pytest.param('<xs:fractionDigits value="1"/>', "xs:float", "1.25", False, id="fractionDigits-float"),
         pytest.param('<xs:totalDigits value="3"/>', "xs:decimal", "1234", False, id="totalDigits-bad"),
         pytest.param('<xs:fractionDigits value="1"/>', "xs:decimal", "1.23", False, id="fractionDigits-bad"),
         pytest.param('<xs:fractionDigits value="2"/>', "xs:decimal", "1.2", True, id="fractionDigits-ok"),
