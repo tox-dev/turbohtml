@@ -2611,6 +2611,15 @@ def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> No
     )
 
 
+@pytest.mark.parametrize("tag", ["hr", "option", "optgroup"])
+@pytest.mark.parametrize("depth", [0, 80])
+def test_select_fragment_respects_scope_boundaries(tag: str, depth: int) -> None:
+    markup = f"{'<span>' * depth}<svg><desc><li><{tag}></desc>t</li></desc></svg>"
+    select = parse(f"<select>{markup}").find("select")
+    assert select is not None
+    assert parse_fragment(markup, "select").html == select.html
+
+
 @pytest.mark.parametrize(
     ("suffix", "expected"),
     [
