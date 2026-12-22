@@ -24,6 +24,7 @@
 
 #include "core/ascii.h"
 #include "core/hash.h"
+#include "core/node_map.h"
 #include "tokenizer/binding.h" /* Py_BEGIN_CRITICAL_SECTION shim for the GIL/pre-3.13 build */
 
 #include "dom/tree.h"
@@ -40,8 +41,7 @@ static const char SEVERITY_INFO[] = "info";
 typedef struct {
     PyObject *findings;
     th_tree *tree;
-    th_node *heading_free_end;
-    int heading_free;
+    th_node_map content;
     int failed;
     int errors; /* how many findings are errors: the document is valid exactly when none is */
 } confctx;
@@ -336,7 +336,7 @@ static void report(confctx *ctx, th_node *node, const char *code, const char *se
 }
 
 /* Whether any text descendant of root holds a non-whitespace character. Bounded to the
-   node's subtree so the heading-content scan never leaves it. th_node_text_is_blank
+   node's subtree so the title scan never leaves it. th_node_text_is_blank
    realizes each text node's zero-copy source span on demand. */
 static int subtree_has_text(th_tree *tree, th_node *root) {
     th_node *node = root->first_child;
@@ -349,27 +349,8 @@ static int subtree_has_text(th_tree *tree, th_node *root) {
     return 0;
 }
 
-/* Whether the subtree holds an HTML element with one of atoms (count of them), the
-   heading set for the section check or the img set for the heading check. */
-static int subtree_has_element(th_node *root, const uint16_t *atoms, size_t count) {
-    th_node *node = root->first_child;
-    while (node != NULL) {
-        if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML) {
-            size_t index = 0;
-            for (; index < count; index++) {
-                if (node->atom == atoms[index]) {
-                    return 1;
-                }
-            }
-        }
-        node = next_preorder(node, root);
-    }
-    return 0;
-}
-
 static const uint16_t HEADING_ATOMS[] = {TH_TAG_H1, TH_TAG_H2, TH_TAG_H3, TH_TAG_H4, TH_TAG_H5, TH_TAG_H6};
 static const size_t HEADING_ATOM_COUNT = sizeof(HEADING_ATOMS) / sizeof(HEADING_ATOMS[0]);
-static const uint16_t IMG_ATOMS[] = {TH_TAG_IMG};
 static const uint16_t SECTION_ATOMS[] = {TH_TAG_SECTION, TH_TAG_ARTICLE};
 static const size_t SECTION_ATOM_COUNT = sizeof(SECTION_ATOMS) / sizeof(SECTION_ATOMS[0]);
 
@@ -504,30 +485,85 @@ static void check_redundant_type(confctx *ctx, th_node *node) {
     }
 }
 
-static void check_heading(confctx *ctx, th_node *node) {
-    if (!atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT)) {
-        return;
+/* Findings follow document order. Count evidence between entry and exit before reporting,
+   so nested headings and sections share the scan even when the only text comes last. */
+static TH_NOINLINE void index_content(confctx *ctx, th_node *root) {
+    Py_ssize_t headings = 1, content = 1;
+    th_node *node = root;
+    for (;;) {
+        TH_WORK_STEP();
+        Py_ssize_t before = 0;
+        if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML) {
+            if (atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT)) {
+                headings++;
+                before = content;
+            } else if (atom_in(node->atom, SECTION_ATOMS, SECTION_ATOM_COUNT)) {
+                before = headings;
+            } else if (node->atom == TH_TAG_IMG) {
+                content++;
+            }
+        } else if (node->type == TH_NODE_TEXT && !th_node_text_is_blank(ctx->tree, node)) {
+            content++;
+        }
+        if (before != 0 && th_node_map_insert(&ctx->content, node, before) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+            ctx->failed = 1; /* GCOVR_EXCL_LINE: allocation failure */
+            return;          /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        if (node->first_child != NULL) {
+            node = node->first_child;
+            continue;
+        }
+        for (;;) {
+            th_node_map_entry *entry = &ctx->content.entries[th_node_map_slot(&ctx->content, node)];
+            if (entry->value != 0) {
+                Py_ssize_t after = atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT) ? content : headings;
+                entry->value = 1 + after - entry->value;
+            }
+            if (node == root) {
+                return;
+            }
+            if (node->next_sibling != NULL) {
+                node = node->next_sibling;
+                break;
+            }
+            node = node->parent;
+        }
     }
-    if (!subtree_has_text(ctx->tree, node) && !subtree_has_element(node, IMG_ATOMS, 1)) {
+}
+
+/* Stop at the first heading, image or nonblank text. Only nested checks can revisit the same descendants. */
+static int has_content(confctx *ctx, th_node *root, int heading) {
+    Py_ssize_t known = th_node_map_find(&ctx->content, root);
+    if (known) {
+        return known > 1;
+    }
+    for (th_node *node = root->first_child; node != NULL; node = next_preorder(node, root)) {
+        TH_WORK_STEP();
+        if (node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML) {
+            int child_heading = atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT);
+            if (heading ? node->atom == TH_TAG_IMG : child_heading) {
+                return 1;
+            }
+            if (heading ? child_heading : atom_in(node->atom, SECTION_ATOMS, SECTION_ATOM_COUNT)) {
+                index_content(ctx, root);
+                return th_node_map_find(&ctx->content, root) > 1;
+            }
+        } else if (heading && node->type == TH_NODE_TEXT && !th_node_text_is_blank(ctx->tree, node)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void check_heading(confctx *ctx, th_node *node) {
+    if (atom_in(node->atom, HEADING_ATOMS, HEADING_ATOM_COUNT) && !has_content(ctx, node, 1)) {
         report(ctx, node, "empty-heading", SEVERITY_WARNING, "heading element has no content");
     }
 }
 
-static void check_section(confctx *ctx, th_node *node, th_node *root) {
-    if (!atom_in(node->atom, SECTION_ATOMS, SECTION_ATOM_COUNT)) {
+static void check_section(confctx *ctx, th_node *node) {
+    if (!atom_in(node->atom, SECTION_ATOMS, SECTION_ATOM_COUNT) || has_content(ctx, node, 0)) {
         return;
-    }
-    if (!ctx->heading_free) {
-        if (subtree_has_element(node, HEADING_ATOMS, HEADING_ATOM_COUNT)) {
-            return;
-        }
-        /* Descendant sections share this negative result until the walk leaves the subtree. */
-        th_node *end = node;
-        while (end != root && end->next_sibling == NULL) {
-            end = end->parent;
-        }
-        ctx->heading_free_end = end == root ? NULL : end->next_sibling;
-        ctx->heading_free = 1;
     }
     if (attr_by_name(ctx->tree, node, "aria-label") != NULL ||
         attr_by_name(ctx->tree, node, "aria-labelledby") != NULL || attr_by_name(ctx->tree, node, "title") != NULL) {
@@ -644,9 +680,6 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
     }
     th_node *node = root->type == TH_NODE_ELEMENT ? root : root->first_child;
     for (; node != NULL; node = next_preorder(node, root)) {
-        if (node == ctx->heading_free_end) {
-            ctx->heading_free = 0;
-        }
         if (ctx->failed) { /* GCOVR_EXCL_BR_LINE: failed is set only by an unforceable allocation failure */
             break;         /* GCOVR_EXCL_LINE */
         }
@@ -676,11 +709,12 @@ static void walk(confctx *ctx, th_node *root, th_node **html_out, int *has_lang,
             check_redundant_type(ctx, node);
         }
         check_heading(ctx, node);
-        check_section(ctx, node, root);
+        check_section(ctx, node);
         if (first) {
             check_duplicate_id(ctx, node, ids);
         }
     }
+    PyMem_Free(ctx->content.entries);
     PyMem_Free(checked.slots);
     PyMem_Free(checked_without_attributes.slots);
     Py_DECREF(ids);
