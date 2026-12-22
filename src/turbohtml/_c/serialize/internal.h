@@ -726,6 +726,7 @@ void ser_put_rawtext_markup(sbuf *out, th_tree *tree, th_node *element, th_node 
 /* Write a doctype in HTML syntax with the public and system identifiers that choose the document mode, or the
    shortest malformed spelling that keeps a forced quirks mode; an identifier HTML cannot spell is left out. */
 void ser_put_html_doctype(sbuf *out, th_tree *tree, th_node *node);
+int ser_reparses_quirks(th_tree *tree, th_node *root);
 
 /* Whether a reparse closes node where the tree does once its end tag is left out: the WHATWG optional-tag rule on the
    tree as it stands, for the minifier and for the lossless serializer. formatting_depth counts the formatting elements
