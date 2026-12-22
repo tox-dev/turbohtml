@@ -8195,6 +8195,57 @@ def _nested_xml(inner: str) -> str:
     return "<x>" * levels + inner + "</x>" * levels
 
 
+def test_copy_of_shadowed_prefixes_scales_linearly(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        parse_xml(
+            f'<xsl:stylesheet version="1.0" xmlns:xsl="{_XSLT}">'
+            '<xsl:template match="/"><xsl:for-each select="//item"><xsl:copy-of select="."/>'
+            "</xsl:for-each></xsl:template></xsl:stylesheet>"
+        )
+    )
+
+    def build(depth: int) -> Callable[[], object]:
+        opening = "".join(
+            f'<a xmlns:p0="urn:{index}" xmlns:p1="urn:{index}" xmlns:p2="urn:{index}">' for index in range(depth)
+        )
+        return partial(sheet, parse_xml(f"{opening}<item/>{'</a>' * depth}"))
+
+    work_steps.assert_linear(build, (100, 400))
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        pytest.param('<xsl:copy-of select="."/>', id="copy-of"),
+        pytest.param("<xsl:copy/>", id="copy"),
+    ],
+)
+def test_copy_of_repeated_namespaces_has_allowance(instruction: str) -> None:
+    body = (
+        f'<xsl:template match="/"><out><xsl:for-each select="//item">{instruction}</xsl:for-each></out></xsl:template>'
+    )
+    with pytest.raises(ValueError, match="copied namespace declarations exceed the allowance"):
+        _run(f'<r xmlns:p="urn:{"p" * 12000}">{"<item/>" * 1000}</r>', body, method="xml")
+
+
+def test_copy_of_namespace_allowance_grows_with_source() -> None:
+    uri = f"urn:{'p' * 12000}"
+    text = "x" * 300
+    source_item = f"<item>{text}</item>"
+    copied_item = f'<item xmlns:p="{uri}">{text}</item>'
+    body = '<xsl:template match="/"><out><xsl:copy-of select="/r/item"/></out></xsl:template>'
+    assert (
+        _run(f'<r xmlns:p="{uri}">{source_item * 1000}</r>', body, method="xml") == f"<out>{copied_item * 1000}</out>"
+    )
+
+
+def test_copy_of_few_namespaces_preserves_declarations() -> None:
+    body = '<xsl:template match="/"><out><xsl:copy-of select="/r/item"/></out></xsl:template>'
+    assert _run('<r xmlns:p="urn:p"><item/><item/></r>', body, method="xml") == (
+        '<out><item xmlns:p="urn:p"/><item xmlns:p="urn:p"/></out>'
+    )
+
+
 def test_transform_cdata_conversion_reaches_deep_descendants() -> None:
     source = parse_xml(_nested_xml("<leaf>bottom</leaf>"))
     stylesheet = parse_xml(

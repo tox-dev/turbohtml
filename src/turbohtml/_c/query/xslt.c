@@ -1115,6 +1115,7 @@ typedef struct engine {
     th_node *src_root;
     Py_ssize_t source_length;
     Py_ssize_t held_key_chars;
+    Py_ssize_t copied_namespace_chars;
     xp_id_cache src_ids; /* id() over the source, which a run leaves alone: indexed once per run, not walked per node */
     xp_lang_memo *src_langs; /* lang()'s answers over the source, kept across the run's evaluations */
     xp_caches *src_order;
@@ -3147,10 +3148,19 @@ static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, 
     if (output_ns_in_scope(eng, out_parent, name, name_len, decl->value, decl->value_len)) {
         return 0;
     }
+    /* the serializer's ratio for inherited declarations: copies in the wild stay inside it, a crafted source cannot
+       multiply its own size past it */
+    if ((int64_t)name_len + decl->value_len >
+        (int64_t)10 * 1024 * 1024 + (int64_t)TH_XML_NS_PER_CHAR * eng->source_length - eng->copied_namespace_chars) {
+        PyErr_SetString(PyExc_ValueError, "xslt: copied namespace declarations exceed the allowance");
+        eng->py_error = 1;
+        return -1;
+    }
     int rc = th_node_attr_set(eng->out_tree, copy, name, name_len, decl->value, decl->value_len, 1);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
+    eng->copied_namespace_chars += name_len + decl->value_len;
     return 0;
 }
 
@@ -3194,8 +3204,8 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
             }
             cache->copied_decls[cache->copied_count++] = decl;
         }
-        if (copy_namespace_node(eng, out_parent, copy, decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                              /* GCOVR_EXCL_LINE */
+        if (copy_namespace_node(eng, out_parent, copy, decl) < 0) {
+            return -1;
         }
     }
     return 0;
@@ -3220,9 +3230,9 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
         if (cache != NULL && cache->copied_parent == src->parent) {
             for (size_t index = 0; index < cache->copied_count; index++) {
                 const th_node_attr *decl = cache->copied_decls[index];
-                if (copy_namespace_node(eng, out_parent, copy, decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    rc = -1;                                                /* GCOVR_EXCL_LINE */
-                    break;                                                  /* GCOVR_EXCL_LINE */
+                if (copy_namespace_node(eng, out_parent, copy, decl) < 0) {
+                    rc = -1;
+                    break;
                 }
             }
             match_set_free(&seen);
@@ -3234,17 +3244,17 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
         }
         while (node != NULL) {
             rc = copy_declared(eng, out_parent, copy, src, node, verbatim, &seen, cache);
-            if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                break;    /* GCOVR_EXCL_LINE */
+            if (rc < 0) {
+                break;
             }
             if (scope_nearest(eng, node->parent, &node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 rc = -1;                                       /* GCOVR_EXCL_LINE */
                 break;                                         /* GCOVR_EXCL_LINE */
             }
         }
-        if (rc < 0) {              /* GCOVR_EXCL_BR_LINE: alloc */
-            match_set_free(&seen); /* GCOVR_EXCL_LINE */
-            return -1;             /* GCOVR_EXCL_LINE */
+        if (rc < 0) {
+            match_set_free(&seen);
+            return -1;
         }
         if (cache != NULL) {
             cache->copied_parent = src->parent;
@@ -3287,8 +3297,8 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     }
     th_node_append_child(out_parent, copy);
     if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
-        if (copy_namespaces(eng, out_parent, copy, item.node, 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                  /* GCOVR_EXCL_LINE */
+        if (copy_namespaces(eng, out_parent, copy, item.node, 1) < 0) {
+            return -1;
         }
     }
     if (eng->default_bound && item.node->type == TH_NODE_ELEMENT && xmlns_decl(eng->out_tree, copy) == NULL) {
@@ -3345,9 +3355,9 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
     }
     if (value.kind == XP_NODESET) {
         for (Py_ssize_t index = 0; index < value.nodes.len; index++) {
-            if (copy_of_node(eng, out_parent, value.nodes.items[index]) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                xp_result_free(&value);                                        /* GCOVR_EXCL_LINE */
-                return -1;                                                     /* GCOVR_EXCL_LINE */
+            if (copy_of_node(eng, out_parent, value.nodes.items[index]) < 0) {
+                xp_result_free(&value);
+                return -1;
             }
         }
         xp_result_free(&value);
@@ -4098,8 +4108,8 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         element->ns = node->ns;
         th_node_append_child(out_parent, element);
         if (number_has_namespaces(eng)) {
-            if (copy_namespaces(eng, out_parent, element, node, 0) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                return -1;                                                /* GCOVR_EXCL_LINE */
+            if (copy_namespaces(eng, out_parent, element, node, 0) < 0) {
+                return -1;
             }
         }
         int bound = eng->default_bound;
@@ -8860,6 +8870,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->src_tree = src_tree;
     eng->source_length = th_tree_input_length(src_tree);
     eng->held_key_chars = 0;
+    eng->copied_namespace_chars = 0;
     eng->src_root = th_tree_document(src_tree);
     eng->src_ids = (xp_id_cache){0};
     eng->src_langs = NULL;
