@@ -1151,7 +1151,7 @@ typedef struct {
     th_xml_ns_spend xml_ns;
     Py_ssize_t clone_credit; /* sbuf clone_credit of the next chunk: what the earlier chunks funded and kept */
     Py_ssize_t clone_copied;
-    struct th_clone_seen *clone_seen; /* the value sets the earlier chunks wrote a clone of */
+    struct th_clone_seen *clone_seen;         /* the value sets the earlier chunks wrote a clone of */
     struct th_text_only_seen *text_only_seen; /* the elements the earlier chunks' comment checks walked */
     th_xml_unwrap unwrap;
     th_pretty_runs pretty_runs;
