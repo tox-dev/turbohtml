@@ -152,11 +152,14 @@ static css_char *css_minify_view(const css_char *view, Py_ssize_t length, int in
             *out_len = 1;         /* GCOVR_EXCL_LINE: a NULL result with a length reports the failure */
             return NULL;          /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        if (name_passes > 0 || pass == 4) { /* GCOVR_EXCL_BR_LINE: a fifth EOF repair cannot arise from one token */
+        /* An EOF repair may follow the name pass, as in a stylesheet ending in `u\rl(`. GCOVR_EXCL_START: a bound only,
+           spelled names need no second pass and one token no fifth EOF repair */
+        if ((name_passes > 0 && !eof_changed) || pass == 4) {
             cbuf_free(&spelled);
             css_free(owned_view);
             return css_copy_view(original, original_len, out_len);
         }
+        /* GCOVR_EXCL_STOP */
         name_passes += !eof_changed;
         css_free(owned_view);
         owned_view = spelled.data;

@@ -3552,9 +3552,17 @@ def test_minify_css_escaped_url_name(name: str) -> None:
     assert minify_css(f"a{{b:{name}(foo)}}") == "a{b:url(foo)}"
 
 
-def test_minify_css_returns_source_after_two_respelling_passes() -> None:
-    source = r"a{b:u\rl("
-    assert minify_css(source) == source
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(r"a{b:u\rl(", "a{b:url()}", id="empty"),
+        pytest.param(r"a{b:\75rl(x", "a{b:url(x)}", id="hex-escape"),
+        pytest.param(r"a{b:u\rl(x/*", "a{b:url(x/*)}", id="comment-opener"),
+        pytest.param(r"p { b : c ; d : u\rl( e.png", "p{b:c;d:url(e.png)}", id="after-declaration"),
+    ],
+)
+def test_minify_css_closes_escaped_url_at_eof(source: str, expected: str) -> None:
+    assert minify_css(source) == expected
 
 
 # A rewrite that a calc() or color fold enables applies in the same call: the color fold reads the folded arguments,
