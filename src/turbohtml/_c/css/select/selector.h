@@ -160,9 +160,9 @@ typedef struct {
 
 /* One memoized bit: key names the question (a :has() argument, or the compound a general
    sibling combinator looks for) and node is the element it was answered for, or for a class
-   or attribute test on a long value, the value buffer. seq, the element's seq or
-   th_node_values_seq for a value, picks the home slot and lets the table rehash without
-   reading node. key == NULL marks an empty slot. */
+   or attribute test on a long value, the value buffer. seq, the element's seq or for a value
+   th_node_values_seq mixed with the buffer address, picks the home slot and lets the table
+   rehash without reading node. key == NULL marks an empty slot. */
 typedef struct {
     const void *key;
     const void *node;
@@ -271,6 +271,7 @@ typedef struct {
     const char *err_reason; /* a human-readable reason for the failure */
     Py_ssize_t compounds;   /* every compound parsed, nested lists included: no chain is longer than this */
     int scoped;             /* a :scope was parsed, nested lists included */
+    int max_depth;
 } sel_parser;
 
 /* The deepest functional-pseudo nesting (:is()/:where()/:has()/:not(), and the 'of S'
@@ -442,6 +443,7 @@ static inline void sel_deep_leave(sel_deep_query *deep) {
         sel_deep_memo_free(&deep->memo);
     }
 }
+int sel_text_state(const Py_UCS4 *text, Py_ssize_t len);
 void sel_free_alts(sel_complex *alts, int count);
 int sel_parse_alts(sel_parser *parser, sel_complex **out_alts, int *out_count, int nested, int relative, int forgiving);
 
