@@ -89,7 +89,8 @@ enum th_node_type {
    compare, never a strcmp. */
 typedef struct {
     uint32_t name_atom;
-    Py_UCS4 *value; /* code points, value_len of them; NULL when valueless */
+    uint8_t value_capacity_shift; /* zero unless a setter allocated a private buffer */
+    Py_UCS4 *value;               /* code points, value_len of them; NULL when valueless */
     Py_ssize_t value_len;
 } th_node_attr;
 
@@ -117,13 +118,13 @@ struct th_node {
        sequences that depend only on the input, not on where the allocator placed the
        tree. */
     uint32_t seq;
-    uint8_t css_name_safety;
+    uint8_t css_name_safety : 2;
     /* MathML annotation-xml only: set by insert_foreign from the start tag's encoding attribute. Valid only during
        tree construction: clones and DOM attribute edits do not update it. */
-    uint8_t html_integration;
+    uint8_t html_integration : 1;
     /* set once an enabled selectedcontent is reachable below this node, never cleared: the adoption agency only
        lists a moved subtree's targets with a select cache when that subtree sets it (th_node_mark_ancestors) */
-    uint8_t reaches_selectedcontent;
+    uint8_t reaches_selectedcontent : 1;
     /* Tree builder state: set while the element is an entry of the list of active formatting elements. The list
        outlives the stack of open elements, so membership is read here instead of searched. Only the tree builder
        and the streaming rewriter write it. */
@@ -150,22 +151,26 @@ struct th_node {
     /* On the sanitizer's private copy, an escaped wrapper whose contents need no further policy checks. */
     uint8_t deferred_escape : 1;
     /* An attribute value buffer of this element is also the value of another element: a clone takes its source's
-       slots, values included, rather than copy them. A value is never written in place, and a deep copy into another
+       slots, values included, rather than copy them. Shared values are never overwritten, and a deep copy into another
        tree looks these up in its th_copy_memo instead of copying each one again. */
-    uint8_t attr_values_shared;
+    uint8_t attr_values_shared : 1;
     /* Tree builder state: set once the element leaves the stack of open elements, which the streaming rewriter reads
        to follow a th_shadow. */
-    uint8_t left_stack;
+    uint8_t left_stack : 1;
+    uint8_t shadow_copied : 1; /* During shadow compaction prev_sibling points at the copy. */
     /* Character data: log2 of a capacity the buffer at text has, zero when none is known. insert_text, th_node_set_data
        and normalize write within it in place, so a node that shares its buffer with another, or whose text no longer
        starts at its buffer, must keep it zero. */
     uint8_t text_capacity_shift;
     /* Element: how the XML writers can spell its name (TH_XML_NAME_*, serialize/internal.h), worked out by the first
        canonicalization that needs it. A rename resets it. */
-    uint8_t xml_name_class;
-    /* Valid while attr_values_shared: the seq of the element whose values the sharing started from, the same for
-       every element sharing them, so the selector memo hashes a shared value alike from each (th_node_values_seq). */
+    uint8_t xml_name_class : 2;
+    uint8_t path_types_valid : 1;
+    uint8_t path_children_valid : 1;
+    /* The origin seq for shared attribute values or an attribute-less parser clone, so checks can identify copies of
+       one authored element. th_node_values_seq reads it only for shared attribute values. */
     uint32_t values_seq;
+    uint32_t child_count;
     th_node *parent;
     th_node *first_child;
     th_node *last_child;
@@ -341,6 +346,9 @@ int th_tree_is_xml(const th_tree *tree);
 /* Whether an XML tree ever held an xmlns declaration. Without one every element is in no namespace, so a name test
    needs no namespace resolution. */
 int th_tree_has_xml_ns(const th_tree *tree);
+/* Whether the HTML parser leaves SVG or MathML content at a start tag for element, whose reparsed tag atom is atom: a
+   breakout tag name, or a font with color, face or size. */
+int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom);
 /* Whether the tree builder reads this attribute of an element in ns while building, so changing it can change the
    tree. Every other attribute only reaches the DOM. */
 int th_builder_reads_attr(uint8_t ns, uint16_t tag, const char *name, Py_ssize_t len);
@@ -422,8 +430,9 @@ th_node *th_tree_build_shell(th_tree *tree, const Py_UCS4 *lang, Py_ssize_t lang
 int th_node_attr_set(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
                      Py_ssize_t value_len, int has_value);
 /* th_node_attr_set for a value that is already the value of another element's attribute in this tree's arena: the
-   slot borrows that buffer instead of holding a copy, as the reconstructions of one start tag do (node_clone). A value
-   is never written in place and the arena keeps it until the tree is freed, so the holders need no bookkeeping. */
+   slot borrows that buffer instead of holding a copy, as the reconstructions of one start tag do (node_clone). A shared
+   value is never written in place and the arena keeps it until the tree is freed, so the holders need no bookkeeping.
+ */
 int th_node_attr_set_shared(th_tree *tree, th_node *node, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
                             Py_ssize_t value_len);
 /* The caller has already established that this attribute name is absent. The slot takes owned, a buffer of this tree's
@@ -507,6 +516,7 @@ int th_tree_has_live_ranges(const th_tree *tree);
 struct th_live_range **th_tree_live_ranges_ptr(th_tree *tree);
 void th_node_insert_before_live(th_tree *tree, th_node *parent, th_node *child, th_node *ref);
 void th_live_replace_data(th_tree *tree, th_node *node, Py_ssize_t offset, Py_ssize_t count, Py_ssize_t data_len);
+int th_removal_holds_pointer(const th_node *root, th_node *removed, const th_node *node);
 void th_live_removed(th_tree *tree, th_node *child);
 void th_live_inserted(th_tree *tree, th_node *child);
 void th_live_split(th_tree *tree, th_node *node, Py_ssize_t offset, th_node *tail);
@@ -570,6 +580,7 @@ th_node *th_node_next_including_shadow(th_tree *tree, th_node *node, th_node *ro
 th_node *th_tree_adopt_copy_sharing(th_tree *dest, th_tree *src, th_node *src_node, th_copy_memo *memo);
 /* How many nodes the tree's arena has ever held, linked or not: an upper bound on what adopting all of it copies. */
 uint32_t th_tree_node_count(const th_tree *tree);
+Py_ssize_t th_tree_input_length(const th_tree *tree);
 /* Whether node_seq has wrapped, after which two nodes of the tree may share a seq. */
 int th_tree_seq_wrapped(const th_tree *tree);
 th_node *th_tree_copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node);
@@ -594,6 +605,7 @@ int th_node_equals(th_tree *left_tree, th_node *left, th_tree *right_tree, th_no
 /* DOM normalize over a subtree: merge each run of adjacent Text children into one node and drop empty Text nodes.
    Returns 0, or -1 on allocation failure. */
 int th_node_normalize(th_tree *tree, th_node *root);
+int th_node_merge_next_text(th_tree *tree, th_node *first);
 
 /* Parse an HTML fragment as if set as the innerHTML of the given context element
    (e.g. "td", or "svg path"). The returned tree serializes the context root's
@@ -674,9 +686,10 @@ int th_shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs, Py_
    its decoded text. Returns 0, or -1 on allocation failure. */
 int th_shadow_step(th_shadow *shadow, th_token *token);
 
-/* Whether the token th_shadow_step read last built a node. A start tag the tree builder ignores builds none, while a
-   void element it inserts and closes at once builds one that is no longer open. */
-int th_shadow_built(const th_shadow *shadow);
+/* Whether the token th_shadow_step read last left the tree builder as it was: it built no node, and an end tag also
+   left the stack, the active formatting list, the form pointer and the insertion mode alone. An end tag can clear a
+   formatting entry or the form pointer without closing an element. */
+int th_shadow_ignored(const th_shadow *shadow);
 
 /* Whether the token th_shadow_step read last detached the body, which a frameset does when it replaces one. */
 int th_shadow_discarded(const th_shadow *shadow);
@@ -740,10 +753,10 @@ th_node *th_tree_document(th_tree *tree);
    cached compiled selector whose attribute atoms were resolved against the tree. */
 uint32_t th_tree_attr_generation(const th_tree *tree);
 uint64_t th_tree_attr_version(const th_tree *tree);
-/* Moves on every write or delete of an id attribute and on every edit that can add, drop or reorder the tree's
-   elements, so a cache of the tree's elements by id holds while it stands. */
+/* Moves on every write or delete of an id attribute and on edits that can add, drop or reorder
+   elements with ids, so a cache of the tree's elements by id holds while it stands. */
 uint64_t th_tree_id_version(const th_tree *tree);
-/* Bump th_tree_id_version for an edit to the tree's elements. Every structural mutator calls it through
+/* Bump th_tree_id_version for an edit to the tree's elements. Structural mutators call it through
    handle_drop_index, and nothing else does, so the id version runs ahead of th_tree_attr_version by at most the
    handle's mutation_version. It shares the id counter because th_tree has no room for another one within pymalloc's
    512-byte small-object limit, and leaves the attribute version alone so the caches keyed on it, such as lang()'s,
@@ -753,6 +766,10 @@ void th_tree_note_element_edit(th_tree *tree);
    edit that changes slot assignment (see th_tree.slot_cache_valid). */
 int th_tree_slot_cache_valid(const th_tree *tree);
 void th_tree_set_slot_cache(th_tree *tree, int valid);
+/* Whether the handle's radio group index still matches the attributes it read: set by th_tree_set_radio_index_valid,
+   cleared by an attribute edit that can change a radio's group, owner or checked state. */
+int th_tree_radio_index_valid(const th_tree *tree);
+void th_tree_set_radio_index_valid(th_tree *tree);
 
 /* How many times a node has left its parent, in any tree of the process. Every other link only gives a parentless
    node a parent, which keeps each node's ancestors its ancestors, so while the count stands a node's root at some
@@ -1168,6 +1185,8 @@ typedef struct {
     Py_ssize_t body_attrs;
     int mode;
     Py_ssize_t frameset_span; /* the first span whose content cleared frameset-ok, -1 for none */
+    Py_ssize_t option_span;
+    int earlier_target;
     int has_frameset;
     int failed;
 } th_noscript_track;

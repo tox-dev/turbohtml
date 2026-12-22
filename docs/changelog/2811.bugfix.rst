@@ -1,0 +1,1 @@
+RELAX NG limits repeated normalization of non-ASCII ``xml:base`` URIs in proportion to schema size.

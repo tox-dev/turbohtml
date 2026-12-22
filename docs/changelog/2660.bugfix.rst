@@ -1,0 +1,1 @@
+CSS minification keeps invalid ``@import`` URLs containing control characters from turning into active imports.
