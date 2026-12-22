@@ -255,6 +255,10 @@ typedef struct {
     Py_ssize_t *valued; /* node seq of a property element -> 1-based index into values, once itemref is in play */
     PyObject *values;   /* list of those values: each a str, or None for a property microdata_text leaves out */
     Py_ssize_t value_repeats_left;
+    th_node_map local_first;
+    th_node_map local_past;
+    node_stack local_claims;
+    Py_ssize_t local_walk_left;
 } micro_ctx;
 
 static PyObject *build_item(micro_ctx *ctx, th_node *element);
@@ -737,9 +741,14 @@ static int sort_properties(const micro_prop_index *index, node_stack *results) {
 }
 
 /* Without itemref, preorder visits each property once in tree order, so no visited set or sort is needed. */
-static int crawl_local_properties(th_node *root, node_stack *results) {
+static int crawl_local_properties(micro_ctx *ctx, th_node *root, node_stack *results) {
     th_node *current = root->first_child;
     while (current != NULL) {
+        TH_WORK_STEP();
+        if (--ctx->local_walk_left < 0) { /* GCOVR_EXCL_BR_LINE: each root is crawled once */
+            PyErr_SetString(PyExc_RecursionError, "microdata() property walk exceeds allowance"); /* GCOVR_EXCL_LINE */
+            return -1;                                                                            /* GCOVR_EXCL_LINE */
+        }
         if (current->type == TH_NODE_ELEMENT) {
             const th_node_attr *const itemprop = find_node_attr(current, TH_ATTR_ITEMPROP);
             if (itemprop != NULL && itemprop->value != NULL) {
@@ -756,6 +765,28 @@ static int crawl_local_properties(th_node *root, node_stack *results) {
             current = current->parent;
         }
         current = current == root ? NULL : current->next_sibling;
+    }
+    return 0;
+}
+
+static int cached_local_properties(micro_ctx *ctx, th_node *root, node_stack *results) {
+    Py_ssize_t first = th_node_map_find(&ctx->local_first, root);
+    if (first == 0) {
+        first = ctx->local_claims.len + 1;
+        /* GCOVR_EXCL_BR_START: cache insertion fails only on allocation */
+        if (crawl_local_properties(ctx, root, &ctx->local_claims) < 0 ||
+            th_node_map_insert(&ctx->local_first, root, first) < 0 ||
+            th_node_map_insert(&ctx->local_past, root, ctx->local_claims.len + 1) <
+                0) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+    }
+    Py_ssize_t past = th_node_map_find(&ctx->local_past, root);
+    for (Py_ssize_t at = first - 1; at < past - 1; at++) {
+        if (node_stack_push(results, ctx->local_claims.items[at]) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                                   /* GCOVR_EXCL_LINE */
+        }
     }
     return 0;
 }
@@ -1007,8 +1038,8 @@ static int crawl_item_properties(micro_ctx *ctx, th_node *root, const th_node_at
         ctx->walk_budget = -1;
         results->len = 0;
     }
-    if (crawl_local_properties(root, results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-        return -1;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (cached_local_properties(ctx, root, results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* a value buffer is allocated once with its length and not rewritten during the call, so its address alone
        names the value */
@@ -1089,8 +1120,8 @@ static int collect_properties(micro_ctx *ctx, th_node *element, PyObject *proper
     int status = -1;
     const Py_ssize_t itemref = th_node_attr_find(ctx->tree, element, "itemref", 7);
     if (itemref < 0 || element->attrs[itemref].value == NULL) {
-        if (crawl_local_properties(element, &results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-            goto done;                                       /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (cached_local_properties(ctx, element, &results) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            goto done;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     } else {
         const int crawled = crawl_item_properties(ctx, element, &element->attrs[itemref], &results);
@@ -1351,7 +1382,11 @@ static PyObject *gather_microdata(PyObject *self, PyObject *base) {
                      0,
                      NULL,
                      NULL,
-                     STRUCTURED_DATA_MAX_VALUE_REPEATS};
+                     STRUCTURED_DATA_MAX_VALUE_REPEATS,
+                     {NULL, 0, 0},
+                     {NULL, 0, 0},
+                     {NULL, 0, 0},
+                     STRUCTURED_DATA_WALK_BUDGET_PER_NODE * (Py_ssize_t)th_tree_node_count(tree)};
     int failed = 0;
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
@@ -1378,6 +1413,9 @@ static PyObject *gather_microdata(PyObject *self, PyObject *base) {
     PyMem_Free(ctx.props.first.entries);
     PyMem_Free(ctx.props.past.entries);
     PyMem_Free(ctx.named_runs);
+    PyMem_Free(ctx.local_first.entries);
+    PyMem_Free(ctx.local_past.entries);
+    PyMem_Free(ctx.local_claims.items);
     PyMem_Free(ctx.valued);
     Py_XDECREF(ctx.values);
     PyMem_Free(ctx.active_items.items);
