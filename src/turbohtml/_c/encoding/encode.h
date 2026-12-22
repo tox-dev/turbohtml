@@ -218,10 +218,8 @@ static PyObject *encode_stateless(PyObject *tables, const th_encoding_entry *ent
     return encoded;
 }
 
-/* ISO-2022-JP switches between ASCII, Roman (U+00A5 and U+203E) and JIS X 0208, each switch an escape that the decoder
-   reads before the character after it, so an escape never stands alone. U+000E, U+000F and U+001B are refused: the
-   decoder reads them as the shift codes and escapes the text was not meant to carry. Only a declaring document reaches
-   here, and its markup ends with a closing tag, so no switch is left open at the end. */
+/* U+000E, U+000F and U+001B are shift codes and escapes in ISO-2022-JP. Minification can omit the final end tag,
+   so the encoder must switch back to ASCII even when the last character is Roman or JIS X 0208. */
 static PyObject *encode_iso2022_jp(PyObject *tables, const th_encoding_entry *entry, PyObject *text,
                                    const char *encoding, const char *label) {
     const uint32_t *jis = reverse_table(tables, entry, 0);
@@ -266,6 +264,9 @@ static PyObject *encode_iso2022_jp(PyObject *tables, const th_encoding_entry *en
             buffer[used++] = (unsigned char)(packed >> 8);
             buffer[used++] = (unsigned char)packed;
         }
+    }
+    if (mode != ASCII_MODE) {
+        used += iso_escape(buffer + used, '(', 'B');
     }
     PyObject *encoded = PyBytes_FromStringAndSize((const char *)buffer, used);
     PyMem_Free(buffer);
