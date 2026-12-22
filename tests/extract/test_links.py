@@ -200,6 +200,11 @@ def test_external_only_attributes_backslash_authority_to_the_real_host() -> None
     assert extract_links(html, "http://good.example/", external_only=True) == {"http://evil.example/@good.example/"}
 
 
+def test_external_only_keeps_space_after_scheme_in_the_path() -> None:
+    html = '<a href="http: //other.example/%2e/login">a</a><a href="//other.example/news">b</a>'
+    assert extract_links(html, "http://news.example/story", external_only=True) == {"http://other.example/news"}
+
+
 def test_external_only_follows_a_same_scheme_base_href_ending_in_colon() -> None:
     # an empty port makes the base name other.test, so a browser sends the page's relative links there
     html: Final[str] = '<base href="https://other.test:"><a href="/login">x</a><a href="reset">y</a>'
@@ -1452,6 +1457,7 @@ def test_resolve_links_special_urls_match_whatwg(href: str, expected: str) -> No
         pytest.param("../a b", "https://example.com/a%20b", id="parent-relative-path"),
         pytest.param("//h/a b", "https://h/a%20b", id="scheme-relative"),
         pytest.param("https:h/a b", "https://example.com/dir/h/a%20b", id="same-scheme-without-slashes"),
+        pytest.param("https: //h/%2e/x", "https://example.com/dir/%20//h/x", id="space-before-slashes"),
         pytest.param("a/ü", "https://example.com/dir/a/%C3%BC", id="relative-non-ascii"),
         pytest.param("#a b", "https://example.com/dir/#a%20b", id="fragment-only"),
         pytest.param("?q x", "https://example.com/dir/?q%20x", id="query-only"),
