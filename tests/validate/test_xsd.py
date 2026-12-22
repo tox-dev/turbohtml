@@ -6185,6 +6185,16 @@ def _identity_constraint(constraint: str) -> str:
             "complex type reference chain exceeds 100 hops",
             id="deep-type-extension-chain",
         ),
+        pytest.param(
+            _reference_ladder("group", 10).replace('<xs:element name="x" minOccurs="0"/>', "<xs:any/>" * 20),
+            _EXPANSION,
+            id="group-wildcard-expansion",
+        ),
+        pytest.param(
+            _reference_ladder("attributeGroup", 10).replace('<xs:attribute name="x"/>', "<xs:anyAttribute/>" * 20),
+            _EXPANSION,
+            id="attribute-group-wildcard-expansion",
+        ),
         pytest.param(_reference_ladder("group", 12), _EXPANSION, id="group-ladder"),
         pytest.param(_reference_ladder("attributeGroup", 12), _EXPANSION, id="attribute-group-ladder"),
         pytest.param(_reference_ladder("group", 8, refs=30), _EXPANSION, id="group-ladder-referred-to-many-times"),
@@ -6369,6 +6379,22 @@ _ANNOTATED_GROUP: Final[str] = (
             "<r><a/></r>",
             True,
             id="sequence-wildcard-not-descended",
+        ),
+        pytest.param(
+            _reference_ladder("group", 8).replace(
+                '<xs:element name="x" minOccurs="0"/>', '<xs:any processContents="skip"/>'
+            ),
+            f"<r>{'<x/>' * 256}</r>",
+            True,
+            id="wildcard-group-within-limit",
+        ),
+        pytest.param(
+            _reference_ladder("attributeGroup", 8).replace(
+                '<xs:attribute name="x"/>', '<xs:anyAttribute processContents="skip"/>'
+            ),
+            '<r y="1"/>',
+            True,
+            id="wildcard-attribute-group-within-limit",
         ),
         pytest.param(_reference_ladder("group", 8), "<r><x/><x/><x/></r>", True, id="group-ladder-within-limit"),
         pytest.param(_reference_ladder("group", 8), "<r><y/></r>", False, id="group-ladder-within-limit-wrong-leaf"),
