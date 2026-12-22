@@ -169,3 +169,60 @@ def test_xml_insert_adjacent_html_parses_as_xml() -> None:
     parent = child.parent
     assert isinstance(parent, Element)
     assert [node.html for node in parent.children] == ["<c></c>", "<K></K>"]
+
+
+def test_fragment_resolves_prefixes_on_context_and_attributes() -> None:
+    child = _xml_root('<r xmlns:p="urn:p" xmlns:é="urn:e"><p:c/></r>').children[0]
+    assert isinstance(child, Element)
+    child.set_inner_html('<x é:a="v">: 3:4</x>')
+    assert child.html == '<p:c><x é:a="v">: 3:4</x></p:c>'
+
+
+def test_fragment_skips_unused_namespace_declarations(work_steps: WorkSteps) -> None:
+    def insert(size: int) -> Callable[[], object]:
+        attrs = "".join(f' xmlns:n{i}="u"' for i in range(size))
+        links = _xml_root(f"<svg{attrs}>{'<a/>' * size}</svg>").select("a")
+        return lambda: [link.insert_adjacent_html("afterbegin", "<title>x</title>") for link in links]
+
+    work_steps.assert_linear(insert, (100, 400))
+
+
+@pytest.mark.parametrize(
+    ("xml", "markup", "expected"),
+    [
+        pytest.param(
+            '<r a="0" attr5="1" xmlnsq="2" xmlnsqq="3" xmlns:p="urn:outer" xmlns:z="urn:z">'
+            '<s xmlns:p="urn:inner"><c/></s></r>',
+            "<p:x>q: w: v: u: t:</p:x>",
+            "<c><p:x>q: w: v: u: t:</p:x></c>",
+            id="scanned-ancestor",
+        ),
+        pytest.param(
+            '<r xmlns:q="urn:q" xmlns:p="urn:outer" a="1" b="2" c="3"><s xmlns:p="urn:inner"><c/></s></r>',
+            "<p:x/><q:y/>",
+            "<c><p:x></p:x><q:y></q:y></c>",
+            id="looked-up-ancestor",
+        ),
+        pytest.param(
+            '<r xmlns:q="urn:q"><s xmlns="urn:default" xmlns:p="urn:p"><c/></s></r>',
+            "<p:x/><y/>",
+            "<c><p:x></p:x><y></y></c>",
+            id="resolved-before-root",
+        ),
+    ],
+)
+def test_fragment_resolves_prefixes_declared_on_ancestors(xml: str, markup: str, expected: str) -> None:
+    context = _xml_root(xml).select_one("c")
+    assert context is not None
+    context.set_inner_html(markup)
+    assert context.html == expected
+
+
+def test_fragment_prefix_lookup_scales_with_depth_and_markup(work_steps: WorkSteps) -> None:
+    def insert(size: int) -> Callable[[], object]:
+        leaf = _xml_root(f"<r>{'<e>' * size}<t/>{'</e>' * size}</r>").select_one("t")
+        assert leaf is not None
+        markup = " ".join(f"w{index}:" for index in range(size))
+        return lambda: leaf.set_inner_html(markup)
+
+    work_steps.assert_linear(insert, (100, 400))

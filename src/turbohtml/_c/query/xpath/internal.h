@@ -85,12 +85,12 @@ typedef struct {
 struct xp_program {
     size_t references;
     int has_python_calls;
-    int has_variables;
+    int has_extensions;
     xn *nodes;
     int32_t count;
     int32_t cap;
     int32_t root;        /* index of the root expression */
-    xp_namespaces bound; /* the prefix bindings xp_bind_namespaces kept, owned by the program */
+    xp_namespaces bound; /* copied prefixes and borrowed URIs kept by xp_bind_namespaces */
 };
 
 /* Append a blank node, returning its index or -1 on OOM. */
@@ -213,7 +213,6 @@ typedef struct {
 
 /* What one evaluation caches (eval.c): compiled regexes and the sibling positions the document-order sort numbered.
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
-typedef struct xp_caches xp_caches;
 
 /* Drop the sibling positions once Python runs, since Python can move nodes. */
 void xp_order_forget(xp_caches *caches);
@@ -368,6 +367,7 @@ static inline int eval_condition(const xp_program *prog, int32_t idx, xp_ctx *ct
 }
 /* eval_guarded for a function argument or a path base, charged XP_HELD_DEPTH for the frame beneath it. */
 int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists);
+int xp_builtin(const xn *fn);
 int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out);
 int xp_pattern_is_static(const xp_program *prog);
 int xp_pattern_reads_call(const xp_program *prog);
