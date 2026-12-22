@@ -2485,6 +2485,13 @@ def test_minify_css_live_rule_search_scales_linearly(work_steps: WorkSteps) -> N
         pytest.param("a{--d:)}", "a{--d:)}", id="custom-property-keep-stray-close-paren"),
         pytest.param("a{b:c([x)y])}", "a{b:c([x)y])}", id="paren-inside-bracket-in-function"),
         pytest.param("a{b:[]\x00;c:d}", "a{b:[]\x00;c:d}", id="null-after-closed-bracket"),
+        pytest.param(
+            r'a{b:<!--u\rl(x/*);c:"*/);d:e;f:"}', 'a{b:<!-- url(x/*);c:"*/);d:e;f:"}', id="cdo-before-escaped-url"
+        ),
+        pytest.param(
+            r'a{b:<!--\75rl(x/*);c:"*/);d:e;f:"}', 'a{b:<!-- url(x/*);c:"*/);d:e;f:"}', id="cdo-before-hex-url"
+        ),
+        pytest.param("a{b:<!--url(x/*);c:d}", "a{b:<!-- url(x/*);c:d}", id="cdo-before-url"),
         pytest.param("a{b:\x00 url(x)}", "a{b:\x00 url(x)}", id="null-separated-url"),
         pytest.param("@media\x00,all{a{b:c}}", "@media\x00 ,all{a{b:c}}", id="null-in-at-keyword"),
         pytest.param("a{--d:]", "a{--d:]}", id="custom-property-keep-stray-close-bracket"),
@@ -3184,9 +3191,9 @@ _STRAY_BRACKET: Final[list[pytest.ParameterSet]] = [
     pytest.param("x;@a b;c(", "x@a b c(", "@a b", id="ident-after-at-statement-then-open-paren"),
     pytest.param("a{b:calc(calc(1", "a{b:1}", "a{b:1}", id="nested-calc-open-at-eof"),
     pytest.param("a{b:calc((1", "a{b:1}", "a{b:1}", id="nested-paren-calc-open-at-eof"),
-    pytest.param("a{b:(<!--\\2d", "a{b:(<!--\\2d )}", "a{b:(<!--\\2d )}", id="hex-escape-before-closer"),
-    pytest.param("a{b:[<!--\\2d", "a{b:[<!--\\2d ]}", "a{b:[<!--\\2d ]}", id="hex-escape-before-bracket-closer"),
-    pytest.param("a:(<!--\\2d", "a:(<!--\\2d", "a:(<!--\\2d )", id="declaration-hex-escape-before-closer"),
+    pytest.param("a{b:(<!--\\2d", "a{b:(<!-- \\-)}", "a{b:(<!-- \\-)}", id="hex-escape-before-closer"),
+    pytest.param("a{b:[<!--\\2d", "a{b:[<!-- \\-]}", "a{b:[<!-- \\-]}", id="hex-escape-before-bracket-closer"),
+    pytest.param("a:(<!--\\2d", "a:(<!--\\-", "a:(<!-- \\-)", id="declaration-hex-escape-before-closer"),
     pytest.param("@1\\2d}x", "@1\\- x", "", id="hex-escape-dimension-before-brace"),
     pytest.param("@charse\\74}x", "@charse\\74  }x;", "@charse\\74", id="escaped-charset-before-brace"),
     pytest.param("@1\\2d }x", "@1\\- x", "", id="hex-escape-dimension-then-space-before-brace"),
@@ -3262,8 +3269,8 @@ _TOP_LEVEL_STATEMENT: Final[list[pytest.ParameterSet]] = [
     pytest.param("<!---->@import 'm';z", "@import'm';z", id="cdo-and-cdc-as-one-name"),
     pytest.param("<!-- -->q{color:red}", "q{color:red}", id="cdo-and-cdc-before-rule"),
     pytest.param("<!-->", ">", id="cdo-then-greater-than"),
-    pytest.param("<!----z", "<!----z", id="cdo-before-dashed-name"),
-    pytest.param("<!----;", "<!----", id="cdo-before-dashes"),
+    pytest.param("<!----z", "--z", id="cdo-before-dashed-name"),
+    pytest.param("<!----;", "--", id="cdo-before-dashes"),
     pytest.param("<!z;-->", "<!z -->", id="bang-before-name"),
     pytest.param("<a;-->", "<a -->", id="less-than-before-name"),
     pytest.param("--;-->", "-- -->", id="dashes-before-delimiter"),
@@ -3289,10 +3296,10 @@ _TOP_LEVEL_STATEMENT: Final[list[pytest.ParameterSet]] = [
         id="nested-cdc-between-same-media",
     ),
     pytest.param("<!-\\--->@import 'm';", "<!-\\--->@import 'm'", id="name-spelling-cdo-and-cdc"),
-    pytest.param("<!--\\--z;@import 'm'", "<!--\\--z@import'm'", id="escaped-dashes-after-cdo"),
+    pytest.param("<!--\\--z;@import 'm'", "--z@import'm'", id="escaped-dashes-after-cdo"),
     pytest.param("<!\\--z", "<!\\--z", id="escaped-dash-after-bang"),
-    pytest.param("<!--\\31 z", "<!--\\31 z", id="hex-escape-after-cdo"),
-    pytest.param("a<!--\\--z", "a<!--\\--z", id="escaped-dashes-after-name"),
+    pytest.param("<!--\\31 z", "\\31z", id="hex-escape-after-cdo"),
+    pytest.param("a<!--\\--z", "a<!----z", id="escaped-dashes-after-name"),
     pytest.param("<!\\-", "<!\\-", id="single-escaped-dash"),
     pytest.param("<!\\2d z", "<!-z", id="escaped-dash-before-name"),
     pytest.param("!\\--z", "!--z", id="escaped-dashes-after-bang"),
@@ -3305,7 +3312,7 @@ _TOP_LEVEL_STATEMENT: Final[list[pytest.ParameterSet]] = [
     pytest.param("-- z", "-- z", id="dashes-before-name"),
     pytest.param("<", "<", id="less-than-alone"),
     pytest.param("<!", "<!", id="less-than-and-bang-alone"),
-    pytest.param("<!---- z", "<!---- z", id="cdo-and-dashes-before-name"),
+    pytest.param("<!---- z", "-- z", id="cdo-and-dashes-before-name"),
 ]
 
 
