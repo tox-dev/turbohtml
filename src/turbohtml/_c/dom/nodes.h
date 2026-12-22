@@ -97,10 +97,13 @@ typedef struct {
        Built on the first whole-tree query and reused until a structural mutation
        drops it. Read and written only under the handle's critical section. */
     th_node **index_nodes;
+    struct radio_index *radios;
     Py_ssize_t *index_offsets; /* th_tag_count + 2 entries; NULL until built */
     path_id_map *path_ids;     /* css_path id-occurrence map; NULL until first css_path */
     void *path_positions;
-    void *md_ordinals;          /* to_markdown's cache for list items (serialize/markdown.c); NULL until one needs it */
+    void *md_ordinals; /* to_markdown's cache for list items (serialize/markdown.c); NULL until one needs it */
+    PyObject *article_meta;
+    uint64_t article_attr_version;
     void *path_child_positions; /* xpath_path "*[n]" indices; NULL until a tag name needs one */
     node_hash_overrides *hash_overrides;
     uint64_t hash_salt; /* unique to this handle; see handle_node_hash */
@@ -121,10 +124,11 @@ typedef struct {
         th_node *parent;
         th_node *child;
         Py_ssize_t index;
-    } sibling_cursors[4];
+    } sibling_cursors[4], live_cursors[4];
     uint64_t sibling_cursor_version;
     uint64_t sibling_cursor_unlinks;
     unsigned sibling_cursor_next;
+    unsigned live_cursor_next;
     node_binding_slot *bindings;
     node_binding_slot inline_bindings[16];
     uint16_t binding_capacity;
@@ -149,9 +153,8 @@ typedef struct {
     uint64_t css_sheet_attr_version; /* the tree's attribute version the <style> types were last checked at */
     int css_sheets_ready;
     void *css_computed;
-    void *slot_cache;       /* the slot tables of the shadow roots read through it (dom/shadow.c), or NULL */
-    uint32_t slot_scans;    /* long slot scans since the slot cache was last dropped */
-    int32_t slot_scan_wait; /* plain slot scans left before the next counted one or cache read */
+    void *slot_cache;    /* the slot tables of the shadow roots read through it (dom/shadow.c), or NULL */
+    uint32_t slot_scans; /* nodes scanned for slot assignment since the cache was dropped */
     uint64_t mutation_version;
     /* The attribute values imported nodes copied into this tree, kept for the handle's life so that a later import
        from the same source shares a value an earlier one copied (see import_node). */
@@ -915,6 +918,7 @@ void handle_clear_caches(HandleObject *handle);
    that involves no <style> element. */
 void handle_clear_css_cache(HandleObject *handle);
 void handle_clear_css_edit(HandleObject *handle, const th_node *parent, th_node *const *nodes, Py_ssize_t count);
+void handle_css_data_edit(HandleObject *handle, th_node *node, const Py_UCS4 *text, Py_ssize_t len);
 
 /* Drop a handle's cached selector index and id map after a structural mutation. Lives in
    element.c beside the mutation bindings; query/methods.c calls it from prune/remove/strip. The edit form is for a
@@ -931,6 +935,7 @@ static inline void handle_drop_slots(HandleObject *handle) {
     }
 }
 void path_positions_free(void *positions);
+void handle_drop_radios(HandleObject *handle);
 
 /* Encode an attribute-name str into a freshly allocated (PyMem_Free) UTF-8 buffer for a
    lookup on tree, folding case for HTML but not XML, or NULL with an exception set.
@@ -941,7 +946,7 @@ char *attr_key_utf8(th_tree *tree, PyObject *key, Py_ssize_t *out_len);
    that keeps content from writing its own ISO-2022 shift codes. Defined in node.c beside encode(); elementtree.c's
    tostring() encodes through it too. */
 PyObject *markup_encode(module_state *state, PyObject *text, const char *encoding, int charrefs);
-PyObject *declared_encode(const char *label, PyObject *text, const char *encoding);
+PyObject *declared_encode(PyObject *tables, const char *label, PyObject *text, const char *encoding);
 
 /* The name the codec registry gives encoding, as a new reference: None when its CodecInfo carries no name, or NULL with
    the lookup's exception set for an unknown codec. Defined in node.c beside markup_encode. */
@@ -1004,6 +1009,7 @@ int import_foreign_node(PyObject *dest_handle, PyObject **slot);
 /* Prepare child_obj to become a child of dest_parent in anchor's tree, returning the th_node to link: a node of the
    same tree moves in place and one of another tree is imported. NULL with a TypeError on a non-node or a Document.
    Defined in element.c; document.c reuses it to link a rebuilt pickle child. */
+th_node *th_child_at(HandleObject *handle, th_node *parent, Py_ssize_t index);
 th_node *adopt_child(NodeObject *anchor, th_node *dest_parent, PyObject *child_obj);
 
 /* Append child (a node, or a DocumentFragment whose children move in) as the last child of self: append() on an

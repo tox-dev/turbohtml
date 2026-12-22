@@ -244,7 +244,7 @@ PyObject *turbohtml_sax_events(PyObject *module, PyObject *arg) {
         return NULL;
     }
     module_state *state = PyModule_GetState(module);
-    th_tree *tree = th_tree_parse(PyUnicode_KIND(arg), PyUnicode_DATA(arg), PyUnicode_GET_LENGTH(arg), 0, 0, 0, 1);
+    th_tree *tree = th_tree_parse(PyUnicode_KIND(arg), PyUnicode_DATA(arg), PyUnicode_GET_LENGTH(arg), 0, 0, 0, 0);
     if (tree == NULL) {          /* GCOVR_EXCL_BR_LINE: only an allocation failure returns NULL */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
     }
@@ -400,7 +400,7 @@ PyObject *turbohtml_sax_dispatch(PyObject *Py_UNUSED(module), PyObject *args) {
     if (sax_handlers_bind(&bound, handler) < 0) {
         return NULL;
     }
-    th_tree *tree = th_tree_parse(PyUnicode_KIND(html), PyUnicode_DATA(html), PyUnicode_GET_LENGTH(html), 0, 0, 0, 1);
+    th_tree *tree = th_tree_parse(PyUnicode_KIND(html), PyUnicode_DATA(html), PyUnicode_GET_LENGTH(html), 0, 0, 0, 0);
     if (tree == NULL) {               /* GCOVR_EXCL_BR_LINE: only an allocation failure returns NULL */
         sax_handlers_release(&bound); /* GCOVR_EXCL_LINE: allocation-failure path */
         return PyErr_NoMemory();      /* GCOVR_EXCL_LINE: allocation-failure path */
