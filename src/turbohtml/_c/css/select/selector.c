@@ -1189,10 +1189,15 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
     for (int alt = 0; alt < count; alt++) {
         const sel_complex *complex = &alts[alt];
         int walked_from = 0; /* the compounds left of this one are tested along a walk */
+        /* The deep matcher reuses subtree results for a :has() argument made only of descendant and child steps; with
+           a sibling step anywhere in the argument its work grows exponentially with the number of steps. */
+        int descends = relative;
         for (int index = 0; index < complex->count; index++) {
-            if (relative && index > 0 &&
-                (complex->compounds[0].combinator == ' ' || complex->compounds[0].combinator == '>') &&
-                (complex->compounds[index].combinator == ' ' || complex->compounds[index].combinator == '>') &&
+            descends = descends &&
+                       (complex->compounds[index].combinator == ' ' || complex->compounds[index].combinator == '>');
+        }
+        for (int index = 0; index < complex->count; index++) {
+            if (descends && index > 0 &&
                 (complex->compounds[0].combinator == ' ' || complex->compounds[index].combinator == ' ')) {
                 return 2;
             }
@@ -1211,7 +1216,7 @@ static int sel_alts_climb(const sel_complex *alts, int count, int relative) {
                 } else if (simple->kind == ':' && simple->sub != NULL) {
                     simple_climbs = sel_alts_climb(simple->sub, simple->sub_count, simple->pseudo == PSEUDO_HAS);
                 }
-                if (relative && simple_climbs > 0) {
+                if (descends && simple_climbs > 0) {
                     return 2;
                 }
                 if (simple_climbs > 1 || (simple_climbs == 1 && index < walked_from)) {
@@ -3128,14 +3133,13 @@ static enum sel_status sel_match_anchor(th_node *node, const sel_compound *compo
         }
         return SEL_FAILS_LOCALLY;
     default: /* descendant */
-        /* The subtree walk only supplies descendants of the anchor. */
-        for (th_node *ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) { /* GCOVR_EXCL_BR_LINE */
+        for (th_node *ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
             TH_WORK_STEP();
             if (ancestor == anchor) {
                 return SEL_MATCHES;
             }
         }
-        return SEL_FAILS_LOCALLY; /* GCOVR_EXCL_LINE */
+        return SEL_FAILS_LOCALLY;
     }
 }
 
