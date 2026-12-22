@@ -6798,6 +6798,7 @@ static int shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs,
         return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* the tree stopped after a tag and the consumer is at one, so the replay starts and ends in the data state */
+    th_tok_set_options(replay, 1, to_body, 1);
     th_tok_borrow_input(replay, tree->kind, tree->data, offset);
     th_tok_seek(replay, shadow->synced, shadow->line, shadow->col);
     th_tok_close(replay);
@@ -6815,7 +6816,8 @@ static int shadow_catch_up(th_shadow *shadow, Py_ssize_t offset, th_node **refs,
             break;      /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         /* GCOVR_EXCL_BR_STOP */
-        if (to_body && shadow->body_open) {
+        /* A text run has no source span. Park only at a tag with a known end offset. */
+        if (to_body && shadow->body_open && token->has_source) {
             th_shadow_park(shadow, token);
             stopped = 1;
             break;
