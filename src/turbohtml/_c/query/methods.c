@@ -287,7 +287,10 @@ retry:;
         } else {
             error = append_selected(out, state, handle, origin, compiled, limit, single);
         }
-        sel_deep_leave(&deep);
+        if (sel_deep_leave(&deep)) {
+            PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+            error = 1;
+        }
     }
     Py_END_CRITICAL_SECTION();
     Py_DECREF(handle);
@@ -435,7 +438,10 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
             }
             sel_memo_free(&sibling_memo.table);
             sel_position_memo_free(&positions);
-            sel_deep_leave(&deep);
+            if (sel_deep_leave(&deep)) {
+                PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+                error = 1;
+            }
         }
         Py_END_CRITICAL_SECTION();
         Py_DECREF(handle);
@@ -846,7 +852,11 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
                     sel_compiled *matcher = sel_deep_enter(compiled, &deep);
                     int append_error =
                         append_selected(out, state, anchor->handle, origin, matcher, 0, sel_single_simple(matcher));
-                    sel_deep_leave(&deep);
+                    if (sel_deep_leave(&deep)) {
+                        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+                        error = 1;
+                        break;
+                    }
                     if (append_error < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                         error = 1;          /* GCOVR_EXCL_LINE */
                         break;              /* GCOVR_EXCL_LINE */
@@ -947,7 +957,10 @@ retry:;
                 }
             }
         }
-        sel_deep_leave(&deep);
+        if (sel_deep_leave(&deep)) {
+            PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+            error = 1;
+        }
     }
     Py_END_CRITICAL_SECTION();
     Py_DECREF(handle);
@@ -2619,9 +2632,11 @@ retry:;
     } else {
         th_node *node = ((NodeObject *)self)->node;
         /* matches() scopes :scope to the node being tested */
-        matched =
-            node->type == TH_NODE_ELEMENT && (sel_climbs_deep(compiled) ? selector_matches_deep(node, compiled, node)
-                                                                        : selector_matches(node, compiled, node, NULL));
+        if (node->type == TH_NODE_ELEMENT) {
+            matched = sel_climbs_deep(compiled) ? selector_matches_deep(node, compiled, node)
+                                                : selector_matches(node, compiled, node, NULL);
+        }
+        error = matched < 0;
     }
     Py_END_CRITICAL_SECTION();
     Py_DECREF(handle);
@@ -2717,7 +2732,10 @@ retry:;
                 sel_memo_free(&values);
             }
         }
-        sel_deep_leave(&deep);
+        if (sel_deep_leave(&deep)) {
+            PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+            error = 1;
+        }
     }
     Py_END_CRITICAL_SECTION();
     Py_DECREF(handle);
@@ -3022,7 +3040,10 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     *stop = position;
     sel_memo_free(&memo.table);
     sel_memo_free(&memo_other.table);
-    sel_deep_leave(&deep_other);
+    if (sel_deep_leave(&deep_other)) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        error = 1;
+    }
     PyMem_Free(known.entries);
     PyMem_Free(known_other.entries);
     PyMem_Free(emitted.entries);
@@ -3043,7 +3064,10 @@ static int closest_run(closest_call *call, PyObject *leader, const closest_entry
         sel_compiled *matcher = sel_deep_enter(compiled, &deep);
         status = selector_uses_scope(compiled) ? closest_scoped(call, handle, matcher, compiled, group, from, to, stop)
                                                : closest_plain(call, handle, matcher, group, from, to, stop);
-        sel_deep_leave(&deep);
+        if (sel_deep_leave(&deep)) {
+            PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+            status = -1;
+        }
     }
     Py_END_CRITICAL_SECTION();
     Py_DECREF(handle);
@@ -3260,8 +3284,11 @@ retry:;
                 break;     /* GCOVR_EXCL_LINE: allocation path */
             }
         }
-        sel_deep_leave(&deep);
-        if (!error) { /* GCOVR_EXCL_BR_LINE: the false arm is the pass-1 allocation-failure bail, unforceable */
+        if (sel_deep_leave(&deep)) {
+            PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+            error = 1;
+        }
+        if (!error) {
             /* Pass 2: pure-C edit (see prune_unkept). */
             handle_drop_index(handle);
             if (th_tree_has_iterators(tree_of(self))) {
@@ -3376,7 +3403,10 @@ static int snapshot_matches(sel_compiled *compiled, th_node *origin, node_snapsh
     }
     sel_memo_free(&memo.table);
     sel_position_memo_free(&position_memo);
-    sel_deep_leave(&deep);
+    if (sel_deep_leave(&deep)) {
+        PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
+        result = -1;
+    }
     return result;
 }
 
