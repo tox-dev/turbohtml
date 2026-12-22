@@ -1656,7 +1656,8 @@ struct xp_caches {
     walk_map walks;
     xp_index *index;
     int counted_descendants;
-    struct th_node *tested_context;
+    struct th_node *walk_counted; /* how far direct_exists has counted the tree, see count_tree */
+    int tree_counted;
 };
 
 static xp_caches *caches_get(xp_caches **caches) {
@@ -4520,10 +4521,14 @@ static int walk_axis(const walk_plan *plan, struct th_node *node, struct th_node
     }
 }
 
-/* A single positional test can stop at its target. Repeated nearest-node tests share the walk memo
-   once a scan crosses XP_WALK_SCAN candidates. */
-static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node **nearest, Py_ssize_t target) {
-    Py_ssize_t budget = target > 1 ? PY_SSIZE_T_MAX : XP_WALK_SCAN;
+#define XP_POSITION_LAST (-1)
+#define XP_POSITION_ANY (-2) /* the existence of any node the axis selects, with no position */
+
+/* The plain walk to the target-th good candidate (XP_POSITION_LAST: the last one), in the order apply_first_step visits
+   them, spending one of *budget per candidate. Returns 0 with nearest set (NULL when no candidate is the target) when
+   the walk settles, 1 when the budget runs out first, or a negative error. */
+static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node **nearest, Py_ssize_t target,
+                     Py_ssize_t *budget) {
     enum xp_walk_kind kind = XW_PARENT;
     struct th_node *ancestor = NULL;
     struct th_node *candidate = NULL;
@@ -4555,7 +4560,7 @@ static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node
         }
         struct th_node *up = node;
         for (; up != NULL && up->next_sibling == NULL; up = up->parent) {
-            if (--budget == 0) {
+            if (--*budget == 0) {
                 return 1;
             }
         }
@@ -4563,8 +4568,9 @@ static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node
         break;
     }
     }
+    struct th_node *last = NULL;
     for (; candidate != NULL; candidate = walk_next(candidate, kind)) {
-        if (budget-- == 0) {
+        if ((*budget)-- == 0) {
             return 1;
         }
         if (candidate == ancestor) {
@@ -4575,17 +4581,20 @@ static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node
         if (good < 0) {
             return good;
         }
-        if (good && --target == 0) {
+        if (good && target == XP_POSITION_LAST) {
+            last = candidate;
+        } else if (good && --target == 0) {
             *nearest = candidate;
             return 0;
         }
     }
-    *nearest = NULL;
+    *nearest = last;
     return 0;
 }
 
-static int walk_search(const walk_plan *plan, struct th_node *node, struct th_node **nearest, Py_ssize_t target) {
-    int rc = walk_scan(plan, node, nearest, target);
+static int walk_search(const walk_plan *plan, struct th_node *node, struct th_node **nearest) {
+    Py_ssize_t budget = XP_WALK_SCAN;
+    int rc = walk_scan(plan, node, nearest, 1, &budget);
     if (rc != 1) {
         return rc < 0 ? rc : 0;
     }
@@ -4600,9 +4609,6 @@ static Py_ssize_t number_position(double value) {
     }
     return (Py_ssize_t)value;
 }
-
-#define XP_POSITION_LAST (-1)
-#define XP_POSITION_ANY (-2) /* the existence of any node the axis selects, with no position */
 
 /* Whether expr is a call to the named function with no arguments. */
 static int is_nullary_call(const xn *expr, const char *name) {
@@ -5221,9 +5227,27 @@ static int index_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
     return walk_rest_item(&plan, picked, out);
 }
 
+/* The exists result of a path whose walked step selects nearest, or nothing when nearest is NULL. */
+static int walk_answer(const walk_plan *plan, struct th_node *nearest, xp_nodeset *out) {
+    if (nearest == NULL) {
+        return 0;
+    }
+    int holds = walk_tail_holds(plan, (xp_item){nearest, -1});
+    if (holds <= 0) {
+        return holds;
+    }
+    if (plan->rest < 0) {
+        if (ns_push(out, nearest, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                       /* GCOVR_EXCL_LINE */
+        }
+        return 0;
+    }
+    return walk_rest_run(plan, nearest, out);
+}
+
 /* The memo's answer for a path that walk_applies accepts, as eval_path's exists result: at least one node when the
    path selects any. */
-static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out, Py_ssize_t target) {
+static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out) {
     walk_plan plan;
     struct th_node *start = NULL;
     int rc = walk_begin(prog, path_idx, ctx, &plan, &start);
@@ -5231,21 +5255,69 @@ static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp
         return rc;
     }
     struct th_node *nearest = NULL;
-    rc = walk_search(&plan, start, &nearest, target);
-    if (rc < 0 || nearest == NULL) {
+    rc = walk_search(&plan, start, &nearest);
+    if (rc < 0) {
         return rc;
     }
-    int holds = walk_tail_holds(&plan, (xp_item){nearest, -1});
-    if (holds <= 0) {
-        return holds;
+    return walk_answer(&plan, nearest, out);
+}
+
+/* Counts visited more nodes of the tree under root, from where the last count stopped, and sets tree_counted once the
+   count passes the last node. */
+static void count_tree(xp_caches *caches, struct th_node *root, Py_ssize_t visited) {
+    struct th_node *node = caches->walk_counted == NULL ? root : caches->walk_counted;
+    for (; visited > 0 && node != NULL; visited--) {
+        TH_WORK_STEP();
+        node = subtree_next(node, root);
     }
-    if (plan.rest < 0) {
-        if (ns_push(out, nearest, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                       /* GCOVR_EXCL_LINE */
+    caches->walk_counted = node;
+    caches->tree_counted = node == NULL;
+}
+
+/* An existence test path_route sends to the positional index, answered by walking the axis from the context instead.
+   Numbering the tree for the index costs the whole document, which an element-scoped call (issue #2816) pays on every
+   call; a walk costs only the nodes it visits. Each walk counts as many nodes of the tree, so once the walks of an
+   evaluation have visited as many nodes as the tree holds, the tests from its later contexts read the index: an
+   evaluation spends at most about twice what the cheaper of the two would. */
+static int direct_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssize_t target, xp_caches *caches,
+                         xp_nodeset *out) {
+    if (target == 0) {
+        return 0; /* a position no node holds, such as [0.5] */
+    }
+    walk_plan plan;
+    struct th_node *start = NULL;
+    int rc = walk_begin(prog, path_idx, ctx, &plan, &start);
+    if (rc < 0) {
+        return rc;
+    }
+    struct th_node *nearest = NULL;
+    Py_ssize_t visited = 0;
+    if (plan.axis == AX_DESCENDANT || plan.axis == AX_DESCENDANT_OR_SELF) {
+        Py_ssize_t wanted = target == XP_POSITION_ANY ? 1 : target;
+        for (struct th_node *node = plan.axis == AX_DESCENDANT ? subtree_next(start, start) : start;
+             node != NULL && wanted != 0; node = subtree_next(node, start)) {
+            visited++;
+            int good = walk_good(&plan, node);
+            if (good < 0) {
+                return good;
+            }
+            if (good && wanted != XP_POSITION_LAST) {
+                wanted--;
+            }
+            if (good && wanted <= 0) {
+                nearest = node;
+            }
         }
-        return 0;
+    } else {
+        Py_ssize_t budget = PY_SSIZE_T_MAX;
+        rc = walk_scan(&plan, start, &nearest, target, &budget);
+        if (rc < 0) {
+            return rc;
+        }
+        visited = PY_SSIZE_T_MAX - budget;
     }
-    return walk_rest_run(&plan, nearest, out);
+    count_tree(caches, tree_root(ctx), visited);
+    return walk_answer(&plan, nearest, out);
 }
 
 /* The count of a descendant step without a position, walked over the subtree once instead of read from the index: an
@@ -5361,21 +5433,18 @@ static int eval_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_n
         Py_ssize_t target = 0;
         int route = path_route(prog, path_idx, ctx, &target);
         if (route == XP_ROUTE_WALK) {
-            return walk_exists(prog, path_idx, ctx, out, 1);
+            return walk_exists(prog, path_idx, ctx, out);
         }
         if (route == XP_ROUTE_INDEX) {
             xp_caches *caches = caches_get(ctx->caches);
             if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
                 return -1;        /* GCOVR_EXCL_LINE */
             }
-            if (caches->tested_context != NULL && caches->tested_context != ctx->node) {
-                return index_exists(prog, path_idx, ctx, target, out);
+            if (caches->index == NULL && !caches->tree_counted && ctx->attr == -1) {
+                return direct_exists(prog, path_idx, ctx, target, caches, out);
             }
-            caches->tested_context = ctx->node;
-            int axis = prog->nodes[prog->nodes[path_idx].first].axis;
-            if (target > 1 && ctx->attr == -1 && axis != AX_DESCENDANT && axis != AX_DESCENDANT_OR_SELF) {
-                return walk_exists(prog, path_idx, ctx, out, target);
-            }
+            return index_exists(prog, path_idx, ctx, target, out);
         }
     }
     xp_nodeset current = {0};
