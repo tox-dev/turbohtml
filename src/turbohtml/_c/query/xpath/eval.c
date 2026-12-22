@@ -5775,7 +5775,9 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
                 *picked = (xp_item){ctx->node, ctx->attr};
             }
         } else {
-            number = chain_pick(&steps->ancestor, from, target == XP_POSITION_LAST ? target : target - own, &total);
+            /* the attribute or namespace node holds position 1, so later positions shift by one; last() and 0 (a number
+               no position equals) do not */
+            number = chain_pick(&steps->ancestor, from, target < 1 ? target : target - own, &total);
         }
         break;
     }
