@@ -5666,3 +5666,18 @@ def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, inv
     )
     assert check(schema, f"<r>{valid}</r>").valid
     assert not check(schema, f"<r>{invalid}</r>").valid
+
+
+def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> None:
+    shared = "u" * 8000
+    choices = f"<choice>{'<nsName/>' * 400}</choice>"
+    schema = wrap(
+        f'<interleave><element ns="{shared}x">{choices}<empty/></element>'
+        f'<element ns="{shared}y">{choices}<empty/></element></interleave>'
+    )
+
+    def compile_schema() -> None:
+        with pytest.raises(ValueError, match="too large to check interleave"):
+            RelaxNG(schema)
+
+    assert 0 < work_steps(compile_schema) < 100_000
