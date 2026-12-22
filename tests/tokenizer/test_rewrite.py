@@ -4140,6 +4140,12 @@ def test_end_tag_after_the_spine_empties_with_the_counts_built() -> None:
     assert rewrite(source, elements=[("p", _mark)]) == source
 
 
+@pytest.mark.parametrize("count", [65535, 65536])
+def test_deep_svg_points_keep_script_handlers_active(count: int) -> None:
+    source = f"{'<svg><desc>' * count}<p></svg><svg></svg><![CDATA[><script>x</script>]]>"
+    assert rewrite(source, elements=[("script", _remove)]) == source.replace("<script>x</script>", "")
+
+
 def test_svg_annotation_xml_keeps_math_in_svg() -> None:
     source = "<svg><annotation-xml><math><desc><noscript><img></noscript>"
     assert rewrite(source, elements=[("noscript", _unwrap)]) == "<svg><annotation-xml><math><desc>&lt;img&gt;"
