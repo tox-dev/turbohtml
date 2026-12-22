@@ -574,7 +574,7 @@ static TH_TREE_INLINE th_node *c14n_step(sbuf *out, th_tree *tree, th_node *node
             }
             c14n_left_out_open_tag(out, tree, node, apex, left_out, opts, xlink_binding);
         }
-        if (node->first_child != NULL) {
+        if (node->first_child != NULL && !(node->option_copy && ser_option_refused(out, tree, node))) {
             descend = node->first_child;
         } else {
             c14n_close_tag(out, node); /* an empty element is a start-end pair, never self-closed */
@@ -695,7 +695,7 @@ Py_UCS4 *th_node_canonicalize(th_tree *tree, th_node *node, const th_c14n_opts *
     if (tree->has_prefix_decl) {
         return c14n_scoped_canonicalize(tree, node, opts, out_len);
     }
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {
         sbuf_presize_for_c14n(&out, tree);
         c14n_document(&out, tree, node, opts);

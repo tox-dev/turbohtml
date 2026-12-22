@@ -2,6 +2,7 @@
    converts between the four XPath value types, and compares and combines results. */
 
 #include "core/common.h"
+#include "core/hash.h"
 #include "core/node_map.h"
 #include "core/stack.h"
 #include "core/vec.h"
@@ -371,6 +372,7 @@ typedef struct {
 struct xp_ns_index {
     struct th_tree *tree;
     uint64_t attr_version;
+    uint64_t xmlns_version;
     uint64_t unlinks;
     ns_slot *slots;
     size_t slot_capacity;
@@ -499,6 +501,7 @@ static uint32_t ns_intern(struct xp_ns_index *index, const char *bytes, Py_ssize
 
 /* The id of a code point name, interned as its UTF-8 bytes; 0 out of memory. */
 static uint32_t ns_intern_ucs4(struct xp_ns_index *index, const Py_UCS4 *text, Py_ssize_t len) {
+    TH_WORK_STEPS_ADD(len);
     char *bytes = ns_scratch(index, (size_t)len * 4 + 1);
     if (bytes == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return 0;        /* GCOVR_EXCL_LINE */
@@ -795,7 +798,7 @@ static int ns_attribute_matches(const step_match *match, struct th_node *node, P
 
 /* The namespace index of tree, created on first use and brought up to date: a mutation since the last fill empties
    its slots (lazily refilled) and its attribute pairs. NULL out of memory. */
-struct xp_ns_index *xp_ns_index_for(struct th_tree *tree) {
+static struct xp_ns_index *xp_ns_index_for(struct th_tree *tree, int attributes) {
     struct xp_ns_index *index = tree->ns_index;
     if (index == NULL) {
         index = PyMem_Calloc(1, sizeof(struct xp_ns_index));
@@ -811,7 +814,10 @@ struct xp_ns_index *xp_ns_index_for(struct th_tree *tree) {
     }
     uint64_t attr_version = th_tree_attr_version(tree);
     uint64_t unlinks = th_tree_unlinks();
-    if (index->attr_version != attr_version || index->unlinks != unlinks) {
+    /* Ordinary attribute edits can shift attribute pairs without changing any element name. */
+    if (index->xmlns_version != tree->xmlns_version || index->unlinks != unlinks ||
+        (attributes && index->attr_version != attr_version)) {
+        index->xmlns_version = tree->xmlns_version;
         for (size_t at = 0; at < index->slot_capacity; at++) {
             index->slots[at].local = NS_UNSET;
         }
@@ -1230,9 +1236,9 @@ static TH_NOINLINE int eval_first_step(const xn *step, const step_match *match, 
         if (apply_first_step(following, current->items[index], step, match) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                                                             /* GCOVR_EXCL_LINE */
         }
-#ifdef TH_OPERATION_LIMIT
-        if (xp_charge(ctx, 1 + (size_t)following->len) < 0) {
-            return -3;
+#ifdef XP_OPERATION_LIMIT
+        if (xp_charge(ctx, 1 + (size_t)following->len) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+            return -3;                                        /* GCOVR_EXCL_LINE */
         }
 #endif
     }
@@ -1438,6 +1444,7 @@ typedef struct {
     union {
         Py_ssize_t value;         /* a sibling position */
         struct th_node *root;     /* a memoized root (root_store) */
+        struct xp_index *index;   /* the positional index of a tree root */
         const th_node_attr *attr; /* a memoized language declaration (declaration_store) */
     };
 } addr_entry;
@@ -1537,7 +1544,20 @@ typedef struct {
     walk_entry *entries;
     size_t capacity;
     size_t count;
+    size_t *memo_bytes;
+    size_t *memo_limit;
 } walk_map;
+
+#define XP_MEMO_BYTE_LIMIT ((size_t)64 * 1024 * 1024)
+
+static int memo_reserve(size_t *used, size_t limit, size_t bytes) {
+    if (bytes > limit - *used) {
+        PyErr_SetString(PyExc_ValueError, "XPath evaluation exceeds the index memory limit");
+        return -1;
+    }
+    *used += bytes;
+    return 0;
+}
 
 static size_t walk_slot(const walk_map *map, const struct th_node *node, uint32_t tag) {
     uint64_t key = node_address_hash(node) + (uint64_t)tag * UINT64_C(0x9E3779B97F4A7C15);
@@ -1561,7 +1581,11 @@ static int walk_put(walk_map *map, const struct th_node *node, uint32_t tag, str
                     Py_ssize_t count) {
     if ((map->count + 1) * 2 > map->capacity) {
         size_t capacity = map->capacity == 0 ? 64 : map->capacity * 2;
-        walk_map grown = {PyMem_Calloc(capacity, sizeof(walk_entry)), capacity, map->count};
+        if (memo_reserve(map->memo_bytes, *map->memo_limit, (capacity - map->capacity) * sizeof(walk_entry)) < 0) {
+            return -1;
+        }
+        walk_map grown = {PyMem_Calloc(capacity, sizeof(walk_entry)), capacity, map->count, map->memo_bytes,
+                          map->memo_limit};
         if (grown.entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;               /* GCOVR_EXCL_LINE */
         }
@@ -1595,7 +1619,6 @@ typedef struct xp_steps xp_steps;
 typedef struct xp_index xp_index;
 
 struct xp_steps {
-    int32_t step;
     int chains; /* XP_CHAIN_* bits of the chains built so far */
     Py_ssize_t count;
     Py_ssize_t *good;   /* the document-order numbers of the step's good nodes, ascending */
@@ -1603,16 +1626,17 @@ struct xp_steps {
     xp_chain ancestor;  /* parent: the nearest good proper ancestor */
     xp_chain next;      /* parent: the nearest good following sibling */
     xp_chain prev;      /* parent: the nearest good preceding sibling */
-    xp_steps *link;
 };
 
 struct xp_index {
+    xp_index *next;
     struct th_node *root;
     Py_ssize_t size;
     struct th_node **nodes; /* in document order */
     Py_ssize_t *end;        /* the last number of each node's subtree */
     addr_map numbers;       /* the document-order number of each node, plus one */
-    xp_steps *steps;
+    xp_steps **steps;
+    size_t step_count;
 };
 
 static void xp_chain_free(xp_chain *chain) {
@@ -1622,47 +1646,188 @@ static void xp_chain_free(xp_chain *chain) {
 }
 
 void xp_index_free(xp_index *index) {
-    if (index == NULL) {
-        return;
-    }
-    xp_steps *steps = index->steps;
-    while (steps != NULL) {
-        xp_steps *following = steps->link;
+    for (size_t slot = 0; slot < index->step_count; slot++) {
+        xp_steps *steps = index->steps == NULL ? NULL : index->steps[slot]; /* GCOVR_EXCL_BR_LINE: allocation failure */
+        if (steps == NULL) {
+            continue;
+        }
         xp_chain_free(&steps->ancestor);
         xp_chain_free(&steps->next);
         xp_chain_free(&steps->prev);
         PyMem_Free(steps->good);
         PyMem_Free(steps->before);
         PyMem_Free(steps);
-        steps = following;
     }
+    PyMem_Free(index->steps);
     PyMem_Free(index->nodes);
     PyMem_Free(index->end);
     PyMem_Free(index->numbers.entries);
     PyMem_Free(index);
 }
 
+/* The resolved name tests of one program, by step index, valid for the tree, attr_version and unlinks they were
+   resolved against. Every caller evaluates a program with one set of namespaces, its own bindings or the
+   evaluation's, so the namespaces need no check. */
+typedef struct {
+    const xp_program *program;
+    struct th_tree *tree;
+    uint64_t attr_version;
+    uint64_t unlinks;
+    step_match *matches;
+    uint8_t *known;
+} xp_name_slot;
+
+/* An open-addressed table of xp_name_slot by program, so an XSLT run that alternates between expressions keeps each
+   one's resolved names. A program is the key, so a caller that frees one while the memo lives must drop the memo. */
+struct xp_name_memo {
+    xp_name_slot *slots;
+    size_t capacity;
+    size_t count;
+};
+
+static size_t name_slot_index(const xp_name_memo *memo, const xp_program *prog) {
+    size_t slot = (size_t)(((uintptr_t)prog >> 4) * UINT64_C(0x9E3779B97F4A7C15) >> 32) & (memo->capacity - 1);
+    while (memo->slots[slot].program != NULL && memo->slots[slot].program != prog) {
+        slot = (slot + 1) & (memo->capacity - 1);
+    }
+    return slot;
+}
+
+static void name_memo_clear(xp_name_memo *memo) {
+    for (size_t slot = 0; slot < memo->capacity; slot++) {
+        PyMem_Free(memo->slots[slot].matches);
+        PyMem_Free(memo->slots[slot].known);
+    }
+    PyMem_Free(memo->slots);
+}
+
+void xp_name_memo_free(xp_name_memo *memo) {
+    if (memo != NULL) {
+        name_memo_clear(memo);
+        PyMem_Free(memo);
+    }
+}
+
+/* The slot of prog, added empty when absent; NULL with MemoryError set on allocation failure. */
+static xp_name_slot *name_slot(xp_name_memo *memo, const xp_program *prog) {
+    if ((memo->count + 1) * 2 > memo->capacity) {
+        xp_name_memo grown = {PyMem_Calloc(memo->capacity == 0 ? 8 : memo->capacity * 2, sizeof(xp_name_slot)),
+                              memo->capacity == 0 ? 8 : memo->capacity * 2, memo->count};
+        if (grown.slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();      /* GCOVR_EXCL_LINE */
+            return NULL;           /* GCOVR_EXCL_LINE */
+        }
+        for (size_t slot = 0; slot < memo->capacity; slot++) {
+            if (memo->slots[slot].program != NULL) {
+                grown.slots[name_slot_index(&grown, memo->slots[slot].program)] = memo->slots[slot];
+            }
+        }
+        PyMem_Free(memo->slots);
+        *memo = grown;
+    }
+    xp_name_slot *slot = &memo->slots[name_slot_index(memo, prog)];
+    if (slot->program == NULL) {
+        slot->matches = PyMem_Calloc((size_t)prog->count, sizeof(step_match));
+        slot->known = PyMem_Calloc((size_t)prog->count, sizeof(uint8_t));
+        if (slot->matches == NULL || slot->known == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(slot->matches);                      /* GCOVR_EXCL_LINE */
+            PyMem_Free(slot->known);                        /* GCOVR_EXCL_LINE */
+            *slot = (xp_name_slot){0};                      /* GCOVR_EXCL_LINE */
+            PyErr_NoMemory();                               /* GCOVR_EXCL_LINE */
+            return NULL;                                    /* GCOVR_EXCL_LINE */
+        }
+        slot->program = prog;
+        memo->count++;
+    }
+    return slot;
+}
+
+typedef struct {
+    const Py_UCS4 *source;
+    Py_ssize_t length;
+    double number;
+} xp_number_verdict;
+
 /* The positions map holds the sibling positions the evaluation has numbered, keyed by child. A parent's children are
    numbered together the first time two of them need ordering, so a set that keeps meeting one long sibling list walks
    it once per evaluation. The roots map holds the root a deep climb reached for each node it passed (climb_memoized),
-   as of `unlinks`. langs is the evaluation's lang() memo when its caller passes none (xp_lang_memoized). index holds
-   the positional indexes of the evaluation's trees (index_select). */
+   as of `unlinks`. The rank maps number each tree once the sorts have spent as much (rank_trees), until a mutation
+   invalidates them. langs is the evaluation's lang() memo when its caller passes none (xp_lang_memoized). index holds
+   the positional indexes of the evaluation's trees (index_select). names holds the resolved name tests
+   (build_step_match). */
+typedef struct {
+    const struct th_node *node;
+    int32_t expr;
+    Py_ssize_t attr;
+    int keep;
+} xp_pred_verdict;
+
+#define XP_PRED_VERDICTS 1024
+
 struct xp_caches {
     xr_cache regex;
+    xp_regex_gather regex_gather;
+    xp_number_verdict *numbers;
+    const struct th_tree *numbers_tree;
+    uint64_t numbers_version;
     addr_map positions;
     addr_map roots;
+    addr_map ranks;
+    addr_map rank_roots;
+    Py_ssize_t ranked_root_count;
+    Py_ssize_t rank_spent;
+    Py_ssize_t rank_checked;
+    uint64_t rank_unlinks;
     uint64_t unlinks;
     xp_lang_memo *langs;
     walk_map walks;
+    Py_ssize_t gather_repeated;
+    size_t memo_bytes;
+    size_t memo_limit;
+    size_t overlap_spent;
     xp_index *index;
+    int32_t *canonical_steps;
+    size_t walk_node_bytes;
+    addr_map indexes;
+    xp_pred_verdict *verdicts;
+    size_t verdict_capacity;
+    size_t verdict_count;
     int counted_descendants;
+    xp_name_memo names;
+    struct th_node *walk_counted; /* how far direct_exists has counted the tree, see count_tree */
+    int tree_counted;
 };
 
 static xp_caches *caches_get(xp_caches **caches) {
     if (*caches == NULL) {
         *caches = PyMem_Calloc(1, sizeof(xp_caches));
+        if (*caches != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            (*caches)->walks.memo_bytes = &(*caches)->memo_bytes;
+            (*caches)->walks.memo_limit = &(*caches)->memo_limit;
+            (*caches)->memo_limit = XP_MEMO_BYTE_LIMIT;
+        }
     }
     return *caches;
+}
+
+Py_ssize_t xp_gather_spent(xp_ctx *ctx) {
+    return *ctx->caches == NULL ? 0 : (*ctx->caches)->gather_repeated;
+}
+
+int xp_gather_add(xp_ctx *ctx, Py_ssize_t length) {
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    caches->gather_repeated += length;
+    return 0;
+}
+
+void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent) {
+    if (*ctx->caches != NULL) {
+        (*ctx->caches)->gather_repeated = spent;
+    }
 }
 
 xr_cache *xp_regex_cache(xp_ctx *ctx) {
@@ -1672,6 +1837,22 @@ xr_cache *xp_regex_cache(xp_ctx *ctx) {
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     return &caches->regex;
+}
+
+xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx) {
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return NULL;      /* GCOVR_EXCL_LINE */
+    }
+    xp_regex_gather *state = &caches->regex_gather;
+    uint64_t version = th_tree_id_version(ctx->tree);
+    uint64_t unlinks = th_tree_unlinks();
+    if (state->tree != ctx->tree || state->version != version || state->unlinks != unlinks) {
+        PyMem_Free(state->set.items);
+        *state = (xp_regex_gather){.tree = ctx->tree, .version = version, .unlinks = unlinks};
+    }
+    return state;
 }
 
 static Py_ssize_t growth_spent(xp_caches *const *caches) {
@@ -1685,9 +1866,15 @@ static void growth_restore(xp_caches **caches, Py_ssize_t spent) {
 }
 
 TH_NOINLINE void xp_order_forget(xp_caches *caches) {
-    if (caches != NULL && caches->positions.entries != NULL) {
+    if (caches != NULL) {
         PyMem_Free(caches->positions.entries);
         caches->positions = (addr_map){0};
+        PyMem_Free(caches->ranks.entries);
+        PyMem_Free(caches->rank_roots.entries);
+        caches->ranks = (addr_map){0};
+        caches->rank_roots = (addr_map){0};
+        caches->ranked_root_count = 0;
+        caches->rank_unlinks = th_tree_unlinks();
     }
 }
 
@@ -1899,14 +2086,9 @@ static Py_ssize_t node_depth(struct th_node *node, Py_ssize_t *budget) {
     return depth;
 }
 
-/* The order of two children of one parent: from their positions once the evaluation has numbered that parent's
-   children, else walking forward from left until right or the end of the list. The budget the caller shares across a
-   whole sort is what keeps a long list from paying that walk for every pair. */
-static int sibling_order(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
-    Py_ssize_t left_position = known_position(caches, left);
-    if (left_position != 0) {
-        return left_position < known_position(caches, right) ? -1 : 1;
-    }
+/* The order of two children of one parent. The budget the caller shares across a whole sort keeps a long list from
+   paying the sibling walk for every pair. */
+static int sibling_order(struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
     Py_ssize_t steps = *budget;
     struct th_node *ahead = left->next_sibling;
     while (ahead != right && ahead != NULL && steps > 0) {
@@ -1928,6 +2110,16 @@ static int sibling_order(xp_caches **caches, struct th_node *left, struct th_nod
 /* Negative when left precedes right in document (pre-order); positive otherwise; XP_ORDER_UNKNOWN once the walks spend
    the budget or the nodes lie in separate trees. Never called with left == right. */
 static int node_before(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
+    if (*caches != NULL && (*caches)->ranks.count != 0) {
+        if ((*caches)->rank_unlinks != th_tree_unlinks()) { /* GCOVR_EXCL_BR_LINE: another thread unlinked a tree */
+            xp_order_forget(*caches);                       /* GCOVR_EXCL_LINE */
+        } else {
+            Py_ssize_t left_root = addr_map_find(&(*caches)->rank_roots, left);
+            if (left_root != 0 && left_root == addr_map_find(&(*caches)->rank_roots, right)) {
+                return addr_map_find(&(*caches)->ranks, left) < addr_map_find(&(*caches)->ranks, right) ? -1 : 1;
+            }
+        }
+    }
     struct th_node *left_parent = left->parent;
     struct th_node *right_parent = right->parent;
     if (right_parent == left) {
@@ -1974,7 +2166,7 @@ static int node_before(xp_caches **caches, struct th_node *left, struct th_node 
     if (walk_right->next_sibling == walk_left) {
         return 1;
     }
-    return sibling_order(caches, walk_left, walk_right, budget);
+    return sibling_order(walk_left, walk_right, budget);
 }
 
 /* Out of line, so the sort's own calls of node_before inline as they did. */
@@ -2022,6 +2214,7 @@ static int item_order(xp_caches **caches, const xp_item *left, const xp_item *ri
 typedef struct {
     xp_item item;
     Py_ssize_t rank;
+    Py_ssize_t tree_rank;
 } ranked_item;
 
 /* item_order's answer for every pair, read from the ranks. The ranks number the trees one after another, so nodes of
@@ -2033,6 +2226,9 @@ static TH_NOINLINE int ranked_order(const void *pa, const void *pb) {
     TH_WORK_STEP();
     if (left->item.node == right->item.node) {
         return same_node_order(&left->item, &right->item);
+    }
+    if (left->tree_rank != right->tree_rank) {
+        return left->tree_rank < right->tree_rank ? -1 : 1; /* GCOVR_EXCL_BR_LINE: libc-dependent qsort order */
     }
     return left->rank < right->rank ? -1 : 1;
 }
@@ -2207,9 +2403,81 @@ static void number_skeleton(order_skeleton *skeleton, const Py_ssize_t *heads, P
     }
 }
 
+/* Number every node of the items' trees, so later sorts read ranks instead of climbing. A tree is numbered only once
+   the evaluation's sorts have spent more than its size, checked each time that spending doubles: an evaluation that
+   sorts a few sets near its context never pays for the whole document. */
+static void rank_trees(xp_caches **caches, const ranked_item *items, Py_ssize_t len, Py_ssize_t spent) {
+    xp_caches *owner = caches_get(caches);
+    if (owner == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return;          /* GCOVR_EXCL_LINE */
+    }
+    owner->rank_spent += spent;
+    if (owner->rank_spent < owner->rank_checked * 2) {
+        return;
+    }
+    owner->rank_checked = owner->rank_spent;
+    owner->rank_unlinks = th_tree_unlinks();
+    for (Py_ssize_t index = 0; index < len; index++) {
+        struct th_node *node = items[index].item.node;
+        if (addr_map_find(&owner->rank_roots, node) != 0) {
+            continue;
+        }
+        struct th_node *root = node;
+        while (root->parent != NULL) {
+            root = root->parent;
+        }
+        Py_ssize_t size = 0;
+        for (node = root; node != NULL && size <= owner->rank_spent; node = preorder_next(node, root)) {
+            TH_WORK_STEP();
+            size++;
+        }
+        if (node != NULL) {
+            return;
+        }
+        Py_ssize_t root_index = owner->ranked_root_count + 1;
+        Py_ssize_t rank = 0;
+        owner->ranked_root_count = root_index;
+        for (node = root; node != NULL; node = preorder_next(node, root)) {
+            TH_WORK_STEP();
+            if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||          /* GCOVR_EXCL_BR_LINE: alloc */
+                rank_map_insert(&owner->rank_roots, node, root_index) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                xp_order_forget(owner);                                      /* GCOVR_EXCL_LINE */
+                return;                                                      /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
+}
+
 /* Fill each item's rank. Costs the skeleton between the set and where its paths join, plus one walk of each
    sibling list the evaluation has not numbered yet, instead of a walk per compared pair. */
 static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
+    if (*caches != NULL && (*caches)->rank_unlinks != th_tree_unlinks()) {
+        xp_order_forget(*caches);
+    }
+    if (*caches != NULL && (*caches)->ranks.count != 0) {
+        Py_ssize_t index = 0;
+        while (index < len && addr_map_find(&(*caches)->ranks, items[index].item.node) != 0) {
+            index++;
+        }
+        if (index == len) {
+            Py_ssize_t *tree_order = PyMem_Calloc((size_t)(*caches)->ranked_root_count + 1, sizeof(*tree_order));
+            if (tree_order == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;            /* GCOVR_EXCL_LINE */
+            }
+            Py_ssize_t tree_count = 0;
+            for (index = 0; index < len; index++) {
+                struct th_node *node = items[index].item.node;
+                Py_ssize_t root = addr_map_find(&(*caches)->rank_roots, node);
+                if (tree_order[root] == 0) {
+                    tree_order[root] = ++tree_count;
+                }
+                items[index].tree_rank = tree_order[root];
+                items[index].rank = addr_map_find(&(*caches)->ranks, node);
+            }
+            PyMem_Free(tree_order);
+            return 0;
+        }
+    }
     order_skeleton skeleton = {0};
     Py_ssize_t *heads = PyMem_Malloc((size_t)len * sizeof(*heads));
     Py_ssize_t active = heads == NULL ? -1 : climb(&skeleton, heads, items, len); /* GCOVR_EXCL_BR_LINE: alloc */
@@ -2219,11 +2487,16 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
         for (Py_ssize_t index = 0; index < len; index++) {
             const order_vertex *vertex = &skeleton.items[addr_map_find(&skeleton.index, items[index].item.node) - 1];
             items[index].rank = vertex->rank;
+            items[index].tree_rank = 0;
         }
     }
+    Py_ssize_t spent = skeleton.len;
     PyMem_Free(heads);
     PyMem_Free(skeleton.items);
     PyMem_Free(skeleton.index.entries);
+    if (rc == 0 && len >= 64) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        rank_trees(caches, items, len, spent);
+    }
     return rc;
 }
 
@@ -2318,6 +2591,7 @@ static int sort_unique(xp_caches **caches, xp_nodeset *ns) {
     }
     /* Forward axes already produce tree order; preserve it without sorting again. */
     Py_ssize_t budget = xp_order_budget(ns->len);
+    Py_ssize_t initial_budget = budget;
     for (Py_ssize_t index = 1; index < ns->len; index++) {
         int order_found = item_order(caches, &ns->items[index - 1], &ns->items[index], &budget);
         if (order_found > 0) {
@@ -2325,6 +2599,11 @@ static int sort_unique(xp_caches **caches, xp_nodeset *ns) {
                 return -1;                                                      /* GCOVR_EXCL_LINE */
             }
             break;
+        }
+    }
+    if (initial_budget - budget > ns->len * 16 && (*caches == NULL || (*caches)->ranks.count == 0)) {
+        if (sort_ranked(caches, ns, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                        /* GCOVR_EXCL_LINE */
         }
     }
     if (ns->snapshots) {
@@ -2412,6 +2691,7 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
     if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr_record = xp_item_attribute(tree, item);
         *len = attr_record->value == NULL ? 0 : attr_record->value_len;
+        TH_WORK_STEPS_ADD(*len);
         return ucs4_dup(attr_record->value, *len);
     }
     if (item.node->type == TH_NODE_TEXT || item.node->type == TH_NODE_COMMENT) {
@@ -2471,10 +2751,12 @@ double xp_decimal_value(const Py_UCS4 *digits, Py_ssize_t len) {
 double parse_number(const Py_UCS4 *text, Py_ssize_t len) {
     Py_ssize_t index = 0;
     while (index < len && xp_is_space(text[index])) {
+        TH_WORK_STEP();
         index++;
     }
     Py_ssize_t end = len;
     while (end > index && xp_is_space(text[end - 1])) {
+        TH_WORK_STEP();
         end--;
     }
     if (index == end) {
@@ -2491,6 +2773,7 @@ double parse_number(const Py_UCS4 *text, Py_ssize_t len) {
     int seen_digit = 0;
     int after_dot = 0;
     for (Py_ssize_t cursor = index; cursor < end; cursor++) {
+        TH_WORK_STEP();
         Py_UCS4 ch = text[cursor];
         if (ch == '.' && !after_dot) {
             after_dot = 1;
@@ -2667,6 +2950,60 @@ double to_number(struct th_tree *tree, const xp_result *value) {
     return number;
 }
 
+/* The slot of expr's verdict on item: the one stored, or an empty slot (node NULL) for the caller to fill. The table
+   grows before it is half full, so the probe always meets one of the two. */
+static xp_pred_verdict *predicate_verdict(xp_ctx *ctx, int32_t expr, xp_item item) {
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return NULL;      /* GCOVR_EXCL_LINE */
+    }
+    if (caches->verdicts == NULL) {
+        caches->verdicts = PyMem_Calloc(XP_PRED_VERDICTS, sizeof(xp_pred_verdict));
+        if (caches->verdicts == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();           /* GCOVR_EXCL_LINE */
+            return NULL;                /* GCOVR_EXCL_LINE */
+        }
+        caches->verdict_capacity = XP_PRED_VERDICTS;
+    } else if (caches->verdict_count >= caches->verdict_capacity / 2) {
+        if (caches->verdict_capacity > SIZE_MAX / 2 / sizeof(xp_pred_verdict)) { /* GCOVR_EXCL_BR_LINE: size limit */
+            PyErr_NoMemory();                                                    /* GCOVR_EXCL_LINE */
+            return NULL;                                                         /* GCOVR_EXCL_LINE */
+        }
+        size_t capacity = caches->verdict_capacity * 2;
+        xp_pred_verdict *grown = PyMem_Calloc(capacity, sizeof(xp_pred_verdict));
+        if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+            return NULL;      /* GCOVR_EXCL_LINE */
+        }
+        for (size_t index = 0; index < caches->verdict_capacity; index++) {
+            xp_pred_verdict entry = caches->verdicts[index];
+            if (entry.node == NULL) {
+                continue;
+            }
+            size_t slot = (node_address_hash(entry.node) + (uint64_t)entry.expr * UINT64_C(0x9E3779B97F4A7C15) +
+                           (uint64_t)entry.attr + 1) &
+                          (capacity - 1);
+            while (grown[slot].node != NULL) {
+                slot = (slot + 1) & (capacity - 1);
+            }
+            grown[slot] = entry;
+        }
+        PyMem_Free(caches->verdicts);
+        caches->verdicts = grown;
+        caches->verdict_capacity = capacity;
+    }
+    size_t slot =
+        (node_address_hash(item.node) + (uint64_t)expr * UINT64_C(0x9E3779B97F4A7C15) + (uint64_t)item.attr + 1) &
+        (caches->verdict_capacity - 1);
+    while (caches->verdicts[slot].node != NULL &&
+           (caches->verdicts[slot].node != item.node || caches->verdicts[slot].expr != expr ||
+            caches->verdicts[slot].attr != item.attr)) {
+        slot = (slot + 1) & (caches->verdict_capacity - 1);
+    }
+    return &caches->verdicts[slot];
+}
+
 /* Apply each predicate in the XN_PRED chain from pred_head up to stop (-1 for the whole chain) to set, in place, in
    proximity order. held is the depth the caller's frames weigh beneath the predicate on top of the level its own
    expression counts. */
@@ -2699,42 +3036,66 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
         }
         Py_ssize_t size = set->len;
         Py_ssize_t write_pos = 0;
+        int memo = prog->nodes[pr].revisits && !prog->nodes[pr].positional && !prog->has_python_calls &&
+                   ctx->extension == NULL;
         for (Py_ssize_t index = 0; index < set->len; index++) {
-            xp_ctx pctx = {
-                ctx->tree,
-                set->items[index].node,
-                set->items[index].attr,
-                index + 1,
-                size,
-                ctx->feature,
-                ctx->vars,
-                ctx->namespaces,
-                ctx->extension,
-                ctx->extension_ctx,
-                ctx->depth + held,
-                ctx->caches,
-                ctx->live,
-                ctx->before_python,
-                ctx->name_test,
-                ctx->name_test_ctx,
-                ctx->strict_no_ns,
-                ctx->root,
-                ctx->langs,
-#ifdef TH_OPERATION_LIMIT
-                ctx->operations,
-#endif
-            };
-            /* the strings a predicate builds are freed with its value, so the next node starts from what the evaluation
-               had spent before this one */
-            Py_ssize_t spent = growth_spent(ctx->caches);
-            xp_result value;
-            int rc = eval_condition(prog, expr, &pctx, &value);
-            if (rc < 0) {
-                return rc;
+            xp_pred_verdict *verdict = NULL;
+            if (memo && ctx->before_python == NULL && ctx->name_test == NULL) { /* GCOVR_EXCL_BR_LINE: name tests */
+                verdict = predicate_verdict(ctx, expr, set->items[index]);
+                if (verdict == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;         /* GCOVR_EXCL_LINE */
+                }
             }
-            int keep = value.kind == XP_NUMBER ? (double)(index + 1) == value.number : to_boolean(ctx->tree, &value);
-            xp_result_free(&value);
-            growth_restore(ctx->caches, spent);
+            int keep;
+            if (verdict != NULL && verdict->node != NULL) {
+                keep = verdict->keep;
+            } else {
+                xp_ctx pctx = {
+                    ctx->tree,
+                    set->items[index].node,
+                    set->items[index].attr,
+                    index + 1,
+                    size,
+                    ctx->feature,
+                    ctx->vars,
+                    ctx->namespaces,
+                    ctx->extension,
+                    ctx->extension_ctx,
+                    ctx->depth + held,
+                    ctx->caches,
+                    ctx->live,
+                    ctx->before_python,
+                    ctx->name_test,
+                    ctx->name_test_ctx,
+                    ctx->strict_no_ns,
+                    ctx->root,
+                    ctx->langs,
+#ifdef XP_OPERATION_LIMIT
+                    ctx->operations,
+#endif
+                    ctx->names,
+                };
+                /* the strings a predicate builds are freed with its value, so the next node starts from what the
+                   evaluation had spent before this one */
+                Py_ssize_t spent = growth_spent(ctx->caches);
+                xp_result value;
+                int rc = eval_condition(prog, expr, &pctx, &value);
+                if (rc < 0) {
+                    return rc;
+                }
+                keep = value.kind == XP_NUMBER ? (double)(index + 1) == value.number : to_boolean(ctx->tree, &value);
+                xp_result_free(&value);
+                growth_restore(ctx->caches, spent);
+                if (verdict != NULL) {
+                    verdict = predicate_verdict(ctx, expr, set->items[index]);
+                    if (verdict == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                        return -1;         /* GCOVR_EXCL_LINE */
+                    }
+                    xp_caches *caches = *ctx->caches;
+                    caches->verdict_count += verdict->node == NULL;
+                    *verdict = (xp_pred_verdict){set->items[index].node, expr, set->items[index].attr, keep};
+                }
+            }
             if (keep) {
                 set->items[write_pos] = set->items[index];
                 if (set->snapshots && write_pos != index) {
@@ -2814,7 +3175,7 @@ static TH_NOINLINE uint32_t resolve_xml_attr_atom(struct th_tree *tree, const Py
 /* Resolve a step's name test once: the local part after any prefix, its interned atoms,
    and the namespace the prefix binds. Returns 0, or -3 (with *feature set) for an
    unbound prefix. */
-static int build_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
+static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     memset(match, 0, sizeof(*match));
     match->attr_atom = UINT32_MAX;
     match->local = step->str;
@@ -2840,7 +3201,7 @@ static int build_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
         }
     }
     if (ctx->name_test == NULL && th_tree_has_xml_ns(ctx->tree)) {
-        match->ns_index = xp_ns_index_for(ctx->tree);
+        match->ns_index = xp_ns_index_for(ctx->tree, step->axis == AX_ATTRIBUTE);
         if (match->ns_index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                 /* GCOVR_EXCL_LINE */
         }
@@ -2870,6 +3231,52 @@ static int build_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     } else {
         match->atom = resolve_tag_atom(match->local, match->local_len);
     }
+    return 0;
+}
+
+static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step, step_match *match) {
+    if (step->test != NT_NAME || ctx->name_test != NULL || (step->prefix_len == 0 && step->str_len < 64)) {
+        return resolve_step_match(ctx, step, match);
+    }
+    xp_name_memo *memo;
+    if (ctx->names != NULL) {
+        if (*ctx->names == NULL) {
+            *ctx->names = PyMem_Calloc(1, sizeof(xp_name_memo));
+            if (*ctx->names == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                PyErr_NoMemory();      /* GCOVR_EXCL_LINE */
+                return -1;             /* GCOVR_EXCL_LINE */
+            }
+        }
+        memo = *ctx->names;
+    } else {
+        xp_caches *caches = caches_get(ctx->caches);
+        if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        memo = &caches->names;
+    }
+    xp_name_slot *slot = name_slot(memo, prog);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    uint64_t unlinks = th_tree_unlinks();
+    uint64_t attr_version = th_tree_attr_version(ctx->tree);
+    if (slot->tree != ctx->tree || slot->unlinks != unlinks || slot->attr_version != attr_version) {
+        memset(slot->known, 0, (size_t)prog->count);
+        slot->tree = ctx->tree;
+        slot->unlinks = unlinks;
+        slot->attr_version = attr_version;
+    }
+    size_t index = (size_t)(step - prog->nodes);
+    if (!slot->known[index]) {
+        int rc = resolve_step_match(ctx, step, &slot->matches[index]);
+        if (rc < 0) {
+            return rc;
+        }
+        slot->known[index] = 1;
+    }
+    *match = slot->matches[index];
     return 0;
 }
 
@@ -2922,7 +3329,7 @@ static int eval_steps(const xp_program *prog, int32_t first, int based, xp_ctx *
     for (int32_t si = first; si >= 0; si = prog->nodes[si].next) {
         const xn *step = &prog->nodes[si];
         step_match match;
-        int resolved = build_step_match(ctx, step, &match);
+        int resolved = build_step_match(prog, ctx, step, &match);
         if (resolved < 0) {
             xp_nodeset_free(current);
             xp_nodeset_free(following);
@@ -3344,12 +3751,12 @@ typedef struct {
     int32_t tests;    /* the first predicate that reads the position */
     int32_t trailing; /* the first predicate after those, or -1 */
     int each;         /* evaluate every predicate per context, over the context's stretch */
-    size_t spent;     /* nodes handed to that evaluation */
+    size_t *spent;    /* nodes handed to this evaluation */
 } xp_overlap;
 
 static int overlap_charge(xp_overlap *state, Py_ssize_t nodes) {
-    state->spent += (size_t)nodes;
-    if (state->spent <= XP_EACH_LIMIT) {
+    if ((size_t)nodes <= XP_EACH_LIMIT - *state->spent) {
+        *state->spent += (size_t)nodes;
         return 0;
     }
     *state->ctx->feature = "a positional predicate from several context nodes reached more than 10,000,000 nodes";
@@ -3391,9 +3798,9 @@ static int view_positions(const xp_overlap *state, struct th_node *node, Py_ssiz
 static int each_filter(xp_overlap *state, Py_ssize_t before) {
     xp_nodeset *following = state->following;
     int rc = overlap_charge(state, following->len - before);
-#ifdef TH_OPERATION_LIMIT
-    if (rc == 0 && xp_charge(state->ctx, 1 + (size_t)(following->len - before)) < 0) {
-        rc = -3;
+#ifdef XP_OPERATION_LIMIT
+    if (rc == 0 && xp_charge(state->ctx, 1 + (size_t)(following->len - before)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+        rc = -3;                                                                       /* GCOVR_EXCL_LINE */
     }
 #endif
     if (rc == 0) {
@@ -3774,7 +4181,8 @@ static int chain_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodeset
     xp_marks kept = {0};  /* path indices */
     xp_spans spans = {0};
     Py_ssize_t judged = 0; /* path[0, judged) are tested */
-    xp_live_frame frame = {.sets = {&path}};
+    xp_nodeset held = {0};
+    xp_live_frame frame = {.append = &held};
     int rc = 0;
     if (state->each) {
         xp_live_enter(state->ctx, &frame);
@@ -3805,11 +4213,11 @@ static int chain_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodeset
             rc = ns_append(&path, climb.items[up].node, -1);
             if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 rc = addr_map_set(&where, climb.items[up].node, path.len);
+                if (rc == 0 && state->ctx->live != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    rc = ns_append(&held, climb.items[up].node, -1);
+                }
             }
         }
-        /* a Python call pins a frame's sets once per activation, so the changed path takes a fresh one */
-        xp_live_leave(state->ctx, &frame);
-        xp_live_enter(state->ctx, &frame);
         /* an ancestor step leaves the context node itself out of its stretch */
         Py_ssize_t limit = step->axis == AX_ANCESTOR && item.attr == -1 ? path.len - 1 : path.len;
         for (; rc == 0 && judged < limit; judged++) {
@@ -3867,6 +4275,7 @@ static int chain_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodeset
     marks_free(&kept);
     PyMem_Free(where.entries);
     PyMem_Free(climb.items);
+    PyMem_Free(held.items);
     PyMem_Free(path.items);
     return rc;
 }
@@ -3895,6 +4304,7 @@ static Py_ssize_t nth_preceding(const Py_ssize_t *ahead, const xp_marks *path, P
 static int preceding_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodeset *found) {
     const xn *step = state->step;
     Py_ssize_t count = contexts->len;
+    uint64_t version = th_tree_id_version(state->ctx->tree);
     Py_ssize_t *at = PyMem_Malloc((size_t)count * sizeof(Py_ssize_t)); /* each context's place in seq */
     xp_nodeset seq = {0};
     xp_marks ended = {0}; /* per seq index: how many contexts came before its subtree ended */
@@ -3985,6 +4395,10 @@ static int preceding_views(xp_overlap *state, const xp_nodeset *contexts, xp_nod
                     }
                     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                         rc = each_filter(state, before);
+                        if (rc == 0 && version != th_tree_id_version(state->ctx->tree)) {
+                            PyErr_SetString(PyExc_RuntimeError, "tree changed during XPath preceding walk");
+                            rc = -1;
+                        }
                     }
                     continue;
                 }
@@ -4081,6 +4495,11 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
     if (match->unsorted && sort_unique(ctx->caches, current) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                                  /* GCOVR_EXCL_LINE */
     }
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
     xp_overlap state = {.prog = prog,
                         .step = step,
                         .match = match,
@@ -4090,7 +4509,8 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
                         .seen = seen,
                         .tests = step->first,
                         .trailing = -1,
-                        .each = !step->offsets || ctx->live != NULL};
+                        .each = !step->offsets || ctx->live != NULL,
+                        .spent = &caches->overlap_spent};
     while (!prog->nodes[state.tests].positional) {
         state.tests = prog->nodes[state.tests].next;
     }
@@ -4103,7 +4523,6 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
         xp_nodeset_free(&found);
         found = (xp_nodeset){0};
         state.each = 1;
-        state.spent = 0;
         rc = overlap_views(&state, current, &found);
     }
     if (rc == 0 && !state.each) {
@@ -4115,9 +4534,9 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
         }
     }
     xp_nodeset_free(&found);
-#ifdef TH_OPERATION_LIMIT
-    if (rc == 0 && xp_charge(ctx, (size_t)(current->len + following->len)) < 0) {
-        rc = -3;
+#ifdef XP_OPERATION_LIMIT
+    if (rc == 0 && xp_charge(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+        rc = -3;                                                                  /* GCOVR_EXCL_LINE */
     }
 #endif
     return rc;
@@ -4149,9 +4568,9 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
                 return rc;
             }
         }
-#ifdef TH_OPERATION_LIMIT
-        if (xp_charge(ctx, (size_t)(current->len + following->len)) < 0) {
-            return -3;
+#ifdef XP_OPERATION_LIMIT
+        if (xp_charge(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                                                     /* GCOVR_EXCL_LINE */
         }
 #endif
         return 0;
@@ -4175,9 +4594,9 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
         if (stepped < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;     /* GCOVR_EXCL_LINE */
         }
-#ifdef TH_OPERATION_LIMIT
-        if (xp_charge(ctx, 1 + (size_t)(following->len - before)) < 0) {
-            return -3;
+#ifdef XP_OPERATION_LIMIT
+        if (xp_charge(ctx, 1 + (size_t)(following->len - before)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                                                   /* GCOVR_EXCL_LINE */
         }
 #endif
         if (step->first >= 0) {
@@ -4219,8 +4638,8 @@ static int chain_push(walk_chain *chain, struct th_node *node) {
 
 static int walk_store(walk_map *walks, const walk_chain *chain, uint32_t tag, struct th_node *nearest) {
     for (size_t index = 0; index < chain->len; index++) {
-        if (walk_put(walks, chain->items[index], tag, nearest, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                                                   /* GCOVR_EXCL_LINE */
+        if (walk_put(walks, chain->items[index], tag, nearest, 0) < 0) {
+            return -1;
         }
     }
     return 0;
@@ -4324,8 +4743,8 @@ static int walk_good(const walk_plan *plan, struct th_node *node) {
     if (holds < 0) {
         return holds;
     }
-    if (walk_put(plan->walks, node, plan->base + XW_GOOD, NULL, holds) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return -1;                                                            /* GCOVR_EXCL_LINE */
+    if (walk_put(plan->walks, node, plan->base + XW_GOOD, NULL, holds) < 0) {
+        return -1;
     }
     return holds;
 }
@@ -4368,9 +4787,9 @@ static int walk_fill(const walk_plan *plan, enum xp_walk_kind kind, struct th_no
         }
         struct th_node *value = good ? next : below_nearest;
         Py_ssize_t total = good + below_count;
-        if (walk_put(plan->walks, chain.items[index], tag, value, total) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
-            rc = -1;                                                            /* GCOVR_EXCL_LINE */
-            break;                                                              /* GCOVR_EXCL_LINE */
+        if (walk_put(plan->walks, chain.items[index], tag, value, total) < 0) {
+            rc = -1;
+            break;
         }
         below_nearest = value;
         below_count = total;
@@ -4519,10 +4938,14 @@ static int walk_axis(const walk_plan *plan, struct th_node *node, struct th_node
     }
 }
 
-/* The plain walk over the first XP_WALK_SCAN candidates, in the order apply_first_step visits them. Returns 0 with
-   nearest set when the walk settles, 1 when it runs out of candidates first, or a negative error. */
-static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node **nearest) {
-    int budget = XP_WALK_SCAN;
+#define XP_POSITION_LAST (-1)
+#define XP_POSITION_ANY (-2) /* the existence of any node the axis selects, with no position */
+
+/* The plain walk to the target-th good candidate (XP_POSITION_LAST: the last one), in the order apply_first_step visits
+   them, spending one of *budget per candidate. Returns 0 with nearest set (NULL when no candidate is the target) when
+   the walk settles, 1 when the budget runs out first, or a negative error. */
+static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node **nearest, Py_ssize_t target,
+                     Py_ssize_t *budget) {
     enum xp_walk_kind kind = XW_PARENT;
     struct th_node *ancestor = NULL;
     struct th_node *candidate = NULL;
@@ -4554,7 +4977,7 @@ static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node
         }
         struct th_node *up = node;
         for (; up != NULL && up->next_sibling == NULL; up = up->parent) {
-            if (--budget == 0) {
+            if (--*budget == 0) {
                 return 1;
             }
         }
@@ -4562,8 +4985,9 @@ static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node
         break;
     }
     }
+    struct th_node *last = NULL;
     for (; candidate != NULL; candidate = walk_next(candidate, kind)) {
-        if (budget-- == 0) {
+        if ((*budget)-- == 0) {
             return 1;
         }
         if (candidate == ancestor) {
@@ -4574,17 +4998,20 @@ static int walk_scan(const walk_plan *plan, struct th_node *node, struct th_node
         if (good < 0) {
             return good;
         }
-        if (good) {
+        if (good && target == XP_POSITION_LAST) {
+            last = candidate;
+        } else if (good && --target == 0) {
             *nearest = candidate;
             return 0;
         }
     }
-    *nearest = NULL;
+    *nearest = last;
     return 0;
 }
 
 static int walk_search(const walk_plan *plan, struct th_node *node, struct th_node **nearest) {
-    int rc = walk_scan(plan, node, nearest);
+    Py_ssize_t budget = XP_WALK_SCAN;
+    int rc = walk_scan(plan, node, nearest, 1, &budget);
     if (rc != 1) {
         return rc < 0 ? rc : 0;
     }
@@ -4599,9 +5026,6 @@ static Py_ssize_t number_position(double value) {
     }
     return (Py_ssize_t)value;
 }
-
-#define XP_POSITION_LAST (-1)
-#define XP_POSITION_ANY (-2) /* the existence of any node the axis selects, with no position */
 
 /* Whether expr is a call to the named function with no arguments. */
 static int is_nullary_call(const xn *expr, const char *name) {
@@ -4719,10 +5143,76 @@ static int path_route(const xp_program *prog, int32_t path_idx, const xp_ctx *ct
     return kind >= 0 && !restricted ? XP_ROUTE_WALK : XP_ROUTE_NONE;
 }
 
+/* Each distinct walked step adds up to three walk_map entries per tree node, and the map stays at most half full. The
+   memo may hold XP_WALK_STEP_BYTES per node for each distinct first step of the program's paths, up to
+   XP_WALK_STEPS_CHARGED of them, or XP_MEMO_BYTE_LIMIT when that is more: queries with a few distinct steps fit on
+   large trees, an expression with many distinct steps on a small tree fails fast, and the memo stays linear in the
+   tree. */
+#define XP_WALK_STEP_BYTES ((size_t)400)
+#define XP_WALK_STEPS_CHARGED ((size_t)10)
+
+/* Numbers the first steps of prog's paths once per evaluation: canonical_steps maps each, plus one, to the first of
+   them with the same axis and node test, so paths that walk identical steps share their memo entries. A step with
+   predicates or further steps, or on the ancestor axis (which a walk from an attribute widens), keeps its own number.
+   walk_node_bytes receives the memo allowance per tree node for the distinct steps. */
+static int walk_steps_scan(const xp_program *prog, xp_caches *caches) {
+    size_t capacity;
+    size_t bytes;
+    /* GCOVR_EXCL_BR_START: impossible-size program */
+    if (!th_grow_cap((size_t)prog->count * 2, 0, 16, sizeof(int32_t), &capacity, &bytes)) {
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE: impossible-size program */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    int32_t *canonical = PyMem_Calloc((size_t)prog->count, sizeof(int32_t));
+    int32_t *slots = PyMem_Calloc(capacity, sizeof(int32_t));
+    if (canonical == NULL || slots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(canonical);                /* GCOVR_EXCL_LINE */
+        PyMem_Free(slots);                    /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
+        return -1;                            /* GCOVR_EXCL_LINE */
+    }
+    size_t distinct = 0;
+    for (int32_t index = 0; index < prog->count; index++) {
+        const xn *path = &prog->nodes[index];
+        if (path->kind != XN_PATH || path->first < 0) {
+            continue;
+        }
+        int32_t first = path->first;
+        const xn *step = &prog->nodes[first];
+        distinct++;
+        if (step->first >= 0 || step->next >= 0 || step->axis == AX_ANCESTOR) {
+            canonical[first] = first + 1;
+            continue;
+        }
+        uint32_t hash = th_name_hash(step->str, step->str_len * (Py_ssize_t)sizeof(Py_UCS4)) ^
+                        ((uint32_t)step->axis << 16) ^ ((uint32_t)step->test << 8);
+        size_t slot = (size_t)hash & (capacity - 1);
+        while (slots[slot] != 0) {
+            const xn *prior = &prog->nodes[slots[slot] - 1];
+            if (prior->axis == step->axis && prior->test == step->test && prior->str_len == step->str_len &&
+                (step->str_len == 0 || memcmp(prior->str, step->str, (size_t)step->str_len * sizeof(Py_UCS4)) == 0)) {
+                distinct--;
+                break;
+            }
+            slot = (slot + 1) & (capacity - 1);
+        }
+        if (slots[slot] == 0) {
+            slots[slot] = first + 1;
+        }
+        canonical[first] = slots[slot];
+    }
+    PyMem_Free(slots);
+    caches->canonical_steps = canonical;
+    caches->walk_node_bytes =
+        XP_WALK_STEP_BYTES * (distinct < XP_WALK_STEPS_CHARGED ? distinct : XP_WALK_STEPS_CHARGED);
+    return 0;
+}
+
 static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, walk_plan *plan, struct th_node **start) {
     const xn *root = &prog->nodes[path_idx];
     const xn *step = &prog->nodes[root->first];
-    int rc = build_step_match(ctx, step, &plan->match);
+    int rc = build_step_match(prog, ctx, step, &plan->match);
     if (rc < 0) {
         return rc;
     }
@@ -4731,11 +5221,20 @@ static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, wal
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
+    if (caches->canonical_steps == NULL && walk_steps_scan(prog, caches) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+        return -1;                                                              /* GCOVR_EXCL_LINE */
+    }
+    size_t nodes = th_tree_node_count(ctx->tree);
+    size_t per_node = caches->walk_node_bytes;
+    size_t limit = nodes > SIZE_MAX / per_node ? SIZE_MAX : nodes * per_node; /* GCOVR_EXCL_BR_LINE: 32-bit only */
+    if (limit > caches->memo_limit) {
+        caches->memo_limit = limit;
+    }
     plan->prog = prog;
     plan->step = step;
     plan->ctx = ctx;
     plan->walks = &caches->walks;
-    plan->base = (uint32_t)root->first << 3;
+    plan->base = (uint32_t)(caches->canonical_steps[root->first] - 1) << 3;
     plan->rest = step->next;
     plan->stop = walk_selector(prog, step);
     plan->tail = plan->stop >= 0 ? prog->nodes[plan->stop].next : -1;
@@ -4772,7 +5271,7 @@ static struct th_node *subtree_next(struct th_node *node, const struct th_node *
     return node == root ? NULL : node->next_sibling;
 }
 
-static xp_index *index_build(struct th_node *root) {
+static xp_index *index_build(struct th_node *root, size_t step_count) {
     Py_ssize_t size = 0;
     for (struct th_node *node = root; node != NULL; node = subtree_next(node, root)) {
         TH_WORK_STEP();
@@ -4785,13 +5284,22 @@ static xp_index *index_build(struct th_node *root) {
     }
     index->root = root;
     index->size = size;
+    if (step_count > SIZE_MAX / sizeof(*index->steps)) { /* GCOVR_EXCL_BR_LINE: impossible-size program */
+        xp_index_free(index);                            /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                                /* GCOVR_EXCL_LINE */
+        return NULL;                                     /* GCOVR_EXCL_LINE */
+    }
+    index->steps = PyMem_Calloc(step_count, sizeof(*index->steps));
+    index->step_count = step_count;
     index->nodes = PyMem_Malloc((size_t)size * sizeof(*index->nodes));
     index->end = PyMem_Malloc((size_t)size * sizeof(*index->end));
-    if (index->nodes == NULL || index->end == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        xp_index_free(index);                         /* GCOVR_EXCL_LINE */
-        PyErr_NoMemory();                             /* GCOVR_EXCL_LINE */
-        return NULL;                                  /* GCOVR_EXCL_LINE */
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (index->steps == NULL || index->nodes == NULL || index->end == NULL) {
+        xp_index_free(index); /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();     /* GCOVR_EXCL_LINE */
+        return NULL;          /* GCOVR_EXCL_LINE */
     }
+    /* GCOVR_EXCL_BR_STOP */
     Py_ssize_t number = 0;
     for (struct th_node *node = root; node != NULL; node = subtree_next(node, root)) {
         TH_WORK_STEP();
@@ -4813,41 +5321,60 @@ static xp_index *index_build(struct th_node *root) {
     return index;
 }
 
-/* The index of the evaluation's tree, built on first use. A variable cannot bring in a node of another tree (the
-   context and its variables share one tree), so every walk of the evaluation reads the same tree. */
-static int index_for(xp_ctx *ctx, struct th_node *root, xp_index **out) {
+/* The index of the tree holding start, built on first use. */
+static int index_for(xp_ctx *ctx, struct th_node *start, size_t step_count, xp_index **out) {
     xp_caches *caches = caches_get(ctx->caches);
     if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    if (caches->index == NULL) {
-        caches->index = index_build(root);
-        if (caches->index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;               /* GCOVR_EXCL_LINE */
+    struct th_node *root = climb_memoized(ctx, NULL, start);
+    if (caches->indexes.capacity != 0) {
+        *out = caches->indexes.entries[addr_slot(&caches->indexes, root)].index;
+        if (*out != NULL) {
+            return 0;
         }
     }
-    *out = caches->index;
+    xp_index *index = index_build(root, step_count);
+    if (index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    if (addr_map_insert(&caches->indexes, root, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        xp_index_free(index);                             /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                                 /* GCOVR_EXCL_LINE */
+        return -1;                                        /* GCOVR_EXCL_LINE */
+    }
+    caches->indexes.entries[addr_slot(&caches->indexes, root)].index = index;
+    index->next = caches->index;
+    caches->index = index;
+    *out = index;
     return 0;
 }
 
 /* The good nodes of a step: those that pass its node test and the predicates ahead of its positional predicate. Built
    on first use for each step of each tree. */
 static int steps_for(xp_index *index, walk_plan *plan, int32_t step_index, xp_steps **out) {
-    for (xp_steps *steps = index->steps; steps != NULL; steps = steps->link) {
-        if (steps->step == step_index) {
-            *out = steps;
-            return 0;
-        }
+    if (index->steps[step_index] != NULL) {
+        *out = index->steps[step_index];
+        return 0;
+    }
+    /* GCOVR_EXCL_BR_START: impossible-size program */
+    if ((size_t)index->size > (SIZE_MAX - sizeof(Py_ssize_t) - sizeof(xp_steps)) / (2 * sizeof(Py_ssize_t))) {
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    size_t bytes = (size_t)index->size * sizeof(Py_ssize_t) * 2 + sizeof(Py_ssize_t) + sizeof(xp_steps);
+    xp_caches *caches = *plan->ctx->caches;
+    if (memo_reserve(&caches->memo_bytes, caches->memo_limit, bytes) < 0) {
+        return -1;
     }
     xp_steps *steps = PyMem_Calloc(1, sizeof(xp_steps));
     if (steps == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    steps->step = step_index;
-    steps->link = index->steps;
-    index->steps = steps;
+    index->steps[step_index] = steps;
     steps->good = PyMem_Malloc((size_t)index->size * sizeof(*steps->good));
     steps->before = PyMem_Malloc(((size_t)index->size + 1) * sizeof(*steps->before));
     if (steps->good == NULL || steps->before == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -5081,17 +5608,17 @@ static int index_select(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
         return rc;
     }
     xp_index *index = NULL;
-    rc = index_for(ctx, tree_root(ctx), &index);
+    rc = index_for(ctx, start, (size_t)prog->count, &index);
     if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
         return rc; /* GCOVR_EXCL_LINE */
     }
+    Py_ssize_t self = index_number(index, start);
     xp_steps *steps = NULL;
     rc = steps_for(index, plan, (int32_t)(plan->base >> 3), &steps);
     if (rc < 0) {
         return rc;
     }
     const xn *step = plan->step;
-    Py_ssize_t self = index_number(index, start);
     Py_ssize_t number = -1;
     Py_ssize_t total = 0;
     picked->node = NULL;
@@ -5220,6 +5747,24 @@ static int index_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, P
     return walk_rest_item(&plan, picked, out);
 }
 
+/* The exists result of a path whose walked step selects nearest, or nothing when nearest is NULL. */
+static int walk_answer(const walk_plan *plan, struct th_node *nearest, xp_nodeset *out) {
+    if (nearest == NULL) {
+        return 0;
+    }
+    int holds = walk_tail_holds(plan, (xp_item){nearest, -1});
+    if (holds <= 0) {
+        return holds;
+    }
+    if (plan->rest < 0) {
+        if (ns_push(out, nearest, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                       /* GCOVR_EXCL_LINE */
+        }
+        return 0;
+    }
+    return walk_rest_run(plan, nearest, out);
+}
+
 /* The memo's answer for a path that walk_applies accepts, as eval_path's exists result: at least one node when the
    path selects any. */
 static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out) {
@@ -5231,20 +5776,68 @@ static int walk_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp
     }
     struct th_node *nearest = NULL;
     rc = walk_search(&plan, start, &nearest);
-    if (rc < 0 || nearest == NULL) {
+    if (rc < 0) {
         return rc;
     }
-    int holds = walk_tail_holds(&plan, (xp_item){nearest, -1});
-    if (holds <= 0) {
-        return holds;
+    return walk_answer(&plan, nearest, out);
+}
+
+/* Counts visited more nodes of the tree under root, from where the last count stopped, and sets tree_counted once the
+   count passes the last node. */
+static void count_tree(xp_caches *caches, struct th_node *root, Py_ssize_t visited) {
+    struct th_node *node = caches->walk_counted == NULL ? root : caches->walk_counted;
+    for (; visited > 0 && node != NULL; visited--) {
+        TH_WORK_STEP();
+        node = subtree_next(node, root);
     }
-    if (plan.rest < 0) {
-        if (ns_push(out, nearest, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                       /* GCOVR_EXCL_LINE */
+    caches->walk_counted = node;
+    caches->tree_counted = node == NULL;
+}
+
+/* An existence test path_route sends to the positional index, answered by walking the axis from the context instead.
+   Numbering the tree for the index costs the whole document, which an element-scoped call (issue #2816) pays on every
+   call; a walk costs only the nodes it visits. Each walk counts as many nodes of the tree, so once the walks of an
+   evaluation have visited as many nodes as the tree holds, the tests from its later contexts read the index: an
+   evaluation spends at most about twice what the cheaper of the two would. */
+static int direct_exists(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssize_t target, xp_caches *caches,
+                         xp_nodeset *out) {
+    if (target == 0) {
+        return 0; /* a position no node holds, such as [0.5] */
+    }
+    walk_plan plan;
+    struct th_node *start = NULL;
+    int rc = walk_begin(prog, path_idx, ctx, &plan, &start);
+    if (rc < 0) {
+        return rc;
+    }
+    struct th_node *nearest = NULL;
+    Py_ssize_t visited = 0;
+    if (plan.axis == AX_DESCENDANT || plan.axis == AX_DESCENDANT_OR_SELF) {
+        Py_ssize_t wanted = target == XP_POSITION_ANY ? 1 : target;
+        for (struct th_node *node = plan.axis == AX_DESCENDANT ? subtree_next(start, start) : start;
+             node != NULL && wanted != 0; node = subtree_next(node, start)) {
+            visited++;
+            int good = walk_good(&plan, node);
+            if (good < 0) {
+                return good;
+            }
+            if (good && wanted != XP_POSITION_LAST) {
+                wanted--;
+            }
+            if (good && wanted <= 0) {
+                nearest = node;
+            }
         }
-        return 0;
+    } else {
+        Py_ssize_t budget = PY_SSIZE_T_MAX;
+        rc = walk_scan(&plan, start, &nearest, target, &budget);
+        if (rc < 0) {
+            return rc;
+        }
+        visited = PY_SSIZE_T_MAX - budget;
     }
-    return walk_rest_run(&plan, nearest, out);
+    count_tree(caches, tree_root(ctx), visited);
+    return walk_answer(&plan, nearest, out);
 }
 
 /* The count of a descendant step without a position, walked over the subtree once instead of read from the index: an
@@ -5363,6 +5956,14 @@ static int eval_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_n
             return walk_exists(prog, path_idx, ctx, out);
         }
         if (route == XP_ROUTE_INDEX) {
+            xp_caches *caches = caches_get(ctx->caches);
+            if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+                return -1;        /* GCOVR_EXCL_LINE */
+            }
+            if (caches->index == NULL && !caches->tree_counted && ctx->attr == -1) {
+                return direct_exists(prog, path_idx, ctx, target, caches, out);
+            }
             return index_exists(prog, path_idx, ctx, target, out);
         }
     }
@@ -5454,7 +6055,15 @@ static int charge_comparison_walk(xp_ctx *ctx, xp_item item) {
 }
 
 /* A node-set member wrapped as left standalone string value. */
-static int item_as_string(xp_ctx *ctx, xp_item item, xp_result *out) {
+static int item_as_string(xp_ctx *ctx, xp_item item, xp_result *out, int *borrowed) {
+    if (xp_is_attribute(item.attr)) {
+        const th_node_attr *attribute = xp_item_attribute(ctx->tree, item);
+        out->kind = XP_STRING;
+        out->string = (Py_UCS4 *)attribute->value;
+        out->string_len = attribute->value == NULL ? 0 : attribute->value_len;
+        *borrowed = 1;
+        return 0;
+    }
     if (charge_comparison_walk(ctx, item) < 0) {
         return -1;
     }
@@ -5464,7 +6073,38 @@ static int item_as_string(xp_ctx *ctx, xp_item item, xp_result *out) {
         return -1;      /* GCOVR_EXCL_LINE */
     }
     result_string(out, text, len);
+    *borrowed = 0;
     return 0;
+}
+
+static double attribute_number(xp_ctx *ctx, const th_node_attr *attribute) {
+    if (attribute->value == NULL || attribute->value_len < 128) {
+        return parse_number(attribute->value, attribute->value == NULL ? 0 : attribute->value_len);
+    }
+    xp_caches *caches = caches_get(ctx->caches);
+    if (caches == NULL) {                                            /* GCOVR_EXCL_BR_LINE: optional cache allocation */
+        return parse_number(attribute->value, attribute->value_len); /* GCOVR_EXCL_LINE */
+    }
+    if (caches->numbers == NULL) {
+        caches->numbers = PyMem_Calloc(256, sizeof(*caches->numbers));
+        if (caches->numbers == NULL) { /* GCOVR_EXCL_BR_LINE: optional cache allocation */
+            return parse_number(attribute->value, attribute->value_len); /* GCOVR_EXCL_LINE */
+        }
+    }
+    uint64_t version = th_tree_attr_version(ctx->tree);
+    if (caches->numbers_tree != ctx->tree || caches->numbers_version != version) {
+        memset(caches->numbers, 0, 256 * sizeof(*caches->numbers));
+        caches->numbers_tree = ctx->tree;
+        caches->numbers_version = version;
+    }
+    size_t slot = (((uintptr_t)attribute->value >> 4) ^ (size_t)attribute->value_len) & 255;
+    if (caches->numbers[slot].source != attribute->value ||
+        caches->numbers[slot].length != attribute->value_len) { /* GCOVR_EXCL_BR_LINE: length fixed until edit */
+        caches->numbers[slot].source = attribute->value;
+        caches->numbers[slot].length = attribute->value_len;
+        caches->numbers[slot].number = parse_number(attribute->value, attribute->value_len);
+    }
+    return caches->numbers[slot].number;
 }
 
 static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_nodeset *right, int *result);
@@ -5499,36 +6139,58 @@ static int compare(xp_ctx *ctx, int op, xp_result *first, xp_result *second, int
         }
         for (Py_ssize_t index = 0; index < left->len && !*result; index++) {
             xp_result si;
-            if (item_as_string(ctx, left->items[index], &si) < 0) {
+            int borrowed_left;
+            if (item_as_string(ctx, left->items[index], &si, &borrowed_left) < 0) {
                 return -1;
             }
             for (Py_ssize_t inner_index = 0; inner_index < right->len && !*result; inner_index++) {
                 xp_result sj;
-                if (item_as_string(ctx, right->items[inner_index], &sj) < 0) {
-                    xp_result_free(&si);
+                int borrowed_right;
+                if (item_as_string(ctx, right->items[inner_index], &sj, &borrowed_right) < 0) {
+                    if (!borrowed_left) {
+                        xp_result_free(&si);
+                    }
                     return -1;
                 }
                 *result = cmp_scalar(tree, op, &si, &sj);
-                xp_result_free(&sj);
+                if (!borrowed_right) {
+                    xp_result_free(&sj);
+                }
             }
-            xp_result_free(&si);
+            if (!borrowed_left) {
+                xp_result_free(&si);
+            }
         }
         return 0;
     }
     xp_nodeset *ns = a_ns ? left : right;
     xp_result *other = a_ns ? second : first;
     for (Py_ssize_t index = 0; index < ns->len && !*result; index++) {
+        if (xp_is_attribute(ns->items[index].attr) && (other->kind == XP_NUMBER || (op != XN_EQ && op != XN_NE))) {
+            xp_result value = {.kind = XP_NUMBER,
+                               .number = attribute_number(ctx, xp_item_attribute(tree, ns->items[index]))};
+            *result = a_ns ? cmp_scalar(tree, op, &value, other) : cmp_scalar(tree, op, other, &value);
+            continue;
+        }
         xp_result si;
-        if (item_as_string(ctx, ns->items[index], &si) < 0) {
+        int borrowed;
+        if (item_as_string(ctx, ns->items[index], &si, &borrowed) < 0) {
             return -1;
         }
         *result = a_ns ? cmp_scalar(tree, op, &si, other) : cmp_scalar(tree, op, other, &si);
-        xp_result_free(&si);
+        if (!borrowed) {
+            xp_result_free(&si);
+        }
     }
     return 0;
 }
 
 static PyObject *comparison_string(xp_ctx *ctx, xp_item item);
+
+typedef struct {
+    Py_hash_t hash;
+    Py_ssize_t next;
+} xp_hash_member;
 
 static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_nodeset *right, int *result) {
     if (left->items[0].node == right->items[0].node && left->items[0].attr == right->items[0].attr) {
@@ -5539,10 +6201,18 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
     if (first == NULL) { /* GCOVR_EXCL_BR_LINE: budget exhaustion at the first member needs earlier work */
         return -1;       /* GCOVR_EXCL_LINE */
     }
-    PyObject *seen = PySet_New(NULL);
-    if (seen == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
-        Py_DECREF(first); /* GCOVR_EXCL_LINE: allocation failure */
-        return -1;        /* GCOVR_EXCL_LINE: allocation failure */
+    size_t capacity = 32;
+    while (capacity < (size_t)right->len * 2) {
+        capacity *= 2;
+    }
+    Py_ssize_t *buckets = PyMem_Calloc(capacity, sizeof(*buckets));
+    xp_hash_member *members = PyMem_Calloc((size_t)right->len, sizeof(*members));
+    if (buckets == NULL || members == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(buckets);                  /* GCOVR_EXCL_LINE */
+        PyMem_Free(members);                  /* GCOVR_EXCL_LINE */
+        Py_DECREF(first);                     /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
+        return -1;                            /* GCOVR_EXCL_LINE */
     }
     int rc = 0;
     for (Py_ssize_t index = 0; index < right->len; index++) {
@@ -5556,11 +6226,15 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
             Py_DECREF(text);
             break;
         }
-        rc = PySet_Add(seen, text);
+        Py_hash_t hash = PyObject_Hash(text);
         Py_DECREF(text);
-        if (rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            break;    /* GCOVR_EXCL_LINE: allocation failure */
+        if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
+            rc = -1;                          /* GCOVR_EXCL_LINE */
+            break;                            /* GCOVR_EXCL_LINE */
         }
+        size_t slot = (size_t)hash & (capacity - 1);
+        members[index] = (xp_hash_member){hash, buckets[slot]};
+        buckets[slot] = index + 1;
     }
     Py_DECREF(first);
     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: only an allocation failure or the excluded slot interrupts this loop */
@@ -5570,15 +6244,50 @@ static int compare_equal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_node
                 rc = -1;
                 break;
             }
-            *result = PySet_Contains(seen, text);
+            Py_hash_t hash = PyObject_Hash(text);
+            if (hash == -1 && PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: built-in string hash cannot fail */
+                Py_DECREF(text);                  /* GCOVR_EXCL_LINE */
+                rc = -1;                          /* GCOVR_EXCL_LINE */
+                break;                            /* GCOVR_EXCL_LINE */
+            }
+            for (Py_ssize_t candidate = buckets[(size_t)hash & (capacity - 1)]; candidate != 0;
+                 candidate = members[candidate - 1].next) {
+                if (members[candidate - 1].hash != hash) {
+                    continue;
+                }
+                PyObject *other = comparison_string(ctx, right->items[candidate - 1]);
+                if (other == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    rc = -1;         /* GCOVR_EXCL_LINE */
+                    break;           /* GCOVR_EXCL_LINE */
+                }
+                *result = PyObject_RichCompareBool(text, other, Py_EQ);
+                Py_DECREF(other);
+                if (*result != 0) { /* GCOVR_EXCL_BR_LINE: distinct exact Unicode hash collisions cannot be forced */
+                    /* GCOVR_EXCL_BR_START: exact Unicode comparison cannot fail */
+                    if (*result < 0) {
+                        rc = -1; /* GCOVR_EXCL_LINE */
+                    }
+                    /* GCOVR_EXCL_BR_STOP */
+                    break;
+                }
+            }
             Py_DECREF(text);
+            if (rc < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                break;    /* GCOVR_EXCL_LINE */
+            }
         }
     }
-    Py_DECREF(seen);
+    PyMem_Free(buckets);
+    PyMem_Free(members);
     return rc;
 }
 
 static PyObject *comparison_string(xp_ctx *ctx, xp_item item) {
+    if (xp_is_attribute(item.attr)) {
+        const th_node_attr *attribute = xp_item_attribute(ctx->tree, item);
+        return PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, attribute->value,
+                                         attribute->value == NULL ? 0 : attribute->value_len);
+    }
     if (charge_comparison_walk(ctx, item) < 0) {
         return NULL;
     }
@@ -5595,27 +6304,35 @@ static PyObject *comparison_string(xp_ctx *ctx, xp_item item) {
 /* Inequality is existential too: it is false only when both nonempty sets contain one shared value. */
 static int compare_unequal_sets(xp_ctx *ctx, const xp_nodeset *left, const xp_nodeset *right, int *result) {
     xp_result first;
-    if (item_as_string(ctx, left->items[0], &first) < 0) { /* GCOVR_EXCL_BR_LINE: budget needs earlier work */
-        return -1;                                         /* GCOVR_EXCL_LINE */
+    int borrowed_first;
+    /* GCOVR_EXCL_BR_START: budget exhaustion at the first member needs earlier work */
+    if (item_as_string(ctx, left->items[0], &first, &borrowed_first) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
     }
+    /* GCOVR_EXCL_BR_STOP */
     const xp_nodeset *sets[] = {right, left};
     int rc = 0;
     for (size_t side = 0; side < 2 && !*result; side++) {
         for (Py_ssize_t index = (Py_ssize_t)side; index < sets[side]->len && !*result; index++) {
             xp_result next;
-            const int converted = item_as_string(ctx, sets[side]->items[index], &next);
+            int borrowed_next;
+            const int converted = item_as_string(ctx, sets[side]->items[index], &next, &borrowed_next);
             if (converted < 0) {
                 rc = -1;
                 break;
             }
             *result = cmp_scalar(ctx->tree, XN_NE, &first, &next);
-            xp_result_free(&next);
+            if (!borrowed_next) {
+                xp_result_free(&next);
+            }
         }
         if (rc < 0) {
             break;
         }
     }
-    xp_result_free(&first);
+    if (!borrowed_first) {
+        xp_result_free(&first);
+    }
     return rc;
 }
 
@@ -5656,6 +6373,11 @@ static TH_NOINLINE int compare_ordered_sets(xp_ctx *ctx, int op, const xp_nodese
 }
 
 static int comparison_number(xp_ctx *ctx, xp_item item, double *number) {
+    struct th_tree *tree = ctx->tree;
+    if (xp_is_attribute(item.attr)) {
+        *number = attribute_number(ctx, xp_item_attribute(tree, item));
+        return 0;
+    }
     if (charge_comparison_walk(ctx, item) < 0) {
         return -1;
     }
@@ -5699,17 +6421,18 @@ static TH_NOINLINE int union_order(xp_caches **caches, const xp_nodeset *target,
     return ranked_order(&(*ranked)[left], &(*ranked)[target->len + right]);
 }
 
-static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *source) {
+static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *source, int defer) {
     /* Extension functions can return unordered nodes and duplicates. */
-    if (target->snapshots || source->snapshots) {
+    if (defer || target->snapshots || source->snapshots) {
         for (Py_ssize_t index = 0; index < source->len; index++) {
+            TH_WORK_STEP();
             int rc = ns_push(target, source->items[index].node, source->items[index].attr);
             if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1; /* GCOVR_EXCL_LINE */
             }
         }
         xp_nodeset_free(source);
-        return sort_unique(caches, target);
+        return defer ? 0 : sort_unique(caches, target);
     }
     if (sort_unique(caches, target) < 0 || sort_unique(caches, source) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;                                                            /* GCOVR_EXCL_LINE */
@@ -5792,7 +6515,7 @@ static int copy_result(xp_ctx *ctx, const xp_result *src, xp_result *dst) {
 /* The parser builds `a | b | c` as a left-leaning spine of XN_UNION nodes. Walking that spine here, instead of
    recursing into eval_expr once per operand, keeps a long selector list from counting against XP_MAX_DEPTH, while
    the operands still evaluate left to right as before. */
-static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_result *out) {
+static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_result *out, int exists) {
     size_t count = 1;
     int32_t leftmost = expr->first;
     while (prog->nodes[leftmost].kind == XN_UNION) {
@@ -5809,16 +6532,20 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
         node = &prog->nodes[node->first];
     }
     xp_result left;
-    int rc = eval_expr(prog, leftmost, ctx, &left);
+    int rc = eval_guarded(prog, leftmost, ctx, &left, exists);
+    if (rc == 0 && exists && left.kind == XP_NODESET && left.nodes.len > 0) {
+        PyMem_Free(operands);
+        *out = left;
+        return 0;
+    }
+    xp_nodeset pending = {0};
+    int collect = ctx->live != NULL && count > 1;
+    xp_live_frame frame = {.results = &left, .result_count = 1, .append = &pending};
+    xp_live_enter(ctx, &frame);
+    Py_ssize_t deferred = 0;
     for (size_t index = 0; rc == 0 && index < count; index++) {
         xp_result right;
-        xp_live_frame frame;
-        if (ctx->live != NULL) {
-            frame = (xp_live_frame){.results = &left, .result_count = 1};
-            xp_live_enter(ctx, &frame);
-        }
-        rc = eval_expr(prog, operands[index], ctx, &right);
-        xp_live_leave(ctx, &frame);
+        rc = eval_guarded(prog, operands[index], ctx, &right, exists);
         if (rc < 0) {
             xp_result_free(&left);
             break;
@@ -5830,14 +6557,55 @@ static int eval_union(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_re
             rc = -4;
             break;
         }
-        if (nodeset_union(ctx->caches, &left.nodes, &right.nodes) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            xp_result_free(&left);                                       /* GCOVR_EXCL_LINE */
-            xp_result_free(&right);                                      /* GCOVR_EXCL_LINE: allocation failure */
-            rc = -1;                                                     /* GCOVR_EXCL_LINE */
-            break;                                                       /* GCOVR_EXCL_LINE */
+        if (exists && right.nodes.len > 0) {
+            xp_result_free(&left);
+            left = right;
+            break;
+        }
+        int defer = 0;
+        xp_nodeset *source = &right.nodes;
+        if (collect) {
+            /* A large operand merges in one linear pass; batching it with others would sort it instead. */
+            int small = 8 * right.nodes.len <= left.nodes.len;
+            if (small || pending.len > 0) {
+                for (Py_ssize_t item = 0; item < right.nodes.len; item++) {
+                    TH_WORK_STEP();
+                    xp_item next = right.nodes.items[item];
+                    if (ns_push(&pending, next.node, next.attr) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                        xp_result_free(&left);                         /* GCOVR_EXCL_LINE */
+                        xp_result_free(&right);                        /* GCOVR_EXCL_LINE */
+                        rc = -1;                                       /* GCOVR_EXCL_LINE */
+                        goto done;                                     /* GCOVR_EXCL_LINE */
+                    }
+                }
+                xp_result_free(&right);
+                if (small && index + 1 < count && pending.len <= left.nodes.len) {
+                    continue;
+                }
+                source = &pending;
+            }
+            /* A merge reorders the pinned prefix. The next callback needs a fresh frame. */
+            xp_live_leave(ctx, &frame);
+            xp_live_enter(ctx, &frame);
+        } else {
+            /* Defer only operands small next to the last unique set, and merge once pending items exceed that set,
+               even when every operand overlaps. A large operand merges in one linear pass, where deferring it costs
+               a sort. */
+            Py_ssize_t merged = left.nodes.len - deferred;
+            defer = index + 1 < count && 8 * right.nodes.len <= merged && deferred + right.nodes.len <= merged;
+            deferred = defer ? deferred + right.nodes.len : 0;
+        }
+        rc = nodeset_union(ctx->caches, &left.nodes, source, defer);
+        if (rc < 0) {               /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_result_free(&left);  /* GCOVR_EXCL_LINE */
+            xp_result_free(&right); /* GCOVR_EXCL_LINE: allocation failure */
+            break;                  /* GCOVR_EXCL_LINE */
         }
     }
+done:
+    xp_live_leave(ctx, &frame);
     PyMem_Free(operands);
+    xp_nodeset_free(&pending);
     if (rc == 0) {
         *out = left;
     }
@@ -5908,18 +6676,13 @@ static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
         return 0;
     }
     case XN_VAR: {
-        const xp_binding *binding = ctx->vars == NULL ? NULL : ctx->vars->items;
-        const xp_binding *end = ctx->vars == NULL ? NULL : binding + ctx->vars->len;
-        while (binding != end && (binding->name_len != expr->str_len ||
-                                  memcmp(binding->name, expr->str, (size_t)expr->str_len * sizeof(Py_UCS4)) != 0)) {
-            binding++;
+        const xp_binding *binding = xp_binding_find(ctx->vars, expr->str, expr->str_len);
+        if (binding != NULL) {
+            ctx->root->mixed |= binding->value.kind == XP_NODESET;
+            return copy_result(ctx, &binding->value, out);
         }
-        if (binding == end) {
-            *ctx->feature = "a reference to an unbound variable";
-            return -3;
-        }
-        ctx->root->mixed |= binding->value.kind == XP_NODESET; /* the caller's nodes, under any root */
-        return copy_result(ctx, &binding->value, out);
+        *ctx->feature = "a reference to an unbound variable";
+        return -3;
     }
     case XN_PATH: {
         xp_nodeset ns = {0};
@@ -5961,7 +6724,7 @@ static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
         return 0;
     }
     case XN_UNION:
-        return eval_union(prog, expr, ctx, out);
+        return eval_union(prog, expr, ctx, out, exists);
     case XN_OR:
     case XN_AND:
         return eval_logical(prog, expr, ctx, out);
@@ -6040,9 +6803,9 @@ int eval_guarded(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *ou
         *ctx->feature = "an expression nested too deeply";
         return -5;
     }
-#ifdef TH_OPERATION_LIMIT
-    if (xp_charge(ctx, 1) < 0) {
-        return -3;
+#ifdef XP_OPERATION_LIMIT
+    if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+        return -3;               /* GCOVR_EXCL_LINE */
     }
 #endif
     ctx->depth++;
@@ -6067,9 +6830,9 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
         *ctx->feature = "an expression nested too deeply";
         return -5;
     }
-#ifdef TH_OPERATION_LIMIT
-    if (xp_charge(ctx, 1) < 0) {
-        return -3;
+#ifdef XP_OPERATION_LIMIT
+    if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+        return -3;               /* GCOVR_EXCL_LINE */
     }
 #endif
     ctx->depth += 1 + XP_HELD_DEPTH;
@@ -6090,12 +6853,73 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
    callers, which cost 6.4% on the transform-key benchmark. */
 static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
+    PyMem_Free(caches->regex_gather.set.items);
+    PyMem_Free(caches->numbers);
     PyMem_Free(caches->positions.entries);
     PyMem_Free(caches->roots.entries);
+    PyMem_Free(caches->ranks.entries);
+    PyMem_Free(caches->rank_roots.entries);
+    PyMem_Free(caches->indexes.entries);
     PyMem_Free(caches->walks.entries);
+    PyMem_Free(caches->canonical_steps);
+    PyMem_Free(caches->verdicts);
     xp_lang_memo_free(caches->langs);
-    xp_index_free(caches->index);
+    for (xp_index *index = caches->index; index != NULL;) {
+        xp_index *next = index->next;
+        xp_index_free(index);
+        index = next;
+    }
+    name_memo_clear(&caches->names);
     PyMem_Free(caches);
+}
+
+void xp_shared_caches_free(xp_caches *caches) {
+    if (caches != NULL) {
+        xp_caches_free(caches);
+    }
+}
+
+static void xp_caches_clear_transient(xp_caches *caches) {
+    xr_cache_clear(&caches->regex);
+    caches->regex = (xr_cache){0};
+    /* The gathered elements and their running total belong to the evaluation just finished. */
+    PyMem_Free(caches->regex_gather.set.items);
+    caches->regex_gather = (xp_regex_gather){0};
+    PyMem_Free(caches->positions.entries);
+    caches->positions = (addr_map){0};
+    PyMem_Free(caches->roots.entries);
+    caches->roots = (addr_map){0};
+    PyMem_Free(caches->walks.entries);
+    caches->walks = (walk_map){.memo_bytes = &caches->memo_bytes, .memo_limit = &caches->memo_limit};
+    caches->memo_bytes = 0;
+    caches->memo_limit = XP_MEMO_BYTE_LIMIT;
+    caches->overlap_spent = 0;
+    caches->gather_repeated = 0;
+    caches->numbers_tree = NULL;
+    /* The step numbers index the program just evaluated; the next evaluation may run another. */
+    PyMem_Free(caches->canonical_steps);
+    caches->canonical_steps = NULL;
+    caches->walk_node_bytes = 0;
+    /* Verdicts are keyed by this program's expression numbers and by nodes the caller may free before the next one. */
+    PyMem_Free(caches->verdicts);
+    caches->verdicts = NULL;
+    caches->verdict_capacity = 0;
+    caches->verdict_count = 0;
+    xp_lang_memo_free(caches->langs);
+    caches->langs = NULL;
+    PyMem_Free(caches->indexes.entries);
+    caches->indexes = (addr_map){0};
+    for (xp_index *index = caches->index; index != NULL;) {
+        xp_index *next = index->next;
+        xp_index_free(index);
+        index = next;
+    }
+    caches->index = NULL;
+    caches->counted_descendants = 0;
+    caches->walk_counted = NULL;
+    caches->tree_counted = 0;
+    name_memo_clear(&caches->names);
+    caches->names = (xp_name_memo){0};
 }
 
 /* xp_eval_at, xp_eval_condition_at and xp_eval_object: one top-level evaluation, with exists set when the caller only
@@ -6103,24 +6927,31 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
 static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *context, struct th_node *known_root,
                    Py_ssize_t pos, Py_ssize_t size, const xp_bindings *vars, const xp_namespaces *namespaces,
                    xp_extension_fn extension, void *extension_ctx, xp_lang_memo **langs, xp_id_cache *ids,
-                   xp_result *out, const char **feature, int exists, int want_object) {
+                   xp_caches **shared_caches, xp_result *out, const char **feature, int exists, int want_object,
+                   xp_name_memo **names) {
     if (namespaces == NULL && prog->bound.len > 0) {
         namespaces = &prog->bound;
     }
-    xp_caches *caches = NULL;
-#ifdef TH_OPERATION_LIMIT
+    xp_caches *caches = shared_caches == NULL ? NULL : *shared_caches;
+#ifdef XP_OPERATION_LIMIT
     size_t operations = 0;
 #endif
     xp_root root = {known_root, 0, known_root != NULL, ids, {NULL, NULL}, want_object, 0, 0, 0};
     xp_ctx ctx = {
         tree,        context->node, context->attr, pos,  size, feature, vars, namespaces, extension, extension_ctx,
         0,           &caches,       NULL,          NULL, NULL, NULL,    0,    &root,      langs,
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
         &operations,
 #endif
+        names,
     };
     int rc = eval_guarded(prog, prog->root, &ctx, out, exists);
-    if (caches != NULL) {
+    if (shared_caches != NULL) {
+        *shared_caches = caches;
+        if (caches != NULL) {
+            xp_caches_clear_transient(caches);
+        }
+    } else if (caches != NULL) {
         xp_caches_free(caches);
     }
     if (root.own.index != NULL) {
@@ -6131,25 +6962,26 @@ static int eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *
 
 int xp_eval_at(const xp_program *prog, struct th_tree *tree, const xp_item *context, struct th_node *known_root,
                Py_ssize_t pos, Py_ssize_t size, const xp_bindings *vars, const xp_namespaces *namespaces,
-               xp_extension_fn extension, void *extension_ctx, xp_lang_memo **langs, xp_id_cache *ids, xp_result *out,
-               const char **feature) {
+               xp_extension_fn extension, void *extension_ctx, xp_lang_memo **langs, xp_id_cache *ids,
+               xp_caches **shared_caches, xp_result *out, const char **feature, xp_name_memo **names) {
     return eval_at(prog, tree, context, known_root, pos, size, vars, namespaces, extension, extension_ctx, langs, ids,
-                   out, feature, 0, 0);
+                   shared_caches, out, feature, 0, 0, names);
 }
 
 int xp_eval_condition_at(const xp_program *prog, struct th_tree *tree, const xp_item *context,
                          struct th_node *known_root, Py_ssize_t pos, Py_ssize_t size, const xp_bindings *vars,
                          const xp_namespaces *namespaces, xp_extension_fn extension, void *extension_ctx,
-                         xp_lang_memo **langs, xp_id_cache *ids, xp_result *out, const char **feature) {
+                         xp_lang_memo **langs, xp_id_cache *ids, xp_caches **shared_caches, xp_result *out,
+                         const char **feature, xp_name_memo **names) {
     return eval_at(prog, tree, context, known_root, pos, size, vars, namespaces, extension, extension_ctx, langs, ids,
-                   out, feature, 1, 0);
+                   shared_caches, out, feature, 1, 0, names);
 }
 
 int xp_eval_pattern_at(const xp_program *prog, struct th_tree *tree, struct th_node *context, xp_extension_fn extension,
                        void *extension_ctx, xp_name_test_fn name_test, void *name_test_ctx, xp_result *out,
                        const char **feature) {
     xp_caches *caches = NULL;
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
     size_t operations = 0;
 #endif
     xp_root root = {0};
@@ -6173,9 +7005,10 @@ int xp_eval_pattern_at(const xp_program *prog, struct th_tree *tree, struct th_n
         name_test == NULL,
         &root,
         NULL,
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
         &operations,
 #endif
+        NULL,
     };
     int rc = eval_expr(prog, prog->root, &ctx, out);
     if (caches != NULL) {
@@ -6211,7 +7044,7 @@ struct xp_pattern_walk {
     void *name_test_ctx;
     xp_caches *caches;
     xp_root root;
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
     size_t operations;
 #endif
     int32_t count;
@@ -6340,6 +7173,7 @@ static int walk_predicates(const xp_program *prog, xp_walk_level *at, xp_ctx *ct
     for (int32_t pred = at->step->first; pred >= 0; pred = prog->nodes[pred].next) {
         xp_ctx pctx = *ctx;
         pctx.node = node;
+        pctx.attr = -1;
         pctx.depth = ctx->depth + XP_HELD_DEPTH + XP_PREDICATE_DEPTH;
         xp_result value;
         int rc = eval_condition(prog, prog->nodes[pred].first, &pctx, &value);
@@ -6415,9 +7249,10 @@ static xp_ctx walk_context(xp_pattern_walk *walk, xp_item item, xp_extension_fn 
         0,
         &walk->root,
         NULL,
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
         &walk->operations,
 #endif
+        NULL,
     };
 }
 
@@ -6464,7 +7299,7 @@ int xp_pattern_walk_start(const xp_program *prog, struct th_tree *tree, struct t
         xp_walk_level *at = &walk->levels[level];
         at->step = &prog->nodes[index];
         at->positional = xp_step_reads_position(prog, index);
-        int rc = build_step_match(&ctx, at->step, &at->match);
+        int rc = build_step_match(prog, &ctx, at->step, &at->match);
         if (rc < 0) {
             xp_pattern_walk_free(walk);
             return rc;
@@ -6482,8 +7317,8 @@ int xp_pattern_match(xp_pattern_walk *walk, xp_item item, xp_extension_fn extens
 
 int xp_eval_object(const xp_program *prog, struct th_tree *tree, struct th_node *context, const xp_bindings *vars,
                    const xp_namespaces *namespaces, xp_result *out, const char **feature) {
-    return eval_at(prog, tree, &(xp_item){context, -1}, NULL, 1, 1, vars, namespaces, NULL, NULL, NULL, NULL, out,
-                   feature, 0, 1);
+    return eval_at(prog, tree, &(xp_item){context, -1}, NULL, 1, 1, vars, namespaces, NULL, NULL, NULL, NULL, NULL, out,
+                   feature, 0, 1, NULL);
 }
 
 int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_node *context, const xp_bindings *vars,
@@ -6491,16 +7326,17 @@ int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_nod
                      xp_before_python_fn before_python, xp_result *out, const char **feature) {
     xp_caches *caches = NULL;
     xp_live_registry live = {0};
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
     size_t operations = 0;
 #endif
     xp_root root = {0};
     xp_ctx ctx = {
         tree,        context,       -1,   1,    1, feature, vars, namespaces, extension, extension_ctx, 0, &caches,
         &live,       before_python, NULL, NULL, 0, &root,   NULL,
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
         &operations,
 #endif
+        NULL,
     };
     xp_live_frame frame = {.node = context, .vars = vars};
     xp_live_enter(&ctx, &frame);
@@ -6512,4 +7348,23 @@ int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_nod
         xp_id_cache_clear(&root.own);
     }
     return rc;
+}
+
+const xp_binding *xp_binding_find(const xp_bindings *vars, const Py_UCS4 *name, Py_ssize_t length) {
+    if (vars == NULL) {
+        return NULL;
+    }
+    Py_ssize_t index = vars->len;
+    if (vars->heads != NULL) {
+        index = vars->heads[th_name_hash(name, length * (Py_ssize_t)sizeof(Py_UCS4)) & vars->mask];
+    }
+    while (index != 0) {
+        TH_WORK_STEP();
+        const xp_binding *binding = &vars->items[index - 1];
+        if (binding->name_len == length && memcmp(binding->name, name, (size_t)length * sizeof(Py_UCS4)) == 0) {
+            return binding;
+        }
+        index = binding->previous;
+    }
+    return NULL;
 }

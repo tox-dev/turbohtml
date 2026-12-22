@@ -1,0 +1,1 @@
+XPath and XSLT name tests now reuse namespace resolution within an evaluation.

@@ -409,7 +409,7 @@ static int push_open(xml_parser *parser, th_node *element) {
 /* Copy a namespace URI or an attribute value into the arena. src is the NULL scratch buffer only when len is 0, as an
    empty value that never grew it. */
 static Py_UCS4 *arena_copy(th_tree *tree, const Py_UCS4 *src, Py_ssize_t len) {
-    Py_UCS4 *out = arena_alloc(tree, len * (Py_ssize_t)sizeof(Py_UCS4));
+    Py_UCS4 *out = arena_alloc(tree, (len ? len : 1) * (Py_ssize_t)sizeof(Py_UCS4));
     if (out == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
@@ -1301,27 +1301,21 @@ static uint64_t dup_hash_atom(uint64_t seed, uint32_t atom) {
     return hash_mix(seed ^ FNV_BASIS ^ atom);
 }
 
-/* Slot hash for the expanded-name keying: salt, then the namespace URI, a ':' separator
-   so "ab"+"c" and "a"+"bc" differ, then the local name. `uri_hash` is the state decl_uri_hash
-   kept after the salt and the URI, so no attribute reads the URI again. */
+/* Hash each URI once per declaration so repeated attributes do not re-read a long URI. */
 static uint64_t dup_hash_expanded(uint64_t uri_hash, const xml_parser *parser, Py_ssize_t local_start,
                                   Py_ssize_t local_len) {
-    uint64_t hash = (uri_hash ^ ':') * FNV_PRIME;
-    for (Py_ssize_t offset = 0; offset < local_len; offset++) {
-        hash = (hash ^ cp(parser, local_start + offset)) * FNV_PRIME;
-    }
-    return hash_mix(hash);
+    size_t width = (size_t)parser->kind;
+    const char *local = (const char *)parser->data + (size_t)local_start * width;
+    return hash_mix(uri_hash ^ ((uint64_t)th_name_hash(local, local_len * (Py_ssize_t)width) << 32));
 }
 
 /* Folded on the first prefixed attribute that reads the binding, so a declaration no attribute uses costs nothing. */
-static uint64_t decl_uri_hash(xml_parser *parser, xml_nsdecl *decl) {
+static uint64_t decl_uri_hash(xml_nsdecl *decl) {
     if (!decl->uri_hashed) {
-        uint64_t hash = parser->hash_seed ^ FNV_BASIS;
         for (Py_ssize_t offset = 0; offset < decl->uri_len; offset++) {
             TH_WORK_STEP();
-            hash = (hash ^ decl->uri[offset]) * FNV_PRIME;
         }
-        decl->uri_hash = hash;
+        decl->uri_hash = th_name_hash(decl->uri, decl->uri_len * (Py_ssize_t)sizeof(Py_UCS4));
         decl->uri_hashed = 1;
     }
     return decl->uri_hash;
@@ -1605,19 +1599,20 @@ static int consume_start_tag(xml_parser *parser) {
         const Py_ssize_t local_start = span->colon + 1;
         const Py_ssize_t local_len = span->end - local_start;
         xml_nsdecl *decl_ns = &parser->ns[span->declaration];
-        uint64_t hash = dup_hash_expanded(decl_uri_hash(parser, decl_ns), parser, local_start, local_len);
+        uint64_t hash = dup_hash_expanded(decl_uri_hash(decl_ns), parser, local_start, local_len);
         Py_ssize_t slot = (Py_ssize_t)(hash & (uint64_t)(parser->dup_cap - 1));
         while (parser->dup[slot].gen == parser->dup_gen) {
+            TH_WORK_STEP();
             /* Compare the stored hash first, so stepping over a neighbor in the probe run does not re-read its URI. */
             if (parser->dup[slot].hash == hash) {
                 const xml_attr_span *previous = &parser->attr_spans[parser->dup[slot].index];
                 const xml_nsdecl *other_ns = &parser->ns[previous->declaration];
                 const Py_ssize_t other_local_len = previous->end - (previous->colon + 1);
                 /* GCOVR_EXCL_BR_START: names that differ under one salted 64-bit hash cannot be forced from a test */
-                if (decl_ns->uri_len == other_ns->uri_len &&
-                    memcmp(decl_ns->uri, other_ns->uri, (size_t)decl_ns->uri_len * sizeof(Py_UCS4)) == 0 &&
-                    local_len == other_local_len &&
-                    local_names_equal(parser, local_start, previous->colon + 1, local_len)) {
+                if (local_len == other_local_len &&
+                    local_names_equal(parser, local_start, previous->colon + 1, local_len) &&
+                    decl_ns->uri_len == other_ns->uri_len &&
+                    memcmp(decl_ns->uri, other_ns->uri, (size_t)decl_ns->uri_len * sizeof(Py_UCS4)) == 0) {
                     /* GCOVR_EXCL_BR_STOP */
                     record(parser, "xml-duplicate-attribute", span->start);
                     return -1;
