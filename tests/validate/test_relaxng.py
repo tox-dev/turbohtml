@@ -5647,3 +5647,18 @@ def test_rng_long_number_range(datatype: str, value: str, *, expected: bool) -> 
         "</element>"
     )
     assert tuple(validator.validate(parse_xml(f"<doc>{value}</doc>")).valid for _ in range(2)) == (expected, expected)
+
+
+def test_rng_interleave_limits_namespace_comparisons(work_steps: WorkSteps) -> None:
+    shared = "u" * 8000
+    choices = f"<choice>{'<nsName/>' * 400}</choice>"
+    schema = wrap(
+        f'<interleave><element ns="{shared}x">{choices}<empty/></element>'
+        f'<element ns="{shared}y">{choices}<empty/></element></interleave>'
+    )
+
+    def compile_schema() -> None:
+        with pytest.raises(ValueError, match="too large to check interleave"):
+            RelaxNG(schema)
+
+    assert 0 < work_steps(compile_schema) < 100_000
