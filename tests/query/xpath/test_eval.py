@@ -2938,28 +2938,34 @@ def test_regex_index_rejects_start_outside_cached_tree() -> None:
 
 
 @pytest.mark.parametrize(
-    "predicate",
+    ("predicate", "control"),
     [
-        pytest.param("allowed() and count(. | $pinned) = count($pinned)", id="call-first"),
-        pytest.param("count(. | $pinned) = count($pinned) and allowed()", id="call-last"),
-        pytest.param("matches(., '^$') and . = $pinned", id="regex-and-comparison"),
+        pytest.param(
+            "allowed() and count(. | $pinned) = count($pinned)", "count(. | $pinned) = count($pinned)", id="call-first"
+        ),
+        pytest.param(
+            "count(. | $pinned) = count($pinned) and allowed()", "count(. | $pinned) = count($pinned)", id="call-last"
+        ),
+        pytest.param("matches(., '^$') and . = $pinned", ". = $pinned", id="regex-and-comparison"),
     ],
 )
-def test_document_order_beside_a_python_call_grows_linearly(predicate: str, work_steps: WorkSteps) -> None:
-    def build(size: int) -> Callable[[], object]:
-        document: Final[turbohtml.Node] = _siblings(size)
-        children: Final[list[Element]] = element_list(document.xpath("/r/c"))
-
-        def evaluate() -> XPathResult:
-            return document.xpath(
-                f"//c[{predicate}]",
-                extensions={(None, "allowed"): lambda _context: "yes"},
-                pinned=[children[1], children[-1]],
-            )
-
-        return evaluate
-
-    work_steps.assert_linear(build, (1000, 4000))
+def test_document_order_beside_a_python_call_grows_linearly(
+    predicate: str, control: str, work_steps: WorkSteps
+) -> None:
+    # The sibling positions sit in a table keyed on node addresses, so the probes each comparison with a pinned node
+    # pays change from run to run, and a growth estimate taken from two documents swings past its limit. The control
+    # numbers the same siblings in the same order, so it pays the same probes; renumbering them at every call costs
+    # several hundred times the control at this length.
+    document: Final[Document] = _siblings(4000)
+    children: Final[list[Element]] = element_list(document.xpath("/r/c"))
+    pinned: Final[list[Element]] = [children[1], children[-1]]
+    work_steps.assert_within(
+        partial(
+            document.xpath, f"//c[{predicate}]", extensions={(None, "allowed"): lambda _context: "yes"}, pinned=pinned
+        ),
+        partial(document.xpath, f"//c[{control}]", pinned=pinned),
+        factor=20,
+    )
 
 
 # A sort or merge walks at most a budget proportional to its set before it ranks the set once, and a step from nested
