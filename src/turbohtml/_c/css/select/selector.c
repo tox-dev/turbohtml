@@ -733,6 +733,9 @@ static void sel_pseudo(sel_parser *parser, sel_simple *simple) {
                 return;
             }
             parser->depth++;
+            if (parser->depth > parser->max_depth) {
+                parser->max_depth = parser->depth;
+            }
             sel_parse_alts(parser, &simple->sub, &simple->sub_count, 1, 0, 0);
             parser->depth--;
             return;
@@ -757,6 +760,9 @@ static void sel_pseudo(sel_parser *parser, sel_simple *simple) {
             return;
         }
         parser->depth++;
+        if (parser->depth > parser->max_depth) {
+            parser->max_depth = parser->depth;
+        }
         sel_parse_alts(parser, &simple->sub, &simple->sub_count, 1, listy == PSEUDO_HAS, forgiving);
         parser->depth--;
     } else if (langdir != PSEUDO_NONE) {
@@ -1808,7 +1814,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->quirks = th_tree_quirks(tree);
     compiled->tree = tree;
     sel_parser parser = {
-        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0};
+        compiled->source, 0, PyUnicode_GET_LENGTH(selector_str), tree, 0, 0, 0, "unexpected token", 0, 0, 0};
     if (sel_parse_alts(&parser, &compiled->alts, &compiled->count, 0, 0, 0) < 0) {
         sel_raise(selector_error, selector_str, &parser);
         PyMem_Free(compiled->source);
@@ -5452,6 +5458,9 @@ static void sel_sweep_count(sel_sweep *sweep, unsigned need, unsigned deny, int 
 
 /* Whether the predicate q holds with the anchor at position. */
 static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int position) {
+    if (q->block > sweep->n - position) {
+        return 0;
+    }
     const sel_compound *compounds = q->complex->compounds;
     if (q->scope >= 0) {
         th_node *node = sweep->nodes[position];
@@ -5467,7 +5476,6 @@ static int sel_sweep_q_holds(sel_sweep *sweep, const sel_sweep_q *q, int positio
         }
     }
     for (int at = 1; at <= q->block; at++) {
-        /* the spans that name q leave room for its block before the sibling they were read at */
         if (!sel_deep_compound(sweep->nodes[position + at], &compounds[q->scope + at], sweep->ctx, sweep->memo)) {
             return 0;
         }

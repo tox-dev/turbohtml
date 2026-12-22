@@ -246,8 +246,12 @@ def test_xsl_key_duplicate_value_after_the_map_moved_to_the_keyed_hash() -> None
     assert _xsl_key(names + names[:1])() == str(len(names) + 1)
 
 
-def test_duplicate_slot_names_after_the_slot_index_moved_to_the_keyed_hash() -> None:
-    names: Final[list[str]] = ["".join(choice) for choice in itertools.product(*_block_pairs(_FNV32, _STEPS))]
+@pytest.mark.parametrize(
+    "count",
+    [pytest.param(66, id="before-the-slot-cache"), pytest.param(None, id="through-the-slot-cache")],
+)
+def test_duplicate_slot_names_after_the_slot_index_moved_to_the_keyed_hash(count: int | None) -> None:
+    names: Final[list[str]] = ["".join(choice) for choice in itertools.product(*_block_pairs(_FNV32, _STEPS))][:count]
     slots: Final[str] = "".join(f"<slot name={name}></slot>" for name in [*names, *names[:4]])
     children: Final[str] = "".join(f"<b slot={name}>{name}</b>" for name in names[:4])
     document: Final[turbohtml.Document] = turbohtml.parse(

@@ -343,6 +343,9 @@ int th_tree_is_xml(const th_tree *tree);
 /* Whether an XML tree ever held an xmlns declaration. Without one every element is in no namespace, so a name test
    needs no namespace resolution. */
 int th_tree_has_xml_ns(const th_tree *tree);
+/* Whether the HTML parser leaves SVG or MathML content at a start tag for element, whose reparsed tag atom is atom: a
+   breakout tag name, or a font with color, face or size. */
+int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom);
 /* Whether the tree builder reads this attribute of an element in ns while building, so changing it can change the
    tree. Every other attribute only reaches the DOM. */
 int th_builder_reads_attr(uint8_t ns, uint16_t tag, const char *name, Py_ssize_t len);
@@ -572,6 +575,7 @@ th_node *th_node_next_including_shadow(th_tree *tree, th_node *node, th_node *ro
 th_node *th_tree_adopt_copy_sharing(th_tree *dest, th_tree *src, th_node *src_node, th_copy_memo *memo);
 /* How many nodes the tree's arena has ever held, linked or not: an upper bound on what adopting all of it copies. */
 uint32_t th_tree_node_count(const th_tree *tree);
+Py_ssize_t th_tree_input_length(const th_tree *tree);
 /* Whether node_seq has wrapped, after which two nodes of the tree may share a seq. */
 int th_tree_seq_wrapped(const th_tree *tree);
 th_node *th_tree_copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node);

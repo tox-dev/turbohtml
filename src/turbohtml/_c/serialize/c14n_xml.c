@@ -196,15 +196,9 @@ typedef struct {
     Py_ssize_t copied; /* code points of declarations written on an element that does not carry them */
 } c14n_xml_scope;
 
-/* Salted FNV-1a under a splitmix64 finalizer, the hash the XML parser keys its own prefix table with. */
 static uint64_t c14n_xml_prefix_hash(const c14n_xml_scope *scope, const char *name, Py_ssize_t name_len) {
-    uint64_t hash = scope->hash_seed ^ UINT64_C(14695981039346656037);
-    for (Py_ssize_t offset = 0; offset < name_len; offset++) {
-        hash = (hash ^ (unsigned char)name[offset]) * UINT64_C(1099511628211);
-    }
-    hash = (hash ^ (hash >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-    hash = (hash ^ (hash >> 27)) * UINT64_C(0x94D049BB133111EB);
-    return hash ^ (hash >> 31);
+    (void)scope;
+    return th_name_hash(name, name_len);
 }
 
 /* The slot holding prefix [name, name+name_len), or the free slot it would take. */

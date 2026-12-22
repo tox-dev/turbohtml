@@ -308,9 +308,17 @@ static RNG_NOINLINE Py_ssize_t rng_choice_limit(th_schema *schema) {
    residual holds many nodes that each stay under the choice limit, or merges a wide choice once per place. The nested
    optional places that stay under the choice limit spend up to five units per alternative. */
 #define RNG_EVENT_WORK_PER_LEAF 8
+#define RNG_EVENT_FLOOR ((int64_t)RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF)
+#define RNG_VALIDATION_RESERVE 2
+
+static RNG_FORCEINLINE void rng_begin_work(th_schema *schema) {
+    schema->event_work = 0;
+    schema->validation_work -= RNG_EVENT_FLOOR;
+}
 
 static RNG_NOINLINE int rng_event_over(th_schema *schema) {
-    if (schema->event_work <= rng_choice_limit(schema) * RNG_EVENT_WORK_PER_LEAF) {
+    int64_t limit = (int64_t)rng_choice_limit(schema) * RNG_EVENT_WORK_PER_LEAF;
+    if (schema->event_work <= limit && schema->validation_work <= limit * RNG_VALIDATION_RESERVE) {
         return 0;
     }
     schema->choice_limit = -1;
@@ -321,7 +329,10 @@ static RNG_NOINLINE int rng_event_over(th_schema *schema) {
    like a merge past it. Under the floor the limit cannot be reached, so the common event never computes it. */
 static RNG_FORCEINLINE int rng_event_spend(th_schema *schema, Py_ssize_t units) {
     schema->event_work += units;
-    return schema->event_work > (Py_ssize_t)RNG_CHOICE_FLOOR * RNG_EVENT_WORK_PER_LEAF && rng_event_over(schema);
+    schema->validation_work += units;
+    return (schema->event_work > RNG_EVENT_FLOOR ||
+            schema->validation_work > RNG_EVENT_FLOOR * RNG_VALIDATION_RESERVE) &&
+           rng_event_over(schema);
 }
 
 typedef struct memo_key {
@@ -369,7 +380,7 @@ static void memo_begin_event(th_schema *schema, pattern *root) {
         rng_routing_event(schema, root);
     }
     schema->memo_budget = schema->memo_free;
-    schema->event_work = 0;
+    rng_begin_work(schema);
 }
 
 /* Every derivative call takes one step off the budget, so only the first call past the free steps sees -1. The memo
@@ -1500,10 +1511,14 @@ static int rng_combines_by_interleave(th_schema *schema, th_node *component) {
 
 #define RNG_JOIN_TYPES ((1u << P_CHOICE) | (1u << P_GROUP) | (1u << P_INTERLEAVE))
 
+static RNG_FORCEINLINE const rng_route *rng_join_route(const pattern *p) {
+    return ((RNG_JOIN_TYPES >> p->type) & 1) ? p->route : NULL;
+}
+
 /* Whether a step takes the group, choice or interleave `p` through its route: only once rng_routing_event started
    routing, so a validation whose events stay small pays one test of a NULL pointer per join. */
 static RNG_FORCEINLINE int rng_routed(const th_schema *schema, const pattern *p) {
-    return schema->routing != NULL && p->route != NULL;
+    return schema->routing != NULL && rng_join_route(p) != NULL;
 }
 
 /* The mark rng_covers leaves on a derived group or interleave that a join of its route over the same operands does
@@ -1520,15 +1535,15 @@ static RNG_FORCEINLINE int route_side_refused(const pattern *p, const rng_route 
    operand ranges of `src` when it has them: a derivative of a side matches nothing the side could not. A join that
    absorbed a side, or a shared node already routed, stays as it is. */
 static RNG_FORCEINLINE pattern *route_inherit(pattern *node, const pattern *src, const pattern *p1, const pattern *p2) {
-    if (src->route != NULL && node->p1 == p1 && node->p2 == p2 && node->route == NULL) {
-        node->route = src->route;
+    const rng_route *route = rng_join_route(src);
+    if (route != NULL && node->p1 == p1 && node->p2 == p2 && rng_join_route(node) == NULL) {
+        node->route = route;
         node->lo = src->lo;
         node->mid = src->mid;
         node->hi = src->hi;
-        node->derived =
-            node->type != P_CHOICE && (route_side_refused(p1, src->route) || route_side_refused(p2, src->route))
-                ? 1 | RNG_REFUSED
-                : 1;
+        node->derived = node->type != P_CHOICE && (route_side_refused(p1, route) || route_side_refused(p2, route))
+                            ? 1 | RNG_REFUSED
+                            : 1;
     }
     return node;
 }
@@ -1627,14 +1642,16 @@ static int rng_covers_sides(th_schema *schema, pattern *x, pattern *y, int *budg
 /* rng_covers for a group, choice or interleave `y`. A routed `x` says by its operand range, or by the position of its
    route among the operands of `y`, which side of `y` it stands for, so the check descends one side. */
 static int rng_covers_join(th_schema *schema, pattern *x, pattern *y, int *budget) {
-    if (x->route != NULL && x->route == y->route) {
+    const rng_route *x_route = rng_join_route(x);
+    const rng_route *y_route = rng_join_route(y);
+    if (x_route != NULL && x_route == y_route) {
         if (x->hi <= y->mid || x->lo >= y->mid) {
             return rng_covers_side(schema, x, y, x->lo, budget);
         }
         return rng_covers_sides(schema, x, y, budget);
     }
-    if (x->route != NULL && y->route != NULL) {
-        int index = route_locate(schema, y->route, x->route);
+    if (x_route != NULL && y_route != NULL) {
+        int index = route_locate(schema, y_route, x_route);
         if (index >= 0) {
             return rng_covers_side(schema, x, y, index, budget);
         }
@@ -2018,7 +2035,7 @@ static RNG_NOINLINE pattern *rng_list_deriv(th_schema *schema, pattern *p, const
         if (index > start) {
             memo_reset(schema->memo);
             schema->memo_budget = steps;
-            schema->event_work = 0;
+            rng_begin_work(schema);
             derived = rng_text_deriv(schema, derived, value + start, index - start);
             spent += steps - schema->memo_budget;
             work += schema->event_work;
@@ -2288,7 +2305,7 @@ static RNG_NOINLINE pattern *rng_start_tag_close_walk(th_schema *schema, pattern
    its ranges otherwise. A closed content model is the pattern its element's events derive, so a copy that no route
    holds would leave each of them a walk of the whole model. */
 static RNG_FORCEINLINE int rng_close_kept(const pattern *p, const pattern *left, const pattern *right) {
-    return p->route != NULL && left == p->p1 && right == p->p2;
+    return rng_join_route(p) != NULL && left == p->p1 && right == p->p2;
 }
 
 /* A routed choice keeps its sides in order, as a container's choice does, so the closed one can keep its ranges. */
