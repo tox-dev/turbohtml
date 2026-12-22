@@ -6200,7 +6200,7 @@ th_tree *th_tree_parse_noscript(int kind, const void *data, Py_ssize_t length, t
     if (tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
     }
-    tree->declarative_shadow = 1;
+    tree->declarative_shadow = 0;
     tree->kind = kind;
     tree->data = data;
     tree->length = length;

@@ -1912,6 +1912,15 @@ def test_minify_retains_source_for_detached_noscript(page: str) -> None:
     assert parse(minify(page), scripting=True).serialize() == parse(page, scripting=True).serialize()
 
 
+@pytest.mark.parametrize("count", [pytest.param(1, id="single"), pytest.param(2, id="duplicate")])
+def test_minify_preserves_shadow_templates(count: int) -> None:
+    page = f"<div>{'<template shadowrootmode=open><p>Menu</p></template>' * count}</div>"
+    host = parse(minify(page)).select("div")[0]
+    assert host.shadow_root is not None
+    assert host.shadow_root.serialize() == "<p>Menu</p>"
+    assert len(host.select("template")) == count - 1
+
+
 @pytest.mark.parametrize(
     ("tag", "content"),
     [
