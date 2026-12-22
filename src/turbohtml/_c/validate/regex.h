@@ -43,7 +43,7 @@ enum {
 #define RX_MAX_STATES 2000000
 /* Matching steps every live NFA state once per character, and a counted repeat keeps many states live without
    lengthening the pattern. The state visits of one validate() call are therefore budgeted, as the XPath regex steps
-   are: a base, plus a share for each character matched (see rx_share). */
+   are: a base, plus a share for each document character (see rx_share). */
 #define RX_BUDGET_BASE 100000000
 #define RX_BUDGET_PER_CHAR 1000
 #define RX_CATEGORY_ALL ((UINT64_C(1) << 30) - 1)
@@ -910,7 +910,6 @@ typedef struct rpattern {
     Py_ssize_t len;
     rstate *start;
     size_t count;
-    int64_t share; /* state visits one character of a value adds to the budget, see rx_share */
     int has_extended;
     int duplicate; /* an earlier pattern of the schema has the same text and holds the compiled form */
 } rpattern;
@@ -1056,7 +1055,8 @@ static int regex_cache_add(th_schema *schema, rpattern *pattern) {
     pattern->start = start;
     pattern->has_extended = parser.has_extended;
     pattern->count = compiler.count;
-    pattern->share = rx_share(pattern);
+    const int64_t share = rx_share(pattern);
+    schema->regex_share = Py_MAX(schema->regex_share, share);
     schema->regex_states += compiler.count;
     if (compiler.count > schema->regex_max_states) {
         schema->regex_max_states = compiler.count;
@@ -1106,7 +1106,7 @@ static int regex_cache_collect(th_schema *schema, th_node *root) {
 
 /* Compile each distinct pattern of the schema once. The walk lists the patterns in document order; sorting pointers to
    them brings equal texts together, and the first of each run is compiled, still in document order so the schema's
-   first invalid pattern is the one reported. The sorted pointers that remain are what regex_full_match searches. */
+   first invalid pattern is the one reported. The sorted pointers that remain are what the facet linker searches. */
 static int regex_cache_schema(th_schema *schema, th_node *node) {
     if (regex_cache_collect(schema, node) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
         return -1;                               /* GCOVR_EXCL_LINE */
@@ -1142,6 +1142,12 @@ static int regex_cache_schema(th_schema *schema, th_node *node) {
             return -1;
         }
     }
+    for (facetset *set = schema->pending_patterns; set != NULL; set = set->pending) {
+        for (Py_ssize_t index = 0; index < set->pattern_count; index++) {
+            strspan *entry = &set->patterns[index];
+            entry->compiled = regex_cache_find(schema, entry->ptr, entry->len);
+        }
+    }
     return 0;
 }
 
@@ -1169,7 +1175,20 @@ static rscratch *rx_scratch(th_schema *schema) {
             return NULL;                                           /* GCOVR_EXCL_LINE */
         }
         memset(visited, 0, states * sizeof(size_t));
-        *scratch = (rscratch){lists, lists + states * 2, visited, 0, RX_BUDGET_BASE};
+        int64_t chars = 0;
+        th_node *root = schema->instance_root;
+        for (th_node *node = root; node != NULL; node = schema_walk_next(root, node)) {
+            if (is_chardata(node)) {
+                chars += node->text_len;
+            } else if (node->type == TH_NODE_ELEMENT) {
+                for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+                    chars += node->attrs[index].value_len;
+                }
+            }
+        }
+        const int64_t limit = (INT64_MAX - RX_BUDGET_BASE) / schema->regex_share;
+        const int64_t budget = RX_BUDGET_BASE + Py_MIN(chars, limit) * schema->regex_share;
+        *scratch = (rscratch){lists, lists + states * 2, visited, 0, budget};
         schema->regex_scratch = scratch;
     }
     return schema->regex_scratch;
@@ -1250,7 +1269,7 @@ static const rpattern *regex_cache_find(const th_schema *schema, const Py_UCS4 *
     while (low < high) { /* GCOVR_EXCL_BR_LINE: the pattern is always present, so the loop exits by return */
         const size_t middle = low + (high - low) / 2;
         const rpattern *pattern = schema->regex_sorted[middle];
-        TH_WORK_STEP();
+        TH_WORK_STEPS_ADD(len + 1);
         const int order = rx_text_order(pattern->text, pattern->len, text, len);
         if (order == 0) {
             return pattern;
@@ -1270,9 +1289,8 @@ static int regex_exhausted(const th_schema *schema) {
     return schema->regex_scratch != NULL && schema->regex_scratch->budget < 0;
 }
 
-static int regex_full_match(th_schema *schema, const Py_UCS4 *text, Py_ssize_t text_len, const Py_UCS4 *value,
-                            Py_ssize_t len) {
-    const rpattern *pattern = regex_cache_find(schema, text, text_len);
+static int regex_full_match(th_schema *schema, const rpattern *pattern, const Py_UCS4 *value, Py_ssize_t len) {
+    TH_WORK_STEP();
     rscratch *scratch = rx_scratch(schema);
     if (scratch == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM; validate() raises the MemoryError */
         return 0;          /* GCOVR_EXCL_LINE: fail closed, the value does not match */
@@ -1280,7 +1298,6 @@ static int regex_full_match(th_schema *schema, const Py_UCS4 *text, Py_ssize_t t
     if (scratch->budget < 0) {
         return 0; /* the call already fails, so the rest of the document is not worth matching */
     }
-    scratch->budget += ((int64_t)len + 1) * pattern->share;
     rlist current = {scratch->lists, 0};
     rlist next = {scratch->lists + schema->regex_max_states, 0};
     scratch->gen++;

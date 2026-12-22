@@ -196,15 +196,9 @@ typedef struct {
     Py_ssize_t copied; /* code points of declarations written on an element that does not carry them */
 } c14n_xml_scope;
 
-/* Salted FNV-1a under a splitmix64 finalizer, the hash the XML parser keys its own prefix table with. */
 static uint64_t c14n_xml_prefix_hash(const c14n_xml_scope *scope, const char *name, Py_ssize_t name_len) {
-    uint64_t hash = scope->hash_seed ^ UINT64_C(14695981039346656037);
-    for (Py_ssize_t offset = 0; offset < name_len; offset++) {
-        hash = (hash ^ (unsigned char)name[offset]) * UINT64_C(1099511628211);
-    }
-    hash = (hash ^ (hash >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-    hash = (hash ^ (hash >> 27)) * UINT64_C(0x94D049BB133111EB);
-    return hash ^ (hash >> 31);
+    (void)scope;
+    return th_name_hash(name, name_len);
 }
 
 /* The slot holding prefix [name, name+name_len), or the free slot it would take. */
@@ -678,9 +672,10 @@ static Py_ssize_t c14n_xml_drop_shadowed(c14n_xml_attr *attrs, Py_ssize_t own, P
     return kept;
 }
 
-/* `own_bindings` is where node's bindings start, or the left-out run's when node is written in its place. */
-static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_apex, Py_ssize_t own_bindings,
-                              const th_c14n_opts *opts, c14n_xml_scope *scope) {
+/* `own_bindings` is where node's bindings start, or the left-out run's when node is written in its place. An apex
+   other than `apex` stands in for a left-out one, once per child, so what it inherits is charged as a copy. */
+static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_node *apex, int is_apex,
+                              Py_ssize_t own_bindings, const th_c14n_opts *opts, c14n_xml_scope *scope) {
     sbuf_putc(out, '<');
     sbuf_put_ucs4(out, node->text, node->text_len);
 
@@ -747,8 +742,8 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
             attrs[count++] = attr;
         }
     }
+    Py_ssize_t own = count;
     if (is_apex && !opts->exclusive) {
-        Py_ssize_t own = count;
         for (const th_node *ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
             TH_WORK_STEP();
             if (ancestor->type != TH_NODE_ELEMENT) {
@@ -833,16 +828,33 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, int is_ap
         c14n_put_attr(out, namespace->uri, namespace->uri_len);
         sbuf_putc(out, '"');
         if (copy) {
+            if (!c14n_ns_copy_funded_at(out, scope->copied, out->len - start, start)) {
+                out->failed = 1;
+                break;
+            }
             scope->copied += out->len - start; /* what was written: escaping can lengthen the URI */
+            out->clone_credit -= 2 * (out->len - start);
+            out->namespace_copied += out->len - start;
         }
     }
     for (Py_ssize_t index = 0; index < count; index++) {
         TH_WORK_STEPS_ADD(attrs[index].name_len + attrs[index].value_len);
+        Py_ssize_t start = out->len;
         sbuf_putc(out, ' ');
         sbuf_put_utf8(out, attrs[index].name, attrs[index].name_len);
         sbuf_puts(out, "=\"");
         c14n_put_attr(out, attrs[index].value, attrs[index].value_len);
         sbuf_putc(out, '"');
+        if (node != apex && is_apex &&
+            (attrs[index].position >= own || (fixed_base != NULL && attrs[index].value == fixed_base))) {
+            Py_ssize_t cost = out->len - start;
+            if (!c14n_ns_copy_funded_at(out, scope->copied, cost, start)) {
+                out->failed = 1;
+                break;
+            }
+            out->inherited_copied += cost;
+            out->clone_credit -= 2 * cost;
+        }
     }
     ser_clone_settle(out, clone_start);
     if (attrs != stack_attrs) {
@@ -909,7 +921,7 @@ static C14N_NOINLINE th_node *c14n_xml_step(sbuf *out, th_tree *tree, th_node *n
             descend = node->first_child;
             break;
         }
-        c14n_xml_open_tag(out, tree, node, is_apex, own_bindings, opts, scope);
+        c14n_xml_open_tag(out, tree, node, apex, is_apex, own_bindings, opts, scope);
         if (node->first_child != NULL) {
             descend = node->first_child;
         } else {
@@ -1029,7 +1041,7 @@ static void c14n_xml_document(sbuf *out, th_tree *tree, th_node *doc, const th_c
 }
 
 Py_UCS4 *th_node_canonicalize_xml(th_tree *tree, th_node *node, const th_c14n_opts *opts, Py_ssize_t *out_len) {
-    sbuf out = {NULL, 0, 0, 0, 0, NULL};
+    sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {
         sbuf_presize_for_c14n(&out, tree);
         c14n_xml_document(&out, tree, node, opts);

@@ -275,7 +275,7 @@ enum {
                                  (`(0,o.f)()`): marks the slot, so it survives an in-place rewrite */
     JN_F_DIRECTIVE = 1 << 16, /* an expression statement the source wrote in a directive prologue */
     JN_F_GROUPED = 1 << 17,   /* an expression the source wrote in parentheses, which no binding may be */
-    JN_F_LOOP_HEAD = 1 << 18, /* a declaration the last analysis found in a for head, not in a statement list */
+    JN_F_LOOP_HEAD = 1 << 18, /* a declaration outside a statement list cannot be split through next */
     JN_F_CANONICAL = 1 << 19, /* a string literal fold already spelled in its fewest bytes */
 };
 
@@ -318,6 +318,7 @@ typedef struct {
     int32_t scope_next; /* next symbol declared in the same scope, or -1 */
     uint8_t decl;       /* 0 var / 1 let / 2 const / 3 param / 4 function / 5 catch / 6 class */
     uint8_t read_before_init;
+    uint8_t opens_function;
     uint8_t early;  /* a let, const or class reached where it may be uninitialized, which throws (9.1.1.1) */
     uint8_t pinned; /* kept as written: never renamed, dropped or inlined (the Annex B block-function case) */
     uint32_t uses;
@@ -431,6 +432,7 @@ typedef struct jm_program {
        hangs a declaration's body under its read. Each stops growing the tree here, nine tenths of the parser's cap on
        the thread jm_parse ran on. */
     int32_t rewrite_limit;
+    uintptr_t stack_floor;
 
     int failed;     /* sticky allocation failure: the minifier raises MemoryError instead of printing the tree */
     int *parse_err; /* the parser's error flag while jm_parse runs, else NULL: a failed node allocation stops the
@@ -577,7 +579,7 @@ Py_UCS4 *jm_dump(const jm_program *prog, Py_ssize_t *out_len);
 
 /* Print the program as minified code into a freshly PyMem-allocated buffer
    (*out_len receives the length). NULL on OOM. Phase 3: whitespace/semicolons. */
-Py_UCS4 *jm_print(const jm_program *prog, Py_ssize_t *out_len);
+Py_UCS4 *jm_print(jm_program *prog, Py_ssize_t *out_len);
 /* The shortest spelling of a JN_NUM, as the printer writes it; see printer.c. */
 #define JM_NUMBER_SPELL_MAX 64
 Py_ssize_t jm_number_spell(const jm_node *node, Py_UCS4 *buf);

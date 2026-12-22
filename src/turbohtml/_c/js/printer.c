@@ -14,7 +14,12 @@
    Numeric literals are canonicalized to the shortest value-preserving form; string
    quote/escape minimization and constant folding are later phases. */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+
 #include "js/internal.h"
+#include "core/stack.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -30,7 +35,7 @@
 #endif
 
 typedef struct {
-    const jm_program *prog;
+    jm_program *prog;
     Py_UCS4 *data;
     Py_ssize_t len;
     Py_ssize_t cap;
@@ -813,6 +818,11 @@ static void print_bigint(St *st, const jm_node *node) {
 }
 
 static void print_expr(St *st, int32_t index) {
+    if (TH_FRAME_ADDRESS() < st->prog->stack_floor) { /* GCOVR_EXCL_BR_LINE: final stack safety net */
+        st->failed = 1;                               /* GCOVR_EXCL_LINE */
+        st->prog->failed = 2;                         /* GCOVR_EXCL_LINE */
+        return;                                       /* GCOVR_EXCL_LINE */
+    }
     const jm_node *node = &st->prog->nodes[index];
     switch (node->kind) { /* GCOVR_EXCL_BR_LINE: exhaustive switch; default unreachable */
     case JN_NUM:
@@ -1413,7 +1423,7 @@ static int print_stmt(St *st, int32_t index) {
     }
 }
 
-Py_UCS4 *jm_print(const jm_program *prog, Py_ssize_t *out_len) {
+Py_UCS4 *jm_print(jm_program *prog, Py_ssize_t *out_len) {
     St st = {.prog = prog, .data = NULL, .len = 0, .cap = 0, .last = 0, .failed = 0};
     /* Reserve up front so a program that minifies to nothing (only empty statements,
        whitespace or comments) still returns a real, non-NULL buffer - a NULL return

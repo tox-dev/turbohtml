@@ -1,0 +1,2 @@
+Bound selectedcontent node copies during HTML parsing. Once the document's allowance is exhausted, later selectedcontent
+targets can be empty, including targets in a later select.
