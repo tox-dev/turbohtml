@@ -657,7 +657,7 @@ static int md_after_table(md_ctx *ctx) {
    is loose). loose marks whether this block wants blank lines around it. */
 static void md_suspend_markers(md_ctx *ctx, Py_ssize_t base);
 
-static void md_block_line(md_ctx *ctx, int loose) {
+static void md_start_line(md_ctx *ctx, int loose) {
     md_suspend_markers(ctx, ctx->marker_base);
     ctx->block_ended = 0;
     if (!ctx->started) {
@@ -695,6 +695,15 @@ static void md_block_line(md_ctx *ctx, int loose) {
     ctx->pending_loose = loose;
     ctx->space_pending = 0;
     ctx->drop_space = 1;
+}
+
+static void md_block_line(md_ctx *ctx, int loose) {
+    /* A stripped wrapper or task checkbox can leave text on a line reserved for a block. */
+    if (ctx->line_has_content) {
+        ctx->started = 1;
+        ctx->suppress_break = 0;
+    }
+    md_start_line(ctx, loose);
 }
 
 /* Start a new continuation line inside the current block (a <br> or a code-block
@@ -3671,7 +3680,7 @@ static inline void md_block_child(md_ctx *ctx, th_node *child, int *in_run) {
                 return;
             }
         }
-        md_block_line(ctx, ctx->tight ? 0 : 1);
+        md_start_line(ctx, ctx->tight ? 0 : 1);
         *in_run = 1;
     }
     md_render_inline(ctx, child);
@@ -5552,7 +5561,8 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         Py_ssize_t base = ctx->prefix.len;
         int saved_levels = ctx->indent_levels;
         const char *marker = ++ctx->indent_levels <= TH_MAX_INDENT_LEVELS ? "> " : "";
-        if (ctx->started) {
+        if (ctx->started || ctx->line_has_content) {
+            ctx->started = 1;
             /* close the previous block and open the separator with the OUTER
                prefix, so the blank line is not itself quoted, before adding the
                "> " that every line inside the quote carries; an HTML block before
