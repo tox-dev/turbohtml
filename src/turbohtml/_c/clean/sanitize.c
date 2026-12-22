@@ -4817,7 +4817,8 @@ static int balancer_table_part_orphaned(const th_node *element) {
         return 0;
     }
     for (const th_node *ancestor = element->parent; ancestor != NULL; ancestor = ancestor->parent) {
-        if (ancestor->ns != TH_NS_HTML) {
+        if (ancestor->ns != TH_NS_HTML || ancestor->atom == TH_TAG_TD || ancestor->atom == TH_TAG_TH ||
+            ancestor->atom == TH_TAG_CAPTION) {
             return 1;
         }
         if (table_part_fits(part, ancestor->atom)) {
@@ -5024,10 +5025,12 @@ static uint32_t balancer_child_bits(const th_node *element, uint32_t outer) {
         break;
     case TH_TAG_APPLET:
     case TH_TAG_MARQUEE:
+        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR);
+        break;
     case TH_TAG_TD:
     case TH_TAG_TH:
     case TH_TAG_CAPTION:
-        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR);
+        bits &= ~(uint32_t)(CONTEXT_LINK | CONTEXT_NOBR | CONTEXT_IN_ROW | CONTEXT_IN_ROW_GROUP | CONTEXT_IN_TABLE);
         break;
     case TH_TAG_TR:
         bits |= CONTEXT_IN_ROW | CONTEXT_TABLE_PARENT | CONTEXT_FOSTERS;
