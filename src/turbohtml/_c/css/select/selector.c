@@ -2229,7 +2229,10 @@ static int sel_alts_scope_alone(const sel_complex *alts, int count) {
         if (!sel_alts_write_scope(&alts[alt], 1)) {
             continue;
         }
+        /* GCOVR_EXCL_BR_START: an alternative with a combinator walks, so sel_simple_nest routes its clause to the deep
+           matcher, which never asks this */
         if (alts[alt].count != 1 || alts[alt].compounds[0].count != 1) {
+            /* GCOVR_EXCL_BR_STOP */
             return 0;
         }
         const sel_simple *simple = &alts[alt].compounds[0].simples[0];
@@ -2337,10 +2340,13 @@ static int sel_nth_positions(th_node *node, int from_end, const sel_simple *simp
     }
     int position = (int)(positions->counts[order] >> 1) + 1;
     const th_node *scope = ctx->scope;
+    /* GCOVR_EXCL_START: the cascade binds :scope to the element it styles, and routes a clause it asks about a sibling
+       of that element to the deep matcher (SEL_ALT_SIBLINGS), so the scope is never a sibling here */
     if (scoped && scope != node && scope->parent == node->parent) {
         const Py_ssize_t scope_order = th_node_map_find(&positions->map, scope);
         position += scope_order < order && (positions->counts[scope_order] & 1) == 0;
     }
+    /* GCOVR_EXCL_STOP */
     return position;
 }
 
@@ -2474,7 +2480,7 @@ static int sel_nth_matches(int a, int b, int index) {
 
 /* The rest of an :empty scan that skipped SEL_EMPTY_MEMO_MIN_RUN children, from child on. Out of line, so the short
    scans of ordinary markup keep the plain loop. */
-static TH_NOINLINE int sel_is_empty_run(const th_node *node, const th_node *child, const sel_simple *simple,
+static TH_NOINLINE int sel_is_empty_run(const th_node *node, th_node *child, const sel_simple *simple,
                                         const sel_ctx *ctx) {
     int empty = 1;
     if (sel_memo_get(ctx->value_memo, simple, node, &empty)) {
