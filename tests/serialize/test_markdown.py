@@ -3068,6 +3068,11 @@ def test_reference_definition_escapes_destination() -> None:
     assert parse('<a href="a)b">t</a>').to_markdown(config) == "[t][1]\n\n[1]: a\\)b"
 
 
+def test_link_title_and_destination_escape_inline_delimiters() -> None:
+    markdown = parse('<a href="/[a]`" title="`[b]">word</a>').to_markdown()
+    assert markdown == r'[word](/\[a\]\` "\`\[b\]")'
+
+
 def test_link_title_angle_renders_source_title() -> None:
     html: Final[str] = '<a href="t" title="&lt;b&gt; a &lt; b &lt;">x</a>'
     assert parse(_render(md(html))).select("a")[0].attr("title") == "<b> a < b <"
@@ -3129,6 +3134,14 @@ def test_link_in_link_keeps_outer_destination_and_title() -> None:
         ("/a", "<script>x</script>"),
     ]
     assert rendered.select("script") == []
+
+
+@pytest.mark.parametrize("title", [pytest.param("`", id="backtick"), pytest.param("x", id="plain")])
+def test_atx_heading_does_not_wrap_inside_link(title: str) -> None:
+    page = parse(f'<h2><a href="/" title="{title}">a long link</a> <code>&lt;i&gt;</code></h2><p>one two three</p>')
+    markdown = page.to_markdown(Markdown(wrapping=Markdown.Wrapping(width=8)))
+    assert markdown.splitlines()[1:] == ["", "one two", "three"]
+    assert "<code>&lt;i&gt;</code></h2>" in MarkdownIt("commonmark").render(markdown)
 
 
 def test_atx_closed_heading_keeps_trailing_hash() -> None:
