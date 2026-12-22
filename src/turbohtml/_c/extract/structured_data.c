@@ -1157,12 +1157,21 @@ static int claim_record(micro_ctx *ctx) {
     return 1;
 }
 
-static TH_NOINLINE int item_too_deep(Py_ssize_t depth) {
+/* Whether the next nested item passes the item cap or, on a small thread, the C stack; sets a RecursionError naming
+   the one it passes. */
+static TH_NOINLINE int item_too_deep(const char *method, Py_ssize_t depth) {
+    if (depth >= STRUCTURED_DATA_MAX_ITEM_DEPTH) {
+        PyErr_Format(PyExc_RecursionError, "%s() supports at most %zd nested items", method,
+                     STRUCTURED_DATA_MAX_ITEM_DEPTH);
+        return 1;
+    }
 #ifdef TH_STACK_FLOOR
-    return depth >= STRUCTURED_DATA_MAX_ITEM_DEPTH || TH_FRAME_ADDRESS() < th_stack_floor();
-#else
-    return depth >= STRUCTURED_DATA_MAX_ITEM_DEPTH;
+    if (TH_FRAME_ADDRESS() < th_stack_floor()) {
+        PyErr_Format(PyExc_RecursionError, "%s() nests items deeper than this thread's C stack holds", method);
+        return 1;
+    }
 #endif
+    return 0;
 }
 
 /* Build one MicrodataItem(type, id, properties), bounding the item graph rather than the DOM depth because itemref can
@@ -1173,9 +1182,7 @@ static PyObject *build_item(micro_ctx *ctx, th_node *element) {
         PyErr_SetString(PyExc_RecursionError, "microdata() found a cyclic nested item graph");
         return NULL;
     }
-    if (item_too_deep(ctx->active_items.len)) {
-        PyErr_Format(PyExc_RecursionError, "microdata() supports at most %zd nested items",
-                     STRUCTURED_DATA_MAX_ITEM_DEPTH);
+    if (item_too_deep("microdata", ctx->active_items.len)) {
         return NULL;
     }
     if (!claim_record(ctx)) {
@@ -2090,8 +2097,7 @@ static PyObject *rdfa_value(th_tree *tree, module_state *state, th_node *element
 /* Build one RdfaItem(vocab, type, resource, properties), bounding recursive record construction while the DOM walk
    itself stays iterative. */
 static PyObject *build_rdfa_item(th_tree *tree, module_state *state, th_node *element, rdfa_ctx ctx) {
-    if (item_too_deep(ctx.item_depth)) {
-        PyErr_Format(PyExc_RecursionError, "rdfa() supports at most %zd nested items", STRUCTURED_DATA_MAX_ITEM_DEPTH);
+    if (item_too_deep("rdfa", ctx.item_depth)) {
         return NULL;
     }
     ctx.item_depth++;
