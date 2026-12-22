@@ -181,8 +181,8 @@ def test_attribute_replaced_reports_old_value() -> None:
     observer = MutationObserver()
     observer.observe(div, attributes=True, attribute_old_value=True)
     div.attrs["data-x"] = "2"
-    (record,) = observer.take_records()
-    assert record.old_value == "1"
+    div.attrs["data-x"] = "3"
+    assert [record.old_value for record in observer.take_records()] == ["1", "2"]
 
 
 def test_attribute_without_old_value_flag_reports_none() -> None:
