@@ -1324,7 +1324,8 @@ static int apply_linked_step(xp_nodeset *out, xp_item item, const xn *step, cons
     } else if (step->axis != AX_ANCESTOR_OR_SELF) {
         node = axis_link(node, step->axis);
     }
-    for (; node != NULL && !seen_has(seen, node); node = axis_link(node, step->axis)) {
+    for (; node != NULL && (!match->first || out->len == from) && !seen_has(seen, node);
+         node = axis_link(node, step->axis)) {
         if (seen_add(seen, node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                  /* GCOVR_EXCL_LINE */
         }
@@ -1378,7 +1379,8 @@ static int apply_document_step(xp_nodeset *out, const xn *step, const step_match
                meets those nearest first, so the next one due is the only node to test against */
             Py_ssize_t from = out->len;
             struct th_node *skip = items[left - 1].node;
-            for (struct th_node *node = skip; node != NULL; node = document_previous(node)) {
+            for (struct th_node *node = skip; node != NULL && (!match->first || out->len == 0);
+                 node = document_previous(node)) {
                 while (left > 0 && items[left - 1].node == node) {
                     left--;
                 }
@@ -1387,6 +1389,9 @@ static int apply_document_step(xp_nodeset *out, const xn *step, const step_match
                 } else if (emit_if_match(out, node, step, match) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                     return -1;                                          /* GCOVR_EXCL_LINE */
                 }
+            }
+            if (match->first && out->len > 0) {
+                return 0;
             }
             reverse_items(out, from); /* into document order, which sort_unique keeps without sorting */
             if (left > 0 || seen->count > 0) {
@@ -1418,7 +1423,7 @@ static int apply_document_step(xp_nodeset *out, const xn *step, const step_match
         for (struct th_node *up = item.node; item.attr == -1 && up != NULL && node == NULL; up = up->parent) {
             node = up->next_sibling;
         }
-        for (; node != NULL; node = document_next(node)) {
+        for (; node != NULL && (!match->first || out->len == 0); node = document_next(node)) {
             while (index < contexts->len && items[index].node == node) {
                 index++;
             }
@@ -1770,6 +1775,9 @@ struct xp_caches {
     const struct th_tree *numbers_tree;
     uint64_t numbers_version;
     addr_map positions;
+    const struct th_tree *watched;
+    uint64_t watched_edits;
+    uint64_t watched_unlinks;
     addr_map roots;
     addr_map ranks;
     addr_map rank_roots;
@@ -1864,21 +1872,50 @@ static void growth_restore(xp_caches **caches, Py_ssize_t spent) {
     }
 }
 
-TH_NOINLINE void xp_order_forget(xp_caches *caches) {
-    if (caches != NULL) {
+static void ranks_forget(xp_caches *caches) {
+    PyMem_Free(caches->ranks.entries);
+    PyMem_Free(caches->rank_roots.entries);
+    caches->ranks = (addr_map){0};
+    caches->rank_roots = (addr_map){0};
+    caches->ranked_root_count = 0;
+    caches->rank_unlinks = th_tree_unlinks();
+}
+
+static TH_NOINLINE void xp_order_forget(xp_caches *caches) {
+    PyMem_Free(caches->positions.entries);
+    caches->positions = (addr_map){0};
+    ranks_forget(caches);
+}
+
+static void positions_refresh(xp_caches *caches, const struct th_tree *tree) {
+    uint64_t edits = th_tree_id_version(tree);
+    uint64_t unlinks = th_tree_unlinks();
+    if (caches->watched != tree || caches->watched_edits != edits || caches->watched_unlinks != unlinks) {
         PyMem_Free(caches->positions.entries);
         caches->positions = (addr_map){0};
-        PyMem_Free(caches->ranks.entries);
-        PyMem_Free(caches->rank_roots.entries);
-        caches->ranks = (addr_map){0};
-        caches->rank_roots = (addr_map){0};
-        caches->ranked_root_count = 0;
-        caches->rank_unlinks = th_tree_unlinks();
+        caches->watched = tree;
+        caches->watched_edits = edits;
+        caches->watched_unlinks = unlinks;
+    }
+}
+
+/* Positions numbered before the first callback have no tree version, so discard them once. A callback can free a tree
+   without unlinking a node, and the ranks are keyed by node address, so they go on every callback. */
+TH_NOINLINE void xp_order_watch(xp_caches *caches, const struct th_tree *tree) {
+    if (caches != NULL) {
+        ranks_forget(caches);
+        positions_refresh(caches, tree);
     }
 }
 
 static Py_ssize_t known_position(xp_caches *const *caches, struct th_node *node) {
-    return *caches == NULL ? 0 : addr_map_find(&(*caches)->positions, node);
+    if (*caches == NULL) {
+        return 0;
+    }
+    if ((*caches)->watched != NULL) {
+        positions_refresh(*caches, (*caches)->watched);
+    }
+    return addr_map_find(&(*caches)->positions, node);
 }
 
 /* Ancestors a root climb passes before it consults the root memo, so the memo stays off the path of ordinary depths. */
@@ -4553,7 +4590,7 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
     /* Mark covered contexts during the subtree walk: checking ancestry per context is quadratic on deep trees. */
     int skip_nested = overlap && (step->axis == AX_DESCENDANT || step->axis == AX_DESCENDANT_OR_SELF);
     Py_ssize_t covered = 0;
-    if (match->first && !skip_nested) { /* nested contexts keep the one walk that covers them all */
+    if (match->first && !overlap) { /* nested contexts keep the one walk that covers them all */
         return eval_first_step(step, match, ctx, current, following);
     }
     if (overlap && (step->axis == AX_FOLLOWING || step->axis == AX_PRECEDING)) {
@@ -4602,6 +4639,9 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
             if (rc < 0) {
                 return rc;
             }
+        }
+        if (match->first && following->len > 0) {
+            break;
         }
     }
     return 0;
@@ -4675,8 +4715,51 @@ static struct th_node *walk_next(struct th_node *node, enum xp_walk_kind kind) {
     }
 }
 
-/* The nodes the rest of the path selects from item, into out, which is empty on entry. */
+static int walk_search(const walk_plan *plan, struct th_node *node, struct th_node **nearest);
+
+/* The nodes the rest of the path selects from item, into out, which is empty on entry. A rest step on an axis the walk
+   memo answers puts only its nearest node there, which is all an existence test needs. An attribute's axes start at its
+   owner element but reach other nodes than the element's do, so an attribute item takes eval_steps. */
 static int walk_rest_item(const walk_plan *plan, xp_item item, xp_nodeset *out) {
+    const xn *step = &plan->prog->nodes[plan->rest];
+    if (item.attr == -1 && !step->positional &&
+        (step->axis == AX_ANCESTOR || step->axis == AX_ANCESTOR_OR_SELF || step->axis == AX_PRECEDING ||
+         step->axis == AX_FOLLOWING || step->axis == AX_PRECEDING_SIBLING || step->axis == AX_FOLLOWING_SIBLING)) {
+        xp_ctx sub = *plan->ctx;
+        sub.node = item.node;
+        sub.attr = -1;
+        sub.pos = 1;
+        sub.size = 1;
+        sub.depth += XP_PREDICATE_DEPTH;
+        if (sub.depth >= XP_STACK_CHECK_DEPTH && xp_too_deep(sub.depth)) {
+            *sub.feature = "an expression nested too deeply";
+            return -5;
+        }
+        walk_plan rest = {.prog = plan->prog,
+                          .step = step,
+                          .ctx = &sub,
+                          .walks = plan->walks,
+                          .base = (uint32_t)plan->rest << 3,
+                          .rest = step->next,
+                          .predicated = step->first >= 0,
+                          .judges_rest = step->next >= 0,
+                          .stop = -1,
+                          .tail = -1,
+                          .axis = step->axis};
+        int rc = build_step_match(plan->prog, &sub, step, &rest.match);
+        if (rc < 0) {
+            return rc;
+        }
+        struct th_node *nearest = NULL;
+        rc = walk_search(&rest, item.node, &nearest);
+        if (rc < 0 || nearest == NULL) {
+            return rc;
+        }
+        if (rest.rest >= 0) {
+            return walk_rest_item(&rest, (xp_item){nearest, -1}, out);
+        }
+        return ns_push(out, nearest, -1);
+    }
     xp_ctx sub = *plan->ctx;
     sub.node = item.node;
     sub.attr = item.attr;
@@ -5064,6 +5147,29 @@ static int position_selection(const xp_program *prog, int32_t index, Py_ssize_t 
     return selection_operand(prog, index, target);
 }
 
+static int position_prefix(const xp_program *prog, int32_t index, Py_ssize_t *limit) {
+    const xn *expr = &prog->nodes[index];
+    int inclusive = expr->kind == XN_LE || expr->kind == XN_GE;
+    if (!inclusive && expr->kind != XN_LT && expr->kind != XN_GT) {
+        return 0;
+    }
+    int32_t number = -1;
+    if (position_call(prog, expr->first) && (expr->kind == XN_LE || expr->kind == XN_LT)) {
+        number = expr->second;
+    } else if (position_call(prog, expr->second) && (expr->kind == XN_GE || expr->kind == XN_GT)) {
+        number = expr->first;
+    }
+    if (number < 0 || prog->nodes[number].kind != XN_NUM) {
+        return 0;
+    }
+    double value = prog->nodes[number].num;
+    if (value > 4503599627370496.0) { /* a parsed literal is never NaN, and an overflowing one is +Infinity */
+        return 0;
+    }
+    *limit = value <= 0 ? 0 : (Py_ssize_t)(inclusive ? floor(value) : ceil(value) - 1);
+    return 1;
+}
+
 /* How a step's positional predicates resolve, in one pass: 0 when none reads the position, 1 when the first one
    selects the nearest node ([1]), 2 when it selects the target-th node or the last one, and -1 when the walks cannot
    answer. Every predicate ahead of the selecting one reads nothing but the node, so a walk judges each node with them
@@ -5094,13 +5200,23 @@ static int32_t walk_selector(const xp_program *prog, const xn *step) {
    code can run during its evaluation, which could move nodes. The caller has checked that the path has a first step. */
 static int walk_gate(const xp_program *prog, int32_t path_idx, const xp_ctx *ctx) {
     const xn *root = &prog->nodes[path_idx];
-    return root->second < 0 && !prog->has_python_calls && ctx->before_python == NULL && ctx->extension == NULL &&
-           ctx->name_test == NULL;
+    return root->second < 0 && !prog->has_python_calls && ctx->before_python == NULL && /* GCOVR_EXCL_BR_LINE: 3.14 */
+           ctx->extension == NULL && ctx->name_test == NULL;
 }
 
 #define XP_ROUTE_NONE 0
 #define XP_ROUTE_WALK 1
 #define XP_ROUTE_INDEX 2
+
+static int32_t routed_step(const xp_program *prog, int32_t path_idx) {
+    const xn *root = &prog->nodes[path_idx];
+    int32_t first = root->first;
+    if (first >= 0 && !root->absolute && prog->nodes[first].axis == AX_SELF && prog->nodes[first].test == NT_NODE &&
+        prog->nodes[first].first < 0 && prog->nodes[first].next >= 0) {
+        return prog->nodes[first].next;
+    }
+    return first;
+}
 
 /* How a path that is asked only whether it selects a node, or how many nodes it selects, is answered: by the walk memo
    (XP_ROUTE_WALK, a relative or absolute path whose walked step has no positional predicate or selects the nearest
@@ -5113,7 +5229,10 @@ static int path_route(const xp_program *prog, int32_t path_idx, const xp_ctx *ct
         return XP_ROUTE_NONE;
     }
     const xn *root = &prog->nodes[path_idx];
-    const xn *step = &prog->nodes[root->first];
+    if (ctx->attr != -1 && routed_step(prog, path_idx) != root->first) {
+        return XP_ROUTE_NONE;
+    }
+    const xn *step = &prog->nodes[routed_step(prog, path_idx)];
     int restricted = 0;
     switch (step->axis) {
     case AX_DESCENDANT:
@@ -5149,10 +5268,10 @@ static int path_route(const xp_program *prog, int32_t path_idx, const xp_ctx *ct
 #define XP_WALK_STEP_BYTES ((size_t)400)
 #define XP_WALK_STEPS_CHARGED ((size_t)10)
 
-/* Numbers the first steps of prog's paths once per evaluation: canonical_steps maps each, plus one, to the first of
-   them with the same axis and node test, so paths that walk identical steps share their memo entries. A step with
-   predicates or further steps, or on the ancestor axis (which a walk from an attribute widens), keeps its own number.
-   walk_node_bytes receives the memo allowance per tree node for the distinct steps. */
+/* Numbers the walked steps of prog's paths (routed_step) once per evaluation: canonical_steps maps each, plus one, to
+   the first of them with the same axis and node test, so paths that walk identical steps share their memo entries. A
+   step with predicates or further steps, or on the ancestor axis (which a walk from an attribute widens), keeps its own
+   number. walk_node_bytes receives the memo allowance per tree node for the distinct steps. */
 static int walk_steps_scan(const xp_program *prog, xp_caches *caches) {
     size_t capacity;
     size_t bytes;
@@ -5176,7 +5295,7 @@ static int walk_steps_scan(const xp_program *prog, xp_caches *caches) {
         if (path->kind != XN_PATH || path->first < 0) {
             continue;
         }
-        int32_t first = path->first;
+        int32_t first = routed_step(prog, index);
         const xn *step = &prog->nodes[first];
         distinct++;
         if (step->first >= 0 || step->next >= 0 || step->axis == AX_ANCESTOR) {
@@ -5209,7 +5328,8 @@ static int walk_steps_scan(const xp_program *prog, xp_caches *caches) {
 
 static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, walk_plan *plan, struct th_node **start) {
     const xn *root = &prog->nodes[path_idx];
-    const xn *step = &prog->nodes[root->first];
+    int32_t first = routed_step(prog, path_idx);
+    const xn *step = &prog->nodes[first];
     int rc = build_step_match(prog, ctx, step, &plan->match);
     if (rc < 0) {
         return rc;
@@ -5232,7 +5352,7 @@ static int walk_begin(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, wal
     plan->step = step;
     plan->ctx = ctx;
     plan->walks = &caches->walks;
-    plan->base = (uint32_t)(caches->canonical_steps[root->first] - 1) << 3;
+    plan->base = (uint32_t)(caches->canonical_steps[first] - 1) << 3;
     plan->rest = step->next;
     plan->stop = walk_selector(prog, step);
     plan->tail = plan->stop >= 0 ? prog->nodes[plan->stop].next : -1;
@@ -5941,11 +6061,11 @@ int xp_count_walk(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssiz
 /* Whether the first step of a path is on an axis path_route can answer. Checked first, so an existence test on any
    other axis, the attribute axis most of all, costs one comparison. */
 static int route_axis(const xp_program *prog, int32_t path_idx) {
-    const xn *root = &prog->nodes[path_idx];
-    if (root->first < 0) {
+    int32_t first = routed_step(prog, path_idx);
+    if (first < 0) {
         return 0;
     }
-    switch (prog->nodes[root->first].axis) {
+    switch (prog->nodes[first].axis) {
     case AX_ANCESTOR:
     case AX_ANCESTOR_OR_SELF:
     case AX_PRECEDING:
@@ -5960,23 +6080,83 @@ static int route_axis(const xp_program *prog, int32_t path_idx) {
     }
 }
 
+static int prefix_value_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out) {
+    if (!walk_gate(prog, path_idx, ctx) || ctx->attr != -1) {
+        return 0;
+    }
+    int32_t first = prog->nodes[path_idx].first;
+    const xn *step = &prog->nodes[first];
+    if (step->next >= 0 || (step->axis != AX_PRECEDING_SIBLING && step->axis != AX_FOLLOWING_SIBLING &&
+                            step->axis != AX_ANCESTOR && step->axis != AX_ANCESTOR_OR_SELF)) {
+        return 0;
+    }
+    int32_t selector = walk_selector(prog, step);
+    Py_ssize_t limit;
+    if (selector < 0 || !position_prefix(prog, prog->nodes[selector].first, &limit)) {
+        return 0;
+    }
+    if (limit == 0) {
+        return 0;
+    }
+    walk_plan plan;
+    struct th_node *start = NULL;
+    int rc = walk_begin(prog, path_idx, ctx, &plan, &start);
+    if (rc < 0) {
+        return rc;
+    }
+    struct th_node *node = step->axis == AX_ANCESTOR_OR_SELF ? start : axis_link(start, step->axis);
+    for (; node != NULL && out->len < limit; node = axis_link(node, step->axis)) {
+#ifdef XP_OPERATION_LIMIT
+        if (xp_charge(ctx, 1) < 0) {
+            return -3;
+        }
+#endif
+        int good = walk_good(&plan, node);
+        if (good < 0) {
+            return good;
+        }
+        if (good && ns_push(out, node, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                            /* GCOVR_EXCL_LINE */
+        }
+    }
+    if (plan.tail >= 0) {
+        rc = apply_predicates(prog, plan.tail, -1, ctx, out, XP_HELD_DEPTH + XP_PREDICATE_DEPTH);
+        if (rc < 0) {
+            return rc;
+        }
+    }
+    if (step->axis == AX_PRECEDING_SIBLING || step->axis == AX_ANCESTOR || step->axis == AX_ANCESTOR_OR_SELF) {
+        reverse_items(out, 0);
+    }
+    return 1;
+}
+
 static int eval_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out, int exists) {
-    if (exists && route_axis(prog, path_idx)) {
+    if (route_axis(prog, path_idx)) {
         Py_ssize_t target = 0;
         int route = path_route(prog, path_idx, ctx, &target);
-        if (route == XP_ROUTE_WALK) {
-            return walk_exists(prog, path_idx, ctx, out);
+        const xn *step = &prog->nodes[prog->nodes[path_idx].first];
+        if (exists || (walk_selector(prog, step) >= 0 && target != XP_POSITION_ANY && step->next < 0)) {
+            if (route == XP_ROUTE_WALK) {
+                return walk_exists(prog, path_idx, ctx, out);
+            }
+            if (route == XP_ROUTE_INDEX) {
+                xp_caches *caches = caches_get(ctx->caches);
+                if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+                    return -1;        /* GCOVR_EXCL_LINE */
+                }
+                if (caches->index == NULL && !caches->tree_counted && ctx->attr == -1) {
+                    return direct_exists(prog, path_idx, ctx, target, caches, out);
+                }
+                return index_exists(prog, path_idx, ctx, target, out);
+            }
         }
-        if (route == XP_ROUTE_INDEX) {
-            xp_caches *caches = caches_get(ctx->caches);
-            if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-                return -1;        /* GCOVR_EXCL_LINE */
-            }
-            if (caches->index == NULL && !caches->tree_counted && ctx->attr == -1) {
-                return direct_exists(prog, path_idx, ctx, target, caches, out);
-            }
-            return index_exists(prog, path_idx, ctx, target, out);
+    }
+    if (!exists && route_axis(prog, path_idx)) {
+        int rc = prefix_value_path(prog, path_idx, ctx, out);
+        if (rc != 0) {
+            return rc < 0 ? rc : 0;
         }
     }
     xp_nodeset current = {0};
@@ -6900,6 +7080,8 @@ static void xp_caches_clear_transient(xp_caches *caches) {
     caches->regex_gather = (xp_regex_gather){0};
     PyMem_Free(caches->positions.entries);
     caches->positions = (addr_map){0};
+    /* The next evaluation may run on another tree, and this one may be freed before it. */
+    caches->watched = NULL;
     PyMem_Free(caches->roots.entries);
     caches->roots = (addr_map){0};
     PyMem_Free(caches->walks.entries);

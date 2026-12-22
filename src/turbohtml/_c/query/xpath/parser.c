@@ -1002,18 +1002,18 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
     optimize_descendant_steps(prog);
     mark_positional_steps(prog);
     mark_revisiting_predicates(prog);
-    static const char *const PYTHON_FUNCS[] = {"re:test",    "matches",    "re:replace",   "replace",
 #if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
-                                               "lower-case", "upper-case", "set:distinct",
+    static const char *const PYTHON_FUNCS[] = {"lower-case", "upper-case", "set:distinct", NULL};
 #endif
-                                               NULL};
     for (int32_t index = 0; index < prog->count; index++) {
         const xn *node = &prog->nodes[index];
         if (node->kind == XN_FUNC) {
+#if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
             if (func_name_in(node, PYTHON_FUNCS)) {
                 prog->has_python_calls = 1;
                 break;
             }
+#endif
             if (!xp_builtin(node)) {
                 prog->has_extensions = 1;
             }

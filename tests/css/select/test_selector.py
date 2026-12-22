@@ -17,6 +17,7 @@ from turbohtml.query import Query
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from traced_bytes import RetainedBytes
     from work_steps import WorkSteps
 
 _DOC: Final[str] = (
@@ -1827,6 +1828,12 @@ def test_dir_auto_reads_past_empty_nodes() -> None:
     assert [element.attrs.get("id") for element in document.select("[id]:dir(rtl)")] == ["o"]
 
 
+def test_dir_auto_releases_single_match_table(retained_bytes: RetainedBytes) -> None:
+    before = retained_bytes(__file__)
+    assert parse(f"<body dir=auto>{'<p>1' * 6000}").select("body")[0].matches(":dir(ltr)")
+    assert retained_bytes(__file__) - before < 32_768
+
+
 def test_dir_auto_text_is_scanned_once_per_query(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(
         lambda n: partial(parse(f"<section dir=auto>{'<i>1</i>' * n}").select, ":dir(rtl)"), (500, 2000)
@@ -3114,6 +3121,94 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+def test_query_closest_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"{'<div>' * size}<span class=title></span>{'</div>' * size}").select("div")).closest,
+            "div:has(.title)",
+        ),
+        (100, 400),
+    )
+
+
+def test_query_filter_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(
+            Query(parse(f"{'<div>' * size}<span class=title></span>{'</div>' * size}").select("div")).filter,
+            "div:has(.title)",
+        ),
+        (100, 400),
+    )
+
+
+def test_element_closest_has_reuses_descendant_results(work_steps: WorkSteps) -> None:
+    def lookup(size: int) -> Callable[[], None]:
+        span = parse(f"{'<div>' * size}<span></span>{'</div>' * size}").select_one("span")
+        assert span is not None
+
+        def call() -> None:
+            assert span.closest("div:has(.title)") is None
+
+        return call
+
+    work_steps.assert_linear(lookup, (100, 400))
+
+
+def test_query_has_returns_matching_ancestors() -> None:
+    document = parse("<div id=outer><div id=inner><span class=title></span></div></div>")
+    assert [node.attrs["id"] for node in Query(document.select("div")).filter("div:has(.title)")] == ["outer", "inner"]
+    assert [node.attrs["id"] for node in Query(document.select("div")).closest("div:has(.title)")] == ["outer", "inner"]
+
+
+def test_matches_bounds_repeated_sibling_checks() -> None:
+    count = 3000
+    document = parse_xml(f"<r><div/>{'<span/>' * count}</r>")
+    selector = f"div{':has(~ span:last-child)' * count}:has(~ absent)"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select("div")[0].matches(selector)
+
+
+def test_select_bounds_repeated_sibling_checks() -> None:
+    count = 3000
+    document = parse_xml(f"<r><div/>{'<span/>' * count}</r>")
+    selector = f"div{':has(~ span:last-child)' * count}:has(~ absent)"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(selector)
+
+
+def test_matches_bounds_repeated_has_subtree_walks() -> None:
+    node = parse(f"<div>{'<span></span>' * 10000}</div>").select_one("div")
+    assert isinstance(node, Element)
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"div{':has(span:last-child)' * 1000}")
+
+
+def test_matches_bounds_repeated_has_sibling_fallback_walks() -> None:
+    node = parse_xml(f'<r><div/>gap{"<span/>" * 9998}<span class="x"/><span class="y"/></r>').select("div")[0]
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        node.matches(f"div{':has(~ span.x + span.y)' * 1000}")
+
+
+def test_select_bounds_repeated_has_descendant_walks() -> None:
+    document = parse(f"{'<section>' * 40}<div>{'<span></span>' * 9999}<span class=x></span></div>")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(f"div{':has(span.x)' * 1000}")
+
+
+def test_select_bounds_repeated_has_sibling_levels() -> None:
+    document = parse(f"<main>{'<div></div><span></span>' * 4999}<div></div><span class=x></span></main>")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(f"main{':has(> div + span.x)' * 1000}")
+
+
+@pytest.mark.parametrize("suffix", ["", ", body"])
+def test_element_closest_bounds_repeated_has_walks(suffix: str) -> None:
+    document = parse(f"<div>{'<span></span>' * 10000}</div>")
+    selector = f"div{':has(span:last-child)' * 1000}{suffix}"
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select("span")[5].closest(selector)
 
 
 def test_select_one_reports_invalid_selector_after_long_walk() -> None:
