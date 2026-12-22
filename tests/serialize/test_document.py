@@ -3645,3 +3645,18 @@ def _render(options: Html | PlainText | Canonical) -> str | bytes:
 def test_render_options_reject_subclass_extra_fields(options: Html | PlainText | Canonical) -> None:
     with pytest.raises(AttributeError, match="has no attribute 'extra'"):
         _render(options)
+
+
+@pytest.mark.parametrize("text", [pytest.param("admin", id="plain"), pytest.param("]]>", id="split")])
+def test_indent_preserves_xml_cdata(text: str) -> None:
+    document = Element("user", children=[Element("role", children=[CData(text)]), Element("name")])
+    out = parse_xml(document.serialize(_XML)).serialize(Html(xml=True, layout=Indent()))
+    assert parse_xml(out).select("role")[0].serialize(_XML) == document.children[0].serialize(_XML)
+
+
+@pytest.mark.parametrize(
+    "layout", [pytest.param(Indent(), id="default"), pytest.param(Indent(default_block=True), id="block")]
+)
+def test_indent_keeps_cdata_inline_in_html_head(layout: Indent) -> None:
+    head = Element("head", children=[CData("admin")])
+    assert head.serialize(Html(xml=True, layout=layout)) == "<head><![CDATA[admin]]></head>"
