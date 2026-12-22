@@ -1,3 +1,2 @@
-``linkify_node()`` now skips text-only elements and configured exclusions at the root and in XML documents. When passed
-an element, ``linkify()`` also skips ``textarea``, ``title`` and configured exclusions at the root. It still treats the
-contents of a raw-text root such as ``script`` as plain text for the returned HTML fragment.
+``linkify_node()`` skips text-only elements and configured exclusions at the root and in XML documents, and
+``linkify()`` on an element skips a ``textarea``, ``title`` or excluded root.

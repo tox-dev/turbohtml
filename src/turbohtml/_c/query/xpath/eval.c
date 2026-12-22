@@ -1462,10 +1462,11 @@ typedef struct {
     size_t count;
 } addr_map;
 
+/* Probes count no work step: the allocator, not the document, decides how long they run, so counting them would change
+   one input's step total from run to run. The other address-keyed tables leave their probes uncounted too. */
 static size_t addr_slot(const addr_map *map, const struct th_node *node) {
     size_t slot = (size_t)node_address_hash(node) & (map->capacity - 1);
     while (map->entries[slot].node != NULL && map->entries[slot].node != node) {
-        TH_WORK_STEP();
         slot = (slot + 1) & (map->capacity - 1);
     }
     return slot;
@@ -2764,6 +2765,7 @@ static xp_string_scope *string_scope_enter(xp_string_scope *scope) {
 static void string_scope_leave(xp_string_scope *scope, xp_string_scope *outer) {
     for (size_t index = 0; index < scope->built.capacity; index++) {
         if (scope->built.entries[index].node != NULL && scope->built.entries[index].value != XP_STRING_BUILT) {
+            // NOLINTNEXTLINE(performance-no-int-to-ptr): the node map holds words, and this one came from a pointer
             PyMem_Free((xp_kept_string *)(uintptr_t)scope->built.entries[index].value);
         }
     }
@@ -2807,6 +2809,7 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
         if (entry->node == NULL) {
             entry = NULL;
         } else if (entry->value != XP_STRING_BUILT && !scope->stale) {
+            // NOLINTNEXTLINE(performance-no-int-to-ptr): the node map holds words, and this one came from a pointer
             const xp_kept_string *kept = (const xp_kept_string *)(uintptr_t)entry->value;
             *len = kept->len;
             TH_WORK_STEPS_ADD(*len);
@@ -2819,17 +2822,14 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
         return NULL;    /* GCOVR_EXCL_LINE */
     }
-    if (walked < XP_STRING_TRACKED_WALK) {
-        charge_string(scope, walked, *len);
-    } else if (entry == NULL) {
+    if (walked >= XP_STRING_TRACKED_WALK && entry == NULL) {
         /* Without the record the next build is free too, as every build was before the evaluation charged them. */
         (void)th_node_map_insert(&scope->built, node, XP_STRING_BUILT);
-        charge_string(scope, 0, *len);
-    } else if (!string_keep(scope, entry, text, *len)) {
-        charge_string(scope, walked, *len);
-    } else {
-        charge_string(scope, 0, *len);
+        walked = 0;
+    } else if (walked >= XP_STRING_TRACKED_WALK && string_keep(scope, entry, text, *len)) {
+        walked = 0;
     }
+    charge_string(scope, walked, *len);
     return text;
 }
 
@@ -3554,7 +3554,7 @@ static int eval_path_step(const xp_program *prog, const xn *step, const step_mat
 static int filter_slice(const xp_program *prog, int32_t first, xp_ctx *ctx, xp_nodeset *following, Py_ssize_t before,
                         xp_nodeset *accepted) {
     xp_nodeset slice = {following->items == NULL ? NULL : following->items + before, following->len - before, 0,
-                        following->snapshots};
+                        following->snapshots, 0};
     int rc;
     if (accepted != NULL) {
         *accepted = *following;
@@ -3983,7 +3983,7 @@ static int judge_item(const xp_overlap *state, xp_item item) {
     if (matched <= 0 || state->each || state->tests == state->step->first) {
         return matched;
     }
-    xp_nodeset one = {&item, 1, 1, 0};
+    xp_nodeset one = {&item, 1, 1, 0, 0};
     int rc = apply_predicates(state->prog, state->step->first, state->tests, state->ctx, &one,
                               XP_HELD_DEPTH + XP_PREDICATE_DEPTH);
     return rc < 0 ? rc : (int)one.len;

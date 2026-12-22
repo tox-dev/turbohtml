@@ -1927,6 +1927,7 @@ def test_converter_returns_a_raw_block(tag: str) -> None:
         pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!1>", "<!1>\\<i>", id="no-declaration"),
         pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n</DIV >", "a\n</DIV >\n\n\\<i>", id="later-line"),
         pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<div/>", "a\n<div/>\n\n\\<i>", id="self-closing"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<div\tx", "<div\tx\n\n\\<i>", id="tab-after-name"),
         pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<x-a>\nb", "<x-a>\nb\n\n\\<i>", id="lone-tag"),
         pytest.param(
             "<p><u>u</u>&lt;i&gt;</p>", 'a\n<x-a b="c>d">\ne', 'a\n<x-a b="c>d">\ne\n\n\\<i>', id="quoted-bracket"
@@ -1959,6 +1960,24 @@ def test_converter_returns_a_raw_block(tag: str) -> None:
 )
 def test_converter_html_block_ends_before_text(html: str, result: str, expected: str) -> None:
     assert parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result})) == expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("table", id="table"),
+        pytest.param("ol", id="ol"),
+        pytest.param("ul", id="ul"),
+        pytest.param("menu", id="menu"),
+        pytest.param("blockquote", id="blockquote"),
+    ],
+)
+def test_converters_sharing_a_line_open_a_raw_block(name: str) -> None:
+    # the second result holds no `<`, so only the line both results wrote shows the block they open together
+    results = {"a": "<", "b": f"{name} x>"}
+    page = parse("<p><u>a</u><u>b</u>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: results[text]}))
+    assert markdown == f"<{name} x>\n\n\\<i>"
 
 
 @pytest.mark.parametrize(
@@ -5038,6 +5057,9 @@ _TAG_AS_TEXT: Final[str] = "&lt;u data-probe=1&gt;"
             id="marker-line-tag-then-indented-list",
         ),
         pytest.param(f"<ul><li>{_TAB_IMAGE}<h2>{_TAG_AS_TEXT}</h2></li></ul>", Markdown(), id="tag-then-heading"),
+        pytest.param(
+            f"<ul><li>{_TAB_IMAGE}<blockquote>{_TAG_AS_TEXT}</blockquote></li></ul>", Markdown(), id="tag-then-quote"
+        ),
         pytest.param(f"<p><i><br></i><br>{_TAG_AS_TEXT}<i><br><br></i>x</p>", Markdown(), id="break-then-break"),
         pytest.param(
             f"<p><b><img src=i.png><br>{_TAG_AS_TEXT}</b></p>",

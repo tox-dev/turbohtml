@@ -5881,9 +5881,10 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
         md_push(ctx, node, MD_WALK_BLOCK, MD_LEAVE_NONE);
         return;
     }
-    if (ctx->in_cell && md_is_cell_block(atom)) {
-        /* GFM 4.10 excludes nested blocks from pipe cells; retain HTML or collapse
-           their layout while keeping list-item boundaries visible. */
+    if (ctx->in_cell) {
+        /* a cell walks its content inline, so the only block laid out in one is a nested table or list. GFM 4.10
+           excludes nested blocks from pipe cells; retain HTML or collapse their layout while keeping list-item
+           boundaries visible. */
         if (ctx->opt->cell_blocks == TH_MD_CELL_HTML) {
             md_emit_cell_html(ctx, node);
         } else {
