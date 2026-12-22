@@ -5141,6 +5141,18 @@ static void md_emit_pre_text(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t end) {
     }
 }
 
+/* A pipe can turn a fence into a GFM table header, and a backtick can cancel the fence. */
+static int md_valid_language(int kind, const void *data, Py_ssize_t len) {
+    for (Py_ssize_t i = 0; i < len; i++) {
+        Py_UCS4 ch = PyUnicode_READ(kind, data, i);
+        if (!is_ascii_alpha(ch) && !is_ascii_digit(ch) && ch != '_' && ch != '+' && ch != '.' && ch != '#' &&
+            ch != '-') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static const Py_UCS4 *md_code_language(md_ctx *ctx, th_node *node, Py_ssize_t *length) {
     Py_ssize_t class_len;
     const Py_UCS4 *classes = md_attr(ctx->tree, node, "class", &class_len);
@@ -5154,10 +5166,8 @@ static const Py_UCS4 *md_code_language(md_ctx *ctx, th_node *node, Py_ssize_t *l
             end++;
         }
         static const Py_UCS4 prefix[] = {'l', 'a', 'n', 'g', 'u', 'a', 'g', 'e', '-'};
-        /* a backtick fence's info string cannot hold a backtick (CommonMark 4.5): the line would open no code block
-           and the verbatim code text would read as Markdown, so such a token names no language */
         if (end - start > 9 && memcmp(classes + start, prefix, sizeof(prefix)) == 0 &&
-            md_max_backtick_run(classes + start + 9, end - start - 9) == 0) {
+            md_valid_language(PyUnicode_4BYTE_KIND, classes + start + 9, end - start - 9)) {
             *length = end - start - 9;
             return classes + start + 9;
         }
@@ -5335,7 +5345,8 @@ static void md_render_pre_content(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t t
         if (lang != NULL) {
             TH_WORK_STEPS_ADD(lang_len);
             sbuf_put_run(&ctx->out, lang, lang_len);
-        } else if (strchr(opt->code_language, '`') == NULL) {
+        } else if (md_valid_language(PyUnicode_1BYTE_KIND, opt->code_language,
+                                     (Py_ssize_t)strlen(opt->code_language))) {
             md_puts8(&ctx->out, opt->code_language);
         }
         ctx->line_has_content = 1;
