@@ -3025,6 +3025,12 @@ def test_encode_meta_charset_declares_the_whatwg_label(codec: str, text: str, la
     assert (doc.encoding, paragraph.text) == (label, text)
 
 
+@pytest.mark.parametrize("text", [pytest.param("¥", id="roman"), pytest.param("日", id="jis")])
+def test_minified_iso_2022_jp_ends_in_ascii(text: str) -> None:
+    encoded = parse(f"<p>{text}").encode("iso-2022-jp", Html(meta_charset=True, layout=Minify()))
+    assert encoded == b'<meta charset="ISO-2022-JP"><p>' + text.encode("iso-2022-jp")
+
+
 def test_encode_meta_charset_declares_utf_8_for_the_bom_codec() -> None:
     out: Final[bytes] = parse("<p>x").encode("utf-8-sig", Html(meta_charset=True))
     assert out == b'\xef\xbb\xbf<html><head><meta charset="utf-8"></head><body><p>x</p></body></html>'
