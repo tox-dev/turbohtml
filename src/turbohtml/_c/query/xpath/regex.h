@@ -50,11 +50,14 @@ typedef struct {
 typedef struct xr_cache {
     xr_program *programs[XR_CACHE_SLOTS];
     xr_program *recent;
-    size_t rest;         /* bytes the cached programs other than recent hold */
-    long long allowance; /* matching steps granted so far in the evaluation */
-    long long budget;    /* the part of the allowance still unspent */
-    Py_ssize_t grown;    /* characters replacing, joining and padding have added to their inputs */
-    Py_ssize_t resident; /* characters the verdicts' copies of computed inputs hold */
+    size_t rest;                 /* bytes the cached programs other than recent hold */
+    long long allowance;         /* matching steps granted so far in the evaluation */
+    long long budget;            /* the part of the allowance still unspent */
+    long long compile_allowance; /* compiling steps granted so far in the evaluation */
+    long long compile_budget;    /* the part of the compile allowance still unspent */
+    Py_ssize_t grown;            /* characters replacing, joining and padding have added to their inputs */
+    Py_ssize_t held;             /* argument results retained by active function calls */
+    Py_ssize_t resident;         /* characters the verdicts' copies of computed inputs hold */
     uint64_t attr_version;
     uint64_t unlinks;
     xr_test_verdict verdicts[XR_CACHE_SLOTS];
@@ -69,6 +72,7 @@ void xr_cache_validate_verdicts(xr_cache *cache, uint64_t attr_version, uint64_t
 /* Charge `copies` strings of `length` characters that a replace, join or padding adds beyond its inputs against the
    evaluation's allowance. 0 when they fit, -1 with ValueError set when they do not. */
 int xr_charge_growth(xr_cache *cache, Py_ssize_t length, Py_ssize_t copies);
+int xr_charge_held(xr_cache *cache, Py_ssize_t length);
 
 /* 1 when pattern matches somewhere in text, 0 when not, -1 on error. */
 int xr_test(xr_cache *cache, const Py_UCS4 *pattern, Py_ssize_t pattern_len, int flags, const Py_UCS4 *text,

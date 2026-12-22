@@ -72,6 +72,7 @@ typedef struct {
     uint8_t positional; /* XN_STEP and XN_PRED: a predicate may depend on the context's position, see parser.c;
                            inside an offset formula, the expression reads position() */
     uint8_t offsets;    /* XN_STEP: its positional predicates read offsets into shared walks (offset_formula) */
+    uint8_t revisits;   /* XN_PRED: may be asked about one node again in an evaluation (mark_revisiting_predicates) */
     int32_t first;      /* first child / operand */
     int32_t second;     /* second child */
     int32_t next;       /* sibling chain: steps, predicates, args */
@@ -84,12 +85,12 @@ typedef struct {
 struct xp_program {
     size_t references;
     int has_python_calls;
-    int has_variables;
+    int has_extensions;
     xn *nodes;
     int32_t count;
     int32_t cap;
     int32_t root;        /* index of the root expression */
-    xp_namespaces bound; /* the prefix bindings xp_bind_namespaces kept, owned by the program */
+    xp_namespaces bound; /* copied prefixes and borrowed URIs kept by xp_bind_namespaces */
 };
 
 /* Append a blank node, returning its index or -1 on OOM. */
@@ -197,6 +198,12 @@ int xp_too_deep(int depth);
 #define XP_HELD_DEPTH 1
 #define XP_PREDICATE_DEPTH 1
 
+#ifdef TH_OPERATION_LIMIT
+#define XP_OPERATION_LIMIT TH_OPERATION_LIMIT
+#else
+#define XP_OPERATION_LIMIT 100000000
+#endif
+
 /* The evaluation context: the tree, the current node, its 1-based proximity
    position and the context size, plus where to report an unimplemented feature. */
 typedef struct {
@@ -206,7 +213,6 @@ typedef struct {
 
 /* What one evaluation caches (eval.c): compiled regexes and the sibling positions the document-order sort numbered.
    Allocated on first use, shared by the predicate contexts, and freed when the evaluation ends. */
-typedef struct xp_caches xp_caches;
 
 /* How far a function that gathers the string-value of each member has read its node-set. */
 typedef struct {
@@ -219,7 +225,6 @@ typedef struct {
     Py_ssize_t reach;       /* how far past top's subtree to look for the next member before comparing positions */
     Py_ssize_t settled;     /* once the set is ranked, the index of its first member out of place; 0 before */
     int unordered;          /* a member came before the one ahead of it, so the walk cannot tell what the rest repeat */
-    Py_ssize_t repeated;    /* characters the members inside one another have repeated so far */
     Py_ssize_t next;        /* the index of the first member the walk has not read */
     const xp_nodeset *kept; /* the members whose text the caller kept, when it keeps only some */
     Py_ssize_t kept_at;     /* how many of the kept members the walk has read */
@@ -231,6 +236,7 @@ typedef struct {
     uint64_t unlinks;
     xp_nodeset set;
     xp_gather walk;
+    Py_ssize_t repeated; /* characters the walk has charged across calls, see regex_charge_element */
     Py_ssize_t total;
     int started;
 } xp_regex_gather;
@@ -273,7 +279,7 @@ typedef struct {
     int strict_no_ns;
     xp_root *root;        /* shared by the predicate contexts of one top-level evaluation */
     xp_lang_memo **langs; /* the caller's lang() memo (xp_eval_at), or NULL for the evaluation's own in caches */
-#ifdef TH_OPERATION_LIMIT
+#ifdef XP_OPERATION_LIMIT
     size_t *operations; /* shared by the predicate contexts of one top-level evaluation */
 #endif
 } xp_ctx;
@@ -314,20 +320,19 @@ static inline int xp_before_python(xp_ctx *ctx) {
 /* The evaluation's regex cache slot, or NULL with MemoryError set. */
 struct xr_cache *xp_regex_cache(xp_ctx *ctx);
 xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx);
+Py_ssize_t xp_gather_spent(xp_ctx *ctx);
+int xp_gather_add(xp_ctx *ctx, Py_ssize_t length);
+void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent);
 
-#ifdef TH_OPERATION_LIMIT
-/* Fuzz builds pass -DTH_OPERATION_LIMIT so a super-linear expression stops with a ValueError instead of a timeout that
-   hides other findings. libxml2 charges each evaluated operation and each node a step yields the same way
-   (xpath.c xmlXPathCheckOpLimit); release builds compile none of this. */
+/* The release budget also stops paths whose repeated predicates cannot be memoized. Fuzz builds override the limit. */
 static inline int xp_charge(xp_ctx *ctx, size_t count) {
-    *ctx->operations += count;
-    if (*ctx->operations <= TH_OPERATION_LIMIT) {
+    if (count <= XP_OPERATION_LIMIT - *ctx->operations) {
+        *ctx->operations += count;
         return 0;
     }
     *ctx->feature = "evaluation exceeded the operation limit";
     return -3;
 }
-#endif
 
 /* Pre-order successor, shared by the evaluator and id(). ns_push is declared in the
    public xpath.h because the marshaling boundary also builds node-sets through it. */
@@ -393,6 +398,7 @@ static inline int eval_condition(const xp_program *prog, int32_t idx, xp_ctx *ct
 }
 /* eval_guarded for a function argument or a path base, charged XP_HELD_DEPTH for the frame beneath it. */
 int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists);
+int xp_builtin(const xn *fn);
 int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out);
 int xp_pattern_is_static(const xp_program *prog);
 int xp_pattern_reads_call(const xp_program *prog);

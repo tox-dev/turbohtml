@@ -530,7 +530,8 @@ static void css_handle_box(const css_buf *pool, comp_vec *comps) {
         return;
     }
     for (Py_ssize_t index = 0; index < count; index++) {
-        if (comps->items[index].kind == CK_FUNC) {
+        css_compkind kind = comps->items[index].kind;
+        if (kind != CK_IDENT && kind != CK_NUM && kind != CK_DIM) {
             return;
         }
     }
@@ -1171,6 +1172,9 @@ static Py_ssize_t css_filter_closer(token_vec *vec, Py_ssize_t start, Py_ssize_t
 static const css_char *css_filter_closed_span(token_vec *vec, Py_ssize_t end, Py_ssize_t close_index) {
     if (close_index < end) {
         return vec->items[close_index].text + vec->items[close_index].text_len;
+    }
+    while (end > 1 && css_is_synthetic(&vec->items[end - 1])) { /* GCOVR_EXCL_BR_LINE: filter names precede calc */
+        end--;
     }
     const css_token *last = &vec->items[end - 1];
     return last->text + last->text_len + last->unit_len + 1;
