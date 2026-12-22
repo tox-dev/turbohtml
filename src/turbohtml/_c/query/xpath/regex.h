@@ -53,9 +53,8 @@ typedef struct xr_cache {
     size_t rest;         /* bytes the cached programs other than recent hold */
     long long allowance; /* matching steps granted so far in the evaluation */
     long long budget;    /* the part of the allowance still unspent */
-    size_t computed_used;
-    size_t computed_limit;
-    Py_ssize_t grown; /* characters replacing, joining and padding have added to their inputs */
+    Py_ssize_t grown;    /* characters replacing, joining and padding have added to their inputs */
+    Py_ssize_t resident; /* characters the verdicts' copies of computed inputs hold */
     uint64_t attr_version;
     uint64_t unlinks;
     xr_test_verdict verdicts[XR_CACHE_SLOTS];

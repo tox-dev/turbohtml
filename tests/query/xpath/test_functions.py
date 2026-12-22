@@ -2686,20 +2686,61 @@ def test_regex_computed_cache_checks_lengths() -> None:
     assert document.xpath(f"replace('0', 'Z', '') = 'Z' or {calls}") is False
 
 
-# a literal pattern keeps each search a prefix scan; a state-machine pattern overflows gcov's line counters
 @pytest.mark.parametrize("href_length", [100_000, 200_000])
 @pytest.mark.parametrize(
     "expression",
     [
-        pytest.param(r"//a[re:test(string(@href), '\.pdf')]", id="test"),
-        pytest.param(r"//a[replace(string(@href), '\.pdf', '') = '']", id="replace"),
+        pytest.param(r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]", id="test"),
+        pytest.param(r"//a[replace(string(@href), 'x+', 'y') = '']", id="replace"),
     ],
 )
-def test_regex_large_computed_strings_share_one_allowance(expression: str, href_length: int) -> None:
+def test_regex_reuses_large_computed_strings(expression: str, href_length: int) -> None:
     opening = f'<p><a href="{"x" * href_length}">x'
-    document = parse(f"{opening}{'<p>y' * 3_000}")
-    with pytest.raises(ValueError, match="computed regex inputs exceed limit"):
-        document.xpath(expression)
+    assert parse(f"{opening}{'<p>y' * 3_000}").xpath(expression) == []
+
+
+def test_regex_large_computed_string_work_stays_bounded(work_steps: WorkSteps) -> None:
+    opening = f'<p><a href="{"x" * 100_000}">x'
+    closed = parse(f"{opening}</a>{'<p>y' * 3_000}")
+    reopened = parse(f"{opening}{'<p>y' * 3_000}")
+    expression = r"//a[re:test(string(@href), '[a-z]{1,40}\.pdf')]"
+    work_steps.assert_within(partial(reopened.xpath, expression), partial(closed.xpath, expression), factor=5)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//p[matches($v, 'zz')])", id="matches"),
+        pytest.param("count(//p[replace($v, 'y+', 'z') = 'y'])", id="replace"),
+    ],
+)
+def test_regex_reuses_long_variable_per_context(expression: str) -> None:
+    document = parse_xml(f"<r>{'<p>x</p>' * 3_000}</r>")
+    assert document.xpath(expression, v="y" * 20_000) == 0
+
+
+def test_regex_nested_computed_strings_follow_short_one() -> None:
+    opening = '<div id="s">'
+    document = parse_xml(f"<r>{opening * 12}{'word ' * 40_000}needle{'</div>' * 12}</r>")
+    expression = "count(//div[re:test(string(@id), '^s') and matches(normalize-space(.), 'needle')])"
+    assert document.xpath(expression) == 12
+
+
+def test_regex_computed_copies_evict_past_growth_allowance() -> None:
+    document = parse_xml("<r><p/><p/></r>")
+    expression = "count(//p[matches($a, 'q') or matches($b, 'q')])"
+    assert document.xpath(expression, a="x" * 9_000_000, b="y" * 9_000_000) == 0
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//p[matches($v, 'q')])", id="matches"),
+        pytest.param("count(//p[replace($v, 'x+', '') != ''])", id="replace"),
+    ],
+)
+def test_regex_skips_copies_past_growth_allowance(expression: str) -> None:
+    assert parse_xml("<r><p/><p/></r>").xpath(expression, v="x" * 16_777_217) == 0
 
 
 def test_regex_distinct_attribute_values_keep_their_budget() -> None:

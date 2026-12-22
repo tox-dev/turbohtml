@@ -1,1 +1,2 @@
-XPath regular expression calls now reuse results for shared attribute values without replenishing the work budget.
+XPath regular expression calls now reuse results for shared attribute values and repeated computed strings without
+replenishing the work budget.
