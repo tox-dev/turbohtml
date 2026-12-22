@@ -395,7 +395,7 @@ PyObject *turbohtml_parse_into(PyObject *module, PyObject *args) {
         return NULL;
     }
     th_tree *tree =
-        th_tree_parse(PyUnicode_KIND(source), PyUnicode_DATA(source), PyUnicode_GET_LENGTH(source), 0, 0, 0, 1);
+        th_tree_parse(PyUnicode_KIND(source), PyUnicode_DATA(source), PyUnicode_GET_LENGTH(source), 0, 0, 0, 0);
     if (tree == NULL) {            /* GCOVR_EXCL_BR_LINE: only an allocation failure returns NULL */
         builder_release(&methods); /* GCOVR_EXCL_LINE: allocation-failure path */
         return PyErr_NoMemory();   /* GCOVR_EXCL_LINE: allocation-failure path */
