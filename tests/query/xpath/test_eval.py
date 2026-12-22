@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import suppress
 from functools import partial
 from operator import ge, gt, itemgetter, le, lt
+from time import process_time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
 from weakref import finalize, ref
@@ -3281,6 +3282,69 @@ def test_node_set_value_comparison(
 def test_comparison_uses_attribute_values() -> None:
     document: Final[Document] = parse_xml(f"""<root>{'<item left="same" right="same"/>' * 32}</root>""")
     assert document.xpath("//item/@left = //item/@right") is True
+
+
+def test_comparison_uses_empty_attribute_values() -> None:
+    document = parse_xml('<root><left value=""/><right value=""/></root>')
+    assert document.xpath("//left/@value = //right/@value") is True
+
+
+def test_comparison_uses_valueless_html_attributes() -> None:
+    document = parse(f"<div>{'<p disabled></p>' * 16}{'<span disabled></span>' * 16}</div>")
+    assert document.xpath("//p/@disabled = //span/@disabled") is True
+
+
+@pytest.mark.parametrize(
+    ("left", "expected"), [pytest.param("2", True, id="number"), pytest.param("", False, id="empty")]
+)
+def test_ordered_comparison_uses_attribute_numbers(left: str, *, expected: bool) -> None:
+    document = parse_xml(f'<root><left value="{left}"/><right value="3"/></root>')
+    assert document.xpath("//left/@value < //right/@value") is expected
+
+
+def test_ordered_comparison_uses_valueless_html_attribute() -> None:
+    document = parse('<p disabled></p><p value="3"></p>')
+    assert document.xpath("//p[1]/@disabled < //p[2]/@value") is False
+
+
+@pytest.mark.parametrize(
+    ("value", "control", "expression"),
+    [
+        pytest.param("x" * 16_000, "x", "//div[.//a/@href = '/login']", id="string"),
+        pytest.param("1" * 16_000, "1", "//div[.//a/@href = 5]", id="number"),
+        pytest.param(" " * 16_000, " ", "//div[.//a/@href > 5]", id="ordered"),
+        pytest.param(" " * 16_000, " ", "//div[5 < .//a/@href]", id="ordered-reversed"),
+    ],
+)
+def test_reconstructed_link_attribute_comparison_cost(
+    value: str, control: str, expression: str, work_steps: WorkSteps
+) -> None:
+    markup = f"{'<div>' * 120}<p><a href='{{}}'>{'<p>x' * 2000}"
+    document = parse(markup.format(value))
+    baseline = parse(markup.format(control))
+    assert document.xpath(expression) == baseline.xpath(expression) == []
+    work_steps.assert_within(partial(document.xpath, expression), partial(baseline.xpath, expression), factor=5)
+    started = process_time()
+    assert document.xpath(expression) == []
+    assert process_time() - started < 1
+
+
+def test_numeric_attribute_comparison_refreshes_after_edit() -> None:
+    document = parse_xml(f"<r><a href='{'1' * 16_000}'/></r>")
+    link = document.select_one("a")
+    assert link is not None
+
+    def change(_context: SimpleNamespace) -> bool:
+        link.attrs["href"] = f"5{' ' * 15_999}"
+        return False
+
+    expression = "//a/@href = 5 or change() or //a/@href = 5"
+    assert document.xpath(expression, extensions={(None, "change"): change}) is True
+
+
+def test_attribute_string_inequality_keeps_string_semantics() -> None:
+    document = parse_xml("<r><a href='x'/></r>")
+    assert document.xpath("//a/@href != 'x'") is False
 
 
 def test_comparison_uses_descendant_text() -> None:
