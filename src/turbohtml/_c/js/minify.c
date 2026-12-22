@@ -4,8 +4,15 @@
    inline-<script> path adds its own fallback so a single bad script cannot break
    document serialization; the standalone minify_js() surfaces the error. */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+
 #include "js/internal.h"
 #include "js/minify.h"
+#include "core/stack.h"
+
+#include <stdio.h>
 
 Py_UCS4 *th_js_minify(const Py_UCS4 *src, Py_ssize_t len, int fold, int mangle, int module, Py_ssize_t *out_len,
                       char *errbuf, size_t errlen) {
@@ -13,6 +20,7 @@ Py_UCS4 *th_js_minify(const Py_UCS4 *src, Py_ssize_t len, int fold, int mangle, 
     if (prog == NULL) {
         return NULL; /* errbuf carries the message; empty on allocation failure */
     }
+    prog->stack_floor = th_stack_floor();
     if (fold) {
         jm_fold(prog);
     }
@@ -51,9 +59,14 @@ Py_UCS4 *th_js_minify(const Py_UCS4 *src, Py_ssize_t len, int fold, int mangle, 
     }
     /* a pass that ran out of memory left its rewrite unfinished, so printing would return partial output */
     Py_UCS4 *out = prog->failed ? NULL : jm_print(prog, out_len); /* GCOVR_EXCL_BR_LINE: allocation failure */
+    int too_deep = prog->failed >= 2;
     jm_program_free(prog);
-    if (out == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-        errbuf[0] = '\0'; /* GCOVR_EXCL_LINE */
+    if (out == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation-failure path */
+        if (too_deep) { /* GCOVR_EXCL_LINE: stack bounds vary by compiler and thread */
+            snprintf(errbuf, errlen, "nested too deeply"); /* GCOVR_EXCL_LINE */
+        } else {
+            errbuf[0] = '\0'; /* GCOVR_EXCL_LINE */
+        }
     } /* GCOVR_EXCL_LINE */
     return out;
 }

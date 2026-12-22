@@ -1,0 +1,1 @@
+RELAX NG stops comparing interleaved namespace choices as soon as the grammar work limit is reached.
