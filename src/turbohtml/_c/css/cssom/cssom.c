@@ -1765,6 +1765,7 @@ static css_computed_cache *css_computed_new(uint64_t version) {
     }
     cache->attr_version = version;
     cache->has_memo.limit = CSS_HAS_MEMO_LIMIT;
+    cache->nth_memo.capacity = 1;
     cache->value_memo.limit = CSS_HAS_MEMO_LIMIT;
     cache->deep_memo.limit = CSS_DEEP_MEMO_LIMIT;
     cache->deep_memo.subject_scope = 1; /* the cascade binds :scope to the element it styles */
@@ -1938,6 +1939,17 @@ static void css_free_computed(HandleObject *handle) {
         }
         PyMem_Free(cache->entries);
         PyMem_Free(cache->entry_index.entries);
+        if (cache->nth_memo.slots != NULL) {
+            for (size_t index = 0; index < cache->nth_memo.capacity; index++) {
+                sel_nth_counts *positions = cache->nth_memo.slots[index].positions;
+                if (positions != NULL) {
+                    PyMem_Free(positions->map.entries);
+                    PyMem_Free(positions->counts);
+                    PyMem_Free(positions);
+                }
+            }
+        }
+        PyMem_Free(cache->nth_memo.slots);
         PyMem_Free(cache->descendant_of);
         PyMem_Free(cache->descendant_lefts);
         PyMem_Free(cache->path);
@@ -2466,6 +2478,13 @@ static int css_path_push(css_computed_cache *cache, th_node *element, const css_
         PyMem_Free(entry);              /* GCOVR_EXCL_LINE: allocation failure */
         return -1;                      /* GCOVR_EXCL_LINE: allocation failure */
     }
+    if (cache->nth_memo.over) {           /* GCOVR_EXCL_BR_LINE: >67m sibling steps */
+        PyMem_Free(entry->descendants);   /* GCOVR_EXCL_LINE: work allowance */
+        PyMem_Free(entry);                /* GCOVR_EXCL_LINE: work allowance */
+        PyErr_SetString(PyExc_ValueError, /* GCOVR_EXCL_LINE: work allowance */
+                        "the page's nth-child style rules exceed the work allowance"); /* GCOVR_EXCL_LINE */
+        return -2; /* GCOVR_EXCL_LINE: work allowance */
+    }
     if (cache->deep_memo.over) {
         PyMem_Free(entry->descendants);
         PyMem_Free(entry);
@@ -2515,6 +2534,8 @@ static int css_compute_map(module_state *state, HandleObject *handle, th_node *e
         const size_t nodes = th_tree_node_count(handle->tree);
         cache->deep_memo.limit = th_css_deep_memo_limit(rules, nodes);
         cache->deep_memo.allowance = css_walk_allowance(nodes, selector_chars);
+        /* room for one clause that no position count serves to walk the earlier siblings of every node */
+        cache->nth_memo.work_limit = (uint64_t)css_walk_allowance(nodes, selector_chars) + (uint64_t)nodes * nodes / 2;
     }
     if (cache->path_len > 0 && cache->path[cache->path_len - 1]->node == element) {
         return css_copy_map(cache, out, cache->path[cache->path_len - 1]->values);

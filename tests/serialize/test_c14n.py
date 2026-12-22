@@ -3,7 +3,7 @@ from __future__ import annotations
 import pickle  # ruff:ignore[suspicious-pickle-import]  # round-tripping this test's own bytes
 from functools import partial
 from io import BytesIO
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 from xml.etree import (  # ruff:ignore[suspicious-xml-etree-import]  # parsing turbohtml's own output, not untrusted input
     ElementTree as ET,
 )
@@ -2774,6 +2774,97 @@ def test_xml_c14n_namespaced_documents_keep_their_canonical_form(
     source: str, expected: bytes, *, exclusive: bool
 ) -> None:
     assert parse_xml(source).canonicalize(Canonical(exclusive=exclusive)) == expected
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_left_out_apex_inherited_xml_attribute_allowance(version: Literal["1.0", "1.1"]) -> None:
+    content = parse(f'<x"y id=content xml:lang="{"a" * 1000}">{"<p class=c>" * 300}').select_one("#content")
+    assert content is not None
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        content.canonicalize(Canonical(version=version))
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_writable_apex_keeps_inherited_xml_attribute_once(version: Literal["1.0", "1.1"]) -> None:
+    language = "a" * 1000
+    content = parse(f'<x-y id=content xml:lang="{language}">{"<p>" * 300}</x-y>').select_one("#content")
+    assert content is not None
+    assert content.canonicalize(Canonical(version=version)) == (
+        f'<x-y id="content" xml:lang="{language}">{"<p></p>" * 300}</x-y>'.encode()
+    )
+
+
+def test_scoped_apex_inherits_xml_attribute() -> None:
+    parent = parse('<div xmlns:p="urn:p" xml:lang="en"><p:a>x</p:a></div>').select_one("div")
+    assert parent is not None
+    assert parent.children[0].canonicalize() == b'<p:a xmlns:p="urn:p" xml:lang="en">x</p:a>'
+
+
+def _xml_left_out_apex(ancestor: str, child: dict[str, str]) -> Element:
+    holder = parse_xml(f'<r xmlns:p="urn:p" {ancestor}><s/></r>').select_one("s")
+    assert holder is not None
+    left_out = Element("1a", children=[Element("b", child) for _ in range(300)])
+    holder.append(left_out)
+    return left_out
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_xml_left_out_apex_inherited_xml_attribute_allowance(version: Literal["1.0", "1.1"]) -> None:
+    left_out = _xml_left_out_apex(f'xml:lang="{"a" * 1000}"', {"c": "c"})
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        left_out.canonicalize(Canonical(version=version))
+
+
+def test_scoped_left_out_apex_inherited_xml_attribute_allowance() -> None:
+    content = _one(f'<x"y id=content xmlns:p="urn:p" xml:lang="{"a" * 1000}">{"<p:a></p:a>" * 300}', "#content")
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        content.canonicalize()
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            lambda: _one(
+                f'<x"y id=content xml:base="http://e/{"a" * 1000}/">{"<p class=c xml:base=b></p>" * 300}', "#content"
+            ),
+            id="html",
+        ),
+        pytest.param(
+            lambda: _xml_left_out_apex(f'xml:base="http://e/{"a" * 1000}/"', {"c": "c", "xml:base": "b"}), id="xml"
+        ),
+    ],
+)
+def test_left_out_apex_joined_base_allowance(build: Callable[[], Node]) -> None:
+    with pytest.raises(ValueError, match="namespace declarations repeated"):
+        build().canonicalize(Canonical(version="1.1"))
+
+
+_LONG_LANGUAGE: Final[str] = "a" * (70 * 1024)
+
+
+@pytest.mark.parametrize(
+    ("build", "expected"),
+    [
+        pytest.param(
+            lambda: _one(f'<div xml:lang="{_LONG_LANGUAGE}"><p id=t>x</p></div>', "#t"),
+            f'<p id="t" xml:lang="{_LONG_LANGUAGE}">x</p>',
+            id="html",
+        ),
+        pytest.param(
+            lambda: _one(f'<div xmlns:p="urn:p" xml:lang="{_LONG_LANGUAGE}"><p:a id=t>x</p:a></div>', "#t"),
+            f'<p:a xmlns:p="urn:p" id="t" xml:lang="{_LONG_LANGUAGE}">x</p:a>',
+            id="html-scoped",
+        ),
+        pytest.param(
+            lambda: _xml_root(f'<r xmlns:p="urn:p" xml:lang="{_LONG_LANGUAGE}"><p:x/></r>').children[0],
+            f'<p:x xmlns:p="urn:p" xml:lang="{_LONG_LANGUAGE}"></p:x>',
+            id="xml",
+        ),
+    ],
+)
+def test_apex_writes_long_inherited_xml_attribute_once(build: Callable[[], Node], expected: str) -> None:
+    assert build().canonicalize() == expected.encode()
 
 
 def test_scoped_escaped_namespace_copy_has_allowance() -> None:

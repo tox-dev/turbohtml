@@ -2889,6 +2889,25 @@ def test_deep_operations_fit_a_small_thread_stack() -> None:
     assert all("bottom" in entry[4] for entry in captured)
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param("doc.to_markdown()", id="markdown"),
+        pytest.param(
+            "[(b.attrs.get('style'), b.attrs.get('class'), b.attrs.get('id')) for b in bs]", id="three-lookups"
+        ),
+    ],
+)
+def test_reading_wide_elements_builds_no_attribute_index(peak_bytes: PeakBytes, read: str) -> None:
+    script = (
+        "import sys, tracemalloc\nfrom turbohtml import parse\n"
+        "names = ' '.join(f'a{i}' for i in range(int(sys.argv[1])))\n"
+        "doc = parse(f'<b {names}>x</b>' * 2000)\nbs = doc.select('b')\n"
+        f"tracemalloc.start()\n{read}\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ("32",)) < 2 * peak_bytes(script, ("31",))
+
+
 @pytest.mark.parametrize("suffix", ["", "</frameset>", "</frameset></html>"])
 def test_html_tag_merges_missing_attributes_in_frameset_modes(suffix: str) -> None:
     assert parse(f"<html lang=en><frameset>{suffix}<html lang=es dir=rtl>").html == (

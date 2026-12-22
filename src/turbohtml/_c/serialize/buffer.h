@@ -38,6 +38,7 @@ typedef struct {
     Py_ssize_t clone_copied;
     Py_ssize_t namespace_copied;
     Py_ssize_t clone_namespace_start;
+    Py_ssize_t inherited_copied;
 } sbuf;
 
 /* Grow the buffer so at least extra more code points fit, doubling so a run of

@@ -2759,6 +2759,99 @@ def test_computed_style_of_clauses_of_many_rules_count_apart() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        pytest.param(":nth-child(n of p)", id="type"),
+        pytest.param(":nth-child(n of :is(p,:scope))", id="scope-in-is"),
+        pytest.param(":nth-last-child(n of :scope, :where(p))", id="scope-alternative-last"),
+    ],
+)
+def test_computed_style_nth_of_s_reuses_each_rule_position(work_steps: WorkSteps, rule: str) -> None:
+    def build(size: int) -> Callable[[], list[str]]:
+        document = parse(f"<style>{f'{rule}{{color:red}}' * 30}</style>{'<p></p>' * size}")
+        return lambda: [computed_style(node)["color"] for node in document.select("p")]
+
+    work_steps.assert_linear(build, (100, 400))
+    assert build(4)() == ["red"] * 4
+
+
+@pytest.mark.parametrize(
+    "of",
+    [
+        pytest.param(".item", id="class"),
+        pytest.param(":is(.item,:scope)", id="scope-in-is"),
+        pytest.param(":scope, .item", id="scope-alternative"),
+    ],
+)
+def test_computed_style_nth_of_s_shuffled_order(of: str) -> None:
+    document = parse(
+        f"<style>li{{color:blue}}li:nth-child(2n of {of}){{color:red}}</style><ul>{'<li class=item>x' * 12000}</ul>"
+    )
+    nodes = document.select("li")
+    positions = [(index * 7919) % len(nodes) for index in range(len(nodes))]
+    assert [computed_style(nodes[index])["color"] for index in positions] == [
+        ("blue", "red")[index % 2] for index in positions
+    ]
+
+
+def test_computed_style_nth_of_s_across_parents() -> None:
+    document = parse(
+        "<style>li{color:blue}li:nth-last-child(2 of .item){color:red}</style>"
+        "<ul><li class=item></li><!-- gap --><li></li><li class=item></li></ul>"
+        "<ul><li class=item></li><li class=item></li><!-- gap --><li class=item></li></ul>"
+    )
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (0, 2, 3, 5, 4, 1)] == [
+        "red",
+        "blue",
+        "blue",
+        "blue",
+        "red",
+        "blue",
+    ]
+    document = parse(
+        "<style>li{color:blue}li:nth-child(2 of .item){color:red}</style>"
+        "<ul><li class=item></li><!-- gap --><li class=item></li><li class=item></li></ul>"
+    )
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (1, 2, 0)] == ["red", "blue", "blue"]
+    document = parse("<style>li{color:blue}li:nth-child(2){color:red}</style><ul><li></li><li></li><li></li></ul>")
+    nodes = document.select("li")
+    assert [computed_style(nodes[index])["color"] for index in (0, 2, 1)] == ["blue", "blue", "red"]
+
+
+def test_computed_style_nth_of_s_many_rule_slots() -> None:
+    rules = "".join(f"p:nth-child({index} of p){{color:red}}" for index in range(1, 81))
+    document = parse(f"<style>p{{color:blue}}{rules}</style>{'<p></p>' * 81}")
+    assert [computed_style(node)["color"] for node in document.select("p")] == ["red"] * 80 + ["blue"]
+
+
+def test_computed_style_nth_of_scope_rebinds_each_element() -> None:
+    document = parse("<style>p:nth-child(1 of :scope){color:red}</style><p></p><p></p>")
+    assert [computed_style(node)["color"] for node in document.select("p")] == ["red", "red"]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        pytest.param("li:nth-last-child(2 of :scope, .x) + li:has(+ li:has(+ li))", id="scope-before"),
+        pytest.param("li:nth-last-child(odd of .y, :scope) + li:has(+ li:has(+ li))", id="scope-before-matching"),
+        pytest.param("li:nth-child(2n of .x, :scope) + li:has(+ li:has(+ li))", id="scope-after"),
+        pytest.param("li:nth-child(odd of :scope, .x) > ul > li:has(+ li:has(+ li))", id="scope-in-other-list"),
+        pytest.param("li:nth-child(odd of :where(.y, :is(:scope, .x)))", id="scope-in-nested-list"),
+        pytest.param("li:nth-child(odd of :scope.x, .y)", id="scope-in-compound"),
+        pytest.param("li:nth-child(odd of :scope + li, .y):has(+ li:has(+ li))", id="scope-with-combinator"),
+        pytest.param("li:nth-child(odd of :is(:scope.x), .y)", id="scope-in-nested-compound"),
+        pytest.param("li:nth-child(odd of :not(:scope), .y)", id="scope-negated"),
+    ],
+)
+def test_computed_style_nth_of_scope_matches_like_query(rule: str) -> None:
+    items = "<li class=x><li class=y><li><li class='x y'><li class=x><ul><li class=x><li><li class=y></ul>"
+    nodes = parse(f"<style>li{{color:blue}}{rule}{{color:red}}</style><ul>{items * 3}</ul>").select("li")[::-1]
+    assert [computed_style(node)["color"] for node in nodes] == [("blue", "red")[node.matches(rule)] for node in nodes]
+
+
 def test_computed_style_bounds_nth_child_count_maps() -> None:
     rules = f":nth-child(1 of :has(a)){',:nth-child(2 of *)' * 500}"
     document = parse(f"<style>{rules}{{color:red}}</style>{'<p></p>' * 5000}")

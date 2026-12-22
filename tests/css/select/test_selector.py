@@ -2368,6 +2368,11 @@ def test_nth_positions_restart_for_each_parent(selector: str, expected: list[str
     assert [element.text for element in document.select(selector)] == expected
 
 
+def test_nth_of_scope_reuses_positions_within_one_query() -> None:
+    document = parse("<ul><li>a</li><li>b</li><li>c</li><li>d</li><li>e</li></ul>")
+    assert [element.text for element in document.select("li:nth-child(2n of :is(li,:scope))")] == ["b", "d"]
+
+
 @pytest.mark.parametrize(
     ("selector", "expected"),
     [
@@ -3109,6 +3114,45 @@ def _long_values_nested(groups: int) -> Document:
         sequence += 1
         parts.append(f'<group pad="{pad}">' if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
     return parse_xml(f"<r>{''.join(parts)}{'</group>' * groups}</r>")
+
+
+def test_select_one_reports_invalid_selector_after_long_walk() -> None:
+    document = parse("<p>" * 100)
+    assert document.select_one("aside") is None
+    with pytest.raises(SelectorSyntaxError):
+        document.select_one("[")
+
+
+def test_select_one_class_after_indexed_search() -> None:
+    document = parse(f"{'<p></p>' * 100}<b class=target>first</b><b class=target>last</b>")
+    assert len(document.select("b")) == 2
+    match = document.select_one(".target")
+    assert match is not None
+    assert match.text == "first"
+
+
+def test_query_closest_has_memoizes_short_climbs(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda size: partial(Query(parse(f"{'<div>' * 28}{'<p></p>' * size}").select("p")).closest, "div:has(img)"),
+        (500, 2000),
+    )
+
+
+def test_query_closest_has_returns_shared_ancestor() -> None:
+    document = parse("<div id=outer><p></p><p></p></div>")
+    assert [node.attrs["id"] for node in Query(document.select("p")).closest("div:has(p)")] == ["outer"]
+
+
+def test_query_closest_flat_xml_tags_avoid_memo_allocation() -> None:
+    tracemalloc = pytest.importorskip("tracemalloc")
+    query = Query(parse_xml(f"<r>{'<d/>' * 50000}</r>").select("d"))
+    tracemalloc.start()
+    try:
+        assert list(query.closest("x")) == []
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024
 
 
 def test_select_bounds_nth_count_maps_before_direct_fallback() -> None:
