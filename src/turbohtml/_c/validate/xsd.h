@@ -1907,23 +1907,47 @@ static void xsd_record_identity(th_schema *schema, th_node *node, int type, cons
     }
 }
 
+/* The slot of name in the table of IDs, or the empty slot it would take. The document picks its IDs, and under the
+   fixed FNV-1a of named_index it could pick ones that share one run of slots, so the table hashes under th_name_hash
+   (core/hash.h). */
+static size_t xsd_id_slot(const named_node **slots, size_t mask, const Py_UCS4 *name, Py_ssize_t len) {
+    size_t slot = th_name_hash(name, len * (Py_ssize_t)sizeof(Py_UCS4)) & mask;
+    while (slots[slot] != NULL && !u_eq_u(slots[slot]->name, slots[slot]->len, name, len)) {
+        TH_WORK_STEP();
+        slot = (slot + 1) & mask;
+    }
+    return slot;
+}
+
 static void xsd_check_identities(valctx *ctx, th_node *root) {
     const named_vec *names = &ctx->schema->identities;
-    named_vec ids = {0};
+    if (names->len == 0) {
+        return;
+    }
+    size_t cap = 8;
+    while (cap < (size_t)names->len * 2) {
+        cap *= 2;
+    }
+    const named_node **slots = arena_alloc(&ctx->schema->mem, cap * sizeof(*slots));
+    if (slots == NULL) {  /* GCOVR_EXCL_BR_LINE: arena OOM */
+        ctx->failed = 1;  /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return;           /* GCOVR_EXCL_LINE */
+    }
+    memset(slots, 0, cap * sizeof(*slots));
     for (Py_ssize_t i = 0; i < names->len; i++) {
         const named_node *entry = names->items + i;
         if (entry->is_id) {
-            named_push(ctx->schema, &ids, entry->name, entry->len, entry->node);
+            const size_t slot = xsd_id_slot(slots, cap - 1, entry->name, entry->len);
+            if (slots[slot] == NULL) {
+                slots[slot] = entry;
+            }
         }
     }
-    if (named_index(ctx->schema, &ids) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
-        return;                               /* GCOVR_EXCL_LINE */
-    }
-    Py_ssize_t id = 0;
     for (Py_ssize_t i = 0; i < names->len; i++) {
         const named_node *entry = names->items + i;
-        const Py_ssize_t first = named_find_index(&ids, entry->name, entry->len);
-        if (entry->is_id ? first == id++ : first >= 0) {
+        const named_node *first = slots[xsd_id_slot(slots, cap - 1, entry->name, entry->len)];
+        if (entry->is_id ? first == entry : first != NULL) {
             continue;
         }
         th_node *path[TH_VALIDATE_MAX_DEPTH + 1];

@@ -23,6 +23,7 @@
 #include "dom/ownership.h"
 #include "core/vec.h"
 #include "core/work_steps.h"
+#include "core/hash.h"
 #include "core/stack.h"
 
 #include "tokenizer/binding.h" /* Py_BEGIN_CRITICAL_SECTION shim for the GIL/pre-3.13 build */
