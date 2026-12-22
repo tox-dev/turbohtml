@@ -2710,6 +2710,23 @@ def test_walk_predicate_grows_linearly(
     work_steps.assert_linear(lambda size: partial(build(size).xpath, expression), (500, 2000))
 
 
+@pytest.mark.parametrize(
+    ("expression", "build"),
+    [
+        pytest.param("//a[preceding::b[2][c]]", _b_then_siblings, id="walk-predicate"),
+        pytest.param(
+            "//p[preceding-sibling::x[2]]", lambda size: parse_xml(f"<r>{'<p/>' * size}</r>"), id="existence-index"
+        ),
+    ],
+)
+def test_steps_do_not_depend_on_where_the_tree_sits(
+    expression: str, build: Callable[[int], turbohtml.Node], work_steps: WorkSteps
+) -> None:
+    # equal copies held at once sit at different addresses, which the position tables hash
+    documents: Final[list[turbohtml.Node]] = [build(500) for _ in range(4)]
+    assert len({work_steps(partial(document.xpath, expression)) for document in documents}) == 1
+
+
 # Each pair is the same selection written with a positional predicate that is always true, which keeps the plain walk.
 # The memo has to return what that walk returns from every context node.
 @pytest.mark.parametrize(
