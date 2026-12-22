@@ -372,6 +372,7 @@ typedef struct {
 struct xp_ns_index {
     struct th_tree *tree;
     uint64_t attr_version;
+    uint64_t xmlns_version;
     uint64_t unlinks;
     ns_slot *slots;
     size_t slot_capacity;
@@ -796,7 +797,7 @@ static int ns_attribute_matches(const step_match *match, struct th_node *node, P
 
 /* The namespace index of tree, created on first use and brought up to date: a mutation since the last fill empties
    its slots (lazily refilled) and its attribute pairs. NULL out of memory. */
-struct xp_ns_index *xp_ns_index_for(struct th_tree *tree) {
+static struct xp_ns_index *xp_ns_index_for(struct th_tree *tree, int attributes) {
     struct xp_ns_index *index = tree->ns_index;
     if (index == NULL) {
         index = PyMem_Calloc(1, sizeof(struct xp_ns_index));
@@ -812,7 +813,10 @@ struct xp_ns_index *xp_ns_index_for(struct th_tree *tree) {
     }
     uint64_t attr_version = th_tree_attr_version(tree);
     uint64_t unlinks = th_tree_unlinks();
-    if (index->attr_version != attr_version || index->unlinks != unlinks) {
+    /* Ordinary attribute edits can shift attribute pairs without changing any element name. */
+    if (index->xmlns_version != tree->xmlns_version || index->unlinks != unlinks ||
+        (attributes && index->attr_version != attr_version)) {
+        index->xmlns_version = tree->xmlns_version;
         for (size_t at = 0; at < index->slot_capacity; at++) {
             index->slots[at].local = NS_UNSET;
         }
@@ -2884,7 +2888,7 @@ static int build_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
         }
     }
     if (ctx->name_test == NULL && th_tree_has_xml_ns(ctx->tree)) {
-        match->ns_index = xp_ns_index_for(ctx->tree);
+        match->ns_index = xp_ns_index_for(ctx->tree, step->axis == AX_ATTRIBUTE);
         if (match->ns_index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                 /* GCOVR_EXCL_LINE */
         }
