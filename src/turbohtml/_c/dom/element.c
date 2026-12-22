@@ -2755,7 +2755,7 @@ PyDoc_STRVAR(css_path_doc, "css_path()\n--\n\n"
                            "An element outside the document gets the positional path from its topmost\n"
                            "ancestor, with no id anchor. The id and custom tag names of one path share\n"
                            "1024 characters: an id past them does not anchor, and a custom name past\n"
-                           "them becomes a *:nth-child() step.");
+                           "them becomes a ``*:nth-child()`` step.");
 
 TH_NODE_API(static, PyObject *, element_css_path, (PyObject * self, PyObject *ignored), (self, ignored),
             (PyObject * self, PyObject *Py_UNUSED(ignored)), (NodeObject *)self, NULL) {
