@@ -386,7 +386,7 @@ CSS_NOINLINE static void css_bang_push(token_vec *vec, const css_char *text, Py_
 #define CSS_CM_HEX 8
 
 static const unsigned char css_charmask[128] = {
-    0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  1, 0, 1, 1, 0, 0, /* 0x00: \t \n \f \r */
+    4,  0,  0,  0,  0,  0,  0,  0,  0,  1,  1, 0, 1, 1, 0, 0, /* 0x00: NUL reads as U+FFFD, \t \n \f \r */
     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, /* 0x10 */
     1,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, 0, 0, 4, 0, 0, /* 0x20: space, '-' */
     14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 0, 0, 0, 0, 0, 0, /* 0x30: 0-9 */
@@ -877,11 +877,8 @@ static void css_tokenize(const css_char *source, Py_ssize_t length, token_vec *v
                 continue;
             }
             Py_ssize_t scan = css_scan_ident(source, pos, length, &vec->escaped);
-            /* U+0000 reads as U+FFFD (CSS Syntax 3 §3.3), a name code point: a `url(` right after one is the end of a
-               longer function name, so it starts no url and its arguments are ordinary tokens */
             int is_url = scan - pos == 3 && css_lower(source[pos]) == 'u' && css_lower(source[pos + 1]) == 'r' &&
-                         css_lower(source[pos + 2]) == 'l' && scan < length && source[scan] == '(' &&
-                         (pos == 0 || source[pos - 1] != 0);
+                         css_lower(source[pos + 2]) == 'l' && scan < length && source[scan] == '(';
             Py_ssize_t end = is_url ? css_scan_url(source, scan + 1, length, &token, vec) : -1;
             if (end >= 0) {
                 token.text = &source[pos];
