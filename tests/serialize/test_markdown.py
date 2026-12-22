@@ -188,6 +188,18 @@ def test_many_trailing_breaks_keep_visible_text() -> None:
         pytest.param(lambda n: f"<p>a{'<br> ' * n}", Markdown(), id="trailing-with-spaces"),
         pytest.param(lambda n: f"<p>a{'<span><br></span>' * n}", Markdown(), id="trailing-in-wrappers"),
         pytest.param(lambda n: f"<p>a{'<a href=/x><br></a>' * n}", Markdown(), id="trailing-in-links"),
+        pytest.param(lambda n: f"<p><a href=/x>link</p><table>{'<br><br><tr>' * n}", Markdown(), id="link-copies-pair"),
+        pytest.param(
+            lambda n: f"<p><a href=/x>link</p><table>{'<span><br></span><tr>' * n}", Markdown(), id="link-copies-nested"
+        ),
+        pytest.param(
+            lambda n: f"<p><a href=/x>link</p><table>{'<br><span></span><tr>' * n}",
+            Markdown(),
+            id="link-copies-sibling",
+        ),
+        pytest.param(
+            lambda n: f"<p><a href=https://example.com/>link</p><table>{'<br><tr>' * n}", Markdown(), id="link-copies"
+        ),
         pytest.param(
             lambda n: f"<p>a{'<a href=/x><br></a>' * n}", Markdown(strip=["a"]), id="trailing-in-stripped-links"
         ),
@@ -242,6 +254,19 @@ def test_run_of_breaks_is_not_decided_by_a_break_holding_content() -> None:
     document: Final[Document] = parse(f"<p>a{'<br>' * 11}z")
     document.select("br")[-1].append(Text("y"))
     assert document.to_markdown() == "a  \n" + "\\\n" * 10 + "z"
+
+
+@pytest.mark.parametrize("wrapper", [pytest.param("a", id="link"), pytest.param("span", id="inline")])
+def test_break_nested_in_unfunded_link_copy(wrapper: str) -> None:
+    href = "u" * 300
+    document = parse(f"<div><div><a href={href}>1</div>2</div>3</div>4")
+    copy = document.select("a")[-1]
+    for child in list(copy.children):
+        child.extract()
+    copy.insert_before(*(Element("br") for _ in range(10)))
+    copy.append(Element(wrapper, {"href": "x"}, children=[Element("br")]))
+    copy.append(Element("div", children=[Text("z")]))
+    assert document.to_markdown().endswith("\n\nz")
 
 
 def test_break_in_unfunded_link_copy_is_not_decided_by_the_link_before_it() -> None:
@@ -312,6 +337,25 @@ def test_image_url_whitespace_without_optional_attributes() -> None:
 )
 def test_headings(html: str, expected: str) -> None:
     assert md(html) == expected
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<ul><li>Price<hr></li></ul>", id="tight-item"),
+        pytest.param("<p>Price</p><hr>", id="paragraph"),
+    ],
+)
+def test_rule_after_text_keeps_blank_line(html: str) -> None:
+    markdown = parse(html).to_markdown(Markdown(document=Markdown.Document(block_spacing="single")))
+    assert "<hr />" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
+
+
+@pytest.mark.parametrize("prefix", [pytest.param("", id="leading"), pytest.param("price", id="after-text")])
+def test_converted_rule_stays_out_of_table(prefix: str) -> None:
+    page = parse(f"<ul><li>| Price<div>{prefix}<hr></div></li></ul>")
+    markdown = page.to_markdown(Markdown(converters={"div": lambda _, content: content}))
+    assert "<hr />" in MarkdownIt("gfm-like", {"linkify": False}).render(markdown)
 
 
 def test_setext_heading_keeps_block_content() -> None:
@@ -1459,7 +1503,7 @@ _LOOSE_NAV_HTML: Final[str] = (
             id="loose-item-opening-with-a-quote",
         ),
         pytest.param(
-            "<ul><li><hr><p>y</p><p>z</p></li></ul>", "- \n  ---\n\n  y\n\n  z", id="loose-item-opening-with-a-rule"
+            "<ul><li><hr><p>y</p><p>z</p></li></ul>", "- \n  ___\n\n  y\n\n  z", id="loose-item-opening-with-a-rule"
         ),
         pytest.param(
             "<ul><li><i></i></li><li>y<p>z</p></li></ul>", "- \n\n- y\n\n  z", id="item-of-empty-inline-in-loose-list"
@@ -2019,6 +2063,35 @@ def test_task_list_respects_input_strip() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("html", "options"),
+    [
+        pytest.param("<span><div>x</div></span><pre>&lt;i&gt;</pre>", Markdown(strip=["div"]), id="strip"),
+        pytest.param("<span><div>x</div></span><pre>&lt;i&gt;</pre>", Markdown(convert=["pre"]), id="convert"),
+        pytest.param('<ul><li><input type="checkbox"><br><pre>&lt;i&gt;</pre></li></ul>', Markdown(), id="checkbox"),
+    ],
+)
+def test_code_fence_starts_on_a_fresh_line(html: str, options: Markdown) -> None:
+    assert "<pre><code>&lt;i&gt;\n</code></pre>" in MarkdownIt("commonmark").render(parse(html).to_markdown(options))
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        pytest.param("<ul><li>a</li></ul>", "x\n- a", id="list"),
+        pytest.param("<blockquote>a</blockquote>", "x\n\n> a", id="quote"),
+    ],
+)
+def test_block_after_stripped_wrapper(block: str, expected: str) -> None:
+    page = parse(f"<span><div>x</div></span>{block}")
+    assert page.to_markdown(Markdown(strip=["div"])) == expected
+
+
+def test_table_after_checkbox() -> None:
+    html = "<ul><li><input type=checkbox><br><table><tr><td>a</td></tr></table></li></ul>"
+    assert parse(_render(md(html))).select("li table th")[0].text == "a"
+
+
 def test_task_list_respects_item_strip() -> None:
     assert parse("<ul><li><input type=checkbox checked>done</li></ul>").to_markdown(Markdown(strip=["li"])) == "- done"
 
@@ -2313,6 +2386,26 @@ def test_break_inside_raw_emphasis_survives_round_trip() -> None:
 )
 def test_break_before_emphasis_close(html: str, options: Markdown, expected: str) -> None:
     assert parse(html).to_markdown(options) == expected
+
+
+def test_break_after_tag_with_vertical_tab() -> None:
+    markdown = parse("<p><b>\v<br>&lt;i&gt;word&lt;/i&gt;.</b>x</p>").to_markdown()
+    assert "&lt;i&gt;word&lt;/i&gt;" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
+    "space",
+    [
+        pytest.param("\v", id="vertical-tab"),
+        pytest.param("\xa0", id="nbsp"),
+        pytest.param("\u2003", id="em"),
+        pytest.param("\ufeff", id="bom"),
+    ],
+)
+def test_break_after_converter_tag_with_trailing_space(space: str) -> None:
+    page = parse("<p><u>x</u><br>&lt;i&gt;</p>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: f"<b>{space}"}))
+    assert markdown == f"<b>{space}\\\n\\<i>"
 
 
 def test_trailing_break_at_an_inline_root_is_dropped() -> None:
@@ -3005,6 +3098,34 @@ def test_refused_link_leaves_no_raw_html(html: str, config: Markdown) -> None:
     assert rendered.select("script") == []
 
 
+@pytest.mark.parametrize(
+    "href",
+    [
+        pytest.param("letters", id="relative"),
+        pytest.param("x:value", id="short"),
+        pytest.param(f"{'a' * 33}:value", id="long"),
+        pytest.param("1x:value", id="digit"),
+        pytest.param("abc_def:value", id="underscore"),
+        pytest.param("http://a|b", id="pipe"),
+        pytest.param("http://a`b", id="backtick"),
+    ],
+)
+def test_ordinary_link_when_autolink_cannot_hold_url(href: str) -> None:
+    markdown = parse(f'<a href="{href}">{href}</a>').to_markdown()
+    assert markdown.startswith("[")
+    assert markdown.endswith(")")
+
+
+def test_refused_autolink_keeps_following_code_span() -> None:
+    href = f"http://a/{_DEEP}`"
+    html = f'<a href="{href}">{href}</a> <code>&lt;em&gt;word&lt;/em&gt;</code>'
+    assert parse(_render(md(html))).select("code")[0].text == "<em>word</em>"
+
+
+def test_autolink_accepts_scheme_punctuation() -> None:
+    assert parse('<a href="a1+.-:x">a1+.-:x</a>').to_markdown() == "<a1+.-:x>"
+
+
 def test_link_in_link_keeps_outer_destination_and_title() -> None:
     html: Final[str] = f'<a href="/a" title="{_SCRIPT}">x<table><tr><td><a href="/b">y</a></table></a>'
     rendered: Final[Document] = parse(_render(md(html)))
@@ -3644,7 +3765,7 @@ def test_converter_on_root_element() -> None:
     assert out == "S[hi **there**]"
 
 
-def test_converter_moving_the_rendered_node_to_another_tree_finishes_on_the_old_one() -> None:
+def test_converter_moving_the_rendered_node_to_another_tree() -> None:
     fragment = parse_fragment('<p>see <a href="/a">one</a> and <a href="/b">two</a></p>')
     host = Element("div")
 
@@ -3652,7 +3773,8 @@ def test_converter_moving_the_rendered_node_to_another_tree_finishes_on_the_old_
         host.append(fragment)  # fragment is the only wrapper of its tree, so the move leaves the render its last owner
         return f"[{content}]({anchor.attrs['href']})"
 
-    assert fragment.to_markdown(Markdown(converters={"a": link})) == "see [one](/a) and [two](/b)"
+    with pytest.raises(RuntimeError, match="to_markdown converter modified the tree"):
+        fragment.to_markdown(Markdown(converters={"a": link}))
     assert fragment.parent == host
 
 
@@ -3665,10 +3787,46 @@ def test_converter_edge_skips_empty_text_nodes() -> None:
     assert document.to_markdown(Markdown(converters={"u": wrap("_")})) == "x _t_ y"
 
 
+@pytest.mark.parametrize("tag", [pytest.param("ul", id="bullet"), pytest.param("ol", id="ordered")])
+def test_converted_list_after_same_kind(tag: str) -> None:
+    page = parse(f"<{tag}><li>a</li></{tag}><blockquote><{tag}><li>b</li></{tag}></blockquote>")
+    markdown = page.to_markdown(Markdown(converters={"blockquote": _keep_content}))
+    assert [item.text.strip() for item in parse(_render(markdown)).select(tag)] == ["a", "b"]
+
+
+def test_code_follows_converted_list() -> None:
+    page = parse("<blockquote><ul><li>item</li></ul></blockquote><pre>&lt;b&gt;</pre>")
+    options = Markdown(code=Markdown.Code(block_style="indented"), converters={"blockquote": lambda _e, text: text})
+    assert page.to_markdown(options) == "- item\n\n```\n<b>\n```"
+
+
 def test_converter_on_inline_root_owes_no_leading_space() -> None:
     span = parse("<p><span> hi </span></p>").find("span")
     assert span is not None
     assert span.to_markdown(Markdown(converters={"span": wrap("_")})) == "_hi_"
+
+
+@pytest.mark.parametrize("pad", [pytest.param(False, id="plain"), pytest.param(True, id="padded")])
+def test_converter_cannot_add_table_cells(*, pad: bool) -> None:
+    def append_cell(element: Element, content: str) -> str:
+        row = element.closest("tr")
+        assert row is not None
+        row.append(Element("td", children=[Text(content)]))
+        return ""
+
+    options = Markdown(tables=Markdown.Tables(pad=pad), converters={"small": append_cell, "u": wrap("*")})
+    with pytest.raises(RuntimeError, match="to_markdown converter modified the tree"):
+        parse("<table><tr><td>a<td>b<u><small>note</small></u></table>").to_markdown(options)
+
+
+def test_converter_can_change_an_attribute() -> None:
+    def identify(element: Element, content: str) -> str:
+        element.attrs["id"] = "note"
+        return content
+
+    page = parse("<p><small>note</small></p>")
+    assert page.to_markdown(Markdown(converters={"small": identify})) == "note"
+    assert page.select("#note")[0].text == "note"
 
 
 def test_converter_output_in_a_table_cell_escapes_its_pipes() -> None:
