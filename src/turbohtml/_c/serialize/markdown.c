@@ -5409,15 +5409,11 @@ static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_le
         indented = 0;
     }
     if (opt->code_mark_open != NULL) {
-        /* html2text's [code]...[/code] markers in place of a fence */
         md_puts8(&ctx->out, opt->code_mark_open);
         ctx->line_has_content = 1;
         md_newline(ctx);
-        md_emit_pre_text(ctx, text, end);
-        md_newline(ctx);
-        md_puts8(&ctx->out, opt->code_mark_close);
-        ctx->line_has_content = 1;
-    } else if (indented) {
+    }
+    if (indented) {
         /* indent every line by four spaces instead of fencing it */
         Py_ssize_t base = ctx->prefix.len;
         sbuf_puts(&ctx->prefix, "    ");
@@ -5449,6 +5445,11 @@ static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_le
             sbuf_putc(&ctx->out, '`');
         }
         ctx->line_has_content = 1;
+        if (opt->code_mark_open != NULL) {
+            md_newline(ctx);
+            md_puts8(&ctx->out, opt->code_mark_close);
+            ctx->line_has_content = 1;
+        }
     }
 }
 
