@@ -647,13 +647,14 @@ static int text_candidate(const query_t *query, th_node *node) {
 
 /* One candidate of the text-search snapshot: a matched element and where its text is. An
    outermost candidate owns the str it is given (root is its own index); a candidate nested
-   in another reads a slice of that candidate's text. matched is set once the structural
-   filters have passed it. */
+   in another reads a slice of that candidate's text, and depth counts the candidates it
+   is nested in. matched is set once the structural filters have passed it. */
 typedef struct {
     th_node *node;
     Py_ssize_t root;
     Py_ssize_t start;
     Py_ssize_t len;
+    Py_ssize_t depth;
     int matched;
 } find_span;
 
@@ -686,6 +687,7 @@ static int layout_find_spans(th_tree *tree, find_span *spans, PyObject **texts, 
                 spans[next].root = root;
                 spans[next].start = pos;
                 spans[next].len = open;
+                spans[next].depth = open < 0 ? 0 : spans[open].depth + 1;
                 open = next;
                 next += step;
             }
@@ -1356,7 +1358,8 @@ static PyObject *find_with_text(PyObject *self, query_t *query, int want_all) {
         } /* GCOVR_EXCL_LINE: brace of the never-taken alloc-failure branch */
     }
     th_node *found = NULL;
-    /* Outermost spans are disjoint. Bound the extra characters handed to Python for nested spans. */
+    /* A span is read once per candidate it is nested in. The HTML parser nests no deeper than TH_MAX_TREE_DEPTH,
+       so only spans past that depth, which only XML or built trees reach, draw on the allowance. */
     Py_ssize_t remaining = (Py_ssize_t)64 * 1024 * 1024;
     for (Py_ssize_t index = 0; !error && index < count; index++) {
         if (want_all && query->limit >= 0 && PyList_GET_SIZE(result) >= query->limit) {
@@ -1366,7 +1369,7 @@ static PyObject *find_with_text(PyObject *self, query_t *query, int want_all) {
         if (!span->matched) {
             continue;
         }
-        if (span->root != index) {
+        if (span->depth >= TH_MAX_TREE_DEPTH) {
             if (span->len > remaining) {
                 PyErr_SetString(PyExc_ValueError, "query text exceeds allowance");
                 error = 1;

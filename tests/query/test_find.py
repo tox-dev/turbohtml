@@ -1653,7 +1653,7 @@ def test_first_text_match_added_by_a_filter_past_the_nest() -> None:
     ],
 )
 def test_text_filter_limits_repeated_searches(search: Callable[[Document], object]) -> None:
-    document = parse_xml(f"{'<e>' * 1026}{'x' * 65_536}{'</e>' * 1026}")
+    document = parse_xml(f"{'<e>' * 1600}{'x' * 65_536}{'</e>' * 1600}")
     with pytest.raises(ValueError, match="query text exceeds allowance"):
         search(document)
     assert document.find(text=_TEST_TEXT_LITERAL_REGEX_FIND_RETURNS_FIRST_PATTERN_2) is None
@@ -1667,6 +1667,6 @@ def test_text_filter_limits_repeated_searches(search: Callable[[Document], objec
         pytest.param(lambda value: value == "missing", id="callable"),
     ],
 )
-def test_text_filter_searches_nested_html(predicate: Filter) -> None:
-    document = parse(f"{'<div>' * 14}{'x' * 1_368_000}{'</div>' * 14}")
+def test_text_filter_searches_html_nested_to_the_parser_cap(predicate: Filter) -> None:
+    document = parse(f"{'<div>' * 600}{'x' * 140_000}")
     assert document.find_all(text=predicate) == []
