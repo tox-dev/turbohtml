@@ -3168,7 +3168,7 @@ def test_empty_after_a_long_comment_run(tail: str, expected: list[str]) -> None:
 
 def test_matches_bounds_repeated_scoped_sibling_walks() -> None:
     node = parse_xml(f"<r>{'<li/>' * 50000}</r>").select("li")[0]
-    with pytest.raises(ValueError, match="selector query exceeds (memo|walk) allowance"):
+    with pytest.raises(ValueError, match=r"selector query exceeds (memo|walk) allowance"):
         node.matches(f"li{':has(~ li:nth-child(49999 of :scope ~ li))' * 1200}")
 
 
