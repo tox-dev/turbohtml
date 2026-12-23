@@ -2187,6 +2187,17 @@ static int sel_nth_of_index(th_node *node, int from_end, const sel_simple *simpl
     return index;
 }
 
+/* The slot that holds simple, or the empty one where it goes. The rehash shares this probe with the lookup: the key is
+   an address, so whether the few entries a rehash moves collide depends on where the allocator put the selectors, and a
+   probe of its own would be covered on some runs and not on others. */
+static size_t sel_nth_probe(const sel_nth_memo *slots, size_t capacity, const sel_simple *simple) {
+    size_t at = ((uintptr_t)simple >> 4) & (capacity - 1);
+    while (slots[at].simple != NULL && slots[at].simple != simple) {
+        at = (at + 1) & (capacity - 1);
+    }
+    return at;
+}
+
 static sel_nth_memo *sel_nth_slot(sel_nth_memo *table, const sel_simple *simple) {
     if (table->slots == NULL || table->count * 4 >= table->capacity * 3) {
         size_t capacity = table->slots == NULL ? 64 : table->capacity * 2;
@@ -2197,21 +2208,14 @@ static sel_nth_memo *sel_nth_slot(sel_nth_memo *table, const sel_simple *simple)
         for (size_t index = 0; index < table->capacity && table->slots != NULL; index++) {
             sel_nth_memo *old = &table->slots[index];
             if (old->simple != NULL) {
-                size_t at = ((uintptr_t)old->simple >> 4) & (capacity - 1);
-                while (slots[at].simple != NULL) {
-                    at = (at + 1) & (capacity - 1);
-                }
-                slots[at] = *old;
+                slots[sel_nth_probe(slots, capacity, old->simple)] = *old;
             }
         }
         PyMem_Free(table->slots);
         table->slots = slots;
         table->capacity = capacity;
     }
-    size_t at = ((uintptr_t)simple >> 4) & (table->capacity - 1);
-    while (table->slots[at].simple != NULL && table->slots[at].simple != simple) {
-        at = (at + 1) & (table->capacity - 1);
-    }
+    size_t at = sel_nth_probe(table->slots, table->capacity, simple);
     if (table->slots[at].simple == NULL) {
         table->slots[at].simple = simple;
         table->count++;

@@ -1,2 +1,2 @@
-``Node.encode()`` rejects non-ASCII characters in the Basic Multilingual Plane that the codec writes as a single ASCII
-byte, such as a yen sign in Shift_JIS. The etree serializer writes character references for them.
+``Node.encode()`` rejects non-ASCII Basic Multilingual Plane characters that the codec writes as one ASCII byte, such as
+a yen sign in Shift_JIS; the etree serializer writes character references for them.
