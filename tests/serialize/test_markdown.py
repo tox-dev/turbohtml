@@ -2243,6 +2243,7 @@ def test_converter_result_left_open_is_kept_without_escaping() -> None:
         pytest.param("<ab:", id="uri-autolinks"),
         pytest.param("`<a ", id="backticks"),
         pytest.param("<!-- a --->", id="comment-ends-after-a-dash"),
+        pytest.param("<a b=\0", id="nul-values"),
     ],
 )
 def test_converter_result_open_markup_is_read_in_linear_steps(piece: str, work_steps: WorkSteps) -> None:
@@ -2510,6 +2511,28 @@ def test_quote_after_converter_table_in_tight_item() -> None:
 def test_converter_lone_tag_line_ends_before_a_tight_quote(result: str, expected: str) -> None:
     markdown = parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
     assert markdown == expected
+    assert "&lt;i&gt;" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("<img src=\0", "\\<img src=\0x onerror=alert(1)>", id="unquoted-value"),
+        pytest.param("<img\0 src=", "<img\0 src=x onerror=alert(1)>", id="tag-name"),
+        pytest.param("<img src='\0'", "\\<img src='\0'x onerror=alert(1)>", id="quoted-value"),
+        pytest.param("<!-- \0", "<!-- \0\n-->\n\nx onerror=alert(1)>", id="comment"),
+    ],
+)
+def test_converter_result_holding_nul_is_read_as_readers_read_it(result: str, expected: str) -> None:
+    html = "<p><u>a</u>x onerror=alert(1)&gt;</p>"
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onerror]")
+
+
+def test_converter_lone_tag_line_holding_nul_ends_before_a_tight_quote() -> None:
+    markdown = parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(Markdown(converters={"u": lambda _element, _text: "<x a=\0>"}))
+    assert markdown == "- <x a=\0>\n\n  > \\<i>"
     assert "&lt;i&gt;" in MarkdownIt("commonmark", {"html": True}).render(markdown)
 
 

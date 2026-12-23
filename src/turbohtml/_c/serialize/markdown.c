@@ -4174,7 +4174,10 @@ static Py_ssize_t md_html_tag_end(const Py_UCS4 *data, Py_ssize_t start, Py_ssiz
             continue;
         }
         value = at;
-        while (at < end && data[at] > ' ' && (data[at] >= 0x80 || strchr("\"'=<>`", (int)data[at]) == NULL)) {
+        /* a reader takes U+0000 for U+FFFD (CommonMark 2.3), which a value may hold; strchr would find it as the
+           string's end */
+        while (at < end &&
+               (data[at] == 0 || (data[at] > ' ' && (data[at] >= 0x80 || strchr("\"'=<>`", (int)data[at]) == NULL)))) {
             TH_WORK_STEP();
             at++;
         }
@@ -4788,8 +4791,14 @@ static Py_ssize_t md_lt_code_close(md_lt_scan *scan, Py_ssize_t at, Py_ssize_t r
 /* The indexes of the `<` characters in a converter's result that begin an inline construct open at its end (see
    MD_LT_TEXT), read the way a reader walks inline content: a backslash escape and a code span hide what they hold, a
    finished construct hides the `<` inside it, and a `<` that begins an open one is followed by the text inside it,
-   which escaping that `<` leaves to be read again. Returns their count, -1 when an allocation fails. */
-static Py_ssize_t md_lt_open(const Py_UCS4 *data, Py_ssize_t len, Py_ssize_t **open) {
+   which escaping that `<` leaves to be read again. data is a copy of the result the scan may change: a reader takes
+   U+0000 for U+FFFD (CommonMark 2.3), which a tag's name ends at and its value goes on past, so it is read as one.
+   Returns their count, -1 when an allocation fails. */
+static Py_ssize_t md_lt_open(Py_UCS4 *data, Py_ssize_t len, Py_ssize_t **open) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        TH_WORK_STEP();
+        data[index] = data[index] == 0 ? 0xFFFD : data[index];
+    }
     *open = NULL;
     Py_ssize_t count = 0;
     Py_ssize_t cap = 0;

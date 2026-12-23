@@ -229,7 +229,8 @@ or autolink, such as ``<img src=x`` or ``<a@``, gets a backslash before that ``<
 changes nothing on its own, while the text written after the element can no longer finish it. The one exception is a
 comment whose end follows another dash, such as ``<!-- a --->``: CommonMark 0.31.2 and markdown-it-py 4.4 end the
 comment there, but markdown-it-py 4.3 and older read on to a later ``-->`` in the text that follows, so the writer
-escapes it too, and the newer readers show it as text.
+escapes it too, and the newer readers show it as text. A NUL character in a result is read as the U+FFFD a reader
+replaces it with, so an attribute value that holds one still leaves the tag open.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
 that contains ``](``, the writer escapes every ``)`` for the rest of the paragraph, so ``"[a]("`` followed by ``b)``
