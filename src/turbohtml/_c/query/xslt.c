@@ -831,13 +831,16 @@ typedef struct {
     Py_ssize_t value_len;
 } xslt_ns_decl;
 
-/* One xmlns:prefix attribute of a large result element, keyed by the element and the URI it binds. position stays
-   valid because result attributes are never removed, and the binding because no write rebinds a prefix a result
-   element declares (see copy_attribute and attribute_ns_prefix). */
+/* One xmlns:prefix attribute of a large result element, keyed by the element and the URI it binds, or one namespaced
+   attribute of it, keyed also by its local name. position stays valid because result attributes are never removed,
+   and the binding because no write rebinds a prefix a result element declares (see copy_attribute and
+   attribute_ns_prefix). */
 typedef struct {
     const th_node *element; /* NULL marks a free slot */
     const Py_UCS4 *uri;
     Py_ssize_t uri_len;
+    const char *local; /* empty for a declaration */
+    Py_ssize_t local_len;
     Py_ssize_t position;
     uint32_t hash;
 } xslt_out_binding;
@@ -3105,6 +3108,12 @@ static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_
                               Py_ssize_t value_len);
 static int pattern_declaration(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
                                Py_ssize_t prefix_len, const th_node_attr **declared);
+static int output_prefix_binding(engine *eng, th_node *element, const char *prefix, Py_ssize_t prefix_len,
+                                 const th_node_attr **declared);
+
+static int name_eq(const char *left, Py_ssize_t left_len, const char *right, Py_ssize_t right_len) {
+    return left_len == right_len && memcmp(left, right, (size_t)left_len) == 0;
+}
 
 static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
     return (name_len == 5 && memcmp(name, "xmlns", 5) == 0) || (name_len > 6 && memcmp(name, "xmlns:", 6) == 0);
@@ -3875,20 +3884,23 @@ static int do_element(engine *eng, th_node *instruction, th_node *out_parent) {
     return rc;
 }
 
-static uint32_t out_binding_hash(const th_node *element, const Py_UCS4 *uri, Py_ssize_t uri_len) {
-    return th_name_hash(uri, uri_len * (Py_ssize_t)sizeof(Py_UCS4)) ^ (uint32_t)th_key_mix(element->seq);
+static uint32_t out_binding_hash(const th_node *element, const Py_UCS4 *uri, Py_ssize_t uri_len, const char *local,
+                                 Py_ssize_t local_len) {
+    return th_name_hash(uri, uri_len * (Py_ssize_t)sizeof(Py_UCS4)) ^ th_name_hash(local, local_len) ^
+           (uint32_t)th_key_mix(element->seq);
 }
 
-/* The slot holding element's binding of uri, or the free slot it would take. The hash is keyed, so a document cannot
-   choose URIs that share one run of slots. */
+/* The slot holding element's binding of uri, or its attribute named {uri}local, or the free slot it would take. The
+   hash is keyed, so a document cannot choose names that share one run of slots. */
 static xslt_out_binding *out_binding_slot(const engine *eng, const th_node *element, uint32_t hash, const Py_UCS4 *uri,
-                                          Py_ssize_t uri_len) {
+                                          Py_ssize_t uri_len, const char *local, Py_ssize_t local_len) {
     size_t slot = th_hash_slot(hash, eng->out_bindings_cap);
     for (;;) {
         xslt_out_binding *entry = &eng->out_bindings[slot];
         /* & rather than &&: unequal texts under equal keyed hashes never occur, so no test reaches that branch */
         if (entry->element == NULL ||
-            ((entry->element == element) & (entry->hash == hash) & str_eq(entry->uri, entry->uri_len, uri, uri_len))) {
+            ((entry->element == element) & (entry->hash == hash) & str_eq(entry->uri, entry->uri_len, uri, uri_len) &
+             name_eq(entry->local, entry->local_len, local, local_len))) {
             return entry;
         }
         TH_WORK_STEP();
@@ -3918,16 +3930,16 @@ static int out_bindings_reserve(engine *eng) {
     eng->out_bindings_cap = capacity;
     for (size_t index = 0; index < old_cap; index++) {
         if (old[index].element != NULL) {
-            *out_binding_slot(eng, old[index].element, old[index].hash, old[index].uri, old[index].uri_len) =
-                old[index];
+            *out_binding_slot(eng, old[index].element, old[index].hash, old[index].uri, old[index].uri_len,
+                              old[index].local, old[index].local_len) = old[index];
         }
     }
     PyMem_Free(old);
     return 0;
 }
 
-/* Record the xmlns:prefix attributes element gained since the last call. The first position recorded for a URI is
-   kept, which is the declaration a scan of the array meets first. */
+/* Record the xmlns:prefix and namespaced attributes element gained since the last call. The first position recorded for
+   a URI is kept, which is the declaration a scan of the array meets first. */
 static int out_bindings_record(engine *eng, th_node *element) {
     Py_ssize_t seen = th_node_map_find(&eng->out_bindings_seen, element);
     if (seen == 0) {
@@ -3942,18 +3954,36 @@ static int out_bindings_record(engine *eng, th_node *element) {
     for (Py_ssize_t index = seen - 1; index < element->attr_count; index++) {
         TH_WORK_STEP();
         const th_node_attr *attr = &element->attrs[index];
-        Py_ssize_t decl_len = 0;
-        const char *decl = th_attr_name(eng->out_tree, attr->name_atom, &decl_len);
-        if (decl_len <= 6 || memcmp(decl, "xmlns:", 6) != 0 || attr->value_len == 0) {
+        Py_ssize_t name_len = 0;
+        const char *name = th_attr_name(eng->out_tree, attr->name_atom, &name_len);
+        const th_node_attr *declared = attr;
+        const char *local = "";
+        Py_ssize_t local_len = 0;
+        if (name_len <= 6 || memcmp(name, "xmlns:", 6) != 0) {
+            const char *colon = memchr(name, ':', (size_t)name_len);
+            if (colon == NULL) {
+                continue;
+            }
+            if (output_prefix_binding(eng, element, name, colon - name, &declared) < 0) { /* GCOVR_EXCL_BR_LINE */
+                return -1;                                                                /* GCOVR_EXCL_LINE */
+            }
+            if (declared == NULL) {
+                continue;
+            }
+            local = colon + 1;
+            local_len = name_len - (colon - name) - 1;
+        }
+        if (declared->value_len == 0) {
             continue;
         }
         if (out_bindings_reserve(eng) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                       /* GCOVR_EXCL_LINE */
         }
-        uint32_t hash = out_binding_hash(element, attr->value, attr->value_len);
-        xslt_out_binding *entry = out_binding_slot(eng, element, hash, attr->value, attr->value_len);
+        uint32_t hash = out_binding_hash(element, declared->value, declared->value_len, local, local_len);
+        xslt_out_binding *entry =
+            out_binding_slot(eng, element, hash, declared->value, declared->value_len, local, local_len);
         if (entry->element == NULL) {
-            *entry = (xslt_out_binding){element, attr->value, attr->value_len, index, hash};
+            *entry = (xslt_out_binding){element, declared->value, declared->value_len, local, local_len, index, hash};
             eng->out_bindings_len++;
         }
     }
@@ -3971,8 +4001,8 @@ static int output_prefix_for_uri(engine *eng, th_node *out_parent, const Py_UCS4
         if (out_bindings_record(eng, out_parent) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                                  /* GCOVR_EXCL_LINE */
         }
-        const xslt_out_binding *entry =
-            out_binding_slot(eng, out_parent, out_binding_hash(out_parent, nsuri, nsuri_len), nsuri, nsuri_len);
+        const xslt_out_binding *entry = out_binding_slot(
+            eng, out_parent, out_binding_hash(out_parent, nsuri, nsuri_len, "", 0), nsuri, nsuri_len, "", 0);
         if (entry->element != NULL) {
             Py_ssize_t decl_len = 0;
             const char *decl = th_attr_name(eng->out_tree, out_parent->attrs[entry->position].name_atom, &decl_len);
@@ -4038,6 +4068,64 @@ static int own_attr(th_tree *indexed, th_node *node, uint32_t atom, const th_nod
     return 0;
 }
 
+/* The position of out_parent's attribute named {uri}local, or -1. Another prefix bound to uri can spell it, and
+   section 7.1.3 has a later attribute replace one of the same expanded-name. A large element answers from
+   out_bindings, since each copied attribute can add one to the same element. Returns -1 on allocation failure. */
+static int output_attr_position(engine *eng, th_node *out_parent, const Py_UCS4 *uri, Py_ssize_t uri_len,
+                                const char *local, Py_ssize_t local_len, Py_ssize_t *position) {
+    *position = -1;
+    if (out_parent->attr_count >= TH_ATTR_INDEX_MIN) {
+        if (out_bindings_record(eng, out_parent) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                  /* GCOVR_EXCL_LINE */
+        }
+        const xslt_out_binding *entry =
+            out_binding_slot(eng, out_parent, out_binding_hash(out_parent, uri, uri_len, local, local_len), uri,
+                             uri_len, local, local_len);
+        if (entry->element != NULL) {
+            *position = entry->position;
+        }
+        return 0;
+    }
+    for (Py_ssize_t index = 0; index < out_parent->attr_count; index++) {
+        TH_WORK_STEP();
+        Py_ssize_t name_len = 0;
+        const char *name = th_attr_name(eng->out_tree, out_parent->attrs[index].name_atom, &name_len);
+        const char *colon = memchr(name, ':', (size_t)name_len);
+        if (colon == NULL || !name_eq(colon + 1, name_len - (colon - name) - 1, local, local_len)) {
+            continue;
+        }
+        const th_node_attr *declared;
+        if (output_prefix_binding(eng, out_parent, name, colon - name, &declared) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return -1;                                                                   /* GCOVR_EXCL_LINE */
+        }
+        if (declared != NULL && str_eq(declared->value, declared->value_len, uri, uri_len)) {
+            *position = index;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* Writes value over out_parent's attribute named {uri}local, keeping its prefix, when the element has one. */
+static int replace_attribute(engine *eng, th_node *out_parent, const Py_UCS4 *uri, Py_ssize_t uri_len,
+                             const char *local, Py_ssize_t local_len, const Py_UCS4 *value, Py_ssize_t value_len,
+                             int *replaced) {
+    Py_ssize_t position;
+    if (output_attr_position(eng, out_parent, uri, uri_len, local, local_len, &position) < 0) { /* GCOVR_EXCL_BR_LINE */
+        return fail(eng, "out of memory");                                                      /* GCOVR_EXCL_LINE */
+    }
+    *replaced = position >= 0;
+    if (position < 0) {
+        return 0;
+    }
+    Py_ssize_t name_len = 0;
+    const char *name = th_attr_name(eng->out_tree, out_parent->attrs[position].name_atom, &name_len);
+    if (th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1) < 0) { /* GCOVR_EXCL_BR_LINE */
+        return fail(eng, "out of memory");                                                      /* GCOVR_EXCL_LINE */
+    }
+    return 0;
+}
+
 /* The prefix a namespaced attribute takes on out_parent under section 7.1.3: one the element already binds to nsuri,
    else a fresh ns_N it declares, spelled into generated. A copied source declaration can hold an ns_N name, which is
    skipped so the attributes already in it keep their namespace. */
@@ -4081,6 +4169,21 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
         if (name[index] == ':') {
             local_start = index + 1;
         }
+    }
+    Py_ssize_t local_name_len = 0;
+    char *local_name = ucs4_to_utf8(name + local_start, name_len - local_start, &local_name_len);
+    if (local_name == NULL) {              /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    int replaced;
+    int status =
+        replace_attribute(eng, out_parent, nsuri, nsuri_len, local_name, local_name_len, value, value_len, &replaced);
+    PyMem_Free(local_name);
+    if (status < 0) { /* GCOVR_EXCL_BR_LINE: replace_attribute fails only on allocation */
+        return -1;    /* GCOVR_EXCL_LINE */
+    }
+    if (replaced) {
+        return 0;
     }
     const char *prefix;
     Py_ssize_t prefix_len = 0;
@@ -7290,9 +7393,7 @@ static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_
 /* The declaration of `name` (an "xmlns:prefix" spelling) in scope at result element `element`, or NULL. Its own
    declarations are looked up directly, since attributes still land on it, and its ancestors' through the memo. Returns
    -1 on allocation failure. */
-static int output_binding(engine *eng, th_node *element, const char *name, Py_ssize_t name_len,
-                          const th_node_attr **declared) {
-    uint32_t atom = th_attr_lookup(eng->out_tree, name, name_len);
+static int output_binding_atom(engine *eng, th_node *element, uint32_t atom, const th_node_attr **declared) {
     if (own_attr(eng->out_tree, element, atom, declared) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                              /* GCOVR_EXCL_LINE */
     }
@@ -7300,6 +7401,22 @@ static int output_binding(engine *eng, th_node *element, const char *name, Py_ss
         return 0;
     }
     return declarations_resolve(&eng->out_declarations, eng->out_tree, element->parent, atom, declared);
+}
+
+static int output_binding(engine *eng, th_node *element, const char *name, Py_ssize_t name_len,
+                          const th_node_attr **declared) {
+    return output_binding_atom(eng, element, th_attr_lookup(eng->out_tree, name, name_len), declared);
+}
+
+/* output_binding for a bare prefix. */
+static int output_prefix_binding(engine *eng, th_node *element, const char *prefix, Py_ssize_t prefix_len,
+                                 const th_node_attr **declared) {
+    uint32_t atom;
+    int status = declarations_atom(&eng->out_declarations, eng->out_tree, prefix, prefix_len, &atom);
+    if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;    /* GCOVR_EXCL_LINE */
+    }
+    return output_binding_atom(eng, element, atom, declared);
 }
 
 /* Copies attribute `attr` of source element `owner` onto result element out_parent. A copied declaration never rebinds
@@ -7328,6 +7445,15 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
         if (source_decl != NULL) {
+            int replaced;
+            int status = replace_attribute(eng, out_parent, source_decl->value, source_decl->value_len, colon + 1,
+                                           name_len - (colon - name) - 1, attr->value, attr->value_len, &replaced);
+            if (status < 0) { /* GCOVR_EXCL_BR_LINE: replace_attribute fails only on allocation */
+                return -1;    /* GCOVR_EXCL_LINE */
+            }
+            if (replaced) {
+                return 0;
+            }
             Py_ssize_t decl_len = 0;
             const char *decl = th_attr_name(eng->src_tree, source_decl->name_atom, &decl_len);
             const th_node_attr *output_decl;

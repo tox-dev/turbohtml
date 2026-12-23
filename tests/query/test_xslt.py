@@ -1133,6 +1133,104 @@ def test_transform_generated_prefix_skips_copied_declaration_of_that_name(filler
 
 
 @pytest.mark.parametrize(
+    "fillers", [pytest.param(0, id="few"), pytest.param(31, id="at-index-threshold"), pytest.param(40, id="indexed")]
+)
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            "<xsl:copy-of select=\"//a/@*[name() = 'p:x']\"/><xsl:copy-of select=\"//b/@*[name() = 'q:x']\"/>",
+            '<e{padding} xmlns:p="urn:1" p:x="2"/>',
+            id="copy-of-under-another-prefix",
+        ),
+        pytest.param(
+            "<xsl:for-each select=\"//a/@*[name() = 'p:x'] | //b/@*[name() = 'q:x']\"><xsl:copy/></xsl:for-each>",
+            '<e{padding} xmlns:p="urn:1" p:x="2"/>',
+            id="copy-under-another-prefix",
+        ),
+        pytest.param(
+            '<xsl:attribute name="x" namespace="urn:1">3</xsl:attribute>'
+            "<xsl:copy-of select=\"//b/@*[name() = 'q:x']\"/>",
+            '<e{padding} xmlns:ns_1="urn:1" ns_1:x="2"/>',
+            id="copy-of-after-attribute",
+        ),
+        pytest.param(
+            "<xsl:copy-of select=\"//a/@*[name() = 'p:x']\"/>"
+            '<xsl:attribute name="x" namespace="urn:1">3</xsl:attribute>',
+            '<e{padding} xmlns:p="urn:1" p:x="3"/>',
+            id="attribute-after-copy-of",
+        ),
+        pytest.param(
+            "<xsl:copy-of select=\"//a/@*[name() = 'p:x']\"/><xsl:copy-of select=\"//c/@*[name() = 'q:x']\"/>",
+            '<e{padding} xmlns:p="urn:1" p:x="1" xmlns:q="urn:2" q:x="3"/>',
+            id="same-local-name-other-namespace",
+        ),
+        pytest.param(
+            '<xsl:copy-of select="//c/@xml:lang"/><xsl:attribute name="lang" namespace="urn:1">4</xsl:attribute>',
+            '<e{padding} xml:lang="en" xmlns:ns_1="urn:1" ns_1:lang="4"/>',
+            id="same-local-name-as-xml-attribute",
+        ),
+    ],
+)
+def test_transform_attribute_replaces_one_of_the_same_expanded_name(body: str, expected: str, fillers: int) -> None:
+    padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
+    source: Final[str] = (
+        '<r><a xmlns:p="urn:1" p:x="1"/><b xmlns:q="urn:1" q:x="2"/><c xmlns:q="urn:2" q:x="3" xml:lang="en"/></r>'
+    )
+    result: Final[str] = _run(source, f'<xsl:template match="/"><e{padding}>{body}</e></xsl:template>', method="xml")
+    assert result == expected.format(padding=padding)
+
+
+def test_transform_replacing_attributes_of_a_large_element_stays_linear(work_steps: WorkSteps) -> None:
+    sheet: Final[Transform] = Transform(
+        _sheet(
+            '<xsl:template match="/"><e><xsl:copy-of select="//a/@*"/><xsl:copy-of select="//b/@*"/></e>'
+            "</xsl:template>",
+            method="xml",
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        first = "".join(f' p:x{index}="1"' for index in range(size))
+        second = "".join(f' q:x{index}="2"' for index in range(size))
+        return partial(sheet, parse_xml(f'<r xmlns:p="urn:1" xmlns:q="urn:1"><a{first}/><b{second}/></r>'))
+
+    work_steps.assert_linear(build, (400, 1600))
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            '<e xmlns:s="urn:1" s:x="0"><xsl:copy-of select="//b/@*[name() = \'q:x\']"/></e>',
+            '<e xmlns:s="urn:1" s:x="2"/>',
+            id="literal-attribute",
+        ),
+        pytest.param(
+            '<o xmlns:s="urn:1"><e s:x="0"><xsl:copy-of select="//b/@*[name() = \'q:x\']"/></e></o>',
+            '<o xmlns:s="urn:1"><e s:x="2"/></o>',
+            id="literal-attribute-bound-on-ancestor",
+        ),
+        pytest.param(
+            '<o xmlns:p="urn:1"><e><xsl:copy-of select="//a/@*[name() = \'p:x\']"/>'
+            '<xsl:attribute name="x" namespace="urn:1">3</xsl:attribute></e></o>',
+            '<o xmlns:p="urn:1"><e p:x="3"/></o>',
+            id="attribute-bound-on-ancestor",
+        ),
+        pytest.param(
+            '<xsl:for-each select="//a"><xsl:copy><xsl:copy-of select="@*"/>'
+            "<xsl:copy-of select=\"//b/@*[name() = 'q:x']\"/></xsl:copy></xsl:for-each>",
+            '<a xmlns:p="urn:1" p:x="2"/>',
+            id="copied-element",
+        ),
+    ],
+)
+def test_transform_attribute_replaces_one_of_the_same_expanded_name_in_scope(body: str, expected: str) -> None:
+    source: Final[str] = '<r><a xmlns:p="urn:1" p:x="1"/><b xmlns:q="urn:1" q:x="2"/></r>'
+    assert _run(source, f'<xsl:template match="/">{body}</xsl:template>', method="xml") == expected
+
+
+@pytest.mark.parametrize(
     ("source", "body", "expected"),
     [
         pytest.param(
