@@ -6035,25 +6035,37 @@ def test_kept_context_values_stay_within_their_allowance(peak_bytes: PeakBytes) 
 
 
 @pytest.mark.parametrize(
-    ("chars", "members", "limit"),
+    ("markup", "path", "limit"),
     [
-        # each of the 300 <b> keeps the 100,000 characters of string(..) until the allowance is full
-        pytest.param(100_000, 300, 80 << 20, id="allowance"),
+        # every <b> reads the same 100,000 characters of string(..), which the tables hold once
+        pytest.param("'<r>' + 'x' * 100_000 + '<b/>' * 300 + '</r>'", "..", 8 << 20, id="shared"),
+        # the 300 <b> hold 120 MB of distinct string(.) text, of which the tables keep what the allowance has room for
+        pytest.param(
+            "'<r>' + ''.join(f'<b>{n}' + 'x' * 100_000 + '</b>' for n in range(300)) + '</r>'",
+            ".",
+            200 << 20,
+            id="allowance",
+        ),
         # past XP_STRING_KEPT_CHARS a string-value is built again rather than kept
-        pytest.param(4_200_000, 6, 100 << 20, id="long-string"),
+        pytest.param("'<r>' + 'x' * 4_200_000 + '<b/>' * 6 + '</r>'", "..", 100 << 20, id="long-string"),
     ],
 )
 def test_kept_context_strings_stay_within_their_allowance(
-    chars: int, members: int, limit: int, peak_bytes: PeakBytes
+    markup: str, path: str, limit: int, peak_bytes: PeakBytes
 ) -> None:
     script: Final[str] = (
-        "import sys, tracemalloc\nfrom turbohtml import parse_xml\n"
-        "document = parse_xml(f\"<r>{'x' * int(sys.argv[1])}{'<b/>' * int(sys.argv[2])}</r>\")\n"
+        "import tracemalloc\nfrom turbohtml import parse_xml\n"
+        f"document = parse_xml({markup})\n"
         "tracemalloc.start()\n"
-        "assert document.xpath(\"count(//b[../b[substring(string(..), position()) = 'q']])\") == 0\n"
+        f"assert document.xpath(\"count(//b[../b[substring(string({path}), position()) = 'q']])\") == 0\n"
         "print(tracemalloc.get_traced_memory()[1])\n"
     )
-    assert peak_bytes(script, (str(chars), str(members))) < limit
+    assert peak_bytes(script, ()) < limit
+
+
+def test_kept_empty_context_strings_answer() -> None:
+    document = parse_xml("<r><b/><b/></r>")
+    assert document.xpath("count(//b[../b[substring(string(..), position()) = '']])") == 2
 
 
 @pytest.mark.parametrize("seed", range(8))
