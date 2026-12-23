@@ -2062,7 +2062,9 @@ struct xp_caches {
     uint64_t watched_unlinks;
     addr_map roots;
     addr_map ranks;
-    addr_map rank_roots; /* each ranked node's root, as an address */
+    addr_map rank_roots;           /* each ranked node's place in ranked_roots, from 1 */
+    struct th_node **ranked_roots; /* the root of each tree rank_trees numbered */
+    Py_ssize_t ranked_root_count;
     addr_map root_orders;
     Py_ssize_t rank_spent;
     Py_ssize_t rank_checked;
@@ -2161,8 +2163,11 @@ static void charge_order(size_t eighths);
 static void ranks_forget(xp_caches *caches) {
     PyMem_Free(caches->ranks.entries);
     PyMem_Free(caches->rank_roots.entries);
+    PyMem_Free(caches->ranked_roots);
     caches->ranks = (addr_map){0};
     caches->rank_roots = (addr_map){0};
+    caches->ranked_roots = NULL;
+    caches->ranked_root_count = 0;
     caches->rank_unlinks = th_tree_unlinks();
     caches->rank_frees = th_tree_frees();
 }
@@ -2780,13 +2785,22 @@ static void rank_trees(xp_caches **caches, const ranked_item *items, Py_ssize_t 
             return;
         }
         charge_order((size_t)size * XP_OPERATION_EIGHTHS);
+        struct th_node **roots =
+            PyMem_Realloc(owner->ranked_roots, (size_t)(owner->ranked_root_count + 1) * sizeof(*roots));
+        if (roots == NULL) {        /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_order_forget(owner); /* GCOVR_EXCL_LINE */
+            return;                 /* GCOVR_EXCL_LINE */
+        }
+        owner->ranked_roots = roots;
+        roots[owner->ranked_root_count] = root;
+        Py_ssize_t root_index = ++owner->ranked_root_count;
         Py_ssize_t rank = 0;
         for (node = root; node != NULL; node = preorder_next(node, root)) {
             TH_WORK_STEP();
-            if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||                           /* GCOVR_EXCL_BR_LINE */
-                rank_map_insert(&owner->rank_roots, node, (Py_ssize_t)(uintptr_t)root) < 0) { /* GCOVR_EXCL_BR_LINE */
-                xp_order_forget(owner);                                                       /* GCOVR_EXCL_LINE */
-                return;                                                                       /* GCOVR_EXCL_LINE */
+            if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||          /* GCOVR_EXCL_BR_LINE: alloc */
+                rank_map_insert(&owner->rank_roots, node, root_index) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                xp_order_forget(owner);                                      /* GCOVR_EXCL_LINE */
+                return;                                                      /* GCOVR_EXCL_LINE */
             }
         }
     }
@@ -2830,12 +2844,15 @@ static int read_ranks(xp_caches **caches, ranked_item *items, Py_ssize_t len, st
     for (Py_ssize_t index = 0; index < len; index++) {
         struct th_node *node = items[index].item.node;
         items[index].rank = addr_map_find(&(*caches)->ranks, node);
-        roots[index] = (struct th_node *)(uintptr_t)addr_map_find(&(*caches)->rank_roots, node);
-        if (items[index].rank == 0 || roots[index]->parent != NULL) {
+        if (items[index].rank == 0) {
+            return 0;
+        }
+        roots[index] = (*caches)->ranked_roots[addr_map_find(&(*caches)->rank_roots, node) - 1];
+        if (roots[index]->parent != NULL) {
             return 0;
         }
     }
-    return order_trees(caches, items, len, roots) < 0 ? -1 : 1;
+    return order_trees(caches, items, len, roots) < 0 ? -1 : 1; /* GCOVR_EXCL_BR_LINE: allocation failure */
 }
 
 /* Fill each item's rank. Costs the skeleton between the set and where its paths join, plus one walk of each
@@ -8042,6 +8059,7 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     PyMem_Free(caches->roots.entries);
     PyMem_Free(caches->ranks.entries);
     PyMem_Free(caches->rank_roots.entries);
+    PyMem_Free(caches->ranked_roots);
     PyMem_Free(caches->root_orders.entries);
     PyMem_Free(caches->indexes.entries);
     PyMem_Free(caches->walk_counted.entries);
