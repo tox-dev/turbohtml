@@ -19,6 +19,7 @@ import pytest
 
 import turbohtml
 from turbohtml import Doctype, Document, Element, Text, XPath, XPathString, parse, parse_fragment, parse_xml
+from turbohtml.clean import sanitize
 from turbohtml.convert import css_to_xpath
 from turbohtml.etree import fragment_fromstring
 from turbohtml.query import XPathDepthError
@@ -1880,6 +1881,136 @@ def test_xml_name_after_rename(edits: dict[str, str]) -> None:
     element.tag = "y:a"
     element.attrs.update(edits)
     assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 10
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda _link, spare: spare.extract(), id="unlink-in-another-tree"),
+        pytest.param(lambda link, _spare: link.extract(), id="unlink-in-the-same-tree"),
+        pytest.param(lambda _link, _spare: sanitize("<p><script>x</script>y</p>"), id="sanitize"),
+    ],
+)
+def test_xml_name_tests_between_unlinks(edit: Callable[[Element, Element], object], work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], int]:
+        links = parse_xml(f'<r xmlns:x="urn:x">{"<x:a/>" * size}</r>').select("r > *")
+        spares = parse_xml(f"<o>{'<i/>' * size}</o>").select("i")
+
+        def update() -> int:
+            for link, spare in zip(links, spares, strict=True):
+                assert link.xpath("boolean(self::x:a)", namespaces={"x": "urn:x"}) is True
+                edit(link, spare)
+            return len(links)
+
+        return update
+
+    assert build(2)() == 2
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_xml_name_tests_on_inserted_elements(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], int]:
+        root = one(parse_xml(f'<r xmlns:x="urn:x">{"<b/>" * size}</r>'), "/r")
+
+        def update() -> int:
+            for _ in range(size):
+                element = Element("x:a")
+                root.append(element)
+                assert element.xpath("boolean(self::x:a)", namespaces={"x": "urn:x"}) is True
+            return size
+
+        return update
+
+    assert build(2)() == 2
+    work_steps.assert_linear(build, (100, 400))
+
+
+def test_xml_name_tests_on_moved_elements(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], int]:
+        document = parse_xml(f'<r xmlns:x="urn:x"><q xmlns:x="urn:y"/>{"<x:a/>" * size}</r>')
+        target = one(document, "/r/q")
+        links = document.select("r > *")[1:]
+
+        def update() -> int:
+            for link in links:
+                target.append(link)
+                assert link.xpath("boolean(self::x:a)", namespaces={"x": "urn:y"}) is True
+            return len(links)
+
+        return update
+
+    assert build(2)() == 2
+    work_steps.assert_linear(build, (100, 400))
+
+
+@pytest.mark.parametrize("added", [pytest.param({}, id="same-attributes"), pytest.param({"j": "3"}, id="more")])
+def test_xml_name_after_moving_under_another_binding(added: dict[str, str]) -> None:
+    document = parse_xml('<r><p xmlns:x="urn:x"><x:a><x:b k="1" x:k="2"/></x:a></p><q xmlns:x="urn:y"/></r>')
+    namespaces = {"x": "urn:x", "y": "urn:y"}
+    elements = "concat(count(//x:a), count(//x:b), count(//y:a), count(//y:b))"
+    attributes = "concat(count(//@x:k), count(//@y:k))"
+    assert document.xpath(f"concat({elements}, {attributes})", namespaces=namespaces) == "110010"
+    one(document, "//*[@k]").attrs.update(added)
+    one(document, "/r/q").append(one(document, "/r/p/*"))
+    assert document.xpath(elements, namespaces=namespaces) == "0011"
+    assert document.xpath(attributes, namespaces=namespaces) == "01"
+
+
+def test_xml_name_after_inserting_an_element_queried_while_detached() -> None:
+    document = parse_xml('<r><p xmlns:x="urn:x"><x:a/></p><q xmlns:x="urn:y"/></r>')
+    element = one(document, "/r/p/*").extract()
+    namespaces = {"x": "urn:x", "y": "urn:y"}
+    assert element.xpath("count(self::x:a) + count(self::y:a)", namespaces=namespaces) == 0
+    one(document, "/r/q").append(element)
+    assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 10
+
+
+def test_xml_name_after_inserting_one_of_many_elements_queried_while_detached() -> None:
+    document = parse_xml(f'<r xmlns:x="urn:x"><q xmlns:x="urn:y"/>{"<x:a/>" * 70}</r>')
+    detached = [element.extract() for element in document.select("r > *")[1:]]
+    assert sum(element.xpath("count(self::x:a)", namespaces={"x": "urn:x"}) for element in detached) == 0
+    one(document, "/r/q").append(detached[0])
+    assert document.xpath("count(//y:a)", namespaces={"y": "urn:y"}) == 1
+
+
+def test_xml_name_after_unwrapping_the_declaring_element() -> None:
+    document = parse_xml('<r xmlns:x="urn:y"><p xmlns:x="urn:x"><x:a/></p></r>')
+    namespaces = {"x": "urn:x", "y": "urn:y"}
+    assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 1
+    one(document, "/r/p").unwrap()
+    assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 10
+
+
+def test_xml_name_of_an_element_added_after_a_decompose() -> None:
+    document = parse_xml('<r xmlns:x="urn:x"><p xmlns:x="urn:y"><x:a/></p></r>')
+    namespaces = {"x": "urn:x", "y": "urn:y"}
+    assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 10
+    one(document, "/r/p").decompose()
+    one(document, "/r").append(Element("x:a"))
+    assert document.xpath("count(//x:a) + 10 * count(//y:a)", namespaces=namespaces) == 1
+
+
+def test_xml_default_namespace_after_moves() -> None:
+    document = parse_xml('<r xmlns="urn:d"><p xmlns="urn:e"><a><b/></a></p><q xmlns=""/></r>')
+    namespaces = {"d": "urn:d", "e": "urn:e"}
+    expression = "concat(count(//e:a), count(//e:b), count(//d:a), count(//d:b), count(//a), count(//b))"
+    assert document.xpath(expression, namespaces=namespaces) == "110000"
+    one(document, "/*/*[2]").append(one(document, "/*/*[1]/*"))
+    assert document.xpath(expression, namespaces=namespaces) == "000011"
+    one(document, "/*").append(one(document, "/*/*[2]/*"))
+    assert document.xpath(expression, namespaces=namespaces) == "001100"
+
+
+def test_xml_attribute_test_after_a_callback_adds_an_attribute() -> None:
+    document = parse_xml('<r xmlns:x="urn:x"><a x:k="1"/><a j="0"/></r>')
+    later = document.select("a")[1]
+
+    def add(_context: SimpleNamespace) -> bool:
+        later.attrs["x:k"] = "2"
+        return True
+
+    result = document.xpath("//a/@x:k[add()]", namespaces={"x": "urn:x"}, extensions={(None, "add"): add})
+    assert result == ["1", "2"]
 
 
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"
