@@ -1795,12 +1795,29 @@ typedef struct {
     xp_nodeset items;
 } xp_step_tables;
 
+/* The value a keyed expression (XK_KEYED) took in one context. position and size are 0 when it does not read them. */
+typedef struct {
+    const struct th_node *node; /* NULL for an empty slot */
+    Py_ssize_t attr;
+    Py_ssize_t position;
+    Py_ssize_t size;
+    int32_t expr;
+    xp_result value;
+} xp_keyed_value;
+
+typedef struct {
+    xp_keyed_value *entries;
+    size_t capacity;
+    size_t count;
+} xp_keyed_values;
+
 /* What an evaluation keeps while no Python code runs (memo_allowed), allocated on first use. */
 typedef struct {
     xp_hoisted_value *hoisted; /* by expression index, hoisted_count of them */
     int32_t hoisted_count;
     xp_step_tables tables;
-    size_t table_bytes; /* what tables and the hoisted values hold, up to XP_MEMO_BYTE_LIMIT */
+    xp_keyed_values values;
+    size_t table_bytes; /* what tables, the hoisted values and the keyed values hold, up to XP_MEMO_BYTE_LIMIT */
 } xp_kept;
 
 struct xp_caches {
@@ -3157,6 +3174,12 @@ static void kept_free(xp_caches *caches) {
         }
     }
     PyMem_Free(kept->hoisted);
+    for (size_t index = 0; index < kept->values.capacity; index++) {
+        if (kept->values.entries[index].node != NULL) {
+            xp_result_free(&kept->values.entries[index].value);
+        }
+    }
+    PyMem_Free(kept->values.entries);
     PyMem_Free(kept->tables.entries);
     PyMem_Free(kept->tables.items.items);
     PyMem_Free(kept);
@@ -3179,8 +3202,8 @@ static xp_kept *kept_get(xp_ctx *ctx) {
     return caches->kept;
 }
 
-/* Take bytes from the allowance of the step tables and hoisted values, or answer 0 when it has no room left: the step
-   or expression then runs again the next time it is asked for, and is charged again. */
+/* Take bytes from the allowance of the step tables, hoisted values and keyed values, or answer 0 when it has no room
+   left: the step or expression then runs again the next time it is asked for, and is charged again. */
 static int table_reserve(xp_kept *kept, size_t bytes) {
     if (bytes > XP_MEMO_BYTE_LIMIT - kept->table_bytes) {
         return 0;
@@ -3220,13 +3243,26 @@ static int result_clone(const xp_result *src, xp_result *dst) {
 
 static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists);
 
-/* Evaluate a hoisted expression as written, past the check that sends it to eval_hoisted. */
-static int eval_hoisted_as_written(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
-    int32_t outer = ctx->hoisting;
-    ctx->hoisting = idx + 1;
+/* Evaluate a kept expression as written, past the check that sends it to eval_kept. */
+static int eval_as_written(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
+    int32_t outer = ctx->computing;
+    ctx->computing = idx + 1;
     int rc = eval_expr_inner(prog, idx, ctx, out, exists);
-    ctx->hoisting = outer;
+    ctx->computing = outer;
     return rc;
+}
+
+/* Hand out a kept value, charging an operation for it and one per node and per XP_STRING_CHARS_PER_OPERATION
+   characters it copies. */
+static int kept_value(xp_ctx *ctx, const xp_result *value, xp_result *out) {
+#ifdef XP_OPERATION_LIMIT
+    size_t cost = 1 + (size_t)(value->kind == XP_NODESET ? value->nodes.len : 0) +
+                  (size_t)(value->kind == XP_STRING ? value->string_len : 0) / XP_STRING_CHARS_PER_OPERATION;
+    if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+        return -3;                  /* GCOVR_EXCL_LINE */
+    }
+#endif
+    return result_clone(value, out);
 }
 
 /* An expression the parser hoisted (mark_revisiting_predicates): it reads no context, so the value the evaluation
@@ -3235,7 +3271,7 @@ static int eval_hoisted_as_written(const xp_program *prog, int32_t idx, xp_ctx *
    Taking the kept value costs an operation per node and per XP_STRING_CHARS_PER_OPERATION characters it copies. */
 static TH_NOINLINE int eval_hoisted(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
     if (!memo_allowed(prog, ctx)) {
-        return eval_hoisted_as_written(prog, idx, ctx, out, exists);
+        return eval_as_written(prog, idx, ctx, out, exists);
     }
     xp_kept *kept = kept_get(ctx);
     if (kept == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -3252,17 +3288,9 @@ static TH_NOINLINE int eval_hoisted(const xp_program *prog, int32_t idx, xp_ctx 
     xp_hoisted_value *slot = &kept->hoisted[idx];
     struct th_node *root = prog->nodes[idx].reads & XR_ROOT ? tree_root(ctx) : NULL;
     if (slot->kept && slot->root == root) {
-#ifdef XP_OPERATION_LIMIT
-        size_t cost =
-            (size_t)(slot->value.kind == XP_NODESET ? slot->value.nodes.len : 0) +
-            (size_t)(slot->value.kind == XP_STRING ? slot->value.string_len : 0) / XP_STRING_CHARS_PER_OPERATION;
-        if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
-            return -3;                  /* GCOVR_EXCL_LINE */
-        }
-#endif
-        return result_clone(&slot->value, out);
+        return kept_value(ctx, &slot->value, out);
     }
-    int rc = eval_hoisted_as_written(prog, idx, ctx, out, exists);
+    int rc = eval_as_written(prog, idx, ctx, out, exists);
     if (rc < 0) {
         return rc;
     }
@@ -3282,6 +3310,96 @@ static TH_NOINLINE int eval_hoisted(const xp_program *prog, int32_t idx, xp_ctx 
         *slot = (xp_hoisted_value){1, root, slot->value};
     }
     return 0;
+}
+
+/* The slot holding key's value, or the empty slot where it goes. */
+static size_t keyed_slot(const xp_keyed_values *values, const xp_keyed_value *key) {
+    size_t slot =
+        (node_address_hash(key->node) + (uint64_t)key->expr * UINT64_C(0x9E3779B97F4A7C15) + (uint64_t)key->attr +
+         (uint64_t)key->position * UINT64_C(0xC2B2AE3D27D4EB4F) + (uint64_t)key->size * UINT64_C(0x165667B19E3779F9)) &
+        (values->capacity - 1);
+    for (const xp_keyed_value *entry = &values->entries[slot];
+         entry->node != NULL &&
+         (((uintptr_t)entry->node ^ (uintptr_t)key->node) | ((uintptr_t)entry->attr ^ (uintptr_t)key->attr) |
+          ((uintptr_t)entry->position ^ (uintptr_t)key->position) | ((uintptr_t)entry->size ^ (uintptr_t)key->size) |
+          (uintptr_t)(entry->expr ^ key->expr)) != 0;
+         entry = &values->entries[slot]) {
+        slot = (slot + 1) & (values->capacity - 1);
+    }
+    return slot;
+}
+
+/* Keep a copy of value under key, unless the allowance has no room for it and the slots it may need. Returns 0, or -1
+   with MemoryError set. */
+static int keyed_keep(xp_kept *kept, xp_keyed_value key, const xp_result *value) {
+    xp_keyed_values *values = &kept->values;
+    size_t slots = values->capacity;
+    while ((values->count + 1) * 2 > slots) {
+        slots = slots == 0 ? 64 : slots * 2;
+    }
+    if (!table_reserve(kept, (slots - values->capacity) * sizeof(xp_keyed_value) + result_bytes(value))) {
+        return 0;
+    }
+    if (slots != values->capacity) {
+        xp_keyed_values wider = {PyMem_Calloc(slots, sizeof(xp_keyed_value)), slots, values->count};
+        if (wider.entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();        /* GCOVR_EXCL_LINE */
+            return -1;               /* GCOVR_EXCL_LINE */
+        }
+        for (size_t index = 0; index < values->capacity; index++) {
+            if (values->entries[index].node != NULL) {
+                wider.entries[keyed_slot(&wider, &values->entries[index])] = values->entries[index];
+            }
+        }
+        PyMem_Free(values->entries);
+        *values = wider;
+    }
+    if (result_clone(value, &key.value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();                      /* GCOVR_EXCL_LINE */
+        return -1;                             /* GCOVR_EXCL_LINE */
+    }
+    values->entries[keyed_slot(values, &key)] = key;
+    values->count++;
+    return 0;
+}
+
+/* An expression the parser keyed (mark_revisiting_predicates): what it reads of the context is some of its node,
+   position and size, so its value in one such context stands for every time the evaluation meets that context again,
+   as the context-value tables of Gottlob, Koch and Pichler keep it. The key holds the node even when the expression
+   reads only the root, which shares fewer values but needs no root lookup. */
+static TH_NOINLINE int eval_keyed(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
+    if (!memo_allowed(prog, ctx)) {
+        return eval_as_written(prog, idx, ctx, out, exists);
+    }
+    xp_kept *kept = kept_get(ctx);
+    if (kept == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    uint8_t reads = prog->nodes[idx].reads;
+    xp_keyed_value key = {ctx->node, ctx->attr, reads & XR_POSITION ? ctx->pos : 0, reads & XR_SIZE ? ctx->size : 0,
+                          idx,       {0}};
+    if (kept->values.capacity > 0) {
+        const xp_keyed_value *entry = &kept->values.entries[keyed_slot(&kept->values, &key)];
+        if (entry->node != NULL) {
+            return kept_value(ctx, &entry->value, out);
+        }
+    }
+    int rc = eval_as_written(prog, idx, ctx, out, exists);
+    /* a string longer than the string-values the evaluation keeps (XP_STRING_KEPT_CHARS) is built again, as for a
+       hoisted value */
+    if (rc < 0 || (out->kind == XP_STRING && out->string_len > XP_STRING_KEPT_CHARS)) {
+        return rc;
+    }
+    rc = keyed_keep(kept, key, out);
+    if (rc < 0) {            /* GCOVR_EXCL_BR_LINE: allocation failure */
+        xp_result_free(out); /* GCOVR_EXCL_LINE */
+    }
+    return rc;
+}
+
+static int eval_kept(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
+    return prog->nodes[idx].kept == XK_HOISTED ? eval_hoisted(prog, idx, ctx, out, exists)
+                                               : eval_keyed(prog, idx, ctx, out, exists);
 }
 
 /* The slot holding what the step key selected from item, or the empty slot where it goes. One comparison of the three
@@ -3461,13 +3579,13 @@ static TH_NOINLINE int hoisted_selection(const xp_program *prog, int32_t expr, x
                                          int held, double *position) {
     const xn *predicate = &prog->nodes[expr];
     int32_t fixed = expr;
-    if (predicate->kind == XN_EQ && prog->nodes[predicate->second].hoisted &&
+    if (predicate->kind == XN_EQ && prog->nodes[predicate->second].kept == XK_HOISTED &&
         calls_nullary(&prog->nodes[predicate->first], "position", 8)) {
         fixed = predicate->second;
-    } else if (predicate->kind == XN_EQ && prog->nodes[predicate->first].hoisted &&
+    } else if (predicate->kind == XN_EQ && prog->nodes[predicate->first].kept == XK_HOISTED &&
                calls_nullary(&prog->nodes[predicate->second], "position", 8)) {
         fixed = predicate->first;
-    } else if (!predicate->hoisted) {
+    } else if (predicate->kept != XK_HOISTED) {
         return 0;
     }
     /* the members of a set from several trees read different roots */
@@ -3503,8 +3621,9 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
         const xn *predicate = &prog->nodes[expr];
         double position = 0;
         int fixed = 0;
-        if (predicate->hoisted || (predicate->kind == XN_EQ &&
-                                   (prog->nodes[predicate->first].hoisted || prog->nodes[predicate->second].hoisted))) {
+        if (predicate->kept == XK_HOISTED ||
+            (predicate->kind == XN_EQ &&
+             (prog->nodes[predicate->first].kept == XK_HOISTED || prog->nodes[predicate->second].kept == XK_HOISTED))) {
             fixed = hoisted_selection(prog, expr, ctx, set, held, &position);
             if (fixed < 0) {
                 return fixed;
@@ -7383,8 +7502,8 @@ static int eval_logical(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_
 
 static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
     const xn *expr = &prog->nodes[idx];
-    if (expr->hoisted && ctx->hoisting != idx + 1) {
-        return eval_hoisted(prog, idx, ctx, out, exists);
+    if (expr->kept && ctx->computing != idx + 1) {
+        return eval_kept(prog, idx, ctx, out, exists);
     }
     switch (expr->kind) {
     case XN_NUM:

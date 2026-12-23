@@ -1136,6 +1136,53 @@ def test_transform_generated_prefix_skips_copied_declaration_of_that_name(filler
     ("source", "body", "expected"),
     [
         pytest.param(
+            '<r><a xmlns:q="urn:b" q:s="1"/></r>',
+            '<ns_1:o xmlns:ns_1="urn:c"><ns_1:e xmlns:q="urn:x">'
+            "<xsl:copy-of select=\"//a/@*[name() = 'q:s']\"/></ns_1:e></ns_1:o>",
+            '<ns_1:o xmlns:ns_1="urn:c"><ns_1:e xmlns:q="urn:x" xmlns:ns_2="urn:b" ns_2:s="1"/></ns_1:o>',
+            id="copied-attribute-keeps-element-name",
+        ),
+        pytest.param(
+            "<r/>",
+            '<ns_1:o xmlns:ns_1="urn:c"><ns_1:e><xsl:attribute name="s" namespace="urn:b">1</xsl:attribute>'
+            "</ns_1:e></ns_1:o>",
+            '<ns_1:o xmlns:ns_1="urn:c"><ns_1:e xmlns:ns_2="urn:b" ns_2:s="1"/></ns_1:o>',
+            id="namespaced-attribute-keeps-element-name",
+        ),
+        pytest.param(
+            '<r><a xmlns:ns_1="urn:a" ns_1:x="1"/><b xmlns:q="urn:b" q:y="2"/></r>',
+            '<o><xsl:copy-of select="//a/@*[name() = \'ns_1:x\']"/><q:e xmlns:q="urn:c">'
+            "<xsl:copy-of select=\"//a/@*[name() = 'ns_1:x']\"/><xsl:copy-of select=\"//b/@*[name() = 'q:y']\"/>"
+            "</q:e></o>",
+            '<o xmlns:ns_1="urn:a" ns_1:x="1"><q:e xmlns:q="urn:c" ns_1:x="1" xmlns:ns_2="urn:b" ns_2:y="2"/></o>',
+            id="earlier-attribute-keeps-inherited-prefix",
+        ),
+    ],
+)
+def test_transform_generated_prefix_skips_a_name_the_element_inherits(source: str, body: str, expected: str) -> None:
+    assert _run(source, f'<xsl:template match="/">{body}</xsl:template>', method="xml") == expected
+
+
+def test_transform_generated_prefix_below_many_inherited_names_stays_linear(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        declarations = "".join(f' xmlns:ns_{index}="urn:{index}"' for index in range(1, size + 1))
+        body = (
+            '<xsl:template match="/"><o><xsl:apply-templates/></o></xsl:template>'
+            '<xsl:template match="*"><xsl:element name="x"><xsl:apply-templates/></xsl:element></xsl:template>'
+            '<xsl:template match="*[not(*)]"><xsl:element name="x">'
+            '<xsl:attribute name="a" namespace="urn:new">1</xsl:attribute></xsl:element></xsl:template>'
+        )
+        return partial(
+            Transform(_sheet(body, method="xml", declare=declarations)), parse_xml("<a>" * size + "</a>" * size)
+        )
+
+    work_steps.assert_linear(build, (50, 190))
+
+
+@pytest.mark.parametrize(
+    ("source", "body", "expected"),
+    [
+        pytest.param(
             '<r><a xmlns:q="urn:1" q:a="1"/><b xmlns:q="urn:2" q:b="2"/></r>',
             '<xsl:copy-of select="//a/@*"/><xsl:copy-of select="//b/@*"/>',
             '<e xmlns:q="urn:1" q:a="1" xmlns:ns_1="urn:2" ns_1:b="2"/>',
@@ -10632,7 +10679,7 @@ def test_copy_output_namespace_lookup_survives_generated_declarations(work_steps
 def test_copy_output_namespace_sees_a_prefix_declared_after_children() -> None:
     body = (
         '<xsl:template match="/"><out><first><xsl:copy-of select="r/item[1]"/></first><xsl:copy-of select="r/item[1]"/>'
-        '<xsl:attribute name="p:x" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="r/item[2]"/></out>'
+        '<xsl:copy-of select="r/item[1]/@*"/><xsl:copy-of select="r/item[2]"/></out>'
         "</xsl:template>"
     )
     result = _run('<r xmlns:ns_1="urn:x"><item ns_1:a="1"/><item ns_1:a="2"/></r>', body, method="xml")

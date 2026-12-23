@@ -2811,6 +2811,66 @@ def test_extension_of_builtin_base_chain_compiles() -> None:
     assert check(schema, "<r/>").valid
 
 
+_EXTEND_ANY_TYPE: Final[str] = '<xs:complexContent><xs:extension base="xs:anyType"/></xs:complexContent>'
+
+
+@pytest.mark.parametrize(
+    "document", ["<r/>", "<r><x/></r>", '<r>text<y a="1"><z/></y></r>', '<r a="1" b="2"/>', "<r><r/></r>"]
+)
+@pytest.mark.parametrize(
+    "declarations",
+    [
+        pytest.param('<xs:element name="r" type="xs:anyType"/>', id="typed"),
+        pytest.param(
+            f'<xs:element name="r"><xs:complexType>{_EXTEND_ANY_TYPE}</xs:complexType></xs:element>', id="extension"
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="xs:anyType">'
+            '<xs:attribute name="b" type="xs:int"/></xs:extension></xs:complexContent></xs:complexType></xs:element>',
+            id="extension-with-attribute",
+        ),
+        pytest.param(
+            f'<xs:complexType name="a">{_EXTEND_ANY_TYPE}</xs:complexType><xs:element name="r"><xs:complexType>'
+            '<xs:complexContent><xs:extension base="a"/></xs:complexContent></xs:complexType></xs:element>',
+            id="extension-chain",
+        ),
+        pytest.param(
+            '<xs:complexType name="anyType"><xs:all><xs:element name="x"/></xs:all></xs:complexType>'
+            f'<xs:element name="r"><xs:complexType>{_EXTEND_ANY_TYPE}</xs:complexType></xs:element>',
+            id="user-type-of-the-same-name",
+        ),
+    ],
+)
+def test_any_type_content_accepts_any_content_and_attributes(declarations: str, document: str) -> None:
+    assert check(f"<xs:schema {_XS}>{declarations}</xs:schema>", document).valid
+
+
+@pytest.mark.parametrize(
+    ("derivation", "document"),
+    [
+        pytest.param(
+            '<xs:extension base="xs:anyType"><xs:attribute name="b" type="xs:int"/></xs:extension>',
+            '<r b="x"/>',
+            id="declared-attribute-still-checked",
+        ),
+        pytest.param('<xs:restriction base="xs:anyType"/>', "<r><x/></r>", id="restriction-is-empty"),
+        pytest.param('<xs:restriction base="xs:anyType"/>', '<r a="1"/>', id="restriction-has-no-wildcard"),
+        pytest.param(
+            '<xs:extension base="xs:anyType"><xs:sequence><xs:element name="x"/></xs:sequence></xs:extension>',
+            "<r><y/></r>",
+            id="extension-with-particle",
+        ),
+        pytest.param('<xs:extension base="xs:string"/>', "<r><x/></r>", id="extension-of-another-builtin"),
+    ],
+)
+def test_any_type_derivation_still_rejects(derivation: str, document: str) -> None:
+    schema: Final[str] = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:complexContent>{derivation}'
+        "</xs:complexContent></xs:complexType></xs:element></xs:schema>"
+    )
+    assert not check(schema, document).valid
+
+
 def test_extension_of_restriction_chain_compiles() -> None:
     schema = (
         f'<xs:schema {_XS}><xs:complexType name="a"><xs:complexContent><xs:restriction base="xs:anyType"/>'
@@ -6385,6 +6445,30 @@ def _identity_constraint(constraint: str) -> str:
             "</xs:simpleContent></xs:complexType></xs:element></xs:schema>",
             "base type 'Nope' does not resolve to a declared type",
             id="unresolved-simple-content-base",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:complexContent>'
+            '<xs:extension base="xs:nope"/></xs:complexContent></xs:complexType></xs:element></xs:schema>',
+            "base type 'xs:nope' does not resolve to a declared type",
+            id="unknown-builtin-extension-base",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:complexContent>'
+            '<xs:restriction base="xs:nope"/></xs:complexContent></xs:complexType></xs:element></xs:schema>',
+            "base type 'xs:nope' does not resolve to a declared type",
+            id="unknown-builtin-restriction-base",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:simpleContent>'
+            '<xs:extension base="xs:nope"/></xs:simpleContent></xs:complexType></xs:element></xs:schema>',
+            "base type 'xs:nope' does not resolve to a declared type",
+            id="unknown-builtin-simple-content-base",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="r"><xs:simpleType><xs:restriction base="xs:nope"/>'
+            "</xs:simpleType></xs:element></xs:schema>",
+            "base type 'xs:nope' does not resolve to a declared type",
+            id="unknown-builtin-simple-type-base",
         ),
         pytest.param(
             f'<xs:schema {_XS}><xs:group name="g"><xs:sequence><xs:group ref="g"/></xs:sequence></xs:group>'
