@@ -3482,11 +3482,16 @@ static int eval_as_written(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
     return rc;
 }
 
-/* Hand out a kept value, charging an operation for it and one per node and per XP_STRING_CHARS_PER_OPERATION
-   characters it copies. */
+/* Copying a kept node-set moves 16 bytes per node with one memcpy, so 4 nodes take about as long as one operation;
+   charging a whole operation per node stopped comparisons with a hoisted node-set long before the walks the hoisting
+   saved would have. */
+#define XP_KEPT_NODES_PER_OPERATION 4
+
+/* Hand out a kept value, charging an operation for it, one per XP_KEPT_NODES_PER_OPERATION nodes and one per
+   XP_STRING_CHARS_PER_OPERATION characters it copies. */
 static int kept_value(xp_ctx *ctx, const xp_result *value, xp_result *out) {
 #ifdef XP_OPERATION_LIMIT
-    size_t cost = 1 + (size_t)(value->kind == XP_NODESET ? value->nodes.len : 0) +
+    size_t cost = 1 + (size_t)(value->kind == XP_NODESET ? value->nodes.len : 0) / XP_KEPT_NODES_PER_OPERATION +
                   (size_t)(value->kind == XP_STRING ? value->string_len : 0) / XP_STRING_CHARS_PER_OPERATION;
     if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
         return -3;                  /* GCOVR_EXCL_LINE */
@@ -7116,18 +7121,40 @@ Py_ssize_t xp_nested_walk_widen(xp_ctx *ctx, th_node *node) {
     return -1;
 }
 
+/* Whether building the string-value of node walks its subtree free of the operation budget (element_string): its first
+   build, and its second while the evaluation can still keep the text. A kept string-value is copied, and a build in a
+   stale scope costs an operation per node. */
+static int string_build_is_free(const th_node *node) {
+    const xp_string_scope *scope = string_scope;
+    if (scope->built.capacity == 0) {
+        return 1;
+    }
+    const th_node_map_entry *entry = &scope->built.entries[th_node_map_slot(&scope->built, node)];
+    return entry->node == NULL || (entry->value == XP_STRING_BUILT && !scope->stale);
+}
+
+/* Charge the subtree a comparison's string conversion of item walks to the nested-walk allowance, when the operation
+   budget does not: a build of fewer than XP_STRING_TRACKED_WALK nodes costs an operation per node, and so does every
+   build string_build_is_free rules out. */
 static int charge_comparison_walk(xp_ctx *ctx, xp_item item) {
-    if (item.attr != -1 || item.node->first_child == NULL) {
+    if (item.attr != -1 || item.node->first_child == NULL || !string_build_is_free(item.node)) {
+        return 0;
+    }
+    Py_ssize_t walked = 0;
+    for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
+        TH_WORK_STEP();
+        walked++;
+    }
+    if (walked < XP_STRING_TRACKED_WALK) {
         return 0;
     }
     Py_ssize_t limit = xp_nested_walk_limit(ctx);
-    for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
-        TH_WORK_STEP();
-        if (ctx->root->nested_walked == limit && (limit = xp_nested_walk_widen(ctx, item.node)) < 0) {
+    while (walked > limit - ctx->root->nested_walked) {
+        if ((limit = xp_nested_walk_widen(ctx, item.node)) < 0) {
             return -1;
         }
-        ctx->root->nested_walked++;
     }
+    ctx->root->nested_walked += walked;
     return 0;
 }
 
