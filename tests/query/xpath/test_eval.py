@@ -5635,6 +5635,28 @@ def test_kept_step_answers_stay_within_their_allowance(peak_bytes: PeakBytes) ->
     assert peak_bytes(script, ()) < 80 << 20
 
 
+@pytest.mark.parametrize("copies", [10, 40, 200])
+@pytest.mark.parametrize(
+    ("markup", "operand", "limit"),
+    [
+        # each string(/) is 4 million characters, 16 MB, and the string-value the evaluation keeps adds 16 MB more
+        pytest.param("'<r><t>' + 'x' * 4_000_000 + '</t><p/><p/><p/></r>'", ". = string(/)", 120 << 20, id="string"),
+        pytest.param("'<r>' + \"<q a='1'/>\" * 50_000 + '<p/><p/><p/></r>'", ". = //q/@a", 80 << 20, id="node-set"),
+    ],
+)
+def test_hoisted_values_stay_within_their_allowance(
+    markup: str, operand: str, limit: int, copies: int, peak_bytes: PeakBytes
+) -> None:
+    # every copy of the operand is hoisted and keeps its own value, which the 64 MiB allowance holds until it is full
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\n"
+        f"document = parse_xml({markup})\n"
+        "tracemalloc.start()\nassert document.xpath(sys.argv[1]) == []\n"
+        "print(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (f"//p[{' or '.join([operand] * copies)}]",)) < limit
+
+
 @pytest.mark.parametrize(
     "expression",
     [
