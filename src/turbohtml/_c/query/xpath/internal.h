@@ -266,14 +266,6 @@ typedef struct {
     Py_ssize_t kept_at;     /* how many of the kept members the walk has read */
 } xp_gather;
 
-typedef struct {
-    const struct th_tree *tree;
-    uint64_t version;
-    uint64_t unlinks;
-    th_node_map seen; /* every element a call has passed */
-    Py_ssize_t total; /* characters of the distinct elements */
-} xp_regex_gather;
-
 #define XP_NESTED_WALK_MIN (((Py_ssize_t)10 << 20) / (Py_ssize_t)sizeof(Py_UCS4))
 
 /* Watch the tree before a callback can move nodes. */
@@ -300,7 +292,7 @@ typedef struct {
 typedef struct {
     struct th_tree *tree;
     struct th_node *node;
-    Py_ssize_t attr; /* the context is node itself at -1, else an encoded attribute or namespace node (-2) */
+    Py_ssize_t attr; /* the context is node itself at -1, else an encoded attribute or namespace node (see xp_item) */
     Py_ssize_t pos;
     Py_ssize_t size;
     const char **feature;
@@ -370,7 +362,6 @@ static inline int xp_before_python(xp_ctx *ctx) {
 
 /* The evaluation's regex cache slot, or NULL with MemoryError set. */
 struct xr_cache *xp_regex_cache(xp_ctx *ctx);
-xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx);
 Py_ssize_t xp_gather_spent(xp_ctx *ctx);
 int xp_gather_add(xp_ctx *ctx, Py_ssize_t length);
 void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent);
@@ -395,6 +386,10 @@ static inline int xp_charge(xp_ctx *ctx, size_t count) {
 static inline int xp_charge_nodes(xp_ctx *ctx, size_t nodes) {
     return xp_charge_weighted(ctx, nodes, XP_NODE_EIGHTHS);
 }
+
+/* Charge the characters a string function built, or a regex call read: an operation per XP_BUILT_CHARS_PER_OPERATION
+   of them, counted across the evaluation. 0, or -3 past the operation limit. */
+int xp_charge_built(xp_ctx *ctx, Py_ssize_t chars);
 
 /* Pre-order successor, shared by the evaluator and id(). ns_push is declared in the
    public xpath.h because the marshaling boundary also builds node-sets through it. */

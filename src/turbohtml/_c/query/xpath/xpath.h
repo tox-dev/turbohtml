@@ -56,11 +56,36 @@ typedef struct {
     size_t tested; /* the nodes the axis walks that filled the set tested, which the evaluator charges */
 } xp_nodeset;
 
-static inline int xp_is_attribute(Py_ssize_t attr) {
-    return attr != -1 && attr != -2;
+/* A namespace node is an even attr below -1: -2 - 2 * ordinal for an element's namespace node at ordinal, 0 being the
+   implicit xml one. An attribute is an even attr from 0 up, or an odd snapshot address; -1 is the node itself. */
+static inline int xp_is_namespace(Py_ssize_t attr) {
+    return attr < -1 && !((uintptr_t)attr & 1); /* GCOVR_EXCL_BR_LINE: a snapshot address is negative only on 32 bits */
 }
 
+static inline int xp_is_attribute(Py_ssize_t attr) {
+    return attr != -1 && !xp_is_namespace(attr);
+}
+
+static inline Py_ssize_t xp_namespace_attr(Py_ssize_t ordinal) {
+    return -2 - 2 * ordinal;
+}
+
+static inline Py_ssize_t xp_namespace_ordinal(Py_ssize_t attr) {
+    return (-2 - attr) / 2;
+}
+
+/* xp_item_rank of an element's first attribute, above the ranks of its namespace nodes. */
+#define XP_ATTRIBUTE_RANK (PY_SSIZE_T_MAX / 2)
+
 const th_node_attr *xp_item_attribute(struct th_tree *tree, xp_item item);
+
+/* The namespace nodes of an element: the implicit xml one, then on an XML tree with declarations each namespace in
+   scope, nearest declaration first. xp_namespace_count is -1 out of memory. xp_namespace_parts gives the prefix
+   (empty for the default namespace) and URI of one, as UTF-8: 1 found, 0 when an edit since it was selected took it out
+   of scope, -1 out of memory. */
+Py_ssize_t xp_namespace_count(struct th_tree *tree, struct th_node *element);
+int xp_namespace_parts(struct th_tree *tree, xp_item item, const char **prefix, Py_ssize_t *prefix_len,
+                       const char **uri, Py_ssize_t *uri_len);
 const char *xp_item_attr_name(struct th_tree *tree, xp_item item, Py_ssize_t *len);
 int xp_item_equal(xp_item left, xp_item right);
 Py_ssize_t xp_item_rank(Py_ssize_t attr);

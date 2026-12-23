@@ -1914,10 +1914,13 @@ oom:
 /* Kept out of line so the key() path of xslt_extension compiles as before. */
 TH_NOINLINE static int item_id_suffix(char *buffer, size_t size, Py_ssize_t attr) {
     Py_ssize_t rank = xp_item_rank(attr);
-    if (rank == PY_SSIZE_T_MAX) {
+    if (rank == 1) {
         return snprintf(buffer, size, "n");
     }
-    return snprintf(buffer, size, "a%zd", rank - 1);
+    if (rank < XP_ATTRIBUTE_RANK) {
+        return snprintf(buffer, size, "n%zd", rank - 1);
+    }
+    return snprintf(buffer, size, "a%zd", rank - XP_ATTRIBUTE_RANK);
 }
 
 /* The XPath-engine extension hook: dispatch the XSLT-only functions. Returns 0 when
@@ -3350,24 +3353,61 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
 
 static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, const th_node_attr *attr);
 
+/* Whether element's own name carries prefix, empty for an unprefixed name. */
+static int names_with_prefix(const th_node *element, const Py_UCS4 *prefix, Py_ssize_t prefix_len) {
+    Py_ssize_t colon = 0;
+    while (colon < element->text_len && element->text[colon] != ':') {
+        colon++;
+    }
+    if (colon == element->text_len) {
+        return prefix_len == 0;
+    }
+    return colon == prefix_len && memcmp(element->text, prefix, (size_t)colon * sizeof(Py_UCS4)) == 0;
+}
+
+/* Copies namespace node item onto out_parent as the declaration that binds it: xmlns for the default namespace,
+   xmlns:prefix otherwise. As libxslt does, a prefix the element's own name uses is left alone, since rebinding it would
+   move the element to another namespace. */
+static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
+    const char *prefix;
+    Py_ssize_t prefix_len;
+    const char *uri;
+    Py_ssize_t uri_len;
+    if (xp_namespace_parts(eng->src_tree, item, &prefix, &prefix_len, &uri, &uri_len) < 0) { /* GCOVR_EXCL_BR_LINE */
+        return fail(eng, "out of memory");                                                   /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t wide_len;
+    Py_UCS4 *wide = ucs4_from_utf8(prefix, prefix_len, &wide_len);
+    size_t name_size = (size_t)prefix_len + 7;
+    char *name = PyMem_Malloc(name_size);
+    Py_ssize_t value_len;
+    Py_UCS4 *value = ucs4_from_utf8(uri, uri_len, &value_len);
+    if (wide == NULL || name == NULL || value == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(wide);                                /* GCOVR_EXCL_LINE */
+        PyMem_Free(name);                                /* GCOVR_EXCL_LINE */
+        PyMem_Free(value);                               /* GCOVR_EXCL_LINE */
+        return fail(eng, "out of memory");               /* GCOVR_EXCL_LINE */
+    }
+    int rc = 0;
+    if (!names_with_prefix(out_parent, wide, wide_len)) {
+        Py_ssize_t name_len = prefix_len == 0 ? 5 : prefix_len + 6;
+        (void)snprintf(name, name_size, "xmlns:%.*s", (int)prefix_len, prefix);
+        rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
+        output_ns_cache_invalidate(eng, out_parent, name, name_len);
+    }
+    PyMem_Free(wide);
+    PyMem_Free(name);
+    PyMem_Free(value);
+    if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    return 0;
+}
+
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
-    if (item.attr == -2) {
-        if (out_parent->type != TH_NODE_ELEMENT) {
-            return 0;
-        }
-        Py_ssize_t len;
-        Py_UCS4 *uri = item_string(eng->src_tree, item, &len);
-        if (uri == NULL) {                     /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-        }
-        int rc = th_node_attr_set(eng->out_tree, out_parent, "xmlns:xml", 9, uri, len, 1);
-        PyMem_Free(uri);
-        if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-        }
-        output_ns_cache_invalidate(eng, out_parent, "xmlns:xml", 9);
-        return 0;
+    if (xp_is_namespace(item.attr)) {
+        return out_parent->type == TH_NODE_ELEMENT ? copy_namespace_item(eng, out_parent, item) : 0;
     }
     if (xp_is_attribute(item.attr)) {
         return out_parent->type == TH_NODE_ELEMENT
@@ -4300,7 +4340,7 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
 
 /* xsl:copy: shallow-copy the current node and instantiate the body inside it. */
 static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
-    if (eng->cur_attr == -2) {
+    if (xp_is_namespace(eng->cur_attr)) {
         return copy_of_node(eng, out_parent, (xp_item){eng->cur_node, eng->cur_attr});
     }
     if (xp_is_attribute(eng->cur_attr)) {
@@ -6760,7 +6800,7 @@ static int count_with(engine *eng, th_node *instruction, xslt_number_site *site,
     const Py_UCS4 *level = number_attr(eng, instruction, eng->number_attrs.level, "level", &level_len);
     const int any = level != NULL && ucs4_ascii_eq(level, level_len, "any");
     const int multiple = level != NULL && ucs4_ascii_eq(level, level_len, "multiple");
-    if (eng->cur_attr == -2 || xp_is_attribute(eng->cur_attr)) {
+    if (eng->cur_attr != -1) {
         return number_attribute(eng, site, count, from, any, multiple, values);
     }
     if (count == NULL && eng->current_number_node != eng->cur_node) {
@@ -7217,7 +7257,7 @@ static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t s
     if (charge_operation(eng, "applying templates") < 0) {
         return -1;
     }
-    xslt_rule *rule = item.attr == -2 ? NULL : best_rule(eng, item.node, item.attr, mode, mode_len, group);
+    xslt_rule *rule = xp_is_namespace(item.attr) ? NULL : best_rule(eng, item.node, item.attr, mode, mode_len, group);
     if (rule == NULL && eng->py_error) {
         return -1;
     }
@@ -7250,7 +7290,7 @@ static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t s
 static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_UCS4 *mode, Py_ssize_t mode_len,
                          const xslt_mode *group, th_node *out_parent) {
     /* XSLT 1.0 section 5.8: the built-in template rule for namespace nodes does nothing. */
-    if (attr == -2) {
+    if (xp_is_namespace(attr)) {
         return 0;
     }
     if (xp_is_attribute(attr)) {
@@ -7315,7 +7355,7 @@ static int apply_templates(engine *eng, th_node *instruction, th_node *out_paren
         /* Default: the children of the current node, in document order. */
         memset(&value, 0, sizeof(value));
         value.kind = XP_NODESET;
-        if (eng->cur_attr != -2 && !xp_is_attribute(eng->cur_attr)) {
+        if (eng->cur_attr == -1) {
             for (th_node *child = eng->cur_node->first_child; child != NULL; child = child->next_sibling) {
                 if (ns_push(&value.nodes, child, -1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                     xp_result_free(&value);                 /* GCOVR_EXCL_LINE */

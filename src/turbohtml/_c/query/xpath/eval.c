@@ -345,7 +345,7 @@ static const Py_UCS4 xp_xml_uri[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w'
 typedef struct {
     uint32_t ns;         /* interned namespace id, NS_NONE or NS_UNBOUND */
     uint32_t local;      /* interned local name id, NS_UNSET while unfilled, 0 for a node that is not an element */
-    uint32_t attrs;      /* base of this element's attribute pairs */
+    uint32_t attrs;      /* base of this element's attribute pairs, then its declarations up to NS_UNSET */
     uint32_t attr_count; /* how many attribute pairs follow base */
     uint32_t attr_room;  /* how many pairs the run at base holds, so a refill reuses it */
     uint32_t parent;     /* the parent's seq + 1 at the fill, 0 for none */
@@ -410,6 +410,11 @@ struct xp_ns_index {
     size_t decls_capacity;
     uint32_t default_atom;
     uint32_t xml_id;
+    ns_pair *scope; /* the namespaces in scope at scope_node as of scope_epoch: URI id and declaration atom */
+    size_t scope_count;
+    size_t scope_capacity;
+    struct th_node *scope_node;
+    uint64_t scope_epoch;
 };
 
 static Py_ssize_t xml_utf8(const Py_UCS4 *src, Py_ssize_t len, char *out) {
@@ -715,15 +720,22 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
     if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;      /* GCOVR_EXCL_LINE */
     }
+    size_t run = (size_t)count + 1;
+    for (Py_ssize_t at = 0; at < count; at++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
+        run += (size_t)ns_is_declaration(name, name_len);
+    }
     /* a node refilled after each move would otherwise leave a run of pairs behind every time */
-    if (slot->local == NS_UNSET || (uint32_t)count > slot->attr_room) {
-        if (ns_reserve_pairs(index, index->pair_count + (size_t)count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
-            return -1;                                                        /* GCOVR_EXCL_LINE */
+    if (slot->local == NS_UNSET || run > slot->attr_room) {
+        if (ns_reserve_pairs(index, index->pair_count + run) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+            return -1;                                              /* GCOVR_EXCL_LINE */
         }
         slot->attrs = (uint32_t)index->pair_count;
-        slot->attr_room = (uint32_t)count;
-        index->pair_count += (size_t)count;
+        slot->attr_room = (uint32_t)run;
+        index->pair_count += run;
     }
+    size_t declared = (size_t)slot->attrs + (size_t)count;
     for (Py_ssize_t at = 0; at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
@@ -744,7 +756,11 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
             return -1;         /* GCOVR_EXCL_LINE */
         }
         index->pairs[slot->attrs + (size_t)at] = pair;
+        if (ns_is_declaration(name, name_len)) {
+            index->pairs[declared++] = (ns_pair){ns_latest(index, attrs[at].name_atom), attrs[at].name_atom};
+        }
     }
+    index->pairs[declared] = (ns_pair){NS_NONE, NS_UNSET};
     slot->ns = ns;
     slot->local = local_id;
     slot->attr_count = (uint32_t)count;
@@ -1011,6 +1027,113 @@ int xp_xml_name_parts(struct th_tree *tree, xp_item item, const char **uri, Py_s
     return 1;
 }
 
+static int ns_scope_push(struct xp_ns_index *index, ns_pair entry) {
+    if (index->scope_count == index->scope_capacity) {
+        size_t capacity = index->scope_capacity == 0 ? 8 : index->scope_capacity * 2;
+        ns_pair *grown = PyMem_Realloc(index->scope, capacity * sizeof(ns_pair));
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;       /* GCOVR_EXCL_LINE */
+        }
+        index->scope = grown;
+        index->scope_capacity = capacity;
+    }
+    index->scope[index->scope_count++] = entry;
+    return 0;
+}
+
+/* The climb of ns_scope: every ancestor of a slot checked this epoch was checked too, so each one's declarations are
+   current. */
+static int ns_scope_climb(struct xp_ns_index *index, struct th_node *element) {
+    uint32_t xml_atom = th_attr_lookup(index->tree, "xmlns:xml", 9);
+    for (struct th_node *node = element; node != NULL; node = node->parent) {
+        TH_WORK_STEP();
+        if (node->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        const ns_slot *slot = &index->slots[node->seq];
+        for (const ns_pair *decl = &index->pairs[slot->attrs + slot->attr_count]; decl->local != NS_UNSET; decl++) {
+            if (ns_latest(index, decl->local) != NS_UNSET) {
+                continue;
+            }
+            if (ns_bind(index, decl->local, decl->ns) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                   /* GCOVR_EXCL_LINE */
+            }
+            if (decl->ns == NS_NONE || decl->local == xml_atom) {
+                continue;
+            }
+            if (ns_scope_push(index, *decl) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                         /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
+    return 0;
+}
+
+/* Lists in index->scope the namespaces in scope at element, nearest declaration first, each URI id with its declaration
+   atom. A declaration shadows the farther ones of its prefix; one binding "" (xmlns="" undeclares the default) and one
+   of the xml prefix give no namespace node. The list is kept for the last element asked until the epoch moves. -1 out
+   of memory. */
+static int ns_scope(struct xp_ns_index *index, struct th_node *element) {
+    if (index->scope_node == element && index->scope_epoch == index->epoch) {
+        return 0;
+    }
+    if (ns_element_slot(index, element) == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                 /* GCOVR_EXCL_LINE */
+    }
+    index->scope_count = 0;
+    index->scope_node = NULL;
+    int status = ns_scope_climb(index, element);
+    ns_undo_to(index, 0);
+    if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;    /* GCOVR_EXCL_LINE */
+    }
+    index->scope_node = element;
+    index->scope_epoch = index->epoch;
+    return 0;
+}
+
+Py_ssize_t xp_namespace_count(struct th_tree *tree, struct th_node *element) {
+    if (!th_tree_has_xml_ns(tree)) {
+        return 1;
+    }
+    struct xp_ns_index *index = xp_ns_index_for(tree, 0);
+    if (index == NULL || ns_scope(index, element) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                       /* GCOVR_EXCL_LINE */
+    }
+    return 1 + (Py_ssize_t)index->scope_count;
+}
+
+int xp_namespace_parts(struct th_tree *tree, xp_item item, const char **prefix, Py_ssize_t *prefix_len,
+                       const char **uri, Py_ssize_t *uri_len) {
+    Py_ssize_t ordinal = xp_namespace_ordinal(item.attr);
+    if (ordinal == 0) {
+        *prefix = XP_XML_NS_PREFIX;
+        *prefix_len = sizeof(XP_XML_NS_PREFIX) - 1;
+        *uri = XP_XML_NS_URI;
+        *uri_len = sizeof(XP_XML_NS_URI) - 1;
+        return 1;
+    }
+    Py_ssize_t count = xp_namespace_count(tree, item.node);
+    if (count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    if (ordinal >= count) {
+        *prefix = "";
+        *prefix_len = 0;
+        *uri = "";
+        *uri_len = 0;
+        return 0;
+    }
+    const ns_pair *entry = &tree->ns_index->scope[ordinal - 1];
+    const char *name = th_attr_name(tree, entry->local, prefix_len);
+    /* xmlns names the default namespace, xmlns:p the prefix p */
+    *prefix = *prefix_len == 5 ? "" : name + 6;
+    *prefix_len = *prefix_len == 5 ? 0 : *prefix_len - 6;
+    *uri = tree->ns_index->strings[entry->ns - 1].bytes;
+    *uri_len = tree->ns_index->strings[entry->ns - 1].len;
+    return 1;
+}
+
 void xp_ns_index_free(struct xp_ns_index *index) {
     if (index == NULL) {
         return;
@@ -1027,6 +1150,7 @@ void xp_ns_index_free(struct xp_ns_index *index) {
     PyMem_Free(index->marks);
     PyMem_Free(index->scratch);
     PyMem_Free(index->decls);
+    PyMem_Free(index->scope);
     PyMem_Free(index);
 }
 
@@ -1181,6 +1305,43 @@ static int apply_descendant_step(xp_nodeset *out, struct th_node *root, const xn
     return 0;
 }
 
+/* The namespace nodes of element (xp_namespace_count) the node test passes: a name test passes the one whose prefix it
+   names, compared as UTF-8. */
+static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, struct th_tree *tree, struct th_node *element,
+                                            const xn *step) {
+    Py_ssize_t count = xp_namespace_count(tree, element);
+    if (count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    char *wanted = NULL;
+    Py_ssize_t wanted_len = 0;
+    if (step->test == NT_NAME) {
+        wanted = PyMem_Malloc((size_t)step->str_len * 4 + 1);
+        if (wanted == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        wanted_len = xml_utf8(step->str, step->str_len, wanted);
+    }
+    for (Py_ssize_t ordinal = 0; ordinal < count; ordinal++) {
+        const char *prefix;
+        Py_ssize_t prefix_len;
+        const char *uri;
+        Py_ssize_t uri_len;
+        /* the count just listed the scope, so every ordinal below it is found */
+        (void)xp_namespace_parts(tree, (xp_item){element, xp_namespace_attr(ordinal)}, &prefix, &prefix_len, &uri,
+                                 &uri_len);
+        if (wanted != NULL && (prefix_len != wanted_len || memcmp(prefix, wanted, (size_t)prefix_len) != 0)) {
+            continue;
+        }
+        if (ns_append(out, element, xp_namespace_attr(ordinal)) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(wanted);                                        /* GCOVR_EXCL_LINE */
+            return -1;                                                 /* GCOVR_EXCL_LINE */
+        }
+    }
+    PyMem_Free(wanted);
+    return 0;
+}
+
 static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum xp_axis axis, const xn *step,
                                      const step_match *match, xp_ctx *context) {
     switch (axis) {
@@ -1301,18 +1462,13 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
         }
         return 0;
     }
-    case AX_NAMESPACE: {
-        /* Every element carries the implicit `xml` namespace node, the only namespace
-           node an HTML tree exposes; it is the item with attr == -2. The node test
-           matches it for *, node(), and the xml prefix, but not text()/comment()/pi(). */
-        int matches = step->test == NT_STAR || step->test == NT_NODE ||
-                      (step->test == NT_NAME && step->str_len == 3 && step->str[0] == 'x' && step->str[1] == 'm' &&
-                       step->str[2] == 'l');
-        if (ctx->type == TH_NODE_ELEMENT && matches) {
-            return ns_append(out, ctx, -2);
+    case AX_NAMESPACE:
+        /* The node test matches a namespace node for *, node(), and a name equal to its prefix, but not
+           text()/comment()/pi() or prefix:*, since a namespace node has no namespace URI. */
+        if (ctx->type != TH_NODE_ELEMENT || (step->test != NT_STAR && step->test != NT_NODE && step->test != NT_NAME)) {
+            return 0;
         }
-        return 0;
-    }
+        return apply_namespace_step(out, context->tree, ctx, step);
     default: { /* AX_PRECEDING_SIBLING */
         Py_ssize_t from = out->len;
         for (struct th_node *node = ctx->prev_sibling; node != NULL; node = node->prev_sibling) {
@@ -2041,13 +2197,27 @@ typedef struct {
     size_t count;
 } xp_keyed_values;
 
+/* One copy of a string value that keyed values hold. */
+typedef struct {
+    uint32_t hash;
+    Py_ssize_t len;
+    Py_UCS4 text[];
+} xp_shared_string;
+
+typedef struct {
+    xp_shared_string **entries;
+    size_t capacity;
+    size_t count;
+} xp_shared_strings;
+
 /* What an evaluation keeps while no Python code runs (memo_allowed), allocated on first use. */
 typedef struct {
     xp_hoisted_value *hoisted; /* by expression index, hoisted_count of them */
     int32_t hoisted_count;
     xp_step_tables tables;
     xp_keyed_values values;
-    size_t table_bytes; /* what tables, the hoisted values and the keyed values hold, up to XP_MEMO_BYTE_LIMIT */
+    xp_shared_strings strings; /* the text of every non-empty string among values, each held once */
+    size_t table_bytes;        /* what tables, the hoisted values and the keyed values hold, up to XP_MEMO_BYTE_LIMIT */
 } xp_kept;
 
 /* The roots of the trees rank_trees numbered, and root_order's numbering of separate trees. Kept out of xp_caches,
@@ -2060,7 +2230,6 @@ typedef struct {
 
 struct xp_caches {
     xr_cache regex;
-    xp_regex_gather regex_gather;
     xp_number_verdict *numbers;
     const struct th_tree *numbers_tree;
     uint64_t numbers_version;
@@ -2151,22 +2320,6 @@ xr_cache *xp_regex_cache(xp_ctx *ctx) {
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     return &caches->regex;
-}
-
-xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx) {
-    xp_caches *caches = caches_get(ctx->caches);
-    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-        return NULL;      /* GCOVR_EXCL_LINE */
-    }
-    xp_regex_gather *state = &caches->regex_gather;
-    uint64_t version = th_tree_id_version(ctx->tree);
-    uint64_t unlinks = th_tree_unlinks();
-    if (state->tree != ctx->tree || state->version != version || state->unlinks != unlinks) {
-        PyMem_Free(state->seen.entries);
-        *state = (xp_regex_gather){.tree = ctx->tree, .version = version, .unlinks = unlinks};
-    }
-    return state;
 }
 
 static Py_ssize_t growth_spent(xp_caches *const *caches) {
@@ -2529,17 +2682,17 @@ TH_NOINLINE int xp_node_order(xp_caches **caches, struct th_node *left, struct t
     return node_before(caches, left, right, budget);
 }
 
-/* Order items sharing a node: the node itself first, then its attributes, then its
-   namespace node, mirroring document order within an element. */
+/* Order items sharing a node: the node itself first, then its namespace nodes, then its attributes, as XPath 1.0
+   section 5 orders them within an element. */
 Py_ssize_t xp_item_rank(Py_ssize_t attr) {
     if (attr == -1) {
         return 0; /* the node */
     }
-    if (attr == -2) {
-        return PY_SSIZE_T_MAX; /* the namespace node, after the attributes */
+    if (xp_is_namespace(attr)) {
+        return 1 + xp_namespace_ordinal(attr);
     }
     xp_attribute *snapshot = item_snapshot((xp_item){NULL, attr});
-    return (snapshot == NULL ? attr >> 1 : snapshot->ordinal) + 1;
+    return XP_ATTRIBUTE_RANK + (snapshot == NULL ? attr >> 1 : snapshot->ordinal);
 }
 
 static int same_node_order(const xp_item *left, const xp_item *right) {
@@ -3132,9 +3285,10 @@ typedef struct {
    string-value was built to XP_STRING_BUILT, or to its xp_kept_string. */
 typedef struct {
     size_t *operations;
-    size_t entered; /* *operations as the evaluation began; a pattern walk keeps it from match to match */
-    size_t chars;   /* copied characters short of a whole operation */
-    int stale;      /* an extension function ran, which can edit the tree, so kept text no longer stands */
+    size_t entered;     /* *operations as the evaluation began; a pattern walk keeps it from match to match */
+    size_t chars;       /* copied characters short of a whole operation */
+    size_t built_chars; /* characters functions built or regex calls read, short of a whole operation */
+    int stale;          /* an extension function ran, which can edit the tree, so kept text no longer stands */
     Py_ssize_t kept;
     th_node_map built;
     const th_node *free_node; /* the element whose build was the last read and walked free of the budget, or NULL */
@@ -3189,6 +3343,17 @@ static void charge_string(xp_string_scope *scope, size_t walked, Py_ssize_t len)
     size_t cost = walked * XP_NODE_EIGHTHS + scope->chars / XP_STRING_CHARS_PER_OPERATION * XP_OPERATION_EIGHTHS;
     scope->chars %= XP_STRING_CHARS_PER_OPERATION;
     charge_scope(scope, cost);
+}
+
+/* Characters a function builds, or a regex call reads, for one operation. Concatenating, translating, case mapping and
+   regex scanning measured 1 to 4 ns a character, so eight of them land in the 8 to 44 ns of the other operations. */
+#define XP_BUILT_CHARS_PER_OPERATION 8
+
+int xp_charge_built(xp_ctx *ctx, Py_ssize_t chars) {
+    string_scope->built_chars += (size_t)chars;
+    size_t operations = string_scope->built_chars / XP_BUILT_CHARS_PER_OPERATION;
+    string_scope->built_chars %= XP_BUILT_CHARS_PER_OPERATION;
+    return xp_charge(ctx, operations);
 }
 
 /* The order walks and rankings of a sort, which run inside an evaluation. They cost an eighth per node a walk passes
@@ -3252,8 +3417,15 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
 }
 
 Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
-    if (item.attr == -2) {
-        return ucs4_from_ascii(XP_XML_NS_URI, sizeof(XP_XML_NS_URI) - 1, len);
+    if (xp_is_namespace(item.attr)) {
+        const char *prefix;
+        Py_ssize_t prefix_len;
+        const char *uri = "";
+        Py_ssize_t uri_len = 0;
+        if (xp_namespace_parts(tree, item, &prefix, &prefix_len, &uri, &uri_len) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return NULL;                                                                /* GCOVR_EXCL_LINE */
+        }
+        return ucs4_from_utf8(uri, uri_len, len);
     }
     xp_string_scope *scope = string_scope;
     if (xp_is_attribute(item.attr)) {
@@ -3532,6 +3704,11 @@ static int memo_allowed(const xp_program *prog, const xp_ctx *ctx) {
     /* GCOVR_EXCL_BR_STOP */
 }
 
+/* Whether a keyed value points into the table's shared strings rather than owning its text. */
+static int keyed_shares(const xp_result *value) {
+    return value->kind == XP_STRING && value->string_len > 0;
+}
+
 static void kept_free(xp_caches *caches) {
     xp_kept *kept = caches->kept;
     if (kept == NULL) {
@@ -3544,11 +3721,16 @@ static void kept_free(xp_caches *caches) {
     }
     PyMem_Free(kept->hoisted);
     for (size_t index = 0; index < kept->values.capacity; index++) {
-        if (kept->values.entries[index].node != NULL) {
+        const xp_keyed_value *entry = &kept->values.entries[index];
+        if (entry->node != NULL && !keyed_shares(&entry->value)) {
             xp_result_free(&kept->values.entries[index].value);
         }
     }
     PyMem_Free(kept->values.entries);
+    for (size_t index = 0; index < kept->strings.capacity; index++) {
+        PyMem_Free(kept->strings.entries[index]);
+    }
+    PyMem_Free(kept->strings.entries);
     PyMem_Free(kept->tables.entries);
     PyMem_Free(kept->tables.items.items);
     PyMem_Free(kept);
@@ -3703,16 +3885,93 @@ static size_t keyed_slot(const xp_keyed_values *values, const xp_keyed_value *ke
     return slot;
 }
 
-/* Keep a copy of value under key, unless the allowance has no room for it and the slots it may need. Returns 0, or -1
-   with MemoryError set. */
+/* The slot holding the shared copy of text, or the empty slot where it goes. */
+static size_t shared_slot(const xp_shared_strings *strings, uint32_t hash, const Py_UCS4 *text, Py_ssize_t len) {
+    size_t slot = hash & (strings->capacity - 1);
+    /* GCOVR_EXCL_BR_START: two texts that differ only past an equal keyed hash cannot be built on purpose */
+    for (const xp_shared_string *entry = strings->entries[slot];
+         entry != NULL &&
+         (entry->hash != hash || entry->len != len || memcmp(entry->text, text, (size_t)len * sizeof(Py_UCS4)) != 0);
+         entry = strings->entries[slot]) {
+        /* GCOVR_EXCL_BR_STOP */
+        slot = (slot + 1) & (strings->capacity - 1);
+    }
+    return slot;
+}
+
+/* Point value at the table's copy of its text, adding one when the table holds none and the allowance has room for
+   it and the slots it may need. Keyed expressions often take one value in many contexts, as string(..) does under
+   every child of one element, and one copy per context filled the allowance with repeats. The text is the
+   document's, so it hashes under th_name_hash, as the set:distinct table does. 1 when value now shares, 0 when the
+   allowance has no room, -1 with MemoryError set. */
+static int share_string(xp_kept *kept, xp_result *value) {
+    xp_shared_strings *strings = &kept->strings;
+    uint32_t hash = th_name_hash(value->string, value->string_len * (Py_ssize_t)sizeof(Py_UCS4));
+    xp_shared_string *shared =
+        strings->capacity == 0 ? NULL : strings->entries[shared_slot(strings, hash, value->string, value->string_len)];
+    if (shared == NULL) {
+        size_t slots = strings->capacity;
+        while ((strings->count + 1) * 2 > slots) {
+            slots = slots == 0 ? 16 : slots * 2;
+        }
+        size_t bytes = sizeof(xp_shared_string) + (size_t)value->string_len * sizeof(Py_UCS4);
+        if (!table_reserve(kept, (slots - strings->capacity) * sizeof(xp_shared_string *) + bytes)) {
+            return 0;
+        }
+        shared = PyMem_Malloc(bytes);
+        xp_shared_string **wider =
+            slots == strings->capacity ? strings->entries : PyMem_Calloc(slots, sizeof(xp_shared_string *));
+        if (shared == NULL || wider == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(shared);                /* GCOVR_EXCL_LINE */
+            if (wider != strings->entries) {   /* GCOVR_EXCL_LINE */
+                PyMem_Free(wider);             /* GCOVR_EXCL_LINE */
+            } /* GCOVR_EXCL_LINE */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        if (wider != strings->entries) {
+            xp_shared_strings grown = {wider, slots, strings->count};
+            for (size_t index = 0; index < strings->capacity; index++) {
+                const xp_shared_string *entry = strings->entries[index];
+                if (entry != NULL) {
+                    wider[shared_slot(&grown, entry->hash, entry->text, entry->len)] = strings->entries[index];
+                }
+            }
+            PyMem_Free(strings->entries);
+            *strings = grown;
+        }
+        shared->hash = hash;
+        shared->len = value->string_len;
+        memcpy(shared->text, value->string, (size_t)value->string_len * sizeof(Py_UCS4));
+        strings->entries[shared_slot(strings, hash, shared->text, shared->len)] = shared;
+        strings->count++;
+    }
+    value->string = shared->text;
+    return 1;
+}
+
+/* Keep value under key, its text shared with the other keyed values (share_string), unless the allowance has no room
+   for it and the slots it may need. Returns 0, or -1 with MemoryError set. */
 static int keyed_keep(xp_kept *kept, xp_keyed_value key, const xp_result *value) {
     xp_keyed_values *values = &kept->values;
     size_t slots = values->capacity;
     while ((values->count + 1) * 2 > slots) {
         slots = slots == 0 ? 64 : slots * 2;
     }
-    if (!table_reserve(kept, (slots - values->capacity) * sizeof(xp_keyed_value) + result_bytes(value))) {
+    size_t slot_bytes = (slots - values->capacity) * sizeof(xp_keyed_value);
+    if (!table_reserve(kept, slot_bytes + (keyed_shares(value) ? 0 : result_bytes(value)))) {
         return 0;
+    }
+    if (keyed_shares(value)) {
+        key.value = *value;
+        int shared = share_string(kept, &key.value);
+        if (shared <= 0) {
+            kept->table_bytes -= slot_bytes;
+            return shared;
+        }
+    } else if (result_clone(value, &key.value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();                             /* GCOVR_EXCL_LINE */
+        return -1;                                    /* GCOVR_EXCL_LINE */
     }
     if (slots != values->capacity) {
         xp_keyed_values wider = {PyMem_Calloc(slots, sizeof(xp_keyed_value)), slots, values->count};
@@ -3727,10 +3986,6 @@ static int keyed_keep(xp_kept *kept, xp_keyed_value key, const xp_result *value)
         }
         PyMem_Free(values->entries);
         *values = wider;
-    }
-    if (result_clone(value, &key.value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyErr_NoMemory();                      /* GCOVR_EXCL_LINE */
-        return -1;                             /* GCOVR_EXCL_LINE */
     }
     values->entries[keyed_slot(values, &key)] = key;
     values->count++;
@@ -8084,7 +8339,6 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
    callers, which cost 6.4% on the transform-key benchmark. */
 static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
-    PyMem_Free(caches->regex_gather.seen.entries);
     PyMem_Free(caches->numbers);
     PyMem_Free(caches->positions.entries);
     PyMem_Free(caches->roots.entries);
@@ -8116,9 +8370,6 @@ void xp_shared_caches_free(xp_caches *caches) {
 static void xp_caches_clear_transient(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
     caches->regex = (xr_cache){0};
-    /* The gathered elements and their running total belong to the evaluation just finished. */
-    PyMem_Free(caches->regex_gather.seen.entries);
-    caches->regex_gather = (xp_regex_gather){0};
     PyMem_Free(caches->positions.entries);
     caches->positions = (addr_map){0};
     /* The next evaluation may run on another tree, and this one may be freed before it. */
