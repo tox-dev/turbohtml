@@ -2126,7 +2126,9 @@ static int key_union(engine *eng, xslt_key *key, const xp_nodeset *members, xp_n
             }
         }
     }
-    qsort(ordered.slots, (size_t)ordered.len, sizeof(nodeslot), nodeslot_order_cmp);
+    if (ordered.len > 1) { /* an empty vector holds no buffer, and qsort takes no NULL even for no elements */
+        qsort(ordered.slots, (size_t)ordered.len, sizeof(nodeslot), nodeslot_order_cmp);
+    }
     for (Py_ssize_t slot = 0; slot < ordered.len; slot++) {
         const nodeslot *entry = &ordered.slots[slot];
         if (ns_append(out, entry->node, key_attr(key, entry)) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -5538,7 +5540,9 @@ static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
             }
         }
     }
-    qsort(decls->events, decls->event_count, sizeof(*decls->events), decl_event_cmp);
+    if (decls->event_count > 1) { /* a tree without declarations allocates no events, and qsort takes no NULL */
+        qsort(decls->events, decls->event_count, sizeof(*decls->events), decl_event_cmp);
+    }
     decls->indexed = 1;
     status = 0;
 done:

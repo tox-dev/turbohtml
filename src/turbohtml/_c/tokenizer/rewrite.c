@@ -2680,7 +2680,9 @@ static TH_NOINLINE void rw_drop_body(rw_ctx *ctx, Py_ssize_t written) {
         ctx->error = 1;                                                     /* GCOVR_EXCL_LINE */
         return;                                                             /* GCOVR_EXCL_LINE */
     }
-    memmove(out->data + ctx->body_at, out->data + written, (size_t)(out->len - written) * sizeof(Py_UCS4));
+    if (written < out->len) { /* an output never written to has no buffer, and memmove takes no NULL */
+        memmove(out->data + ctx->body_at, out->data + written, (size_t)(out->len - written) * sizeof(Py_UCS4));
+    }
     out->len -= written - ctx->body_at;
     out->tail = 0;
     out->room = out->cap;
