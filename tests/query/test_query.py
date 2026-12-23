@@ -947,12 +947,102 @@ def test_find_scoped_from_nested_roots_matches_each_root(order: str, selector: s
             id="walk",
         ),
         pytest.param("<p>" * 5500, f":scope > :has(~x{',~x' * 5500})", "memo allowance", id="memo"),
+        pytest.param(
+            f"<main>{'<p>' * 8000}</main><main></main>",
+            ":is(:scope) :has(~:is(:scope~p~p).x~:is(:scope~p~p))",
+            "walk allowance",
+            id="walk-each-root",
+        ),
+        pytest.param("<p>" * 5500, f":is(:scope) > :has(~x{',~x' * 5500})", "memo allowance", id="memo-each-root"),
     ],
 )
 def test_find_scoped_from_nested_roots_keeps_allowances(markup: str, selector: str, message: str) -> None:
     roots = parse(markup).select("body, body > *")
     with pytest.raises(ValueError, match=message):
         Query(roots).find(selector)
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        ":scope > .x",
+        ":scope .y",
+        ":scope > .x ~ .y",
+        ":scope > * + *",
+        ":scope > p:first-child",
+        ":scope :has(~ .y)",
+        ":scope > :nth-child(1 of .y) ~ *",
+        ":scope div > p ~ b",
+        "div :scope > p",
+        ".x :scope .y",
+        ":scope:not(.x) > *",
+        ":scope > *:has(> .y)",
+        ":scope > div, :scope ~ p",
+        ":scope .x, .y",
+        ":is(:scope > *) ~ .y",
+        ":not(:scope) > .x",
+        ":is(div, :scope) > .x",
+        ":scope ~ *",
+        ":scope + * .x",
+        ":scope",
+        "div > :scope",
+        ":scope :scope > *",
+        ":has(:scope)",
+        ".x ~ .y",
+    ],
+)
+def test_find_scoped_from_nested_roots_equals_select_of_each_root(selector: str) -> None:
+    cases = [_nested_roots(seed) for seed in range(60)]
+    # the native entry keeps a root listed twice, which Query drops
+    assert [_html.select_many(cast("list[Element]", roots), selector) for roots, _ in cases] == [
+        _select_each(roots, order, selector) for roots, order in cases
+    ]
+
+
+def _nested_roots(seed: int) -> tuple[list[Document | Element], list[Element]]:
+    rng = Random(seed)  # ruff:ignore[suspicious-non-cryptographic-random-usage]  # deterministic test data
+    markup = _random_markup(rng, 0)
+    document = turbohtml.parse_xml(f"<r>{markup}</r>") if seed % 3 == 0 else parse(markup)
+    elements = document.select("*")
+    roots: list[Document | Element] = rng.sample(elements, min(len(elements), rng.randint(1, 8)))
+    extra: list[Document | Element] = [document, roots[0]]
+    return roots + extra[: seed % 3], elements
+
+
+def _random_markup(rng: Random, depth: int) -> str:
+    return "".join(_random_element(rng, depth) for _ in range(rng.randint(0, 3 if depth < 5 else 0)))
+
+
+def _random_element(rng: Random, depth: int) -> str:
+    tag = rng.choice(("div", "p", "b", "section", "li"))
+    return f'<{tag} class="{rng.choice(("x", "y", ""))}">{_random_markup(rng, depth + 1)}</{tag}>text'
+
+
+def _select_each(roots: list[Document | Element], order: list[Element], selector: str) -> list[Element]:
+    matched = {node for root in roots for node in root.select(selector)}
+    return [node for node in order if node in matched]
+
+
+@pytest.mark.parametrize("selector", [":scope > a", ":scope > a > a ~ a", "b :scope > a"])
+def test_find_scoped_from_nested_roots_walks_once(selector: str, work_steps: WorkSteps) -> None:
+    def build(depth: int) -> Callable[[], Query]:
+        return partial(Query(turbohtml.parse_xml(f"<b>{'<a>' * depth}{'</a>' * depth}</b>"))("a").find, selector)
+
+    work_steps.assert_linear(build, (500, 2000))
+
+
+@pytest.mark.parametrize("selector", [":scope *", ":scope a"])
+def test_find_scoped_descendants_from_nested_roots_cost_one_select(selector: str, work_steps: WorkSteps) -> None:
+    # a select() on a deep tree pays a fixed setup that hides the per-root walks from a growth check, so compare to one
+    document = turbohtml.parse_xml(f"<b>{'<a>' * 2000}{'</a>' * 2000}</b>")
+    outer = document.select("b")[0]
+    work_steps.assert_within(partial(Query(document)("a").find, selector), partial(outer.select, selector), factor=2)
+
+
+def test_find_scoped_from_nested_roots_charges_each_root_walk() -> None:
+    roots = turbohtml.parse_xml(f"{'<a>' * 5000}{'</a>' * 5000}").select("a")
+    with pytest.raises(ValueError, match="selector query exceeds walk allowance"):
+        Query(roots).find(":is(:scope) a")
 
 
 @pytest.mark.parametrize(
@@ -1081,7 +1171,8 @@ def test_find_many_roots_shares_sibling_walks(work_steps: WorkSteps) -> None:
 @pytest.mark.parametrize(
     ("markup", "selector"),
     [
-        # 1,000 sibling walks from each of 1,700 siblings keep more answers than the memo the roots share holds
+        # 1,000 sibling walks from each of 1,700 siblings keep more answers than one root's memo holds, which a memo
+        # shared without a limit would hide
         pytest.param(
             f"<main>{'<b></b>' * 1700}</main><main></main>",
             ",".join(f".t{index} ~ b" for index in range(1000)),
@@ -1094,6 +1185,35 @@ def test_find_many_roots_limits_sibling_memo(markup: str, selector: str) -> None
     roots = parse(markup).find_all("main")
     with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
         Query(roots).find(selector)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param(f"<main>{'<b></b>' * 1000}</main>" * 2, id="no-match"),
+        pytest.param(f"<main>{'<b></b>' * 1000}<i class=t7></i><b></b></main>" * 2, id="match"),
+    ],
+)
+def test_find_many_roots_falls_back_to_a_memo_per_root(markup: str) -> None:
+    # each root's 1,000 sibling walks from 1,000 siblings fit its own memo, but not the two roots' together
+    selector = ",".join(f".t{index} ~ b" for index in range(1000))
+    roots = parse(markup).find_all("main")
+    assert list(Query(roots).find(selector)) == [node for root in roots for node in root.select(selector)]
+
+
+def test_find_many_roots_stops_at_the_first_root_over_its_memo(work_steps: WorkSteps) -> None:
+    selector = ",".join(f".t{index} ~ b" for index in range(1000))
+    full = f"<main>{'<b></b>' * 1700}</main>"
+    work_steps.assert_within(
+        partial(_find_over_memo, Query(parse(full * 4))("main"), selector),
+        partial(_find_over_memo, Query(parse(f"{full}<main></main>"))("main"), selector),
+        factor=1.5,
+    )
+
+
+def _find_over_memo(roots: Query, selector: str) -> None:
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        roots.find(selector)
 
 
 def test_find_scoped_positions_across_roots() -> None:
