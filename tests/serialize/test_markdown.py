@@ -2046,9 +2046,6 @@ _AFTER_TEXT: Final[str] = "<p>x <u>a</u>{}</p>"
         pytest.param(_AFTER_TEXT.format("a&gt;"), "</", "", "x \\</a>", id="closing-tag"),
         pytest.param(_AFTER_TEXT.format("x--&gt;"), "<!--", "", "x \\<!--x-->", id="comment"),
         pytest.param(_AFTER_TEXT.format("-x--&gt;"), "<!-", "", "x \\<!--x-->", id="comment-opener"),
-        pytest.param(
-            _AFTER_TEXT.format(" b --&gt;"), "<!-- a --->", "", "x \\<!-- a ---> b -->", id="comment-end-after-a-dash"
-        ),
         pytest.param(_AFTER_TEXT.format("x?&gt;"), "<?", "", "x \\<?x?>", id="instruction"),
         pytest.param(_AFTER_TEXT.format(" y&gt;"), "<!X", "", "x \\<!X y>", id="declaration"),
         pytest.param(_AFTER_TEXT.format("x]]&gt;"), "<![CDATA[", "", "x \\<![CDATA[x\\]\\]>", id="cdata"),
@@ -2120,6 +2117,18 @@ def _live_markup(markdown: str) -> list[str]:
     children = [child for token in tokens for child in token.children or []]
     raw = [token.content for token in [*tokens, *children] if token.type in {"html_block", "html_inline"}]
     return raw + [str(child.attrs["href"]) for child in children if child.markup == "autolink" and child.nesting == 1]
+
+
+@pytest.mark.parametrize(
+    "result", [pytest.param("<!-- a --->", id="one-dash"), pytest.param("<!-- a ---->", id="two-dashes")]
+)
+def test_converter_comment_ending_after_a_dash_is_escaped(result: str) -> None:
+    markdown = parse(_AFTER_TEXT.format(" b --&gt;")).to_markdown(
+        Markdown(converters={"u": lambda _element, _text: result})
+    )
+    assert markdown == f"x \\{result} b -->"
+    # markdown-it-py 4.4 reads the result alone as a comment, older releases read on to the text's `-->`
+    assert _live_markup(markdown) == []
 
 
 @pytest.mark.parametrize(

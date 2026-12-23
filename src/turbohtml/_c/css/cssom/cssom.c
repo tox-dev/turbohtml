@@ -2328,7 +2328,8 @@ static CSS_CASCADE_INLINE int css_cascade_with(th_node *element, const css_sheet
                    NULL,
                    &cache->legend_memo,
                    &cache->position_memo,
-                   &cache->value_memo};
+                   &cache->value_memo,
+                   NULL};
     cache->deep_memo.failed |= th_tree_seq_wrapped(tree);
     int first = cache->ranked[0];
     int second = cache->ranked[1];

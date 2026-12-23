@@ -3978,7 +3978,7 @@ static Py_ssize_t md_html_skip_space(const Py_UCS4 *data, Py_ssize_t at, Py_ssiz
 
 static Py_ssize_t md_html_skip_name(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, const char *extra) {
     while (at < end && (is_ascii_alpha(data[at]) || is_ascii_digit(data[at]) ||
-                        (data[at] < 0x80 && memchr(extra, (int)data[at], strlen(extra)) != NULL))) {
+                        (data[at] - 1 < 0x7F && strchr(extra, (int)data[at]) != NULL))) {
         TH_WORK_STEP();
         at++;
     }
@@ -4154,10 +4154,11 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, const
         while (end > start && is_space(data[end - 1])) {
             end--;
         }
-        /* a blank line holds the prefix with its trailing spaces trimmed; the last line takes the text written next */
+        /* a blank line holds the prefix with its trailing spaces trimmed; the last line takes the text written next.
+           An empty prefix may never have been allocated, and memcmp takes no NULL even for zero bytes. */
         Py_ssize_t shared = end - start < ctx->prefix.len ? end - start : ctx->prefix.len;
         Py_ssize_t head = start;
-        if (memcmp(&data[start], ctx->prefix.data, (size_t)shared * sizeof(Py_UCS4)) == 0) {
+        if (shared > 0 && memcmp(&data[start], ctx->prefix.data, (size_t)shared * sizeof(Py_UCS4)) == 0) {
             head += shared;
         }
         if (kind >= 6 && head >= end && stop < ctx->out.len) {
@@ -4247,9 +4248,10 @@ static int md_lt_body(md_lt_scan *scan, int kind, Py_ssize_t at, Py_ssize_t *aft
     return MD_LT_DONE;
 }
 
-/* Whitespace past ASCII, which markdown-it reads as a tag's whitespace and CommonMark does not. */
+/* Whitespace past ASCII, which markdown-it reads as a tag's whitespace and CommonMark does not. The range test comes
+   last: md_lt_space passes ASCII too, so the ASCII arm Python 3.11's Py_UNICODE_ISSPACE macro holds is taken. */
 static int md_lt_wide_space(Py_UCS4 ch) {
-    return ch >= 0x80 && (Py_UNICODE_ISSPACE(ch) || ch == 0xFEFF);
+    return (Py_UNICODE_ISSPACE(ch) || ch == 0xFEFF) && ch >= 0x80;
 }
 
 /* Past the whitespace at data[at]: -1 when a blank line in it ends the paragraph, -2 at a md_lt_wide_space. */
@@ -4273,7 +4275,7 @@ static Py_ssize_t md_lt_space(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len
 
 static Py_ssize_t md_lt_name(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, const char *extra) {
     while (at < len && (is_ascii_alpha(data[at]) || is_ascii_digit(data[at]) ||
-                        (data[at] < 0x80 && memchr(extra, (int)data[at], strlen(extra)) != NULL))) {
+                        (data[at] - 1 < 0x7F && strchr(extra, (int)data[at]) != NULL))) {
         TH_WORK_STEP();
         at++;
     }

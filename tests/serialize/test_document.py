@@ -3744,3 +3744,52 @@ def test_html_of_xml_tree_reparses_to_the_same_leading_newline(markup: str, rend
     source = parse_xml(f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{markup}</body></html>')
     reparsed = parse(render(source))
     assert reparsed.select("body")[0].children[0].text == source.select("body")[0].children[0].text
+
+
+_PRESIZE_BULK: Final[str] = "<p>yy</p>" * 50_000
+
+
+@pytest.mark.parametrize(
+    ("source", "edit"),
+    [
+        pytest.param(f"<div id=first><p></p></div>{_PRESIZE_BULK}", lambda _: None, id="pristine"),
+        pytest.param(
+            f"<div id=first><p></p></div>{_PRESIZE_BULK}",
+            lambda document: document.select("#first p")[0].append(Element("b")),
+            id="append",
+        ),
+        pytest.param(
+            f"<div id=first><p></p></div>{_PRESIZE_BULK}",
+            lambda document: document.select("#first p")[0].insert(0, Element("b")),
+            id="insert-at-front",
+        ),
+        pytest.param(
+            f"<div id=first><p></p></div><section>{_PRESIZE_BULK}</section>",
+            lambda document: document.select("#first")[0].append(document.select("section")[0].children[-1]),
+            id="move",
+        ),
+        pytest.param(
+            f"<div id=first><p></p></div>{_PRESIZE_BULK}",
+            lambda document: document.select("#first")[0].append(parse("<i>x</i>").select("i")[0]),
+            id="adopt",
+        ),
+        pytest.param(
+            f"<div id=first><section>{_PRESIZE_BULK}</section><p>hi</p></div>",
+            lambda document: document.select("section")[0].decompose(),
+            id="remove",
+        ),
+    ],
+)
+@pytest.mark.parametrize("render", ["serialize", "to_text", "to_markdown"])
+def test_subtree_render_after_edit_allocates_for_its_output(
+    source: str, edit: Callable[[Document], None], render: str
+) -> None:
+    tracemalloc = pytest.importorskip("tracemalloc")
+    document = parse(source)
+    edit(document)
+    first = document.select("#first")[0]
+    tracemalloc.start()
+    getattr(first, render)()
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 65_536, f"{render}() of a subtree a few characters long allocated {peak} bytes"
