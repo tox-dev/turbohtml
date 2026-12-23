@@ -2215,6 +2215,73 @@ def test_transform_prefixed_name_rules_match_only_their_namespace() -> None:
     assert Transform(sheet)(source) == "QPN"
 
 
+_NS_WILDCARD_SOURCE: Final[str] = '<r xmlns:n="urn:n" xmlns:m="urn:m"><n:a n:x="1" m:y="2"/><m:b/><n:c/></r>'
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><xsl:value-of select="count(//n:*)"/>,'
+            '<xsl:value-of select="count(//@n:*)"/></xsl:template>',
+            "2,1",
+            id="select",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="r/*"/></xsl:template>'
+            '<xsl:template match="*">*</xsl:template><xsl:template match="n:*">n</xsl:template>',
+            "n*n",
+            id="beats-the-wildcard",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="r/*"/></xsl:template>'
+            '<xsl:template match="n:a">a</xsl:template><xsl:template match="n:*">n</xsl:template>',
+            "an",
+            id="loses-to-a-name",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="r/*"/></xsl:template>'
+            '<xsl:template match="child::n:*">n</xsl:template><xsl:template match="child::*">*</xsl:template>',
+            "n*n",
+            id="axis-forms",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="r/n:a/@*"/></xsl:template>'
+            '<xsl:template match="@*">*</xsl:template><xsl:template match="@n:*">n</xsl:template>',
+            "n*",
+            id="attribute-pattern",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="r/*"/></xsl:template>'
+            '<xsl:template match="*">*</xsl:template><xsl:template match="r/n:*">n</xsl:template>',
+            "n*n",
+            id="path-pattern",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="r/*"><xsl:number count="n:*"/>;</xsl:for-each>'
+            "</xsl:template>",
+            "1;;2;",
+            id="number-count",
+        ),
+        pytest.param(
+            '<xsl:key name="k" match="n:*" use="1"/>'
+            '<xsl:template match="/"><xsl:value-of select="count(key(\'k\', 1))"/></xsl:template>',
+            "2",
+            id="key",
+        ),
+    ],
+)
+def test_transform_namespace_wildcard(body: str, expected: str) -> None:
+    sheet: Final[turbohtml.Document] = _sheet(body, declare='xmlns:n="urn:n"')
+    assert Transform(sheet)(turbohtml.parse_xml(_NS_WILDCARD_SOURCE)) == expected
+
+
+def test_transform_namespace_wildcard_with_an_unbound_prefix_raises() -> None:
+    sheet: Final[turbohtml.Document] = _sheet('<xsl:template match="p:*">x</xsl:template>')
+    with pytest.raises(ValueError, match="undefined namespace prefix"):
+        Transform(sheet)(turbohtml.parse_xml(_NS_WILDCARD_SOURCE))
+
+
 @pytest.mark.parametrize(
     ("moded", "expected"),
     [
