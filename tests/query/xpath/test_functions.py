@@ -807,6 +807,29 @@ def test_position_compared_with_nested_members_answers_after_an_extension_call()
     assert document.xpath(expression, extensions={(None, "f"): lambda _context: True}) == 198
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(//*[sum(ancestor-or-self::*//a) > 1])", 301, id="sum"),
+        pytest.param("count(//*[id(ancestor-or-self::*//a)])", 0, id="id"),
+        pytest.param("count(//*[string-length(string-join(ancestor-or-self::*//a, '')) > 1])", 301, id="string-join"),
+        pytest.param("count(//*[count(set:distinct(ancestor-or-self::*//a)) > 1])", 301, id="set-distinct"),
+        pytest.param("count(//*[string-length(str:concat(ancestor-or-self::*//a)) > 1])", 301, id="str-concat"),
+        pytest.param("count(//*[math:max(ancestor-or-self::*//a) > 1])", 301, id="math-max"),
+        pytest.param("count(//*[math:highest(ancestor-or-self::*//a)])", 301, id="math-highest"),
+    ],
+)
+def test_functions_over_nested_members_answer(expression: str, expected: int) -> None:
+    # every context reads the same nested <a> string-values, which the evaluation keeps after their second build
+    assert parse_xml(f"<r>{'<a>1' * 300}{'</a>' * 300}</r>").xpath(expression) == expected
+
+
+def test_str_concat_over_a_deep_chain_answers() -> None:
+    # members of a chain this deep are built and kept, not read in place by walking the chain on every read
+    document = parse_xml(f"<r>{'<note><ref>' * 1_000}1{'</ref></note>' * 1_000}</r>")
+    assert document.xpath("count(//note[string-length(str:concat(.//ref)) > 5])") == 995
+
+
 def test_nested_node_set_comparisons_widen_the_walk_limit_with_the_node_count() -> None:
     padding = "<a/>" * 40_000
     document = parse_xml(f"<r>{padding}{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
@@ -1139,17 +1162,17 @@ def test_name_functions_read_the_expanded_name_on_an_xml_tree(expr: str, expecte
 )
 def test_name_functions_on_an_xml_tree_without_declarations(expr: str, expected: str) -> None:
     document: Final[Document] = parse_xml('<r xml:lang="en"/>')
-    root: Final[Element] = cast("Element", document.xpath("/*")[0])
+    root: Final[Element] = cast("list[Element]", document.xpath("/*"))[0]
     root.attrs["abc:x"] = "1"
     assert document.xpath(expr) == expected
 
 
 def _set_attribute(document: Document) -> None:
-    cast("Element", document.xpath("/r/*[1]")[0]).attrs["k"] = "v"
+    cast("list[Element]", document.xpath("/r/*[1]"))[0].attrs["k"] = "v"
 
 
 def _declare(document: Document) -> None:
-    cast("Element", document.xpath("/r")[0]).attrs["xmlns:z"] = "urn:z"
+    cast("list[Element]", document.xpath("/r"))[0].attrs["xmlns:z"] = "urn:z"
 
 
 @pytest.mark.parametrize(
@@ -1191,7 +1214,7 @@ def test_name_functions_of_an_attribute_snapshot(edit: Callable[[Element], None]
     # a Python call snapshots the attributes; one its element has lost since is out of the scope that bound its prefix
     def parts(function: str) -> str:
         document = parse_xml('<r xmlns:p="urn:p" a="0" p:x="1"/>')
-        root = cast("Element", document.xpath("/*")[0])
+        root = cast("list[Element]", document.xpath("/*"))[0]
 
         def call(_context: SimpleNamespace) -> bool:
             edit(root)

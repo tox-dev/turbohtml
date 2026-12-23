@@ -322,10 +322,16 @@ typedef struct {
     xp_name_memo **names;
 } xp_ctx;
 
-/* The evaluation's allowance of subtree visits that nested node-set members repeat, and its widening to the tree's node
-   count once the source's share runs out: the new limit, or -1 with ValueError. */
-Py_ssize_t xp_nested_walk_limit(xp_ctx *ctx);
-Py_ssize_t xp_nested_walk_widen(xp_ctx *ctx, struct th_node *node);
+/* Subtree nodes from which the evaluation tracks and keeps a string-value it builds (element_string). */
+#define XP_STRING_TRACKED_WALK 64
+
+/* Charge the nested-walk allowance, the evaluation's allowance of subtree visits that nested node-set members repeat,
+   with the walk of the item_string read of item that just ran, if that read built the string-value free of the
+   operation budget: a first build, or the second, which keeps the text. A subtree of fewer than XP_STRING_TRACKED_WALK
+   nodes, a copy of kept text and a rebuild in a stale scope cost operations instead and do not count here. 0, or -1
+   with ValueError once the allowance, widened once to the tree's node count, runs out. Comparisons and the functions
+   that gather nested members share it, so a read counts the same on both paths. */
+int xp_charge_nested_build(xp_ctx *ctx, xp_item item);
 
 struct xp_live_frame {
     const xp_live_frame *previous;
