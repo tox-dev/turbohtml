@@ -214,14 +214,14 @@ outside the returned text, the way it moves outside a ``**`` marker: ``x<u> t </
 ``f"<u>{content}</u>"`` gives ``x <u>t</u> y``. The callable runs inside the same per-tree lock the walk holds, so it
 may read the element's attributes and subtree freely.
 
-A returned line that starts a CommonMark HTML block, such as ``<div>``, ``<pre>``, ``<!--`` or a lone custom element
-tag like ``<x-card>``, is followed by a blank line, so the text after the element stays Markdown instead of joining the
-raw HTML. The line is judged whole, so an opener that results of neighboring elements build together, ``<`` from one
-and ``div>`` from the next, counts too. A blank line does not end a raw text
-element, comment, processing instruction, declaration or CDATA section, so when the returned text leaves one of those
-open the writer adds the end it waits for on a line of its own: ``"<!--"`` comes out as ``<!--`` then ``-->``, and
-``"<script>"`` as ``<script>`` then ``</script>``. Appending keeps a result that closes its own blocks exactly as
-returned; escaping the opener instead would rewrite the converter's markup.
+A returned line that starts a CommonMark HTML block, such as ``<div>``, ``<pre>``, ``<!--`` or a lone custom element tag
+like ``<x-card>``, is followed by a blank line, so the text after the element stays Markdown instead of joining the raw
+HTML. The line is judged whole, so an opener that results of neighboring elements build together, ``<`` from one and
+``div>`` from the next, counts too. A blank line does not end a raw text element, comment, processing instruction,
+declaration or CDATA section, so when the returned text leaves one of those open the writer adds the end it waits for on
+a line of its own: ``"<!--"`` comes out as ``<!--`` then ``-->``, and ``"<script>"`` as ``<script>`` then ``</script>``.
+Appending keeps a result that closes its own blocks exactly as returned; escaping the opener instead would rewrite the
+converter's markup.
 
 Inline markup has no end the writer could add without making it live, so a returned text that ends inside a tag, comment
 or autolink, such as ``<img src=x`` or ``<a@``, gets a backslash before that ``<``: ``"<"`` followed by the element text
