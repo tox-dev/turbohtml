@@ -3053,10 +3053,31 @@ def test_regex_distinct_attribute_values_keep_their_budget() -> None:
         parse_xml(f"<r>{link}{link}</r>").xpath(expression)
 
 
-@pytest.mark.parametrize("expression", ["count(//p[matches(., '')])", "count(//p[replace(., '', '')])"])
-def test_regex_nested_element_strings_use_gathering_allowance(expression: str) -> None:
-    document = parse_xml("<p>" * 4000 + "x" * 4000 + "</p>" * 4000)
-    with pytest.raises(ValueError, match="10 MiB"):
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(//p[matches(., 'foo')])", 0, id="matches"),
+        pytest.param("count(//p[re:test(., 'foo')])", 0, id="re-test"),
+        pytest.param("count(//p[replace(., 'foo', 'bar') != ''])", 30, id="replace"),
+        pytest.param("count(//p[re:replace(., 'foo', 'g', 'bar') != ''])", 30, id="re-replace"),
+    ],
+)
+def test_regex_nested_element_strings_past_gathering_allowance_answer(expression: str, expected: float) -> None:
+    # a page nested 30 deep repeats its 200,000 characters 30 times, past the gathering allowance
+    document = parse_xml(f"{'<p>' * 30}{'x' * 200_000}{'</p>' * 30}")
+    assert document.xpath(expression) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expression"),
+    [
+        pytest.param(1_000_000, "count(//p[matches(., 'foo')])", id="matches"),
+        pytest.param(10_000, "count(//p[replace(., '', '')])", id="replace"),
+    ],
+)
+def test_regex_nested_element_strings_use_the_operation_limit(text: int, expression: str) -> None:
+    document = parse_xml(f"{'<p>' * 4000}{'x' * text}{'</p>' * 4000}")
+    with pytest.raises(ValueError, match=r"evaluation exceeded the operation limit"):
         document.xpath(expression)
 
 
