@@ -3101,6 +3101,23 @@ def test_select_lang_past_the_query_memo_limit() -> None:
     assert document.select(",".join(f":lang(l{index})" for index in range(42))) == []
 
 
+def test_select_memo_allowance_holds_when_an_empty_store_crosses_the_limit() -> None:
+    # 63 class tests on 25,063 long class values overflow the query memo; with 63 values before the first :empty
+    # answer, that answer is the store that crosses the limit, and the class answers it drops still count
+    classes = "".join(f'<i class="{"z" * 300}p{index}"></i>' for index in range(63))
+    elements = "".join(f'<i class="{"z" * 300}{index}">{"<!---->" * 33}</i>' for index in range(25_000))
+    document = parse(f"{classes}{elements}")
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        document.select(",".join([*(f".a{index}" for index in range(63)), ":empty"]))
+
+
+def test_select_lang_past_the_query_memo_limit_keeps_a_few_class_answers() -> None:
+    # the :lang() answers fill the query memo, and the few long class values before and after them fit it by themselves
+    classes = "".join(f'<i class="{"z" * 300}{index}"></i>' for index in range(20))
+    document = parse(f"{classes}{'<div>' * 40}{'<p></p>' * 40_000}{classes}")
+    assert document.select(",".join([*(f":lang(l{index})" for index in range(42)), ".a0"])) == []
+
+
 def test_short_nested_sibling_selector_fits_on_a_small_stack() -> None:
     code = (
         f"{_SMALL_STACK_THREAD}"
