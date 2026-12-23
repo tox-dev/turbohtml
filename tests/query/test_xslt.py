@@ -1340,6 +1340,21 @@ def test_transform_key_built_inside_a_select_releases_its_caches(selects: str, e
     assert retained < 100_000
 
 
+def test_transform_key_built_inside_a_select_keeps_its_regex_allowance() -> None:
+    # the first value-of leaves caches for the next select; building the key in its middle must not reset the
+    # characters the regex calls before it gathered, or the calls after it get a fresh allowance
+    gathered = "count((//a)[position() {} 2][replace(., 'x', 'y') != ''])"
+    body = (
+        '<xsl:key name="k" match="b" use="\'v\'"/><xsl:template match="/">'
+        "<xsl:value-of select=\"replace('a', 'a', 'b')\"/>"
+        f"<xsl:value-of select=\"{gathered.format('&lt;=')} + count(key('k', 'v')) + {gathered.format('&gt;')}\"/>"
+        "</xsl:template>"
+    )
+    source = parse_xml(f"<r>{'<a>' * 4}{'x' * 1_000_000}{'</a>' * 4}<b/></r>")
+    with pytest.raises(ValueError, match="repeat more than 2621440 characters"):
+        Transform(_sheet(body))(source)
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
