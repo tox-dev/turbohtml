@@ -10616,6 +10616,21 @@ TH_NODE_API(, PyObject *, turbohtml_xslt_transform, (PyObject * module, PyObject
         PyErr_SetString(PyExc_TypeError, "xslt: params must be a dict or None");
         return NULL;
     }
+    Py_ssize_t position = 0;
+    PyObject *name;
+    PyObject *value;
+    /* the dict is the call's own **params, so no other thread can change it while it is walked */
+    while (params != NULL && PyDict_Next(params, &position, &name, &value)) {
+        if (!PyUnicode_Check(value)) {
+            PyObject *type_name = PyType_GetName(Py_TYPE(value));
+            if (type_name != NULL) { /* GCOVR_EXCL_BR_LINE: only allocation fails */
+                PyErr_Format(PyExc_TypeError, "xslt: parameter %R must be a str holding an XPath expression, not %U",
+                             name, type_name);
+                Py_DECREF(type_name);
+            }
+            return NULL;
+        }
+    }
     if (/* GCOVR_EXCL_BR_LINE: Transform stores only the compile capsule */ !PyCapsule_CheckExact(compiled_obj)) {
         PyErr_SetString(PyExc_TypeError, "xslt: expected a compiled Transform"); /* GCOVR_EXCL_LINE */
         return NULL;                                                             /* GCOVR_EXCL_LINE */
