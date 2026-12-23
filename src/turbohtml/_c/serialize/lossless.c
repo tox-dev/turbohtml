@@ -284,7 +284,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
         if (node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) {
             break; /* void elements have no children or end tag */
         }
-        if (ser_needs_leading_newline(tree, node)) {
+        if (ser_leading_newline_at(tree, node, 0)) {
             sbuf_putc(out, '\n'); /* re-emit the newline pre/textarea/listing dropped on read */
         }
         if (ser_writes_rawtext(out, tree, node)) {

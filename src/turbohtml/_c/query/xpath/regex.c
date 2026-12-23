@@ -439,7 +439,9 @@ static int xr_range_order(const void *left, const void *right) {
 static int32_t xr_class_finish(xr_parser *parser, int32_t index) {
     xr_class *cls = &parser->classes[index];
     xr_range *own = parser->ranges + cls->first;
-    qsort(own, (size_t)cls->count, sizeof(xr_range), xr_range_order);
+    if (cls->count > 1) { /* a class with no ranges may have none allocated, and qsort takes no NULL */
+        qsort(own, (size_t)cls->count, sizeof(xr_range), xr_range_order);
+    }
     int32_t merged = 0;
     for (int32_t item = 0; item < cls->count; item++) {
         if (merged > 0 && own[item].lo <= own[merged - 1].hi + 1) {
