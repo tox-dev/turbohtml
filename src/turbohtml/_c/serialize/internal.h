@@ -793,32 +793,9 @@ static inline int ser_value_iequals(const Py_UCS4 *value, Py_ssize_t len, const 
     return index == len && ascii[index] == '\0';
 }
 
-/* An XML tree carries no tag atoms, and an HTML parse of its output goes by the written name, whatever the namespace.
-   Kept out of line so the HTML-tree check the serializers run on every element stays small. */
-static TH_NOINLINE TH_MAYBE_UNUSED int ser_xml_drops_leading_newline(const th_node *node) {
-    return ser_value_iequals(node->text, node->text_len, "pre") ||
-           ser_value_iequals(node->text, node->text_len, "textarea") ||
-           ser_value_iequals(node->text, node->text_len, "listing");
-}
-
-/* Whether an HTML parse drops a newline that starts the element's text, as it does in pre, textarea and listing. */
-static inline int ser_drops_leading_newline(const th_tree *tree, const th_node *node) {
-    if (node->ns != TH_NS_HTML) {
-        return 0;
-    }
-    if (node->atom == TH_TAG_PRE || node->atom == TH_TAG_TEXTAREA || node->atom == TH_TAG_LISTING) {
-        return 1;
-    }
-    return node->atom == TH_TAG_UNKNOWN && tree->xml && ser_xml_drops_leading_newline(node);
-}
-
-/* A pre/textarea/listing element whose first child is a text node beginning with
-   a newline needs an extra leading newline on output: the parser drops one such
-   newline when reading, so re-emitting it keeps the round trip faithful. */
-static inline int ser_leading_newline_at(th_tree *tree, th_node *node, int strip_comments) {
-    if (!ser_drops_leading_newline(tree, node)) {
-        return 0;
-    }
+/* Whether the element's first child, past any comments when strip_comments is set, is text starting with a newline.
+   Out of line, as few elements get this far, so the check every element runs keeps no stack frame. */
+static TH_NOINLINE TH_MAYBE_UNUSED int ser_first_text_starts_newline(th_tree *tree, th_node *node, int strip_comments) {
     th_node *first = node->first_child;
     while (first != NULL && strip_comments && first->type == TH_NODE_COMMENT) {
         first = first->next_sibling;
@@ -830,8 +807,56 @@ static inline int ser_leading_newline_at(th_tree *tree, th_node *node, int strip
     return text != NULL && text[0] == '\n'; /* GCOVR_EXCL_BR_LINE: NULL is a lazy text OOM the walk reports */
 }
 
+/* An XML tree carries no tag atoms, and an HTML parse of its output goes by the written name, whatever the namespace.
+   An HTML element without an atom, such as a custom element, reads as written. */
+static TH_NOINLINE TH_MAYBE_UNUSED int ser_unknown_leading_newline_at(th_tree *tree, th_node *node,
+                                                                      int strip_comments) {
+    if (!tree->xml || !(ser_value_iequals(node->text, node->text_len, "pre") ||
+                        ser_value_iequals(node->text, node->text_len, "textarea") ||
+                        ser_value_iequals(node->text, node->text_len, "listing"))) {
+        return 0;
+    }
+    return ser_first_text_starts_newline(tree, node, strip_comments);
+}
+
+/* A pre/textarea/listing element whose first child is a text node beginning with
+   a newline needs an extra leading newline on output: the parser drops one such
+   newline when reading, so re-emitting it keeps the round trip faithful. */
+static inline int ser_leading_newline_at(th_tree *tree, th_node *node, int strip_comments) {
+    if (node->ns != TH_NS_HTML) {
+        return 0;
+    }
+    if (node->atom != TH_TAG_PRE && node->atom != TH_TAG_TEXTAREA && node->atom != TH_TAG_LISTING) {
+        return node->atom == TH_TAG_UNKNOWN ? ser_unknown_leading_newline_at(tree, node, strip_comments) : 0;
+    }
+    return ser_first_text_starts_newline(tree, node, strip_comments);
+}
+
+enum { SER_NEWLINE_KEPT, SER_NEWLINE_DROPPED, SER_NEWLINE_BY_NAME };
+
+/* What an HTML parse does with a newline that starts an element's text, by tag atom. */
+static TH_MAYBE_UNUSED const uint8_t ser_leading_newline_atoms[TH_TAG_XMP + 1] = {
+    [TH_TAG_UNKNOWN] = SER_NEWLINE_BY_NAME,
+    [TH_TAG_LISTING] = SER_NEWLINE_DROPPED,
+    [TH_TAG_PRE] = SER_NEWLINE_DROPPED,
+    [TH_TAG_TEXTAREA] = SER_NEWLINE_DROPPED,
+};
+
+/* ser_leading_newline_at for the compact walk, which keeps it out of line: there one table load per element costs
+   less than the atom compares. The minify and source walks inline ser_leading_newline_at, and its compares fold into
+   their own switch on the atom. */
 static inline int ser_needs_leading_newline(th_tree *tree, th_node *node) {
-    return ser_leading_newline_at(tree, node, 0);
+    if (node->ns != TH_NS_HTML) {
+        return 0;
+    }
+    uint8_t kind = ser_leading_newline_atoms[node->atom];
+    if (kind == SER_NEWLINE_KEPT) {
+        return 0;
+    }
+    if (kind == SER_NEWLINE_BY_NAME) {
+        return ser_unknown_leading_newline_at(tree, node, 0);
+    }
+    return ser_first_text_starts_newline(tree, node, 0);
 }
 
 /* How a <meta> element declares the document encoding, for the meta_charset
