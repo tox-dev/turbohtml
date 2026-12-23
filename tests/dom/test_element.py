@@ -3988,6 +3988,24 @@ def test_radio_group_many_explicit_owners(count: int, selected_index: int) -> No
     assert [radio.checked for radio in radios] == [index == selected_index for index in range(len(radios))]
 
 
+def test_radio_group_index_probes_past_other_names_and_owners() -> None:
+    # The index hashes the owner's address, so only this many groups make a probe pass both another name under the
+    # same form and the same name under another form on every run.
+    count: Final[int] = 256
+    named: Final[str] = "".join(
+        f"<input type=radio name=n{index} checked><input type=radio name=n{index}>" for index in range(count)
+    )
+    owned: Final[str] = "<form><input type=radio name=n0 checked></form>" * count
+    radios: Final[list[Element]] = list(parse(f"<form>{named}</form>{owned}").find_all("input"))
+    radios[1].checked = True
+    assert [radio.checked for radio in radios] == [
+        False,
+        True,
+        *[index % 2 == 0 for index in range(2, 2 * count)],
+        *[True] * count,
+    ]
+
+
 def test_radio_group_ownerless_radio_among_many_form_ids() -> None:
     # The checked radio has no owner, so every other radio looks its form id up: one owned radio per form and one
     # unowned radio per absent id are enough ids that lookups walk past other ids under any hash key.
