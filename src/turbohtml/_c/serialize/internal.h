@@ -2004,9 +2004,12 @@ static inline void sbuf_presize_for_root(sbuf *out, th_tree *tree, th_node *node
         while (last->last_child != NULL) {
             last = last->last_child;
         }
-        /* an edit can move older nodes below a newer one; the unsigned span then exceeds every count, and is skipped */
+        /* The span counts the subtree only in the layout the parse handed over. A node made since then and appended
+           last stretches it over every node made in between, and a move or removal (the only edits that unlink)
+           leaves seqs of other nodes inside it. The adoption agency can move older nodes below a newer clone, which
+           wraps the unsigned span. */
         uint32_t span = last->seq - node->seq;
-        if (span >= tree->node_seq) {
+        if (span >= tree->node_seq || last->seq >= tree->pristine_seq || th_tree_unlinks() != tree->pristine_unlinks) {
             return;
         }
         expected = (Py_ssize_t)((double)tree->length * span / tree->node_seq);
