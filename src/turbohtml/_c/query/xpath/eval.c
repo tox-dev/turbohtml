@@ -1817,7 +1817,7 @@ typedef struct {
     int32_t hoisted_count;
     xp_step_tables tables;
     xp_keyed_values values;
-    size_t table_bytes; /* what tables and values hold, up to XP_MEMO_BYTE_LIMIT */
+    size_t table_bytes; /* what tables, the hoisted values and the keyed values hold, up to XP_MEMO_BYTE_LIMIT */
 } xp_kept;
 
 struct xp_caches {
@@ -3202,14 +3202,21 @@ static xp_kept *kept_get(xp_ctx *ctx) {
     return caches->kept;
 }
 
-/* Take bytes from the allowance of the step tables and keyed values, or answer 0 when it has no room left: the step or
-   expression then runs again the next time it meets that context, and is charged again. */
+/* Take bytes from the allowance of the step tables, hoisted values and keyed values, or answer 0 when it has no room
+   left: the step or expression then runs again the next time it is asked for, and is charged again. */
 static int table_reserve(xp_kept *kept, size_t bytes) {
     if (bytes > XP_MEMO_BYTE_LIMIT - kept->table_bytes) {
         return 0;
     }
     kept->table_bytes += bytes;
     return 1;
+}
+
+/* The bytes a kept value holds beyond its xp_result. */
+static size_t result_bytes(const xp_result *value) {
+    return value->kind == XP_NODESET  ? (size_t)value->nodes.len * sizeof(xp_item)
+           : value->kind == XP_STRING ? (size_t)value->string_len * sizeof(Py_UCS4)
+                                      : 0;
 }
 
 /* A copy of a kept value. Unlike copy_result it keeps a node-set as its evaluation produced it, without sorting it
@@ -3243,12 +3250,6 @@ static int eval_as_written(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_
     int rc = eval_expr_inner(prog, idx, ctx, out, exists);
     ctx->computing = outer;
     return rc;
-}
-
-static size_t result_bytes(const xp_result *value) {
-    return value->kind == XP_NODESET  ? (size_t)value->nodes.len * sizeof(xp_item)
-           : value->kind == XP_STRING ? (size_t)value->string_len * sizeof(Py_UCS4)
-                                      : 0;
 }
 
 /* Hand out a kept value, charging an operation for it and one per node and per XP_STRING_CHARS_PER_OPERATION
@@ -3294,12 +3295,14 @@ static TH_NOINLINE int eval_hoisted(const xp_program *prog, int32_t idx, xp_ctx 
         return rc;
     }
     if (slot->kept) {
+        kept->table_bytes -= result_bytes(&slot->value);
         xp_result_free(&slot->value);
         slot->kept = 0;
     }
-    /* Each hoisted expression keeps one value: a node-set no larger than the tree, or a string no longer than the
-       string-values the evaluation keeps (XP_STRING_KEPT_CHARS); a longer one is built again. */
-    if (out->kind != XP_STRING || out->string_len <= XP_STRING_KEPT_CHARS) {
+    /* Each hoisted expression keeps one value while the allowance has room for its nodes or characters, and a string
+       no longer than the string-values the evaluation keeps (XP_STRING_KEPT_CHARS); any other value is built again for
+       every context, and charged again. */
+    if ((out->kind != XP_STRING || out->string_len <= XP_STRING_KEPT_CHARS) && table_reserve(kept, result_bytes(out))) {
         if (result_clone(out, &slot->value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             xp_result_free(out);                   /* GCOVR_EXCL_LINE */
             return -1;                             /* GCOVR_EXCL_LINE */
