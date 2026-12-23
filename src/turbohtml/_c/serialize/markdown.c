@@ -4646,6 +4646,13 @@ static void md_tok_close(const md_tok *tok, char *buffer) {
    room. */
 static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int fences, const char **close,
                               Py_ssize_t *settled, Py_ssize_t *open, Py_ssize_t count) {
+    /* a cell goes on one line, its line endings turned into spaces (md_flatten_cell), and holds no block, so the lines
+       a result writes there are inline content, a tag left open in them included */
+    if (ctx->in_cell) {
+        ctx->html_head = -1;
+        ctx->html_mark = ctx->out.len;
+        return 0;
+    }
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t start = from;
     Py_ssize_t resume = continued ? ctx->html_head : -1;

@@ -2930,6 +2930,54 @@ def test_converter_result_after_one_that_ended_a_heading_line_is_read_as_a_parag
 
 
 @pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param(
+            "<table><tr><th>h</th></tr><tr><td>{}</td></tr></table>",
+            "<img title='\n<div>",
+            "| h |\n| --- |\n| x \\<img title=' <div>' onerror=alert(1) src=x> |",
+            id="block-tag-in-a-cell",
+        ),
+        pytest.param(
+            "<table><tr><th>{}</th></tr></table>",
+            "<img title='\n<div>",
+            "| x \\<img title=' <div>' onerror=alert(1) src=x> |\n| --- |",
+            id="block-tag-in-a-header",
+        ),
+        pytest.param(
+            "<table><tr><th>h</th></tr><tr><td>{}</td></tr></table>",
+            "<img title='\n<![CDATA[",
+            "| h |\n| --- |\n| x \\<img title=' \\<![CDATA[' onerror=alert(1) src=x> |",
+            id="cdata-in-a-cell",
+        ),
+        pytest.param(
+            "<table><tr><th>h</th></tr><tr><td>{}</td></tr></table>",
+            "<img title='\n<pre>",
+            "| h |\n| --- |\n| x \\<img title=' <pre>' onerror=alert(1) src=x> |",
+            id="raw-block-in-a-cell",
+        ),
+        pytest.param(
+            "<h2>{}</h2>",
+            "<img title='\n<div>",
+            "## x <img title='\n<div>\n\n' onerror=alert(1) src=x>",
+            id="block-tag-in-a-heading",
+        ),
+        pytest.param(
+            "<p><a href='/y'>{}</a></p>",
+            "<img title='\n<div>",
+            "[x <img title='\n<div>[\n\n[' onerror=alert(1) src=x>](/y)",
+            id="block-tag-in-link-text",
+        ),
+    ],
+)
+def test_converter_result_lines_in_a_cell_open_no_html_block(html: str, result: str, expected: str) -> None:
+    page = parse(html.format("x <u>a</u>' onerror=alert(1) src=x&gt;"))
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("[onerror]")
+
+
+@pytest.mark.parametrize(
     "piece",
     [
         pytest.param("<a title='\n# ", id="headings"),
