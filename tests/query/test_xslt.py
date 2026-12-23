@@ -11378,6 +11378,16 @@ def test_default_operation_limit_allows_large_transforms() -> None:
     assert transform(sheet, parse_xml(f"<r>{'<i/>' * 3200}</r>")) == "x" * 3200
 
 
+def test_xpath_work_counts_toward_transform_operation_limit() -> None:
+    # 2,000 iterations of a few instructions each, whose counts walk 2 million preceding nodes between them
+    body = '<xsl:template match="/"><xsl:for-each select="//a"><xsl:value-of select="count(preceding::a)"/>'
+    sheet = _sheet(f"{body}</xsl:for-each></xsl:template>")
+    source = parse_xml(f"<r>{'<a/>' * 2000}</r>")
+    with pytest.raises(ValueError, match="iterating selected nodes exceeded the operation limit of 50000"):
+        Transform(sheet, operation_limit=50_000)(source)
+    assert Transform(sheet, operation_limit=0)(source).endswith("19981999")
+
+
 def test_xslt_operation_limit_resets_between_runs() -> None:
     sheet = _sheet('<xsl:template match="/"><xsl:for-each select="//a"/>ok</xsl:template>')
     convert = Transform(sheet, operation_limit=3)
