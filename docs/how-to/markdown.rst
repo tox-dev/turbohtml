@@ -235,11 +235,11 @@ result that contains a backtick, the paragraph's backticks are written as ``&#96
 inside a code span and would not stop it closing. An ``&`` that ends a result is escaped when the text after it would
 complete a character reference. Each replacement renders the same as the plain character.
 
-Block syntax that a result starts at the beginning of a line is left to the converter, because only a parse of the
-whole line would tell which block it opened. Such a result takes in the text that follows: a code fence opener makes
-that text its info string, a list, heading or quote marker makes it the item's content, ``--`` becomes a thematic break
-with a following ``-``, and ``[label]:`` turns the following URL into the target of the converter's own ``[label]``
-links. End such a result with a newline, or return the whole construct.
+Block syntax that a result starts at the beginning of a line is left to the converter, because only a parse of the whole
+line would tell which block it opened. Such a result takes in the text that follows: a code fence opener makes that text
+its info string, a list, heading or quote marker makes it the item's content, ``--`` becomes a thematic break with a
+following ``-``, and ``[label]:`` turns the following URL into the target of the converter's own ``[label]`` links. End
+such a result with a newline, or return the whole construct.
 
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).
