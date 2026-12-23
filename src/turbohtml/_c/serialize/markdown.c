@@ -4360,6 +4360,187 @@ static Py_ssize_t md_fence_continues(const Py_UCS4 *data, Py_ssize_t lead, Py_ss
     return at < end ? at : end;
 }
 
+/* The elements whose content the HTML tokenizer reads as text up to their end tag. */
+static const char *const MD_HTML_TEXT_NAMES[] = {"iframe", "noembed", "noframes", "noscript", "plaintext",
+                                                 "script", "style",   "textarea", "title",    "xmp"};
+
+/* The HTML tokenizer states (HTML Living Standard 13.2.5) a block's lines can leave it in, merged where they read the
+   rest of the document alike. */
+enum {
+    MD_TOK_DATA,
+    MD_TOK_LT,       /* after `<` */
+    MD_TOK_END_LT,   /* after `</` */
+    MD_TOK_NAME,     /* in a tag name */
+    MD_TOK_ATTRS,    /* where an attribute name starts, or past a value */
+    MD_TOK_ATTR,     /* in an attribute name or past it, where `=` starts the value */
+    MD_TOK_VALUE,    /* past the `=` */
+    MD_TOK_UNQUOTED, /* in an unquoted value */
+    MD_TOK_QUOTED,   /* in a quoted value */
+    MD_TOK_SLASH,    /* after a `/` in a tag */
+    MD_TOK_MARKUP,   /* after `<!` */
+    MD_TOK_COMMENT,  /* in a comment */
+    MD_TOK_BOGUS,    /* in a bogus comment, which the next `>` ends */
+    MD_TOK_TEXT,     /* in the text of an MD_HTML_TEXT_NAMES element */
+};
+
+typedef struct {
+    int state;
+    int start;     /* the tag being read is a start tag */
+    int text;      /* the MD_HTML_TEXT_NAMES entry it names, or -1 */
+    int dashes;    /* in a comment, how many `-` came last */
+    Py_UCS4 quote; /* the quote of a quoted value */
+    Py_ssize_t name;
+} md_tok;
+
+/* Text md_html_block_open puts at an output offset. */
+typedef struct {
+    Py_ssize_t at;
+    char text[16];
+} md_tag_close;
+
+static int md_tok_space(Py_UCS4 ch) {
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r';
+}
+
+/* Whether data[at] starts the end tag of the element whose text the tokenizer is in. */
+static int md_tok_text_ends(const md_tok *tok, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
+    const char *name = MD_HTML_TEXT_NAMES[tok->text];
+    Py_ssize_t after = at + 2 + (Py_ssize_t)strlen(name);
+    return md_iprefix(data, at, end, "</") && md_iprefix(data, at + 2, end, name) &&
+           (after == end || md_tok_space(data[after]) || data[after] == '/' || data[after] == '>');
+}
+
+/* Feed the tokenizer the line from at to end and the line ending after it. */
+static void md_tok_line(md_tok *tok, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
+    for (; at <= end; at++) {
+        TH_WORK_STEP();
+        Py_UCS4 ch = at < end ? data[at] : '\n';
+        int space = md_tok_space(ch);
+        switch (tok->state) {
+        case MD_TOK_DATA:
+            tok->state = ch == '<' ? MD_TOK_LT : MD_TOK_DATA;
+            break;
+        case MD_TOK_LT:
+            tok->start = 1;
+            tok->name = at;
+            if (is_ascii_alpha(ch)) {
+                tok->state = MD_TOK_NAME;
+            } else if (ch == '/') {
+                tok->state = MD_TOK_END_LT;
+            } else if (ch == '!') {
+                tok->state = MD_TOK_MARKUP;
+            } else if (ch == '?') {
+                tok->state = MD_TOK_BOGUS;
+            } else {
+                tok->state = ch == '<' ? MD_TOK_LT : MD_TOK_DATA;
+            }
+            break;
+        case MD_TOK_END_LT:
+            tok->start = 0;
+            tok->name = at;
+            if (is_ascii_alpha(ch)) {
+                tok->state = MD_TOK_NAME;
+            } else {
+                tok->state = ch == '>' ? MD_TOK_DATA : MD_TOK_BOGUS;
+            }
+            break;
+        case MD_TOK_NAME:
+            if (space || ch == '/' || ch == '>') {
+                tok->text = -1;
+                for (int index = 0; tok->start && index < (int)(sizeof(MD_HTML_TEXT_NAMES) / sizeof(char *)); index++) {
+                    if (md_ucs4_ieq(&data[tok->name], at - tok->name, MD_HTML_TEXT_NAMES[index])) {
+                        tok->text = index;
+                    }
+                }
+                tok->state = MD_TOK_ATTRS;
+                at--;
+            }
+            break;
+        case MD_TOK_SLASH:
+        case MD_TOK_ATTRS:
+        case MD_TOK_ATTR:
+            if (ch == '>') {
+                tok->state = tok->text >= 0 ? MD_TOK_TEXT : MD_TOK_DATA;
+            } else if (ch == '/') {
+                tok->state = MD_TOK_SLASH;
+            } else if (ch == '=' && tok->state == MD_TOK_ATTR) {
+                tok->state = MD_TOK_VALUE;
+            } else if (!space) {
+                tok->state = MD_TOK_ATTR;
+            } else if (tok->state == MD_TOK_SLASH) {
+                tok->state = MD_TOK_ATTRS;
+            }
+            break;
+        case MD_TOK_VALUE:
+            if (ch == '"' || ch == '\'') {
+                tok->quote = ch;
+                tok->state = MD_TOK_QUOTED;
+            } else if (!space) {
+                tok->state = MD_TOK_UNQUOTED;
+                at--;
+            }
+            break;
+        case MD_TOK_UNQUOTED:
+            if (space || ch == '>') {
+                tok->state = MD_TOK_ATTRS;
+                at -= ch == '>';
+            }
+            break;
+        case MD_TOK_QUOTED:
+            tok->state = ch == tok->quote ? MD_TOK_ATTRS : MD_TOK_QUOTED;
+            break;
+        case MD_TOK_MARKUP:
+            /* `<!--` opens a comment, which `<!-->` and `<!--->` already end; any other `<!` reads to a `>` */
+            if (md_iprefix(data, at, end, "--")) {
+                tok->state = MD_TOK_COMMENT;
+                tok->dashes = 2;
+                at++;
+            } else {
+                tok->state = MD_TOK_BOGUS;
+                at--;
+            }
+            break;
+        case MD_TOK_COMMENT:
+            if (ch == '>' && tok->dashes >= 2) {
+                tok->state = MD_TOK_DATA;
+            } else if (ch == '-') {
+                tok->dashes++;
+            } else if (!(ch == '!' && tok->dashes >= 2 && at + 1 < end && data[at + 1] == '>')) {
+                tok->dashes = 0;
+            }
+            break;
+        case MD_TOK_BOGUS:
+            tok->state = ch == '>' ? MD_TOK_DATA : MD_TOK_BOGUS;
+            break;
+        default: /* MD_TOK_TEXT */
+            if (md_tok_text_ends(tok, data, at, end)) {
+                tok->state = MD_TOK_END_LT;
+                at++;
+            }
+            break;
+        }
+    }
+}
+
+/* What closes the tag the tokenizer stands in, so that the text after the block reads as text again, into buffer
+   (room for 16 characters); empty outside a tag. A start tag of a raw text element is closed by its end tag too,
+   which leaves the element empty instead of turning the text after it into its content. */
+static void md_tok_close(const md_tok *tok, char *buffer) {
+    buffer[0] = '\0';
+    if (tok->state < MD_TOK_NAME || tok->state > MD_TOK_SLASH) {
+        return;
+    }
+    char *at = buffer;
+    if (tok->state == MD_TOK_QUOTED) {
+        *at++ = (char)tok->quote;
+    }
+    *at++ = '>';
+    *at = '\0';
+    if (tok->text >= 0 && strcmp(MD_HTML_TEXT_NAMES[tok->text], "plaintext") != 0) {
+        snprintf(at, 14, "</%s>", MD_HTML_TEXT_NAMES[tok->text]);
+    }
+}
+
 /* Whether the last line of the output sits in an HTML block (CommonMark 4.6) that a line the converter's result wrote
    opens. The result is spliced in verbatim and may hold such a block, of any start condition; the escaped text written
    after it on that line would be copied out raw with the block. A line the result continues opens a block only by its
@@ -4376,9 +4557,13 @@ static Py_ssize_t md_fence_continues(const Py_UCS4 *data, Py_ssize_t lead, Py_ss
    a fence open: a fence run this reading takes for no opener or closer, a closer that text written next joins
    (md_settle_fence), or a fence left open at the end may begin or end a fence that later lines then sit outside or
    inside of, so from there on every line is read as text again. Indented code (4.4) is read as text too, as a list
-   item that an earlier result opened can hold its lines as live content. */
+   item that an earlier result opened can hold its lines as live content.
+
+   A block that ends inside a tag gets the text closing the tag (md_tok_close) at the end of its last line, and the
+   count output offsets in open, *settled and the fence end move along with it. Returns -1 when that text finds no
+   room. */
 static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int fences, const char **close,
-                              Py_ssize_t *settled) {
+                              Py_ssize_t *settled, Py_ssize_t *open, Py_ssize_t count) {
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t start = from;
     Py_ssize_t resume = continued ? ctx->html_head : -1;
@@ -4399,7 +4584,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
         }
     }
     int kind = 0;
-    int open = 0;
+    int in_block = 0;
     Py_ssize_t opener = 0;
     Py_ssize_t unsettled = -1;
     int whole = resume < 0; /* the line is read from its start */
@@ -4407,6 +4592,12 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
     Py_ssize_t fence = 0; /* the length of the open code fence, 0 outside one */
     Py_ssize_t fence_lead = 0;
     Py_ssize_t fence_body = 0;
+    Py_ssize_t last = 0; /* where the last line read ended */
+    md_tok tok = {.state = MD_TOK_DATA, .text = -1};
+    md_tag_close *tags = NULL;
+    Py_ssize_t tag_count = 0;
+    Py_ssize_t tag_cap = 0;
+    Py_ssize_t grow = 0;
     while (start <= ctx->out.len) {
         unsettled = -1;
         Py_ssize_t stop = start > from ? start : from; /* the line holds no newline before from */
@@ -4424,6 +4615,8 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
         if (shared > 0 && memcmp(&data[start], ctx->prefix.data, (size_t)shared * sizeof(Py_UCS4)) == 0) {
             head += shared;
         }
+        Py_ssize_t ended = -1; /* where a block that ends leaves its last line */
+        Py_ssize_t read = head;
         Py_ssize_t body = fence > 0 ? md_fence_continues(data, fence_lead, fence_body, head, end) : -1;
         if (body >= 0) {
             *settled = stop;
@@ -4440,6 +4633,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
             }
         } else if (kind >= 6 && head >= end && stop < ctx->out.len) {
             kind = 0;
+            ended = last;
         } else if (kind == 0) {
             fence = 0;
             if (fences && whole && !ctx->fence_doubt && stop < ctx->out.len) {
@@ -4459,25 +4653,80 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
                 ctx->fence_doubt = 1;
             }
             if (fence == 0) {
-                opener = unsettled = head;
+                opener = unsettled = read = head;
                 /* the text written next joins the last line, so a tag there is not alone on it */
                 kind = md_html_block_start(data, head, end, stop < ctx->out.len, &head);
+                tok.state = MD_TOK_DATA;
             }
         }
-        open = kind != 0;
+        in_block = kind != 0;
+        if (in_block) {
+            md_tok_line(&tok, data, read, end);
+        }
         if (kind > 0 && kind < 6 && md_html_block_ends(data, head, end, kind)) {
             kind = 0;
+            ended = stop;
         }
         whole = 1;
+        if (in_block && stop == ctx->out.len) {
+            ended = stop;
+        }
+        char text[16];
+        md_tok_close(&tok, text);
+        if (ended >= 0 && text[0] != '\0') {
+            if (tag_count == tag_cap) {
+                tag_cap = tag_cap * 2 + 2;
+                md_tag_close *grown = PyMem_Realloc(tags, (size_t)tag_cap * sizeof(md_tag_close));
+                if (grown == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                    PyMem_Free(tags); /* GCOVR_EXCL_LINE: allocation-failure path */
+                    return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
+                }
+                tags = grown;
+            }
+            tags[tag_count].at = ended;
+            memcpy(tags[tag_count++].text, text, sizeof(text));
+            grow += (Py_ssize_t)strlen(text);
+            tok.state = MD_TOK_DATA;
+        }
+        last = stop;
         start = stop + 1;
     }
     ctx->fence_doubt |= fence > 0;
-    if (kind > 0 && kind < 6) {
-        *close = kind == 1 ? md_html_raw_end(data, opener, ctx->out.len) : MD_HTML_BLOCK_ENDS[kind];
+    if (tag_count > 0) {
+        sbuf_reserve(&ctx->out, grow);
+        if (ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            PyMem_Free(tags);  /* GCOVR_EXCL_LINE: allocation-failure path */
+            return -1;         /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        Py_UCS4 *out = ctx->out.data;
+        Py_ssize_t tail = ctx->out.len;
+        Py_ssize_t shift = grow;
+        Py_ssize_t next = count;
+        for (Py_ssize_t index = tag_count; index > 0; index--) {
+            md_tag_close *tag = &tags[index - 1];
+            memmove(&out[tag->at + shift], &out[tag->at], (size_t)(tail - tag->at) * sizeof(Py_UCS4));
+            while (next > 0 && open[next - 1] >= tag->at) {
+                open[--next] += shift;
+            }
+            opener += opener >= tag->at ? shift : 0;
+            *settled += *settled >= tag->at ? shift : 0;
+            ctx->fence_end += ctx->fence_end >= tag->at ? shift : 0;
+            unsettled += unsettled >= tag->at ? shift : 0;
+            shift -= (Py_ssize_t)strlen(tag->text);
+            for (Py_ssize_t at = 0; tag->text[at] != '\0'; at++) {
+                out[tag->at + shift + at] = (Py_UCS4)(unsigned char)tag->text[at];
+            }
+            tail = tag->at;
+        }
+        ctx->out.len += grow;
+        PyMem_Free(tags);
     }
-    ctx->html_head = open ? -1 : unsettled;
+    if (kind > 0 && kind < 6) {
+        *close = kind == 1 ? md_html_raw_end(ctx->out.data, opener, ctx->out.len) : MD_HTML_BLOCK_ENDS[kind];
+    }
+    ctx->html_head = in_block ? -1 : unsettled;
     ctx->html_mark = ctx->out.len;
-    return open;
+    return in_block;
 }
 
 /* What a `<` in a converter's result begins: text, an inline construct that ends inside the result, or one still open
@@ -5052,8 +5301,14 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         const char *close = NULL;
         Py_ssize_t settled = 0;
         /* the result can finish a tag that an earlier result on its line began, so it is read without a `<` too */
-        int isolated =
-            md_html_block_open(ctx, spliced, continued, block_context, &close, &settled) || (raw_ended && has_tag);
+        int block = md_html_block_open(ctx, spliced, continued, block_context, &close, &settled, open, open_count);
+        if (block < 0) {       /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            PyMem_Free(open);  /* GCOVR_EXCL_LINE: allocation-failure path */
+            Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
+            ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        int isolated = block || (raw_ended && has_tag);
         /* the text written next joins a closing fence on the last line, which then closes nothing; a block element's
            result is followed by a blank line instead */
         int coded = settled == ctx->out.len;

@@ -1928,7 +1928,7 @@ def test_converter_returns_a_raw_block(tag: str) -> None:
         pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<!1>", "<!1>\\<i>", id="no-declaration"),
         pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n</DIV >", "a\n</DIV >\n\n\\<i>", id="later-line"),
         pytest.param("<p><u>u</u>&lt;i&gt;</p>", "a\n<div/>", "a\n<div/>\n\n\\<i>", id="self-closing"),
-        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<div\tx", "<div\tx\n\n\\<i>", id="tab-after-name"),
+        pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<div\tx", "<div\tx>\n\n\\<i>", id="tab-after-name"),
         pytest.param("<p><u>u</u>&lt;i&gt;</p>", "<x-a>\nb", "<x-a>\nb\n\n\\<i>", id="lone-tag"),
         pytest.param(
             "<p><u>u</u>&lt;i&gt;</p>", 'a\n<x-a b="c>d">\ne', 'a\n<x-a b="c>d">\ne\n\n\\<i>', id="quoted-bracket"
@@ -2347,6 +2347,92 @@ def test_converters_left_open_on_one_line_are_escaped_in_linear_steps(work_steps
 )
 def test_converter_html_block_left_open_gets_its_end(html: str, result: str, expected: str) -> None:
     assert parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result})) == expected
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("<div title='", "<div title=''>\n\nx' onclick=alert(1) y='", id="single-quoted"),
+        pytest.param('<div>\n<a title="', "<div>\n<a title=\"\">\n\nx' onclick=alert(1) y='", id="later-line"),
+        pytest.param("<div title=a", "<div title=a>\n\nx' onclick=alert(1) y='", id="unquoted"),
+        pytest.param("<div title='\n\nb", "<div title=''>\n\nbx' onclick=alert(1) y='", id="block-ended-in-result"),
+        pytest.param("<pre title='", "<pre title=''>\n</pre>\n\nx' onclick=alert(1) y='", id="raw-block"),
+        pytest.param("<!-- a --> <b title='", "<!-- a --> <b title=''>\n\nx' onclick=alert(1) y='", id="after-comment"),
+        pytest.param("<div>\n<script", "<div>\n<script></script>\n\nx' onclick=alert(1) y='", id="raw-text-name"),
+        pytest.param("<div>\n<script/", "<div>\n<script/></script>\n\nx' onclick=alert(1) y='", id="raw-text-slash"),
+        pytest.param(
+            "<div title='\n\nb <a title='", "<div title=''>\n\nb \\<a title='x' onclick=alert(1) y='", id="then-text"
+        ),
+        pytest.param("<div ={a title='", "<div ={a title=''>\n\nx' onclick=alert(1) y='", id="equals-first"),
+        pytest.param('<div a= "x', "<div a= \"x\">\n\nx' onclick=alert(1) y='", id="space-before-value"),
+        pytest.param("<div\f\rtitle='", "<div\f\rtitle=''>\n\nx' onclick=alert(1) y='", id="form-feed-and-return"),
+        pytest.param(
+            "<div><!-- a --!x <a b=' -->", "<div><!-- a --!x <a b=' -->\n\nx' onclick=alert(1) y='", id="bang"
+        ),
+        pytest.param(
+            "<div><!-- a --!\n--> <a b='",
+            "<div><!-- a --!\n--> <a b=''>\n\nx' onclick=alert(1) y='",
+            id="bang-line-end",
+        ),
+        pytest.param(
+            "<div><style></x></style/><a b='",
+            "<div><style></x></style/><a b=''>\n\nx' onclick=alert(1) y='",
+            id="text-slash",
+        ),
+        pytest.param("<div title='a'>", "<div title='a'>\n\nx' onclick=alert(1) y='", id="closed"),
+        pytest.param("<div a='1'b>", "<div a='1'b>\n\nx' onclick=alert(1) y='", id="attribute-after-value"),
+        pytest.param("<div a b=1 c>", "<div a b=1 c>\n\nx' onclick=alert(1) y='", id="attribute-names"),
+        pytest.param("<div <a title='>", "<div <a title='>'>\n\nx' onclick=alert(1) y='", id="lt-in-name"),
+        pytest.param("<div><!-- <a title=' -->", "<div><!-- <a title=' -->\n\nx' onclick=alert(1) y='", id="comment"),
+        pytest.param("<div><!---->", "<div><!---->\n\nx' onclick=alert(1) y='", id="empty-comment"),
+        pytest.param("<div><!-- a --!>", "<div><!-- a --!>\n\nx' onclick=alert(1) y='", id="comment-bang-end"),
+        pytest.param("<div><!x <a b='>", "<div><!x <a b='>\n\nx' onclick=alert(1) y='", id="declaration"),
+        pytest.param("<div><? <a b='>", "<div><? <a b='>\n\nx' onclick=alert(1) y='", id="instruction"),
+        pytest.param("<div></ <a b='>", "<div></ <a b='>\n\nx' onclick=alert(1) y='", id="bogus-end"),
+        pytest.param("<div></>", "<div></>\n\nx' onclick=alert(1) y='", id="empty-end"),
+        pytest.param("<div><<a>", "<div><<a>\n\nx' onclick=alert(1) y='", id="double-lt"),
+        pytest.param("<div>< a title='", "<div>< a title='\n\nx' onclick=alert(1) y='", id="lt-then-space"),
+        pytest.param(
+            "<div><textarea><a b='</textarea>", "<div><textarea><a b='</textarea>\n\nx' onclick=alert(1) y='", id="text"
+        ),
+        pytest.param(
+            "<div><style></stylex><a b='</style >",
+            "<div><style></stylex><a b='</style >\n\nx' onclick=alert(1) y='",
+            id="text-end-tag-name",
+        ),
+        pytest.param("<div><xmp>\n<a b='", "<div><xmp>\n<a b='\n\nx' onclick=alert(1) y='", id="text-left-open"),
+        pytest.param("<div><title></title", "<div><title></title>\n\nx' onclick=alert(1) y='", id="text-end-tag"),
+        pytest.param("<div><plaintext a='", "<div><plaintext a=''>\n\nx' onclick=alert(1) y='", id="plaintext"),
+    ],
+)
+def test_converter_html_block_ending_inside_a_tag_closes_it(result: str, expected: str) -> None:
+    html = "<p><u>a</u>x' onclick=alert(1) y='</p>"
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onclick]")
+
+
+def test_converter_html_block_ending_inside_a_tag_in_a_quote_closes_it() -> None:
+    html = "<blockquote><u>a</u><p>x' onclick=alert(1) y='</p></blockquote>"
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: "<div>\n<a title='"}))
+    assert markdown == "> <div>\n> <a title=''>\n>\n> x' onclick=alert(1) y='"
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        pytest.param("<div title='\n\n", id="blocks"),
+        pytest.param("<div title='a' ", id="attributes"),
+        pytest.param("<div><!-- -- ", id="comment"),
+    ],
+)
+def test_converter_html_block_tags_are_read_in_linear_steps(piece: str, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda n: partial(
+            parse("<p><u>u</u>&lt;i&gt;</p>").to_markdown, Markdown(converters={"u": lambda _e, _t: piece * n})
+        ),
+        (500, 2000),
+    )
 
 
 def test_converter_inline_result_after_a_raw_table_still_ends_the_block() -> None:

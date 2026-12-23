@@ -227,6 +227,15 @@ A line is read past its container markers the way a reader reads them: quote mar
 ``*``, or one to nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a
 list item, while ``"-<pre>"`` is a paragraph that holds an inline tag.
 
+The lines of an HTML block reach the page as written, so a tag that a returned block leaves open would take in the text
+after it: ``"<div title='"`` followed by the element text ``x' onclick=alert(1) y='`` puts an ``onclick`` attribute on
+the ``<div>``. The writer reads the block's lines as an HTML tokenizer does and closes such a tag at the end of the
+block's last line, with the quote its value waits for: that result comes out as ``<div title=''>``. A start tag of a raw
+text element gets its end tag too, ``<script`` becomes ``<script></script>``, so the text after it stays out of the
+script. The contents of a ``<script>``, ``<style>`` or other raw text element that the result opens inside a block such
+as ``<div>`` stay the converter's to close: the writer cannot tell where the converter meant them to end, and a
+``<plaintext>`` element has no end at all.
+
 Inline markup has no end the writer could add without making it live, so a returned text that ends inside a tag, comment
 or autolink, such as ``<img src=x`` or ``<a@``, gets a backslash before that ``<``: ``"<"`` followed by the element text
 ``img src=x>`` comes out as ``\<img src=x>``. A reader shows an unfinished construct as text anyway, so the backslash
