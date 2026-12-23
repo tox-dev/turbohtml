@@ -277,8 +277,16 @@ jobs:
         run: '"$RUNNER_TEMP/package-checks/bin/twine" check dist/*'
       - name: 🔍 Check wheel contents
         run: find dist -type f -name '*.whl' ! -name '*-pp*-win_amd64.whl' -exec "$RUNNER_TEMP/package-checks/bin/check-wheel-contents" --no-config {} +
-      - name: 🔍 Check PyPy Windows bundled runtime
-        run: '"$RUNNER_TEMP/package-checks/bin/check-wheel-contents" --no-config --toplevel turbohtml,turbohtml.libs --ignore W010 dist/*-pp*-win_amd64.whl'
+      - name: 🔍 Check PyPy Windows wheel contents
+        # delvewheel adds turbohtml.libs only for a PyPy that does not ship vcruntime140.dll
+        run: |
+          for wheel in dist/*-pp*-win_amd64.whl; do
+            if unzip -Z1 "$wheel" 'turbohtml.libs/*' > /dev/null 2>&1; then
+              "$RUNNER_TEMP/package-checks/bin/check-wheel-contents" --no-config --toplevel turbohtml,turbohtml.libs --ignore W010 "$wheel"
+            else
+              "$RUNNER_TEMP/package-checks/bin/check-wheel-contents" --no-config "$wheel"
+            fi
+          done
   release-gate:
     name: 🚦 Release checks pass
     if: always()
