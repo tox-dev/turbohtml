@@ -235,6 +235,11 @@ int xp_too_deep(int depth);
 #define XP_OPERATION_EIGHTHS 8
 #define XP_NODE_EIGHTHS 1
 
+/* A call into a Python extension function costs this many operations: the call and the pinning of the evaluation's
+   node-sets before it take 0.3 to 2 microseconds, where an operation is about 10 ns, so charging one let an expression
+   that calls one from a nested predicate run for minutes. XSLT's own functions run in C and are not charged it. */
+#define XP_PYTHON_CALL_OPERATIONS 32
+
 /* The evaluation context: the tree, the current node, its 1-based proximity
    position and the context size, plus where to report an unimplemented feature. */
 typedef struct {

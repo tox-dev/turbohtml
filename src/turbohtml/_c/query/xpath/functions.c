@@ -2930,7 +2930,8 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         rc = regex_replace(ctx, args, argc, 0, out);
     } else if (ctx->extension != NULL) {
         ctx->root->mixed = 1; /* the result can lie in any subtree, and Python can move this tree's own nodes */
-        if ((rc = xp_before_python(ctx)) == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        rc = ctx->before_python == NULL ? 0 : xp_charge(ctx, XP_PYTHON_CALL_OPERATIONS);
+        if (rc == 0 && (rc = xp_before_python(ctx)) == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             if (*ctx->caches != NULL) {
                 xr_cache_forget_verdicts(xp_regex_cache(ctx));
             }

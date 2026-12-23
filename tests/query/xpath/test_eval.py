@@ -6110,6 +6110,15 @@ def test_sorts_ranking_again_after_every_extension_call_count_toward_operation_l
         document.xpath(_FOLLOWING_UNDER_EACH, extensions=_FREES_A_TREE)
 
 
+def test_python_extension_calls_count_toward_operation_limit() -> None:
+    # each of the 2,000 <p> calls f() once per <p> again, 4 million calls into Python that the walks alone price low
+    document = parse_xml(f"<r>{'<p/>' * 2000}</r>")
+    extensions: Final[XPathExtensions] = {(None, "f"): lambda _context: True}
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        document.xpath("count(//p[count(//p[f()]) > 0])", extensions=extensions)
+    assert parse_xml(f"<r>{'<p/>' * 200}</r>").xpath("count(//p[count(//p[f()]) > 0])", extensions=extensions) == 200
+
+
 def test_string_value_follows_an_edit_made_mid_evaluation() -> None:
     document = parse_xml(f"<r><d>{'<i/>' * 70}</d></r>")
     target = document.select_one("d")
