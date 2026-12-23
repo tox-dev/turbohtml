@@ -758,6 +758,61 @@ def test_nested_node_set_pairwise_comparisons_have_a_walk_limit(expression: str)
         document.xpath(expression)
 
 
+@pytest.mark.parametrize(
+    ("parser", "markup", "expression", "expected"),
+    [
+        pytest.param(
+            parse_xml,
+            f"<r>{'<a><b>1</b></a>' * 100}</r>",
+            "count(//*[preceding::*[position() = //*]])",
+            198,
+            id="preceding",
+        ),
+        pytest.param(
+            parse_xml,
+            f"<r>{'<c>' * 100}{'</c>' * 100}</r>",
+            "count(//*[ancestor-or-self::*[position() = //*]])",
+            0,
+            id="chain",
+        ),
+        pytest.param(
+            turbohtml.parse,
+            "<div><div><p></p><p></p></div></div>" * 100,
+            "count(//p[preceding::p[position() = //div]])",
+            0,
+            id="html",
+        ),
+        # about 180,000 comparisons each copy the kept //* of 601 nodes: past 100 million operations at one per node
+        pytest.param(
+            parse_xml,
+            f"<r>{'<a><b>1</b></a>' * 300}</r>",
+            "count(//*[preceding::*[last() div 2 != //*]])",
+            598,
+            id="kept-copy",
+        ),
+    ],
+)
+def test_position_compared_with_nested_members_answers(
+    parser: Callable[[str], turbohtml.Node], markup: str, expression: str, expected: float
+) -> None:
+    # a member under 64 nodes costs the operation budget per node each time its string-value is built, and a larger one
+    # is kept after its second build, so neither repeats a walk the nested-walk allowance has to bound
+    assert parser(markup).xpath(expression) == expected
+
+
+def test_position_compared_with_nested_members_answers_after_an_extension_call() -> None:
+    # the call makes the evaluation drop its kept string-values, so every later build of <r> costs the operation budget
+    document = parse_xml(f"<r>{'<a><b>1</b></a>' * 100}</r>")
+    expression = "count(//*[f() and preceding::*[position() = //*]])"
+    assert document.xpath(expression, extensions={(None, "f"): lambda _context: True}) == 198
+
+
+def test_nested_node_set_comparisons_widen_the_walk_limit_with_the_node_count() -> None:
+    padding = "<a/>" * 40_000
+    document = parse_xml(f"<r>{padding}{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}</r>")
+    assert document.xpath("count(//note[.//ref = 'x'])") == 0
+
+
 def test_nested_node_set_equality_uses_the_walk_limit() -> None:
     document = parse_xml(f"<r>{'<note><ref>' * 2_000}1{'</ref></note>' * 2_000}{'<other>' * 20}2{'</other>' * 20}</r>")
     with pytest.raises(ValueError, match="nested node-set members"):
