@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 _DEFAULT_OPERATION_LIMIT: Final[int] = 100_000_000
 
 
-def transform(  # ruff:ignore[too-many-arguments]  # keep the public import options and mirror Transform
+def transform(  # ruff:ignore[too-many-parameters]  # keep the public import options and mirror Transform
     stylesheet: Node,
     source: Node,
     /,

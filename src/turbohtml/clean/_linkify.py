@@ -191,7 +191,7 @@ class PhoneNumbers:
     ignore_numbers_after: tuple[str, ...]
     _config: PhoneConfig = field(init=False, repr=False, compare=False)
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # one keyword per setting, the dataclass field list
+    def __init__(  # ruff:ignore[too-many-parameters]  # one keyword per setting, the dataclass field list
         self,
         *,
         regions: Iterable[str] = (),
@@ -776,13 +776,13 @@ class LinkSpan:
 
     __slots__ = ("end", "is_email", "phone", "start", "text", "url")
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # the five fields are the span's positional contract
+    def __init__(  # ruff:ignore[too-many-parameters]  # the five fields are the span's positional contract
         self,
         start: int,
         end: int,
         text: str,
         url: str,
-        is_email: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # the pre-existing positional contract
+        is_email: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # the pre-existing positional contract
         *,
         phone: PhoneNumber | None = None,
     ) -> None:

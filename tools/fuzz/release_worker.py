@@ -40,7 +40,7 @@ def _answer(operation: str, text: str, *, perturb: bool) -> dict[str, JSON]:
         return {"missing": f"{type(error).__name__}: {error}"}
     try:
         result = function(text)
-    except Exception as error:  # ruff: ignore[blind-except]  # any exception is a result to compare across versions
+    except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]  # any exception is a result to compare across versions
         return {"error": [type(error).__name__, str(error)]}
     return {"ok": f"{result}\0perturbed" if perturb else result}
 

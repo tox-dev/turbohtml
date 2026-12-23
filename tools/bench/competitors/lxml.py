@@ -417,7 +417,7 @@ def xpath(case: tuple[str, str] | tuple[str, str, int]) -> None:
 
 
 @functools.cache
-def _xslt_sheet(sheet: str):  # ruff:ignore[missing-return-type-private-function]  # lxml.etree is untyped
+def _xslt_sheet(sheet: str):  # ruff:ignore[missing-return-annotation-for-private-function]  # lxml.etree is untyped
     # Keep XML parsing outside compile timing.
     return lxml_etree.fromstring(sheet.encode())
 
@@ -429,7 +429,7 @@ def transform_compile(case: tuple[str, str]) -> None:
 
 
 @functools.cache
-def _xslt_compiled(sheet: str, source: str):  # ruff:ignore[missing-return-type-private-function]  # lxml has no types
+def _xslt_compiled(sheet: str, source: str):  # ruff:ignore[missing-return-annotation-for-private-function]  # lxml has no types
     # Keep construction and source parsing outside application timing.
     document: Final[lxml_etree._Element] = lxml_etree.fromstring(sheet.encode())
     if any(
