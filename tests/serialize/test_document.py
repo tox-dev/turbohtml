@@ -3747,12 +3747,28 @@ def test_html_of_xml_tree_reparses_to_the_same_leading_newline(markup: str, rend
 
 
 _PRESIZE_BULK: Final[str] = "<p>yy</p>" * 50_000
+_PRESIZE_LONG: Final[str] = "y" * 2_000_000
+_PRESIZE_SUBTREE: Final[str] = "<div id=first><p>x</p></div>"
 
 
 @pytest.mark.parametrize(
     ("source", "edit"),
     [
         pytest.param(f"<div id=first><p></p></div>{_PRESIZE_BULK}", lambda _: None, id="pristine"),
+        *(
+            pytest.param(source, lambda _: None, id=name)
+            for name, source in {
+                "text-after": f"{_PRESIZE_SUBTREE}<p>{_PRESIZE_LONG}</p>",
+                "text-before": f"<p>{_PRESIZE_LONG}</p>{_PRESIZE_SUBTREE}",
+                "attribute-after": f"{_PRESIZE_SUBTREE}<p title='{_PRESIZE_LONG}'></p>",
+                "attribute-before": f"<p title='{_PRESIZE_LONG}'></p>{_PRESIZE_SUBTREE}",
+                "comment-after": f"{_PRESIZE_SUBTREE}<!--{_PRESIZE_LONG}-->",
+                "comment-before": f"<!--{_PRESIZE_LONG}-->{_PRESIZE_SUBTREE}",
+                "script-after": f"{_PRESIZE_SUBTREE}<script>{_PRESIZE_LONG}</script>",
+                "script-before": f"<script>{_PRESIZE_LONG}</script>{_PRESIZE_SUBTREE}",
+                "nested-deep": f"<div id=first>{'<div>' * 100}x{'</div>' * 100}</div><p>{_PRESIZE_LONG}</p>",
+            }.items()
+        ),
         pytest.param(
             f"<div id=first><p></p></div>{_PRESIZE_BULK}",
             lambda document: document.select("#first p")[0].append(Element("b")),
@@ -3781,15 +3797,14 @@ _PRESIZE_BULK: Final[str] = "<p>yy</p>" * 50_000
     ],
 )
 @pytest.mark.parametrize("render", ["serialize", "to_text", "to_markdown"])
-def test_subtree_render_after_edit_allocates_for_its_output(
-    source: str, edit: Callable[[Document], None], render: str
-) -> None:
+def test_subtree_render_allocates_for_its_output(source: str, edit: Callable[[Document], None], render: str) -> None:
     tracemalloc = pytest.importorskip("tracemalloc")
     document = parse(source)
     edit(document)
     first = document.select("#first")[0]
+    getattr(first, render)()  # the first render builds per-tree caches that outlive it
     tracemalloc.start()
-    getattr(first, render)()
+    output = getattr(first, render)()
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
-    assert peak < 65_536, f"{render}() of a subtree a few characters long allocated {peak} bytes"
+    assert peak < 65_536 + 16 * len(output), f"{render}() of {len(output)} characters allocated {peak} bytes"

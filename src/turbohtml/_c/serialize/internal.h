@@ -2028,13 +2028,49 @@ static inline Py_UCS4 *sbuf_finish(sbuf *out, Py_ssize_t *out_len) {
     return out->data;
 }
 
+/* The code points a subtree holds (tag names twice, attribute values, text and comments) plus the few characters of
+   markup per node and attribute, counted in document order until the total reaches limit. */
+static TH_NOINLINE TH_MAYBE_UNUSED Py_ssize_t ser_subtree_size_upto(const th_node *root, Py_ssize_t limit) {
+    Py_ssize_t total = 0;
+    const th_node *node = root;
+    for (;;) {
+        total += 2 * node->text_len + 5;
+        if (node->type == TH_NODE_ELEMENT) {
+            for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+                total += node->attrs[index].value_len + 8;
+            }
+        }
+        if (total >= limit) {
+            return limit;
+        }
+        if (node->first_child != NULL) {
+            node = node->first_child;
+            continue;
+        }
+        while (node != root && node->next_sibling == NULL) {
+            node = node->parent;
+        }
+        if (node == root) {
+            return total;
+        }
+        node = node->next_sibling;
+    }
+}
+
+/* Subtree estimates past this many code points are checked against what the subtree holds before they are reserved. */
+#define SER_PRESIZE_UNCHECKED 16384
+
 /* When serializing a whole parsed document, the output length tracks the input
    length closely, so reserve it up front. That turns the buffer's geometric
    doubling (about ten reallocs and ~2x the output in memmoves for a 235 kB page)
    into a single allocation. A subtree reserves the share of the input its nodes
    take: a parse stamps seq in document order, so the seqs from the node to its
    last descendant count its subtree, and reserving the whole input would wildly
-   over-reserve for a small one. */
+   over-reserve for a small one. Nodes are not bytes, though: a few nodes next to a
+   long text, attribute or comment outside the subtree would claim a share of it, so
+   a large estimate is checked against what the subtree itself holds. The reservation
+   never exceeds the larger of SER_PRESIZE_UNCHECKED and four times the subtree's own
+   size, plus headroom. */
 static inline void sbuf_presize_for_root(sbuf *out, th_tree *tree, th_node *node) {
     Py_ssize_t expected = tree->length;
     if (expected == 0) {
@@ -2054,6 +2090,14 @@ static inline void sbuf_presize_for_root(sbuf *out, th_tree *tree, th_node *node
             return;
         }
         expected = (Py_ssize_t)((double)tree->length * span / tree->node_seq);
+        /* counting a quarter is enough to bound the reservation, and costs a quarter of the walk */
+        if (expected > SER_PRESIZE_UNCHECKED) {
+            Py_ssize_t quarter = expected / 4;
+            Py_ssize_t held = ser_subtree_size_upto(node, quarter);
+            if (held < quarter) {
+                expected = held;
+            }
+        }
     }
     /* the end tags, quotes and escapes the serializer adds can run the output a little past the input; that
        overshoot would double the buffer through one realloc whose copy depends on whether the heap happens to
