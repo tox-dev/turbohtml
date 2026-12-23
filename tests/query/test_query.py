@@ -1171,7 +1171,8 @@ def test_find_many_roots_shares_sibling_walks(work_steps: WorkSteps) -> None:
 @pytest.mark.parametrize(
     ("markup", "selector"),
     [
-        # 1,000 sibling walks from each of 1,700 siblings keep more answers than the memo the roots share holds
+        # 1,000 sibling walks from each of 1,700 siblings keep more answers than one root's memo holds, which a memo
+        # shared without a limit would hide
         pytest.param(
             f"<main>{'<b></b>' * 1700}</main><main></main>",
             ",".join(f".t{index} ~ b" for index in range(1000)),
@@ -1184,6 +1185,35 @@ def test_find_many_roots_limits_sibling_memo(markup: str, selector: str) -> None
     roots = parse(markup).find_all("main")
     with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
         Query(roots).find(selector)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param(f"<main>{'<b></b>' * 1000}</main>" * 2, id="no-match"),
+        pytest.param(f"<main>{'<b></b>' * 1000}<i class=t7></i><b></b></main>" * 2, id="match"),
+    ],
+)
+def test_find_many_roots_falls_back_to_a_memo_per_root(markup: str) -> None:
+    # each root's 1,000 sibling walks from 1,000 siblings fit its own memo, but not the two roots' together
+    selector = ",".join(f".t{index} ~ b" for index in range(1000))
+    roots = parse(markup).find_all("main")
+    assert list(Query(roots).find(selector)) == [node for root in roots for node in root.select(selector)]
+
+
+def test_find_many_roots_stops_at_the_first_root_over_its_memo(work_steps: WorkSteps) -> None:
+    selector = ",".join(f".t{index} ~ b" for index in range(1000))
+    full = f"<main>{'<b></b>' * 1700}</main>"
+    work_steps.assert_within(
+        partial(_find_over_memo, Query(parse(full * 4))("main"), selector),
+        partial(_find_over_memo, Query(parse(f"{full}<main></main>"))("main"), selector),
+        factor=1.5,
+    )
+
+
+def _find_over_memo(roots: Query, selector: str) -> None:
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        roots.find(selector)
 
 
 def test_find_scoped_positions_across_roots() -> None:
