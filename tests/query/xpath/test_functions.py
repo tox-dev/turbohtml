@@ -3095,10 +3095,10 @@ def test_regex_nested_element_strings_use_the_operation_limit(text: int, express
     ],
 )
 def test_strings_built_per_context_use_the_operation_limit(built: str) -> None:
-    # each <p> builds its own copy of the 100,000-character variable, 400 million characters over the page
+    # each <p> builds its own copy of the 200,000-character variable, 800 million characters over the page
     document = parse_xml(f"<r>{'<p/>' * 4000}</r>")
     with pytest.raises(ValueError, match=r"evaluation exceeded the operation limit"):
-        document.xpath(f"count(//p[string-length({built}) = 0])", s="a" * 100_000)
+        document.xpath(f"count(//p[string-length({built}) = 0])", s="a" * 200_000)
 
 
 @pytest.mark.parametrize(
@@ -3390,7 +3390,7 @@ def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> No
     with _forbid_python_re(mocker):
         tracing.start()
         try:
-            assert turbohtml.parse("<p>" * 8).xpath(expression) == 0
+            assert turbohtml.parse("<p>" * 16).xpath(expression) == 0
             peak: Final[int] = tracing.get_traced_memory()[1]
         finally:
             tracing.stop()
