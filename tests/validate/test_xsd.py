@@ -2871,6 +2871,103 @@ def test_any_type_derivation_still_rejects(derivation: str, document: str) -> No
     assert not check(schema, document).valid
 
 
+_LAX_GLOBALS: Final[str] = '<xs:element name="n" type="xs:int"/><xs:attribute name="a" type="xs:int"/>'
+_XSI: Final[str] = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+
+
+def _wildcard_root(mode: str) -> str:
+    return (
+        f'<xs:element name="r"><xs:complexType mixed="true"><xs:sequence><xs:any processContents="{mode}"'
+        f' minOccurs="0" maxOccurs="unbounded"/></xs:sequence><xs:anyAttribute processContents="{mode}"/>'
+        "</xs:complexType></xs:element>"
+    )
+
+
+_LAX_ROOTS: Final[list[pytest.ParameterSet]] = [
+    pytest.param('<xs:element name="r" type="xs:anyType"/>', id="typed"),
+    pytest.param('<xs:element name="r"/>', id="untyped"),
+    pytest.param(
+        f'<xs:element name="r"><xs:complexType>{_EXTEND_ANY_TYPE}</xs:complexType></xs:element>', id="extension"
+    ),
+    pytest.param(_wildcard_root("lax"), id="lax-wildcard"),
+]
+_LAX_DOCUMENTS: Final[list[pytest.ParameterSet]] = [
+    pytest.param("<r><n>5</n></r>", True, id="declared-child-valid"),
+    pytest.param("<r><n>x</n></r>", False, id="declared-child-invalid"),
+    pytest.param("<r><u>x</u></r>", True, id="undeclared-child"),
+    pytest.param("<r><u><v><n>5</n></v></u></r>", True, id="nested-declared-valid"),
+    pytest.param("<r><u><v><n>x</n></v></u></r>", False, id="nested-declared-invalid"),
+    pytest.param('<r><u a="x"/></r>', False, id="declared-attribute-of-undeclared-child-invalid"),
+    pytest.param('<r a="5"/>', True, id="declared-attribute-valid"),
+    pytest.param('<r a="x"/>', False, id="declared-attribute-invalid"),
+    pytest.param('<r b="x"/>', True, id="undeclared-attribute"),
+    pytest.param("<r>t<u/>t<n>5</n></r>", True, id="mixed"),
+]
+
+
+@pytest.mark.parametrize(("document", "valid"), _LAX_DOCUMENTS)
+@pytest.mark.parametrize("root", _LAX_ROOTS)
+def test_any_type_and_lax_wildcard_assess_children_laxly(root: str, document: str, *, valid: bool) -> None:
+    assert check(f"<xs:schema {_XS}>{root}{_LAX_GLOBALS}</xs:schema>", document).valid is valid
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize(("document", "valid"), _LAX_DOCUMENTS)
+@pytest.mark.parametrize("root", _LAX_ROOTS)
+def test_lax_assessment_matches_lxml(root: str, document: str, *, valid: bool) -> None:
+    etree: Final[ModuleType] = pytest.importorskip("lxml.etree", exc_type=ImportError)
+    schema = f"<xs:schema {_XS}>{root}{_LAX_GLOBALS}</xs:schema>"
+    validator: Final[lxml.etree.XMLSchema] = etree.XMLSchema(etree.fromstring(schema.encode()))
+    assert validator.validate(etree.fromstring(document.encode())) is valid
+
+
+@pytest.mark.parametrize("root", _LAX_ROOTS)
+def test_xsi_type_on_a_laxly_assessed_child_is_not_applied(root: str) -> None:
+    # xsi:type is not read, so the undeclared child is accepted whatever type it names; lxml applies the type
+    document = f'<r {_XSI}><u xsi:type="xs:int" {_XS}>x</u></r>'
+    assert check(f"<xs:schema {_XS}>{root}{_LAX_GLOBALS}</xs:schema>", document).valid
+
+
+@pytest.mark.parametrize(
+    ("mode", "document", "valid"),
+    [
+        pytest.param("skip", "<r><n>x</n></r>", True, id="skip-child"),
+        pytest.param("skip", '<r a="x"/>', True, id="skip-attribute"),
+        pytest.param("skip", "<r><u><n>x</n></u></r>", True, id="skip-nested"),
+        pytest.param("strict", "<r><n>5</n></r>", True, id="strict-declared-child"),
+        pytest.param("strict", "<r><u/></r>", False, id="strict-undeclared-child"),
+        pytest.param("strict", '<r a="5"/>', True, id="strict-declared-attribute"),
+        pytest.param("strict", '<r b="5"/>', False, id="strict-undeclared-attribute"),
+    ],
+)
+def test_skip_and_strict_wildcards_against_global_declarations(mode: str, document: str, *, valid: bool) -> None:
+    assert check(f"<xs:schema {_XS}>{_wildcard_root(mode)}{_LAX_GLOBALS}</xs:schema>", document).valid is valid
+
+
+def test_any_type_reports_a_declared_descendant_at_its_path() -> None:
+    result = check(f'<xs:schema {_XS}><xs:element name="r"/>{_LAX_GLOBALS}</xs:schema>', "<r><u><n>x</n></u></r>")
+    assert [(error.path, error.message) for error in result.errors] == [("/r/u/n", "value 'x' is not a valid int")]
+
+
+def test_untyped_substitution_group_member_is_not_assessed_as_any_type() -> None:
+    # the member takes the head's type, under which n is a string, so the global int declaration must not apply
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="h"><xs:complexType><xs:sequence><xs:element name="n" type="xs:string"/>'
+        f'</xs:sequence></xs:complexType></xs:element><xs:element name="r" substitutionGroup="h"/>'
+        f"{_LAX_GLOBALS}</xs:schema>"
+    )
+    assert check(schema, "<r><n>x</n></r>").valid
+
+
+@pytest.mark.parametrize(
+    ("depth", "outcome"),
+    [pytest.param(397, "False\n", id="below-the-depth-limit"), pytest.param(20_000, "RecursionError\n", id="past-it")],
+)
+def test_lax_assessment_of_deep_undeclared_content_on_a_small_stack(depth: int, outcome: str) -> None:
+    document = f"<r>{'<u>' * depth}<n>x</n>{'</u>' * depth}</r>"
+    _check_small_stack(f'<xs:schema {_XS}><xs:element name="r"/>{_LAX_GLOBALS}</xs:schema>', document, (outcome,))
+
+
 def test_extension_of_restriction_chain_compiles() -> None:
     schema = (
         f'<xs:schema {_XS}><xs:complexType name="a"><xs:complexContent><xs:restriction base="xs:anyType"/>'
