@@ -345,7 +345,7 @@ static const Py_UCS4 xp_xml_uri[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w'
 typedef struct {
     uint32_t ns;         /* interned namespace id, NS_NONE or NS_UNBOUND */
     uint32_t local;      /* interned local name id, NS_UNSET while unfilled, 0 for a node that is not an element */
-    uint32_t attrs;      /* base of this element's attribute pairs */
+    uint32_t attrs;      /* base of this element's attribute pairs, then its declarations up to NS_UNSET */
     uint32_t attr_count; /* how many attribute pairs follow base */
     uint32_t attr_room;  /* how many pairs the run at base holds, so a refill reuses it */
     uint32_t parent;     /* the parent's seq + 1 at the fill, 0 for none */
@@ -410,6 +410,11 @@ struct xp_ns_index {
     size_t decls_capacity;
     uint32_t default_atom;
     uint32_t xml_id;
+    ns_pair *scope; /* the namespaces in scope at scope_node as of scope_epoch: URI id and declaration atom */
+    size_t scope_count;
+    size_t scope_capacity;
+    struct th_node *scope_node;
+    uint64_t scope_epoch;
 };
 
 static Py_ssize_t xml_utf8(const Py_UCS4 *src, Py_ssize_t len, char *out) {
@@ -715,15 +720,22 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
     if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;      /* GCOVR_EXCL_LINE */
     }
+    size_t run = (size_t)count + 1;
+    for (Py_ssize_t at = 0; at < count; at++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
+        run += (size_t)ns_is_declaration(name, name_len);
+    }
     /* a node refilled after each move would otherwise leave a run of pairs behind every time */
-    if (slot->local == NS_UNSET || (uint32_t)count > slot->attr_room) {
-        if (ns_reserve_pairs(index, index->pair_count + (size_t)count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
-            return -1;                                                        /* GCOVR_EXCL_LINE */
+    if (slot->local == NS_UNSET || run > slot->attr_room) {
+        if (ns_reserve_pairs(index, index->pair_count + run) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+            return -1;                                              /* GCOVR_EXCL_LINE */
         }
         slot->attrs = (uint32_t)index->pair_count;
-        slot->attr_room = (uint32_t)count;
-        index->pair_count += (size_t)count;
+        slot->attr_room = (uint32_t)run;
+        index->pair_count += run;
     }
+    size_t declared = (size_t)slot->attrs + (size_t)count;
     for (Py_ssize_t at = 0; at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
@@ -744,7 +756,11 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
             return -1;         /* GCOVR_EXCL_LINE */
         }
         index->pairs[slot->attrs + (size_t)at] = pair;
+        if (ns_is_declaration(name, name_len)) {
+            index->pairs[declared++] = (ns_pair){ns_latest(index, attrs[at].name_atom), attrs[at].name_atom};
+        }
     }
+    index->pairs[declared] = (ns_pair){NS_NONE, NS_UNSET};
     slot->ns = ns;
     slot->local = local_id;
     slot->attr_count = (uint32_t)count;
@@ -1011,6 +1027,113 @@ int xp_xml_name_parts(struct th_tree *tree, xp_item item, const char **uri, Py_s
     return 1;
 }
 
+static int ns_scope_push(struct xp_ns_index *index, ns_pair entry) {
+    if (index->scope_count == index->scope_capacity) {
+        size_t capacity = index->scope_capacity == 0 ? 8 : index->scope_capacity * 2;
+        ns_pair *grown = PyMem_Realloc(index->scope, capacity * sizeof(ns_pair));
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;       /* GCOVR_EXCL_LINE */
+        }
+        index->scope = grown;
+        index->scope_capacity = capacity;
+    }
+    index->scope[index->scope_count++] = entry;
+    return 0;
+}
+
+/* The climb of ns_scope: every ancestor of a slot checked this epoch was checked too, so each one's declarations are
+   current. */
+static int ns_scope_climb(struct xp_ns_index *index, struct th_node *element) {
+    uint32_t xml_atom = th_attr_lookup(index->tree, "xmlns:xml", 9);
+    for (struct th_node *node = element; node != NULL; node = node->parent) {
+        TH_WORK_STEP();
+        if (node->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        const ns_slot *slot = &index->slots[node->seq];
+        for (const ns_pair *decl = &index->pairs[slot->attrs + slot->attr_count]; decl->local != NS_UNSET; decl++) {
+            if (ns_latest(index, decl->local) != NS_UNSET) {
+                continue;
+            }
+            if (ns_bind(index, decl->local, decl->ns) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                   /* GCOVR_EXCL_LINE */
+            }
+            if (decl->ns == NS_NONE || decl->local == xml_atom) {
+                continue;
+            }
+            if (ns_scope_push(index, *decl) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                         /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
+    return 0;
+}
+
+/* Lists in index->scope the namespaces in scope at element, nearest declaration first, each URI id with its declaration
+   atom. A declaration shadows the farther ones of its prefix; one binding "" (xmlns="" undeclares the default) and one
+   of the xml prefix give no namespace node. The list is kept for the last element asked until the epoch moves. -1 out
+   of memory. */
+static int ns_scope(struct xp_ns_index *index, struct th_node *element) {
+    if (index->scope_node == element && index->scope_epoch == index->epoch) {
+        return 0;
+    }
+    if (ns_element_slot(index, element) == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                 /* GCOVR_EXCL_LINE */
+    }
+    index->scope_count = 0;
+    index->scope_node = NULL;
+    int status = ns_scope_climb(index, element);
+    ns_undo_to(index, 0);
+    if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;    /* GCOVR_EXCL_LINE */
+    }
+    index->scope_node = element;
+    index->scope_epoch = index->epoch;
+    return 0;
+}
+
+Py_ssize_t xp_namespace_count(struct th_tree *tree, struct th_node *element) {
+    if (!th_tree_has_xml_ns(tree)) {
+        return 1;
+    }
+    struct xp_ns_index *index = xp_ns_index_for(tree, 0);
+    if (index == NULL || ns_scope(index, element) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                       /* GCOVR_EXCL_LINE */
+    }
+    return 1 + (Py_ssize_t)index->scope_count;
+}
+
+int xp_namespace_parts(struct th_tree *tree, xp_item item, const char **prefix, Py_ssize_t *prefix_len,
+                       const char **uri, Py_ssize_t *uri_len) {
+    Py_ssize_t ordinal = xp_namespace_ordinal(item.attr);
+    if (ordinal == 0) {
+        *prefix = XP_XML_NS_PREFIX;
+        *prefix_len = sizeof(XP_XML_NS_PREFIX) - 1;
+        *uri = XP_XML_NS_URI;
+        *uri_len = sizeof(XP_XML_NS_URI) - 1;
+        return 1;
+    }
+    Py_ssize_t count = xp_namespace_count(tree, item.node);
+    if (count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    if (ordinal >= count) {
+        *prefix = "";
+        *prefix_len = 0;
+        *uri = "";
+        *uri_len = 0;
+        return 0;
+    }
+    const ns_pair *entry = &tree->ns_index->scope[ordinal - 1];
+    const char *name = th_attr_name(tree, entry->local, prefix_len);
+    /* xmlns names the default namespace, xmlns:p the prefix p */
+    *prefix = *prefix_len == 5 ? "" : name + 6;
+    *prefix_len = *prefix_len == 5 ? 0 : *prefix_len - 6;
+    *uri = tree->ns_index->strings[entry->ns - 1].bytes;
+    *uri_len = tree->ns_index->strings[entry->ns - 1].len;
+    return 1;
+}
+
 void xp_ns_index_free(struct xp_ns_index *index) {
     if (index == NULL) {
         return;
@@ -1027,6 +1150,7 @@ void xp_ns_index_free(struct xp_ns_index *index) {
     PyMem_Free(index->marks);
     PyMem_Free(index->scratch);
     PyMem_Free(index->decls);
+    PyMem_Free(index->scope);
     PyMem_Free(index);
 }
 
@@ -1181,6 +1305,43 @@ static int apply_descendant_step(xp_nodeset *out, struct th_node *root, const xn
     return 0;
 }
 
+/* The namespace nodes of element (xp_namespace_count) the node test passes: a name test passes the one whose prefix it
+   names, compared as UTF-8. */
+static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, struct th_tree *tree, struct th_node *element,
+                                            const xn *step) {
+    Py_ssize_t count = xp_namespace_count(tree, element);
+    if (count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    char *wanted = NULL;
+    Py_ssize_t wanted_len = 0;
+    if (step->test == NT_NAME) {
+        wanted = PyMem_Malloc((size_t)step->str_len * 4 + 1);
+        if (wanted == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        wanted_len = xml_utf8(step->str, step->str_len, wanted);
+    }
+    for (Py_ssize_t ordinal = 0; ordinal < count; ordinal++) {
+        const char *prefix;
+        Py_ssize_t prefix_len;
+        const char *uri;
+        Py_ssize_t uri_len;
+        /* the count just listed the scope, so every ordinal below it is found */
+        (void)xp_namespace_parts(tree, (xp_item){element, xp_namespace_attr(ordinal)}, &prefix, &prefix_len, &uri,
+                                 &uri_len);
+        if (wanted != NULL && (prefix_len != wanted_len || memcmp(prefix, wanted, (size_t)prefix_len) != 0)) {
+            continue;
+        }
+        if (ns_append(out, element, xp_namespace_attr(ordinal)) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(wanted);                                        /* GCOVR_EXCL_LINE */
+            return -1;                                                 /* GCOVR_EXCL_LINE */
+        }
+    }
+    PyMem_Free(wanted);
+    return 0;
+}
+
 static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum xp_axis axis, const xn *step,
                                      const step_match *match, xp_ctx *context) {
     switch (axis) {
@@ -1301,18 +1462,13 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
         }
         return 0;
     }
-    case AX_NAMESPACE: {
-        /* Every element carries the implicit `xml` namespace node, the only namespace
-           node an HTML tree exposes; it is the item with attr == -2. The node test
-           matches it for *, node(), and the xml prefix, but not text()/comment()/pi(). */
-        int matches = step->test == NT_STAR || step->test == NT_NODE ||
-                      (step->test == NT_NAME && step->str_len == 3 && step->str[0] == 'x' && step->str[1] == 'm' &&
-                       step->str[2] == 'l');
-        if (ctx->type == TH_NODE_ELEMENT && matches) {
-            return ns_append(out, ctx, -2);
+    case AX_NAMESPACE:
+        /* The node test matches a namespace node for *, node(), and a name equal to its prefix, but not
+           text()/comment()/pi() or prefix:*, since a namespace node has no namespace URI. */
+        if (ctx->type != TH_NODE_ELEMENT || (step->test != NT_STAR && step->test != NT_NODE && step->test != NT_NAME)) {
+            return 0;
         }
-        return 0;
-    }
+        return apply_namespace_step(out, context->tree, ctx, step);
     default: { /* AX_PRECEDING_SIBLING */
         Py_ssize_t from = out->len;
         for (struct th_node *node = ctx->prev_sibling; node != NULL; node = node->prev_sibling) {
@@ -2543,17 +2699,17 @@ TH_NOINLINE int xp_node_order(xp_caches **caches, struct th_node *left, struct t
     return node_before(caches, left, right, budget);
 }
 
-/* Order items sharing a node: the node itself first, then its attributes, then its
-   namespace node, mirroring document order within an element. */
+/* Order items sharing a node: the node itself first, then its namespace nodes, then its attributes, as XPath 1.0
+   section 5 orders them within an element. */
 Py_ssize_t xp_item_rank(Py_ssize_t attr) {
     if (attr == -1) {
         return 0; /* the node */
     }
-    if (attr == -2) {
-        return PY_SSIZE_T_MAX; /* the namespace node, after the attributes */
+    if (xp_is_namespace(attr)) {
+        return 1 + xp_namespace_ordinal(attr);
     }
     xp_attribute *snapshot = item_snapshot((xp_item){NULL, attr});
-    return (snapshot == NULL ? attr >> 1 : snapshot->ordinal) + 1;
+    return XP_ATTRIBUTE_RANK + (snapshot == NULL ? attr >> 1 : snapshot->ordinal);
 }
 
 static int same_node_order(const xp_item *left, const xp_item *right) {
@@ -3266,8 +3422,15 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
 }
 
 Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
-    if (item.attr == -2) {
-        return ucs4_from_ascii(XP_XML_NS_URI, sizeof(XP_XML_NS_URI) - 1, len);
+    if (xp_is_namespace(item.attr)) {
+        const char *prefix;
+        Py_ssize_t prefix_len;
+        const char *uri = "";
+        Py_ssize_t uri_len = 0;
+        if (xp_namespace_parts(tree, item, &prefix, &prefix_len, &uri, &uri_len) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return NULL;                                                                /* GCOVR_EXCL_LINE */
+        }
+        return ucs4_from_utf8(uri, uri_len, len);
     }
     xp_string_scope *scope = string_scope;
     if (xp_is_attribute(item.attr)) {
