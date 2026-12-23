@@ -159,13 +159,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: ppc64, triple: powerpc64-linux-gnu}
-          - {arch: sparc64, triple: sparc64-linux-gnu}
+          - {arch: ppc64, triple: powerpc64-linux-gnu, archive: debian-ports, loader: "usr/lib64/ld*.so.*"}
+          - {arch: sparc64, triple: sparc64-linux-gnu, archive: debian-ports, loader: "usr/lib64/ld*.so.*"}
+          - {arch: s390x, triple: s390x-linux-gnu, archive: debian, loader: usr/lib/ld64.so.1}
     container:
       image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
     env:
       ARCH: ${{ matrix.arch }}
       TRIPLE: ${{ matrix.triple }}
+      ARCHIVE: ${{ matrix.archive }}
+      LOADER: ${{ matrix.loader }}
     steps:
       - name: 📦 Install QEMU and the cross compiler
         env:
@@ -189,15 +192,15 @@ jobs:
           version: latest-known
           python-version: "3.14"
           enable-cache: false
-      - name: 🐍 Install target Python from Debian Ports
+      - name: 🐍 Install target Python from Debian
         run: |
           root=$RUNNER_TEMP/target
           mmdebstrap --variant=extract --mode=root --architectures="$ARCH" --include=python3.14,libpython3.14-dev \
-            --keyring=/usr/share/keyrings/debian-ports-archive-keyring.gpg unstable "$root" https://deb.debian.org/debian-ports
+            --keyring="/usr/share/keyrings/$ARCHIVE-archive-keyring.gpg" unstable "$root" "https://deb.debian.org/$ARCHIVE"
           # Keep sys.executable usable by subprocesses. QEMU -L would redirect open("/") to the target tree.
           cat > "$root/usr/bin/python" <<EOF
           #!/bin/sh
-          exec qemu-$ARCH "$root"/usr/lib64/ld*.so.* --library-path "$root/usr/lib/$TRIPLE" --argv0 "\$0" "$root/usr/bin/python3.14" "\$@"
+          exec qemu-$ARCH "$root"/$LOADER --library-path "$root/usr/lib/$TRIPLE" --argv0 "\$0" "$root/usr/bin/python3.14" "\$@"
           EOF
           chmod +x "$root/usr/bin/python"
           "$root/usr/bin/python" -c 'import platform, sys; print(sys.version, platform.machine()); assert sys.byteorder == "big"'
