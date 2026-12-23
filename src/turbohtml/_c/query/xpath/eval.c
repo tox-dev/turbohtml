@@ -3010,8 +3010,8 @@ Py_UCS4 *ucs4_from_utf8(const char *src, Py_ssize_t length, Py_ssize_t *len) {
    a query that reads the string-value of every element twice, so the first two builds of a subtree of
    XP_STRING_TRACKED_WALK nodes or more are free, and the second keeps the text while the evaluation keeps fewer than
    XP_STRING_KEPT_CHARS characters. Every other build costs an operation per node walked, and every build or copy of
-   kept text one per XP_STRING_CHARS_PER_OPERATION characters, which take about as long to copy as one operation. */
-#define XP_STRING_TRACKED_WALK 64
+   kept text one per XP_STRING_CHARS_PER_OPERATION characters, which take about as long to copy as one operation. The
+   threshold, XP_STRING_TRACKED_WALK, sits in internal.h for str:concat's in-place reads. */
 #define XP_STRING_CHARS_PER_OPERATION 1024
 #define XP_STRING_KEPT_CHARS ((Py_ssize_t)1 << 22)
 
@@ -3029,6 +3029,8 @@ typedef struct {
     int stale;    /* an extension function ran, which can edit the tree, so kept text no longer stands */
     Py_ssize_t kept;
     th_node_map built;
+    const th_node *free_node; /* the element whose build was the last read and walked free of the budget, or NULL */
+    size_t free_walked;       /* the nodes that build walked */
 } xp_string_scope;
 
 #define XP_STRING_BUILT 1
@@ -3082,6 +3084,7 @@ static int string_keep(xp_string_scope *scope, th_node_map_entry *entry, const P
 }
 
 static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, struct th_node *node, Py_ssize_t *len) {
+    scope->free_node = NULL;
     th_node_map_entry *entry = NULL;
     if (scope->built.capacity != 0) {
         entry = &scope->built.entries[th_node_map_slot(&scope->built, node)];
@@ -3104,8 +3107,12 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
     if (walked >= XP_STRING_TRACKED_WALK && entry == NULL) {
         /* Without the record the next build is free too, as every build was before the evaluation charged them. */
         (void)th_node_map_insert(&scope->built, node, XP_STRING_BUILT);
+        scope->free_node = node;
+        scope->free_walked = walked;
         walked = 0;
     } else if (walked >= XP_STRING_TRACKED_WALK && string_keep(scope, entry, text, *len)) {
+        scope->free_node = node;
+        scope->free_walked = walked;
         walked = 0;
     }
     charge_string(scope, walked, *len);
@@ -7083,7 +7090,7 @@ static int cmp_scalar(struct th_tree *tree, int op, const xp_result *left, const
     }
 }
 
-Py_ssize_t xp_nested_walk_limit(xp_ctx *ctx) {
+static Py_ssize_t nested_walk_limit(xp_ctx *ctx) {
     xp_root *root = ctx->root;
     if (root->nested_limit == 0) {
         Py_ssize_t length = ctx->tree->length;
@@ -7098,7 +7105,7 @@ Py_ssize_t xp_nested_walk_limit(xp_ctx *ctx) {
 /* A tree built or grown through the API can hold many more nodes than its source has characters, so once the source's
    allowance runs out it widens, once per evaluation, to 256 visits per node of the tree that holds node: about what 16
    per character gives markup that spends 16 characters on each node. */
-Py_ssize_t xp_nested_walk_widen(xp_ctx *ctx, th_node *node) {
+static Py_ssize_t nested_walk_widen(xp_ctx *ctx, th_node *node) {
     xp_root *root = ctx->root;
     if (!root->nested_counted) {
         root->nested_counted = 1;
@@ -7121,36 +7128,16 @@ Py_ssize_t xp_nested_walk_widen(xp_ctx *ctx, th_node *node) {
     return -1;
 }
 
-/* Whether building the string-value of node walks its subtree free of the operation budget (element_string): its first
-   build, and its second while the evaluation can still keep the text. A kept string-value is copied, and a build in a
-   stale scope costs an operation per node. */
-static int string_build_is_free(const th_node *node) {
-    const xp_string_scope *scope = string_scope;
-    if (scope->built.capacity == 0) {
-        return 1;
-    }
-    const th_node_map_entry *entry = &scope->built.entries[th_node_map_slot(&scope->built, node)];
-    return entry->node == NULL || (entry->value == XP_STRING_BUILT && !scope->stale);
-}
-
-/* Charge the subtree a comparison's string conversion of item walks to the nested-walk allowance, when the operation
-   budget does not: a build of fewer than XP_STRING_TRACKED_WALK nodes costs an operation per node, and so does every
-   build string_build_is_free rules out. */
-static int charge_comparison_walk(xp_ctx *ctx, xp_item item) {
-    if (item.attr != -1 || item.node->first_child == NULL || !string_build_is_free(item.node)) {
+int xp_charge_nested_build(xp_ctx *ctx, xp_item item) {
+    xp_string_scope *scope = string_scope;
+    if (item.attr != -1 || scope->free_node != item.node) {
         return 0;
     }
-    Py_ssize_t walked = 0;
-    for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
-        TH_WORK_STEP();
-        walked++;
-    }
-    if (walked < XP_STRING_TRACKED_WALK) {
-        return 0;
-    }
-    Py_ssize_t limit = xp_nested_walk_limit(ctx);
+    scope->free_node = NULL;
+    Py_ssize_t walked = (Py_ssize_t)scope->free_walked;
+    Py_ssize_t limit = nested_walk_limit(ctx);
     while (walked > limit - ctx->root->nested_walked) {
-        if ((limit = xp_nested_walk_widen(ctx, item.node)) < 0) {
+        if ((limit = nested_walk_widen(ctx, item.node)) < 0) {
             return -1;
         }
     }
@@ -7168,13 +7155,14 @@ static int item_as_string(xp_ctx *ctx, xp_item item, xp_result *out, int *borrow
         *borrowed = 1;
         return 0;
     }
-    if (charge_comparison_walk(ctx, item) < 0) {
-        return -1;
-    }
     Py_ssize_t len;
     Py_UCS4 *text = item_string(ctx->tree, item, &len);
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;      /* GCOVR_EXCL_LINE */
+    }
+    if (xp_charge_nested_build(ctx, item) < 0) {
+        PyMem_Free(text);
+        return -1;
     }
     result_string(out, text, len);
     *borrowed = 0;
@@ -7392,13 +7380,14 @@ static PyObject *comparison_string(xp_ctx *ctx, xp_item item) {
         return PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, attribute->value,
                                          attribute->value == NULL ? 0 : attribute->value_len);
     }
-    if (charge_comparison_walk(ctx, item) < 0) {
-        return NULL;
-    }
     Py_ssize_t len;
     Py_UCS4 *text = item_string(ctx->tree, item, &len);
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return NULL;    /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    if (xp_charge_nested_build(ctx, item) < 0) {
+        PyMem_Free(text);
+        return NULL;
     }
     PyObject *value = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, text, len);
     PyMem_Free(text);
@@ -7482,13 +7471,14 @@ static int comparison_number(xp_ctx *ctx, xp_item item, double *number) {
         *number = attribute_number(ctx, xp_item_attribute(tree, item));
         return 0;
     }
-    if (charge_comparison_walk(ctx, item) < 0) {
-        return -1;
-    }
     Py_ssize_t len;
     Py_UCS4 *text = item_string(ctx->tree, item, &len);
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;      /* GCOVR_EXCL_LINE: allocation failure */
+    }
+    if (xp_charge_nested_build(ctx, item) < 0) {
+        PyMem_Free(text);
+        return -1;
     }
     *number = parse_number(text, len);
     PyMem_Free(text);
