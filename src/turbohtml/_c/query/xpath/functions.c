@@ -1112,26 +1112,21 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
         if (!repeats) {
             continue;
         }
-        if (item.attr == -1) { /* GCOVR_EXCL_BR_LINE: repeated attributes cannot reach this walk */
-            Py_ssize_t limit = xp_nested_walk_limit(ctx);
-            for (th_node *node = item.node->first_child; node != NULL; node = preorder_next(node, item.node)) {
-                TH_WORK_STEP();
-                if (ctx->root->nested_walked == limit && (limit = xp_nested_walk_widen(ctx, item.node)) < 0) {
-                    return -1;
-                }
-                ctx->root->nested_walked++;
-            }
-        }
-        if (!counted) {
-            continue;
-        }
         Py_ssize_t each = len;
+        /* the caller read the member at index just now; an earlier one, left by a caller that charges only once its
+           text runs long, is read again here */
         if (seen->next < index) {
             Py_UCS4 *text = item_string(tree, item, &each);
             if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1;      /* GCOVR_EXCL_LINE */
             }
             PyMem_Free(text);
+        }
+        if (xp_charge_nested_build(ctx, item) < 0) {
+            return -1;
+        }
+        if (!counted) {
+            continue;
         }
         if (each > XP_GATHER_ALLOWANCE - xp_gather_spent(ctx)) {
             PyErr_Format(PyExc_ValueError,
@@ -1867,10 +1862,17 @@ static int set_split(const xp_result *args, int want_before, xp_result *out) {
 
 /* The EXSLT string functions (str:). */
 
-/* The text node ending the single-child chain below node, or NULL when that chain ends in another node. Out of line:
-   only nested chains reach it, and inlining it would change the code of the flat case. */
+/* The text node ending the single-child chain below node, or NULL when that chain ends in another node or runs
+   XP_STRING_TRACKED_WALK levels or more. Reading in place walks the chain on every read, charged to nothing, while a
+   built string-value of a long chain is kept and copied, so only short chains are read in place. Out of line: only
+   nested chains reach it, and inlining it would change the code of the flat case. */
 static TH_NOINLINE th_node *concat_chain_text(th_node *node) {
-    while (node->type == TH_NODE_ELEMENT && node->first_child != NULL && node->first_child->next_sibling == NULL) {
+    for (int depth = 0;
+         node->type == TH_NODE_ELEMENT && node->first_child != NULL && node->first_child->next_sibling == NULL;
+         depth++) {
+        if (depth == XP_STRING_TRACKED_WALK) {
+            return NULL;
+        }
         node = node->first_child;
     }
     return node->type == TH_NODE_TEXT ? node : NULL;
