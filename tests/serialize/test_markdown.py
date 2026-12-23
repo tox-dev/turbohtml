@@ -2585,6 +2585,21 @@ def test_converter_code_fence_holds_no_html_block(result: str, expected: str) ->
 @pytest.mark.parametrize(
     "result",
     [
+        pytest.param("~~~\n> ~~~\nx <a", id="quote-line"),
+        pytest.param("- ~~~\n  > ~~~\n  x <a", id="quote-line-in-an-item"),
+    ],
+)
+def test_converter_fence_line_shaped_like_a_closer_in_a_quote_stays_code(result: str) -> None:
+    # the `> ~~~` line is code to a reader, as no quote opens in a fence, so the `<a` after it is code too
+    converters: dict[str, Converter] = {"section": lambda _element, _text: result}
+    markdown = parse("<section>s</section><p>y</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{result}\n\ny"
+    assert "x &lt;a\n" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
         pytest.param("a\n```<b", id="later-line"),
         pytest.param("```<b", id="first-line"),
         pytest.param("a\n   ```<b", id="indented"),

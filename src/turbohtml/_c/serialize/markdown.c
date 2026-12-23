@@ -411,6 +411,7 @@ typedef struct {
     int br_trailing;       /* ...and the answer, which a scan from there has for every node it steps over */
     uint8_t escape_mask;   /* the MD_ASCII classes the options escape */
     uint8_t run_stop;      /* the MD_ASCII classes that end a bulk-copied run */
+    Py_UCS4 folded_space;  /* U+00A0 under transliteration, else past U+10FFFF so it matches no character */
     Py_ssize_t break_start; /* where the last hard break was written in out... */
     Py_ssize_t break_end;   /* ...and where it ended, -1 when there is none */
 } md_ctx;
@@ -1490,7 +1491,7 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
         }
         if (ctx->space_pending && !ctx->drop_space && ctx->opt->wrap_width > 0 && ctx->no_wrap == 0) {
             Py_ssize_t word_end = index;
-            while (word_end < len && !is_space(text[word_end]) && !(translit && text[word_end] == 0xA0)) {
+            while (word_end < len && !is_space(text[word_end]) && text[word_end] != ctx->folded_space) {
                 word_end++;
             }
             ctx->pending_word = (int)(word_end - index);
@@ -7687,6 +7688,7 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
                       (opt->escape_underscores ? MD_CH_UNDERSCORE : 0) |
                       (opt->escape_mode == TH_MD_ESCAPE_ALL ? MD_CH_ALL : 0);
     ctx.run_stop = ctx.escape_mask | (ctx.escape_prose ? MD_CH_CONTEXT : 0) | MD_CH_SPACE;
+    ctx.folded_space = opt->transliterate ? 0xA0 : 0x110000;
     sbuf_presize_for_root(&ctx.out, tree, node);
     if (node->type == TH_NODE_TEXT) {
         ctx.started = 1;
