@@ -2040,7 +2040,7 @@ _AFTER_TEXT: Final[str] = "<p>x <u>a</u>{}</p>"
             "<p>x <u>a</u>\n onerror=alert(1)&gt;</p>",
             "<img\nsrc=x",
             "",
-            "x \\<img\nsrc=xonerror=alert(1)>",
+            "x \\<img\nsrc=x onerror=alert(1)>",
             id="next-line",
         ),
         pytest.param(_AFTER_TEXT.format("a&gt;"), "</", "", "x \\</a>", id="closing-tag"),
@@ -2347,6 +2347,11 @@ def test_converter_lone_tag_line_ends_before_a_tight_quote(result: str, expected
     markdown = parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
     assert markdown == expected
     assert "&lt;i&gt;" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+def test_converter_unclosed_quote_line_without_escaping_stays_inline() -> None:
+    options = Markdown(converters={"u": lambda _element, _text: "<x a='b>"}, escaping=Markdown.Escaping(mode="none"))
+    assert parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(options) == "- <x a='b>\n  > <i>"
 
 
 _TIGHT_ITEM_THEN_QUOTE: Final[str] = "<ul><li><u>a</u><blockquote>&lt;i&gt;</blockquote></li></ul>"
@@ -4433,6 +4438,23 @@ def test_block_converter_multiline_keeps_prefix() -> None:
         Markdown(converters={"div": lambda _e, _t: "line1\nline2"}),
     )
     assert out == "- one\n\n  line1\n  line2"
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param("<p>x <u>a</u> y</p>", "a\nb", "x a\nb y", id="space-in-text"),
+        pytest.param("<p>x <u>a </u>y</p>", "a\nb", "x a\nb y", id="space-at-element-edge"),
+        pytest.param("<p>x <u>a</u> <em>y</em></p>", "a\nb", "x a\nb *y*", id="space-before-emphasis"),
+        pytest.param("<blockquote>x <u>a</u> y</blockquote>", "a\nb", "> x a\n> b y", id="quote"),
+        pytest.param("<ul><li>x <u>a</u> y</li></ul>", "a\nb", "- x a\n  b y", id="list-item"),
+        pytest.param("<p>x <u>a</u> y</p>", "a\n", "x a\ny", id="result-ends-its-line"),
+        pytest.param("<p>x <u>a</u>y</p>", "a\nb", "x a\nby", id="no-space"),
+    ],
+)
+def test_converter_result_over_lines_keeps_the_space_after_it(html: str, result: str, expected: str) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
 
 
 def test_nested_converter_can_replace_itself() -> None:
