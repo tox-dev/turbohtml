@@ -942,6 +942,64 @@ static struct xp_ns_index *xp_ns_index_for(struct th_tree *tree, int attributes)
     return index;
 }
 
+int xp_xml_name_parts(struct th_tree *tree, xp_item item, const char **uri, Py_ssize_t *uri_len, const char **local,
+                      Py_ssize_t *local_len) {
+    /* a tree that never held a declaration binds no prefix but xml */
+    if (!th_tree_has_xml_ns(tree)) {
+        return 0;
+    }
+    int attribute = xp_is_attribute(item.attr);
+    Py_ssize_t position = attribute ? item.attr >> 1 : -1;
+    xp_attribute *snapshot = item_snapshot(item);
+    if (snapshot != NULL) {
+        /* a snapshot names its attribute by atom; one its element no longer carries has left the scope it was in */
+        th_node_attr *attrs;
+        Py_ssize_t count = th_node_attributes(item.node, &attrs);
+        position = -1;
+        for (Py_ssize_t at = 0; at < count; at++) {
+            TH_WORK_STEP();
+            if (attrs[at].name_atom == snapshot->attribute.name_atom) {
+                position = at;
+                break;
+            }
+        }
+        if (position < 0) {
+            return 0;
+        }
+    }
+    struct xp_ns_index *index = xp_ns_index_for(tree, attribute);
+    if (index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    struct th_node *node = item.node;
+    th_node_attr *attrs;
+    Py_ssize_t count = th_node_attributes(node, &attrs);
+    if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET ||
+        index->slots[node->seq].attr_count != (uint32_t)count) {
+        if (node->seq < index->slot_capacity) {
+            index->slots[node->seq].local = NS_UNSET;
+        }
+        if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                    /* GCOVR_EXCL_LINE */
+        }
+    }
+    const ns_slot *slot = &index->slots[node->seq];
+    ns_pair names = {slot->ns, slot->local};
+    if (attribute) {
+        names = index->pairs[slot->attrs + (size_t)position];
+    }
+    const ns_string *named = &index->strings[names.local - 1];
+    *local = named->bytes;
+    *local_len = named->len;
+    *uri = "";
+    *uri_len = 0;
+    if (names.ns != NS_NONE && names.ns != NS_UNBOUND) {
+        *uri = index->strings[names.ns - 1].bytes;
+        *uri_len = index->strings[names.ns - 1].len;
+    }
+    return 1;
+}
+
 void xp_ns_index_free(struct xp_ns_index *index) {
     if (index == NULL) {
         return;
