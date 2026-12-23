@@ -226,7 +226,10 @@ converter's markup.
 Inline markup has no end the writer could add without making it live, so a returned text that ends inside a tag, comment
 or autolink, such as ``<img src=x`` or ``<a@``, gets a backslash before that ``<``: ``"<"`` followed by the element text
 ``img src=x>`` comes out as ``\<img src=x>``. A reader shows an unfinished construct as text anyway, so the backslash
-changes nothing on its own, while the text written after the element can no longer finish it.
+changes nothing on its own, while the text written after the element can no longer finish it. The one exception is a
+comment whose end follows another dash, such as ``<!-- a --->``: CommonMark 0.31.2 and markdown-it-py 4.4 end the
+comment there, but markdown-it-py 4.3 and older read on to a later ``-->`` in the text that follows, so the writer
+escapes it too, and the newer readers show it as text.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
 that contains ``](``, the writer escapes every ``)`` for the rest of the paragraph, so ``"[a]("`` followed by ``b)``
