@@ -2745,6 +2745,208 @@ def test_converter_result_left_open_keeps_code_spans_closed(html: str, result: s
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
+_ATTRIBUTE_TEXT: Final[str] = "x <u>a</u>' src=x onerror=alert(1)&gt;"
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param(
+            f"<p>{_ATTRIBUTE_TEXT}</p>",
+            "<a title='\n# <img title='>",
+            "x <a title='\n# \\<img title='>' src=x onerror=alert(1)>",
+            id="heading-line",
+        ),
+        pytest.param(
+            f"<p>{_ATTRIBUTE_TEXT}</p>",
+            "<a title='\n> <img title='>",
+            "x \\<a title='\n> \\<img title='>' src=x onerror=alert(1)>",
+            id="quote-line",
+        ),
+        pytest.param(
+            f"<p>{_ATTRIBUTE_TEXT}</p>",
+            "<a title='\n- <img title='>",
+            "x \\<a title='\n- \\<img title='>' src=x onerror=alert(1)>",
+            id="item-line",
+        ),
+        pytest.param(
+            f"<p>{_ATTRIBUTE_TEXT}</p>",
+            "<a title='\n---",
+            "x \\<a title='\n---' src=x onerror=alert(1)>",
+            id="rule-joined-by-text",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>`' src=x onerror=alert(1)&gt;</p>",
+            "<a title='\n```",
+            "x \\<a title='\n```&#96;' src=x onerror=alert(1)>",
+            id="fence-joined-by-text",
+        ),
+        pytest.param(
+            f"<p>{_ATTRIBUTE_TEXT}</p>",
+            "<a title='\n#",
+            "x \\<a title='\n#' src=x onerror=alert(1)>",
+            id="hash-joined-by-text",
+        ),
+        pytest.param(
+            f"<h1>{_ATTRIBUTE_TEXT}</h1>",
+            "\n- <a title='\nb",
+            "# x \n- \\<a title='\nb' src=x onerror=alert(1)>",
+            id="lines-after-a-heading",
+        ),
+        pytest.param(
+            f"<h2>{_ATTRIBUTE_TEXT}</h2>",
+            "<a title='\n<img title='>",
+            "## x <a title='\n\\<img title='>' src=x onerror=alert(1)>",
+            id="heading-element",
+        ),
+        pytest.param(
+            "<table><tr><th>h</th></tr><tr><td>x <u>a</u> onerror=alert(1)&gt;</td></tr></table>",
+            "<a title='\n\n<img title='",
+            "| h |\n| --- |\n| x \\<a title=' \\<img title=' onerror=alert(1)> |",
+            id="table-cell",
+        ),
+        pytest.param(
+            f"<p>{_ATTRIBUTE_TEXT}</p>",
+            "<img title='\nx'>",
+            "x <img title='\nx'>' src=x onerror=alert(1)>",
+            id="paragraph-line",
+        ),
+        pytest.param(
+            f"<p>{_ATTRIBUTE_TEXT}</p>",
+            "```\n<img title='\n```",
+            "x ```\n<img title='\n```' src=x onerror=alert(1)>",
+            id="fenced-code",
+        ),
+        pytest.param(
+            f"<p>{_ATTRIBUTE_TEXT}</p>",
+            "<a title='\n---\nb",
+            "x <a title='\n---\nb' src=x onerror=alert(1)>",
+            id="setext-heading",
+        ),
+    ],
+)
+def test_converter_result_lines_are_read_as_blocks(html: str, result: str, expected: str) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("[onerror]")
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("<a\n> b", "x \\<a\n> b' src=x onerror=alert(1)>", id="tag-before-quote"),
+        pytest.param("<a\n# b", "x <a\n# b' src=x onerror=alert(1)>", id="tag-before-heading"),
+        pytest.param("<a b=c\n# d", "x <a b=c\n# d' src=x onerror=alert(1)>", id="value-before-heading"),
+        pytest.param("<ab:c\n> d", "x <ab:c\n> d' src=x onerror=alert(1)>", id="autolink-before-quote"),
+        pytest.param("<a title='\n    # b", "x \\<a title='\n    # b' src=x onerror=alert(1)>", id="indented-hash"),
+        pytest.param("<a title='\n\u0000b", "x \\<a title='\n\u0000b' src=x onerror=alert(1)>", id="nul-line"),
+        pytest.param("<a title='\n===\nb", "x \\<a title='\n===\nb' src=x onerror=alert(1)>", id="equals-rule"),
+        pytest.param("<a title='\n12\nb", "x \\<a title='\n12\nb' src=x onerror=alert(1)>", id="digits"),
+        pytest.param("<a title='\n~~~\nb\n~~~", "x <a title='\n~~~\nb\n~~~' src=x onerror=alert(1)>", id="tilde-fence"),
+        pytest.param(
+            "<a title='\n```js\nb\n```", "x <a title='\n```js\nb\n```' src=x onerror=alert(1)>", id="fence-info"
+        ),
+        pytest.param(
+            "<a title='\n``` \nb\n```", "x <a title='\n``` \nb\n```' src=x onerror=alert(1)>", id="fence-trailing-space"
+        ),
+        pytest.param(
+            "<a title='\n#######\nb", "x \\<a title='\n#######\nb' src=x onerror=alert(1)>", id="seven-hashes"
+        ),
+        pytest.param("<a title='\n#\tb\nc", "x <a title='\n#\tb\nc' src=x onerror=alert(1)>", id="hash-tab"),
+        pytest.param("<a title='\n#\nb", "x <a title='\n#\nb' src=x onerror=alert(1)>", id="empty-heading"),
+        pytest.param("<a title='\n#b\nc", "x \\<a title='\n#b\nc' src=x onerror=alert(1)>", id="hash-then-text"),
+        pytest.param(
+            "<a title='\n|-|\n> |-|\nb", "x \\<a title='\n|-|\n> |-|\nb' src=x onerror=alert(1)>", id="delimiter-rows"
+        ),
+        pytest.param(
+            "<a title='\n    |-|\nb", "x \\<a title='\n    |-|\nb' src=x onerror=alert(1)>", id="indented-delimiter-row"
+        ),
+        pytest.param("<a title='\n1)\tb", "x \\<a title='\n1)\tb' src=x onerror=alert(1)>", id="number-tab"),
+        pytest.param(
+            "<a title='\n1234567890. b", "x \\<a title='\n1234567890. b' src=x onerror=alert(1)>", id="ten-digits"
+        ),
+        pytest.param("<a title='\n1x\nb", "x \\<a title='\n1x\nb' src=x onerror=alert(1)>", id="digit-then-text"),
+        pytest.param("<a title='\n-- x\nb", "x \\<a title='\n-- x\nb' src=x onerror=alert(1)>", id="double-dash"),
+        pytest.param("<a title='\n-\tb", "x \\<a title='\n-\tb' src=x onerror=alert(1)>", id="dash-tab"),
+        pytest.param("<a title='\n>b", "x \\<a title='\n>b' src=x onerror=alert(1)>", id="quote-without-space"),
+        pytest.param("<a title='\n-x", "x \\<a title='\n-x' src=x onerror=alert(1)>", id="dash-then-text"),
+        pytest.param("<a title='\n>\nb", "x \\<a title='\n>\nb' src=x onerror=alert(1)>", id="empty-quote"),
+        pytest.param("<a title='\n1.\nb", "x \\<a title='\n1.\nb' src=x onerror=alert(1)>", id="empty-item"),
+        pytest.param("<a title='\n+ x", "x \\<a title='\n+ x' src=x onerror=alert(1)>", id="plus-item"),
+        pytest.param("<a title='\n* x", "x \\<a title='\n* x' src=x onerror=alert(1)>", id="star-item"),
+        pytest.param(
+            "```\n|-|\n```\n<a title='", "x ```\n|-|\n```\n<a title='' src=x onerror=alert(1)>", id="row-in-code-span"
+        ),
+        pytest.param(
+            "````\n```\n<a title='\n~~~~\n````",
+            "x ````\n```\n<a title='\n~~~~\n````' src=x onerror=alert(1)>",
+            id="longer-fence",
+        ),
+        pytest.param(
+            "```\n``` x\n<a title='\n```",
+            "x ```\n``` x\n<a title='\n```' src=x onerror=alert(1)>",
+            id="fence-with-info",
+        ),
+        pytest.param("<a title='\n~~\nb", "x \\<a title='\n~~\nb' src=x onerror=alert(1)>", id="two-tildes"),
+        pytest.param(
+            "<a title='\n```\t\nb\n```", "x <a title='\n```\t\nb\n```' src=x onerror=alert(1)>", id="fence-trailing-tab"
+        ),
+        pytest.param(
+            "<a title='\n\t|-|\nb", "x \\<a title='\n\t|-|\nb' src=x onerror=alert(1)>", id="tab-delimiter-row"
+        ),
+        pytest.param(
+            "<a title='\n```\nb\n~~~\n```",
+            "x <a title='\n```\nb\n~~~\n```' src=x onerror=alert(1)>",
+            id="other-fence-char",
+        ),
+        pytest.param(
+            "<a title='\n```\n|-|\n```", "x <a title='\n```\n|-|\n```' src=x onerror=alert(1)>", id="row-in-fence"
+        ),
+        pytest.param(
+            "<a title='\n```\nb\n``` x\n```",
+            "x <a title='\n```\nb\n``` x\n```' src=x onerror=alert(1)>",
+            id="closer-with-info",
+        ),
+        pytest.param(
+            "<a title='\n````\nb\n```\n````",
+            "x <a title='\n````\nb\n```\n````' src=x onerror=alert(1)>",
+            id="shorter-closer",
+        ),
+    ],
+)
+def test_converter_result_lines_are_read_like_a_reader(result: str, expected: str) -> None:
+    html = f"<p>{_ATTRIBUTE_TEXT}</p>"
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("[onerror]")
+
+
+def test_converter_result_after_one_that_ended_a_heading_line_is_read_as_a_paragraph() -> None:
+    results = {"a": "\n", "b": "<a title='\nc"}
+    page = parse("<h1>x <u>a</u> <u>b</u>' src=x onerror=alert(1)&gt;</h1>")
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: results[text]}))
+    assert markdown == "# x \n\\<a title='\nc' src=x onerror=alert(1)>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onerror]")
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        pytest.param("<a title='\n# ", id="headings"),
+        pytest.param("<a b='\n> - ", id="containers"),
+        pytest.param("```\n<a b='\n", id="fences"),
+        pytest.param("<div>\n<a b='\n\n", id="html-blocks"),
+        pytest.param("|-|\n<a b='`\n", id="table-rows"),
+        pytest.param("<!--\n<a b='\n", id="comments"),
+    ],
+)
+def test_converter_result_lines_are_read_in_linear_steps(piece: str, work_steps: WorkSteps) -> None:
+    options = Markdown(converters={"u": lambda _element, text: piece * text.count("a")})
+    work_steps.assert_linear(
+        lambda n: partial(parse(f"<p><u>{'a' * n}</u>&lt;i&gt;</p>").to_markdown, options), (500, 2000)
+    )
+
+
 def test_converter_unclosed_quote_line_without_escaping_stays_inline() -> None:
     options = Markdown(converters={"u": lambda _element, _text: "<x a='b>"}, escaping=Markdown.Escaping(mode="none"))
     assert parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(options) == "- <x a='b>\n  > <i>"
