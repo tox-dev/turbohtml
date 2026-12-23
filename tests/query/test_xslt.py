@@ -7070,23 +7070,36 @@ def test_number_matcher_whitespace_restore(matcher_transform: Callable[[str, str
 
 @pytest.mark.parametrize("attribute", ["count", "from"])
 @pytest.mark.parametrize(
-    "pattern",
+    ("pattern", "message"),
     [
-        pytest.param("p[unknown()]", id="function"),
-        pytest.param("p[$missing]", id="variable"),
-        pytest.param("q:p", id="prefix"),
+        pytest.param("p[unknown()]", r"^xslt: xsl:number pattern error$", id="function"),
+        pytest.param(
+            "p[$missing]",
+            r"^xslt: xsl:number pattern error \(a reference to an unbound variable\)$",
+            id="variable",
+        ),
+        pytest.param("q:p", r"^xslt: xsl:number pattern error$", id="prefix"),
     ],
 )
 def test_number_matcher_errors(
-    attribute: str, pattern: str, matcher_transform: Callable[[str, str, str], Transform]
+    attribute: str, pattern: str, message: str, matcher_transform: Callable[[str, str, str], Transform]
 ) -> None:
     transform: Final[Transform] = matcher_transform(
         "root/p", f'<xsl:number count="p"/><xsl:number level="any" {attribute}="{pattern}"/>', ""
     )
     for source in ("<root><p/></root>", "<root><p/><p/></root>"):
-        with pytest.raises(ValueError, match=r"^xslt: xsl:number pattern error$"):
+        with pytest.raises(ValueError, match=message):
             transform(parse_xml(source))
     assert not transform(parse_xml("<root><q/></root>"))
+
+
+def test_number_pattern_error_names_the_operation_limit() -> None:
+    # each of the 45,000 <p> walks every sibling before it, a billion steps, past the operation limit
+    pattern = "p[string(preceding-sibling::p[position() &lt;= 100000][last()]) = 'x']"
+    body = f'<xsl:template match="/"><xsl:for-each select="r/p[1]"><xsl:number count="{pattern}"/></xsl:for-each>'
+    message = r"^xslt: xsl:number pattern error \(evaluation exceeded the operation limit\)$"
+    with pytest.raises(ValueError, match=message):
+        Transform(_sheet(f"{body}</xsl:template>"))(parse_xml(f"<r>{'<p/>' * 45_000}</r>"))
 
 
 @pytest.fixture
@@ -8465,23 +8478,28 @@ def test_number_static_patterns(
 
 
 @pytest.mark.parametrize(
-    ("patterns", "declarations"),
+    ("patterns", "declarations", "cause"),
     [
-        pytest.param('count="p[true(1)]"', "", id="builtin-arity"),
-        pytest.param('count="p[count(1)]"', "", id="builtin-argument-type"),
-        pytest.param('count="p[unknown()]"', "", id="unknown-function"),
-        pytest.param('count="p|unknown:p"', "", id="unknown-namespace-union"),
-        pytest.param('count="p[unknown:value]"', "", id="unknown-namespace-predicate"),
-        pytest.param('count="p[$flag]"', '<xsl:variable name="flag" select="true()"/>', id="local-variable"),
-        pytest.param('count="p" from="section[true(1)]"', "", id="from-builtin-error"),
+        pytest.param('count="p[true(1)]"', "", "", id="builtin-arity"),
+        pytest.param('count="p[count(1)]"', "", r" \(count\(\) of a non-node-set\)", id="builtin-argument-type"),
+        pytest.param('count="p[unknown()]"', "", "", id="unknown-function"),
+        pytest.param('count="p|unknown:p"', "", "", id="unknown-namespace-union"),
+        pytest.param('count="p[unknown:value]"', "", "", id="unknown-namespace-predicate"),
+        pytest.param(
+            'count="p[$flag]"',
+            '<xsl:variable name="flag" select="true()"/>',
+            r" \(a reference to an unbound variable\)",
+            id="local-variable",
+        ),
+        pytest.param('count="p" from="section[true(1)]"', "", "", id="from-builtin-error"),
     ],
 )
 def test_number_pattern_failure_reuse(
-    patterns: str, declarations: str, static_pattern_transform: Callable[[str, str, str], Transform]
+    patterns: str, declarations: str, cause: str, static_pattern_transform: Callable[[str, str, str], Transform]
 ) -> None:
     transform: Final[Transform] = static_pattern_transform("//p", patterns, declarations)
     for source in ("<root><section><p/></section></root>", "<root><section><p/><p/></section></root>"):
-        with pytest.raises(ValueError, match=r"^xslt: xsl:number pattern error$"):
+        with pytest.raises(ValueError, match=f"^xslt: xsl:number pattern error{cause}$"):
             transform(parse_xml(source))
     assert not transform(parse_xml("<root><q/></root>"))
 
