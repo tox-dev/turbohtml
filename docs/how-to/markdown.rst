@@ -228,6 +228,19 @@ or autolink, such as ``<img src=x`` or ``<a@``, gets a backslash before that ``<
 ``img src=x>`` comes out as ``\<img src=x>``. A reader shows an unfinished construct as text anyway, so the backslash
 changes nothing on its own, while the text written after the element can no longer finish it.
 
+Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
+that contains ``](``, the writer escapes every ``)`` for the rest of the paragraph, so ``"[a]("`` followed by ``b)``
+stays text instead of linking to ``b``. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. After a
+result that contains a backtick, the paragraph's backticks are written as ``&#96;``, because a backslash is literal
+inside a code span and would not stop it closing. An ``&`` that ends a result is escaped when the text after it would
+complete a character reference. Each replacement renders the same as the plain character.
+
+Block syntax that a result starts at the beginning of a line is left to the converter, because only a parse of the
+whole line would tell which block it opened. Such a result takes in the text that follows: a code fence opener makes
+that text its info string, a list, heading or quote marker makes it the item's content, ``--`` becomes a thematic break
+with a following ``-``, and ``[label]:`` turns the following URL into the target of the converter's own ``[label]``
+links. End such a result with a newline, or return the whole construct.
+
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).
 ``strip`` names tags whose markup is dropped while their text keeps flowing; ``convert`` names the only tags to keep
