@@ -1064,6 +1064,16 @@ uint64_t th_tree_unlinks(void) {
 #endif
 }
 
+uint64_t th_frees;
+
+uint64_t th_tree_frees(void) {
+#if defined(_MSC_VER)
+    return *(volatile uint64_t *)&th_frees;
+#else
+    return __atomic_load_n(&th_frees, __ATOMIC_RELAXED);
+#endif
+}
+
 void th_tree_mark_handed(th_tree *tree) {
     tree->pristine_seq = tree->node_seq;
     tree->pristine_unlinks = th_tree_unlinks();

@@ -561,6 +561,8 @@ static inline void node_append(th_node *parent, th_node *child) {
 /* th_tree_unlinks. Process-wide and atomic, since the unlink sites hold no tree, and trees of other threads and
    interpreters unlink concurrently. */
 extern uint64_t th_unlinks;
+/* th_tree_frees, atomic for the same reason. */
+extern uint64_t th_frees;
 
 /* Detach a node from its current parent (the adoption agency re-parents). */
 static inline void node_remove(th_node *child) {

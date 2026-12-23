@@ -6459,6 +6459,11 @@ void th_tree_free(th_tree *tree) {
     if (tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure before tree creation */
         return;         /* GCOVR_EXCL_LINE */
     }
+#if defined(_MSC_VER)
+    _InterlockedIncrement64((volatile __int64 *)&th_frees);
+#else
+    __atomic_fetch_add(&th_frees, 1, __ATOMIC_RELAXED);
+#endif
     xp_ns_index_free(tree->ns_index);
     arena_block *block = tree->arena;
     while (block != NULL) {
