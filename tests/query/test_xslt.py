@@ -1487,16 +1487,17 @@ def test_transform_key_built_inside_a_select_releases_its_caches(selects: str, e
 
 def test_transform_key_built_inside_a_select_keeps_its_regex_allowance() -> None:
     # the first value-of leaves caches for the next select; building the key in its middle must not reset the
-    # characters the regex calls before it gathered, or the calls after it get a fresh allowance
-    gathered = "count((//a)[position() {} 2][replace(., 'x', 'y') != ''])"
+    # characters the regex calls before it gathered, or the calls after it get a fresh allowance and stay under the
+    # operation limit
+    gathered = "count((//a)[position() {} 14][replace(., 'x', 'y') != ''])"
     body = (
         '<xsl:key name="k" match="b" use="\'v\'"/><xsl:template match="/">'
         "<xsl:value-of select=\"replace('a', 'a', 'b')\"/>"
         f"<xsl:value-of select=\"{gathered.format('&lt;=')} + count(key('k', 'v')) + {gathered.format('&gt;')}\"/>"
         "</xsl:template>"
     )
-    source = parse_xml(f"<r>{'<a>' * 4}{'x' * 1_000_000}{'</a>' * 4}<b/></r>")
-    with pytest.raises(ValueError, match="repeat more than 2621440 characters"):
+    source = parse_xml(f"<r>{'<a>' * 28}{'x' * 1_000_000}{'</a>' * 28}<b/></r>")
+    with pytest.raises(ValueError, match=r"evaluation exceeded the operation limit"):
         Transform(_sheet(body))(source)
 
 

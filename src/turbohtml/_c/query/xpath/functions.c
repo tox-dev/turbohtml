@@ -1142,7 +1142,16 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
     return 0;
 }
 
-static int regex_charge_element(xp_ctx *ctx, const xp_result *arg, Py_ssize_t len) {
+/* Characters of element input a regex call reads for one operation, past the gathering allowance: a literal search
+   over the 3.2G characters the operation limit then admits takes about a second. */
+#define XP_REGEX_CHARS_PER_OPERATION 32
+
+/* Whether a regex call pays the operation budget for its element input, which the regex searches anew on every call,
+   each time granted matching steps for its length. Elements nested inside one another repeat each other's text, so
+   once the distinct elements the calls have passed hold more than the gathering allowance, and for every element
+   passed again, the call pays for the characters it reads and the steps its search spends. Only one element's text is
+   held at a time, so the repeats cost time rather than memory. 1 or 0, or -1 with MemoryError. */
+static int regex_element_charged(xp_ctx *ctx, const xp_result *arg, Py_ssize_t len) {
     if (arg->kind != XP_NODESET || arg->nodes.len == 0 || arg->nodes.items[0].attr != -1 ||
         arg->nodes.items[0].node->type != TH_NODE_ELEMENT) {
         return 0;
@@ -1151,27 +1160,20 @@ static int regex_charge_element(xp_ctx *ctx, const xp_result *arg, Py_ssize_t le
     if (state == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE */
     }
-    if (ns_push(&state->set, arg->nodes.items[0].node, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                                /* GCOVR_EXCL_LINE */
+    th_node *node = arg->nodes.items[0].node;
+    if (th_node_map_find(&state->seen, node) != 0) {
+        return 1;
     }
-    if (len > PY_SSIZE_T_MAX - state->total) { /* GCOVR_EXCL_BR_LINE: address-space limit */
-        PyErr_SetString(PyExc_ValueError, "xpath: repeated element strings exceed limit"); /* GCOVR_EXCL_LINE */
-        return -1;                                                                         /* GCOVR_EXCL_LINE */
+    if (th_node_map_insert(&state->seen, node, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();                                /* GCOVR_EXCL_LINE */
+        return -1;                                       /* GCOVR_EXCL_LINE */
     }
-    state->total += len;
-    if (state->total <= XP_GATHER_ALLOWANCE) {
+    if (len <= XP_GATHER_ALLOWANCE - state->total) {
+        state->total += len;
         return 0;
     }
-    int start = !state->started;
-    state->started = 1;
-    /* eval_function gives back what a call gathered once it returns, while these elements repeat across calls, so the
-       walk keeps its own count and adds it to the evaluation's while it charges. */
-    Py_ssize_t spent = xp_gather_spent(ctx);
-    xp_gather_restore(ctx, spent + state->repeated);
-    int rc = charge_repeated(&state->walk, ctx, &state->set, NULL, state->set.len - 1, len, start);
-    state->repeated = xp_gather_spent(ctx) - spent;
-    xp_gather_restore(ctx, spent);
-    return rc;
+    state->total = XP_GATHER_ALLOWANCE + 1;
+    return 1;
 }
 
 /* id(object): for each whitespace-separated token in the argument's string-value (a node-set argument contributes the
@@ -1322,6 +1324,17 @@ static int regex_error(const xr_error *error) {
     return -1;
 }
 
+/* The matching steps the evaluation's regex calls have spent: what the cache granted less what it has left. */
+static long long regex_steps_spent(const xr_cache *cache) {
+    return cache->allowance - cache->budget;
+}
+
+/* What a charged regex call costs the operation budget: the characters of its input and the steps its search spent
+   since spent was taken. */
+static size_t regex_input_cost(const xr_cache *cache, long long spent, Py_ssize_t input_len) {
+    return (size_t)(input_len / XP_REGEX_CHARS_PER_OPERATION) + (size_t)(regex_steps_spent(cache) - spent);
+}
+
 /* re:test(input, regex, flags?) and matches(input, pattern, flags?). */
 static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     int flags;
@@ -1353,20 +1366,25 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     }
     /* GCOVR_EXCL_BR_STOP */
     xr_cache_validate_verdicts(cache, th_tree_attr_version(ctx->tree), th_tree_unlinks());
-    if (regex_charge_element(ctx, &args[0], input_len) < 0) {
-        PyMem_Free(owned_pattern);
-        PyMem_Free(owned_input);
-        return -1;
+    int charged = regex_element_charged(ctx, &args[0], input_len);
+    if (charged < 0) {             /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(owned_pattern); /* GCOVR_EXCL_LINE */
+        PyMem_Free(owned_input);   /* GCOVR_EXCL_LINE */
+        return -1;                 /* GCOVR_EXCL_LINE */
     }
     xr_error error;
     /* An empty computed string can have a null buffer; the regex cache compares pattern buffers with memcmp. */
     const Py_UCS4 empty_pattern = 0;
+    long long spent = regex_steps_spent(cache);
     int found = xr_test(cache, pattern_len ? pattern : &empty_pattern, pattern_len, flags,
                         input_len ? input : &empty_pattern, input_len, shared, args[0].kind == XP_STRING, &error);
     PyMem_Free(owned_pattern);
     PyMem_Free(owned_input);
     if (found < 0) {
         return regex_error(&error);
+    }
+    if (charged && xp_charge(ctx, regex_input_cost(cache, spent, input_len)) < 0) {
+        return -3;
     }
     result_bool(out, found);
     return 0;
@@ -1405,16 +1423,18 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
     }
     /* GCOVR_EXCL_BR_STOP */
     xr_cache_validate_verdicts(cache, th_tree_attr_version(ctx->tree), th_tree_unlinks());
-    if (regex_charge_element(ctx, &args[0], input_len) < 0) {
-        PyMem_Free(pattern);
-        PyMem_Free(owned_input);
-        PyMem_Free(replacement);
-        return -1;
+    int charged = regex_element_charged(ctx, &args[0], input_len);
+    if (charged < 0) {           /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(pattern);     /* GCOVR_EXCL_LINE */
+        PyMem_Free(owned_input); /* GCOVR_EXCL_LINE */
+        PyMem_Free(replacement); /* GCOVR_EXCL_LINE */
+        return -1;               /* GCOVR_EXCL_LINE */
     }
     xr_error error;
     Py_UCS4 *result;
     Py_ssize_t result_len;
     const Py_UCS4 empty_input = 0;
+    long long spent = regex_steps_spent(cache);
     int rc = xr_replace(cache, pattern, pattern_len, flags, input_len ? input : &empty_input, input_len, shared,
                         args[0].kind == XP_STRING, replacement, replacement_len, !exslt, exslt && !global, &result,
                         &result_len, &error);
@@ -1423,6 +1443,10 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
     PyMem_Free(replacement);
     if (rc < 0) {
         return regex_error(&error);
+    }
+    if (charged && xp_charge(ctx, regex_input_cost(cache, spent, input_len)) < 0) {
+        PyMem_Free(result);
+        return -3;
     }
     result_string(out, result, result_len);
     return 0;
