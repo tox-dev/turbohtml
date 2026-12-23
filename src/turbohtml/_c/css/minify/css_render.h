@@ -1208,15 +1208,13 @@ static void css_handle_filter(css_buf *pool, token_vec *vec, Py_ssize_t start, P
         if (token->kind == CSS_IDENT && token->text_len == 11 && !is_ms &&
             css_run_ieq(token->text, token->text_len, "drop-shadow") && index + 1 < end &&
             vec->items[index + 1].kind == CSS_DELIM && vec->items[index + 1].delim == '(') {
-            Py_ssize_t close_index = css_filter_closer(vec, start, end, index + 1, &closers);
-            if (close_index < end) {
-                keep_ws_end = close_index;
-            }
+            keep_ws_end = css_filter_closer(vec, start, end, index + 1, &closers);
         } else if (!is_ms && token->kind == CSS_IDENT && css_lower(token->text[0]) != 'b' && index + 1 < end &&
                    vec->items[index + 1].kind == CSS_DELIM && vec->items[index + 1].delim == '(' &&
                    token->text_len <= 5 && css_is_math_func(token->text, token->text_len)) {
+            /* a call the value ends inside runs to end, and keeps its spaces as it does once its closer is written */
             Py_ssize_t close_index = css_filter_closer(vec, start, end, index + 1, &closers);
-            if (close_index < end && index >= keep_ws_end) {
+            if (index >= keep_ws_end) {
                 keep_ws_end = close_index;
             }
             if (token->text_len == 4 && css_run_ieq(token->text, token->text_len, "calc")) {
