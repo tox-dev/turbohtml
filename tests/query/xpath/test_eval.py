@@ -981,6 +981,72 @@ def test_axis_on_contexts_in_separate_trees(axis: str, tag: str) -> None:
     assert set(node_list(result)) == {one(document, f"//{tag}"), one(detached, tag)}
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("$v | $w", ["2", "3", "1", "4"], id="union"),
+        pytest.param("$w | $v", ["1", "4", "2", "3"], id="union-swapped"),
+        pytest.param("f() | g()", ["2", "3", "1", "4"], id="extension-lists"),
+        pytest.param("$s/descendant-or-self::* | $w", ["1", "4", "s", "2", "3"], id="detached-subtree"),
+        pytest.param("set:distinct($v | $w)", ["2", "3", "4"], id="set-distinct"),
+        pytest.param("id('x1 x2 x4') | $v", ["2", "1", "4"], id="id"),
+        pytest.param("($v | $w)[last()]", ["4"], id="last"),
+        pytest.param("($v | $w)[position() = 2]", ["3"], id="position"),
+    ],
+)
+def test_union_across_a_detached_subtree_holds_each_node_once(expression: str, expected: list[str]) -> None:
+    result = node_list(across_a_detached_subtree(expression))
+    assert [cast("Element", node).attrs["i"] for node in result] == expected
+
+
+def across_a_detached_subtree(expression: str) -> XPathResult:
+    # each operand sorts the two trees in the order it meets them, and a merge must see both in one order
+    document = parse_xml(
+        "<r><a i='1' id='x1'>p</a><s i='s'><a i='2' id='x2'>q</a><a i='3'>p</a></s><a i='4' id='x4'>r</a></r>"
+    )
+    first, second, third, fourth = document.select("a")
+    detached = one(document, "/r/s")
+    detached.extract()
+    left, right = [second, first], [first, fourth, third, second]
+    extensions: Final[XPathExtensions] = {(None, "f"): lambda _context: left, (None, "g"): lambda _context: right}
+    namespaces: Final[dict[str, str]] = {"set": "http://exslt.org/sets"}
+    return document.xpath(expression, v=left, w=right, s=detached, extensions=extensions, namespaces=namespaces)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count($v | $w)", 4, id="union"),
+        pytest.param("count(set:distinct($w) | set:distinct($v))", 3, id="set-distinct"),
+    ],
+)
+def test_count_of_a_union_across_a_detached_subtree(expression: str, expected: float) -> None:
+    assert across_a_detached_subtree(expression) == expected
+
+
+def test_union_with_a_subtree_detached_mid_evaluation_holds_each_node_once() -> None:
+    document = parse_xml("<r><a i='1'/><s><a i='2'/><a i='3'/></s><a i='4'/></r>")
+    second, third, fourth = document.select("a")[1:]
+    detaching = iter([one(document, "/r/s")])
+    extensions: Final[XPathExtensions] = {(None, "t"): lambda _context: all(node.extract() for node in detaching)}
+    result = document.xpath("//a[t()] | $v", v=[third, second, fourth], extensions=extensions)
+    assert [cast("Element", node).attrs["i"] for node in node_list(result)] == ["1", "4", "2", "3"]
+
+
+def test_union_after_a_ranked_subtree_is_put_back_holds_each_node_once() -> None:
+    # appending a parentless subtree unlinks nothing, so the ranks numbered while it stood apart still stand
+    document = parse_xml(f"<r>{'<x/>' * 40}<d>{'<x/>' * 40}</d></r>")
+    detached = one(document, "/r/d")
+    detached.extract()
+    root = one(document, "/r")
+    putting_back = iter([detached])
+    extensions: Final[XPathExtensions] = {
+        (None, "t"): lambda _context: all(root.append(node) is None for node in putting_back)
+    }
+    result = document.xpath("($d//x | //x)[t()] | (//x | $d//x)", d=detached, extensions=extensions)
+    assert node_list(result) == document.xpath("//x")
+
+
 def test_xpath_attribute_snapshots_survive_further_steps() -> None:
     # a Python call snapshots the attributes it could see change, and the snapshots ride along to the later steps
     document = parse_xml("<r id='x'><child/></r>")

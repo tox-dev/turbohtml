@@ -2050,6 +2050,14 @@ typedef struct {
     size_t table_bytes; /* what tables, the hoisted values and the keyed values hold, up to XP_MEMO_BYTE_LIMIT */
 } xp_kept;
 
+/* The roots of the trees rank_trees numbered, and root_order's numbering of separate trees. Kept out of xp_caches,
+   which every evaluation allocates, so that only an evaluation that ranks trees pays for them. */
+typedef struct {
+    struct th_node **ranked;
+    Py_ssize_t ranked_count;
+    addr_map orders;
+} xp_tree_orders;
+
 struct xp_caches {
     xr_cache regex;
     xp_regex_gather regex_gather;
@@ -2062,8 +2070,8 @@ struct xp_caches {
     uint64_t watched_unlinks;
     addr_map roots;
     addr_map ranks;
-    addr_map rank_roots;
-    Py_ssize_t ranked_root_count;
+    addr_map rank_roots; /* each ranked node's place in trees->ranked, from 1 */
+    xp_tree_orders *trees;
     Py_ssize_t rank_spent;
     Py_ssize_t rank_checked;
     uint64_t rank_unlinks;
@@ -2099,6 +2107,21 @@ static xp_caches *caches_get(xp_caches **caches) {
         }
     }
     return *caches;
+}
+
+static xp_tree_orders *tree_orders_get(xp_caches *caches) {
+    if (caches->trees == NULL) {
+        caches->trees = PyMem_Calloc(1, sizeof(xp_tree_orders));
+    }
+    return caches->trees;
+}
+
+static void tree_orders_free(xp_tree_orders *trees) {
+    if (trees != NULL) {
+        PyMem_Free(trees->ranked);
+        PyMem_Free(trees->orders.entries);
+        PyMem_Free(trees);
+    }
 }
 
 Py_ssize_t xp_gather_spent(xp_ctx *ctx) {
@@ -2163,7 +2186,11 @@ static void ranks_forget(xp_caches *caches) {
     PyMem_Free(caches->rank_roots.entries);
     caches->ranks = (addr_map){0};
     caches->rank_roots = (addr_map){0};
-    caches->ranked_root_count = 0;
+    if (caches->trees != NULL) {
+        PyMem_Free(caches->trees->ranked);
+        caches->trees->ranked = NULL;
+        caches->trees->ranked_count = 0;
+    }
     caches->rank_unlinks = th_tree_unlinks();
     caches->rank_frees = th_tree_frees();
 }
@@ -2545,9 +2572,8 @@ typedef struct {
     Py_ssize_t tree_rank;
 } ranked_item;
 
-/* item_order's answer for every pair, read from the ranks. The ranks number the trees one after another, so nodes of
-   separate trees order by their tree's place in the set; a comparator that answered 1 both ways for them would leave
-   qsort's result to the libc. */
+/* item_order's answer for every pair, read from the ranks. Nodes of separate trees order by their trees' root_order;
+   a comparator that answered 1 both ways for them would leave qsort's result to the libc. */
 static TH_NOINLINE int ranked_order(const void *pa, const void *pb) {
     const ranked_item *left = pa;
     const ranked_item *right = pb;
@@ -2731,6 +2757,23 @@ static void number_skeleton(order_skeleton *skeleton, const Py_ssize_t *heads, P
     }
 }
 
+/* The top among heads whose numbering holds rank: number_skeleton gives each top's subtree the ranks from the top's own
+   on, the tops in heads order. */
+static Py_ssize_t skeleton_top(const Py_ssize_t *heads, Py_ssize_t active, const order_vertex *vertices,
+                               Py_ssize_t rank) {
+    Py_ssize_t low = 0;
+    Py_ssize_t high = active - 1;
+    while (low < high) {
+        Py_ssize_t middle = low + (high - low + 1) / 2;
+        if (vertices[heads[middle]].rank <= rank) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    return heads[low];
+}
+
 /* Number every node of the items' trees, so later sorts read ranks instead of climbing. A tree is numbered only once
    the evaluation's sorts have spent more than its size, checked each time that spending doubles: an evaluation that
    sorts a few sets near its context never pays for the whole document. */
@@ -2765,9 +2808,20 @@ static void rank_trees(xp_caches **caches, const ranked_item *items, Py_ssize_t 
             return;
         }
         charge_order((size_t)size * XP_OPERATION_EIGHTHS);
-        Py_ssize_t root_index = owner->ranked_root_count + 1;
+        xp_tree_orders *trees = tree_orders_get(owner);
+        if (trees == NULL) {        /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_order_forget(owner); /* GCOVR_EXCL_LINE */
+            return;                 /* GCOVR_EXCL_LINE */
+        }
+        struct th_node **roots = PyMem_Realloc(trees->ranked, (size_t)(trees->ranked_count + 1) * sizeof(*roots));
+        if (roots == NULL) {        /* GCOVR_EXCL_BR_LINE: allocation failure */
+            xp_order_forget(owner); /* GCOVR_EXCL_LINE */
+            return;                 /* GCOVR_EXCL_LINE */
+        }
+        trees->ranked = roots;
+        roots[trees->ranked_count] = root;
+        Py_ssize_t root_index = ++trees->ranked_count;
         Py_ssize_t rank = 0;
-        owner->ranked_root_count = root_index;
         for (node = root; node != NULL; node = preorder_next(node, root)) {
             TH_WORK_STEP();
             if (rank_map_insert(&owner->ranks, node, ++rank) < 0 ||          /* GCOVR_EXCL_BR_LINE: alloc */
@@ -2779,50 +2833,89 @@ static void rank_trees(xp_caches **caches, const ranked_item *items, Py_ssize_t 
     }
 }
 
+/* The place of the separate tree under root among those the evaluation has sorted, numbered as sorts first meet them,
+   so every sort puts one tree's nodes before another's the same way and a union of two sorted sets merges into one
+   without repeats. Node addresses would order the trees differently from run to run. 0 on allocation failure. */
+static Py_ssize_t root_order(xp_caches *caches, struct th_node *root) {
+    xp_tree_orders *trees = tree_orders_get(caches);
+    if (trees == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return 0;        /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t order = addr_map_find(&trees->orders, root);
+    if (order == 0) {
+        order = (Py_ssize_t)trees->orders.count + 1;
+        if (rank_map_insert(&trees->orders, root, order) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return 0;                                           /* GCOVR_EXCL_LINE */
+        }
+    }
+    return order;
+}
+
+/* Set each item's tree_rank to its tree's root_order, the roots met in the items' order; roots[index] is the root of
+   items[index]. A set within one tree leaves the numbering alone, so which sets the ranks spare a walk never changes
+   it. -1 on allocation failure. */
+static int order_trees(xp_caches **caches, ranked_item *items, Py_ssize_t len, struct th_node *const *roots) {
+    Py_ssize_t index = 1;
+    while (index < len && roots[index] == roots[0]) {
+        index++;
+    }
+    xp_caches *owner = index == len ? NULL : caches_get(caches);
+    for (index = 0; index < len; index++) {
+        items[index].tree_rank = owner == NULL ? 0 : root_order(owner, roots[index]);
+        if (owner != NULL && items[index].tree_rank == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                      /* GCOVR_EXCL_LINE */
+        }
+    }
+    return 0;
+}
+
+/* Fill each item's rank from the ranks numbered so far, or answer 0 when one is missing or a ranked tree has since been
+   put into another, whose ranks number its nodes on their own. -1 on allocation failure. */
+static int read_ranks(xp_caches **caches, ranked_item *items, Py_ssize_t len, struct th_node **roots) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        struct th_node *node = items[index].item.node;
+        items[index].rank = addr_map_find(&(*caches)->ranks, node);
+        if (items[index].rank == 0) {
+            return 0;
+        }
+        roots[index] = (*caches)->trees->ranked[addr_map_find(&(*caches)->rank_roots, node) - 1];
+        if (roots[index]->parent != NULL) {
+            return 0;
+        }
+    }
+    return order_trees(caches, items, len, roots) < 0 ? -1 : 1; /* GCOVR_EXCL_BR_LINE: allocation failure */
+}
+
 /* Fill each item's rank. Costs the skeleton between the set and where its paths join, plus one walk of each
    sibling list the evaluation has not numbered yet, instead of a walk per compared pair. */
 static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
     if (*caches != NULL && ranks_stale(*caches)) {
         xp_order_forget(*caches);
     }
-    if (*caches != NULL && (*caches)->ranks.count != 0) {
-        Py_ssize_t index = 0;
-        while (index < len && addr_map_find(&(*caches)->ranks, items[index].item.node) != 0) {
-            index++;
-        }
-        if (index == len) {
-            Py_ssize_t *tree_order = PyMem_Calloc((size_t)(*caches)->ranked_root_count + 1, sizeof(*tree_order));
-            if (tree_order == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1;            /* GCOVR_EXCL_LINE */
-            }
-            Py_ssize_t tree_count = 0;
-            for (index = 0; index < len; index++) {
-                struct th_node *node = items[index].item.node;
-                Py_ssize_t root = addr_map_find(&(*caches)->rank_roots, node);
-                if (tree_order[root] == 0) {
-                    tree_order[root] = ++tree_count;
-                }
-                items[index].tree_rank = tree_order[root];
-                items[index].rank = addr_map_find(&(*caches)->ranks, node);
-            }
-            PyMem_Free(tree_order);
-            return 0;
-        }
+    struct th_node **roots = PyMem_Malloc((size_t)len * sizeof(*roots));
+    if (roots == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    int rc = *caches != NULL && (*caches)->ranks.count != 0 ? read_ranks(caches, items, len, roots) : 0;
+    if (rc != 0) {
+        PyMem_Free(roots);
+        return rc < 0 ? -1 : 0; /* GCOVR_EXCL_BR_LINE: allocation failure */
     }
     order_skeleton skeleton = {0};
     Py_ssize_t *heads = PyMem_Malloc((size_t)len * sizeof(*heads));
     Py_ssize_t active = heads == NULL ? -1 : climb(&skeleton, heads, items, len); /* GCOVR_EXCL_BR_LINE: alloc */
-    int rc = active < 0 ? -1 : order_children(caches, &skeleton);                 /* GCOVR_EXCL_BR_LINE: alloc */
+    rc = active < 0 ? -1 : order_children(caches, &skeleton);                     /* GCOVR_EXCL_BR_LINE: alloc */
     if (rc == 0) {                                                                /* GCOVR_EXCL_BR_LINE: alloc */
         number_skeleton(&skeleton, heads, active);
         for (Py_ssize_t index = 0; index < len; index++) {
-            const order_vertex *vertex = &skeleton.items[addr_map_find(&skeleton.index, items[index].item.node) - 1];
-            items[index].rank = vertex->rank;
-            items[index].tree_rank = 0;
+            items[index].rank = skeleton.items[addr_map_find(&skeleton.index, items[index].item.node) - 1].rank;
+            roots[index] = skeleton.items[skeleton_top(heads, active, skeleton.items, items[index].rank)].node;
         }
+        rc = order_trees(caches, items, len, roots);
     }
     Py_ssize_t spent = skeleton.len;
     charge_order((size_t)spent * XP_OPERATION_EIGHTHS);
+    PyMem_Free(roots);
     PyMem_Free(heads);
     PyMem_Free(skeleton.items);
     PyMem_Free(skeleton.index.entries);
@@ -7997,6 +8090,7 @@ static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     PyMem_Free(caches->roots.entries);
     PyMem_Free(caches->ranks.entries);
     PyMem_Free(caches->rank_roots.entries);
+    tree_orders_free(caches->trees);
     PyMem_Free(caches->indexes.entries);
     PyMem_Free(caches->walk_counted.entries);
     PyMem_Free(caches->walks.entries);
@@ -8031,6 +8125,10 @@ static void xp_caches_clear_transient(xp_caches *caches) {
     caches->watched = NULL;
     PyMem_Free(caches->roots.entries);
     caches->roots = (addr_map){0};
+    if (caches->trees != NULL) {
+        PyMem_Free(caches->trees->orders.entries);
+        caches->trees->orders = (addr_map){0};
+    }
     PyMem_Free(caches->walks.entries);
     caches->walks = (walk_map){.memo_bytes = &caches->memo_bytes, .memo_limit = &caches->memo_limit};
     caches->memo_bytes = 0;
