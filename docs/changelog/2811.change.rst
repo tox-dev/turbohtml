@@ -1,0 +1,2 @@
+RELAX NG limits repeated normalization of non-ASCII ``xml:base`` URIs in proportion to schema size and raises
+``ValueError`` past the limit.
