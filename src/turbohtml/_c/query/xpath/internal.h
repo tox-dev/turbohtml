@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "core/fuzzing.h"
+#include "core/node_map.h"
 #include "query/xpath/xpath.h"
 
 enum xn_kind {
@@ -266,6 +267,7 @@ typedef struct {
     uint64_t version;
     uint64_t unlinks;
     xp_nodeset set;
+    th_node_map seen; /* every element a call has passed, gathered or not */
     xp_gather walk;
     Py_ssize_t repeated; /* characters the walk has charged across calls, see regex_charge_element */
     Py_ssize_t total;

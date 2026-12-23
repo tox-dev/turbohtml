@@ -2140,6 +2140,7 @@ xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx) {
     uint64_t unlinks = th_tree_unlinks();
     if (state->tree != ctx->tree || state->version != version || state->unlinks != unlinks) {
         PyMem_Free(state->set.items);
+        PyMem_Free(state->seen.entries);
         *state = (xp_regex_gather){.tree = ctx->tree, .version = version, .unlinks = unlinks};
     }
     return state;
@@ -7951,6 +7952,7 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
 static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
     PyMem_Free(caches->regex_gather.set.items);
+    PyMem_Free(caches->regex_gather.seen.entries);
     PyMem_Free(caches->numbers);
     PyMem_Free(caches->positions.entries);
     PyMem_Free(caches->roots.entries);
@@ -7983,6 +7985,7 @@ static void xp_caches_clear_transient(xp_caches *caches) {
     caches->regex = (xr_cache){0};
     /* The gathered elements and their running total belong to the evaluation just finished. */
     PyMem_Free(caches->regex_gather.set.items);
+    PyMem_Free(caches->regex_gather.seen.entries);
     caches->regex_gather = (xp_regex_gather){0};
     PyMem_Free(caches->positions.entries);
     caches->positions = (addr_map){0};

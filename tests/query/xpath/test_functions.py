@@ -3060,6 +3060,35 @@ def test_regex_nested_element_strings_use_gathering_allowance(expression: str) -
         document.xpath(expression)
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//*[matches(ancestor-or-self::*[last()], 'z')])", id="matches"),
+        pytest.param("count(//*[re:test(ancestor-or-self::*[last()], 'z')])", id="re-test"),
+        pytest.param("count(//*[replace(ancestor-or-self::*[last()], 'z', 'q') = ''])", id="replace"),
+        pytest.param("count(//*[re:replace(ancestor-or-self::*[last()], 'z', 'g', 'q') = ''])", id="re-replace"),
+    ],
+)
+def test_regex_same_element_for_every_context_answers(expression: str) -> None:
+    # every context passes the root: one element again and again, not members nested inside one another
+    level = f"<a>{'y' * 100}"
+    assert parse_xml(f"<r>{level * 300}{'</a>' * 300}</r>").xpath(expression) == 0
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//b[matches(ancestor::a[1], '(y|yy)+z')])", id="matches"),
+        pytest.param("count(//b[replace(ancestor::a[1], '(y|yy)+z', 'q') = ''])", id="replace"),
+    ],
+)
+def test_regex_same_element_for_every_context_uses_the_operation_limit(expression: str) -> None:
+    # every call backtracks through the same 10,000 characters, and the operation budget pays for the steps
+    document = parse_xml(f"<r><a>{'y' * 10_000}{'<b/>' * 6_400}</a></r>")
+    with pytest.raises(ValueError, match=r"evaluation exceeded the operation limit"):
+        document.xpath(expression)
+
+
 def test_regex_distinct_element_strings_do_not_use_gathering_allowance() -> None:
     paragraph = f"<p>{'x' * 4000}</p>"
     document = parse_xml(f"<r>{paragraph * 3000}</r>")
