@@ -2189,6 +2189,81 @@ def test_xml_name_functions_after_an_attribute_write() -> None:
     assert element.xpath("concat(local-name(), '|', namespace-uri(@*), '|', local-name(@*))") == "a|urn:x|k"
 
 
+_IN_SCOPE_MARKUP: Final[str] = (
+    '<r xmlns="urn:d" xmlns:a="urn:a"><p xmlns:b="urn:b" xmlns:a="urn:a2"><q xmlns=""/></p></r>'
+)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param("/*", [("xml", _XML_NS), ("", "urn:d"), ("a", "urn:a")], id="root"),
+        pytest.param("/*/*", [("xml", _XML_NS), ("b", "urn:b"), ("a", "urn:a2"), ("", "urn:d")], id="shadowing"),
+        pytest.param("/*/*/*", [("xml", _XML_NS), ("b", "urn:b"), ("a", "urn:a2")], id="undeclared-default"),
+    ],
+)
+def test_xml_namespace_axis_lists_in_scope_namespaces(path: str, expected: list[tuple[str, str]]) -> None:
+    element = one(parse_xml(_IN_SCOPE_MARKUP), path)
+    assert element.xpath("count(namespace::*)") == len(expected)
+    names = "concat(name(namespace::*[{at}]), '|', local-name(namespace::*[{at}]), '|', namespace::*[{at}])"
+    assert [element.xpath(names.format(at=at)) for at in range(1, len(expected) + 1)] == [
+        f"{prefix}|{prefix}|{uri}" for prefix, uri in expected
+    ]
+    assert element.xpath("namespace::*") == [uri for _, uri in expected]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("string(/*/*/namespace::a)", "urn:a2", id="named-prefix"),
+        pytest.param("count(/*/*/namespace::missing)", 0.0, id="unknown-prefix"),
+        pytest.param("count(/*/*/namespace::node())", 4.0, id="node-test"),
+        pytest.param("count(/*/*/namespace::text())", 0.0, id="text-test"),
+        pytest.param("namespace-uri(/*/*/namespace::b)", "", id="no-namespace-uri"),
+        pytest.param("name((/*/*/@* | /*/*/namespace::*)[1])", "xml", id="namespace-nodes-before-attributes"),
+        pytest.param("name((/*/*/@* | /*/*/namespace::*)[last()])", "xmlns:a", id="attributes-last"),
+        pytest.param("count(/*/*/@*)", 2.0, id="attribute-axis-keeps-declarations"),
+        pytest.param("count(//namespace::*[name() = 'b']/..)", 2.0, id="parent-of-namespace-node"),
+        pytest.param("count(//namespace::*)", 10.0, id="every-element"),
+    ],
+)
+def test_xml_namespace_axis_node_tests(expression: str, expected: str | float) -> None:
+    assert parse_xml(_IN_SCOPE_MARKUP).xpath(expression) == expected
+
+
+def test_xml_namespace_axis_many_declarations() -> None:
+    declarations = " ".join(f'xmlns:p{at}="urn:{at}"' for at in range(12))
+    element = one(parse_xml(f'<r xmlns:xml="{_XML_NS}" {declarations}/>'), "/r")
+    assert element.xpath("namespace::*") == [_XML_NS, *(f"urn:{at}" for at in range(12))]
+
+
+def test_xml_namespace_axis_after_edits() -> None:
+    document = parse_xml('<r xmlns:a="urn:a"><p xmlns:a="urn:b"><q/></p><s/></r>')
+    element = one(document, "//q")
+    assert element.xpath("string(namespace::a)") == "urn:b"
+    one(document, "/r/s").append(element)
+    assert element.xpath("string(namespace::a)") == "urn:a"
+    one(document, "/r").attrs["xmlns:a"] = "urn:c"
+    assert element.xpath("string(namespace::a)") == "urn:c"
+    del one(document, "/r").attrs["xmlns:a"]
+    assert element.xpath("count(namespace::*)") == 1
+
+
+def test_xml_namespace_node_dropped_mid_evaluation() -> None:
+    root = one(parse_xml('<r xmlns:a="urn:a"/>'), "/r")
+
+    def drop(_context: SimpleNamespace) -> bool:
+        root.attrs.pop("xmlns:a", None)
+        return True
+
+    result = root.xpath("namespace::*[drop()]", extensions={(None, "drop"): drop})
+    assert result == [_XML_NS, ""]
+
+
+def test_html_namespace_axis_holds_only_xml() -> None:
+    assert parse('<p xmlns:a="urn:a">x</p>').xpath("//p/namespace::*") == [_XML_NS]
+
+
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"
 
 
@@ -5088,8 +5163,8 @@ def test_xpath_callback_mixed_attribute_namespace() -> None:
         return []
 
     assert source.xpath("@id | namespace::* | empty()", extensions={(None, "empty"): empty}) == [
-        "value",
         "http://www.w3.org/XML/1998/namespace",
+        "value",
     ]
 
 

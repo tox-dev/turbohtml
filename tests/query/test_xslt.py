@@ -1795,6 +1795,48 @@ def test_transform_namespace_axis_copy_declares_prefix(copy: str) -> None:
     assert _run("<a/>", body, method="xml") == '<out xmlns:xml="http://www.w3.org/XML/1998/namespace"/>'
 
 
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("<out>{copy}</out>", '<out xmlns:xml="{xml}" xmlns:p="urn:q"/>', id="unprefixed-keeps-namespace"),
+        pytest.param(
+            '<p:out xmlns:p="urn:z">{copy}</p:out>',
+            '<p:out xmlns:p="urn:z" xmlns:xml="{xml}" xmlns="urn:d"/>',
+            id="prefixed-keeps-its-prefix",
+        ),
+        pytest.param(
+            '<q:out xmlns:q="urn:z">{copy}</q:out>',
+            '<q:out xmlns:q="urn:z" xmlns:xml="{xml}" xmlns:p="urn:q" xmlns="urn:d"/>',
+            id="other-prefix-of-same-length",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "copy",
+    [
+        '<xsl:copy-of select="/*/*/namespace::*"/>',
+        '<xsl:for-each select="/*/*/namespace::*"><xsl:copy/></xsl:for-each>',
+    ],
+)
+def test_transform_namespace_axis_copies_in_scope_namespaces(result: str, expected: str, copy: str) -> None:
+    body = f'<xsl:template match="/">{result.format(copy=copy)}</xsl:template>'
+    source = '<a xmlns="urn:d" xmlns:p="urn:p"><b xmlns:p="urn:q"/></a>'
+    xml = "http://www.w3.org/XML/1998/namespace"
+    assert _run(source, body, method="xml") == expected.format(xml=xml)
+
+
+def test_transform_namespace_nodes_have_distinct_ids() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="/*/*/namespace::*">'
+        "<xsl:value-of select=\"concat(name(), '=', ., ' ', generate-id() = generate-id(..), ';')\"/>"
+        "</xsl:for-each>"
+        '<xsl:value-of select="count(/*/*/namespace::*[generate-id() = generate-id(/*/*/namespace::p)])"/>'
+        "</xsl:template>"
+    )
+    source = '<a xmlns="urn:d" xmlns:p="urn:p"><b xmlns:p="urn:q"/></a>'
+    assert _run(source, body) == "xml=http://www.w3.org/XML/1998/namespace false;p=urn:q false;=urn:d false;1"
+
+
 def test_transform_namespace_axis_copy_at_root_is_dropped() -> None:
     body = '<xsl:template match="/"><xsl:copy-of select="//a/namespace::*"/>done</xsl:template>'
     assert _run("<a/>", body) == "done"
