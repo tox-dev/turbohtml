@@ -2039,6 +2039,110 @@ def test_quote_after_converter_table_in_tight_item() -> None:
     assert parse(_render(page.to_markdown(options))).select("li blockquote")[0].text.strip() == "b"
 
 
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("<x-a>", "- <x-a>\n\n  > \\<i>", id="custom-element"),
+        pytest.param("<h7x>", "- <h7x>\n\n  > \\<i>", id="digit-in-name"),
+        pytest.param("</x-a >", "- </x-a >\n\n  > \\<i>", id="closing-tag"),
+        pytest.param("<x\ty>", "- <x\ty>\n\n  > \\<i>", id="tab-before-attribute"),
+        pytest.param("<x-a/>", "- <x-a/>\n\n  > \\<i>", id="self-closing"),
+        pytest.param("<x a='>'>", "- <x a='>'>\n\n  > \\<i>", id="single-quoted-bracket"),
+        pytest.param('<x a = "b" c=d :e _f>', '- <x a = "b" c=d :e _f>\n\n  > \\<i>', id="attributes"),
+        pytest.param("<img src=a> z", "- <img src=a> z\n  > \\<i>", id="tag-then-text"),
+        pytest.param("<b>x</b>", "- <b>x</b>\n  > \\<i>", id="element"),
+        pytest.param("<x a=b=c>", "- <x a=b=c>\n  > \\<i>", id="equals-in-unquoted-value"),
+        pytest.param("<x a='b>", "- <x a='b>\n  > \\<i>", id="unclosed-quote"),
+        pytest.param("<x a=>", "- <x a=>\n  > \\<i>", id="empty-unquoted-value"),
+        pytest.param("<x a>b>", "- <x a>b>\n  > \\<i>", id="text-after-tag"),
+        pytest.param("<x a/b>", "- <x a/b>\n  > \\<i>", id="slash-inside"),
+        pytest.param("<xa\u00e9>", "- <xa\u00e9>\n  > \\<i>", id="non-ascii-name"),
+        pytest.param('<x a"b>', '- <x a"b>\n  > \\<i>', id="quote-in-name"),
+        pytest.param("</x a>", "- </x a>\n  > \\<i>", id="closing-tag-attribute"),
+        pytest.param("<-x>", "- <-x>\n  > \\<i>", id="no-letter-first"),
+        pytest.param("<x\ufeffy>", "- <x\ufeffy>\n\n  > \\<i>", id="byte-order-mark-before-attribute"),
+        pytest.param("<x a=\u00e9>", "- <x a=\u00e9>\n\n  > \\<i>", id="non-ascii-unquoted-value"),
+        pytest.param("<x -a>", "- <x -a>\n  > \\<i>", id="attribute-without-a-letter"),
+        pytest.param("</", "- </\n  > \\<i>", id="bare-closing"),
+        pytest.param("<x\u00a0\nb", "- <x\u00a0\n  b\n  > \\<i>", id="space-then-line-end"),
+        pytest.param("</x\nb", "- </x\n  b\n  > \\<i>", id="closing-name-then-line-end"),
+        pytest.param("<x a\nb", "- <x a\n  b\n  > \\<i>", id="attribute-then-line-end"),
+        pytest.param("<x a=\nb", "- <x a=\n  b\n  > \\<i>", id="equals-then-line-end"),
+        pytest.param("<x a=b\nb", "- <x a=b\n  b\n  > \\<i>", id="unquoted-value-then-line-end"),
+    ],
+)
+def test_converter_lone_tag_line_ends_before_a_tight_quote(result: str, expected: str) -> None:
+    markdown = parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    assert "&lt;i&gt;" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+_TIGHT_ITEM_THEN_QUOTE: Final[str] = "<ul><li><u>a</u><blockquote>&lt;i&gt;</blockquote></li></ul>"
+_PARAGRAPH_THEN_TAG: Final[str] = "<p><u>a</u><u>b</u>&lt;i&gt;</p>"
+
+
+@pytest.mark.parametrize(
+    ("html", "first", "second", "expected"),
+    [
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "script>", "<script>\n</script>\n\n\\<i>", id="raw-text"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "!-- x", "<!-- x\n-->\n\n\\<i>", id="comment"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "?x", "<?x\n?>\n\n\\<i>", id="instruction"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "!X", "<!X\n>\n\n\\<i>", id="declaration"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "![CDATA[x", "<![CDATA[x\n]]>\n\n\\<i>", id="cdata"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "div x>", "<div x>\n\n\\<i>", id="block-name"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<di", "v", "<div\n\n\\<i>", id="block-name-split"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "a\n<", "div", "a\n<div\n\n\\<i>", id="after-a-line"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "x\n<div>", "<x\n<div>\n\n\\<i>", id="next-line"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "x-a\nb", "<x-a\nb\\<i>", id="unfinished-tag-line"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "x-a>\nb", "<x-a>\nb\n\n\\<i>", id="lone-tag-line"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<", "b>x</b>", "<b>x</b>\\<i>", id="element"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "<img", " src=a> z", "<img src=a> z\\<i>", id="tag-then-text"),
+        pytest.param(_PARAGRAPH_THEN_TAG, "1", ". <div>", "1. <div>\n\n\\<i>", id="list-marker"),
+        pytest.param(
+            "<ul><li><u>a</u><u>b</u><blockquote>&lt;i&gt;</blockquote></li></ul>",
+            "<",
+            "x-a y>",
+            "- <x-a y>\n\n  > \\<i>",
+            id="lone-tag",
+        ),
+        pytest.param("<p><u>a</u> <u>b</u>&lt;i&gt;</p>", "<", "div", "< div\\<i>", id="space-between"),
+        pytest.param("<p><u>a</u><u>b</u></p><p>&lt;i&gt;</p>", "<", "div", "<div\n\n\\<i>", id="next-paragraph"),
+        pytest.param("<p>c<br><u>a</u><u>b</u>&lt;i&gt;</p>", "<", "div", "c  \n<div\n\n\\<i>", id="after-a-break"),
+        pytest.param("<p>c <u>a</u><u>b</u>&lt;i&gt;</p>", "<", "div x>", "c <div x>\\<i>", id="mid-line"),
+        pytest.param("<p><u>a</u>di<u>b</u>&lt;i&gt;</p>", "<", "v x", "<div x\n\n\\<i>", id="text-between"),
+        pytest.param("<p><u>a</u><br>c<u>b</u>&lt;i&gt;</p>", "<", "div x>", "<  \ncdiv x>\\<i>", id="break-between"),
+        pytest.param(
+            "<ul><li><u>a</u>div x&gt;<blockquote>&lt;i&gt;</blockquote></li></ul>",
+            "<",
+            "",
+            "- <div x>\n\n  > \\<i>",
+            id="text-finishes-the-tag",
+        ),
+    ],
+)
+def test_converters_sharing_a_line_open_an_html_block(html: str, first: str, second: str, expected: str) -> None:
+    results = {"a": first, "b": second}
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, text: results[text]}))
+    assert markdown == expected
+    assert "&lt;i&gt;" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+@pytest.mark.parametrize(
+    ("head", "piece"),
+    [
+        pytest.param("<", "a", id="tag-name"),
+        pytest.param("<a", " b", id="attributes"),
+        pytest.param("1", "1", id="list-marker"),
+        pytest.param("<b>x</b>", "<b>x</b>", id="elements"),
+    ],
+)
+def test_converters_on_one_line_are_read_in_linear_steps(head: str, piece: str, work_steps: WorkSteps) -> None:
+    options = Markdown(converters={"s": lambda _element, _text: head, "u": lambda _element, _text: piece})
+    work_steps.assert_linear(
+        lambda n: partial(parse(f"<p><s>s</s>{'<u>u</u>' * n}&lt;i&gt;</p>").to_markdown, options), (500, 2000)
+    )
+
+
 def test_ordered_list_carriage_return_stays_inside_html_block() -> None:
     root: Final[Element] = Element("ol", {"reversed": ""}, [Element("li", children=[Text("a\rb")])])
     assert root.to_markdown() == '<ol reversed=""><li>a&#13;b</li></ol>'
