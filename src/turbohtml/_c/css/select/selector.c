@@ -3665,23 +3665,38 @@ static void sel_memo_store(sel_memo *memo, const void *key, const void *node, ui
     sel_memo_insert(memo, key, node, seq, (unsigned char)(result != 0));
 }
 
+/* A store other than a renewing one. The answers of such stores that a renewing restart dropped still count: once
+   they and those the table holds would fill it, the table is SEL_MEMO_RESTARTED, so the query fails as it would had
+   no renewing store taken room, whichever store crossed the limit. */
+static void sel_memo_store_lasting(sel_memo *memo, const void *key, const void *node, uint32_t seq, int result) {
+    if (memo->dropped != 0 && memo->failed == 0 && (memo->dropped + memo->lasting + 1) * 4 > memo->limit * 3) {
+        memo->failed = SEL_MEMO_RESTARTED;
+    }
+    const size_t count = memo->count;
+    sel_memo_store(memo, key, node, seq, result);
+    memo->lasting += memo->count > count;
+}
+
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result) {
-    sel_memo_store(memo, key, node, node->seq, result);
+    sel_memo_store_lasting(memo, key, node, node->seq, result);
 }
 
 /* Cache an answer whose recomputation costs what the page sets. Past its limit the table starts over rather than
    staying off: each restart follows a full table of stores, which paid for the answers it drops. A table that other
    stores filled keeps SEL_MEMO_RESTARTED, so the query still fails as it would without this store; a table this store
-   fills does not, since the walks these answers replace never counted against the allowance. */
+   crosses the limit of does not, since the walks these answers replace never counted against the allowance, and the
+   other answers it drops count on in sel_memo_store_lasting. */
 static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result) {
     if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
         memo->failed = SEL_MEMO_RESTARTED;
     }
     const int prior = memo->failed;
-    sel_memo_put(memo, key, node, result);
+    sel_memo_store(memo, key, node, node->seq, result);
     if (memo->failed == SEL_MEMO_LIMIT_REACHED) {
         memo->failed = prior;
-        sel_memo_put(memo, key, node, result);
+        memo->dropped += memo->lasting;
+        memo->lasting = 0;
+        sel_memo_store(memo, key, node, node->seq, result);
     }
 }
 
@@ -3695,7 +3710,7 @@ int sel_value_memo_get(const sel_memo *memo, const void *key, const th_node *nod
 }
 
 void sel_value_memo_put(sel_memo *memo, const void *key, const th_node *node, const Py_UCS4 *value, int result) {
-    sel_memo_store(memo, key, value, sel_value_hash(node, value), result);
+    sel_memo_store_lasting(memo, key, value, sel_value_hash(node, value), result);
 }
 
 void sel_memo_free(sel_memo *memo) {
