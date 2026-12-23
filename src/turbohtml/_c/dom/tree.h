@@ -785,6 +785,9 @@ void th_tree_set_radio_index_valid(th_tree *tree);
    node a parent, which keeps each node's ancestors its ancestors, so while the count stands a node's root at some
    point is still one of its inclusive ancestors. */
 uint64_t th_tree_unlinks(void);
+/* Record the finished tree's node count and the unlink count, so the serializer can tell a subtree still laid out as
+   the parse left it from one an edit has grown or moved nodes into. */
+void th_tree_mark_handed(th_tree *tree);
 
 /* The WHATWG parse errors collected during the parse, in document order, and
    their count via *out_count. The array (and its static code strings) lives as

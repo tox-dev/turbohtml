@@ -215,6 +215,10 @@ typedef struct {
     int saved_space;
     int saved_drop;
     Py_ssize_t saved_table_end;
+    Py_ssize_t saved_lead_scan;
+    int saved_lead_in;
+    Py_ssize_t saved_result_end;
+    Py_ssize_t saved_fence_end;
 } md_table;
 
 /* The output state a converted element's children render without, restored before
@@ -254,6 +258,13 @@ typedef struct {
     Py_ssize_t code_span_count;
     Py_ssize_t html_head;
     Py_ssize_t html_mark;
+    Py_ssize_t lead_scan;
+    int lead_in;
+    int lead_bracket;
+    int code_open;
+    uint8_t paren;
+    Py_ssize_t result_end;
+    Py_ssize_t fence_end;
     int converting;
 } md_converting;
 
@@ -366,20 +377,32 @@ typedef struct {
     Py_ssize_t list_over;       /* output length where a reader is out of that list; behind list_end until then */
     Py_ssize_t html_head;       /* where a converter left the head of the last line unsettled, or -1 */
     Py_ssize_t html_mark;       /* the output length then, past which a newline ends that line */
+    Py_ssize_t tag_line;        /* md_line_tag: the head of the line it read, or -1 when it must read one afresh */
+    Py_ssize_t tag_scan;        /* where its scan of that line stopped */
+    int tag_kind;               /* what the line opens as far as that scan read */
+    int tag_quoted;             /* whether a double quote is open there */
     int g_bold;                 /* google_doc: a CSS font-weight bold is in force from an ancestor */
     int g_italic;               /* google_doc: a CSS font-style italic is in force from an ancestor */
     int converting;             /* rendering a converted element's children, which its converter extends */
-    int code_open;          /* a converter's result left a backtick run that the rest of the paragraph could close */
-    int failed;             /* a reference buffer allocation failed */
-    int escape_prose;       /* escape what a reader would parse in prose; off under Escaping(mode="none") */
-    int amp_open;           /* the last text node ended in an `&` and name, which the next can finish */
-    int deep_block_span;    /* nested inline tags crossed a block boundary */
-    int raw_emphasis;       /* HTML tags keep nested delimiters and breaks from changing on reparse */
-    th_node *br_from;       /* the node md_br_trailing last answered for... */
-    th_node *br_link;       /* ...the link it was in... */
-    int br_trailing;        /* ...and the answer, which a scan from there has for every node it steps over */
-    uint8_t escape_mask;    /* the MD_ASCII classes the options escape */
-    uint8_t run_stop;       /* the MD_ASCII classes that end a bulk-copied run */
+    int code_open; /* a converter's result left a backtick run that the rest of the paragraph could close */
+    /* A converter's children render into a buffer of their own, whose start continues the line the element sits on
+       when lead_in is set: until the buffer's first newline, nothing there starts a line or a block. */
+    int lead_in;
+    int lead_bracket;      /* that line ends in a `]` no backslash escapes, which md_after_bracket reads at the start */
+    Py_ssize_t lead_scan;  /* how far the buffer was searched for that newline */
+    Py_ssize_t result_end; /* where the last converter result ends in out, -1 when none was written there */
+    int fence_doubt;       /* a converter's result may have left a code fence open (md_html_block_open) */
+    Py_ssize_t fence_end;  /* where a result ended on a closing fence, which text written on after it undoes, or -1 */
+    int failed;            /* a reference buffer allocation failed */
+    int escape_prose;      /* escape what a reader would parse in prose; off under Escaping(mode="none") */
+    int amp_open;          /* the last text node ended in an `&` and name, which the next can finish */
+    int deep_block_span;   /* nested inline tags crossed a block boundary */
+    int raw_emphasis;      /* HTML tags keep nested delimiters and breaks from changing on reparse */
+    th_node *br_from;      /* the node md_br_trailing last answered for... */
+    th_node *br_link;      /* ...the link it was in... */
+    int br_trailing;       /* ...and the answer, which a scan from there has for every node it steps over */
+    uint8_t escape_mask;   /* the MD_ASCII classes the options escape */
+    uint8_t run_stop;      /* the MD_ASCII classes that end a bulk-copied run */
     Py_ssize_t break_start; /* where the last hard break was written in out... */
     Py_ssize_t break_end;   /* ...and where it ended, -1 when there is none */
 } md_ctx;
@@ -597,24 +620,111 @@ static Py_ssize_t md_line_end(const md_ctx *ctx) {
     return end;
 }
 
-/* Whether the line written so far opens an HTML block that only a blank line ends (CommonMark 4.6): the one-line HTML
-   of a table or list passed through raw, or any other line of start condition 6, or a single tag with nothing else on
-   its line, as a `<br>` or a raw `<img>` leaves (condition 7). A reader copies the lines after it out verbatim, their
-   backslash escapes and code fences dead, so the caller keeps what it writes next off them. The line is read from the
-   output rather than from the prefix, past whatever a container leads a line with (indentation, quote markers, a list
-   item's marker), since the prefix may have grown or shrunk since the line was written and a reader need not agree that
-   its container closed. Escaped prose never puts a bare `<` there before a letter; an autolink does, and its scheme or
-   address reads as no tag. */
+/* What a line opens for a reader: nothing, the HTML block of a tag alone on its line, or another HTML block that only a
+   blank line ends. */
+enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
+
 static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end, int whole, Py_ssize_t *after);
 
-static int md_line_opens_html(md_ctx *ctx) {
+/* Whether the line being written is the first of a converter's buffer and continues the line around the element. The
+   buffer is searched for a newline only past where the last call stopped, so the calls cost linear time in all. */
+static int md_lead_continues(md_ctx *ctx) {
+    while (ctx->lead_in && ctx->lead_scan < ctx->out.len) {
+        TH_WORK_STEP();
+        ctx->lead_in = ctx->out.data[ctx->lead_scan++] != '\n';
+    }
+    return ctx->lead_in;
+}
+
+/* md_line_html's reading of a document without converters, where only the walk writes a line: a raw table or list on
+   one line (start condition 6), or a single tag with nothing else on its line, as a `<br>` or a raw `<img>` leaves
+   (condition 7). Escaped prose never puts a bare `<` there before a letter; an autolink does, and its scheme or address
+   runs on where a tag name ends at a space or `>`. A tag's attribute values are double-quoted and may hold a `>`.
+
+   The line only grows between calls, so what its head settles holds for the rest of it, and the scan for an unquoted
+   `>` resumes where the last one stopped: a line read again once per space the wrap check meets costs its length once.
+   The writer resets tag_line wherever it rewrites text the scan read or swaps the output, and a newline past the scan
+   starts a new line. */
+static int md_line_tag(md_ctx *ctx, Py_ssize_t end) {
+    static const char lead[] = " >-*+.)0123456789";
+    const Py_UCS4 *data = ctx->out.data;
+    for (;;) {
+        if (ctx->tag_line < 0) {
+            Py_ssize_t start = end;
+            while (start > 0 && data[start - 1] != '\n') {
+                TH_WORK_STEP();
+                start--;
+            }
+            while (start < end && data[start] < 0x80 && memchr(lead, (int)data[start], sizeof(lead) - 1) != NULL) {
+                TH_WORK_STEP();
+                start++;
+            }
+            /* a head of the container lead alone is left unread, as the text written next extends it */
+            if (start + 1 >= end) {
+                return MD_HTML_LINE_NONE;
+            }
+            ctx->tag_line = start;
+            ctx->tag_kind = MD_HTML_LINE_NONE;
+            ctx->tag_quoted = 0;
+            Py_ssize_t name = start + 1 + (data[start + 1] == '/');
+            Py_ssize_t scan = name;
+            while (data[start] == '<' && is_ascii_alpha(data[scan])) { /* the line ends on a `>`, which is no letter */
+                TH_WORK_STEP();
+                scan++;
+            }
+            ctx->tag_scan = scan;
+            if (scan > name && (data[scan] == ' ' || data[scan] == '>')) {
+                int block = ser_value_iequals(&data[name], scan - name, "table") ||
+                            ser_value_iequals(&data[name], scan - name, "ol") ||
+                            ser_value_iequals(&data[name], scan - name, "ul") ||
+                            ser_value_iequals(&data[name], scan - name, "menu") ||
+                            ser_value_iequals(&data[name], scan - name, "blockquote");
+                ctx->tag_kind = block ? MD_HTML_LINE_BLOCK : MD_HTML_LINE_TAG;
+            }
+        }
+        int fresh = 1;
+        for (; ctx->tag_scan < end - 1; ctx->tag_scan++) {
+            TH_WORK_STEP();
+            Py_UCS4 ch = data[ctx->tag_scan];
+            if (ch == '\n') {
+                fresh = 0;
+                break;
+            }
+            if (ctx->tag_kind != MD_HTML_LINE_TAG) {
+                continue;
+            }
+            if (ch == '"') {
+                ctx->tag_quoted = !ctx->tag_quoted;
+            } else if (ch == '>' && !ctx->tag_quoted) {
+                ctx->tag_kind = MD_HTML_LINE_NONE; /* the tag ends before the line does, so it is not alone on it */
+            }
+        }
+        if (fresh) {
+            return ctx->tag_kind;
+        }
+        ctx->tag_line = -1;
+    }
+}
+
+/* What the line written so far opens (CommonMark 4.6). A reader copies the lines after an HTML block out verbatim,
+   their backslash escapes and code fences dead, so the caller keeps what it writes next off them. The line is read from
+   the output rather than from the prefix, past whatever a container leads a line with (indentation, quote markers, a
+   list item's marker), since the prefix may have grown or shrunk since the line was written and a reader need not agree
+   that its container closed. A document with converters reads its lines by the grammar (md_html_block_start): a
+   converter's result may hold any tag there, and any line of start condition 6 opens a block; every line is then read
+   at most twice in a row by the wrap check, since the word it lets onto a lone tag's line ends that tag's being alone.
+   One without them keeps md_line_tag's reading. */
+static int md_line_html(md_ctx *ctx) {
     static const char lead[] = " >-*+.)0123456789";
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t end = md_line_end(ctx);
     /* the walk writes a raw block and a lone tag whole, each ending on its `>`, so the scan back is skipped for any
        other line; a converter's result, which may stop anywhere, is read as it returns (md_html_block_open) */
-    if (end == 0 || data[end - 1] != '>') {
-        return 0;
+    if (end == 0 || data[end - 1] != '>' || md_lead_continues(ctx)) {
+        return MD_HTML_LINE_NONE;
+    }
+    if (ctx->opt->converters == NULL) {
+        return md_line_tag(ctx, end);
     }
     Py_ssize_t start = end;
     while (start > 0 && data[start - 1] != '\n') {
@@ -625,7 +735,12 @@ static int md_line_opens_html(md_ctx *ctx) {
         start++;
     }
     Py_ssize_t after;
-    return md_html_block_start(data, start, end, 1, &after) >= 6;
+    int kind = md_html_block_start(data, start, end, 1, &after);
+    return kind == 7 ? MD_HTML_LINE_TAG : kind == 6 ? MD_HTML_LINE_BLOCK : MD_HTML_LINE_NONE;
+}
+
+static int md_line_opens_html(md_ctx *ctx) {
+    return md_line_html(ctx) != MD_HTML_LINE_NONE;
 }
 
 /* Whether the output ends with a pipe table that the next line, written at the table's depth or deeper, would
@@ -642,11 +757,21 @@ static int md_after_table(md_ctx *ctx) {
 static void md_suspend_markers(md_ctx *ctx, Py_ssize_t base);
 static void md_close_open_syntax(md_ctx *ctx);
 
+/* A result's closing fence closes only if the line ends where the result left it (md_html_block_open). */
+static void md_settle_fence(md_ctx *ctx) {
+    ctx->fence_doubt |= ctx->fence_end >= 0 && ctx->fence_end != ctx->out.len;
+    ctx->fence_end = -1;
+}
+
 static void md_start_line(md_ctx *ctx, int loose) {
+    md_settle_fence(ctx);
+    ctx->tag_line = -1; /* the trim below may cut the output back past where md_line_tag read */
     md_suspend_markers(ctx, ctx->marker_base);
     ctx->block_ended = 0;
     ctx->html_head = -1; /* the line ends, and the trim below may cut the output back past where it was recorded */
-    md_close_open_syntax(ctx);
+    if (ctx->started || !md_lead_continues(ctx)) {
+        md_close_open_syntax(ctx);
+    }
     if (!ctx->started) {
         ctx->started = 1;
         md_write_prefix(ctx);
@@ -696,6 +821,7 @@ static void md_block_line(md_ctx *ctx, int loose) {
 /* Start a new continuation line inside the current block (a <br> or a code-block
    line break): one newline plus the prefix, content reset but the block open. */
 static void md_newline(md_ctx *ctx) {
+    md_settle_fence(ctx);
     sbuf_putc(&ctx->out, '\n');
     md_write_prefix(ctx);
     ctx->line_has_content = 0;
@@ -749,6 +875,7 @@ static void md_put_close(md_ctx *ctx, const char *close) {
     if (ctx->out.len == ctx->break_end) {
         ctx->out.len = ctx->break_start;
         ctx->break_end = -1; /* md_write_break can close enclosing runs before it records the break again */
+        ctx->tag_line = -1;  /* the line the break ended runs on */
         md_puts8(&ctx->out, close);
         ctx->line_has_content = 1;
         md_write_break(ctx);
@@ -788,7 +915,7 @@ static void md_flush_space(md_ctx *ctx) {
     }
     /* a tag left alone on its line by a wrap would open an HTML block there, so its line runs on */
     if (ctx->opt->wrap_width > 0 && ctx->no_wrap == 0 && md_line_column(ctx) + 1 + word > ctx->opt->wrap_width &&
-        !md_line_opens_html(ctx)) {
+        md_line_html(ctx) != MD_HTML_LINE_TAG) {
         md_newline(ctx);
         /* the break consumed the owed space and the wrapped word follows it with
            no leading space, so clear the drop md_newline raised for a real <br> */
@@ -1087,10 +1214,14 @@ static void md_close_open_syntax(md_ctx *ctx) {
     ctx->run_stop &= (uint8_t)~MD_CH_PAREN;
 }
 
-/* Whether the output ends with a `]` no backslash escapes. */
+/* Whether the output ends with a `]` no backslash escapes that a converter's result put there: the writer's own `]`
+   closes link text it wrote whole, so only a result's can still take a destination. */
 static int md_after_bracket(const md_ctx *ctx) {
     Py_ssize_t at = ctx->out.len;
-    if (at == 0 || ctx->out.data[at - 1] != ']') {
+    if (at == 0) {
+        return ctx->lead_in && ctx->lead_bracket;
+    }
+    if (at != ctx->result_end || ctx->out.data[at - 1] != ']') {
         return 0;
     }
     Py_ssize_t slashes = 0;
@@ -1239,6 +1370,7 @@ static void md_escape_split_reference(md_ctx *ctx, const Py_UCS4 *text, Py_ssize
     memmove(&ctx->out.data[amp], &ctx->out.data[amp - 1], (size_t)tail * sizeof(Py_UCS4));
     ctx->out.data[amp - 1] = '\\';
     ctx->out.len++;
+    ctx->tag_line = -1; /* the text md_line_tag read moved */
 }
 
 /* Emit inline text with normal-flow whitespace collapsing and markdown escaping.
@@ -1766,6 +1898,7 @@ static void md_rewrite_open(md_ctx *ctx, md_marker *marker) {
         at[index] = (Py_UCS4)(unsigned char)open[index];
     }
     ctx->out.len += shift;
+    ctx->tag_line = -1; /* the text md_line_tag read changed */
     /* a break recorded past the run moves with it; one before it no longer ends the output */
     if (ctx->break_end >= 0 && ctx->break_start > marker->open_at) {
         ctx->break_start += shift;
@@ -3817,8 +3950,20 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .code_span_count = ctx->code_span_count,
         .html_head = ctx->html_head,
         .html_mark = ctx->html_mark,
+        .lead_scan = ctx->lead_scan,
+        .lead_in = ctx->lead_in,
+        .lead_bracket = ctx->lead_bracket,
+        .result_end = ctx->result_end,
+        .code_open = ctx->code_open,
+        .paren = ctx->escape_mask & MD_CH_PAREN,
+        .fence_end = ctx->fence_end,
         .converting = ctx->converting,
     };
+    /* an inline element's result lands where the element sits, after any opener still pending there, which may be in
+       the middle of a line; a block element's result starts a line of its own (md_emit_converted) */
+    int lead_in = !(node->ns == TH_NS_HTML && is_md_block(node->atom)) &&
+                  (ctx->line_has_content || (ctx->pending != NULL && !ctx->pending->emitted) || md_lead_continues(ctx));
+    int lead_bracket = md_after_bracket(ctx);
     ctx->list_end_marker = md_previous_list_marker(ctx);
     ctx->code_span_base = ctx->code_span_count;
     ctx->out = (sbuf){0};
@@ -3847,6 +3992,11 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->list_over = 0;
     ctx->table_end = -1;
     ctx->html_head = -1;
+    ctx->lead_in = lead_in;
+    ctx->lead_bracket = lead_bracket;
+    ctx->lead_scan = 0;
+    ctx->result_end = -1;
+    ctx->fence_end = -1;
     ctx->converting = 1;
     return 1;
 }
@@ -4111,6 +4261,74 @@ static const char *md_html_raw_end(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_
     return MD_HTML_RAW_ENDS[index];
 }
 
+/* The length of the code fence opener at data[at] (CommonMark 4.5), three or more backticks or tildes with no backtick
+   after a backtick run, with *mark set to its character; 0 for anything else. */
+static Py_ssize_t md_fence_run(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, Py_UCS4 *mark) {
+    Py_ssize_t run = at;
+    while (run < end && (data[run] == '`' || data[run] == '~') && data[run] == data[at]) {
+        TH_WORK_STEP();
+        run++;
+    }
+    if (run - at < 3) {
+        return 0;
+    }
+    for (Py_ssize_t index = run; data[at] == '`' && index < end; index++) {
+        TH_WORK_STEP();
+        if (data[index] == '`') {
+            return 0;
+        }
+    }
+    *mark = data[at];
+    return run - at;
+}
+
+/* Where the content of the line at data[at] starts past the block quote and list item markers that open it (CommonMark
+   5.1, 5.2). Of the ordered markers only `1.` and `1)` count, the ones that may interrupt a paragraph, so a line read
+   here as opening a container opens it wherever it stands. */
+static Py_ssize_t md_container_end(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
+    for (;;) {
+        Py_ssize_t marker = at;
+        while (marker < end && marker - at < 3 && data[marker] == ' ') {
+            TH_WORK_STEP();
+            marker++;
+        }
+        if (marker < end && data[marker] == '>') {
+            at = marker + 1 + (marker + 1 < end && data[marker + 1] == ' ');
+            continue;
+        }
+        Py_ssize_t after = marker;
+        if (marker < end && (data[marker] == '-' || data[marker] == '+' || data[marker] == '*')) {
+            after = marker + 1;
+        } else if (marker + 1 < end && data[marker] == '1' && (data[marker + 1] == '.' || data[marker + 1] == ')')) {
+            after = marker + 2;
+        }
+        if (after == marker || after >= end || data[after] != ' ') {
+            return at;
+        }
+        Py_ssize_t content = after;
+        while (data[content] == ' ') { /* the line's end is trimmed of spaces, so one that is not stops this */
+            TH_WORK_STEP();
+            content++;
+        }
+        /* past five spaces or more the item's content starts one space in, as indented code */
+        at = content - after > 4 ? after + 1 : content;
+    }
+}
+
+/* Where the line at data[at] goes on past the containers that a fence opener's line opens over data[lead:body], or -1
+   when it leaves one: it needs a quote marker where the opener has one and a space for each other character, and a
+   blank line keeps only the list items. A fenced code block ends with its container, lazy lines included (5.1). */
+static Py_ssize_t md_fence_continues(const Py_UCS4 *data, Py_ssize_t lead, Py_ssize_t body, Py_ssize_t at,
+                                     Py_ssize_t end) {
+    for (; lead < body; lead++, at++) {
+        TH_WORK_STEP();
+        if (at >= end ? data[lead] == '>' : data[at] != (data[lead] == '>' ? '>' : ' ')) {
+            return -1;
+        }
+    }
+    return at < end ? at : end;
+}
+
 /* Whether the last line of the output sits in an HTML block (CommonMark 4.6) that a line the converter's result wrote
    opens. The result is spliced in verbatim and may hold such a block, of any start condition; the escaped text written
    after it on that line would be copied out raw with the block. A line the result continues opens a block only by its
@@ -4118,8 +4336,18 @@ static const char *md_html_raw_end(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_
    open there ended its line, but one that left the head unsettled, a `<` that a later result's `div>` may finish,
    recorded where the head scan stopped, so the scan resumes there instead of rereading the line. A line past that one
    starts with the prefix, and a blank line holds that prefix alone. A block of start conditions 1 to 5 still waiting
-   for its end condition sets *close to the text that meets it. */
-static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, const char **close) {
+   for its end condition sets *close to the text that meets it.
+
+   With fences set, the lines of a code fence the result writes (4.5) are code, not openers, and *settled is set past
+   the last of them: a `<` before it sits in a block that ended or in code, where the text written next finishes
+   nothing. A fence counts only from a line read whole, as a container opener on its line before from may hold it, and
+   not from the last line, whose info string the text written next joins. It counts only while no result may have left
+   a fence open: a fence run this reading takes for no opener or closer, a closer that text written next joins
+   (md_settle_fence), or a fence left open at the end may begin or end a fence that later lines then sit outside or
+   inside of, so from there on every line is read as text again. Indented code (4.4) is read as text too, as a list
+   item that an earlier result opened can hold its lines as live content. */
+static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int fences, const char **close,
+                              Py_ssize_t *settled) {
     static const char lead[] = " >-*+.)0123456789";
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t start = from;
@@ -4144,6 +4372,11 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, const
     int open = 0;
     Py_ssize_t opener = 0;
     Py_ssize_t unsettled = -1;
+    int whole = resume < 0; /* the line is read from its start */
+    Py_UCS4 fence_mark = 0;
+    Py_ssize_t fence = 0; /* the length of the open code fence, 0 outside one */
+    Py_ssize_t fence_lead = 0;
+    Py_ssize_t fence_body = 0;
     while (start <= ctx->out.len) {
         unsettled = -1;
         Py_ssize_t stop = start > from ? start : from; /* the line holds no newline before from */
@@ -4161,23 +4394,57 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, const
         if (shared > 0 && memcmp(&data[start], ctx->prefix.data, (size_t)shared * sizeof(Py_UCS4)) == 0) {
             head += shared;
         }
-        if (kind >= 6 && head >= end && stop < ctx->out.len) {
+        Py_ssize_t body = fence > 0 ? md_fence_continues(data, fence_lead, fence_body, head, end) : -1;
+        if (body >= 0) {
+            *settled = stop;
+            Py_ssize_t indent = body;
+            while (indent < end && indent - body < 3 && data[indent] == ' ') {
+                TH_WORK_STEP();
+                indent++;
+            }
+            Py_UCS4 mark = 0;
+            Py_ssize_t run = md_fence_run(data, indent, end, &mark);
+            if (mark == fence_mark && run >= fence && indent + run == end) {
+                fence = 0;
+                ctx->fence_end = stop == ctx->out.len ? stop : -1;
+            }
+        } else if (kind >= 6 && head >= end && stop < ctx->out.len) {
             kind = 0;
         } else if (kind == 0) {
+            fence = 0;
+            if (fences && whole && !ctx->fence_doubt && stop < ctx->out.len) {
+                fence_lead = head;
+                fence_body = md_container_end(data, head, end);
+                Py_ssize_t indent = fence_body;
+                while (indent < end && indent - fence_body < 4 && data[indent] == ' ') {
+                    TH_WORK_STEP();
+                    indent++;
+                }
+                fence = indent - fence_body < 4 ? md_fence_run(data, indent, end, &fence_mark) : 0;
+                *settled = fence > 0 ? stop : *settled;
+            }
             while (head < end && data[head] < 0x80 && memchr(lead, (int)data[head], sizeof(lead) - 1) != NULL) {
                 TH_WORK_STEP();
                 head++;
             }
-            opener = unsettled = head;
-            /* the text written next joins the last line, so a tag there is not alone on it */
-            kind = md_html_block_start(data, head, end, stop < ctx->out.len, &head);
+            Py_UCS4 mark = 0;
+            if (fence == 0 && md_fence_run(data, head, end, &mark) > 0) {
+                ctx->fence_doubt = 1;
+            }
+            if (fence == 0) {
+                opener = unsettled = head;
+                /* the text written next joins the last line, so a tag there is not alone on it */
+                kind = md_html_block_start(data, head, end, stop < ctx->out.len, &head);
+            }
         }
         open = kind != 0;
         if (kind > 0 && kind < 6 && md_html_block_ends(data, head, end, kind)) {
             kind = 0;
         }
+        whole = 1;
         start = stop + 1;
     }
+    ctx->fence_doubt |= fence > 0;
     if (kind > 0 && kind < 6) {
         *close = kind == 1 ? md_html_raw_end(data, opener, ctx->out.len) : MD_HTML_BLOCK_ENDS[kind];
     }
@@ -4248,9 +4515,10 @@ static int md_lt_body(md_lt_scan *scan, int kind, Py_ssize_t at, Py_ssize_t *aft
     return MD_LT_DONE;
 }
 
-/* Whitespace past ASCII, which markdown-it reads as a tag's whitespace and CommonMark does not. */
+/* Whitespace past ASCII, which markdown-it reads as a tag's whitespace and CommonMark does not. The range test comes
+   last: md_lt_space passes ASCII too, so the ASCII arm Python 3.11's Py_UNICODE_ISSPACE macro holds is taken. */
 static int md_lt_wide_space(Py_UCS4 ch) {
-    return ch >= 0x80 && (Py_UNICODE_ISSPACE(ch) || ch == 0xFEFF);
+    return (Py_UNICODE_ISSPACE(ch) || ch == 0xFEFF) && ch >= 0x80;
 }
 
 /* Past the whitespace at data[at]: -1 when a blank line in it ends the paragraph, -2 at a md_lt_wide_space. */
@@ -4593,10 +4861,14 @@ static void md_escape_open(md_ctx *ctx, const Py_ssize_t *open, Py_ssize_t count
    closes on an escaped backtick, since a backslash is literal in a code span; a `)` ends a link destination after
    `](`; a name or number after an `&` completes a character reference. Which of them are open is not worked out:
    the writer spells the closer another way that renders the same, for the rest of the paragraph. */
-static void md_note_open_syntax(md_ctx *ctx, PyObject *result) {
+static void md_note_open_syntax(md_ctx *ctx, PyObject *result, int after_bracket) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     if (PyUnicode_FindChar(result, '`', 0, len, 1) >= 0) {
         ctx->code_open = 1;
+    }
+    if (after_bracket) {
+        ctx->escape_mask |= MD_CH_PAREN;
+        ctx->run_stop |= MD_CH_PAREN;
     }
     for (Py_ssize_t at = PyUnicode_FindChar(result, ']', 0, len, 1); at >= 0 && at + 1 < len;
          at = PyUnicode_FindChar(result, ']', at + 1, len, 1)) {
@@ -4664,6 +4936,15 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->code_span_count = saved->code_span_count;
     ctx->html_head = saved->html_head;
     ctx->html_mark = saved->html_mark;
+    ctx->lead_scan = saved->lead_scan;
+    ctx->lead_in = saved->lead_in;
+    ctx->lead_bracket = saved->lead_bracket;
+    ctx->result_end = saved->result_end;
+    /* a block the children started may have reset these, but the result lands back on the element's line */
+    ctx->code_open = saved->code_open;
+    ctx->escape_mask = (uint8_t)((ctx->escape_mask & ~MD_CH_PAREN) | saved->paren);
+    ctx->run_stop = (uint8_t)((ctx->run_stop & ~MD_CH_PAREN) | saved->paren);
+    ctx->fence_end = saved->fence_end;
     ctx->converting = saved->converting;
     PyObject *tag = saved->tag;
     PyObject *converter = saved->converter;
@@ -4728,25 +5009,37 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         }
     }
     Py_ssize_t spliced = ctx->out.len;
-    int continued = ctx->line_has_content;
+    int continued = ctx->line_has_content || md_lead_continues(ctx);
+    /* a result that starts with `(` right after a `]` opens a link destination as one holding `](` does */
+    int after_bracket =
+        PyUnicode_GET_LENGTH(result) > 0 && PyUnicode_READ_CHAR(result, 0) == '(' && md_after_bracket(ctx);
     md_emit_converted(ctx, node, result, blank, open, open_count);
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     if (len > 0) {
         const char *close = NULL;
+        Py_ssize_t settled = 0;
         /* the result can finish a tag that an earlier result on its line began, so it is read without a `<` too */
-        int isolated = md_html_block_open(ctx, spliced, continued, &close) || (raw_ended && has_tag);
+        int isolated =
+            md_html_block_open(ctx, spliced, continued, block_context, &close, &settled) || (raw_ended && has_tag);
+        /* the text written next joins a closing fence on the last line, which then closes nothing; a block element's
+           result is followed by a blank line instead */
+        int coded = settled == ctx->out.len;
+        Py_ssize_t skipped = 0;
+        while (skipped < open_count && open[skipped] < settled) {
+            skipped++;
+        }
         /* text after an HTML block the result opens starts past a blank line, which ends any construct left open;
            without one, whatever the writer puts next would join a construct the result began and did not finish */
-        if (!isolated && open_count > 0) {
-            md_escape_open(ctx, open, open_count);
+        if (!isolated && open_count > skipped) {
+            md_escape_open(ctx, open + skipped, open_count - skipped);
             /* the backslashes shift the line head md_html_block_open recorded; one put at the head itself leaves it
                on the backslash, so a later result cannot finish the escaped `<` into a block opener */
-            Py_ssize_t before = 0;
+            Py_ssize_t before = skipped;
             while (before < open_count && open[before] < ctx->html_head) {
                 before++;
             }
-            ctx->html_head += before;
-            ctx->html_mark += open_count;
+            ctx->html_head += before - skipped;
+            ctx->html_mark += open_count - skipped;
         }
         /* a backslash that ends the result escapes whatever the writer puts next, the backslash of an escape or a
            hard break included; a second one makes both a literal backslash, which is what the lone one shows */
@@ -4754,7 +5047,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         while (slashes < len && PyUnicode_READ_CHAR(result, len - 1 - slashes) == '\\') {
             slashes++;
         }
-        if (slashes % 2 == 1 && !isolated) {
+        if (slashes % 2 == 1 && !isolated && !coded) {
             sbuf_putc(&ctx->out, '\\');
         }
         /* a converter that hands its content back leaves a table that ended it at the end of the output; text
@@ -4774,7 +5067,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             }
             ctx->interrupt_blank = 1;
         } else if (ctx->escape_prose) {
-            md_note_open_syntax(ctx, result);
+            md_note_open_syntax(ctx, result, after_bracket);
         }
         if (list_marker != 0) {
             ctx->list_end_marker = list_marker;
@@ -4784,6 +5077,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         if (ctx->interrupt_blank || table_ended || block_ended) {
             ctx->block_ended = 1;
         }
+        ctx->result_end = ctx->out.len;
     }
     PyMem_Free(open);
     Py_DECREF(result);
@@ -5524,10 +5818,18 @@ static void md_enter_cell(md_ctx *ctx, md_table *table) {
     table->saved_space = ctx->space_pending;
     table->saved_drop = ctx->drop_space;
     table->saved_table_end = ctx->table_end;
+    table->saved_lead_in = ctx->lead_in;
+    table->saved_lead_scan = ctx->lead_scan;
+    table->saved_result_end = ctx->result_end;
+    ctx->result_end = -1;
+    ctx->lead_in = 0; /* the cell's buffer is its own line, which line_has_content already marks as continued */
+    table->saved_fence_end = ctx->fence_end;
     ctx->table_end = -1;
+    ctx->fence_end = -1;
     ctx->out = (sbuf){0};
     ctx->prefix = (sbuf){0};
     ctx->html_head = -1; /* the table breaks the line, and the cell writes to an output of its own */
+    ctx->tag_line = -1;
     Py_ssize_t outer = ctx->marker_count;
     ctx->marker_base = outer;
     ctx->pending = NULL;
@@ -5574,7 +5876,12 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
     ctx->space_pending = table->saved_space;
     ctx->drop_space = table->saved_drop;
     ctx->table_end = table->saved_table_end;
+    ctx->lead_in = table->saved_lead_in;
+    ctx->lead_scan = table->saved_lead_scan;
+    ctx->result_end = table->saved_result_end;
+    ctx->fence_end = table->saved_fence_end;
     ctx->html_head = -1;
+    ctx->tag_line = -1;
     ctx->in_cell = 0;
     if (table->column >= table->columns) { /* GCOVR_EXCL_START: converter edits stop the walk before the next cell */
         PyMem_Free(rendered.data);
@@ -6263,6 +6570,7 @@ static int md_before_inline_pre(md_ctx *ctx) {
     } else if (ctx->out.len == ctx->break_end) {
         ctx->out.len = ctx->break_start;
         ctx->break_end = -1; /* the record is spent: what is written next may reach its old end again */
+        ctx->tag_line = -1;  /* the line the break ended runs on */
         sbuf_puts(&ctx->out, "<br>");
     }
     return ctx->converting || (ctx->out.len > 0 && ctx->out.data[ctx->out.len - 1] == '\n');
@@ -6753,6 +7061,9 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.break_end = -1;
     ctx.table_end = -1;
     ctx.html_head = -1;
+    ctx.result_end = -1;
+    ctx.fence_end = -1;
+    ctx.tag_line = -1;
     /* a few short targets repeat in clones before any rendered text funds the budget */
     ctx.clone_budget = TH_CLONE_ALLOWANCE;
     /* Let a few deep runs reopen in full before source text has to fund them. */
