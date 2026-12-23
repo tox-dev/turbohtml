@@ -776,31 +776,6 @@ static inline Py_ssize_t doctype_name_len(const th_node *node) {
     return index;
 }
 
-/* A pre/textarea/listing element whose first child is a text node beginning with
-   a newline needs an extra leading newline on output: the parser drops one such
-   newline when reading, so re-emitting it keeps the round trip faithful. */
-static inline int ser_leading_newline_at(th_tree *tree, th_node *node, int strip_comments) {
-    if (node->ns != TH_NS_HTML) {
-        return 0;
-    }
-    if (node->atom != TH_TAG_PRE && node->atom != TH_TAG_TEXTAREA && node->atom != TH_TAG_LISTING) {
-        return 0;
-    }
-    th_node *first = node->first_child;
-    while (first != NULL && strip_comments && first->type == TH_NODE_COMMENT) {
-        first = first->next_sibling;
-    }
-    if (first == NULL || first->type != TH_NODE_TEXT || first->text_len == 0) {
-        return 0;
-    }
-    const Py_UCS4 *text = need_text(tree, first);
-    return text != NULL && text[0] == '\n'; /* GCOVR_EXCL_BR_LINE: NULL is a lazy text OOM the walk reports */
-}
-
-static inline int ser_needs_leading_newline(th_tree *tree, th_node *node) {
-    return ser_leading_newline_at(tree, node, 0);
-}
-
 /* ASCII case-insensitive compare of a UCS-4 attribute value against a lowercase
    literal: the value matches when it has the same length and folds to the same
    bytes (only A-Z fold, the only case mapping the labels here need). */
@@ -816,6 +791,47 @@ static inline int ser_value_iequals(const Py_UCS4 *value, Py_ssize_t len, const 
         }
     }
     return index == len && ascii[index] == '\0';
+}
+
+/* An XML tree carries no tag atoms, and an HTML parse of its output goes by the written name, whatever the namespace.
+   Kept out of line so the HTML-tree check the serializers run on every element stays small. */
+static TH_NOINLINE TH_MAYBE_UNUSED int ser_xml_drops_leading_newline(const th_node *node) {
+    return ser_value_iequals(node->text, node->text_len, "pre") ||
+           ser_value_iequals(node->text, node->text_len, "textarea") ||
+           ser_value_iequals(node->text, node->text_len, "listing");
+}
+
+/* Whether an HTML parse drops a newline that starts the element's text, as it does in pre, textarea and listing. */
+static inline int ser_drops_leading_newline(const th_tree *tree, const th_node *node) {
+    if (node->ns != TH_NS_HTML) {
+        return 0;
+    }
+    if (node->atom == TH_TAG_PRE || node->atom == TH_TAG_TEXTAREA || node->atom == TH_TAG_LISTING) {
+        return 1;
+    }
+    return node->atom == TH_TAG_UNKNOWN && tree->xml && ser_xml_drops_leading_newline(node);
+}
+
+/* A pre/textarea/listing element whose first child is a text node beginning with
+   a newline needs an extra leading newline on output: the parser drops one such
+   newline when reading, so re-emitting it keeps the round trip faithful. */
+static inline int ser_leading_newline_at(th_tree *tree, th_node *node, int strip_comments) {
+    if (!ser_drops_leading_newline(tree, node)) {
+        return 0;
+    }
+    th_node *first = node->first_child;
+    while (first != NULL && strip_comments && first->type == TH_NODE_COMMENT) {
+        first = first->next_sibling;
+    }
+    if (first == NULL || first->type != TH_NODE_TEXT || first->text_len == 0) {
+        return 0;
+    }
+    const Py_UCS4 *text = need_text(tree, first);
+    return text != NULL && text[0] == '\n'; /* GCOVR_EXCL_BR_LINE: NULL is a lazy text OOM the walk reports */
+}
+
+static inline int ser_needs_leading_newline(th_tree *tree, th_node *node) {
+    return ser_leading_newline_at(tree, node, 0);
 }
 
 /* How a <meta> element declares the document encoding, for the meta_charset
