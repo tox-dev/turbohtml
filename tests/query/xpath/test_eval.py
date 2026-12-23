@@ -6089,23 +6089,25 @@ _FOLLOWING_UNDER_EACH: Final[str] = "count(//*[t()][count(.//following::a) > 1])
 def test_sorts_keep_ranks_across_extension_calls(work_steps: WorkSteps) -> None:
     # every context sorts what follows its subtree, which needs the ranks of a deep tree that t() leaves standing
     document = parse_xml(f"<r>{f'{_NUMBERED_GROUPS}<p>' * 60}{'</p>' * 60}</r>")
-    called = partial(document.xpath, _FOLLOWING_UNDER_EACH, extensions={(None, "t"): lambda _context: True})
+    extensions: Final[XPathExtensions] = {(None, "t"): lambda _context: True}
+    called = partial(document.xpath, _FOLLOWING_UNDER_EACH, extensions=extensions)
     work_steps.assert_within(called, partial(document.xpath, "count(//*[count(.//following::a) > 1])"), factor=3)
     assert called() == 1977
+
+
+_FREES_A_TREE: Final[XPathExtensions] = {(None, "t"): lambda _context: parse_xml("<x/>").root is not None}
 
 
 def test_sorts_after_a_tree_was_freed_rank_again() -> None:
     # parse_xml's tree goes as t() returns, so ranks keyed on node addresses could name its nodes
     document = parse_xml(f"<r>{f'{_NUMBERED_GROUPS}<p>' * 3}{'</p>' * 3}</r>")
-    extensions = {(None, "t"): lambda _context: parse_xml("<x/>").root is not None}
-    assert document.xpath(_FOLLOWING_UNDER_EACH, extensions=extensions) == 96
+    assert document.xpath(_FOLLOWING_UNDER_EACH, extensions=_FREES_A_TREE) == 96
 
 
 def test_sorts_ranking_again_after_every_extension_call_count_toward_operation_limit() -> None:
     document = parse_xml(f"<r>{f'{_NUMBERED_GROUPS}<p>' * 400}{'</p>' * 400}</r>")
-    extensions = {(None, "t"): lambda _context: parse_xml("<x/>").root is not None}
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
-        document.xpath(_FOLLOWING_UNDER_EACH, extensions=extensions)
+        document.xpath(_FOLLOWING_UNDER_EACH, extensions=_FREES_A_TREE)
 
 
 def test_string_value_follows_an_edit_made_mid_evaluation() -> None:
