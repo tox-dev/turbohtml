@@ -695,10 +695,16 @@ static uint8_t predicate_reads(const xp_program *prog, int32_t pred) {
     return reads;
 }
 
-/* Set the XR_* bits of every node, children first. A long operator chain parses iteratively into a spine as deep as
-   the chain is long, outside the parse depth cap, so the nodes are put in pre-order with a heap stack and read back in
-   reverse, which meets each node after everything below it. The AST is a tree, so each node is pushed at most once.
-   Returns -1 on an allocation failure. */
+/* Whether an operand reads what its parent reads of the context and works (xn.works). */
+static int works_alike(const xn *parent, const xn *operand) {
+    return operand->works &&
+           (operand->reads & (XR_NODE | XR_POSITION | XR_SIZE)) == (parent->reads & (XR_NODE | XR_POSITION | XR_SIZE));
+}
+
+/* Set the XR_* bits and the works flag of every node, children first. A long operator chain parses iteratively into a
+   spine as deep as the chain is long, outside the parse depth cap, so the nodes are put in pre-order with a heap stack
+   and read back in reverse, which meets each node after everything below it. The AST is a tree, so each node is pushed
+   at most once. Returns -1 on an allocation failure. */
 static int mark_reads(xp_program *prog) {
     int32_t *pending = PyMem_Malloc((size_t)prog->count * 2 * sizeof(int32_t));
     if (pending == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
@@ -748,12 +754,20 @@ static int mark_reads(xp_program *prog) {
                 reads |= prog->nodes[arg].reads;
             }
             node->reads = reads;
+            /* a nullary call that works reads the context node's string-value */
+            node->works = (uint8_t)(node->first < 0 && (reads & XR_WORK));
+            for (int32_t arg = node->first; arg >= 0; arg = prog->nodes[arg].next) {
+                node->works |= (uint8_t)works_alike(node, &prog->nodes[arg]);
+            }
             break;
         }
         default: /* the operators */
             node->reads = (uint8_t)(first | second);
+            node->works = (uint8_t)(works_alike(node, &prog->nodes[node->first]) ||
+                                    (node->second >= 0 && works_alike(node, &prog->nodes[node->second])));
             break;
         }
+        node->works |= (uint8_t)(node->kind == XN_PATH || node->kind == XN_STEP || node->kind == XN_FILTER);
     }
     PyMem_Free(pending);
     return 0;
@@ -950,6 +964,12 @@ static void mark_positional_steps(xp_program *prog) {
 #define XP_INSIDE_PREDICATE 1
 #define XP_REVISITING_PATH 2
 #define XP_UNDER_HOISTED 4
+#define XP_IN_REVISITED 8 /* inside the expression of a predicate marked revisits */
+/* Bits from XP_KEY_SHIFT up hold what the parent expression reads of the context (XR_NODE, XR_POSITION, XR_SIZE), or
+   XP_KEY_NONE below a node that is no expression sharing the context, such as the root or a positional predicate. */
+#define XP_KEY_SHIFT 4
+#define XP_KEY_NONE 8
+#define XP_KEY_READS (XR_NODE | XR_POSITION | XR_SIZE)
 
 /* Whether the evaluator keeps what a step selects from each node it starts from (eval_path_step_inner): a step that
    can start from one node again, past the axes that select at most the node itself or its attributes unless it has a
@@ -967,9 +987,13 @@ static int step_kept(const xp_program *prog, const xn *step) {
    reaches disjoint nodes from distinct contexts, so a test like a[@href] keeps no verdicts; an absolute path, a filter
    primary or any other axis can meet a node again. The steps on such a path are marked the same way (step_kept).
    Also mark the outermost expressions inside a predicate that read no context (XR_CONTEXT) and do some work: the
-   evaluator keeps their value instead of computing it again for every context. Walks with a heap stack, as mark_reads
-   does. Returns -1 on an allocation failure, which fails the compile: without the marks those predicates would run
-   without the verdict memo that bounds their work. */
+   evaluator keeps their value instead of computing it again for every context (XK_HOISTED). Inside the expression of
+   a predicate marked revisits, an expression that calls no extension, reads less of the context than its parent and
+   works itself (xn.works) is keyed (XK_KEYED): the evaluator keeps its value per context it reads. An expression that
+   only combines operands reading less runs again, as cheap as its operands' kept values. The predicate's own expression
+   counts as reading less than its context when the predicate is positional; otherwise the verdict memo keeps it per
+   node already. Walks with a heap stack, as mark_reads does. Returns -1 on an allocation failure, which
+   fails the compile: without the marks those predicates would run without the verdict memo that bounds their work. */
 static int mark_revisiting_predicates(xp_program *prog) {
     int32_t *pending = PyMem_Malloc((size_t)prog->count * 2 * sizeof(int32_t));
     if (pending == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
@@ -977,18 +1001,23 @@ static int mark_revisiting_predicates(xp_program *prog) {
     }
     Py_ssize_t top = 0;
     pending[top++] = prog->root;
-    pending[top++] = 0;
+    pending[top++] = XP_KEY_NONE << XP_KEY_SHIFT;
     while (top > 0) {
         int32_t flags = pending[--top];
         xn *node = &prog->nodes[pending[--top]];
         int32_t revisiting =
             (flags & (XP_INSIDE_PREDICATE | XP_REVISITING_PATH)) == (XP_INSIDE_PREDICATE | XP_REVISITING_PATH);
-        if (node->kind != XN_STEP && node->kind != XN_PRED && (flags & XP_INSIDE_PREDICATE) &&
-            !(flags & XP_UNDER_HOISTED) && (node->reads & (XR_CONTEXT | XR_WORK)) == XR_WORK) {
-            node->hoisted = 1;
+        int expression = node->kind != XN_STEP && node->kind != XN_PRED && (flags & XP_INSIDE_PREDICATE) &&
+                         !(flags & XP_UNDER_HOISTED) && (node->reads & (XR_OPAQUE | XR_WORK)) == XR_WORK;
+        if (expression && !(node->reads & XP_KEY_READS)) {
+            node->kept = XK_HOISTED;
+        } else if (expression && node->works && (flags & XP_IN_REVISITED) &&
+                   (node->reads & XP_KEY_READS) != flags >> XP_KEY_SHIFT) {
+            node->kept = XK_KEYED;
         }
-        int32_t inside =
-            (flags & XP_INSIDE_PREDICATE) | (node->hoisted || (flags & XP_UNDER_HOISTED) ? XP_UNDER_HOISTED : 0);
+        int32_t inside = (flags & (XP_INSIDE_PREDICATE | XP_IN_REVISITED)) |
+                         (node->reads & XP_KEY_READS) << XP_KEY_SHIFT |
+                         (node->kept == XK_HOISTED || (flags & XP_UNDER_HOISTED) ? XP_UNDER_HOISTED : 0);
         int32_t following = flags; /* the next step, predicate or argument shares the node's context */
         int32_t first = inside;
         int32_t second = inside;
@@ -1006,7 +1035,8 @@ static int mark_revisiting_predicates(xp_program *prog) {
             break;
         case XN_PRED:
             node->revisits = (uint8_t)revisiting;
-            first = XP_INSIDE_PREDICATE;
+            first = XP_INSIDE_PREDICATE | (revisiting ? XP_IN_REVISITED : 0) |
+                    (node->positional ? XP_KEY_NONE : XR_NODE) << XP_KEY_SHIFT;
             break;
         case XN_FILTER:
             second = inside | XP_REVISITING_PATH;
@@ -1163,9 +1193,8 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
 }
 
 int xp_calls_python(const xp_program *prog, int extensions) {
-    /* GCOVR_EXCL_BR_START: only 3.11, PyPy and free-threaded builds run built-in functions in Python */
-    return prog->has_python_calls || (extensions && prog->has_extensions);
-    /* GCOVR_EXCL_BR_STOP */
+    return prog->has_python_calls || /* GCOVR_EXCL_BR_LINE: only 3.11, PyPy and free-threaded builds */
+           (extensions && prog->has_extensions);
 }
 
 void xp_retain(xp_program *prog) {

@@ -77,7 +77,9 @@ typedef struct {
     uint8_t revisits;   /* XN_PRED: may be asked about one node again in an evaluation (mark_revisiting_predicates);
                            XN_STEP: may start from one node again, so the evaluator keeps what it selects from each */
     uint8_t reads;      /* XR_* bits: what the expression's value depends on besides the tree (mark_reads) */
-    uint8_t hoisted;    /* an expression inside a predicate that reads no context: evaluated once per evaluation */
+    uint8_t kept;       /* XK_*: an expression inside a predicate whose value the evaluator keeps (eval_kept) */
+    uint8_t works;      /* the expression walks the tree, or calls a function on a walk, outside the operands that
+                           read less of the context than it does (mark_reads) */
     int32_t first;      /* first child / operand */
     int32_t second;     /* second child */
     int32_t next;       /* sibling chain: steps, predicates, args */
@@ -108,6 +110,10 @@ struct xp_program {
 #define XR_OPAQUE 16  /* a function the engine does not implement, which can read anything and edit the tree */
 #define XR_WORK 32    /* not a dependency: the expression walks the tree or calls a function on arguments */
 #define XR_CONTEXT (XR_NODE | XR_POSITION | XR_SIZE | XR_OPAQUE)
+
+/* How the evaluator keeps an expression's value (mark_revisiting_predicates). */
+#define XK_HOISTED 1 /* it reads no context: one value per evaluation, and per tree root when it reads that */
+#define XK_KEYED 2   /* one value per context node, and per position and size when it reads them */
 
 /* Append a blank node, returning its index or -1 on OOM. */
 int32_t xn_new(xp_program *prog, enum xn_kind kind);
@@ -307,7 +313,7 @@ typedef struct {
     xp_name_test_fn name_test;
     void *name_test_ctx;
     int strict_no_ns;
-    int32_t hoisting;     /* one more than the index of the hoisted expression eval_hoisted computes as written */
+    int32_t computing;    /* one more than the index of the kept expression eval_kept computes as written */
     xp_root *root;        /* shared by the predicate contexts of one top-level evaluation */
     xp_lang_memo **langs; /* the caller's lang() memo (xp_eval_at), or NULL for the evaluation's own in caches */
 #ifdef XP_OPERATION_LIMIT
@@ -398,6 +404,13 @@ struct th_node *tree_root(xp_ctx *ctx);
 
 /* The attribute declaring node's own language for lang() (functions.c), or NULL. */
 const th_node_attr *xp_node_lang_attr(struct th_tree *tree, struct th_node *node, uint32_t xml_lang_atom);
+
+/* The namespace URI and local name (UTF-8) of an element, or of its attribute item.attr, in an XML tree: the expanded
+   name XPath 1.0 section 5 gives it, read from the namespace index. Returns 1 with both set, 0 when the tree never held
+   a declaration, so only the xml prefix is bound, or the item snapshots an attribute its element has since lost, and
+   -1 out of memory. */
+int xp_xml_name_parts(struct th_tree *tree, xp_item item, const char **uri, Py_ssize_t *uri_len, const char **local,
+                      Py_ssize_t *local_len);
 
 /* The attribute declaring the language of `from`, read on its nearest self-or-ancestor element that carries one, or
    NULL: lang()'s climb past its first ancestors (eval.c). */

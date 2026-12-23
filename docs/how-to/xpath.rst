@@ -55,7 +55,9 @@ Two functions read the HTML document the way HTML means it, where ``lxml``'s leg
 ``lang()`` honors the HTML ``lang`` attribute (``lxml`` only consults ``xml:lang``), and ``namespace-uri()`` reports the
 real SVG and MathML namespace for foreign content (``lxml`` leaves it empty). HTML elements report no namespace in both,
 so an unprefixed name test keeps matching them. ``xml:lang`` still counts where it is in the XML namespace: on an SVG or
-MathML element it overrides ``lang``, and an XML tree reads only ``xml:lang``, as XPath 1.0 specifies.
+MathML element it overrides ``lang``, and an XML tree reads only ``xml:lang``, as XPath 1.0 specifies. On a
+:func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and ``namespace-uri()`` returns the URI the
+declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``.
 
 To select foreign content by namespace, bind each prefix to a URI through ``namespaces`` (the same argument ``lxml``
 takes). A prefixed name test then matches an element whose namespace equals the bound URI and whose local name equals
@@ -200,7 +202,8 @@ iterable of elements produces a node-set that feeds later path steps and predica
 Every element in a returned node-set must belong to the document being queried; returning one from another parse raises
 ``ValueError``. So does a node-set variable whose iterable moves the context node into another tree while it is read.
 Already-selected attributes retain their names and values across callbacks; later selections see current values, and
-unions keep the first selected value for each owner and attribute name.
+unions keep the first selected value for each owner and attribute name. The order in which an extension function is
+called across context nodes is unspecified and may change between releases, so do not rely on it.
 
 When one expression runs over many nodes or documents -- a scraper looping rows, or one query across a corpus -- compile
 it once with :class:`turbohtml.XPath` instead of re-parsing it on every :meth:`~turbohtml.Node.xpath` call. Bind
