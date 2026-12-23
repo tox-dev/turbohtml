@@ -95,8 +95,8 @@ class Transform:
         the stylesheet imports.
     :param allow_imports: set to :data:`False` when a stylesheet must not read other files.
     :param import_root: when set, imported files must resolve inside this directory, including through nested imports.
-    :param operation_limit: maximum operations per call, counting instructions, template calls and selected nodes.
-        Set to zero to disable the limit for trusted stylesheets.
+    :param operation_limit: maximum operations per call, counting instructions, template calls, selected nodes and
+        the work of the stylesheet's XPath expressions. Set to zero to disable the limit for trusted stylesheets.
     """
 
     __slots__ = ("_compiled",)

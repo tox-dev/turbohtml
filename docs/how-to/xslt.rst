@@ -178,7 +178,8 @@ precedence, so the importer's own rules win a conflict.
     [x]
 
 Each call to ``transform()`` or a compiled ``Transform`` raises ``ValueError`` if it exceeds 100 million operations. The
-count includes instructions, template calls and selected nodes. Set ``operation_limit`` on either API to lower the limit
+count includes instructions, template calls, selected nodes and the work of the XPath expressions the stylesheet
+evaluates, where walking about 32 nodes costs one operation. Set ``operation_limit`` on either API to lower the limit
 for an untrusted stylesheet or raise it for a large document. Zero disables the limit. If the stylesheet declares a
 parameter named ``operation_limit``, pass its value when calling the compiled ``Transform``.
 

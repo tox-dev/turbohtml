@@ -3039,8 +3039,9 @@ typedef struct {
    string-value was built to XP_STRING_BUILT, or to its xp_kept_string. */
 typedef struct {
     size_t *operations;
-    size_t chars; /* copied characters short of a whole operation */
-    int stale;    /* an extension function ran, which can edit the tree, so kept text no longer stands */
+    size_t entered; /* *operations as the evaluation began; a pattern walk keeps it from match to match */
+    size_t chars;   /* copied characters short of a whole operation */
+    int stale;      /* an extension function ran, which can edit the tree, so kept text no longer stands */
     Py_ssize_t kept;
     th_node_map built;
     const th_node *free_node; /* the element whose build was the last read and walked free of the budget, or NULL */
@@ -3050,9 +3051,17 @@ typedef struct {
 #define XP_STRING_BUILT 1
 
 static _Thread_local xp_string_scope *string_scope;
+static _Thread_local size_t *operation_sink;
+
+size_t *xp_operation_sink(size_t *sink) {
+    size_t *outer = operation_sink;
+    operation_sink = sink;
+    return outer;
+}
 
 static xp_string_scope *string_scope_enter(xp_string_scope *scope) {
     xp_string_scope *outer = string_scope;
+    scope->entered = *scope->operations;
     string_scope = scope;
     return outer;
 }
@@ -3066,6 +3075,9 @@ static void string_scope_leave(xp_string_scope *scope, xp_string_scope *outer) {
     }
     PyMem_Free(scope->built.entries);
     string_scope = outer;
+    if (operation_sink != NULL) {
+        *operation_sink += *scope->operations - scope->entered;
+    }
 }
 
 void xp_string_forget(void) {
