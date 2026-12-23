@@ -210,6 +210,7 @@ static int facade_siblings(module_state *state, NodeObject *owner, PyObject *out
             Py_ssize_t capacity = 0;
             for (th_node *sibling = owner->node->parent->first_child; sibling != NULL;
                  sibling = sibling->next_sibling) {
+                TH_WORK_STEP();
                 capacity += sibling->type == TH_NODE_ELEMENT && sibling != owner->node;
             }
             if (capacity != 0) {
@@ -221,6 +222,7 @@ static int facade_siblings(module_state *state, NodeObject *owner, PyObject *out
             }
             for (th_node *sibling = owner->node->parent->first_child; status == 0 && sibling != NULL;
                  sibling = sibling->next_sibling) {
+                TH_WORK_STEP();
                 if (sibling->type != TH_NODE_ELEMENT || sibling == owner->node) {
                     continue;
                 }
@@ -335,6 +337,7 @@ PyObject *turbohtml_query_parents(PyObject *module, PyObject *args) {
             }
             wrappers[count++] = wrapper;
 #else
+        TH_WORK_STEP();
         status = facade_keep_new(out, seen, wrapper);
         Py_DECREF(wrapper);
 #endif
