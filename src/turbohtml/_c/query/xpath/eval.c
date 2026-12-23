@@ -329,7 +329,7 @@ static int ucs4_eq_ascii(const Py_UCS4 *text, Py_ssize_t text_len, const char *a
    name whose own prefix binds the test's URI, as XPath 1.0 defines them. A tree that never held an xmlns declaration
    puts every name in no namespace, so its tests keep the plain compare. Any other XML tree carries a namespace index:
    each element and attribute records interned ids for its namespace and local name, filled lazily by one pass over the
-   tree and rebuilt after a mutation, so a name test compares integers per node. */
+   tree and refilled where a mutation can have changed them, so a name test compares integers per node. */
 
 static const Py_UCS4 xp_xml_uri[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w', 'w', '.', 'w',
                                      '3', '.', 'o', 'r', 'g', '/', 'X', 'M', 'L', '/', '1', '9',
@@ -344,9 +344,12 @@ static const Py_UCS4 xp_xml_uri[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w'
 
 typedef struct {
     uint32_t ns;         /* interned namespace id, NS_NONE or NS_UNBOUND */
-    uint32_t local;      /* interned local name id, NS_UNSET while unfilled */
+    uint32_t local;      /* interned local name id, NS_UNSET while unfilled, 0 for a node that is not an element */
     uint32_t attrs;      /* base of this element's attribute pairs */
     uint32_t attr_count; /* how many attribute pairs follow base */
+    uint32_t attr_room;  /* how many pairs the run at base holds, so a refill reuses it */
+    uint32_t parent;     /* the parent's seq + 1 at the fill, 0 for none */
+    uint64_t checked;    /* the epoch in which the slot was last found to hold */
 } ns_slot;
 
 typedef struct {
@@ -365,14 +368,24 @@ typedef struct {
     uint32_t hash;
 } ns_string;
 
-/* The namespace index of one tree, owned by the tree and freed with it. slots are by node creation sequence; an element
-   the index has not visited keeps NS_UNSET there, so a node added since the last fill is filled on first use. The
-   strings table interns UTF-8 names and URIs to ids that stay valid for the tree's lifetime. */
+/* The most parentless nodes an epoch watches (ns_watch_top) before it starts over. */
+#define NS_TOPS 64
+
+/* The namespace index of one tree, owned by the tree and freed with it. slots are by node creation sequence, which a
+   node keeps for the tree's lifetime; an element the index has not visited keeps NS_UNSET there, so a node added since
+   the last fill is filled on first use. A slot holds while its node and every ancestor sit under the parent they had
+   when filled, since the declarations in scope come from that chain alone. A node changes parent only by an unlink or
+   by the insertion of a parentless node, so an epoch lasts until the process-wide unlink count moves or one of the
+   parentless nodes it climbed to (tops) gains a parent; a slot checked within the epoch is trusted without a climb.
+   The strings table interns UTF-8 names and URIs to ids that stay valid for the tree's lifetime. */
 struct xp_ns_index {
     struct th_tree *tree;
     uint64_t attr_version;
     uint64_t xmlns_version;
     uint64_t unlinks;
+    uint64_t epoch;
+    struct th_node *tops[NS_TOPS];
+    size_t top_count;
     ns_slot *slots;
     size_t slot_capacity;
     ns_pair *pairs;
@@ -631,14 +644,15 @@ static int ns_prefixed_id(struct xp_ns_index *index, struct th_tree *tree, const
     return 0;
 }
 
-/* Binds the declarations of one element, then fills its slot and attribute pairs unless an earlier fill did. */
-static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_node *node) {
+/* Binds the declarations node carries. A climb (outer set) meets the nearest declaration of a prefix first, so it
+   binds only the prefixes no nearer element bound. */
+static int ns_declare(struct xp_ns_index *index, struct th_tree *tree, struct th_node *node, int outer) {
     th_node_attr *attrs;
     Py_ssize_t count = th_node_attributes(node, &attrs);
     for (Py_ssize_t at = 0; at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
-        if (!ns_is_declaration(name, name_len)) {
+        if (!ns_is_declaration(name, name_len) || (outer && ns_latest(index, attrs[at].name_atom) != NS_UNSET)) {
             continue;
         }
         uint32_t id = NS_NONE;
@@ -652,13 +666,31 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
             return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
-    if (node->seq < index->slot_capacity && index->slots[node->seq].local != NS_UNSET) {
-        return 0;
-    }
+    return 0;
+}
+
+static uint32_t ns_parent_key(const struct th_node *node) {
+    return node->parent == NULL ? 0 : node->parent->seq + 1;
+}
+
+/* The slot of node, its parent and epoch recorded; NULL out of memory. */
+static ns_slot *ns_stamp(struct xp_ns_index *index, struct th_node *node) {
     if (ns_reserve_slots(index, (size_t)node->seq + 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                            /* GCOVR_EXCL_LINE */
+        return NULL;                                          /* GCOVR_EXCL_LINE */
     }
     ns_slot *slot = &index->slots[node->seq];
+    slot->parent = ns_parent_key(node);
+    slot->checked = index->epoch;
+    return slot;
+}
+
+/* Binds the declarations of one element, then fills its slot and attribute pairs. */
+static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_node *node) {
+    if (ns_declare(index, tree, node, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                              /* GCOVR_EXCL_LINE */
+    }
+    th_node_attr *attrs;
+    Py_ssize_t count = th_node_attributes(node, &attrs);
     char *qname = ns_scratch(index, (size_t)node->text_len * 4 + 1);
     if (qname == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE */
@@ -679,10 +711,19 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
     if (local_id == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE */
     }
-    if (ns_reserve_pairs(index, index->pair_count + (size_t)count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                                        /* GCOVR_EXCL_LINE */
+    ns_slot *slot = ns_stamp(index, node);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
     }
-    uint32_t base = (uint32_t)index->pair_count;
+    /* a node refilled after each move would otherwise leave a run of pairs behind every time */
+    if (slot->local == NS_UNSET || (uint32_t)count > slot->attr_room) {
+        if (ns_reserve_pairs(index, index->pair_count + (size_t)count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+            return -1;                                                        /* GCOVR_EXCL_LINE */
+        }
+        slot->attrs = (uint32_t)index->pair_count;
+        slot->attr_room = (uint32_t)count;
+        index->pair_count += (size_t)count;
+    }
     for (Py_ssize_t at = 0; at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
@@ -702,16 +743,16 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
         if (pair.local == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;         /* GCOVR_EXCL_LINE */
         }
-        index->pairs[index->pair_count++] = pair;
+        index->pairs[slot->attrs + (size_t)at] = pair;
     }
     slot->ns = ns;
     slot->local = local_id;
-    slot->attrs = base;
     slot->attr_count = (uint32_t)count;
     return 0;
 }
 
-/* One pass over the subtree at top, binding declarations on the way down and undoing them on the way up. */
+/* One pass over the subtree at top, binding declarations on the way down and undoing them on the way up. Every node
+   gets a slot, so a climb through a node that is not an element can tell whether it moved. */
 static int ns_walk(struct xp_ns_index *index, struct th_tree *tree, struct th_node *top) {
     struct th_node *node = top;
     for (;;) {
@@ -723,6 +764,12 @@ static int ns_walk(struct xp_ns_index *index, struct th_tree *tree, struct th_no
             if (ns_enter(index, tree, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1;                         /* GCOVR_EXCL_LINE */
             }
+        } else {
+            ns_slot *slot = ns_stamp(index, node);
+            if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;      /* GCOVR_EXCL_LINE */
+            }
+            slot->local = 0;
         }
         if (node->first_child != NULL) {
             node = node->first_child;
@@ -744,59 +791,152 @@ static int ns_walk(struct xp_ns_index *index, struct th_tree *tree, struct th_no
     }
 }
 
+static int ns_inherit(struct xp_ns_index *index, struct th_tree *tree, struct th_node *parent) {
+    for (struct th_node *ancestor = parent; ancestor != NULL; ancestor = ancestor->parent) {
+        TH_WORK_STEP();
+        if (ancestor->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        if (ns_declare(index, tree, ancestor, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                  /* GCOVR_EXCL_LINE */
+        }
+    }
+    return 0;
+}
+
+/* Refills the subtree at top under the declarations its ancestors make. */
 static int ns_fill(struct xp_ns_index *index, struct th_tree *tree, struct th_node *top) {
     index->default_atom = th_attr_lookup(tree, "xmlns", 5);
     index->mark_count = 0;
     index->undo_count = 0;
-    int status = ns_walk(index, tree, top);
+    int status = ns_inherit(index, tree, top->parent);
+    if (status == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        status = ns_walk(index, tree, top);
+    }
     ns_undo_to(index, 0);
     index->mark_count = 0;
     return status;
 }
 
-/* A node the index has not filled: fill the whole tree below its top, which every later node under that top reuses. */
-static TH_NOINLINE int ns_ensure(struct xp_ns_index *index, struct th_node *node) {
-    struct th_node *top = node;
-    while (top->parent != NULL) {
-        top = top->parent;
+static void ns_new_epoch(struct xp_ns_index *index) {
+    index->epoch++;
+    index->top_count = 0;
+}
+
+/* Watches top, a parentless node a climb reached: once it gains a parent, an insertion that unlinks nothing, the
+   chains through it are climbed again. A climb reaches only a top not yet checked this epoch, so no top repeats. */
+static void ns_watch_top(struct xp_ns_index *index, struct th_node *top) {
+    if (index->top_count == NS_TOPS) {
+        ns_new_epoch(index);
     }
-    if (ns_fill(index, index->tree, top) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                              /* GCOVR_EXCL_LINE */
+    index->tops[index->top_count++] = top;
+}
+
+static int ns_current(const struct xp_ns_index *index, const struct th_node *node) {
+    return node->seq < index->slot_capacity && index->slots[node->seq].checked == index->epoch;
+}
+
+static int ns_holds(const struct xp_ns_index *index, const struct th_node *node) {
+    return node->seq < index->slot_capacity && index->slots[node->seq].local != NS_UNSET &&
+           index->slots[node->seq].parent == ns_parent_key(node);
+}
+
+/* Brings the slot of node up to date. The climb stops at the first ancestor checked this epoch or at the top. Only the
+   highest node on it whose slot is unfilled or was filled under another parent can have moved, so only its subtree is
+   refilled, and the rest of the climb is marked checked. */
+static TH_NOINLINE int ns_ensure(struct xp_ns_index *index, struct th_node *node) {
+    struct th_node *stale = NULL;
+    struct th_node *top = node;
+    struct th_node *climbed = node;
+    while (climbed != NULL && !ns_current(index, climbed)) {
+        TH_WORK_STEP();
+        if (!ns_holds(index, climbed)) {
+            stale = climbed;
+        }
+        top = climbed;
+        climbed = climbed->parent;
+    }
+    if (climbed == NULL) {
+        ns_watch_top(index, top);
+    }
+    for (struct th_node *held = stale == NULL ? node : stale->parent; held != climbed; held = held->parent) {
+        index->slots[held->seq].checked = index->epoch;
+    }
+    if (stale != NULL && ns_fill(index, index->tree, stale) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                                 /* GCOVR_EXCL_LINE */
     }
     return 0;
 }
 
-static XP_STEP_INLINE int ns_element_matches(const step_match *match, struct th_node *node) {
-    struct xp_ns_index *index = match->ns_index;
-    if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET) {
+/* The index slot of an element, filled on first use. NULL out of memory. */
+static XP_STEP_INLINE const ns_slot *ns_element_slot(struct xp_ns_index *index, struct th_node *node) {
+    if (!ns_current(index, node)) {
         if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                    /* GCOVR_EXCL_LINE */
+            return NULL;                  /* GCOVR_EXCL_LINE */
         }
     }
-    const ns_slot *slot = &index->slots[node->seq];
+    return &index->slots[node->seq];
+}
+
+static XP_STEP_INLINE int ns_element_matches(const step_match *match, struct th_node *node) {
+    const ns_slot *slot = ns_element_slot(match->ns_index, node);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
     return slot->local == match->want_local_id && slot->ns == match->want_ns_id;
 }
 
-static int ns_attribute_matches(const step_match *match, struct th_node *node, Py_ssize_t attr) {
-    struct xp_ns_index *index = match->ns_index;
+/* The expanded name of one attribute of an element, from an index brought up to date with its attributes. NULL out of
+   memory. */
+static const ns_pair *ns_attribute_pair(struct xp_ns_index *index, struct th_node *node, Py_ssize_t attr) {
     th_node_attr *attrs;
     Py_ssize_t count = th_node_attributes(node, &attrs);
-    if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET ||
-        index->slots[node->seq].attr_count != (uint32_t)count) {
-        if (node->seq < index->slot_capacity) {
-            index->slots[node->seq].local = NS_UNSET;
+    if (!ns_current(index, node) || index->slots[node->seq].attr_count != (uint32_t)count) {
+        if (node->seq < index->slot_capacity && index->slots[node->seq].attr_count != (uint32_t)count) {
+            index->slots[node->seq].local = NS_UNSET; /* filled under the attributes it had, so refill it */
+            index->slots[node->seq].checked = 0;
         }
         if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                    /* GCOVR_EXCL_LINE */
+            return NULL;                  /* GCOVR_EXCL_LINE */
         }
     }
-    const ns_slot *slot = &index->slots[node->seq];
-    const ns_pair *pair = &index->pairs[slot->attrs + (size_t)attr];
+    return &index->pairs[index->slots[node->seq].attrs + (size_t)attr];
+}
+
+static int ns_attribute_matches(const step_match *match, struct th_node *node, Py_ssize_t attr) {
+    const ns_pair *pair = ns_attribute_pair(match->ns_index, node, attr);
+    if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
     return pair->local == match->want_local_id && pair->ns == match->want_ns_id;
 }
 
-/* The namespace index of tree, created on first use and brought up to date: a mutation since the last fill empties
-   its slots (lazily refilled) and its attribute pairs. NULL out of memory. */
+/* Brings index up to date: a declaration edit or rename, or an attribute edit before an attribute test, empties its
+   slots (lazily refilled) and its attribute pairs, and a node that may have changed parent starts a new epoch. */
+static void ns_refresh(struct xp_ns_index *index, struct th_tree *tree, int attributes) {
+    uint64_t attr_version = th_tree_attr_version(tree);
+    /* Ordinary attribute edits can shift attribute pairs without changing any element name. */
+    if (index->xmlns_version != tree->xmlns_version || (attributes && index->attr_version != attr_version)) {
+        index->xmlns_version = tree->xmlns_version;
+        for (size_t at = 0; at < index->slot_capacity; at++) {
+            index->slots[at].local = NS_UNSET;
+        }
+        index->pair_count = 0;
+        index->attr_version = attr_version;
+        ns_new_epoch(index);
+    }
+    uint64_t unlinks = th_tree_unlinks();
+    int moved = index->unlinks != unlinks;
+    for (size_t at = 0; at < index->top_count && !moved; at++) {
+        moved = index->tops[at]->parent != NULL;
+    }
+    if (moved) {
+        index->unlinks = unlinks;
+        ns_new_epoch(index);
+    }
+}
+
+/* The namespace index of tree, created on first use and brought up to date (ns_refresh). NULL out of memory. */
 static struct xp_ns_index *xp_ns_index_for(struct th_tree *tree, int attributes) {
     struct xp_ns_index *index = tree->ns_index;
     if (index == NULL) {
@@ -805,26 +945,70 @@ static struct xp_ns_index *xp_ns_index_for(struct th_tree *tree, int attributes)
             return NULL;     /* GCOVR_EXCL_LINE */
         }
         index->tree = tree;
+        index->epoch = 1; /* above the 0 an unchecked slot holds */
         tree->ns_index = index;
         index->xml_id = ns_intern(index, XP_XML_URI_UTF8, (Py_ssize_t)sizeof(XP_XML_URI_UTF8) - 1);
         if (index->xml_id == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return NULL;          /* GCOVR_EXCL_LINE */
         }
     }
-    uint64_t attr_version = th_tree_attr_version(tree);
-    uint64_t unlinks = th_tree_unlinks();
-    /* Ordinary attribute edits can shift attribute pairs without changing any element name. */
-    if (index->xmlns_version != tree->xmlns_version || index->unlinks != unlinks ||
-        (attributes && index->attr_version != attr_version)) {
-        index->xmlns_version = tree->xmlns_version;
-        for (size_t at = 0; at < index->slot_capacity; at++) {
-            index->slots[at].local = NS_UNSET;
-        }
-        index->pair_count = 0;
-        index->attr_version = attr_version;
-        index->unlinks = unlinks;
-    }
+    ns_refresh(index, tree, attributes);
     return index;
+}
+
+int xp_xml_name_parts(struct th_tree *tree, xp_item item, const char **uri, Py_ssize_t *uri_len, const char **local,
+                      Py_ssize_t *local_len) {
+    /* a tree that never held a declaration binds no prefix but xml */
+    if (!th_tree_has_xml_ns(tree)) {
+        return 0;
+    }
+    int attribute = xp_is_attribute(item.attr);
+    Py_ssize_t position = attribute ? item.attr >> 1 : -1;
+    xp_attribute *snapshot = item_snapshot(item);
+    if (snapshot != NULL) {
+        /* a snapshot names its attribute by atom; one its element no longer carries has left the scope it was in */
+        th_node_attr *attrs;
+        Py_ssize_t count = th_node_attributes(item.node, &attrs);
+        position = -1;
+        for (Py_ssize_t at = 0; at < count; at++) {
+            TH_WORK_STEP();
+            if (attrs[at].name_atom == snapshot->attribute.name_atom) {
+                position = at;
+                break;
+            }
+        }
+        if (position < 0) {
+            return 0;
+        }
+    }
+    struct xp_ns_index *index = xp_ns_index_for(tree, attribute);
+    if (index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    ns_pair names;
+    if (attribute) {
+        const ns_pair *pair = ns_attribute_pair(index, item.node, position);
+        if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE */
+        }
+        names = *pair;
+    } else {
+        const ns_slot *slot = ns_element_slot(index, item.node);
+        if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE */
+        }
+        names = (ns_pair){slot->ns, slot->local};
+    }
+    const ns_string *named = &index->strings[names.local - 1];
+    *local = named->bytes;
+    *local_len = named->len;
+    *uri = "";
+    *uri_len = 0;
+    if (names.ns != NS_NONE && names.ns != NS_UNBOUND) {
+        *uri = index->strings[names.ns - 1].bytes;
+        *uri_len = index->strings[names.ns - 1].len;
+    }
+    return 1;
 }
 
 void xp_ns_index_free(struct xp_ns_index *index) {
@@ -874,6 +1058,44 @@ static XP_STEP_INLINE int element_name_matches(struct th_node *node, const step_
     return !match->ns_unmatchable && node->ns == match->want_ns;
 }
 
+/* prefix:* on an element: element_name_matches without the local name. */
+static int element_ns_matches(struct th_node *node, const step_match *match) {
+    if (match->name_test != NULL) {
+        return match->name_test(match->name_test_ctx, node, -1, match->qualified, match->qualified_len);
+    }
+    if (match->ns_index != NULL) {
+        const ns_slot *slot = ns_element_slot(match->ns_index, node);
+        if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE */
+        }
+        return slot->ns == match->want_ns_id;
+    }
+    return !match->ns_unmatchable && node->ns == match->want_ns;
+}
+
+/* prefix:* on an attribute: an XML tree with declarations reads its index; otherwise, as for a prefixed name test, only
+   an xml:-prefixed attribute is in a namespace, and only on an XML tree or a foreign element. */
+static int attribute_ns_matches(struct th_tree *tree, struct th_node *node, Py_ssize_t attr, const step_match *match) {
+    if (match->name_test != NULL) {
+        return match->name_test(match->name_test_ctx, node, attr, match->qualified, match->qualified_len);
+    }
+    if (match->ns_index != NULL) {
+        const ns_pair *pair = ns_attribute_pair(match->ns_index, node, attr);
+        if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE */
+        }
+        return pair->ns == match->want_ns_id;
+    }
+    if (!match->xml_ns || (match->foreign_only && node->ns == TH_NS_HTML)) {
+        return 0;
+    }
+    th_node_attr *attrs;
+    th_node_attributes(node, &attrs);
+    Py_ssize_t name_len = 0;
+    const char *name = th_attr_name(tree, attrs[attr].name_atom, &name_len);
+    return name_len > 4 && memcmp(name, "xml:", 4) == 0;
+}
+
 /* Whether a node satisfies a step's node test on an element-principal axis. */
 static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step, const step_match *match) {
     switch (step->test) {
@@ -881,6 +1103,8 @@ static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step
         return node->type == TH_NODE_ELEMENT ? element_name_matches(node, match) : 0;
     case NT_STAR:
         return node->type == TH_NODE_ELEMENT;
+    case NT_NS_STAR:
+        return node->type == TH_NODE_ELEMENT ? element_ns_matches(node, match) : 0;
     case NT_TEXT:
         return node->type == TH_NODE_TEXT;
     case NT_COMMENT:
@@ -981,6 +1205,12 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
             }
             if (step->test == NT_NAME && match->ns_index != NULL) {
                 hit = ns_attribute_matches(match, ctx, index);
+                if (hit < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+            }
+            if (step->test == NT_NS_STAR) {
+                hit = attribute_ns_matches(context->tree, ctx, index, match);
                 if (hit < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     return -1; /* GCOVR_EXCL_LINE */
                 }
@@ -1795,12 +2025,29 @@ typedef struct {
     xp_nodeset items;
 } xp_step_tables;
 
+/* The value a keyed expression (XK_KEYED) took in one context. position and size are 0 when it does not read them. */
+typedef struct {
+    const struct th_node *node; /* NULL for an empty slot */
+    Py_ssize_t attr;
+    Py_ssize_t position;
+    Py_ssize_t size;
+    int32_t expr;
+    xp_result value;
+} xp_keyed_value;
+
+typedef struct {
+    xp_keyed_value *entries;
+    size_t capacity;
+    size_t count;
+} xp_keyed_values;
+
 /* What an evaluation keeps while no Python code runs (memo_allowed), allocated on first use. */
 typedef struct {
     xp_hoisted_value *hoisted; /* by expression index, hoisted_count of them */
     int32_t hoisted_count;
     xp_step_tables tables;
-    size_t table_bytes; /* what tables and the hoisted values hold, up to XP_MEMO_BYTE_LIMIT */
+    xp_keyed_values values;
+    size_t table_bytes; /* what tables, the hoisted values and the keyed values hold, up to XP_MEMO_BYTE_LIMIT */
 } xp_kept;
 
 struct xp_caches {
@@ -3157,6 +3404,12 @@ static void kept_free(xp_caches *caches) {
         }
     }
     PyMem_Free(kept->hoisted);
+    for (size_t index = 0; index < kept->values.capacity; index++) {
+        if (kept->values.entries[index].node != NULL) {
+            xp_result_free(&kept->values.entries[index].value);
+        }
+    }
+    PyMem_Free(kept->values.entries);
     PyMem_Free(kept->tables.entries);
     PyMem_Free(kept->tables.items.items);
     PyMem_Free(kept);
@@ -3179,8 +3432,8 @@ static xp_kept *kept_get(xp_ctx *ctx) {
     return caches->kept;
 }
 
-/* Take bytes from the allowance of the step tables and hoisted values, or answer 0 when it has no room left: the step
-   or expression then runs again the next time it is asked for, and is charged again. */
+/* Take bytes from the allowance of the step tables, hoisted values and keyed values, or answer 0 when it has no room
+   left: the step or expression then runs again the next time it is asked for, and is charged again. */
 static int table_reserve(xp_kept *kept, size_t bytes) {
     if (bytes > XP_MEMO_BYTE_LIMIT - kept->table_bytes) {
         return 0;
@@ -3220,13 +3473,26 @@ static int result_clone(const xp_result *src, xp_result *dst) {
 
 static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists);
 
-/* Evaluate a hoisted expression as written, past the check that sends it to eval_hoisted. */
-static int eval_hoisted_as_written(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
-    int32_t outer = ctx->hoisting;
-    ctx->hoisting = idx + 1;
+/* Evaluate a kept expression as written, past the check that sends it to eval_kept. */
+static int eval_as_written(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
+    int32_t outer = ctx->computing;
+    ctx->computing = idx + 1;
     int rc = eval_expr_inner(prog, idx, ctx, out, exists);
-    ctx->hoisting = outer;
+    ctx->computing = outer;
     return rc;
+}
+
+/* Hand out a kept value, charging an operation for it and one per node and per XP_STRING_CHARS_PER_OPERATION
+   characters it copies. */
+static int kept_value(xp_ctx *ctx, const xp_result *value, xp_result *out) {
+#ifdef XP_OPERATION_LIMIT
+    size_t cost = 1 + (size_t)(value->kind == XP_NODESET ? value->nodes.len : 0) +
+                  (size_t)(value->kind == XP_STRING ? value->string_len : 0) / XP_STRING_CHARS_PER_OPERATION;
+    if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
+        return -3;                  /* GCOVR_EXCL_LINE */
+    }
+#endif
+    return result_clone(value, out);
 }
 
 /* An expression the parser hoisted (mark_revisiting_predicates): it reads no context, so the value the evaluation
@@ -3235,7 +3501,7 @@ static int eval_hoisted_as_written(const xp_program *prog, int32_t idx, xp_ctx *
    Taking the kept value costs an operation per node and per XP_STRING_CHARS_PER_OPERATION characters it copies. */
 static TH_NOINLINE int eval_hoisted(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
     if (!memo_allowed(prog, ctx)) {
-        return eval_hoisted_as_written(prog, idx, ctx, out, exists);
+        return eval_as_written(prog, idx, ctx, out, exists);
     }
     xp_kept *kept = kept_get(ctx);
     if (kept == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -3252,17 +3518,9 @@ static TH_NOINLINE int eval_hoisted(const xp_program *prog, int32_t idx, xp_ctx 
     xp_hoisted_value *slot = &kept->hoisted[idx];
     struct th_node *root = prog->nodes[idx].reads & XR_ROOT ? tree_root(ctx) : NULL;
     if (slot->kept && slot->root == root) {
-#ifdef XP_OPERATION_LIMIT
-        size_t cost =
-            (size_t)(slot->value.kind == XP_NODESET ? slot->value.nodes.len : 0) +
-            (size_t)(slot->value.kind == XP_STRING ? slot->value.string_len : 0) / XP_STRING_CHARS_PER_OPERATION;
-        if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
-            return -3;                  /* GCOVR_EXCL_LINE */
-        }
-#endif
-        return result_clone(&slot->value, out);
+        return kept_value(ctx, &slot->value, out);
     }
-    int rc = eval_hoisted_as_written(prog, idx, ctx, out, exists);
+    int rc = eval_as_written(prog, idx, ctx, out, exists);
     if (rc < 0) {
         return rc;
     }
@@ -3282,6 +3540,96 @@ static TH_NOINLINE int eval_hoisted(const xp_program *prog, int32_t idx, xp_ctx 
         *slot = (xp_hoisted_value){1, root, slot->value};
     }
     return 0;
+}
+
+/* The slot holding key's value, or the empty slot where it goes. */
+static size_t keyed_slot(const xp_keyed_values *values, const xp_keyed_value *key) {
+    size_t slot =
+        (node_address_hash(key->node) + (uint64_t)key->expr * UINT64_C(0x9E3779B97F4A7C15) + (uint64_t)key->attr +
+         (uint64_t)key->position * UINT64_C(0xC2B2AE3D27D4EB4F) + (uint64_t)key->size * UINT64_C(0x165667B19E3779F9)) &
+        (values->capacity - 1);
+    for (const xp_keyed_value *entry = &values->entries[slot];
+         entry->node != NULL &&
+         (((uintptr_t)entry->node ^ (uintptr_t)key->node) | ((uintptr_t)entry->attr ^ (uintptr_t)key->attr) |
+          ((uintptr_t)entry->position ^ (uintptr_t)key->position) | ((uintptr_t)entry->size ^ (uintptr_t)key->size) |
+          (uintptr_t)(entry->expr ^ key->expr)) != 0;
+         entry = &values->entries[slot]) {
+        slot = (slot + 1) & (values->capacity - 1);
+    }
+    return slot;
+}
+
+/* Keep a copy of value under key, unless the allowance has no room for it and the slots it may need. Returns 0, or -1
+   with MemoryError set. */
+static int keyed_keep(xp_kept *kept, xp_keyed_value key, const xp_result *value) {
+    xp_keyed_values *values = &kept->values;
+    size_t slots = values->capacity;
+    while ((values->count + 1) * 2 > slots) {
+        slots = slots == 0 ? 64 : slots * 2;
+    }
+    if (!table_reserve(kept, (slots - values->capacity) * sizeof(xp_keyed_value) + result_bytes(value))) {
+        return 0;
+    }
+    if (slots != values->capacity) {
+        xp_keyed_values wider = {PyMem_Calloc(slots, sizeof(xp_keyed_value)), slots, values->count};
+        if (wider.entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyErr_NoMemory();        /* GCOVR_EXCL_LINE */
+            return -1;               /* GCOVR_EXCL_LINE */
+        }
+        for (size_t index = 0; index < values->capacity; index++) {
+            if (values->entries[index].node != NULL) {
+                wider.entries[keyed_slot(&wider, &values->entries[index])] = values->entries[index];
+            }
+        }
+        PyMem_Free(values->entries);
+        *values = wider;
+    }
+    if (result_clone(value, &key.value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();                      /* GCOVR_EXCL_LINE */
+        return -1;                             /* GCOVR_EXCL_LINE */
+    }
+    values->entries[keyed_slot(values, &key)] = key;
+    values->count++;
+    return 0;
+}
+
+/* An expression the parser keyed (mark_revisiting_predicates): what it reads of the context is some of its node,
+   position and size, so its value in one such context stands for every time the evaluation meets that context again,
+   as the context-value tables of Gottlob, Koch and Pichler keep it. The key holds the node even when the expression
+   reads only the root, which shares fewer values but needs no root lookup. */
+static TH_NOINLINE int eval_keyed(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
+    if (!memo_allowed(prog, ctx)) {
+        return eval_as_written(prog, idx, ctx, out, exists);
+    }
+    xp_kept *kept = kept_get(ctx);
+    if (kept == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    uint8_t reads = prog->nodes[idx].reads;
+    xp_keyed_value key = {ctx->node, ctx->attr, reads & XR_POSITION ? ctx->pos : 0, reads & XR_SIZE ? ctx->size : 0,
+                          idx,       {0}};
+    if (kept->values.capacity > 0) {
+        const xp_keyed_value *entry = &kept->values.entries[keyed_slot(&kept->values, &key)];
+        if (entry->node != NULL) {
+            return kept_value(ctx, &entry->value, out);
+        }
+    }
+    int rc = eval_as_written(prog, idx, ctx, out, exists);
+    /* a string longer than the string-values the evaluation keeps (XP_STRING_KEPT_CHARS) is built again, as for a
+       hoisted value */
+    if (rc < 0 || (out->kind == XP_STRING && out->string_len > XP_STRING_KEPT_CHARS)) {
+        return rc;
+    }
+    rc = keyed_keep(kept, key, out);
+    if (rc < 0) {            /* GCOVR_EXCL_BR_LINE: allocation failure */
+        xp_result_free(out); /* GCOVR_EXCL_LINE */
+    }
+    return rc;
+}
+
+static int eval_kept(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
+    return prog->nodes[idx].kept == XK_HOISTED ? eval_hoisted(prog, idx, ctx, out, exists)
+                                               : eval_keyed(prog, idx, ctx, out, exists);
 }
 
 /* The slot holding what the step key selected from item, or the empty slot where it goes. One comparison of the three
@@ -3461,13 +3809,13 @@ static TH_NOINLINE int hoisted_selection(const xp_program *prog, int32_t expr, x
                                          int held, double *position) {
     const xn *predicate = &prog->nodes[expr];
     int32_t fixed = expr;
-    if (predicate->kind == XN_EQ && prog->nodes[predicate->second].hoisted &&
+    if (predicate->kind == XN_EQ && prog->nodes[predicate->second].kept == XK_HOISTED &&
         calls_nullary(&prog->nodes[predicate->first], "position", 8)) {
         fixed = predicate->second;
-    } else if (predicate->kind == XN_EQ && prog->nodes[predicate->first].hoisted &&
+    } else if (predicate->kind == XN_EQ && prog->nodes[predicate->first].kept == XK_HOISTED &&
                calls_nullary(&prog->nodes[predicate->second], "position", 8)) {
         fixed = predicate->first;
-    } else if (!predicate->hoisted) {
+    } else if (predicate->kept != XK_HOISTED) {
         return 0;
     }
     /* the members of a set from several trees read different roots */
@@ -3503,8 +3851,9 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
         const xn *predicate = &prog->nodes[expr];
         double position = 0;
         int fixed = 0;
-        if (predicate->hoisted || (predicate->kind == XN_EQ &&
-                                   (prog->nodes[predicate->first].hoisted || prog->nodes[predicate->second].hoisted))) {
+        if (predicate->kept == XK_HOISTED ||
+            (predicate->kind == XN_EQ &&
+             (prog->nodes[predicate->first].kept == XK_HOISTED || prog->nodes[predicate->second].kept == XK_HOISTED))) {
             fixed = hoisted_selection(prog, expr, ctx, set, held, &position);
             if (fixed < 0) {
                 return fixed;
@@ -3540,10 +3889,9 @@ static int apply_predicates(const xp_program *prog, int32_t pred_head, int32_t s
         }
         Py_ssize_t size = set->len;
         Py_ssize_t write_pos = 0;
-        /* GCOVR_EXCL_BR_START: only 3.11, PyPy and free-threaded builds run built-in functions in Python */
-        int memo = prog->nodes[pr].revisits && !prog->nodes[pr].positional && !prog->has_python_calls &&
+        int memo = prog->nodes[pr].revisits && !prog->nodes[pr].positional &&
+                   !prog->has_python_calls && /* GCOVR_EXCL_BR_LINE: only 3.11, PyPy and free-threaded builds */
                    ctx->extension == NULL;
-        /* GCOVR_EXCL_BR_STOP */
         for (Py_ssize_t index = 0; index < set->len; index++) {
             xp_pred_verdict *verdict = NULL;
             if (memo && ctx->before_python == NULL && ctx->name_test == NULL) { /* GCOVR_EXCL_BR_LINE: name tests */
@@ -3692,7 +4040,7 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     match->name_test = ctx->name_test;
     match->name_test_ctx = ctx->name_test_ctx;
     match->strict_no_ns = ctx->strict_no_ns;
-    if (step->test != NT_NAME) {
+    if (step->test != NT_NAME && step->test != NT_NS_STAR) {
         return 0;
     }
     if (step->prefix_len > 0) {
@@ -3784,6 +4132,10 @@ static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step,
         slot->known[index] = 1;
     }
     *match = slot->matches[index];
+    if (match->ns_index != NULL) {
+        /* the memo outlives a rename and an insertion, neither of which it watches */
+        ns_refresh(match->ns_index, ctx->tree, step->axis == AX_ATTRIBUTE);
+    }
     return 0;
 }
 
@@ -6640,8 +6992,8 @@ static int prefix_value_path(const xp_program *prog, int32_t path_idx, xp_ctx *c
     struct th_node *node = step->axis == AX_ANCESTOR_OR_SELF ? start : axis_link(start, step->axis);
     for (; node != NULL && out->len < limit; node = axis_link(node, step->axis)) {
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
-            return -3;               /* GCOVR_EXCL_LINE */
+        if (xp_charge(ctx, 1) < 0) {
+            return -3;
         }
 #endif
         int good = walk_good(&plan, node);
@@ -7383,8 +7735,8 @@ static int eval_logical(const xp_program *prog, const xn *expr, xp_ctx *ctx, xp_
 
 static int eval_expr_inner(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out, int exists) {
     const xn *expr = &prog->nodes[idx];
-    if (expr->hoisted && ctx->hoisting != idx + 1) {
-        return eval_hoisted(prog, idx, ctx, out, exists);
+    if (expr->kept && ctx->computing != idx + 1) {
+        return eval_kept(prog, idx, ctx, out, exists);
     }
     switch (expr->kind) {
     case XN_NUM:

@@ -195,6 +195,14 @@ void lex_next(lexer *lx) {
                 lx->pos++;
             }
             lx->tprefix = 0;
+            if (lx->pos + 1 < lx->len && lx->src[lx->pos] == ':' && lx->src[lx->pos + 1] == '*') {
+                lx->tprefix = lx->pos - start;
+                lx->pos += 2;
+                lx->tstart = lx->src + start;
+                lx->tlen = lx->pos - start;
+                lx->kind = TK_NS_STAR;
+                break;
+            }
             /* a prefixed QName "prefix:local"; the '::' axis separator is excluded */
             if (lx->pos + 1 < lx->len && lx->src[lx->pos] == ':' && lx->src[lx->pos + 1] != ':' &&
                 xp_is_name_start(lx->src[lx->pos + 1])) {

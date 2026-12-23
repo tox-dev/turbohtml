@@ -223,20 +223,51 @@ a line of its own: ``"<!--"`` comes out as ``<!--`` then ``-->``, and ``"<script
 Appending keeps a result that closes its own blocks exactly as returned; escaping the opener instead would rewrite the
 converter's markup.
 
+A line is read past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``,
+``*``, or one to nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a
+list item, while ``"-<pre>"`` is a paragraph that holds an inline tag.
+
+The lines of an HTML block reach the page as written, so a tag that a returned block leaves open would take in the text
+after it: ``"<div title='"`` followed by the element text ``x' onclick=alert(1) y='`` puts an ``onclick`` attribute on
+the ``<div>``. The writer reads the block's lines as an HTML tokenizer does and closes such a tag at the end of the
+block's last line, with the quote its value waits for: that result comes out as ``<div title=''>``. A start tag of a raw
+text element gets its end tag too, ``<script`` becomes ``<script></script>``, so the text after it stays out of the
+script. The contents of a ``<script>``, ``<style>`` or other raw text element that the result opens inside a block such
+as ``<div>`` stay the converter's to close: the writer cannot tell where the converter meant them to end, and a
+``<plaintext>`` element has no end at all. An HTML block that a result opens inside a list item or quote ends with that
+container, which the writer does not track: a block that a later line of the result opens after it, such as
+``<![CDATA[``, is the converter's to finish.
+
+The writer's own tags count too. Emphasis that delimiter runs cannot express is written as a raw tag such as
+``<strong>``, and a result that starts with a line ending, after whitespace at most, leaves that tag alone on its line,
+where it would open an HTML block and copy the escaped text after it out raw. The writer puts an empty comment after the
+tag, ``<strong><!---->``, which keeps the line from opening a block and renders as nothing.
+
 Inline markup has no end the writer could add without making it live, so a returned text that ends inside a tag, comment
 or autolink, such as ``<img src=x`` or ``<a@``, gets a backslash before that ``<``: ``"<"`` followed by the element text
 ``img src=x>`` comes out as ``\<img src=x>``. A reader shows an unfinished construct as text anyway, so the backslash
 changes nothing on its own, while the text written after the element can no longer finish it. The one exception is a
 comment whose end follows another dash, such as ``<!-- a --->``: CommonMark 0.31.2 and markdown-it-py 4.4 end the
 comment there, but markdown-it-py 4.3 and older read on to a later ``-->`` in the text that follows, so the writer
-escapes it too, and the newer readers show it as text.
+escapes it too, and the newer readers show it as text. The result is read line by line, the way a reader splits it into
+blocks: a line ending next to a heading, a code fence, a thematic break or a line of an HTML block ends what is open
+before it, like a blank line, while one before a quote, list item or table row may not, so a ``<`` open there is
+escaped. A result in a table cell, which the writer puts on one line, is read with its line endings as the spaces they
+become. A NUL character in a result is read as the U+FFFD a reader replaces it with, so an attribute value that holds
+one still leaves the tag open.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
 that contains ``](``, the writer escapes every ``)`` for the rest of the paragraph, so ``"[a]("`` followed by ``b)``
 stays text instead of linking to ``b``. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. After a
 result that contains a backtick, the paragraph's backticks are written as ``&#96;``, because a backslash is literal
 inside a code span and would not stop it closing. An ``&`` that ends a result is escaped when the text after it would
-complete a character reference. Each replacement renders the same as the plain character.
+complete a character reference. Each replacement renders the same as the plain character. The writer's own code spans
+would end such a construct too, with their backtick fence or a ``)`` they hold, so after a result whose backtick run has
+no closer, or whose link destination is still open, a code element is written as raw ``<code>`` HTML instead, its
+backticks as ``&#96;``. A result that starts with a backtick right after a code span the writer fenced gets an empty
+``<!---->`` comment before it, which keeps the two runs apart. A ``)`` that a later result returns still ends the
+destination, taking the text between the two results into the URL: a converter that opens a link must close it in the
+same result.
 
 Block syntax that a result starts at the beginning of a line is left to the converter, because only a parse of the whole
 line would tell which block it opened. Such a result takes in the text that follows: a code fence opener makes that text

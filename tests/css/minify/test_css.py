@@ -6805,7 +6805,7 @@ def test_filter_math_folds_constant_calc_at_any_depth() -> None:
         pytest.param(
             "a{filter:min( 1px + { 2px ) } + 3px )}", "a{filter:min(1px + { 2px) } + 3px)}", id="closer-in-brace"
         ),
-        pytest.param("a{filter:min( [ 1px + 2px )", "a{filter:min([1px+ 2px)])}", id="unclosed-bracket"),
+        pytest.param("a{filter:min( [ 1px + 2px )", "a{filter:min([ 1px + 2px)])}", id="unclosed-bracket"),
         pytest.param(
             "a{filter:drop-shadow( min( 1px + 2px ) 0 red ) blur( 1px + 2px )}",
             "a{filter:drop-shadow(min(1px + 2px) 0 red)blur(1px+ 2px)}",
@@ -6871,7 +6871,7 @@ def test_filter_math_keeps_unresolved_expression(source: str, expected: str) -> 
         pytest.param("a{filter:calc}", "a{filter:calc}", id="last-identifier"),
         pytest.param("a{filter:calc)}", "a{filter:calc)}", id="wrong-delimiter"),
         pytest.param("a{filter:foo(1px + 2px)}", "a{filter:foo(1px+ 2px)}", id="unknown-function"),
-        pytest.param("a{filter:calc(1px + 2px}", "a{filter:calc(1px+ 2px})}", id="unclosed-function"),
+        pytest.param("a{filter:calc(1px + 2px}", "a{filter:calc(1px + 2px})}", id="unclosed-function"),
     ],
 )
 def test_filter_math_malformed_source(source: str, expected: str) -> None:
@@ -7254,6 +7254,28 @@ def _string_values(
     ],
 )
 def test_minify_css_unclosed_filter_function_output(source: str, expected: str) -> None:
+    assert minify_css(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param("a{filter:blur(calc(1px + 2em", "a{filter:blur(calc(1px + 2em))}", id="calc"),
+        pytest.param("a{filter:calc(1px + 1\\}", "a{filter:calc(1px + 1\\})}", id="calc-before-escape"),
+        pytest.param("a{filter:blur(calc(1px - 2em", "a{filter:blur(calc(1px - 2em))}", id="minus"),
+        pytest.param("a{filter:blur(min(1px + 2em, 3px", "a{filter:blur(min(1px + 2em,3px))}", id="min"),
+        pytest.param("a{filter:blur(max(1px, 2em + 1px", "a{filter:blur(max(1px,2em + 1px))}", id="max"),
+        pytest.param("a{filter:blur(clamp(1px, 2em + 1px, 3px", "a{filter:blur(clamp(1px,2em + 1px,3px))}", id="clamp"),
+        pytest.param("a{filter:calc(1px + calc(1px + 1", "a{filter:calc(1px + calc(1px + 1))}", id="nested-calc"),
+        pytest.param(
+            "a{filter:drop-shadow(1px 1px calc(1px + 2em",
+            "a{filter:drop-shadow(1px 1px calc(1px + 2em))}",
+            id="calc-in-drop-shadow",
+        ),
+        pytest.param("a{filter:drop-shadow(1px + 2px", "a{filter:drop-shadow(1px + 2px)}", id="drop-shadow"),
+    ],
+)
+def test_minify_css_unclosed_filter_math_keeps_operator_spaces(source: str, expected: str) -> None:
     assert minify_css(source) == expected
 
 

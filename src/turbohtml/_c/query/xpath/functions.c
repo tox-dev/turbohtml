@@ -534,6 +534,51 @@ static Py_UCS4 *node_namespace_uri(xp_ctx *ctx, xp_result *args, int argc, Py_ss
     return ucs4_from_ascii(uri, uri_len, len);
 }
 
+/* local-name() (uri_part 0) or namespace-uri() (uri_part 1) of a node of an XML tree. An element or attribute answers
+   with the parts of its expanded name, where a prefix is bound by the declarations in scope and an unprefixed element
+   takes the default namespace; any other node answers as in an HTML tree. */
+static Py_UCS4 *xml_name_part(xp_ctx *ctx, xp_result *args, int argc, int uri_part, Py_ssize_t *len) {
+    if (argc >= 1 && (args[0].kind != XP_NODESET || args[0].nodes.len == 0)) {
+        return uri_part ? node_namespace_uri(ctx, args, argc, len) : node_name_string(ctx, args, argc, len);
+    }
+    xp_item item = argc >= 1 ? args[0].nodes.items[0] : (xp_item){ctx->node, ctx->attr};
+    if (!xp_is_attribute(item.attr) && (item.attr != -1 || item.node->type != TH_NODE_ELEMENT)) {
+        return uri_part ? node_namespace_uri(ctx, args, argc, len) : node_name_string(ctx, args, argc, len);
+    }
+    const char *uri;
+    const char *local;
+    Py_ssize_t uri_len;
+    Py_ssize_t local_len;
+    int indexed = xp_xml_name_parts(ctx->tree, item, &uri, &uri_len, &local, &local_len);
+    if (indexed < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;   /* GCOVR_EXCL_LINE */
+    }
+    if (indexed) {
+        return uri_part ? ucs4_from_utf8(uri, uri_len, len) : ucs4_from_utf8(local, local_len, len);
+    }
+    Py_ssize_t name_len;
+    Py_UCS4 *name = node_name_string(ctx, args, argc, &name_len);
+    if (name == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t colon = 0;
+    while (colon < name_len && name[colon] != ':') {
+        colon++;
+    }
+    if (uri_part) {
+        static const Py_UCS4 xml_prefix[] = {'x', 'm', 'l'};
+        int xml = colon == 3 && memcmp(name, xml_prefix, sizeof(xml_prefix)) == 0;
+        PyMem_Free(name);
+        return xml ? ucs4_from_ascii(XP_XML_NS_URI, sizeof(XP_XML_NS_URI) - 1, len) : ucs4_from_ascii("", 0, len);
+    }
+    if (colon < name_len) {
+        memmove(name, name + colon + 1, (size_t)(name_len - colon - 1) * sizeof(Py_UCS4));
+        name_len -= colon + 1;
+    }
+    *len = name_len;
+    return name;
+}
+
 /* RFC 4647 prefix match, ASCII case-insensitive: the tag equals the wanted code
    or extends it with a "-subtag" suffix (so "en" matches "en" and "en-US"). */
 static int lang_tag_matches(const Py_UCS4 *tag, Py_ssize_t tag_len, const Py_UCS4 *want, Py_ssize_t want_len) {
@@ -2691,14 +2736,17 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         PyMem_Free(text);
     } else if (func_is(fn, "local-name") || func_is(fn, "name")) {
         Py_ssize_t length;
-        Py_UCS4 *text = node_name_string(ctx, args, argc, &length);
+        Py_UCS4 *text = func_is(fn, "local-name") && th_tree_is_xml(ctx->tree)
+                            ? xml_name_part(ctx, args, argc, 0, &length)
+                            : node_name_string(ctx, args, argc, &length);
         rc = text == NULL ? -1 : 0; /* GCOVR_EXCL_BR_LINE: alloc */
         if (rc == 0) {              /* GCOVR_EXCL_BR_LINE: alloc */
             result_string(out, text, length);
         }
     } else if (func_is(fn, "namespace-uri")) {
         Py_ssize_t length;
-        Py_UCS4 *text = node_namespace_uri(ctx, args, argc, &length);
+        Py_UCS4 *text = th_tree_is_xml(ctx->tree) ? xml_name_part(ctx, args, argc, 1, &length)
+                                                  : node_namespace_uri(ctx, args, argc, &length);
         rc = text == NULL ? -1 : 0; /* GCOVR_EXCL_BR_LINE: alloc */
         if (rc == 0) {              /* GCOVR_EXCL_BR_LINE: alloc */
             result_string(out, text, length);

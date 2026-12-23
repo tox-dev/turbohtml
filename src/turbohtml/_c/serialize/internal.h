@@ -776,31 +776,6 @@ static inline Py_ssize_t doctype_name_len(const th_node *node) {
     return index;
 }
 
-/* A pre/textarea/listing element whose first child is a text node beginning with
-   a newline needs an extra leading newline on output: the parser drops one such
-   newline when reading, so re-emitting it keeps the round trip faithful. */
-static inline int ser_leading_newline_at(th_tree *tree, th_node *node, int strip_comments) {
-    if (node->ns != TH_NS_HTML) {
-        return 0;
-    }
-    if (node->atom != TH_TAG_PRE && node->atom != TH_TAG_TEXTAREA && node->atom != TH_TAG_LISTING) {
-        return 0;
-    }
-    th_node *first = node->first_child;
-    while (first != NULL && strip_comments && first->type == TH_NODE_COMMENT) {
-        first = first->next_sibling;
-    }
-    if (first == NULL || first->type != TH_NODE_TEXT || first->text_len == 0) {
-        return 0;
-    }
-    const Py_UCS4 *text = need_text(tree, first);
-    return text != NULL && text[0] == '\n'; /* GCOVR_EXCL_BR_LINE: NULL is a lazy text OOM the walk reports */
-}
-
-static inline int ser_needs_leading_newline(th_tree *tree, th_node *node) {
-    return ser_leading_newline_at(tree, node, 0);
-}
-
 /* ASCII case-insensitive compare of a UCS-4 attribute value against a lowercase
    literal: the value matches when it has the same length and folds to the same
    bytes (only A-Z fold, the only case mapping the labels here need). */
@@ -816,6 +791,72 @@ static inline int ser_value_iequals(const Py_UCS4 *value, Py_ssize_t len, const 
         }
     }
     return index == len && ascii[index] == '\0';
+}
+
+/* Whether the element's first child, past any comments when strip_comments is set, is text starting with a newline.
+   Out of line, as few elements get this far, so the check every element runs keeps no stack frame. */
+static TH_NOINLINE TH_MAYBE_UNUSED int ser_first_text_starts_newline(th_tree *tree, th_node *node, int strip_comments) {
+    th_node *first = node->first_child;
+    while (first != NULL && strip_comments && first->type == TH_NODE_COMMENT) {
+        first = first->next_sibling;
+    }
+    if (first == NULL || first->type != TH_NODE_TEXT || first->text_len == 0) {
+        return 0;
+    }
+    const Py_UCS4 *text = need_text(tree, first);
+    return text != NULL && text[0] == '\n'; /* GCOVR_EXCL_BR_LINE: NULL is a lazy text OOM the walk reports */
+}
+
+/* An XML tree carries no tag atoms, and an HTML parse of its output goes by the written name, whatever the namespace.
+   An HTML element without an atom, such as a custom element, reads as written. */
+static TH_NOINLINE TH_MAYBE_UNUSED int ser_unknown_leading_newline_at(th_tree *tree, th_node *node,
+                                                                      int strip_comments) {
+    if (!tree->xml || !(ser_value_iequals(node->text, node->text_len, "pre") ||
+                        ser_value_iequals(node->text, node->text_len, "textarea") ||
+                        ser_value_iequals(node->text, node->text_len, "listing"))) {
+        return 0;
+    }
+    return ser_first_text_starts_newline(tree, node, strip_comments);
+}
+
+/* A pre/textarea/listing element whose first child is a text node beginning with
+   a newline needs an extra leading newline on output: the parser drops one such
+   newline when reading, so re-emitting it keeps the round trip faithful. */
+static inline int ser_leading_newline_at(th_tree *tree, th_node *node, int strip_comments) {
+    if (node->ns != TH_NS_HTML) {
+        return 0;
+    }
+    if (node->atom != TH_TAG_PRE && node->atom != TH_TAG_TEXTAREA && node->atom != TH_TAG_LISTING) {
+        return node->atom == TH_TAG_UNKNOWN ? ser_unknown_leading_newline_at(tree, node, strip_comments) : 0;
+    }
+    return ser_first_text_starts_newline(tree, node, strip_comments);
+}
+
+enum { SER_NEWLINE_KEPT, SER_NEWLINE_DROPPED, SER_NEWLINE_BY_NAME };
+
+/* What an HTML parse does with a newline that starts an element's text, by tag atom. */
+static TH_MAYBE_UNUSED const uint8_t ser_leading_newline_atoms[TH_TAG_XMP + 1] = {
+    [TH_TAG_UNKNOWN] = SER_NEWLINE_BY_NAME,
+    [TH_TAG_LISTING] = SER_NEWLINE_DROPPED,
+    [TH_TAG_PRE] = SER_NEWLINE_DROPPED,
+    [TH_TAG_TEXTAREA] = SER_NEWLINE_DROPPED,
+};
+
+/* ser_leading_newline_at for the compact walk, which keeps it out of line: there one table load per element costs
+   less than the atom compares. The minify and source walks inline ser_leading_newline_at, and its compares fold into
+   their own switch on the atom. */
+static inline int ser_needs_leading_newline(th_tree *tree, th_node *node) {
+    if (node->ns != TH_NS_HTML) {
+        return 0;
+    }
+    uint8_t kind = ser_leading_newline_atoms[node->atom];
+    if (kind == SER_NEWLINE_KEPT) {
+        return 0;
+    }
+    if (kind == SER_NEWLINE_BY_NAME) {
+        return ser_unknown_leading_newline_at(tree, node, 0);
+    }
+    return ser_first_text_starts_newline(tree, node, 0);
 }
 
 /* How a <meta> element declares the document encoding, for the meta_charset
@@ -1987,13 +2028,49 @@ static inline Py_UCS4 *sbuf_finish(sbuf *out, Py_ssize_t *out_len) {
     return out->data;
 }
 
+/* The code points a subtree holds (tag names twice, attribute values, text and comments) plus the few characters of
+   markup per node and attribute, counted in document order until the total reaches limit. */
+static TH_NOINLINE TH_MAYBE_UNUSED Py_ssize_t ser_subtree_size_upto(const th_node *root, Py_ssize_t limit) {
+    Py_ssize_t total = 0;
+    const th_node *node = root;
+    for (;;) {
+        total += 2 * node->text_len + 5;
+        if (node->type == TH_NODE_ELEMENT) {
+            for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+                total += node->attrs[index].value_len + 8;
+            }
+        }
+        if (total >= limit) {
+            return limit;
+        }
+        if (node->first_child != NULL) {
+            node = node->first_child;
+            continue;
+        }
+        while (node != root && node->next_sibling == NULL) {
+            node = node->parent;
+        }
+        if (node == root) {
+            return total;
+        }
+        node = node->next_sibling;
+    }
+}
+
+/* Subtree estimates past this many code points are checked against what the subtree holds before they are reserved. */
+#define SER_PRESIZE_UNCHECKED 16384
+
 /* When serializing a whole parsed document, the output length tracks the input
    length closely, so reserve it up front. That turns the buffer's geometric
    doubling (about ten reallocs and ~2x the output in memmoves for a 235 kB page)
    into a single allocation. A subtree reserves the share of the input its nodes
    take: a parse stamps seq in document order, so the seqs from the node to its
    last descendant count its subtree, and reserving the whole input would wildly
-   over-reserve for a small one. */
+   over-reserve for a small one. Nodes are not bytes, though: a few nodes next to a
+   long text, attribute or comment outside the subtree would claim a share of it, so
+   a large estimate is checked against what the subtree itself holds. The reservation
+   never exceeds the larger of SER_PRESIZE_UNCHECKED and four times the subtree's own
+   size, plus headroom. */
 static inline void sbuf_presize_for_root(sbuf *out, th_tree *tree, th_node *node) {
     Py_ssize_t expected = tree->length;
     if (expected == 0) {
@@ -2004,12 +2081,23 @@ static inline void sbuf_presize_for_root(sbuf *out, th_tree *tree, th_node *node
         while (last->last_child != NULL) {
             last = last->last_child;
         }
-        /* an edit can move older nodes below a newer one; the unsigned span then exceeds every count, and is skipped */
+        /* The span counts the subtree only in the layout the parse handed over. A node made since then and appended
+           last stretches it over every node made in between, and a move or removal (the only edits that unlink)
+           leaves seqs of other nodes inside it. The adoption agency can move older nodes below a newer clone, which
+           wraps the unsigned span. */
         uint32_t span = last->seq - node->seq;
-        if (span >= tree->node_seq) {
+        if (span >= tree->node_seq || last->seq >= tree->pristine_seq || th_tree_unlinks() != tree->pristine_unlinks) {
             return;
         }
         expected = (Py_ssize_t)((double)tree->length * span / tree->node_seq);
+        /* counting a quarter is enough to bound the reservation, and costs a quarter of the walk */
+        if (expected > SER_PRESIZE_UNCHECKED) {
+            Py_ssize_t quarter = expected / 4;
+            Py_ssize_t held = ser_subtree_size_upto(node, quarter);
+            if (held < quarter) {
+                expected = held;
+            }
+        }
     }
     /* the end tags, quotes and escapes the serializer adds can run the output a little past the input; that
        overshoot would double the buffer through one realloc whose copy depends on whether the heap happens to
