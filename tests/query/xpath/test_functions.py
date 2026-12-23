@@ -1043,6 +1043,110 @@ def test_namespace_uri_context_node_counts_svg_subtree(foreign: turbohtml.Node) 
     assert foreign.xpath("count(//*[namespace-uri()='http://www.w3.org/2000/svg'])") == pytest.approx(2.0)
 
 
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        pytest.param("local-name(/*)", "r", id="default-namespace-element-local"),
+        pytest.param("namespace-uri(/*)", "urn:d", id="default-namespace-element-uri"),
+        pytest.param("local-name(//*[name() = 'q:a'])", "a", id="prefixed-element-local"),
+        pytest.param("namespace-uri(//*[name() = 'q:a'])", "urn:q", id="prefixed-element-uri"),
+        pytest.param("name(//*[name() = 'q:a'])", "q:a", id="prefixed-element-name"),
+        pytest.param("local-name(//@*[name() = 'p:x'])", "x", id="prefixed-attribute-local"),
+        pytest.param("namespace-uri(//@*[name() = 'p:x'])", "urn:p", id="prefixed-attribute-uri"),
+        pytest.param("namespace-uri(//@y)", "", id="unprefixed-attribute-uri"),
+        pytest.param("local-name(//@xml:lang)", "lang", id="xml-attribute-local"),
+        pytest.param("namespace-uri(//@xml:lang)", "http://www.w3.org/XML/1998/namespace", id="xml-attribute-uri"),
+        pytest.param("count(//*[local-name() = 'a' and namespace-uri() = 'urn:q'])", 1.0, id="context-node"),
+        pytest.param("namespace-uri(/)", "", id="document-node"),
+        pytest.param("local-name(/*/namespace::*[1])", "xml", id="namespace-node"),
+        pytest.param("local-name(//zzz)", "", id="empty-node-set"),
+        pytest.param("local-name('q:a')", "", id="string-argument-local"),
+        pytest.param("namespace-uri('q:a')", "", id="string-argument-uri"),
+    ],
+)
+def test_name_functions_read_the_expanded_name_on_an_xml_tree(expr: str, expected: str | float) -> None:
+    document: Final[Document] = parse_xml(
+        '<r xmlns="urn:d" xmlns:q="urn:q"><q:a xmlns:p="urn:p" p:x="1" y="2" xml:lang="en"/><b/></r>'
+    )
+    assert document.xpath(expr) == expected
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        pytest.param("local-name(/*)", "r", id="element-local"),
+        pytest.param("namespace-uri(/*)", "", id="element-uri"),
+        pytest.param("local-name(/*/@xml:lang)", "lang", id="xml-attribute-local"),
+        pytest.param("namespace-uri(/*/@xml:lang)", "http://www.w3.org/XML/1998/namespace", id="xml-attribute-uri"),
+        pytest.param("local-name(/*/@*[name() = 'abc:x'])", "x", id="added-prefixed-attribute-local"),
+        pytest.param("namespace-uri(/*/@*[name() = 'abc:x'])", "", id="added-prefixed-attribute-uri"),
+    ],
+)
+def test_name_functions_on_an_xml_tree_without_declarations(expr: str, expected: str) -> None:
+    document: Final[Document] = parse_xml('<r xml:lang="en"/>')
+    root: Final[Element] = cast("Element", document.xpath("/*")[0])
+    root.attrs["abc:x"] = "1"
+    assert document.xpath(expr) == expected
+
+
+def _set_attribute(document: Document) -> None:
+    cast("Element", document.xpath("/r/*[1]")[0]).attrs["k"] = "v"
+
+
+def _declare(document: Document) -> None:
+    cast("Element", document.xpath("/r")[0]).attrs["xmlns:z"] = "urn:z"
+
+
+@pytest.mark.parametrize(
+    "edit", [pytest.param(_set_attribute, id="attribute"), pytest.param(_declare, id="declaration")]
+)
+def test_name_functions_after_an_edit(edit: Callable[[Document], None]) -> None:
+    document: Final[Document] = parse_xml('<r xmlns:q="urn:q"><q:a q:x="1"/><b/></r>')
+    assert len(cast("list[Element]", document.xpath("//q:a", namespaces={"q": "urn:q"}))) == 1
+    edit(document)
+    parts: Final[str] = (
+        "concat(local-name(/r/*[1]), ' ', namespace-uri(/r/*[1]), ' ', local-name(/r/*[1]/@*[1]), ' ',"
+        " namespace-uri(/r/*[1]/@*[1]))"
+    )
+    assert document.xpath(parts) == "a urn:q x urn:q"
+
+
+def test_namespace_uri_across_an_xml_tree_stays_linear(work_steps: WorkSteps) -> None:
+    def build(size: int) -> Callable[[], object]:
+        items = '<p:a p:b="1"><c/></p:a>' * size
+        document = parse_xml(f'<r xmlns:p="urn:x">{items}</r>')
+        return partial(document.xpath, "count(//*[namespace-uri() = 'urn:x'] | //@*[local-name() = 'b'])")
+
+    work_steps.assert_linear(build, (500, 2000))
+
+
+def _keep(_root: Element) -> None:
+    pass
+
+
+def _drop(root: Element) -> None:
+    root.attrs.pop("p:x", None)
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [pytest.param(_keep, ("x", "urn:p"), id="kept"), pytest.param(_drop, ("x", ""), id="removed")],
+)
+def test_name_functions_of_an_attribute_snapshot(edit: Callable[[Element], None], expected: tuple[str, str]) -> None:
+    # a Python call snapshots the attributes; one its element has lost since is out of the scope that bound its prefix
+    def parts(function: str) -> str:
+        document = parse_xml('<r xmlns:p="urn:p" a="0" p:x="1"/>')
+        root = cast("Element", document.xpath("/*")[0])
+
+        def call(_context: SimpleNamespace) -> bool:
+            edit(root)
+            return True
+
+        return cast("str", document.xpath(f"{function}(/r/@*[edit()][3])", extensions={(None, "edit"): call}))
+
+    assert (parts("local-name"), parts("namespace-uri")) == expected
+
+
 @pytest.fixture
 def langs() -> turbohtml.Node:
     return turbohtml.parse(

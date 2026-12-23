@@ -397,6 +397,13 @@ struct th_node *tree_root(xp_ctx *ctx);
 /* The attribute declaring node's own language for lang() (functions.c), or NULL. */
 const th_node_attr *xp_node_lang_attr(struct th_tree *tree, struct th_node *node, uint32_t xml_lang_atom);
 
+/* The namespace URI and local name (UTF-8) of an element, or of its attribute item.attr, in an XML tree: the expanded
+   name XPath 1.0 section 5 gives it, read from the namespace index. Returns 1 with both set, 0 when the tree never held
+   a declaration, so only the xml prefix is bound, or the item snapshots an attribute its element has since lost, and
+   -1 out of memory. */
+int xp_xml_name_parts(struct th_tree *tree, xp_item item, const char **uri, Py_ssize_t *uri_len, const char **local,
+                      Py_ssize_t *local_len);
+
 /* The attribute declaring the language of `from`, read on its nearest self-or-ancestor element that carries one, or
    NULL: lang()'s climb past its first ancestors (eval.c). */
 const th_node_attr *xp_lang_memoized(xp_ctx *ctx, struct th_node *from, uint32_t xml_lang_atom);
