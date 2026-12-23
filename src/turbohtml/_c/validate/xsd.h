@@ -1524,12 +1524,11 @@ static int xsd_require_base(th_schema *schema, th_node *node) {
     const qname written = schema_node_entry(schema, node)->base;
     const Py_UCS4 *local = written.local, *uri = written.uri;
     Py_ssize_t local_len = written.local_len, uri_len = written.uri_len;
-    if (is_xsd_uri(uri, uri_len)) {
-        return 0;
-    }
     th_node *parent = node->parent;
     int found;
-    if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {
+    if (is_xsd_uri(uri, uri_len)) {
+        found = xsd_is_builtin_type(local, local_len);
+    } else if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {
         found = named_find(&schema->simple_types, local, local_len) != NULL;
     } else {
         own->reference = named_find(&schema->complex_types, local, local_len);
@@ -2383,7 +2382,7 @@ static void xsd_resolve_decls(th_schema *schema) {
 
 /* Collect and validate the declared attributes of a complexType (own, attributeGroup
    refs, and the extension base), then flag any undeclared instance attribute. */
-static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared);
+static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared, int any_attributes);
 
 /* The content child a complexType derives through: XSD allows one, and with several every walk takes the same one, so
    the base chain xsd_check_chains bounds is the chain validation recurses along. */
@@ -2516,7 +2515,9 @@ static th_node *xsd_admitting_wild(const th_schema *schema, const edecl_vec *wil
     return NULL;
 }
 
-static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared) {
+/* any_attributes admits an attribute nothing declares, as xs:anyType's attribute wildcard does. */
+static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared,
+                               int any_attributes) {
     th_tree *inst = ctx->tree;
     xattr_index attrs = {0};
     if (xsd_index_attrs(ctx, instance, &attrs) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -2587,10 +2588,10 @@ static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, e
         }
         if (!known) {
             th_node *wild = xsd_admitting_wild(ctx->schema, &wilds, qualified.uri, qualified.uri_len);
-            if (wild == NULL) {
-                report(ctx, instance, "structure", "attribute '%s' is not declared", abytes);
-            } else {
+            if (wild != NULL) {
                 xsd_validate_wild_attr(ctx, instance, wild, &instance->attrs[index], abytes, &qualified);
+            } else if (!any_attributes) {
+                report(ctx, instance, "structure", "attribute '%s' is not declared", abytes);
             }
         }
     }
@@ -2673,6 +2674,25 @@ static th_node *xsd_effective_model(th_schema *schema, th_node *ctype, th_node *
     return xsd_content_model(schema, ctype);
 }
 
+/* Whether a complexType's content is xs:anyType's: it extends xs:anyType, directly or through types that extend it in
+   turn, and none of them adds a particle. Section 3.4.2 then gives it the base's mixed content and its attribute
+   wildcard, which accept anything; the children are left unvalidated, as an untyped declaration leaves them. */
+static int xsd_extends_any_type(th_schema *schema, th_node *ctype) {
+    for (;;) {
+        th_node *complex_content = xsd_child(schema, ctype, XSD_COMPLEX_CONTENT);
+        th_node *extension = complex_content != NULL ? xsd_child(schema, complex_content, XSD_EXTENSION) : NULL;
+        if (extension == NULL || xsd_content_model(schema, extension) != NULL) {
+            return 0;
+        }
+        th_node *base = xsd_xnode(schema, schema_node_qname(schema, extension))->reference;
+        if (base == NULL) { /* xsd_require_base let only a built-in base resolve to no declaration */
+            const qname written = schema_node_entry(schema, extension)->base;
+            return u_eq_ascii(written.local, written.local_len, "anyType");
+        }
+        ctype = base;
+    }
+}
+
 static int xsd_is_mixed(const th_schema *schema, th_node *ctype) {
     th_tree *tree = schema->tree;
     if (xsd_attr_is(tree, ctype, "mixed", "true")) {
@@ -2732,7 +2752,11 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     th_schema *schema = ctx->schema;
     th_tree *inst = ctx->tree;
     edecl_vec declared = edecl_list(schema);
-    xsd_validate_attrs(ctx, instance, ctype, &declared);
+    const int any_type = xsd_extends_any_type(schema, ctype);
+    xsd_validate_attrs(ctx, instance, ctype, &declared, any_type);
+    if (any_type) {
+        return;
+    }
 
     th_node *simple_content = xsd_child(schema, ctype, XSD_SIMPLE_CONTENT);
     if (simple_content != NULL) {
@@ -2971,6 +2995,8 @@ static void xsd_validate_element(valctx *ctx, th_node *instance, th_node *decl, 
         th_node *complex = is_xsd_ns ? NULL : typed->complex_type;
         if (complex != NULL) {
             xsd_validate_complex(ctx, instance, decl, complex, frame);
+        } else if (is_xsd_ns && u_eq_ascii(local, local_len, "anyType")) {
+            /* xs:anyType accepts any attributes and content, which an untyped declaration also leaves unvalidated */
         } else {
             th_node *simple = is_xsd_ns ? NULL : typed->simple_type;
             if (instance->attr_count > 0) {
