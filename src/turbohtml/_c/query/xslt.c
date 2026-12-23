@@ -4926,13 +4926,18 @@ static long parse_grouping_size(const Py_UCS4 *text, Py_ssize_t len) {
     return negative ? -value : value;
 }
 
-/* Raise the error of a count or from pattern evaluation that returned status. Returns -1. */
-static int number_pattern_error(engine *eng, int status) {
+/* Raise the error of a count or from pattern evaluation that returned status, naming the feature it reported, as a
+   match pattern's error does. Returns -1. */
+static int number_pattern_error(engine *eng, int status, const char *feature) {
     if (status == -1 && !PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         PyErr_NoMemory();                    /* GCOVR_EXCL_LINE */
     } /* GCOVR_EXCL_LINE */
     if (!PyErr_Occurred() || !PyErr_ExceptionMatches(PyExc_MemoryError)) { /* GCOVR_EXCL_BR_LINE */
-        PyErr_Format(PyExc_ValueError, "xslt: xsl:number pattern error");
+        if (feature == NULL) {
+            PyErr_SetString(PyExc_ValueError, "xslt: xsl:number pattern error");
+        } else {
+            PyErr_Format(PyExc_ValueError, "xslt: xsl:number pattern error (%s)", feature);
+        }
     }
     return fail_py(eng);
 }
@@ -4949,7 +4954,7 @@ static int match_alternative(engine *eng, xslt_pattern_scope *scope, const xp_pr
                                   xslt_extension, eng, &eng->src_langs, NULL, &eng->src_order, &matched, &feature,
                                   &eng->src_names);
     if (status < 0) {
-        return number_pattern_error(eng, status);
+        return number_pattern_error(eng, status, feature);
     }
     if (match_set_reserve(set, (size_t)matched.nodes.len) < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
         xp_result_free(&matched);                                /* GCOVR_EXCL_LINE */
@@ -5016,7 +5021,7 @@ static int number_pattern_open(engine *eng, th_node *instruction, const Py_UCS4 
                                                th_tree_is_xml(eng->src_tree) ? pattern_name_test : NULL, &out->scope,
                                                &alternative->walk, &feature);
             if (status < 0) {
-                return number_pattern_error(eng, status);
+                return number_pattern_error(eng, status, feature);
             }
         }
         return 0;
@@ -5051,7 +5056,7 @@ static TH_NOINLINE int number_probe_has(engine *eng, xslt_number_pattern *patter
                          : xp_pattern_match(alternative->walk, (xp_item){node, attr}, xslt_extension, eng, &feature);
         if (status < 0) {
             pattern->failed = 1;
-            number_pattern_error(eng, status);
+            number_pattern_error(eng, status, feature);
         }
         if (status != 0) {
             return status > 0;
