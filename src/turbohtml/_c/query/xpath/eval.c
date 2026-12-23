@@ -985,22 +985,19 @@ int xp_xml_name_parts(struct th_tree *tree, xp_item item, const char **uri, Py_s
     if (index == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE */
     }
-    struct th_node *node = item.node;
-    th_node_attr *attrs;
-    Py_ssize_t count = th_node_attributes(node, &attrs);
-    if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET ||
-        index->slots[node->seq].attr_count != (uint32_t)count) {
-        if (node->seq < index->slot_capacity) {
-            index->slots[node->seq].local = NS_UNSET;
-        }
-        if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                    /* GCOVR_EXCL_LINE */
-        }
-    }
-    const ns_slot *slot = &index->slots[node->seq];
-    ns_pair names = {slot->ns, slot->local};
+    ns_pair names;
     if (attribute) {
-        names = index->pairs[slot->attrs + (size_t)position];
+        const ns_pair *pair = ns_attribute_pair(index, item.node, position);
+        if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE */
+        }
+        names = *pair;
+    } else {
+        const ns_slot *slot = ns_element_slot(index, item.node);
+        if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE */
+        }
+        names = (ns_pair){slot->ns, slot->local};
     }
     const ns_string *named = &index->strings[names.local - 1];
     *local = named->bytes;

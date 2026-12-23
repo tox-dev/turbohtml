@@ -2091,6 +2091,38 @@ def test_xml_attribute_test_after_a_callback_adds_an_attribute() -> None:
     assert result == ["1", "2"]
 
 
+def _insert_queried_while_detached(element: Element, target: Element, _spare: Element) -> None:
+    element.extract()
+    assert not element.xpath("namespace-uri()")
+    target.append(element)
+
+
+@pytest.mark.parametrize(
+    ("edit", "uri"),
+    [
+        pytest.param(lambda element, target, _spare: target.append(element), "urn:y", id="move"),
+        pytest.param(_insert_queried_while_detached, "urn:y", id="detached-then-inserted"),
+        pytest.param(lambda _element, _target, spare: spare.extract(), "urn:x", id="unlink-in-another-tree"),
+    ],
+)
+def test_xml_namespace_reads_after_structure_edits(
+    edit: Callable[[Element, Element, Element], object], uri: str
+) -> None:
+    document = parse_xml('<r><p xmlns:x="urn:x"><x:a x:k="1"/></p><q xmlns:x="urn:y"/></r>')
+    element = one(document, "/r/p/*")
+    expression = "concat(namespace-uri(), '|', namespace-uri(@*), '|', local-name(@*), '|', count(self::u:*|@u:*))"
+    assert element.xpath(expression, namespaces={"u": "urn:x"}) == "urn:x|urn:x|k|2"
+    edit(element, one(document, "/r/q"), one(parse_xml("<o><i/></o>"), "/o/i"))
+    assert element.xpath(expression, namespaces={"u": uri}) == f"{uri}|{uri}|k|2"
+
+
+def test_xml_name_functions_after_an_attribute_write() -> None:
+    element = one(parse_xml('<r xmlns:x="urn:x"><x:a/></r>'), "/r/*")
+    assert element.xpath("local-name()") == "a"
+    element.attrs["x:k"] = "1"
+    assert element.xpath("concat(local-name(), '|', namespace-uri(@*), '|', local-name(@*))") == "a|urn:x|k"
+
+
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"
 
 
