@@ -2745,6 +2745,33 @@ def test_converter_result_left_open_keeps_code_spans_closed(html: str, result: s
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param(
+            "<div>x <u>a</u> <i>b<div>c</div>d</i> <code>{}</code></div>",
+            "`",
+            r"x ` c <code>\<img src\=x onerror\=alert\(1\)\></code>",
+            id="unmatched-backtick",
+        ),
+        pytest.param(
+            "<div>x <u>a</u><i>b<div>c</div>d</i><code>x)</code> <code>{}</code></div>",
+            "![a](/y",
+            r"x ![a](/yc<code>x\)</code> <code>\<img src\=x onerror\=alert\(1\)\></code>",
+            id="open-destination",
+        ),
+    ],
+)
+def test_converter_result_left_open_survives_a_converted_element_holding_a_block(
+    html: str, result: str, expected: str
+) -> None:
+    converters: dict[str, Converter] = {"u": lambda _element, _text: result, "i": lambda _element, _text: "c"}
+    page = parse(html.format("&lt;img src=x onerror=alert(1)&gt;"))
+    markdown = page.to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
 _ATTRIBUTE_TEXT: Final[str] = "x <u>a</u>' src=x onerror=alert(1)&gt;"
 
 

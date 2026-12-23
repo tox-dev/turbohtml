@@ -262,6 +262,7 @@ typedef struct {
     int lead_in;
     int lead_bracket;
     int code_open;
+    int code_raw;
     uint8_t paren;
     Py_ssize_t result_end;
     Py_ssize_t fence_end;
@@ -4032,6 +4033,7 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .lead_bracket = ctx->lead_bracket,
         .result_end = ctx->result_end,
         .code_open = ctx->code_open,
+        .code_raw = ctx->code_raw,
         .paren = ctx->escape_mask & MD_CH_PAREN,
         .fence_end = ctx->fence_end,
         .code_end = ctx->code_end,
@@ -5516,6 +5518,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->result_end = saved->result_end;
     /* a block the children started may have reset these, but the result lands back on the element's line */
     ctx->code_open = saved->code_open;
+    ctx->code_raw = saved->code_raw;
     ctx->escape_mask = (uint8_t)((ctx->escape_mask & ~MD_CH_PAREN) | saved->paren);
     ctx->run_stop = (uint8_t)((ctx->run_stop & ~MD_CH_PAREN) | saved->paren);
     ctx->fence_end = saved->fence_end;
