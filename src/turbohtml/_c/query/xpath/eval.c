@@ -2197,13 +2197,27 @@ typedef struct {
     size_t count;
 } xp_keyed_values;
 
+/* One copy of a string value that keyed values hold. */
+typedef struct {
+    uint32_t hash;
+    Py_ssize_t len;
+    Py_UCS4 text[];
+} xp_shared_string;
+
+typedef struct {
+    xp_shared_string **entries;
+    size_t capacity;
+    size_t count;
+} xp_shared_strings;
+
 /* What an evaluation keeps while no Python code runs (memo_allowed), allocated on first use. */
 typedef struct {
     xp_hoisted_value *hoisted; /* by expression index, hoisted_count of them */
     int32_t hoisted_count;
     xp_step_tables tables;
     xp_keyed_values values;
-    size_t table_bytes; /* what tables, the hoisted values and the keyed values hold, up to XP_MEMO_BYTE_LIMIT */
+    xp_shared_strings strings; /* the text of every non-empty string among values, each held once */
+    size_t table_bytes;        /* what tables, the hoisted values and the keyed values hold, up to XP_MEMO_BYTE_LIMIT */
 } xp_kept;
 
 /* The roots of the trees rank_trees numbered, and root_order's numbering of separate trees. Kept out of xp_caches,
@@ -3695,6 +3709,11 @@ static int memo_allowed(const xp_program *prog, const xp_ctx *ctx) {
     /* GCOVR_EXCL_BR_STOP */
 }
 
+/* Whether a keyed value points into the table's shared strings rather than owning its text. */
+static int keyed_shares(const xp_result *value) {
+    return value->kind == XP_STRING && value->string_len > 0;
+}
+
 static void kept_free(xp_caches *caches) {
     xp_kept *kept = caches->kept;
     if (kept == NULL) {
@@ -3707,11 +3726,16 @@ static void kept_free(xp_caches *caches) {
     }
     PyMem_Free(kept->hoisted);
     for (size_t index = 0; index < kept->values.capacity; index++) {
-        if (kept->values.entries[index].node != NULL) {
+        const xp_keyed_value *entry = &kept->values.entries[index];
+        if (entry->node != NULL && !keyed_shares(&entry->value)) {
             xp_result_free(&kept->values.entries[index].value);
         }
     }
     PyMem_Free(kept->values.entries);
+    for (size_t index = 0; index < kept->strings.capacity; index++) {
+        PyMem_Free(kept->strings.entries[index]);
+    }
+    PyMem_Free(kept->strings.entries);
     PyMem_Free(kept->tables.entries);
     PyMem_Free(kept->tables.items.items);
     PyMem_Free(kept);
@@ -3866,16 +3890,93 @@ static size_t keyed_slot(const xp_keyed_values *values, const xp_keyed_value *ke
     return slot;
 }
 
-/* Keep a copy of value under key, unless the allowance has no room for it and the slots it may need. Returns 0, or -1
-   with MemoryError set. */
+/* The slot holding the shared copy of text, or the empty slot where it goes. */
+static size_t shared_slot(const xp_shared_strings *strings, uint32_t hash, const Py_UCS4 *text, Py_ssize_t len) {
+    size_t slot = hash & (strings->capacity - 1);
+    /* GCOVR_EXCL_BR_START: two texts that differ only past an equal keyed hash cannot be built on purpose */
+    for (const xp_shared_string *entry = strings->entries[slot];
+         entry != NULL &&
+         (entry->hash != hash || entry->len != len || memcmp(entry->text, text, (size_t)len * sizeof(Py_UCS4)) != 0);
+         entry = strings->entries[slot]) {
+        /* GCOVR_EXCL_BR_STOP */
+        slot = (slot + 1) & (strings->capacity - 1);
+    }
+    return slot;
+}
+
+/* Point value at the table's copy of its text, adding one when the table holds none and the allowance has room for
+   it and the slots it may need. Keyed expressions often take one value in many contexts, as string(..) does under
+   every child of one element, and one copy per context filled the allowance with repeats. The text is the
+   document's, so it hashes under th_name_hash, as the set:distinct table does. 1 when value now shares, 0 when the
+   allowance has no room, -1 with MemoryError set. */
+static int share_string(xp_kept *kept, xp_result *value) {
+    xp_shared_strings *strings = &kept->strings;
+    uint32_t hash = th_name_hash(value->string, value->string_len * (Py_ssize_t)sizeof(Py_UCS4));
+    xp_shared_string *shared =
+        strings->capacity == 0 ? NULL : strings->entries[shared_slot(strings, hash, value->string, value->string_len)];
+    if (shared == NULL) {
+        size_t slots = strings->capacity;
+        while ((strings->count + 1) * 2 > slots) {
+            slots = slots == 0 ? 16 : slots * 2;
+        }
+        size_t bytes = sizeof(xp_shared_string) + (size_t)value->string_len * sizeof(Py_UCS4);
+        if (!table_reserve(kept, (slots - strings->capacity) * sizeof(xp_shared_string *) + bytes)) {
+            return 0;
+        }
+        shared = PyMem_Malloc(bytes);
+        xp_shared_string **wider =
+            slots == strings->capacity ? strings->entries : PyMem_Calloc(slots, sizeof(xp_shared_string *));
+        if (shared == NULL || wider == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(shared);                /* GCOVR_EXCL_LINE */
+            if (wider != strings->entries) {   /* GCOVR_EXCL_LINE */
+                PyMem_Free(wider);             /* GCOVR_EXCL_LINE */
+            } /* GCOVR_EXCL_LINE */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        if (wider != strings->entries) {
+            xp_shared_strings grown = {wider, slots, strings->count};
+            for (size_t index = 0; index < strings->capacity; index++) {
+                const xp_shared_string *entry = strings->entries[index];
+                if (entry != NULL) {
+                    wider[shared_slot(&grown, entry->hash, entry->text, entry->len)] = strings->entries[index];
+                }
+            }
+            PyMem_Free(strings->entries);
+            *strings = grown;
+        }
+        shared->hash = hash;
+        shared->len = value->string_len;
+        memcpy(shared->text, value->string, (size_t)value->string_len * sizeof(Py_UCS4));
+        strings->entries[shared_slot(strings, hash, shared->text, shared->len)] = shared;
+        strings->count++;
+    }
+    value->string = shared->text;
+    return 1;
+}
+
+/* Keep value under key, its text shared with the other keyed values (share_string), unless the allowance has no room
+   for it and the slots it may need. Returns 0, or -1 with MemoryError set. */
 static int keyed_keep(xp_kept *kept, xp_keyed_value key, const xp_result *value) {
     xp_keyed_values *values = &kept->values;
     size_t slots = values->capacity;
     while ((values->count + 1) * 2 > slots) {
         slots = slots == 0 ? 64 : slots * 2;
     }
-    if (!table_reserve(kept, (slots - values->capacity) * sizeof(xp_keyed_value) + result_bytes(value))) {
+    size_t slot_bytes = (slots - values->capacity) * sizeof(xp_keyed_value);
+    if (!table_reserve(kept, slot_bytes + (keyed_shares(value) ? 0 : result_bytes(value)))) {
         return 0;
+    }
+    if (keyed_shares(value)) {
+        key.value = *value;
+        int shared = share_string(kept, &key.value);
+        if (shared <= 0) {
+            kept->table_bytes -= slot_bytes;
+            return shared;
+        }
+    } else if (result_clone(value, &key.value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyErr_NoMemory();                             /* GCOVR_EXCL_LINE */
+        return -1;                                    /* GCOVR_EXCL_LINE */
     }
     if (slots != values->capacity) {
         xp_keyed_values wider = {PyMem_Calloc(slots, sizeof(xp_keyed_value)), slots, values->count};
@@ -3890,10 +3991,6 @@ static int keyed_keep(xp_kept *kept, xp_keyed_value key, const xp_result *value)
         }
         PyMem_Free(values->entries);
         *values = wider;
-    }
-    if (result_clone(value, &key.value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyErr_NoMemory();                      /* GCOVR_EXCL_LINE */
-        return -1;                             /* GCOVR_EXCL_LINE */
     }
     values->entries[keyed_slot(values, &key)] = key;
     values->count++;
