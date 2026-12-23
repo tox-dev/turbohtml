@@ -4466,6 +4466,75 @@ def test_converter_result_over_lines_keeps_the_space_after_it(html: str, result:
     assert markdown == expected
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<p>x <span><u>a</u>y</span></p>", "x <div>a</div>y", id="paragraph"),
+        pytest.param("<h1>x <span><u>a</u> y</span></h1>", "# x <div>a</div> y", id="heading"),
+        pytest.param('<p><a href="/u">x <span><u>a</u> y</span></a></p>', "[x <div>a</div> y](/u)", id="link-text"),
+        pytest.param('<p><a href="/u"><span><u>a</u></span>b</a></p>', "[<div>a</div>b](/u)", id="link-start"),
+        pytest.param(
+            '<a href="/u"><span><b><u>a</u></b></span>b</a>', "[<strong><div>a</div></strong>b](/u)", id="after-openers"
+        ),
+        pytest.param("<p>x <span><span><u>a</u></span>y</span></p>", "x <div>a</div>y", id="two-levels"),
+        pytest.param("<p>x <span><u>a</u><br>y</span></p>", "x <div>a</div>  \ny", id="break-after"),
+        pytest.param("<p><span><u>a</u>y</span></p>", "<div>a</div>\n\ny", id="line-start"),
+        pytest.param("<p>x <span>z<br><u>a</u>y</span></p>", "x z  \n<div>a</div>\n\ny", id="after-a-break"),
+        pytest.param(
+            "<table><tr><td>x <span><u>a</u>y</span></td></tr></table>", "| x <div>a</div>y |\n| --- |", id="cell"
+        ),
+    ],
+)
+def test_nested_converter_result_continues_the_line_around_it(html: str, expected: str) -> None:
+    converters: dict[str, Converter] = {"u": lambda _element, text: f"<div>{text}</div>", "span": lambda _e, text: text}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
+    ("html", "first", "second", "expected"),
+    [
+        pytest.param(
+            "<p>x <u>a</u><i>b</i>http://y.example)</p>", "[a](", "", "x [a](http://y.example\\)", id="empty-result"
+        ),
+        pytest.param(
+            "<p>x <u>a</u><i>b</i>http://y.example)</p>", "[a](", "y", "x [a](yhttp://y.example\\)", id="text-result"
+        ),
+        pytest.param(
+            "<p>x <u>a</u><i>http://y.example)</i></p>", "[a](", "{}", "x [a](http://y.example\\)", id="children"
+        ),
+        pytest.param(
+            "<p>x <u>a</u><i>(http://y.example)</i></p>", "[a]", "{}", "x [a]\\(http://y.example)", id="children-paren"
+        ),
+        pytest.param(
+            "<p>x <u>a</u><i>b</i>http://y.example)</p>", "[a]", "(", "x [a](http://y.example\\)", id="result-paren"
+        ),
+        pytest.param("<p>x <u>a</u><i>y`z</i></p>", "`", "{}", "x `y&#96;z", id="backtick"),
+        pytest.param("<p>x <u>a</u><i>b</i>c)</p>", "[a", "(", "x [a(c)", id="paren-without-bracket"),
+        pytest.param("<p>x <u>a</u></p><p><i>b</i>c)</p>", "[a](", "{}", "x [a](\n\nbc)", id="next-paragraph"),
+    ],
+)
+def test_converter_result_left_open_holds_past_a_later_converted_element(
+    html: str, first: str, second: str, expected: str
+) -> None:
+    converters: dict[str, Converter] = {
+        "u": lambda _element, _text: first,
+        "i": lambda _element, text: second.format(text),
+    }
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "<a " not in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
+    "converters",
+    [pytest.param(None, id="without-converters"), pytest.param({"i": lambda _element, text: text}, id="with")],
+)
+def test_reference_link_the_writer_closes_takes_no_bracket_guard(converters: dict[str, Converter] | None) -> None:
+    options = Markdown(converters=converters, links=Markdown.Links(style="reference"))
+    html = '<p><a href="/u">a</a>(x) <a href="/v">b</a>: y</p>'
+    assert parse(html).to_markdown(options) == "[a][1](x) [b][2]: y\n\n[1]: /u\n[2]: /v"
+
+
 def test_nested_converter_can_replace_itself() -> None:
     def replace(converters: dict[str, Converter], _element: Element, content: str) -> str:
         converters["u"] = wrap("_")
