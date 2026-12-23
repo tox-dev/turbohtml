@@ -207,6 +207,10 @@ typedef struct {
     size_t limit; /* the largest capacity the table may grow to; 0 for no bound */
     size_t work_left;
     int work_limited;
+    /* the entries the table holds from stores other than renewing ones, and those of them that renewing stores
+       dropped when they started the table over (sel_memo_renew) */
+    size_t lasting;
+    size_t dropped;
 } sel_memo;
 
 /* SEL_MEMO_RESTARTED: a renewing store started over a table that other stores had filled, so it grows again while
