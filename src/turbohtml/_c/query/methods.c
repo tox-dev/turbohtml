@@ -1474,7 +1474,7 @@ static xp_program *cached_xpath_compile(HandleObject *handle, PyObject *arg, PyO
     return prog;
 }
 
-/* Marshal one evaluated node-set item: a namespace node (attr == -2) and an attribute
+/* Marshal one evaluated node-set item: a namespace node and an attribute
    to their string value as str, a text node to its data as str, any other node to its
    element/comment/... wrapper. */
 PyObject *turbohtml_register_xpath_string(PyObject *module, PyObject *type) {
@@ -1532,8 +1532,15 @@ static PyObject *xpath_item_to_py(module_state *state, PyObject *handle, th_tree
     if (item.attr == -1 && item.node->type == TH_NODE_ELEMENT) {
         return element_wrap(state, handle, item.node);
     }
-    if (item.attr == -2) {
-        return PyUnicode_FromString("http://www.w3.org/XML/1998/namespace");
+    if (xp_is_namespace(item.attr)) {
+        const char *prefix;
+        Py_ssize_t prefix_len;
+        const char *uri = "";
+        Py_ssize_t uri_len = 0;
+        if (xp_namespace_parts(tree, item, &prefix, &prefix_len, &uri, &uri_len) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return PyErr_NoMemory();                                                    /* GCOVR_EXCL_LINE */
+        }
+        return PyUnicode_DecodeUTF8(uri, uri_len, "strict");
     }
     if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr = xp_item_attribute(tree, item);

@@ -2476,12 +2476,12 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
     walk_release(stack, frames);
 }
 
-/* An attribute an xs:anyAttribute admits without a declaration. A global attribute declaration is in the target
-   namespace, so an attribute finds one only when its prefix binds that namespace (an unprefixed one, none). */
-static void xsd_validate_wild_attr(valctx *ctx, th_node *instance, th_node *wild, const th_node_attr *present,
+/* An attribute an xs:anyAttribute, processed as `mode`, admits without a declaration. A global attribute declaration is
+   in the target namespace, so an attribute finds one only when its prefix binds that namespace (an unprefixed one,
+   none). */
+static void xsd_validate_wild_attr(valctx *ctx, th_node *instance, int mode, const th_node_attr *present,
                                    const char *name, const xattr_name *qualified) {
     th_schema *schema = ctx->schema;
-    const int mode = xsd_process_contents(schema, wild);
     if (mode == WILD_SKIP) {
         return;
     }
@@ -2515,7 +2515,8 @@ static th_node *xsd_admitting_wild(const th_schema *schema, const edecl_vec *wil
     return NULL;
 }
 
-/* any_attributes admits an attribute nothing declares, as xs:anyType's attribute wildcard does. */
+/* any_attributes admits an attribute nothing declares, validating it against a global declaration of its name when
+   there is one, as xs:anyType's lax attribute wildcard does. */
 static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, edecl_vec *declared,
                                int any_attributes) {
     th_tree *inst = ctx->tree;
@@ -2589,8 +2590,11 @@ static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, e
         if (!known) {
             th_node *wild = xsd_admitting_wild(ctx->schema, &wilds, qualified.uri, qualified.uri_len);
             if (wild != NULL) {
-                xsd_validate_wild_attr(ctx, instance, wild, &instance->attrs[index], abytes, &qualified);
-            } else if (!any_attributes) {
+                xsd_validate_wild_attr(ctx, instance, xsd_process_contents(ctx->schema, wild), &instance->attrs[index],
+                                       abytes, &qualified);
+            } else if (any_attributes) {
+                xsd_validate_wild_attr(ctx, instance, WILD_LAX, &instance->attrs[index], abytes, &qualified);
+            } else {
                 report(ctx, instance, "structure", "attribute '%s' is not declared", abytes);
             }
         }
@@ -2707,14 +2711,13 @@ static int xsd_is_mixed(const th_schema *schema, th_node *ctype) {
 
 /* Validate an element against its complex type. Its child elements are checked against the content model here and
    queued on the frame; xsd_frame_next hands each one out with the declaration that types it. */
-/* The declaration a child claimed by a wildcard validates against: the global element of its name. Strict requires
-   one, lax validates against it when present, and skip validates nothing. */
-static th_node *xsd_wild_decl(valctx *ctx, th_node *child, th_node *wild) {
+/* Stands in for the declaration of an element assessed laxly without one (XSD 1.0 §3.3.4): its attributes and children
+   are assessed laxly in turn, so a declared attribute or descendant is still validated. Only its address is read. */
+static th_node xsd_lax_element;
+
+/* The global element declaration of a child's expanded name, or NULL. */
+static th_node *xsd_global_decl(valctx *ctx, th_node *child) {
     th_schema *schema = ctx->schema;
-    const int mode = xsd_process_contents(schema, wild);
-    if (mode == WILD_SKIP) {
-        return NULL;
-    }
     qname name = element_qname_scoped(schema, ctx->tree, child);
     th_node *decl = named_find(&schema->elements, name.local, name.local_len);
     if (decl != NULL) {
@@ -2724,12 +2727,75 @@ static th_node *xsd_wild_decl(valctx *ctx, th_node *child, th_node *wild) {
             decl = NULL;
         }
     }
-    if (decl == NULL && mode == WILD_STRICT) {
-        char buffer[256];
-        report(ctx, child, "structure", "no global element declaration for '%s'",
-               name_utf8(child->text, child->text_len, buffer, sizeof(buffer)));
-    }
     return decl;
+}
+
+/* The declaration a child claimed by a wildcard validates against: the global element of its name. Strict requires
+   one, lax validates against it when present and assesses the child laxly otherwise, and skip validates nothing. */
+static th_node *xsd_wild_decl(valctx *ctx, th_node *child, th_node *wild) {
+    const int mode = xsd_process_contents(ctx->schema, wild);
+    if (mode == WILD_SKIP) {
+        return NULL;
+    }
+    th_node *decl = xsd_global_decl(ctx, child);
+    if (decl != NULL) {
+        return decl;
+    }
+    if (mode == WILD_LAX) {
+        return &xsd_lax_element;
+    }
+    char buffer[256];
+    report(ctx, child, "structure", "no global element declaration for '%s'",
+           name_utf8(child->text, child->text_len, buffer, sizeof(buffer)));
+    return NULL;
+}
+
+/* Queue an element's child elements for lax assessment, as xs:anyType's content and an undeclared element under lax
+   processing call for: each one validates against the global declaration of its name, or is assessed laxly. */
+static void xsd_queue_lax_children(valctx *ctx, th_node *instance, xsd_frame *frame) {
+    th_schema *schema = ctx->schema;
+    Py_ssize_t nchildren = 0;
+    for (th_node *child = instance->first_child; child != NULL; child = child->next_sibling) {
+        if (child->type == TH_NODE_ELEMENT) {
+            nchildren++;
+        }
+    }
+    if (nchildren == 0) {
+        return;
+    }
+    th_node **children = arena_alloc(&schema->mem, (size_t)nchildren * sizeof(th_node *));
+    th_node **decls = arena_alloc(&schema->mem, (size_t)nchildren * sizeof(th_node *));
+    if (children == NULL || decls == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return;                              /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t at = 0;
+    for (th_node *child = instance->first_child; child != NULL; child = child->next_sibling) {
+        if (child->type == TH_NODE_ELEMENT) {
+            th_node *decl = xsd_global_decl(ctx, child);
+            children[at] = child;
+            decls[at++] = decl != NULL ? decl : &xsd_lax_element;
+        }
+    }
+    frame->children = children;
+    frame->nchildren = nchildren;
+    frame->decls = decls;
+}
+
+/* Assess an element of xs:anyType laxly: each attribute against a global declaration of its name when there is one,
+   each child element as xsd_queue_lax_children does. */
+static void xsd_validate_lax(valctx *ctx, th_node *instance, xsd_frame *frame) {
+    for (Py_ssize_t index = 0; index < instance->attr_count; index++) {
+        Py_ssize_t alen = 0;
+        const char *abytes = th_attr_name(ctx->tree, instance->attrs[index].name_atom, &alen);
+        if (is_xmlns_decl(abytes, alen)) {
+            continue;
+        }
+        const xattr_name qualified = xsd_attr_name(ctx->schema, abytes, alen);
+        if (!xsd_attr_exempt(&qualified)) {
+            xsd_validate_wild_attr(ctx, instance, WILD_LAX, &instance->attrs[index], abytes, &qualified);
+        }
+    }
+    xsd_queue_lax_children(ctx, instance, frame);
 }
 
 static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int builtin, th_node *simple) {
@@ -2755,6 +2821,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     const int any_type = xsd_extends_any_type(schema, ctype);
     xsd_validate_attrs(ctx, instance, ctype, &declared, any_type);
     if (any_type) {
+        xsd_queue_lax_children(ctx, instance, frame);
         return;
     }
 
@@ -2984,6 +3051,10 @@ static void xsd_validate_element(valctx *ctx, th_node *instance, th_node *decl, 
         return;                                        /* GCOVR_EXCL_LINE */
     }
 
+    if (decl == &xsd_lax_element) {
+        xsd_validate_lax(ctx, instance, frame);
+        return;
+    }
     Py_ssize_t type_len = 0;
     const Py_UCS4 *type = xsd_attr(tree, decl, "type", &type_len);
     if (type != NULL) {
@@ -2996,7 +3067,7 @@ static void xsd_validate_element(valctx *ctx, th_node *instance, th_node *decl, 
         if (complex != NULL) {
             xsd_validate_complex(ctx, instance, decl, complex, frame);
         } else if (is_xsd_ns && u_eq_ascii(local, local_len, "anyType")) {
-            /* xs:anyType accepts any attributes and content, which an untyped declaration also leaves unvalidated */
+            xsd_validate_lax(ctx, instance, frame);
         } else {
             th_node *simple = is_xsd_ns ? NULL : typed->simple_type;
             if (instance->attr_count > 0) {
@@ -3028,6 +3099,9 @@ static void xsd_validate_element(valctx *ctx, th_node *instance, th_node *decl, 
         xsd_element_value(ctx, instance, decl, DT_STRING, inline_types->first[XSD_SIMPLE_TYPE]);
     } else if (xsd_attr(tree, decl, "fixed", &type_len) != NULL) {
         xsd_element_value(ctx, instance, decl, DT_STRING, NULL);
+    } else if (xsd_attr(tree, decl, "substitutionGroup", &type_len) == NULL) {
+        /* a declaration with no type is xs:anyType's (§3.3.2), except in a substitution group, whose head types it */
+        xsd_validate_lax(ctx, instance, frame);
     }
 }
 

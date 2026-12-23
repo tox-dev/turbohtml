@@ -1981,6 +1981,20 @@ def test_converters_sharing_a_line_open_a_raw_block(name: str) -> None:
     assert markdown == f"1. <{name} x>\n\n\\<i>"
 
 
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [
+        pytest.param("é", "é<div> \\*c\\*", id="text"),
+        pytest.param(">", "><div>\n\n\\*c\\*", id="quote-marker"),
+    ],
+)
+def test_converter_tag_after_a_result_leading_its_line(first: str, expected: str) -> None:
+    # the line opens a block only when the tag the second result writes stands at its head, past the quote marker
+    results = {"a": first, "b": "<div>"}
+    page = parse("<p><u>a</u><u>b</u> *c*</p>")
+    assert page.to_markdown(Markdown(converters={"u": lambda _element, text: results[text]})) == expected
+
+
 _AFTER_TEXT: Final[str] = "<p>x <u>a</u>{}</p>"
 
 
@@ -2227,6 +2241,11 @@ def test_converter_result_ending_the_output_in_a_backslash_is_kept() -> None:
 def test_converter_result_left_open_is_kept_without_escaping() -> None:
     options = Markdown(converters={"u": lambda _element, _text: "<"}, escaping=Markdown.Escaping(mode="none"))
     assert parse(_AFTER_TEXT.format("img src=x&gt;")).to_markdown(options) == "x <img src=x>"
+
+
+def test_converter_backtick_before_code_is_kept_without_escaping() -> None:
+    options = Markdown(converters={"u": lambda _element, _text: "`"}, escaping=Markdown.Escaping(mode="none"))
+    assert parse(_AFTER_TEXT.format("<code>b</code>")).to_markdown(options) == "x `<code>b</code>"
 
 
 @pytest.mark.parametrize(
@@ -2992,6 +3011,8 @@ def test_converter_html_block_is_read_past_container_markers(html: str, result: 
         pytest.param("<p>x <u>a</u><code>b`c</code></p>", "`x`", r"x `x`<code>b\`c</code>", id="adjacent-span"),
         pytest.param("<p>x <u>a</u> <code>x)</code></p>", "(a", "x (a `x)`", id="paren-first"),
         pytest.param("<p>x <u>a</u> <code>x)</code></p>", "a)", "x a) `x)`", id="close-paren-only"),
+        pytest.param("<p>x <u>a</u> <code>x)</code></p>", "a]b(c", "x a]b(c `x)`", id="bracket-apart-from-paren"),
+        pytest.param("<p>x <u>a</u> <code>x)</code></p>", ")[a](/x)", "x )[a](/x) `x)`", id="close-paren-before-link"),
         pytest.param(
             "<p><code>{}</code><u>a</u> z</p>",
             "`x",
@@ -5534,6 +5555,9 @@ _LINK_END: Final[str] = "<!--<\"'(\t-->"
         ),
         pytest.param(
             "<p>x <i>a</i><s>y</s><u>b</u></p>", "![a](", ")", 0, f"x ![a](y{_LINK_END})", id="after-converted-element"
+        ),
+        pytest.param(
+            "<p>x <i>a</i><k>b</k>y<u>b</u></p>", "[a]", ")", 0, f"x [a](y{_LINK_END})", id="split-bracket-and-paren"
         ),
         pytest.param(
             "<p>x <i>a</i><s><k>b</k>y</s><u>b</u></p>",
