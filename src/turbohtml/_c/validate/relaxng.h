@@ -2829,9 +2829,10 @@ static int route_mark(th_schema *schema, route_state *state, int index) {
     return 0;
 }
 
-/* Whether `len` code points at `stored` are those at `text`; an empty name matches any pointer. */
-static int route_text_same(const Py_UCS4 *stored, const Py_UCS4 *text, Py_ssize_t len) {
-    return len == 0 || memcmp(stored, text, (size_t)len * sizeof(Py_UCS4)) == 0;
+/* Whether `len` code points at `stored + at` are those at `text`; an empty name matches any pointer. The offset is
+   added only for a non-empty name, since `stored` is NULL until a key with a name is kept. */
+static int route_text_same(const Py_UCS4 *stored, Py_ssize_t at, const Py_UCS4 *text, Py_ssize_t len) {
+    return len == 0 || memcmp(stored + at, text, (size_t)len * sizeof(Py_UCS4)) == 0;
 }
 
 /* Copies the URI and local name of a walk up's key into the routing's buffer. The buffer holds the last key only, so it
@@ -2864,8 +2865,8 @@ static int route_reach(th_schema *schema, int kind, const Py_UCS4 *uri, Py_ssize
     rng_routing *routing = schema->routing;
     const route_event *reach = &routing->reach;
     if (reach->kind == kind && reach->uri_len == uri_len && reach->local_len == local_len &&
-        route_text_same(routing->reach_text, uri, uri_len) &&
-        route_text_same(routing->reach_text + uri_len, local, local_len)) {
+        route_text_same(routing->reach_text, 0, uri, uri_len) &&
+        route_text_same(routing->reach_text, uri_len, local, local_len)) {
         return 0;
     }
     routing->stamp++;

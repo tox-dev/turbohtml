@@ -292,7 +292,7 @@ typedef struct {
 typedef struct {
     struct th_tree *tree;
     struct th_node *node;
-    Py_ssize_t attr; /* the context is node itself at -1, else an encoded attribute or namespace node (-2) */
+    Py_ssize_t attr; /* the context is node itself at -1, else an encoded attribute or namespace node (see xp_item) */
     Py_ssize_t pos;
     Py_ssize_t size;
     const char **feature;

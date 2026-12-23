@@ -148,8 +148,17 @@ static Py_UCS4 *node_name_string(xp_ctx *ctx, xp_result *args, int argc, Py_ssiz
         node = args[0].nodes.items[0].node;
         attr = args[0].nodes.items[0].attr;
     }
-    if (attr == -2) {
-        return ucs4_from_ascii(XP_XML_NS_PREFIX, sizeof(XP_XML_NS_PREFIX) - 1, len);
+    if (xp_is_namespace(attr)) {
+        /* a namespace node is named by its prefix, empty for the default namespace */
+        const char *prefix = "";
+        Py_ssize_t prefix_len = 0;
+        const char *uri;
+        Py_ssize_t uri_len;
+        int found = xp_namespace_parts(ctx->tree, (xp_item){node, attr}, &prefix, &prefix_len, &uri, &uri_len);
+        if (found < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return NULL; /* GCOVR_EXCL_LINE */
+        }
+        return ucs4_from_utf8(prefix, prefix_len, len);
     }
     if (xp_is_attribute(attr)) {
         Py_ssize_t blen;
@@ -1867,7 +1876,7 @@ static inline int concat_text_view(th_tree *tree, th_node *node, const Py_UCS4 *
 
 static int concat_item_view(th_tree *tree, xp_item item, const Py_UCS4 **part, Py_ssize_t *len, Py_UCS4 **owned) {
     *owned = NULL;
-    if (item.attr == -2) {
+    if (xp_is_namespace(item.attr)) {
         *owned = item_string(tree, item, len);
     } else if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr = xp_item_attribute(tree, item);
@@ -1962,7 +1971,7 @@ static inline int concat_item_chars(th_tree *tree, xp_item item, const void **ch
     *chars = NULL;
     *kind = PyUnicode_4BYTE_KIND;
     *len = 0;
-    if (item.attr == -2) {
+    if (xp_is_namespace(item.attr)) {
         return 0;
     }
     if (xp_is_attribute(item.attr)) {
