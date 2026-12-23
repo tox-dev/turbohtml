@@ -2046,7 +2046,7 @@ def test_xml_name_after_inserting_an_element_queried_while_detached() -> None:
 def test_xml_name_after_inserting_one_of_many_elements_queried_while_detached() -> None:
     document = parse_xml(f'<r xmlns:x="urn:x"><q xmlns:x="urn:y"/>{"<x:a/>" * 70}</r>')
     detached = [element.extract() for element in document.select("r > *")[1:]]
-    assert sum(element.xpath("count(self::x:a)", namespaces={"x": "urn:x"}) for element in detached) == 0
+    assert sum(cast("float", element.xpath("count(self::x:a)", namespaces={"x": "urn:x"})) for element in detached) == 0
     one(document, "/r/q").append(detached[0])
     assert document.xpath("count(//y:a)", namespaces={"y": "urn:y"}) == 1
 
