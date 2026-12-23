@@ -59,6 +59,31 @@ MathML element it overrides ``lang``, and an XML tree reads only ``xml:lang``, a
 :func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and ``namespace-uri()`` returns the URI the
 declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``.
 
+A :func:`~turbohtml.parse_xml` tree keeps each ``xmlns`` and ``xmlns:prefix`` declaration as an attribute (see
+:doc:`/explanation/xml`), so the attribute axis lists them too. XPath 1.0 does not treat namespace declarations as
+attribute nodes, so here ``@*``, ``attribute::*`` and ``count(@*)`` return more than the spec gives. For a declaration,
+``name()`` returns the name as written, ``local-name()`` the part after ``xmlns:`` (or ``xmlns`` itself) and
+``namespace-uri()`` an empty string. To skip declarations, test the name exactly. ``starts-with(name(), 'xmlns')`` would
+also drop an ordinary attribute such as ``xmlnsx``:
+
+.. testcode::
+
+    from turbohtml import parse_xml
+
+    doc = parse_xml('<r xmlns="urn:d" xmlns:p="urn:p" p:x="1" y="2"/>')
+    print(doc.xpath("count(/*/@*)"))
+    print([doc.xpath(f"local-name(/*/@*[{i}])") for i in range(1, 5)])
+    print(doc.xpath("count(/*/@*[name() != 'xmlns' and not(starts-with(name(), 'xmlns:'))])"))
+
+.. testoutput::
+
+    4.0
+    ['xmlns', 'p', 'x', 'y']
+    2.0
+
+The namespace axis does not list these declarations: on a :func:`~turbohtml.parse_xml` tree it holds only the implicit
+``xml`` namespace.
+
 To select foreign content by namespace, bind each prefix to a URI through ``namespaces`` (the same argument ``lxml``
 takes). A prefixed name test then matches an element whose namespace equals the bound URI and whose local name equals
 the suffix, so ``//svg:rect`` finds the SVG rectangle while the unprefixed ``//rect`` keeps matching by name alone:
