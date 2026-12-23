@@ -255,7 +255,11 @@ that contains ``](``, the writer escapes every ``)`` for the rest of the paragra
 stays text instead of linking to ``b``. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. After a
 result that contains a backtick, the paragraph's backticks are written as ``&#96;``, because a backslash is literal
 inside a code span and would not stop it closing. An ``&`` that ends a result is escaped when the text after it would
-complete a character reference. Each replacement renders the same as the plain character.
+complete a character reference. Each replacement renders the same as the plain character. The writer's own code spans
+would end such a construct too, with their backtick fence or a ``)`` they hold, so after a result whose backtick run has
+no closer, or whose link destination is still open, a code element is written as raw ``<code>`` HTML instead, its
+backticks as ``&#96;``. A result that starts with a backtick right after a code span the writer fenced gets an empty
+``<!---->`` comment before it, which keeps the two runs apart.
 
 Block syntax that a result starts at the beginning of a line is left to the converter, because only a parse of the whole
 line would tell which block it opened. Such a result takes in the text that follows: a code fence opener makes that text

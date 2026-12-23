@@ -2244,6 +2244,7 @@ def test_converter_result_left_open_is_kept_without_escaping() -> None:
         pytest.param("`<a ", id="backticks"),
         pytest.param("<!-- a --->", id="comment-ends-after-a-dash"),
         pytest.param("<a b=\0", id="nul-values"),
+        pytest.param("](", id="link-destinations"),
     ],
 )
 def test_converter_result_open_markup_is_read_in_linear_steps(piece: str, work_steps: WorkSteps) -> None:
@@ -2566,9 +2567,10 @@ def test_converter_code_fence_holds_no_html_block(result: str, expected: str) ->
 def test_converter_fence_opener_on_its_last_line_is_read_as_text(result: str) -> None:
     converters: dict[str, Converter] = {"u": lambda _element, _text: result}
     markdown = parse("<p><u>u</u> title=x&gt;<code>c</code></p>").to_markdown(Markdown(converters=converters))
-    # the code span's backtick lands in the info string, which a backtick fence's may not hold
-    assert markdown == f"{result[:-2]}\\<b title=x>`c`"
-    assert _live_markup(markdown) == []
+    # the result's unmatched run writes the code span raw, and a comment puts the backtick a fence's info string may not
+    # hold in its place
+    assert markdown == f"{result[:-2]}\\<b title=x><!--`--><code>c</code>"
+    assert _live_markup(markdown) == ["<!--`-->", "<code>", "</code>"]
 
 
 @pytest.mark.parametrize(
@@ -2693,6 +2695,54 @@ def test_converter_html_block_is_read_past_container_markers(html: str, result: 
     markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
     assert markdown == expected.format("\\<img src=x onerror=alert(1)>")
     assert "&lt;img" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param(
+            "<p>x <u>a</u> <code>{}</code></p>",
+            "`",
+            r"x ` <code>\<img src\=x onerror\=alert\(1\)\></code>",
+            id="unmatched-backtick",
+        ),
+        pytest.param(
+            "<p>x <u>a</u> <code>x)</code> <code>{}</code></p>",
+            "![a](",
+            r"x ![a]( <code>x\)</code> <code>\<img src\=x onerror\=alert\(1\)\></code>",
+            id="open-destination",
+        ),
+        pytest.param("<p>x <u>a</u> <code>a`b</code></p>", "`", "x ` <code>a&#96;b</code>", id="backtick-in-code"),
+        pytest.param(
+            "<p>x <u>a</u> <code>{}</code></p>", "`a`", "x `a` `<img src=x onerror=alert(1)>`", id="matched-backticks"
+        ),
+        pytest.param("<p>x <u>a</u> <code>x)</code></p>", "[a](/x)", "x [a](/x) `x)`", id="closed-destination"),
+        pytest.param(
+            "<p>x <u>a</u> <code>x)</code></p>", "[a](b(c)", r"x [a](b(c) <code>x\)</code>", id="nested-parens"
+        ),
+        pytest.param("<p>x <u>a</u> <code>x)</code></p>", r"[a](\(", r"x [a](\( <code>x\)</code>", id="escaped-paren"),
+        pytest.param(
+            "<p>x <u>a</u></p><p><code>{}</code></p>", "`", "x `\n\n`<img src=x onerror=alert(1)>`", id="next-paragraph"
+        ),
+        pytest.param("<p>x <u>a</u><code>b`c</code></p>", "`x`", r"x `x`<code>b\`c</code>", id="adjacent-span"),
+        pytest.param("<p>x <u>a</u> <code>x)</code></p>", "(a", "x (a `x)`", id="paren-first"),
+        pytest.param("<p>x <u>a</u> <code>x)</code></p>", "a)", "x a) `x)`", id="close-paren-only"),
+        pytest.param(
+            "<p><code>{}</code><u>a</u> z</p>",
+            "`x",
+            "`<img src=x onerror=alert(1)>`<!---->`x z",
+            id="backtick-after-span",
+        ),
+        pytest.param(
+            "<p><code>{}</code><u>a</u> z</p>", "x`", "`<img src=x onerror=alert(1)>`x` z", id="text-after-span"
+        ),
+    ],
+)
+def test_converter_result_left_open_keeps_code_spans_closed(html: str, result: str, expected: str) -> None:
+    page = parse(html.format("&lt;img src=x onerror=alert(1)&gt;"))
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
 def test_converter_unclosed_quote_line_without_escaping_stays_inline() -> None:
