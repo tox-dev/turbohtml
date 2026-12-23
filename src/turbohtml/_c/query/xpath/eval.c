@@ -329,7 +329,7 @@ static int ucs4_eq_ascii(const Py_UCS4 *text, Py_ssize_t text_len, const char *a
    name whose own prefix binds the test's URI, as XPath 1.0 defines them. A tree that never held an xmlns declaration
    puts every name in no namespace, so its tests keep the plain compare. Any other XML tree carries a namespace index:
    each element and attribute records interned ids for its namespace and local name, filled lazily by one pass over the
-   tree and rebuilt after a mutation, so a name test compares integers per node. */
+   tree and refilled where a mutation can have changed them, so a name test compares integers per node. */
 
 static const Py_UCS4 xp_xml_uri[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w', 'w', '.', 'w',
                                      '3', '.', 'o', 'r', 'g', '/', 'X', 'M', 'L', '/', '1', '9',
@@ -344,9 +344,12 @@ static const Py_UCS4 xp_xml_uri[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w'
 
 typedef struct {
     uint32_t ns;         /* interned namespace id, NS_NONE or NS_UNBOUND */
-    uint32_t local;      /* interned local name id, NS_UNSET while unfilled */
+    uint32_t local;      /* interned local name id, NS_UNSET while unfilled, 0 for a node that is not an element */
     uint32_t attrs;      /* base of this element's attribute pairs */
     uint32_t attr_count; /* how many attribute pairs follow base */
+    uint32_t attr_room;  /* how many pairs the run at base holds, so a refill reuses it */
+    uint32_t parent;     /* the parent's seq + 1 at the fill, 0 for none */
+    uint64_t checked;    /* the epoch in which the slot was last found to hold */
 } ns_slot;
 
 typedef struct {
@@ -365,14 +368,24 @@ typedef struct {
     uint32_t hash;
 } ns_string;
 
-/* The namespace index of one tree, owned by the tree and freed with it. slots are by node creation sequence; an element
-   the index has not visited keeps NS_UNSET there, so a node added since the last fill is filled on first use. The
-   strings table interns UTF-8 names and URIs to ids that stay valid for the tree's lifetime. */
+/* The most parentless nodes an epoch watches (ns_watch_top) before it starts over. */
+#define NS_TOPS 64
+
+/* The namespace index of one tree, owned by the tree and freed with it. slots are by node creation sequence, which a
+   node keeps for the tree's lifetime; an element the index has not visited keeps NS_UNSET there, so a node added since
+   the last fill is filled on first use. A slot holds while its node and every ancestor sit under the parent they had
+   when filled, since the declarations in scope come from that chain alone. A node changes parent only by an unlink or
+   by the insertion of a parentless node, so an epoch lasts until the process-wide unlink count moves or one of the
+   parentless nodes it climbed to (tops) gains a parent; a slot checked within the epoch is trusted without a climb.
+   The strings table interns UTF-8 names and URIs to ids that stay valid for the tree's lifetime. */
 struct xp_ns_index {
     struct th_tree *tree;
     uint64_t attr_version;
     uint64_t xmlns_version;
     uint64_t unlinks;
+    uint64_t epoch;
+    struct th_node *tops[NS_TOPS];
+    size_t top_count;
     ns_slot *slots;
     size_t slot_capacity;
     ns_pair *pairs;
@@ -631,14 +644,15 @@ static int ns_prefixed_id(struct xp_ns_index *index, struct th_tree *tree, const
     return 0;
 }
 
-/* Binds the declarations of one element, then fills its slot and attribute pairs unless an earlier fill did. */
-static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_node *node) {
+/* Binds the declarations node carries. A climb (outer set) meets the nearest declaration of a prefix first, so it
+   binds only the prefixes no nearer element bound. */
+static int ns_declare(struct xp_ns_index *index, struct th_tree *tree, struct th_node *node, int outer) {
     th_node_attr *attrs;
     Py_ssize_t count = th_node_attributes(node, &attrs);
     for (Py_ssize_t at = 0; at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
-        if (!ns_is_declaration(name, name_len)) {
+        if (!ns_is_declaration(name, name_len) || (outer && ns_latest(index, attrs[at].name_atom) != NS_UNSET)) {
             continue;
         }
         uint32_t id = NS_NONE;
@@ -652,13 +666,31 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
             return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
-    if (node->seq < index->slot_capacity && index->slots[node->seq].local != NS_UNSET) {
-        return 0;
-    }
+    return 0;
+}
+
+static uint32_t ns_parent_key(const struct th_node *node) {
+    return node->parent == NULL ? 0 : node->parent->seq + 1;
+}
+
+/* The slot of node, its parent and epoch recorded; NULL out of memory. */
+static ns_slot *ns_stamp(struct xp_ns_index *index, struct th_node *node) {
     if (ns_reserve_slots(index, (size_t)node->seq + 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                            /* GCOVR_EXCL_LINE */
+        return NULL;                                          /* GCOVR_EXCL_LINE */
     }
     ns_slot *slot = &index->slots[node->seq];
+    slot->parent = ns_parent_key(node);
+    slot->checked = index->epoch;
+    return slot;
+}
+
+/* Binds the declarations of one element, then fills its slot and attribute pairs. */
+static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_node *node) {
+    if (ns_declare(index, tree, node, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                              /* GCOVR_EXCL_LINE */
+    }
+    th_node_attr *attrs;
+    Py_ssize_t count = th_node_attributes(node, &attrs);
     char *qname = ns_scratch(index, (size_t)node->text_len * 4 + 1);
     if (qname == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE */
@@ -679,10 +711,19 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
     if (local_id == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;       /* GCOVR_EXCL_LINE */
     }
-    if (ns_reserve_pairs(index, index->pair_count + (size_t)count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                                        /* GCOVR_EXCL_LINE */
+    ns_slot *slot = ns_stamp(index, node);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
     }
-    uint32_t base = (uint32_t)index->pair_count;
+    /* a node refilled after each move would otherwise leave a run of pairs behind every time */
+    if (slot->local == NS_UNSET || (uint32_t)count > slot->attr_room) {
+        if (ns_reserve_pairs(index, index->pair_count + (size_t)count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
+            return -1;                                                        /* GCOVR_EXCL_LINE */
+        }
+        slot->attrs = (uint32_t)index->pair_count;
+        slot->attr_room = (uint32_t)count;
+        index->pair_count += (size_t)count;
+    }
     for (Py_ssize_t at = 0; at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
@@ -702,16 +743,16 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
         if (pair.local == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;         /* GCOVR_EXCL_LINE */
         }
-        index->pairs[index->pair_count++] = pair;
+        index->pairs[slot->attrs + (size_t)at] = pair;
     }
     slot->ns = ns;
     slot->local = local_id;
-    slot->attrs = base;
     slot->attr_count = (uint32_t)count;
     return 0;
 }
 
-/* One pass over the subtree at top, binding declarations on the way down and undoing them on the way up. */
+/* One pass over the subtree at top, binding declarations on the way down and undoing them on the way up. Every node
+   gets a slot, so a climb through a node that is not an element can tell whether it moved. */
 static int ns_walk(struct xp_ns_index *index, struct th_tree *tree, struct th_node *top) {
     struct th_node *node = top;
     for (;;) {
@@ -723,6 +764,12 @@ static int ns_walk(struct xp_ns_index *index, struct th_tree *tree, struct th_no
             if (ns_enter(index, tree, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1;                         /* GCOVR_EXCL_LINE */
             }
+        } else {
+            ns_slot *slot = ns_stamp(index, node);
+            if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;      /* GCOVR_EXCL_LINE */
+            }
+            slot->local = 0;
         }
         if (node->first_child != NULL) {
             node = node->first_child;
@@ -744,31 +791,86 @@ static int ns_walk(struct xp_ns_index *index, struct th_tree *tree, struct th_no
     }
 }
 
+static int ns_inherit(struct xp_ns_index *index, struct th_tree *tree, struct th_node *parent) {
+    for (struct th_node *ancestor = parent; ancestor != NULL; ancestor = ancestor->parent) {
+        TH_WORK_STEP();
+        if (ancestor->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        if (ns_declare(index, tree, ancestor, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                  /* GCOVR_EXCL_LINE */
+        }
+    }
+    return 0;
+}
+
+/* Refills the subtree at top under the declarations its ancestors make. */
 static int ns_fill(struct xp_ns_index *index, struct th_tree *tree, struct th_node *top) {
     index->default_atom = th_attr_lookup(tree, "xmlns", 5);
     index->mark_count = 0;
     index->undo_count = 0;
-    int status = ns_walk(index, tree, top);
+    int status = ns_inherit(index, tree, top->parent);
+    if (status == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        status = ns_walk(index, tree, top);
+    }
     ns_undo_to(index, 0);
     index->mark_count = 0;
     return status;
 }
 
-/* A node the index has not filled: fill the whole tree below its top, which every later node under that top reuses. */
-static TH_NOINLINE int ns_ensure(struct xp_ns_index *index, struct th_node *node) {
-    struct th_node *top = node;
-    while (top->parent != NULL) {
-        top = top->parent;
+static void ns_new_epoch(struct xp_ns_index *index) {
+    index->epoch++;
+    index->top_count = 0;
+}
+
+/* Watches top, a parentless node a climb reached: once it gains a parent, an insertion that unlinks nothing, the
+   chains through it are climbed again. A climb reaches only a top not yet checked this epoch, so no top repeats. */
+static void ns_watch_top(struct xp_ns_index *index, struct th_node *top) {
+    if (index->top_count == NS_TOPS) {
+        ns_new_epoch(index);
     }
-    if (ns_fill(index, index->tree, top) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                              /* GCOVR_EXCL_LINE */
+    index->tops[index->top_count++] = top;
+}
+
+static int ns_current(const struct xp_ns_index *index, const struct th_node *node) {
+    return node->seq < index->slot_capacity && index->slots[node->seq].checked == index->epoch;
+}
+
+static int ns_holds(const struct xp_ns_index *index, const struct th_node *node) {
+    return node->seq < index->slot_capacity && index->slots[node->seq].local != NS_UNSET &&
+           index->slots[node->seq].parent == ns_parent_key(node);
+}
+
+/* Brings the slot of node up to date. The climb stops at the first ancestor checked this epoch or at the top. Only the
+   highest node on it whose slot is unfilled or was filled under another parent can have moved, so only its subtree is
+   refilled, and the rest of the climb is marked checked. */
+static TH_NOINLINE int ns_ensure(struct xp_ns_index *index, struct th_node *node) {
+    struct th_node *stale = NULL;
+    struct th_node *top = node;
+    struct th_node *climbed = node;
+    while (climbed != NULL && !ns_current(index, climbed)) {
+        TH_WORK_STEP();
+        if (!ns_holds(index, climbed)) {
+            stale = climbed;
+        }
+        top = climbed;
+        climbed = climbed->parent;
+    }
+    if (climbed == NULL) {
+        ns_watch_top(index, top);
+    }
+    for (struct th_node *held = stale == NULL ? node : stale->parent; held != climbed; held = held->parent) {
+        index->slots[held->seq].checked = index->epoch;
+    }
+    if (stale != NULL && ns_fill(index, index->tree, stale) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                                 /* GCOVR_EXCL_LINE */
     }
     return 0;
 }
 
 static XP_STEP_INLINE int ns_element_matches(const step_match *match, struct th_node *node) {
     struct xp_ns_index *index = match->ns_index;
-    if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET) {
+    if (!ns_current(index, node)) {
         if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                    /* GCOVR_EXCL_LINE */
         }
@@ -781,10 +883,10 @@ static int ns_attribute_matches(const step_match *match, struct th_node *node, P
     struct xp_ns_index *index = match->ns_index;
     th_node_attr *attrs;
     Py_ssize_t count = th_node_attributes(node, &attrs);
-    if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET ||
-        index->slots[node->seq].attr_count != (uint32_t)count) {
-        if (node->seq < index->slot_capacity) {
-            index->slots[node->seq].local = NS_UNSET;
+    if (!ns_current(index, node) || index->slots[node->seq].attr_count != (uint32_t)count) {
+        if (node->seq < index->slot_capacity && index->slots[node->seq].attr_count != (uint32_t)count) {
+            index->slots[node->seq].local = NS_UNSET; /* filled under the attributes it had, so refill it */
+            index->slots[node->seq].checked = 0;
         }
         if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                    /* GCOVR_EXCL_LINE */
@@ -795,8 +897,32 @@ static int ns_attribute_matches(const step_match *match, struct th_node *node, P
     return pair->local == match->want_local_id && pair->ns == match->want_ns_id;
 }
 
-/* The namespace index of tree, created on first use and brought up to date: a mutation since the last fill empties
-   its slots (lazily refilled) and its attribute pairs. NULL out of memory. */
+/* Brings index up to date: a declaration edit or rename, or an attribute edit before an attribute test, empties its
+   slots (lazily refilled) and its attribute pairs, and a node that may have changed parent starts a new epoch. */
+static void ns_refresh(struct xp_ns_index *index, struct th_tree *tree, int attributes) {
+    uint64_t attr_version = th_tree_attr_version(tree);
+    /* Ordinary attribute edits can shift attribute pairs without changing any element name. */
+    if (index->xmlns_version != tree->xmlns_version || (attributes && index->attr_version != attr_version)) {
+        index->xmlns_version = tree->xmlns_version;
+        for (size_t at = 0; at < index->slot_capacity; at++) {
+            index->slots[at].local = NS_UNSET;
+        }
+        index->pair_count = 0;
+        index->attr_version = attr_version;
+        ns_new_epoch(index);
+    }
+    uint64_t unlinks = th_tree_unlinks();
+    int moved = index->unlinks != unlinks;
+    for (size_t at = 0; at < index->top_count && !moved; at++) {
+        moved = index->tops[at]->parent != NULL;
+    }
+    if (moved) {
+        index->unlinks = unlinks;
+        ns_new_epoch(index);
+    }
+}
+
+/* The namespace index of tree, created on first use and brought up to date (ns_refresh). NULL out of memory. */
 static struct xp_ns_index *xp_ns_index_for(struct th_tree *tree, int attributes) {
     struct xp_ns_index *index = tree->ns_index;
     if (index == NULL) {
@@ -805,25 +931,14 @@ static struct xp_ns_index *xp_ns_index_for(struct th_tree *tree, int attributes)
             return NULL;     /* GCOVR_EXCL_LINE */
         }
         index->tree = tree;
+        index->epoch = 1; /* above the 0 an unchecked slot holds */
         tree->ns_index = index;
         index->xml_id = ns_intern(index, XP_XML_URI_UTF8, (Py_ssize_t)sizeof(XP_XML_URI_UTF8) - 1);
         if (index->xml_id == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return NULL;          /* GCOVR_EXCL_LINE */
         }
     }
-    uint64_t attr_version = th_tree_attr_version(tree);
-    uint64_t unlinks = th_tree_unlinks();
-    /* Ordinary attribute edits can shift attribute pairs without changing any element name. */
-    if (index->xmlns_version != tree->xmlns_version || index->unlinks != unlinks ||
-        (attributes && index->attr_version != attr_version)) {
-        index->xmlns_version = tree->xmlns_version;
-        for (size_t at = 0; at < index->slot_capacity; at++) {
-            index->slots[at].local = NS_UNSET;
-        }
-        index->pair_count = 0;
-        index->attr_version = attr_version;
-        index->unlinks = unlinks;
-    }
+    ns_refresh(index, tree, attributes);
     return index;
 }
 
@@ -3903,6 +4018,10 @@ static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step,
         slot->known[index] = 1;
     }
     *match = slot->matches[index];
+    if (match->ns_index != NULL) {
+        /* the memo outlives a rename and an insertion, neither of which it watches */
+        ns_refresh(match->ns_index, ctx->tree, step->axis == AX_ATTRIBUTE);
+    }
     return 0;
 }
 
