@@ -1181,11 +1181,9 @@ if TYPE_CHECKING:
     from turbohtml import Document
 
 _SIBLINGS: Final[Document] = parse_xml(f"<r>{'<a/>' * 100}</r>")
-# the innermost walk starts again from a sibling each time an outer context reaches it, and its predicates read
-# position() and last(), so neither a kept verdict nor a kept step answer applies and the work grows as n^3
-_NESTED: Final[str] = (
-    "count(//a[count(following-sibling::a[count(preceding-sibling::a[last() > position()]) > position()]) > 0])"
-)
+# the inner predicate compares a walk over the preceding siblings with position(), which differs for each outer
+# context, so each of the n^2 (sibling, position) pairs is a new context to keep a value for and the work grows as n^3
+_NESTED: Final[str] = "count(//a[count(following-sibling::a[preceding-sibling::a = position()]) > 0])"
 _DOUBLING: Final[Document] = parse_xml(
     '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
     '<xsl:output method="text"/><xsl:param name="depth"/>'
