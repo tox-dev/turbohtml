@@ -286,6 +286,9 @@ typedef struct {
     sel_memo *legend_memo;
     sel_position_memo *position_memo;
     sel_memo *value_memo;
+    /* when not NULL, :scope outside a :has() matches every element in it rather than scope alone (a driver whose
+       scope elements nest, for a selector of selector_scope_above_subject) */
+    const th_node_map *scope_roots;
 } sel_ctx;
 
 typedef struct {
@@ -347,6 +350,11 @@ void sel_specificity(const sel_complex *complex, int *spec_a, int *spec_b, int *
 int selector_uses_has_memo(const sel_compiled *compiled);
 /* Whether the selector writes :scope anywhere, so a match depends on the scope element. */
 int selector_uses_scope(const sel_compiled *compiled);
+/* Whether every :scope the selector writes outside a :has() is its alternative's only one, a simple of a compound left
+   of the subject that a descendant or child combinator joins to the next compound: the element it matches is then an
+   ancestor of the subject, so the union of the matches under nested scope elements equals one match with all of them
+   as sel_ctx.scope_roots. */
+int selector_scope_above_subject(const sel_compiled *compiled);
 void sel_memo_free(sel_memo *memo);
 /* An answer about one of node's long attribute value buffers, kept in a value memo under a key that names the
    question; every element sharing the buffer finds it. */

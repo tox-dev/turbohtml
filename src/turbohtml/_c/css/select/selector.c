@@ -3166,6 +3166,9 @@ static int sel_match_pseudo(th_node *node, const sel_simple *simple, const sel_c
     /* §6.6 the scoping root: the element the query was rooted at, or, when the root is
        the document (or a fragment), the document element, as :root resolves to */
     case PSEUDO_SCOPE:
+        if (ctx->scope_roots != NULL) {
+            return th_node_map_find(ctx->scope_roots, node) != 0;
+        }
         if (ctx->scope->type == TH_NODE_ELEMENT) {
             return node == ctx->scope;
         }
@@ -3963,6 +3966,7 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
        :scope in rel, nothing below depends on the scope, so the sibling memo carries over. */
     sel_ctx scoped = *ctx;
     scoped.scope = anchor;
+    scoped.scope_roots = NULL;
     scoped.has_memo = NULL;
     sel_memo *memo = lead == '~' ? &ctx->sibling_memo->table : NULL;
     const uint16_t target_atom = sel_compound_known_type_atom(&rel->compounds[0], ctx->tree);
@@ -4013,6 +4017,7 @@ static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, co
        and sibling answers memoized under the outer scope do not carry over */
     sel_ctx scoped = *ctx;
     scoped.scope = anchor;
+    scoped.scope_roots = NULL;
     scoped.sibling_memo = NULL;
     for (int index = 0; index < count; index++) {
         if (!sel_query_work(ctx)) {
@@ -5971,6 +5976,7 @@ static int sel_deep_has_anchor(th_node *anchor, const sel_complex *alts, int cou
     }
     sel_ctx scoped = *ctx;
     scoped.scope = anchor;
+    scoped.scope_roots = NULL;
     scoped.sibling_memo = NULL;
     for (int index = 0; index < count; index++) {
         const sel_complex *rel = &alts[index];
@@ -6122,7 +6128,8 @@ static TH_NOINLINE int sel_matches_with_tables(th_node *node, const sel_compiled
                    compiled->nests_has ? &siblings : NULL,
                    compiled->reads_legend ? &legend_memo : NULL,
                    NULL,
-                   value_memo};
+                   value_memo,
+                   NULL};
     const int matched = sel_matches_alts(node, compiled->alts, compiled->count, &ctx);
     sel_memo_free(&legend_memo);
     sel_memo_free(&siblings.table);
@@ -6154,7 +6161,7 @@ int selector_matches(th_node *node, const sel_compiled *compiled, th_node *scope
     if (compiled->reads_legend || compiled->nests_has) {
         return sel_matches_with_tables(node, compiled, scope, value_memo);
     }
-    sel_ctx ctx = {compiled->tree, scope, compiled->quirks, NULL, NULL, NULL, NULL, NULL, NULL, value_memo};
+    sel_ctx ctx = {compiled->tree, scope, compiled->quirks, NULL, NULL, NULL, NULL, NULL, NULL, value_memo, NULL};
     return sel_matches_alts(node, compiled->alts, compiled->count, &ctx);
 }
 
@@ -6190,6 +6197,31 @@ int selector_uses_scope(const sel_compiled *compiled) {
         uses_scope |= sel_rel_uses_scope(&compiled->alts[alt]);
     }
     return uses_scope;
+}
+
+int selector_scope_above_subject(const sel_compiled *compiled) {
+    for (int alt = 0; alt < compiled->count; alt++) {
+        const sel_complex *complex = &compiled->alts[alt];
+        int scoped = -1;
+        for (int index = 0; index < complex->count; index++) {
+            const sel_compound *compound = &complex->compounds[index];
+            if (scoped == index - 1 && compound->combinator != ' ' && compound->combinator != '>') {
+                return 0;
+            }
+            for (int at = 0; at < compound->count; at++) {
+                const sel_simple *simple = &compound->simples[at];
+                if (simple->kind == ':' && simple->pseudo == PSEUDO_SCOPE && scoped < 0) {
+                    scoped = index;
+                } else if (sel_simple_writes_scope(simple)) {
+                    return 0;
+                }
+            }
+        }
+        if (scoped == complex->count - 1) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /* The lone simple selector of a selector that is one group, one compound, one
