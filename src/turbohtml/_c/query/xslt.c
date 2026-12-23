@@ -1272,7 +1272,7 @@ typedef struct engine {
     /* compile_expression's error text for the handlers that recurse: here, not on their frames, which every nesting
        level repeats */
     char errbuf[256];
-    size_t operations;
+    size_t operations_left; /* counts down so a charge costs one test; a disabled limit starts at SIZE_MAX */
     size_t operation_limit;
 } engine;
 
@@ -1508,8 +1508,13 @@ static int fail_py(engine *eng) {
     return -1;
 }
 
+static size_t operation_allowance(size_t limit) {
+    return limit == 0 ? SIZE_MAX : limit;
+}
+
 static int charge_operation(engine *eng, const char *phase) {
-    if (eng->operation_limit == 0 || ++eng->operations <= eng->operation_limit) {
+    if (eng->operations_left != 0) {
+        eng->operations_left--;
         return 0;
     }
     PyErr_Format(PyExc_ValueError, "xslt: %s exceeded the operation limit of %zu", phase, eng->operation_limit);
@@ -9250,7 +9255,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
 #ifdef TH_STACK_FLOOR
     eng->stack_floor = 0; /* the model may have been compiled on another thread */
 #endif
-    eng->operations = 0;
+    eng->operations_left = operation_allowance(eng->operation_limit);
     eng->number_sites = (xslt_number_sites){0};
     eng->number_namespaces = -1;
     eng->current_number_node = NULL;
@@ -10506,6 +10511,7 @@ TH_NODE_API(, PyObject *, turbohtml_xslt_compile, (PyObject * module, PyObject *
         compiled->model.operation_limit = TH_OPERATION_LIMIT;
     }
 #endif
+    compiled->model.operations_left = operation_allowance(compiled->model.operation_limit);
     compiled->model.output_method = OUT_XML;
     compiled->model.cur_attr = -1;
     compiled->model.owns_model = 1;
