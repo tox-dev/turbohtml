@@ -2536,6 +2536,34 @@ def test_converter_lone_tag_line_holding_nul_ends_before_a_tight_quote() -> None
     assert "&lt;i&gt;" in MarkdownIt("commonmark", {"html": True}).render(markdown)
 
 
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param(
+            "<blockquote><p><u>a</u>{}</p></blockquote>", "\t<div>", "> \t<div>\n>\n> {}", id="tab-after-quote-prefix"
+        ),
+        pytest.param("<p><u>a</u>{}</p>", ">\t<div>", ">\t<div>\n\n{}", id="tab-after-quote-marker"),
+        pytest.param("<p><u>a</u>{}</p>", "-\t<div>", "-\t<div>\n\n{}", id="tab-after-bullet"),
+        pytest.param("<p><u>a</u>{}</p>", "1)\t<div>", "1)\t<div>\n\n{}", id="tab-after-number"),
+        pytest.param("<p><u>a</u>{}</p>", "- > 2. <div>", "- > 2. <div>\n\n{}", id="nested-markers"),
+        pytest.param("<p><u>a</u>a\n{}</p>", "-<pre>\n\n<?x", "-<pre>\n\n<?x\n?>\n\na {}", id="dash-then-tag"),
+        pytest.param("<p><u>a</u>{}</p>", "1.<div>", "1.<div>{}", id="number-then-tag"),
+        pytest.param("<p><u>a</u>{}</p>", "*<div>", "*<div>{}", id="star-then-tag"),
+        pytest.param("<p><u>a</u>{}</p>", "1234567890. <div>", "1234567890. <div>{}", id="ten-digits"),
+        pytest.param("<p><u>a</u>{}</p>", "+ <div>", "+ <div>\n\n{}", id="plus"),
+        pytest.param("<p><u>a</u>{}</p>", "* <div>", "* <div>\n\n{}", id="star"),
+        pytest.param("<p><u>a</u>{}</p>", "-\n<div>", "-\n<div>\n\n{}", id="empty-item"),
+        pytest.param("<p><u>a</u>{}</p>", "a\n12", "a\n12{}", id="digits-at-line-end"),
+        pytest.param("<p><u>a</u>{}</p>", "12<div>", "12<div>{}", id="digits-then-tag"),
+    ],
+)
+def test_converter_html_block_is_read_past_container_markers(html: str, result: str, expected: str) -> None:
+    page = parse(html.format("&lt;img src=x onerror=alert(1)&gt;"))
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected.format("\\<img src=x onerror=alert(1)>")
+    assert "&lt;img" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
 def test_converter_unclosed_quote_line_without_escaping_stays_inline() -> None:
     options = Markdown(converters={"u": lambda _element, _text: "<x a='b>"}, escaping=Markdown.Escaping(mode="none"))
     assert parse(_TIGHT_ITEM_THEN_QUOTE).to_markdown(options) == "- <x a='b>\n  > <i>"
@@ -2597,6 +2625,8 @@ def test_converters_sharing_a_line_open_an_html_block(html: str, first: str, sec
         pytest.param("<", "a", id="tag-name"),
         pytest.param("<a", " b", id="attributes"),
         pytest.param("1", "1", id="list-marker"),
+        pytest.param("-", "-", id="dashes"),
+        pytest.param(">", "\t>", id="quote-markers"),
         pytest.param("<b>x</b>", "<b>x</b>", id="elements"),
     ],
 )

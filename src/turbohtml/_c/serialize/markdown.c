@@ -706,6 +706,38 @@ static int md_line_tag(md_ctx *ctx, Py_ssize_t end) {
     }
 }
 
+/* Past the container markers the line from data[at] to end opens with (CommonMark 5.1, 5.2), and the whitespace,
+   spaces or tabs, around them: a quote's `>`, and a list item's `-`, `+`, `*`, or one to nine digits and a `.` or `)`,
+   which is a marker only when whitespace or the line end follows; whole says the line is complete, so a marker that
+   ends it so far is not one the text written next may still run into. */
+static Py_ssize_t md_html_line_head(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, int whole) {
+    for (;;) {
+        TH_WORK_STEP();
+        while (at < end && (data[at] == ' ' || data[at] == '\t')) {
+            TH_WORK_STEP();
+            at++;
+        }
+        if (at < end && data[at] == '>') {
+            at++;
+            continue;
+        }
+        Py_ssize_t marker = at;
+        while (marker < end && marker - at < 10 && is_ascii_digit(data[marker])) {
+            marker++;
+        }
+        if (marker > at) {
+            marker +=
+                marker - at < 10 && marker < end && (data[marker] == '.' || data[marker] == ')') ? 1 : at - marker;
+        } else if (at < end && (data[at] == '-' || data[at] == '+' || data[at] == '*')) {
+            marker++;
+        }
+        if (marker == at || (marker == end ? !whole : data[marker] != ' ' && data[marker] != '\t')) {
+            return at;
+        }
+        at = marker;
+    }
+}
+
 /* What the line written so far opens (CommonMark 4.6). A reader copies the lines after an HTML block out verbatim,
    their backslash escapes and code fences dead, so the caller keeps what it writes next off them. The line is read from
    the output rather than from the prefix, past whatever a container leads a line with (indentation, quote markers, a
@@ -715,7 +747,6 @@ static int md_line_tag(md_ctx *ctx, Py_ssize_t end) {
    at most twice in a row by the wrap check, since the word it lets onto a lone tag's line ends that tag's being alone.
    One without them keeps md_line_tag's reading. */
 static int md_line_html(md_ctx *ctx) {
-    static const char lead[] = " >-*+.)0123456789";
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t end = md_line_end(ctx);
     /* the walk writes a raw block and a lone tag whole, each ending on its `>`, so the scan back is skipped for any
@@ -731,11 +762,8 @@ static int md_line_html(md_ctx *ctx) {
         TH_WORK_STEP();
         start--;
     }
-    while (start < end && data[start] < 0x80 && memchr(lead, (int)data[start], sizeof(lead) - 1) != NULL) {
-        start++;
-    }
     Py_ssize_t after;
-    int kind = md_html_block_start(data, start, end, 1, &after);
+    int kind = md_html_block_start(data, md_html_line_head(data, start, end, 1), end, 1, &after);
     return kind == 7 ? MD_HTML_LINE_TAG : kind == 6 ? MD_HTML_LINE_BLOCK : MD_HTML_LINE_NONE;
 }
 
@@ -4351,7 +4379,6 @@ static Py_ssize_t md_fence_continues(const Py_UCS4 *data, Py_ssize_t lead, Py_ss
    item that an earlier result opened can hold its lines as live content. */
 static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int fences, const char **close,
                               Py_ssize_t *settled) {
-    static const char lead[] = " >-*+.)0123456789";
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t start = from;
     Py_ssize_t resume = continued ? ctx->html_head : -1;
@@ -4426,10 +4453,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
                 fence = indent - fence_body < 4 ? md_fence_run(data, indent, end, &fence_mark) : 0;
                 *settled = fence > 0 ? stop : *settled;
             }
-            while (head < end && data[head] < 0x80 && memchr(lead, (int)data[head], sizeof(lead) - 1) != NULL) {
-                TH_WORK_STEP();
-                head++;
-            }
+            head = md_html_line_head(data, head, end, stop < ctx->out.len);
             Py_UCS4 mark = 0;
             if (fence == 0 && md_fence_run(data, head, end, &mark) > 0) {
                 ctx->fence_doubt = 1;
