@@ -84,6 +84,15 @@ static void parse_node_test(parser *ps, int32_t step) {
         lex_next(lx);
         return;
     }
+    if (lx->kind == TK_NS_STAR) {
+        ps->prog->nodes[step].test = NT_NS_STAR;
+        ps->prog->nodes[step].prefix_len = lx->tprefix;
+        if (copy_text(ps->prog, step, lx->tstart, lx->tlen) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            fail(ps, "out of memory");                             /* GCOVR_EXCL_LINE */
+        } /* GCOVR_EXCL_LINE: brace of the never-taken alloc-failure branch */
+        lex_next(lx);
+        return;
+    }
     if (lx->kind != TK_NAME) {
         fail(ps, "expected a node test");
         return;
@@ -228,7 +237,8 @@ static int32_t parse_step(parser *ps) {
 }
 
 static int starts_step(tok_kind kind) {
-    return kind == TK_NAME || kind == TK_STAR || kind == TK_AT || kind == TK_DOT || kind == TK_DOTDOT;
+    return kind == TK_NAME || kind == TK_STAR || kind == TK_NS_STAR || kind == TK_AT || kind == TK_DOT ||
+           kind == TK_DOTDOT;
 }
 
 /* A RelativeLocationPath chained onto an existing head step list (after / or //).
@@ -1242,7 +1252,7 @@ static int is_bound(const xp_namespace *items, Py_ssize_t len, const Py_UCS4 *pr
 static int has_prefixed_name(const xp_program *prog) {
     for (int32_t index = 0; index < prog->count; index++) {
         const xn *node = &prog->nodes[index];
-        if (node->kind == XN_STEP && node->test == NT_NAME && node->prefix_len > 0) {
+        if (node->kind == XN_STEP && node->prefix_len > 0) {
             return 1;
         }
     }
@@ -1263,8 +1273,7 @@ int xp_bind_namespaces(xp_program *prog, xp_prefix_resolve_fn resolve, void *con
     int failed = 0;
     for (int32_t index = 0; index < prog->count; index++) {
         const xn *node = &prog->nodes[index];
-        if (node->kind != XN_STEP || node->test != NT_NAME || node->prefix_len == 0 ||
-            is_bound(items, len, node->str, node->prefix_len)) {
+        if (node->kind != XN_STEP || node->prefix_len == 0 || is_bound(items, len, node->str, node->prefix_len)) {
             continue;
         }
         const Py_UCS4 *uri = NULL;

@@ -75,6 +75,8 @@ the suffix, so ``//svg:rect`` finds the SVG rectangle while the unprefixed ``//r
 
     1
 
+``svg:*`` matches every element, or on the attribute axis every attribute, in the namespace ``svg`` binds.
+
 Pass ``$name`` variables as keyword arguments instead of formatting values into the expression string, so a value with
 quotes or special characters cannot break the query:
 

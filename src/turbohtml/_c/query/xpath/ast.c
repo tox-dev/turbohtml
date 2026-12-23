@@ -122,6 +122,7 @@ static void dump_step(dumper *out, const xp_program *prog, int32_t idx) {
     dput(out, ' ');
     switch (expr->test) {
     case NT_NAME:
+    case NT_NS_STAR:
         dputs(out, "name '");
         dput_run(out, expr->str, expr->str_len);
         dput(out, '\'');
