@@ -4432,6 +4432,73 @@ def test_unsupported_type_after_a_valid_binding_frees_the_partial(variable_doc: 
         variable_doc.xpath("$good", good="x", bad=[1])  # ty: ignore[invalid-argument-type]  # the second binding is unsupported
 
 
+class _Text(str):  # ruff:ignore[subclass-builtin]  # the entries must accept a str subclass as a str
+    __slots__ = ()
+
+
+_PythonValue: TypeAlias = "float | str | bytes | dict[str, int] | Element | list[Element] | None"
+
+
+def _bind_variable(document: Document, value: _PythonValue) -> XPathResult:
+    return document.xpath("$v", v=cast("str", value))
+
+
+def _bind_compiled_variable(document: Document, value: _PythonValue) -> XPathResult:
+    return XPath("$v")(document, v=cast("str", value))
+
+
+def _return_from_extension(document: Document, value: _PythonValue) -> XPathResult:
+    return document.xpath("g()", extensions={(None, "g"): lambda _context: cast("str", value)})
+
+
+_XPATH_ENTRIES: Final[tuple[Callable[[Document, _PythonValue], XPathResult], ...]] = (
+    _bind_variable,
+    _bind_compiled_variable,
+    _return_from_extension,
+)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(5, 5.0, id="int"),
+        pytest.param(1.5, 1.5, id="float"),
+        pytest.param(True, True, id="bool"),
+        pytest.param(_Text("1"), "1", id="str-subclass"),
+        pytest.param("\ud800", "\ud800", id="lone-surrogate"),
+    ],
+)
+@pytest.mark.parametrize("entry", _XPATH_ENTRIES)
+def test_python_scalars_at_each_xpath_entry(
+    value: float | str, expected: float | str, entry: Callable[[Document, _PythonValue], XPathResult]
+) -> None:
+    assert entry(parse_xml("<r/>"), value) == expected
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [pytest.param(lambda root: [root], id="list"), pytest.param(lambda root: root, id="node")],
+)
+@pytest.mark.parametrize("entry", _XPATH_ENTRIES)
+def test_python_elements_at_each_xpath_entry(
+    wrap: Callable[[Element], Element | list[Element]], entry: Callable[[Document, _PythonValue], XPathResult]
+) -> None:
+    document = parse_xml("<r/>")
+    root = cast("Element", document.root)
+    assert entry(document, wrap(root)) == [root]
+
+
+@pytest.mark.parametrize(
+    "value", [pytest.param(None, id="none"), pytest.param(b"1", id="bytes"), pytest.param({"a": 1}, id="dict")]
+)
+@pytest.mark.parametrize("entry", _XPATH_ENTRIES)
+def test_python_values_of_another_type_at_each_xpath_entry_raise(
+    value: bytes | dict[str, int] | None, entry: Callable[[Document, _PythonValue], XPathResult]
+) -> None:
+    with pytest.raises(TypeError, match="must be str, int, float, bool, an element, or an iterable of elements"):
+        entry(parse_xml("<r/>"), value)
+
+
 def test_integer_too_large_for_a_double(variable_doc: turbohtml.Node) -> None:
     with pytest.raises(OverflowError):
         variable_doc.xpath("$n", n=10**400)

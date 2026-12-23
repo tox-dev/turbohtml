@@ -534,6 +534,58 @@ def test_strparam_rejects_non_str() -> None:
         strparam(1)  # ty: ignore[invalid-argument-type]  # the call under test rejects a non-str
 
 
+_PARAM_SHEET: Final[str] = '<xsl:param name="p"/><xsl:template match="/"><xsl:value-of select="$p"/></xsl:template>'
+
+
+@pytest.mark.parametrize(
+    ("value", "type_name"),
+    [
+        pytest.param(5, "int", id="int"),
+        pytest.param(1.5, "float", id="float"),
+        pytest.param(True, "bool", id="bool"),
+        pytest.param(None, "NoneType", id="none"),
+        pytest.param(b"1", "bytes", id="bytes"),
+        pytest.param(["1"], "list", id="list"),
+        pytest.param({"a": "1"}, "dict", id="dict"),
+        pytest.param(parse_xml("<r/>").root, "Element", id="node"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("call", "name"),
+    [
+        pytest.param(lambda sheet, source, value: Transform(sheet)(source, p=value), "p", id="Transform"),
+        pytest.param(lambda sheet, source, value: Transform(sheet)(source, q=value), "q", id="Transform-undeclared"),
+        pytest.param(lambda sheet, source, value: transform(sheet, source, p=value), "p", id="transform"),
+        pytest.param(lambda sheet, source, value: transform(sheet, source, q=value), "q", id="transform-undeclared"),
+    ],
+)
+def test_transform_parameter_of_another_type_raises(
+    value: float | bytes | list[str] | dict[str, str] | Element | None,
+    type_name: str,
+    call: Callable[[turbohtml.Document, turbohtml.Document, str], str],
+    name: str,
+) -> None:
+    message = rf"parameter '{name}' must be a str holding an XPath expression, not {type_name}"
+    with pytest.raises(TypeError, match=message):
+        call(_sheet(_PARAM_SHEET), parse_xml("<r/>"), cast("str", value))
+
+
+class _Expression(str):  # ruff:ignore[subclass-builtin]  # a str subclass must pass as a str
+    __slots__ = ()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(_Expression("1 + 1"), "2", id="str-subclass"),
+        pytest.param(strparam("\ud800"), "\ud800", id="lone-surrogate-literal"),
+        pytest.param("\ud800", "", id="lone-surrogate-name-test"),
+    ],
+)
+def test_transform_parameter_str_forms_evaluate(value: str, expected: str) -> None:
+    assert _run("<r/>", _PARAM_SHEET, p=value) == expected
+
+
 def test_transform_top_level_param_default_and_override() -> None:
     body = (
         '<xsl:param name="who" select="\'anon\'"/><xsl:template match="/"><xsl:value-of select="$who"/></xsl:template>'
