@@ -3978,7 +3978,7 @@ static Py_ssize_t md_html_skip_space(const Py_UCS4 *data, Py_ssize_t at, Py_ssiz
 
 static Py_ssize_t md_html_skip_name(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, const char *extra) {
     while (at < end && (is_ascii_alpha(data[at]) || is_ascii_digit(data[at]) ||
-                        (data[at] < 0x80 && memchr(extra, (int)data[at], strlen(extra)) != NULL))) {
+                        (data[at] - 1 < 0x7F && strchr(extra, (int)data[at]) != NULL))) {
         TH_WORK_STEP();
         at++;
     }
@@ -4273,7 +4273,7 @@ static Py_ssize_t md_lt_space(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len
 
 static Py_ssize_t md_lt_name(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, const char *extra) {
     while (at < len && (is_ascii_alpha(data[at]) || is_ascii_digit(data[at]) ||
-                        (data[at] < 0x80 && memchr(extra, (int)data[at], strlen(extra)) != NULL))) {
+                        (data[at] - 1 < 0x7F && strchr(extra, (int)data[at]) != NULL))) {
         TH_WORK_STEP();
         at++;
     }
