@@ -5720,6 +5720,28 @@ def test_kept_context_values_stay_within_their_allowance(peak_bytes: PeakBytes) 
     assert peak_bytes(script, ()) < 80 << 20
 
 
+@pytest.mark.parametrize(
+    ("chars", "members", "limit"),
+    [
+        # each of the 300 <b> keeps the 100,000 characters of string(..) until the allowance is full
+        pytest.param(100_000, 300, 80 << 20, id="allowance"),
+        # past XP_STRING_KEPT_CHARS a string-value is built again rather than kept
+        pytest.param(4_200_000, 6, 100 << 20, id="long-string"),
+    ],
+)
+def test_kept_context_strings_stay_within_their_allowance(
+    chars: int, members: int, limit: int, peak_bytes: PeakBytes
+) -> None:
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\n"
+        "document = parse_xml(f\"<r>{'x' * int(sys.argv[1])}{'<b/>' * int(sys.argv[2])}</r>\")\n"
+        "tracemalloc.start()\n"
+        "assert document.xpath(\"count(//b[../b[substring(string(..), position()) = 'q']])\") == 0\n"
+        "print(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (str(chars), str(members))) < limit
+
+
 @pytest.mark.parametrize("seed", range(8))
 def test_kept_context_values_match_the_plain_evaluation(seed: int) -> None:
     # an extension that has run keeps the evaluation from keeping any value, which gives the plain evaluation to compare

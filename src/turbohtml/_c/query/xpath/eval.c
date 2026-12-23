@@ -3385,7 +3385,9 @@ static TH_NOINLINE int eval_keyed(const xp_program *prog, int32_t idx, xp_ctx *c
         }
     }
     int rc = eval_as_written(prog, idx, ctx, out, exists);
-    if (rc < 0) {
+    /* a string longer than the string-values the evaluation keeps (XP_STRING_KEPT_CHARS) is built again, as for a
+       hoisted value */
+    if (rc < 0 || (out->kind == XP_STRING && out->string_len > XP_STRING_KEPT_CHARS)) {
         return rc;
     }
     rc = keyed_keep(kept, key, out);
