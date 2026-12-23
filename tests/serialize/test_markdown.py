@@ -5557,6 +5557,14 @@ _LINK_END: Final[str] = "<!--<\"'(\t-->"
             "<p>x <i>a</i><s>y</s><u>b</u></p>", "![a](", ")", 0, f"x ![a](y{_LINK_END})", id="after-converted-element"
         ),
         pytest.param(
+            "<p>x <i>a</i><s>1<u>b</u></s></p>",
+            "![a](",
+            ")",
+            0,
+            f"x ![a]({_LINK_END}1{_LINK_END})",
+            id="digit-starts-converted-element",
+        ),
+        pytest.param(
             "<p>x <i>a</i><k>b</k>y<u>b</u></p>", "[a]", ")", 0, f"x [a](y{_LINK_END})", id="split-bracket-and-paren"
         ),
         pytest.param(
