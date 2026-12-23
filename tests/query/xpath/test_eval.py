@@ -5538,6 +5538,13 @@ def test_descendant_walks_from_distinct_nodes_count_toward_operation_limit() -> 
         document.xpath("//div[count(div/descendant::span) = 0]")
 
 
+def test_sibling_prefix_walks_count_toward_operation_limit() -> None:
+    # each of the 15,000 <p> walks every sibling before it, 112 million steps against the 100 million limit
+    document = parse_xml(f"<r>{'<p/>' * 15_000}</r>")
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        document.xpath("//p[string(preceding-sibling::p[position() <= 100000][last()]) = 'x']")
+
+
 _NESTED_POSITION_TESTS: Final[tuple[str, ...]] = (
     "//p[../p[../p[count(/html/body/text()) = position()]]]",
     "//p[../p[../p[count(../text()) = position()]]]",

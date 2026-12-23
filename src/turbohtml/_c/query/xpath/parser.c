@@ -1153,9 +1153,8 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
 }
 
 int xp_calls_python(const xp_program *prog, int extensions) {
-    /* GCOVR_EXCL_BR_START: only 3.11, PyPy and free-threaded builds run built-in functions in Python */
-    return prog->has_python_calls || (extensions && prog->has_extensions);
-    /* GCOVR_EXCL_BR_STOP */
+    return prog->has_python_calls || /* GCOVR_EXCL_BR_LINE: only 3.11, PyPy and free-threaded builds */
+           (extensions && prog->has_extensions);
 }
 
 void xp_retain(xp_program *prog) {
