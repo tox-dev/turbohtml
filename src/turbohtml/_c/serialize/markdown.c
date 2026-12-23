@@ -1296,14 +1296,17 @@ static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
     int line_start_marker = !ctx->line_has_content &&
                             (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=' || ch == '|' || ch == ':') &&
                             ctx->escape_prose;
-    if ((escape || line_start_marker) && ch == '`' && ctx->code_open) {
-        md_puts8(&ctx->out, "&#96;"); /* a backslash does not escape inside a code span, so `\`` would close it */
-        ctx->line_has_content = 1;
-        return;
-    }
-    /* after a `]` a converter left, `(` would open an inline link's destination and `:` a link reference definition */
-    if (escape || line_start_marker || (ctx->in_cell && ch == '|') ||
-        ((ch == '(' || ch == ':') && ctx->escape_prose && md_after_bracket(ctx))) {
+    if (escape || line_start_marker) {
+        if (ch == '`' && ctx->code_open) {
+            md_puts8(&ctx->out, "&#96;"); /* a backslash does not escape inside a code span, so `\`` would close it */
+            ctx->line_has_content = 1;
+            return;
+        }
+        sbuf_putc(&ctx->out, '\\');
+    } else if ((ctx->in_cell && ch == '|') ||
+               ((ch == '(' || ch == ':') && ctx->escape_prose && md_after_bracket(ctx))) {
+        /* after a `]` a converter left, `(` would open an inline link's destination and `:` a link reference
+           definition */
         sbuf_putc(&ctx->out, '\\');
     }
     sbuf_putc(&ctx->out, ch);
