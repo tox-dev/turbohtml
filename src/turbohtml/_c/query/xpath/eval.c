@@ -5073,7 +5073,7 @@ static TH_NOINLINE int eval_kept_step(const xp_program *prog, const xn *step, co
         const xp_step_entry *entry = table_find(&kept->tables, key, item);
         if (entry == NULL) {
             Py_ssize_t before = following->len;
-            xp_nodeset one = {current->items + index, 1, 0, current->snapshots};
+            xp_nodeset one = {current->items + index, 1, 0, current->snapshots, 0};
             int rc = eval_path_step_inner(prog, step, match, ctx, &one, following, NULL, seen);
             if (rc < 0) {
                 return rc;
