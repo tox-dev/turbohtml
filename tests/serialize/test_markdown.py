@@ -2254,6 +2254,57 @@ def test_converter_result_open_markup_is_read_in_linear_steps(piece: str, work_s
     )
 
 
+@pytest.mark.parametrize(
+    ("html", "width", "without_converters", "with_converters"),
+    [
+        pytest.param("<p>&lt;div&gt;x&lt;/div&gt;<br>y</p>", 0, "<div>x</div>  \ny", "<div>x</div>\\\ny", id="break"),
+        pytest.param(
+            "<ul><li>&lt;div&gt;x&lt;/div&gt;</li><li>y</li></ul>",
+            0,
+            "- <div>x</div>\n- y",
+            "- <div>x</div>\n\n- y",
+            id="tight-list",
+        ),
+        pytest.param("<p>&lt;div&gt; a&gt; b&gt; c&gt;</p>", 10, "<div> a>\nb> c>", "<div> a>\nb> c>", id="wrap-block"),
+        pytest.param(
+            "<p>&lt;br&gt; a&gt; b&gt; c&gt;</p>", 4, "<br> a>\nb>\nc>", "<br> a>\nb>\nc>", id="wrap-lone-tag"
+        ),
+        pytest.param("<p>&lt;x-a&gt; b&gt; c&gt;</p>", 4, "<x-a>\nb>\nc>", "<x-a> b>\nc>", id="wrap-custom-element"),
+    ],
+)
+def test_html_line_read_loosely_only_without_converters(
+    html: str, width: int, without_converters: str, with_converters: str
+) -> None:
+    options = Markdown(escaping=Markdown.Escaping(mode="none"), wrapping=Markdown.Wrapping(width=width))
+    assert parse(html).to_markdown(options) == without_converters
+    converters: dict[str, Converter] = {"u": lambda _element, text: text}
+    assert parse(html).to_markdown(replace(options, converters=converters)) == with_converters
+
+
+@pytest.mark.parametrize("name", ["table", "ol", "ul", "menu", "blockquote"])
+def test_raw_block_line_wraps_without_converters(name: str) -> None:
+    options = Markdown(escaping=Markdown.Escaping(mode="none"), wrapping=Markdown.Wrapping(width=4))
+    # a lone tag would keep its line, so the block names read as a block and the line breaks after them
+    assert parse(f"<p>&lt;{name}&gt; a&gt; b&gt;</p>").to_markdown(options) == f"<{name}>\na>\nb>"
+
+
+@pytest.mark.parametrize("head", [pytest.param("&lt;div&gt; ", id="block"), pytest.param('&lt;x "', id="open-quote")])
+@pytest.mark.parametrize(
+    "converters",
+    [
+        pytest.param(None, id="without-converters"),
+        pytest.param({"u": lambda _element, text: text}, id="with-converters"),
+    ],
+)
+def test_wrap_check_on_an_html_line_is_linear(
+    head: str, converters: dict[str, Converter] | None, work_steps: WorkSteps
+) -> None:
+    options = Markdown(
+        converters=converters, escaping=Markdown.Escaping(mode="none"), wrapping=Markdown.Wrapping(width=10)
+    )
+    work_steps.assert_linear(lambda n: partial(parse(f"<p>{head}{'a&gt; ' * n}</p>").to_markdown, options), (500, 2000))
+
+
 def test_converters_left_open_on_one_line_are_escaped_in_linear_steps(work_steps: WorkSteps) -> None:
     options = Markdown(converters={"u": lambda _element, _text: "<"})
     work_steps.assert_linear(
