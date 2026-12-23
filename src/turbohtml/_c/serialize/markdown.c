@@ -4154,10 +4154,11 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, const
         while (end > start && is_space(data[end - 1])) {
             end--;
         }
-        /* a blank line holds the prefix with its trailing spaces trimmed; the last line takes the text written next */
+        /* a blank line holds the prefix with its trailing spaces trimmed; the last line takes the text written next.
+           An empty prefix may never have been allocated, and memcmp takes no NULL even for zero bytes. */
         Py_ssize_t shared = end - start < ctx->prefix.len ? end - start : ctx->prefix.len;
         Py_ssize_t head = start;
-        if (memcmp(&data[start], ctx->prefix.data, (size_t)shared * sizeof(Py_UCS4)) == 0) {
+        if (shared > 0 && memcmp(&data[start], ctx->prefix.data, (size_t)shared * sizeof(Py_UCS4)) == 0) {
             head += shared;
         }
         if (kind >= 6 && head >= end && stop < ctx->out.len) {
