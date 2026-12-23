@@ -3176,7 +3176,7 @@ static void charge_string(xp_string_scope *scope, size_t walked, Py_ssize_t len)
 }
 
 /* Characters a function builds, or a regex call reads, for one operation. Concatenating, translating, case mapping and
-   regex scanning measured 0.5 to 4 ns a character, so four of them land in the 8 to 44 ns an operation takes elsewhere. */
+   regex scanning measured 0.5 to 4 ns a character, so four of them land in the 8 to 44 ns of the other operations. */
 #define XP_BUILT_CHARS_PER_OPERATION 4
 
 int xp_charge_built(xp_ctx *ctx, Py_ssize_t chars) {
