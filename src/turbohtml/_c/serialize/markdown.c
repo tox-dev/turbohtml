@@ -4248,9 +4248,10 @@ static int md_lt_body(md_lt_scan *scan, int kind, Py_ssize_t at, Py_ssize_t *aft
     return MD_LT_DONE;
 }
 
-/* Whitespace past ASCII, which markdown-it reads as a tag's whitespace and CommonMark does not. */
+/* Whitespace past ASCII, which markdown-it reads as a tag's whitespace and CommonMark does not. The range test comes
+   last: md_lt_space passes ASCII too, so the ASCII arm Python 3.11's Py_UNICODE_ISSPACE macro holds is taken. */
 static int md_lt_wide_space(Py_UCS4 ch) {
-    return ch >= 0x80 && (Py_UNICODE_ISSPACE(ch) || ch == 0xFEFF);
+    return (Py_UNICODE_ISSPACE(ch) || ch == 0xFEFF) && ch >= 0x80;
 }
 
 /* Past the whitespace at data[at]: -1 when a blank line in it ends the paragraph, -2 at a md_lt_wide_space. */
