@@ -2600,6 +2600,113 @@ def test_converter_fence_line_shaped_like_a_closer_in_a_quote_stays_code(result:
 @pytest.mark.parametrize(
     "result",
     [
+        pytest.param("> ```\ny <a ", id="lazy-line-after-a-quote"),
+        pytest.param("- ```\ny <a ", id="outdented-line-after-an-item"),
+        pytest.param("1. ```\n  y <a ", id="line-short-of-an-ordered-item"),
+        pytest.param("10. ```\n   y <a ", id="line-short-of-a-wide-item"),
+        pytest.param("* ```\n y <a ", id="line-short-of-a-star-item"),
+        pytest.param(" - ```\n  y <a ", id="line-short-of-an-indented-item"),
+        pytest.param("- a\n  ```\ny <a ", id="fence-in-an-item-an-earlier-line-opened"),
+        pytest.param("- a\n\n  ```\ny <a ", id="fence-after-a-blank-line-in-an-item"),
+        pytest.param("- a\nb\n  ```\ny <a ", id="fence-after-a-lazy-line"),
+        pytest.param("> a\n> ```\ny <a ", id="fence-in-a-quote-an-earlier-line-opened"),
+        pytest.param("- > ```\n  y <a ", id="quote-in-an-item"),
+        pytest.param("> - ```\n> y <a ", id="item-in-a-quote"),
+        pytest.param("> > ```\n> y <a ", id="quote-in-a-quote"),
+        pytest.param("- - ```\n  y <a ", id="item-in-an-item"),
+        pytest.param("-\t```\ny <a ", id="tab-after-an-item-marker"),
+        pytest.param(">\t```\ny <a ", id="tab-after-a-quote-marker"),
+        pytest.param(">```\ny <a ", id="quote-marker-without-a-space"),
+        pytest.param("> ```\n>\ny <a ", id="blank-quote-line-then-a-lazy-line"),
+        pytest.param("> ```\n\ny <a ", id="blank-line-ends-the-quote"),
+        pytest.param("- ```\n\ny <a ", id="blank-line-then-an-outdented-line"),
+        pytest.param("a\n2. ```\ny <a ", id="ordered-marker-that-cannot-interrupt"),
+        pytest.param("2. a\n   ```\ny <a ", id="fence-in-an-item-numbered-two"),
+        pytest.param("2) a\n   ~~~\ny <a ", id="tilde-fence-in-an-item-numbered-two"),
+        pytest.param("-\ta\n  ```\ny <a ", id="fence-in-an-item-with-a-tab"),
+        pytest.param("- a\n   ```\n  ```\n  y <a ", id="closer-short-of-the-opener-indent"),
+        pytest.param("- ```\n  x\n  ```\n  ~~~\ny <a ", id="second-fence-in-the-item"),
+        pytest.param("> ```\n>x\n> ```\n> y <a ", id="quote-line-without-a-space"),
+        pytest.param("> a\n  ```\n y\n```\nz <a ", id="top-level-fence-after-a-quote"),
+        pytest.param("> a\n  <pre>\n```\n</pre>\ny <a ", id="html-block-after-a-quote"),
+        pytest.param("```a`\ny <a ", id="backtick-in-the-info-string"),
+        pytest.param("    ```\ny <a ", id="indented-code-not-a-fence"),
+        pytest.param("````\n```\ny <a ", id="closer-too-short"),
+        pytest.param("```\n~~~\ny <a ", id="closer-of-another-character"),
+        pytest.param("```\n> ```\ny <a ", id="closer-behind-a-quote-marker"),
+        pytest.param("> ```\n> y\n> ```\ny <a ", id="closed-in-the-quote"),
+        pytest.param("> ~~~\n  y <a ", id="indented-line-after-a-quote"),
+        pytest.param("- a\n<div>\ny <a ", id="html-block-after-an-item"),
+        pytest.param("- a\n  <x-y>\ny <a ", id="lone-tag-in-an-item"),
+        pytest.param("+\ta\n  ```\ny <a ", id="fence-in-a-plus-item-with-a-tab"),
+        pytest.param("*\ta\n  ```\ny <a ", id="fence-in-a-star-item-with-a-tab"),
+        pytest.param("1234567890) a\n  ```\ny <a ", id="number-too-long-for-an-item"),
+        pytest.param("~~~\nx\n~~~\t\ny <a ", id="closer-with-a-trailing-tab"),
+    ],
+)
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<p><u>a</u>x onclick=alert(1)&gt;</p>", id="paragraph"),
+        pytest.param("<ul><li><u>a</u>x onclick=alert(1)&gt;</li></ul>", id="item"),
+        pytest.param("<blockquote><p><u>a</u>x onclick=alert(1)&gt;</p></blockquote>", id="quote"),
+        pytest.param("<p>w <u>a</u>x onclick=alert(1)&gt;</p>", id="mid-line"),
+    ],
+)
+def test_converter_fence_in_a_container_leaves_no_live_tag(html: str, result: str) -> None:
+    # a fence ends with its quote or list item (CommonMark 5.1, 5.2), so the text after it is read as Markdown again
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onclick]")
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("> ```\ny <a ", "> ```\ny \\<a x onclick=alert(1)>", id="quote"),
+        pytest.param("- ```\ny <a ", "- ```\ny \\<a x onclick=alert(1)>", id="item"),
+    ],
+)
+def test_converter_fence_in_a_container_ends_with_it(result: str, expected: str) -> None:
+    converters: dict[str, Converter] = {"u": lambda _element, _text: result}
+    markdown = parse("<p><u>a</u>x onclick=alert(1)&gt;</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param("a\n~~~", "c\n~~~\n<a", id="tilde"),
+        pytest.param("a\n```\nb", "c\n```\n<a", id="backtick"),
+    ],
+)
+def test_converter_fence_a_result_leaves_open_is_closed_by_a_later_one(first: str, second: str) -> None:
+    # the second result's fence line closes the first one's fence, so its `<a` is text
+    converters: dict[str, Converter] = {"u": lambda _element, _text: first, "i": lambda _element, _text: second}
+    markdown = parse("<p>w<u>a</u> <i>b</i> onclick=alert(1)&gt;</p>").to_markdown(Markdown(converters=converters))
+    assert markdown.endswith("\n\\<a onclick=alert(1)>")
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onclick]")
+
+
+def test_converter_fence_opener_comment_stays_on_the_opener_line() -> None:
+    # a wrap break puts the raw code span on a line of its own, where `<!--` would open an HTML block
+    converters: dict[str, Converter] = {"u": lambda _element, _text: "a\n```"}
+    html = "<p><u>u</u> xxxxxxxxxx <code>&lt;img src=x onclick=alert(1)&gt;</code></p>"
+    markdown = parse(html).to_markdown(Markdown(converters=converters, wrapping=Markdown.Wrapping(width=8)))
+    assert markdown == "a\n```\nxxxxxxxxxx\n<code>\\<img src\\=x onclick\\=alert\\(1\\)\\></code>"
+
+
+def test_converter_fence_after_an_html_block_past_a_quote_is_code() -> None:
+    # the indented `<div>` closes the quote, as a block may not be a lazy line, so the fence after it is top-level
+    result = "> a\n  <div>\n\n~~~\nx <a"
+    converters: dict[str, Converter] = {"section": lambda _element, _text: result}
+    markdown = parse("<section>s</section><p>y</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{result}\n\ny"
+    assert "x &lt;a\n" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
         pytest.param("a\n```<b", id="later-line"),
         pytest.param("```<b", id="first-line"),
         pytest.param("a\n   ```<b", id="indented"),

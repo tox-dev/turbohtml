@@ -252,9 +252,11 @@ comment there, but markdown-it-py 4.3 and older read on to a later ``-->`` in th
 escapes it too, and the newer readers show it as text. The result is read line by line, the way a reader splits it into
 blocks: a line ending next to a heading, a code fence, a thematic break or a line of an HTML block ends what is open
 before it, like a blank line, while one before a quote, list item or table row may not, so a ``<`` open there is
-escaped. A result in a table cell, which the writer puts on one line, is read with its line endings as the spaces they
-become. A NUL character in a result is read as the U+FFFD a reader replaces it with, so an attribute value that holds
-one still leaves the tag open.
+escaped. A code fence or HTML block that opens inside a quote or list item ends with that container, as a reader ends
+it, at a lazy, blank or outdented line. Once the result has opened such a container, a line the writer cannot place for
+certain is read as text, so a ``<`` there is escaped even where a reader shows it as code. A result in a table cell,
+which the writer puts on one line, is read with its line endings as the spaces they become. A NUL character in a result
+is read as the U+FFFD a reader replaces it with, so an attribute value that holds one still leaves the tag open.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
 that contains ``](``, the writer escapes every ``)`` for the rest of the paragraph, so ``"[a]("`` followed by ``b)``
