@@ -214,6 +214,10 @@ struct th_tree {
     th_cap_scan *cap_scans;
     Py_ssize_t cap_scan_capacity;
     uint32_t clone_nodes;
+    /* node_seq and th_tree_unlinks() when the tree was handed to Python (th_tree_mark_handed); pristine_seq fills the
+       padding after clone_nodes */
+    uint32_t pristine_seq;
+    uint64_t pristine_unlinks;
     uint64_t clone_attr_chars;
     /* Adoption leaves holes until a pop reaches them to avoid copying a tall suffix for each formatting end tag. */
     Py_ssize_t open_holes;
