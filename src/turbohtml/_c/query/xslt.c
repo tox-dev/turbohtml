@@ -1272,7 +1272,7 @@ typedef struct engine {
     /* compile_expression's error text for the handlers that recurse: here, not on their frames, which every nesting
        level repeats */
     char errbuf[256];
-    size_t operations;
+    size_t operations_left; /* counts down so a charge costs one test; a disabled limit starts at SIZE_MAX */
     size_t operation_limit;
 } engine;
 
@@ -1508,8 +1508,13 @@ static int fail_py(engine *eng) {
     return -1;
 }
 
+static size_t operation_allowance(size_t limit) {
+    return limit == 0 ? SIZE_MAX : limit;
+}
+
 static int charge_operation(engine *eng, const char *phase) {
-    if (eng->operation_limit == 0 || ++eng->operations <= eng->operation_limit) {
+    if (eng->operations_left != 0) {
+        eng->operations_left--;
         return 0;
     }
     PyErr_Format(PyExc_ValueError, "xslt: %s exceeded the operation limit of %zu", phase, eng->operation_limit);
@@ -2581,9 +2586,9 @@ static const xslt_mode *find_mode(const engine *eng, const Py_UCS4 *mode, Py_ssi
    rule array is pre-sorted by descending (priority, position), so the
    first match wins the section 5.5 conflict resolution. The chains visit only the
    rules that can match node, in that same order, so a rule no node reaches is never built. */
-static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const Py_UCS4 *mode, Py_ssize_t mode_len) {
+static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const Py_UCS4 *mode, Py_ssize_t mode_len,
+                            const xslt_mode *group) {
     size_t slot = 0;
-    const xslt_mode *group = find_mode(eng, mode, mode_len);
     if (group == NULL) {
         return NULL;
     }
@@ -7190,14 +7195,15 @@ static int do_for_each(engine *eng, th_node *instruction, th_node *out_parent) {
 /* The built-in template rules (section 5.8): element/root recurse via
    apply-templates over children; text and attribute copy their string value. */
 static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_UCS4 *mode, Py_ssize_t mode_len,
-                         th_node *out_parent);
+                         const xslt_mode *group, th_node *out_parent);
 
 static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t size, const Py_UCS4 *mode,
-                         Py_ssize_t mode_len, param_pass *passes, int npasses, th_node *out_parent) {
+                         Py_ssize_t mode_len, const xslt_mode *group, param_pass *passes, int npasses,
+                         th_node *out_parent) {
     if (charge_operation(eng, "applying templates") < 0) {
         return -1;
     }
-    xslt_rule *rule = item.attr == -2 ? NULL : best_rule(eng, item.node, item.attr, mode, mode_len);
+    xslt_rule *rule = item.attr == -2 ? NULL : best_rule(eng, item.node, item.attr, mode, mode_len, group);
     if (rule == NULL && eng->py_error) {
         return -1;
     }
@@ -7218,7 +7224,7 @@ static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t s
         }
         scope_drop(eng, mark);
     } else {
-        rc = apply_builtin(eng, item.node, item.attr, mode, mode_len, out_parent);
+        rc = apply_builtin(eng, item.node, item.attr, mode, mode_len, group, out_parent);
     }
     eng->cur_node = saved_node;
     eng->cur_attr = saved_attr;
@@ -7228,7 +7234,7 @@ static int apply_to_item(engine *eng, xp_item item, Py_ssize_t pos, Py_ssize_t s
 }
 
 static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_UCS4 *mode, Py_ssize_t mode_len,
-                         th_node *out_parent) {
+                         const xslt_mode *group, th_node *out_parent) {
     /* XSLT 1.0 section 5.8: the built-in template rule for namespace nodes does nothing. */
     if (attr == -2) {
         return 0;
@@ -7258,13 +7264,12 @@ static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_U
         }
         int rc = 0;
         /* Only a wildcard-chain rule can match a text node, so without one a text child takes its built-in rule. */
-        const xslt_mode *group = find_mode(eng, mode, mode_len);
         const int text_builtin = group == NULL || group->wild < 0;
         for (th_node *child = node->first_child; child != NULL && rc == 0; child = child->next_sibling) {
             child_pos++;
             rc = text_builtin && child->type == TH_NODE_TEXT
-                     ? apply_builtin(eng, child, -1, mode, mode_len, out_parent)
-                     : apply_to_item(eng, (xp_item){child, -1}, child_pos, child_count, mode, mode_len, NULL, 0,
+                     ? apply_builtin(eng, child, -1, mode, mode_len, group, out_parent)
+                     : apply_to_item(eng, (xp_item){child, -1}, child_pos, child_count, mode, mode_len, group, NULL, 0,
                                      out_parent);
         }
         eng->depth--;
@@ -7324,9 +7329,10 @@ static int apply_templates(engine *eng, th_node *instruction, th_node *out_paren
         return -1;
     }
     int rc = 0;
+    const xslt_mode *group = find_mode(eng, mode, mode_len);
     for (Py_ssize_t index = 0; index < value.nodes.len && rc == 0; index++) {
-        rc = apply_to_item(eng, value.nodes.items[index], index + 1, value.nodes.len, mode, mode_len, passes, npasses,
-                           out_parent);
+        rc = apply_to_item(eng, value.nodes.items[index], index + 1, value.nodes.len, mode, mode_len, group, passes,
+                           npasses, out_parent);
     }
     param_passes_drop(passes, npasses);
     PyMem_Free(passes);
@@ -9249,7 +9255,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
 #ifdef TH_STACK_FLOOR
     eng->stack_floor = 0; /* the model may have been compiled on another thread */
 #endif
-    eng->operations = 0;
+    eng->operations_left = operation_allowance(eng->operation_limit);
     eng->number_sites = (xslt_number_sites){0};
     eng->number_namespaces = -1;
     eng->current_number_node = NULL;
@@ -10054,7 +10060,8 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
     int rc = bind_globals(eng, params);
     if (rc == 0) {
         rc = eng->simplified ? instantiate_root(eng, sheet_root, out_root)
-                             : apply_to_item(eng, (xp_item){eng->src_root, -1}, 1, 1, NULL, 0, NULL, 0, out_root);
+                             : apply_to_item(eng, (xp_item){eng->src_root, -1}, 1, 1, NULL, 0, find_mode(eng, NULL, 0),
+                                             NULL, 0, out_root);
     }
     if (rc == 0) {
         auto_select_method(eng, out_root);
@@ -10504,6 +10511,7 @@ TH_NODE_API(, PyObject *, turbohtml_xslt_compile, (PyObject * module, PyObject *
         compiled->model.operation_limit = TH_OPERATION_LIMIT;
     }
 #endif
+    compiled->model.operations_left = operation_allowance(compiled->model.operation_limit);
     compiled->model.output_method = OUT_XML;
     compiled->model.cur_attr = -1;
     compiled->model.owns_model = 1;
