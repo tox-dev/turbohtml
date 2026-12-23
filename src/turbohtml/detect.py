@@ -59,7 +59,7 @@ from ._html import detect_language as native_detect_language
 NormalizationForm = Literal["NFC", "NFD", "NFKC", "NFKD"]
 
 
-def _refuse_encode(text: str, errors: str = "strict", /) -> tuple[bytes, int]:  # ruff:ignore[unused-function-argument]  # the codec API passes errors; the refusal ignores it
+def _refuse_encode(text: str, errors: str = "strict", /) -> tuple[bytes, int]:  # ruff:ignore[unused-function-parameter]  # the codec API passes errors; the refusal ignores it
     # Refuse to encode: the generated tables are decode-side only, and the spec's encoders are a separate algorithm.
     msg = "a whatwg-* codec decodes only; encode with the CPython codec of your choice"
     raise UnicodeError(msg)
@@ -76,7 +76,7 @@ def _search(name: str) -> codecs.CodecInfo | None:
         return None
     delegate, label = found
 
-    def decode(data: bytes, errors: str = "strict", /) -> tuple[str, int]:  # ruff:ignore[unused-function-argument]  # the codec API passes errors; the refusal ignores it
+    def decode(data: bytes, errors: str = "strict", /) -> tuple[str, int]:  # ruff:ignore[unused-function-parameter]  # the codec API passes errors; the refusal ignores it
         if delegate:
             # "replace" turns malformed bytes into U+FFFD as turbohtml.parse does, where the strict codec would raise
             return codecs.lookup(label).decode(data, "replace")
@@ -172,7 +172,7 @@ def detect(data: bytes, options: Detection | None = None, /) -> EncodingMatch:
     return _match(native_detect(data, options.tld), options)
 
 
-def _settled(winner: str | None, certain: bool, bom: bool) -> EncodingMatch:  # ruff: ignore[boolean-type-hint-positional-argument]  # the C detector calls it
+def _settled(winner: str | None, certain: bool, bom: bool) -> EncodingMatch:  # ruff: ignore[boolean-annotated-positional-parameter]  # the C detector calls it
     # a settled answer has no candidate scores, so its match is fixed by three values; the C detector keeps the match
     # in _SETTLED, a few hundred entries at most, and only for the default options, so no caller object is held
     return EncodingMatch(*_rank((winner, certain, [], bom), _DEFAULT)[0])

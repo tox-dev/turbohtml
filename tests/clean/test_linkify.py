@@ -217,7 +217,7 @@ def test_linkify_skips_plaintext() -> None:
     ],
 )
 def test_linkify_noscript_follows_scripting_flag(
-    scripting: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value
+    scripting: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value
     expected: str,
 ) -> None:
     root = parse_fragment("<noscript>http://x.com</noscript>", scripting=scripting)
@@ -232,7 +232,7 @@ def test_linkify_noscript_follows_scripting_flag(
     ],
 )
 def test_linkify_node_copy_keeps_scripting_flag(
-    scripting: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value
+    scripting: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value
     expected: str,
 ) -> None:
     root = parse_fragment("<noscript>http://x.com</noscript>", scripting=scripting)
@@ -247,7 +247,7 @@ def test_linkify_node_copy_keeps_scripting_flag(
     ],
 )
 def test_linkify_node_pickled_keeps_scripting_flag(
-    scripting: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value
+    scripting: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value
     expected: str,
 ) -> None:
     clone = pickle.loads(  # ruff:ignore[suspicious-pickle-usage]  # our own trusted payload
@@ -310,7 +310,7 @@ def test_linkify_email_keeps_non_ascii_local_part() -> None:
 
 
 def test_linkify_veto_callback_keeps_plain_text() -> None:
-    assert linkify("http://x.com", Linkify(callbacks=[lambda link: None])) == "http://x.com"  # ruff:ignore[unused-lambda-argument]  # the callback receives the link and ignores it
+    assert linkify("http://x.com", Linkify(callbacks=[lambda link: None])) == "http://x.com"  # ruff:ignore[unused-lambda-parameter]  # the callback receives the link and ignores it
 
 
 def test_linkify_callback_can_change_text() -> None:

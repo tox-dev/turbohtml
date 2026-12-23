@@ -184,7 +184,7 @@ def test_types_freeze(types: Iterable[PhoneType] | None, expected: frozenset[Pho
 )
 def test_types_rejections(
     types: tuple[()] | list[str | bool | PhoneType],
-    require_valid: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a parametrize value
+    require_valid: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # a parametrize value
     error: type[Exception],
     message: str,
 ) -> None:
@@ -323,7 +323,7 @@ def test_controls_change_detection(text: str, kwargs: _Settings, expected: list[
         pytest.param(False, ["tel:+494111", "tel:+49111111111111"], id="kept-as-the-oracle-splits-them"),
     ],
 )
-def test_skip_card_numbers(skip: bool, expected: list[str]) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # the parametrized flag selects the expected outcome
+def test_skip_card_numbers(skip: bool, expected: list[str]) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # the parametrized flag selects the expected outcome
     assert [
         span.url
         for span in LinkDetector(
@@ -369,7 +369,7 @@ def test_national_prefix_requirement(phones: PhoneNumbers, expected: list[str]) 
 
 
 @pytest.mark.parametrize("required", [pytest.param(True, id="required"), pytest.param(False, id="not-required")])
-def test_written_prefix_links_either_way(required: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # pytest passes the row positionally
+def test_written_prefix_links_either_way(required: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # pytest passes the row positionally
     assert [
         span.url
         for span in LinkDetector(phones=PhoneNumbers(regions=("GB",), require_national_prefix=required)).find(
@@ -687,7 +687,7 @@ def test_wrong_field_types(
         ),
     ],
 )
-def test_values_the_tables_do_not_produce(  # ruff:ignore[too-many-arguments, too-many-positional-arguments]  # one row per field
+def test_values_the_tables_do_not_produce(  # ruff:ignore[too-many-parameters, too-many-positional-parameters]  # one row per field
     country_code: int,
     national_number: str,
     extension: str | None,

@@ -173,7 +173,7 @@ def _classify(markup: str, thresholds: tuple[int, float, bool] = _OPEN) -> list[
     ("tag", "heading"),
     [pytest.param("h2", True, id="heading"), pytest.param("p", False, id="not-a-heading")],
 )
-def test_a_unit_reports_whether_it_is_a_heading(tag: str, heading: bool) -> None:  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+def test_a_unit_reports_whether_it_is_a_heading(tag: str, heading: bool) -> None:  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     assert _classify(f"<{tag}>words</{tag}>")[0][2] is heading
 
 

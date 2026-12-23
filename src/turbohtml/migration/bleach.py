@@ -37,13 +37,13 @@ _AttributeRules: TypeAlias = (
 )
 
 
-def clean(  # ruff:ignore[too-many-arguments, too-many-positional-arguments]  # this is bleach.clean's signature, kept verbatim for compatibility
+def clean(  # ruff:ignore[too-many-parameters, too-many-positional-parameters]  # this is bleach.clean's signature, kept verbatim for compatibility
     text: str,
     tags: Iterable[str] | None = None,
     attributes: _AttributeRules | None = None,
     protocols: Iterable[str] | None = None,
-    strip: bool = False,  # ruff:ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument]  # bleach keeps strip a positional flag
-    strip_comments: bool = True,  # ruff:ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument]  # bleach keeps strip_comments a positional flag
+    strip: bool = False,  # ruff:ignore[boolean-annotated-positional-parameter, boolean-positional-parameter-default]  # bleach keeps strip a positional flag
+    strip_comments: bool = True,  # ruff:ignore[boolean-annotated-positional-parameter, boolean-positional-parameter-default]  # bleach keeps strip_comments a positional flag
     css_sanitizer: object = None,  # simplint: ignore[imprecise-annotation]  # bleach accepts any object
 ) -> str:
     """

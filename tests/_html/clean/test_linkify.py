@@ -107,8 +107,8 @@ if TYPE_CHECKING:
 )
 def test_scanner_spans(
     text: str,
-    parse_email: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
-    bare_domains: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+    parse_email: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
+    bare_domains: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     spans: list[tuple[int, int, int]],
     with_hrefs: Callable[[str, list[tuple[int, int, int]]], list[tuple[int, int, int, str, None]]],
 ) -> None:
@@ -240,7 +240,7 @@ def test_e164_rejects_a_non_str_number() -> None:
 )
 def test_scanner_extra_tlds(
     text: str,
-    parse_email: bool,  # ruff:ignore[boolean-type-hint-positional-argument]  # a pytest parametrize value, not a boolean-trap call site
+    parse_email: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a boolean-trap call site
     extra_tlds: tuple[str, ...],
     spans: list[tuple[int, int, int]],
     with_hrefs: Callable[[str, list[tuple[int, int, int]]], list[tuple[int, int, int, str, None]]],
