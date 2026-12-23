@@ -4817,7 +4817,9 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
             }
             head = md_html_line_head(data, head, end, stop < ctx->out.len);
             Py_UCS4 mark = 0;
-            if (fence == 0 && md_fence_run(data, head, end, &mark) > 0) {
+            /* nothing clears the flag, and each later result reads this line again from its head, so a run that
+               grows with every result is read only until it raises the flag */
+            if (fence == 0 && !ctx->fence_doubt && md_fence_run(data, head, end, &mark) > 0) {
                 ctx->fence_doubt = 1;
             }
             if (fence == 0) {
