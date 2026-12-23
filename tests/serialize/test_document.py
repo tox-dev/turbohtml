@@ -3720,6 +3720,32 @@ def test_indent_trims_inline_run_with_empty_text_and_cdata() -> None:
     assert node.serialize(Html(layout=Indent())) == "<div>a<![CDATA[b]]>c</div>"
 
 
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param("<pre>\n\nlead</pre>", id="pre"),
+        pytest.param("<textarea>\nlead</textarea>", id="textarea"),
+        pytest.param("<listing>\nlead</listing>", id="listing"),
+        pytest.param("<PRE>\nlead</PRE>", id="upper-case"),
+        pytest.param('<pre xmlns="urn:other">\nlead</pre>', id="other-namespace"),
+        pytest.param("<pre><!--c-->\nlead</pre>", id="after-comment"),
+        pytest.param('<x:pre xmlns:x="urn:other">\nlead</x:pre>', id="prefixed"),
+    ],
+)
+@pytest.mark.parametrize(
+    "render",
+    [
+        pytest.param(lambda node: node.serialize(), id="compact"),
+        pytest.param(lambda node: node.serialize(Html(layout=Minify())), id="minify"),
+        pytest.param(lambda node: node.to_source(), id="source"),
+    ],
+)
+def test_html_of_xml_tree_reparses_to_the_same_leading_newline(markup: str, render: Callable[[Node], str]) -> None:
+    source = parse_xml(f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{markup}</body></html>')
+    reparsed = parse(render(source))
+    assert reparsed.select("body")[0].children[0].text == source.select("body")[0].children[0].text
+
+
 _PRESIZE_BULK: Final[str] = "<p>yy</p>" * 50_000
 
 
