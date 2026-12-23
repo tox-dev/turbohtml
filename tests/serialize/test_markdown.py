@@ -2435,6 +2435,51 @@ def test_converter_html_block_tags_are_read_in_linear_steps(piece: str, work_ste
     )
 
 
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param("<p><strong><u>a</u> {}</strong></p>", "\nb", "<strong><!---->\nb {}</strong>", id="paragraph"),
+        pytest.param(
+            "<blockquote><p><strong><u>a</u> {}</strong></p></blockquote>",
+            "\nb",
+            "> <strong><!---->\n> b {}</strong>",
+            id="quote",
+        ),
+        pytest.param("<ul><li><s><u>a</u> {}</s></li></ul>", "\nb", "- <s><!---->\n  b {}</s>", id="item"),
+        pytest.param(
+            "<p>a<br><b><u>a</u> {}</b></p>", "\nb", "a  \n<strong><!---->\nb {}</strong>", id="after-a-break"
+        ),
+        pytest.param(
+            "<p><strong>a</strong><strong><u>a</u> {}</strong></p>",
+            "\nb",
+            "**a**<strong>\nb {}</strong>",
+            id="not-alone",
+        ),
+        pytest.param("<p><strong><u>a</u> {}</strong></p>", " \nb", "<strong><!----> \nb {}</strong>", id="space"),
+        pytest.param("<p><strong><u>a</u> {}</strong></p>", "\t\nb", "<strong><!---->\t\nb {}</strong>", id="tab"),
+        pytest.param(
+            "<p><strong><u>a</u> {}</strong></p>",
+            "\u3000\nb",
+            "<strong><!---->\u3000\nb {}</strong>",
+            id="ideographic-space",
+        ),
+        pytest.param("<p><strong><u>a</u> {}</strong></p>", "\tb", "<strong>\tb {}</strong>", id="space-then-text"),
+    ],
+)
+def test_converter_line_end_after_a_raw_inline_tag_opens_no_html_block(html: str, result: str, expected: str) -> None:
+    page = parse(html.format("&lt;img src=x onerror=alert(1)&gt;"))
+    markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert markdown == expected.format("\\<img src=x onerror=alert(1)>")
+    assert "&lt;img" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+def test_converter_line_ends_after_raw_inline_tags_are_read_in_linear_steps(work_steps: WorkSteps) -> None:
+    options = Markdown(converters={"u": lambda _element, _text: "\nb"})
+    work_steps.assert_linear(
+        lambda n: partial(parse(f"<p>{'<strong><u>a</u> x</strong>' * n}</p>").to_markdown, options), (500, 2000)
+    )
+
+
 def test_converter_inline_result_after_a_raw_table_still_ends_the_block() -> None:
     html = "<div><u><table><tr><td colspan=2>c</td></tr></table></u>&lt;i&gt;</div>"
     markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: "<b>x</b>"}))

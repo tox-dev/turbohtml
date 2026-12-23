@@ -236,6 +236,11 @@ script. The contents of a ``<script>``, ``<style>`` or other raw text element th
 as ``<div>`` stay the converter's to close: the writer cannot tell where the converter meant them to end, and a
 ``<plaintext>`` element has no end at all.
 
+The writer's own tags count too. Emphasis that delimiter runs cannot express is written as a raw tag such as
+``<strong>``, and a result that starts with a line ending, after whitespace at most, leaves that tag alone on its line,
+where it would open an HTML block and copy the escaped text after it out raw. The writer puts an empty comment after the
+tag, ``<strong><!---->``, which keeps the line from opening a block and renders as nothing.
+
 Inline markup has no end the writer could add without making it live, so a returned text that ends inside a tag, comment
 or autolink, such as ``<img src=x`` or ``<a@``, gets a backslash before that ``<``: ``"<"`` followed by the element text
 ``img src=x>`` comes out as ``\<img src=x>``. A reader shows an unfinished construct as text anyway, so the backslash

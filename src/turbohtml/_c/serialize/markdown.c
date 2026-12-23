@@ -625,6 +625,7 @@ static Py_ssize_t md_line_end(const md_ctx *ctx) {
 enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
 
 static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end, int whole, Py_ssize_t *after);
+static int md_html_space(Py_UCS4 ch);
 
 /* Whether the line being written is the first of a converter's buffer and continues the line around the element. The
    buffer is searched for a newline only past where the last call stopped, so the calls cost linear time in all. */
@@ -738,6 +739,18 @@ static Py_ssize_t md_html_line_head(const Py_UCS4 *data, Py_ssize_t at, Py_ssize
     }
 }
 
+/* The HTML block start condition (md_html_block_start) of the line that ends at data[end], read past its container
+   markers. */
+static int md_line_block_start(const Py_UCS4 *data, Py_ssize_t end) {
+    Py_ssize_t start = end;
+    while (start > 0 && data[start - 1] != '\n') {
+        TH_WORK_STEP();
+        start--;
+    }
+    Py_ssize_t after;
+    return md_html_block_start(data, md_html_line_head(data, start, end, 1), end, 1, &after);
+}
+
 /* What the line written so far opens (CommonMark 4.6). A reader copies the lines after an HTML block out verbatim,
    their backslash escapes and code fences dead, so the caller keeps what it writes next off them. The line is read from
    the output rather than from the prefix, past whatever a container leads a line with (indentation, quote markers, a
@@ -757,13 +770,7 @@ static int md_line_html(md_ctx *ctx) {
     if (ctx->opt->converters == NULL) {
         return md_line_tag(ctx, end);
     }
-    Py_ssize_t start = end;
-    while (start > 0 && data[start - 1] != '\n') {
-        TH_WORK_STEP();
-        start--;
-    }
-    Py_ssize_t after;
-    int kind = md_html_block_start(data, md_html_line_head(data, start, end, 1), end, 1, &after);
+    int kind = md_line_block_start(data, end);
     return kind == 7 ? MD_HTML_LINE_TAG : kind == 6 ? MD_HTML_LINE_BLOCK : MD_HTML_LINE_NONE;
 }
 
@@ -1909,33 +1916,30 @@ static Py_UCS4 md_char_after(md_ctx *ctx, th_node *node) {
     return 'a'; /* out of reach */
 }
 
-/* Rewrite a written open run as the element's raw-HTML tag, moving the content after
-   it and every recorded output offset past it along. */
-static void md_rewrite_open(md_ctx *ctx, md_marker *marker) {
-    const char *open = MD_HTML_TAGS[marker->html - 1][0];
-    Py_ssize_t open_len = marker->open_len;
-    Py_ssize_t shift = (Py_ssize_t)strlen(open) - open_len;
+/* Replace the len characters written at offset at with the ASCII text, moving the content after them and every
+   recorded output offset past them along. Returns 0 when the output fails to grow. */
+static int md_splice_ascii(md_ctx *ctx, Py_ssize_t at, Py_ssize_t len, const char *text) {
+    Py_ssize_t shift = (Py_ssize_t)strlen(text) - len;
     sbuf_reserve(&ctx->out, shift);
     if (ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+        return 0;          /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    Py_UCS4 *at = &ctx->out.data[marker->open_at];
-    memmove(at + open_len + shift, at + open_len,
-            (size_t)(ctx->out.len - marker->open_at - open_len) * sizeof(Py_UCS4));
-    for (Py_ssize_t index = 0; open[index] != '\0'; index++) {
-        at[index] = (Py_UCS4)(unsigned char)open[index];
+    Py_UCS4 *data = &ctx->out.data[at];
+    memmove(data + len + shift, data + len, (size_t)(ctx->out.len - at - len) * sizeof(Py_UCS4));
+    for (Py_ssize_t index = 0; text[index] != '\0'; index++) {
+        data[index] = (Py_UCS4)(unsigned char)text[index];
     }
     ctx->out.len += shift;
     ctx->tag_line = -1; /* the text md_line_tag read changed */
     /* a break recorded past the run moves with it; one before it no longer ends the output */
-    if (ctx->break_end >= 0 && ctx->break_start > marker->open_at) {
+    if (ctx->break_end >= 0 && ctx->break_start > at) {
         ctx->break_start += shift;
         ctx->break_end += shift;
     }
     /* spans are in output order, so the ones past the run are the newest; stopping at the first one
        before it keeps this to the content the memmove above already moved */
-    for (Py_ssize_t index = ctx->code_span_count - 1;
-         index >= ctx->code_span_base && ctx->code_spans[index].start > marker->open_at; index--) {
+    for (Py_ssize_t index = ctx->code_span_count - 1; index >= ctx->code_span_base && ctx->code_spans[index].start > at;
+         index--) {
         TH_WORK_STEP();
         ctx->code_spans[index].start += shift;
         ctx->code_spans[index].end += shift;
@@ -1945,9 +1949,33 @@ static void md_rewrite_open(md_ctx *ctx, md_marker *marker) {
     ctx->line_checked = 0;
     /* the shift can put markup inside the digit run, so the run is checked again from its start */
     ctx->line_number_checked = ctx->line_number_start - 1;
+    return 1;
+}
+
+/* Rewrite a written open run as the element's raw-HTML tag. A tag alone on its line opens an HTML block (CommonMark
+   4.6 start condition 7) that copies the lines after it out raw, their escapes dead; a converter's result that puts
+   a line ending first in the run, after whitespace at most, leaves the tag there, so an empty comment joins it, which
+   no reader shows. */
+static void md_rewrite_open(md_ctx *ctx, md_marker *marker) {
+    const char *open = MD_HTML_TAGS[marker->html - 1][0];
+    if (!md_splice_ascii(ctx, marker->open_at, marker->open_len, open)) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return;                                                           /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
     marker->open = open;
-    marker->open_len = open_len + shift;
+    marker->open_len = (Py_ssize_t)strlen(open);
     marker->close = MD_HTML_TAGS[marker->html - 1][1];
+    Py_ssize_t end = marker->open_at + marker->open_len;
+    Py_ssize_t after = end;
+    while (after < ctx->out.len && ctx->out.data[after] != '\n' && md_html_space(ctx->out.data[after])) {
+        TH_WORK_STEP();
+        after++;
+    }
+    if (after < ctx->out.len && ctx->out.data[after] == '\n' && md_line_block_start(ctx->out.data, end) >= 6) {
+        static const char comment[] = "<!---->";
+        if (md_splice_ascii(ctx, end, 0, comment)) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            marker->open_len += (Py_ssize_t)sizeof(comment) - 1;
+        }
+    }
 }
 
 /* Whether data[at] is the delimiter character with no backslash escaping it. */
