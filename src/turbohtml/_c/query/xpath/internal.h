@@ -228,13 +228,12 @@ int xp_too_deep(int depth);
 #define XP_OPERATION_LIMIT 100000000
 #endif
 
-/* A step is charged an operation per XP_TESTS_PER_OPERATION nodes its axis walk tests, not only per node it selects.
-   The evaluator keeps what a step selects from each node it can start from again, so it is the walks from distinct
-   nodes that the charge bounds, and walks the tables cannot keep once an extension function has run:
-   //div[count(div/descendant::span) = 0] on a chain of 30,000 nested elements, or
-   //p[f()][../p[../p[count(/html/body/text()) = position()]]] on 1,000 <p> with an extension f, reach the limit after
-   about a second, where one operation per eight tests took one and a half to two and a half. */
-#define XP_TESTS_PER_OPERATION 4
+/* The budget counts eighths of an operation, so the limit stops an evaluation after about a second whatever its shape.
+   Evaluating an expression or copying 1,024 characters costs about 10 ns, a whole operation. A node a step starts
+   from, tests or selects, or a string-value build walks, costs 1.5 to 2 ns, an eighth. Charging a whole operation per
+   node, or a quarter per tested node, stopped node-bound queries after 0.3 to 0.5 s. */
+#define XP_OPERATION_EIGHTHS 8
+#define XP_NODE_EIGHTHS 1
 
 /* The evaluation context: the tree, the current node, its 1-based proximity
    position and the context size, plus where to report an unimplemented feature. */
@@ -371,14 +370,25 @@ Py_ssize_t xp_gather_spent(xp_ctx *ctx);
 int xp_gather_add(xp_ctx *ctx, Py_ssize_t length);
 void xp_gather_restore(xp_ctx *ctx, Py_ssize_t spent);
 
-/* The release budget also stops paths whose repeated predicates cannot be memoized. Fuzz builds override the limit. */
-static inline int xp_charge(xp_ctx *ctx, size_t count) {
-    if (count <= XP_OPERATION_LIMIT - *ctx->operations) {
-        *ctx->operations += count;
+/* The release budget also stops paths whose repeated predicates cannot be memoized. Fuzz builds override the limit.
+ *ctx->operations counts eighths of an operation; dividing what is left by the weight keeps count * eighths from
+   overflowing. */
+static inline int xp_charge_weighted(xp_ctx *ctx, size_t count, size_t eighths) {
+    if (count <= ((size_t)XP_OPERATION_LIMIT * XP_OPERATION_EIGHTHS - *ctx->operations) / eighths) {
+        *ctx->operations += count * eighths;
         return 0;
     }
     *ctx->feature = "evaluation exceeded the operation limit";
     return -3;
+}
+
+static inline int xp_charge(xp_ctx *ctx, size_t count) {
+    return xp_charge_weighted(ctx, count, XP_OPERATION_EIGHTHS);
+}
+
+/* The nodes a step started from, tested and selected, or a string-value build walked. */
+static inline int xp_charge_nodes(xp_ctx *ctx, size_t nodes) {
+    return xp_charge_weighted(ctx, nodes, XP_NODE_EIGHTHS);
 }
 
 /* Pre-order successor, shared by the evaluator and id(). ns_push is declared in the

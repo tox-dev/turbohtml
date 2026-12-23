@@ -5773,15 +5773,15 @@ def test_nodes_a_step_tests_count_toward_operation_limit(expression: str) -> Non
 
 
 def test_descendant_walks_from_distinct_nodes_count_toward_operation_limit() -> None:
-    # every <div> walks the chain below its child, 450 million node tests from 30,000 distinct starting nodes
-    document = parse_xml(f"<r>{'<div>' * 30_000}{'</div>' * 30_000}</r>")
+    # every <div> walks the chain below its child, a billion node tests from 45,000 distinct starting nodes
+    document = parse_xml(f"<r>{'<div>' * 45_000}{'</div>' * 45_000}</r>")
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
         document.xpath("//div[count(div/descendant::span) = 0]")
 
 
 def test_sibling_prefix_walks_count_toward_operation_limit() -> None:
-    # each of the 15,000 <p> walks every sibling before it, 112 million steps against the 100 million limit
-    document = parse_xml(f"<r>{'<p/>' * 15_000}</r>")
+    # each of the 45,000 <p> walks every sibling before it, a billion steps where the limit allows 800 million
+    document = parse_xml(f"<r>{'<p/>' * 45_000}</r>")
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
         document.xpath("//p[string(preceding-sibling::p[position() <= 100000][last()]) = 'x']")
 
@@ -6058,6 +6058,29 @@ def test_string_values_built_after_python_ran_count_toward_operation_limit() -> 
     expression = "ext() and count(//p[../p[string-length(/html/body) = position()]]) >= 0"
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
         parse("<p>" * 1000).xpath(expression, extensions={(None, "ext"): lambda _context: True})
+
+
+_NUMBERED_GROUPS: Final[str] = "<a>1<a>2</a><b><a>3</a></b></a>" * 8
+
+
+@pytest.mark.parametrize(
+    ("source", "expression", "expected"),
+    [
+        pytest.param(
+            f"<r>{'<a>1' * 700}{'</a>' * 700}</r>", "count(//*[t()][sum(descendant::a) > 1])", 699, id="descendant"
+        ),
+        pytest.param(
+            f"<r>{f'{_NUMBERED_GROUPS}<p>' * 250}{'</p>' * 250}</r>",
+            "count(//*[t()][sum(following::a) > 1])",
+            7997,
+            id="following",
+        ),
+    ],
+)
+def test_string_values_rebuilt_after_python_ran_answer(source: str, expression: str, expected: float) -> None:
+    # once t() has run every member's string-value is built again, a walk of a few nanoseconds per node
+    document = parse_xml(source)
+    assert document.xpath(expression, extensions={(None, "t"): lambda _context: True}) == expected
 
 
 def test_string_value_follows_an_edit_made_mid_evaluation() -> None:

@@ -1468,9 +1468,9 @@ static TH_NOINLINE int eval_first_step(const xn *step, const step_match *match, 
             return -1;                                                             /* GCOVR_EXCL_LINE */
         }
 #ifdef XP_OPERATION_LIMIT
-        size_t cost = 1 + (size_t)following->len + (following->tested - tested) / XP_TESTS_PER_OPERATION;
-        if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: 100m-step release limit */
-            return -3;                  /* GCOVR_EXCL_LINE */
+        size_t tests = following->tested - tested;
+        if (xp_charge_nodes(ctx, 1 + (size_t)following->len + tests) < 0) { /* GCOVR_EXCL_BR_LINE: release limit */
+            return -3;                                                      /* GCOVR_EXCL_LINE */
         }
 #endif
     }
@@ -3061,9 +3061,9 @@ void xp_string_forget(void) {
 /* item_string cannot fail the evaluation, so the charge saturates at the limit and the next xp_charge raises. */
 static void charge_string(xp_string_scope *scope, size_t walked, Py_ssize_t len) {
     scope->chars += (size_t)len;
-    size_t cost = walked + scope->chars / XP_STRING_CHARS_PER_OPERATION;
+    size_t cost = walked * XP_NODE_EIGHTHS + scope->chars / XP_STRING_CHARS_PER_OPERATION * XP_OPERATION_EIGHTHS;
     scope->chars %= XP_STRING_CHARS_PER_OPERATION;
-    size_t room = XP_OPERATION_LIMIT - *scope->operations;
+    size_t room = (size_t)XP_OPERATION_LIMIT * XP_OPERATION_EIGHTHS - *scope->operations;
     *scope->operations += cost < room ? cost : room;
 }
 
@@ -4689,8 +4689,9 @@ static int each_filter(xp_overlap *state, Py_ssize_t before) {
     xp_nodeset *following = state->following;
     int rc = overlap_charge(state, following->len - before);
 #ifdef XP_OPERATION_LIMIT
-    if (rc == 0 && xp_charge(state->ctx, 1 + (size_t)(following->len - before)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-        rc = -3;                                                                       /* GCOVR_EXCL_LINE */
+    size_t selected = (size_t)(following->len - before);
+    if (rc == 0 && xp_charge_nodes(state->ctx, 1 + selected) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+        rc = -3;                                                    /* GCOVR_EXCL_LINE */
     }
 #endif
     if (rc == 0) {
@@ -5421,8 +5422,8 @@ static TH_NOINLINE int eval_positional_overlap(const xp_program *prog, const xn 
     }
     xp_nodeset_free(&found);
 #ifdef XP_OPERATION_LIMIT
-    if (rc == 0 && xp_charge(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-        rc = -3;                                                                  /* GCOVR_EXCL_LINE */
+    if (rc == 0 && xp_charge_nodes(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE */
+        rc = -3;                                                                        /* GCOVR_EXCL_LINE */
     }
 #endif
     return rc;
@@ -5463,8 +5464,8 @@ static TH_NOINLINE int eval_kept_step(const xp_program *prog, const xn *step, co
             }
         }
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1 + (size_t)entry->len) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-            return -3;                                    /* GCOVR_EXCL_LINE */
+        if (xp_charge_nodes(ctx, 1 + (size_t)entry->len) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                                          /* GCOVR_EXCL_LINE */
         }
 #endif
     }
@@ -5497,8 +5498,8 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
             }
         }
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-            return -3;                                                     /* GCOVR_EXCL_LINE */
+        if (xp_charge_nodes(ctx, (size_t)(current->len + following->len)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                                                           /* GCOVR_EXCL_LINE */
         }
 #endif
         return 0;
@@ -5524,9 +5525,9 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
             return -1;     /* GCOVR_EXCL_LINE */
         }
 #ifdef XP_OPERATION_LIMIT
-        size_t cost = 1 + (size_t)(following->len - before) + (following->tested - tested) / XP_TESTS_PER_OPERATION;
-        if (xp_charge(ctx, cost) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
-            return -3;                  /* GCOVR_EXCL_LINE */
+        size_t tests = following->tested - tested;
+        if (xp_charge_nodes(ctx, 1 + (size_t)(following->len - before) + tests) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+            return -3;                                                                 /* GCOVR_EXCL_LINE */
         }
 #endif
         if (step->first >= 0) {
@@ -7004,7 +7005,7 @@ static int prefix_value_path(const xp_program *prog, int32_t path_idx, xp_ctx *c
     struct th_node *node = step->axis == AX_ANCESTOR_OR_SELF ? start : axis_link(start, step->axis);
     for (; node != NULL && out->len < limit; node = axis_link(node, step->axis)) {
 #ifdef XP_OPERATION_LIMIT
-        if (xp_charge(ctx, 1) < 0) {
+        if (xp_charge_nodes(ctx, 1) < 0) {
             return -3;
         }
 #endif
