@@ -1064,6 +1064,11 @@ uint64_t th_tree_unlinks(void) {
 #endif
 }
 
+void th_tree_mark_handed(th_tree *tree) {
+    tree->pristine_seq = tree->node_seq;
+    tree->pristine_unlinks = th_tree_unlinks();
+}
+
 void th_node_attr_del_at(th_tree *tree, th_node *node, Py_ssize_t index) {
     tree->attr_version++;
     node_attr_drop(tree, node, index);

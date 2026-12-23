@@ -8,7 +8,7 @@ import sys
 import threading
 from collections import Counter
 from contextlib import suppress
-from functools import partial
+from functools import partial, reduce
 from operator import ge, gt, itemgetter, le, lt
 from time import process_time
 from types import MappingProxyType
@@ -5793,18 +5793,120 @@ def test_hoisted_values_stay_within_their_allowance(
     [
         pytest.param("//b[../a[last()]/following-sibling::b[1]]", id="sibling"),
         pytest.param("//b[../@*[. = 'x']]", id="attribute"),
-        pytest.param("//b[../a/@k[../@*[2] = 'y']]", id="attribute-origin"),
+        pytest.param("//b[../a/@k[../@*[3] = 'y']]", id="attribute-origin"),
         pytest.param("//b[../a[count(../b) = position()]]", id="positional"),
         pytest.param("//b[../self::r]", id="self"),
         pytest.param("//b[../namespace::*]", id="namespace"),
         pytest.param("//b[(../@k)[1]/parent::r[1]]", id="attribute-parent"),
+        pytest.param("//b[../a[id(position() + 1)/@m = 'y']]", id="kept-per-position"),
+        pytest.param("//b[../a[id(last() - 1)/@m = 'y']]", id="kept-per-size"),
     ],
 )
 def test_kept_step_answers_match_the_plain_walk(expression: str) -> None:
-    # an extension that has run keeps the evaluation from keeping step answers, which gives the plain walk to compare
-    document = parse_xml('<r k="x"><a k="1" m="y"/><b/><a k="2"/><b/><a k="3" m="y"/><b/></r>')
+    # an extension that has run keeps the evaluation from keeping step answers or values, which gives the plain walk
+    document = parse_xml('<r k="x"><a id="1" k="1"/><b/><a id="2" k="2" m="y"/><b/><a id="3" k="3"/><b/></r>')
     plain = document.xpath(f"//b[f()][{expression[4:-1]}]", extensions={(None, "f"): lambda _context: True})
     assert node_list(document.xpath(expression)) == node_list(plain)
+
+
+_CONTEXT_VALUE_LEVELS: Final[MappingProxyType[str, str]] = MappingProxyType({
+    "position": "count(following-sibling::p[{}]) > position()",
+    "last": "last() > count(following-sibling::p[{}])",
+    "sum": "sum(following-sibling::p[{}]/@n) > position()",
+    "string": "string(count(following-sibling::p[{}])) != string(position())",
+})
+
+
+@pytest.mark.parametrize("depth", [2, 3, 4, 5])
+@pytest.mark.parametrize("level", list(_CONTEXT_VALUE_LEVELS))
+def test_nested_context_values_take_quadratic_steps(level: str, depth: int, work_steps: WorkSteps) -> None:
+    # the outer //p meets each following sibling, so n^2 is the floor; each deeper level keeps its value per sibling,
+    # position and size, which keeps the exponent from growing with the depth
+    expression: Final[str] = _context_value_family(level, depth)
+    work_steps.assert_linear(
+        lambda size: partial(parse("<p n='1'>" * size).xpath, expression), (100, 400), exponent=2.25
+    )
+
+
+def _context_value_family(level: str, depth: int) -> str:
+    inner = reduce(
+        lambda nested, _: _CONTEXT_VALUE_LEVELS[level].format(nested), range(depth - 1), "last() > position()"
+    )
+    return f"count(//p[{inner}])"
+
+
+def test_nested_context_values_answer_on_large_documents() -> None:
+    # count() counts the siblings after a member of the set last() counts, fewer than last(), so every level holds
+    assert parse("<p n='1'>" * 1000).xpath(_context_value_family("last", 5)) == 1000
+
+
+def test_kept_context_values_stay_within_their_allowance(peak_bytes: PeakBytes) -> None:
+    # each of the 4,000 <p> keeps the <p> before it, 8 million nodes in all, past what the tables may hold
+    script: Final[str] = (
+        "import tracemalloc\nfrom turbohtml import parse_xml\n"
+        "document = parse_xml('<r>' + '<p/>' * 4000 + '</r>')\n"
+        "tracemalloc.start()\nassert document.xpath('count(//r[//p[preceding-sibling::p = position()]])') == 0\n"
+        "print(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ()) < 80 << 20
+
+
+@pytest.mark.parametrize(
+    ("chars", "members", "limit"),
+    [
+        # each of the 300 <b> keeps the 100,000 characters of string(..) until the allowance is full
+        pytest.param(100_000, 300, 80 << 20, id="allowance"),
+        # past XP_STRING_KEPT_CHARS a string-value is built again rather than kept
+        pytest.param(4_200_000, 6, 100 << 20, id="long-string"),
+    ],
+)
+def test_kept_context_strings_stay_within_their_allowance(
+    chars: int, members: int, limit: int, peak_bytes: PeakBytes
+) -> None:
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\n"
+        "document = parse_xml(f\"<r>{'x' * int(sys.argv[1])}{'<b/>' * int(sys.argv[2])}</r>\")\n"
+        "tracemalloc.start()\n"
+        "assert document.xpath(\"count(//b[../b[substring(string(..), position()) = 'q']])\") == 0\n"
+        "print(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, (str(chars), str(members))) < limit
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_kept_context_values_match_the_plain_evaluation(seed: int) -> None:
+    # an extension that has run keeps the evaluation from keeping any value, which gives the plain evaluation to compare
+    rng = random.Random(seed)  # ruff:ignore[suspicious-non-cryptographic-random-usage]  # a seeded query, not a secret
+    document = _random_document(seed, 30)
+    for predicate in [_random_predicate(rng, 2) for _ in range(30)]:
+        plain = document.xpath(f"//*[f()][{predicate}]", extensions={(None, "f"): lambda _context: True})
+        assert node_list(document.xpath(f"//*[{predicate}]")) == node_list(plain), predicate
+
+
+def _random_predicate(rng: random.Random, depth: int) -> str:
+    # paths on axes that meet one node from several contexts, with predicates that read position() and last()
+    inner = f"[{_random_predicate(rng, depth - 1)}]" if depth > 0 else ""
+    axis = rng.choice([
+        "following-sibling",
+        "preceding-sibling",
+        "parent",
+        "ancestor",
+        "following",
+        "preceding",
+        "child",
+        "descendant",
+    ])
+    path = f"{axis}::*{inner}"
+    number = rng.choice(["position()", "last()", "last() - position()", "position() + 1", "count(../*)", "2"])
+    comparison = rng.choice(["=", "!=", ">", ">="])
+    return rng.choice([
+        f"count({path}) {comparison} {number}",
+        f"sum({path}/@i) {comparison} {number}",
+        f"string-length(string({path}/@i)) {comparison} {number}",
+        f"{path}/@i {comparison} {number}",
+        f"({path})[{number}]",
+        path,
+    ])
 
 
 @pytest.mark.parametrize(
