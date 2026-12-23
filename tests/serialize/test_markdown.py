@@ -2309,6 +2309,110 @@ def test_converter_html_block_left_open_after_a_table_gets_its_end() -> None:
     assert markdown == "| c |\n| --- |\n<!--\n-->\n\n\\<i>"
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param(
+            "<pre><code>&lt;?php echo 1;\n</code></pre>", "```\n<?php echo 1;\n```\n\nafter", id="instruction"
+        ),
+        pytest.param("<pre><code>&lt;!-- note\n</code></pre>", "```\n<!-- note\n```\n\nafter", id="comment"),
+        pytest.param("<pre><code>&lt;script&gt;\n</code></pre>", "```\n<script>\n```\n\nafter", id="script"),
+        pytest.param(
+            "<blockquote><pre><code>&lt;?x</code></pre></blockquote>", "> ```\n> <?x\n> ```\n\nafter", id="quote"
+        ),
+        pytest.param("<ul><li><pre><code>&lt;?x</code></pre></li></ul>", "- \n  ```\n  <?x\n  ```\n\nafter", id="item"),
+        pytest.param(
+            "<pre><code>&lt;?x</code></pre><pre><code>&lt;?y</code></pre>",
+            "```\n<?x\n```\n\n```\n<?y\n```\n\nafter",
+            id="two-blocks",
+        ),
+    ],
+)
+def test_converter_returning_a_code_block_adds_no_html_block_end(html: str, expected: str) -> None:
+    converters: dict[str, Converter] = {"section": lambda _element, text: text}
+    markdown = parse(f"<section>{html}</section><p>after</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "<p>after</p>" in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("```\n<?x\n```\n", "```\n<?x\n```\n\\<i>", id="fence"),
+        pytest.param("~~~\n<?x\n~~~~\n", "~~~\n<?x\n~~~~\n\\<i>", id="longer-closer"),
+        pytest.param("> ```\n> <?x\n> ```\n", "> ```\n> <?x\n> ```\n\\<i>", id="quote"),
+        pytest.param("1. ```\n   <?x\n   ```\n", "1. ```\n   <?x\n   ```\n\\<i>", id="ordered-item"),
+        pytest.param("```\n<?x", "```\n<?x\\<i>", id="left-open"),
+        pytest.param("```\n<?x\n``` x\n", "```\n<?x\n``` x\n\\<i>", id="no-closer"),
+        pytest.param("<a title='\n```\nx\n```\n", "<a title='\n```\nx\n```\n\\<i>", id="tag-before-the-fence"),
+        pytest.param(
+            "<a title='\n```\nx\n```\n<b title='", "<a title='\n```\nx\n```\n\\<b title='\\<i>", id="tag-after-it"
+        ),
+        pytest.param("> ```\n<?x", "> ```\n<?x\n?>\n\n\\<i>", id="quote-left"),
+        pytest.param("- ```\n<?x", "- ```\n<?x\n?>\n\n\\<i>", id="item-left"),
+        pytest.param("x\n2. ```\n<?x", "x\n2. ```\n<?x\n?>\n\n\\<i>", id="ordered-in-a-paragraph"),
+        pytest.param("-     ```\n<?x", "-     ```\n<?x\n?>\n\n\\<i>", id="indented-in-an-item"),
+        pytest.param("    ```\n<?x\n", "    ```\n<?x\n\n?>\n\n\\<i>", id="indented"),
+        pytest.param("``~\n<?x", "``~\n<?x\n?>\n\n\\<i>", id="mixed-run"),
+        pytest.param("```a`\n<?x", "```a`\n<?x\n?>\n\n\\<i>", id="backtick-in-info"),
+        pytest.param(">```\n><?x\n>```\n", ">```\n><?x\n>```\n\\<i>", id="quote-without-space"),
+        pytest.param(">\n```\n<?x\n```\n", ">\n```\n<?x\n```\n\\<i>", id="after-empty-quote"),
+        pytest.param("+ ```\n  <?x\n  ```\n", "+ ```\n  <?x\n  ```\n\\<i>", id="plus-item"),
+        pytest.param("* ```\n  <?x\n  ```\n", "* ```\n  <?x\n  ```\n\\<i>", id="star-item"),
+        pytest.param("1) ```\n   <?x\n   ```\n", "1) ```\n   <?x\n   ```\n\\<i>", id="parenthesis-item"),
+        pytest.param("1\n```\n<?x\n```\n", "1\n```\n<?x\n```\n\\<i>", id="after-a-digit"),
+        pytest.param("1x\n```\n<?x\n```\n", "1x\n```\n<?x\n```\n\\<i>", id="after-a-one"),
+        pytest.param("-\n```\n<?x\n```\n", "-\n```\n<?x\n```\n\\<i>", id="after-an-empty-item"),
+        pytest.param("-x\n```\n<?x\n```\n", "-x\n```\n<?x\n```\n\\<i>", id="after-a-dash"),
+        pytest.param("> ```\n\n<?x", "> ```\n\n<?x\n?>\n\n\\<i>", id="blank-line-ends-the-quote"),
+        pytest.param("- ```\n\n  <?x\n  ```\n", "- ```\n\n  <?x\n  ```\n\\<i>", id="blank-line-in-an-item"),
+        pytest.param("```\n<?x\n    ```\n", "```\n<?x\n    ```\n\\<i>", id="closer-too-deep"),
+        pytest.param("````\n<?x\n```\n", "````\n<?x\n```\n\\<i>", id="closer-too-short"),
+        pytest.param("```\n<?x\n  ```\n", "```\n<?x\n  ```\n\\<i>", id="indented-closer"),
+        pytest.param("```\nx\\", "```\nx\\\\<i>", id="backslash-in-code"),
+    ],
+)
+def test_converter_code_fence_holds_no_html_block(result: str, expected: str) -> None:
+    converters: dict[str, Converter] = {"u": lambda _element, _text: result}
+    markdown = parse("<p><u>u</u>&lt;i&gt;</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "<i>" not in MarkdownIt("commonmark", {"html": True}).render(markdown)
+
+
+@pytest.mark.parametrize("result", [pytest.param("a\n```<b", id="later-line"), pytest.param("```<b", id="first-line")])
+def test_converter_fence_opener_on_its_last_line_is_read_as_text(result: str) -> None:
+    converters: dict[str, Converter] = {"u": lambda _element, _text: result}
+    markdown = parse("<p><u>u</u> title=x&gt;<code>c</code></p>").to_markdown(Markdown(converters=converters))
+    # the code span's backtick lands in the info string, which a backtick fence's may not hold
+    assert markdown == f"{result[:-2]}\\<b title=x>`c`"
+    assert _live_markup(markdown) == []
+
+
+@pytest.mark.parametrize(
+    ("html", "first", "expected"),
+    [
+        pytest.param("<p><u>u</u></p>", "```", "```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="left-open"),
+        pytest.param(
+            "<p><u>u</u>a</p>", "```\nb\n```", "```\nb\n```a\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="closer-joined"
+        ),
+        pytest.param(
+            "<section><u>u</u></section>", "```\nb\n```", "```\nb\n```\n\n```\n<?x\n```\n\\<i>", id="closer-kept"
+        ),
+        pytest.param(
+            "<p><u>u</u>a</p>", "x\n2. ```\nb", "x\n2. ```\nba\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="unread-fence"
+        ),
+        pytest.param("<h1><u>u</u></h1>", "```\nb\n```", "# ```\nb\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="heading"),
+    ],
+)
+def test_converter_fence_a_result_may_leave_open_turns_fence_reading_off(html: str, first: str, expected: str) -> None:
+    converters: dict[str, Converter] = {
+        "u": lambda _element, _text: first,
+        "i": lambda _element, _text: "```\n<?x\n```\n",
+    }
+    markdown = parse(f"{html}<p><i>i</i>&lt;i&gt;</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+
+
 def test_quote_after_raw_list_in_tight_item() -> None:
     markdown = md("<ul><li><ol reversed><li>a</li></ol><blockquote>b</blockquote></li></ul>")
     assert parse(_render(markdown)).select("li blockquote")[0].text.strip() == "b"
