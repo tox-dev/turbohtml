@@ -58,7 +58,7 @@ def _digit_symbolizer(code: int) -> int:
     raise ValueError(msg)
 
 
-def compile_program(  # ruff:ignore[too-many-arguments]  # a public API test module calls these as plain keywords; a config object would break it
+def compile_program(  # ruff:ignore[too-many-parameters]  # a public API test module calls these as plain keywords; a config object would break it
     pattern: str,
     *,
     symbolize: _Symbolizer = _digit_symbolizer,

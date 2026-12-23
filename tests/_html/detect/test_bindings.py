@@ -83,7 +83,7 @@ class _Calls:
         self.settled: list[tuple[str | None, bool, bool]] = []
         self.matched: list[tuple[_RAW, Detection | _Options | None]] = []
 
-    def settle(self, winner: str | None, certain: bool, bom: bool) -> str:  # ruff: ignore[boolean-type-hint-positional-argument]  # the C detector calls it
+    def settle(self, winner: str | None, certain: bool, bom: bool) -> str:  # ruff: ignore[boolean-annotated-positional-parameter]  # the C detector calls it
         self.settled.append((winner, certain, bom))
         return f"settled {winner}"
 
@@ -164,7 +164,7 @@ def test_reset_starts_the_stream_over() -> None:
 
 
 def test_a_failing_settle_leaves_no_answer() -> None:
-    def settle(winner: str | None, certain: bool, bom: bool) -> str:  # ruff: ignore[boolean-type-hint-positional-argument]  # the C detector calls it
+    def settle(winner: str | None, certain: bool, bom: bool) -> str:  # ruff: ignore[boolean-annotated-positional-parameter]  # the C detector calls it
         raise LookupError(winner, certain, bom)
 
     stream: Final[DetectStream] = DetectStream()

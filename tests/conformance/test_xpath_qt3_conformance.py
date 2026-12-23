@@ -418,7 +418,7 @@ def _expects_error(param: pytest.ParameterSet) -> bool:
 @pytest.mark.parametrize("case", [case for case in _QT3_CASES if _expects_error(case)])
 def test_qt3_error_raises(case: Case) -> None:
     context = context_for(case.environment)
-    with pytest.raises(Exception):  # ruff:ignore[assert-raises-exception, pytest-raises-too-broad]  # QT3 asserts an error code; turbohtml maps all to exceptions
+    with pytest.raises(Exception):  # ruff:ignore[assert-raises-exception-or-base-exception, pytest-raises-too-broad]  # QT3 asserts an error code; turbohtml maps all to exceptions
         context.xpath(case.query)
 
 
