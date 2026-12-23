@@ -1400,6 +1400,23 @@ def test_transform_current_function() -> None:
     assert _run('<r><n id="1"/><n id="2"/></r>', body) == "12"
 
 
+@pytest.mark.parametrize(
+    ("select", "expected"),
+    [
+        pytest.param("count(../n[count(//n) = position()])", "111", id="kept"),
+        pytest.param("count(../n[current()/@id = @id][count(//n) = 3])", "111", id="after-current"),
+        pytest.param("count(../n[../n[count(//n) = position()]])", "333", id="nested"),
+    ],
+)
+def test_transform_reads_no_context_value_once(select: str, expected: str) -> None:
+    # current() runs through the extension hook, after which the evaluation keeps no value and computes the count again
+    body = (
+        f'<xsl:template match="/"><xsl:for-each select="r/n"><xsl:value-of select="{select}"/></xsl:for-each>'
+        "</xsl:template>"
+    )
+    assert _run('<r><n id="1"/><n id="2"/><n id="3"/></r>', body) == expected
+
+
 def test_transform_current_attribute() -> None:
     assert (
         _run(
