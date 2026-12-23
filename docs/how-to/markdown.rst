@@ -235,13 +235,17 @@ text element gets its end tag too, ``<script`` becomes ``<script></script>``, so
 script. The contents of a ``<script>``, ``<style>`` or other raw text element that the result opens inside a block such
 as ``<div>`` stay the converter's to close: the writer cannot tell where the converter meant them to end, and a
 ``<plaintext>`` element has no end at all. An HTML block that a result opens inside a list item or quote ends with that
-container, which the writer does not track: a block that a later line of the result opens after it, such as
-``<![CDATA[``, is the converter's to finish.
+container, at a lazy, blank or outdented line, and a lone tag such as ``<x-card>`` opens no block where it would
+interrupt a paragraph. Past such a block the writer cannot tell which block a reader has open, so it reads every later
+line as one that may open a block: it ends every block that may still be open, all on one line, so ``"> <!--\n<pre>"``
+is followed by ``</pre>-->``, and closes a tag left open at the end of every line such a block may hold.
 
 The writer's own tags count too. Emphasis that delimiter runs cannot express is written as a raw tag such as
 ``<strong>``, and a result that starts with a line ending, after whitespace at most, leaves that tag alone on its line,
 where it would open an HTML block and copy the escaped text after it out raw. The writer puts an empty comment after the
-tag, ``<strong><!---->``, which keeps the line from opening a block and renders as nothing.
+tag, ``<strong><!---->``, which keeps the line from opening a block and renders as nothing. A tag the writer reopens
+past a block that an earlier result ended gets no comment: the line is read as the block it opens, and a blank line
+follows the result.
 
 Inline markup has no end the writer could add without making it live, so a returned text that ends inside a tag, comment
 or autolink, such as ``<img src=x`` or ``<a@``, gets a backslash before that ``<``: ``"<"`` followed by the element text
