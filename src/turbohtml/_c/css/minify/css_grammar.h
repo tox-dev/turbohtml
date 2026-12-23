@@ -758,10 +758,24 @@ static int css_unsniffed_charset(const css_buf *piece, const token_vec *vec, con
     return at != vec->items || vec->len < 3 || memcmp(vec->items[0].text, "@charset \"", 10) != 0;
 }
 
+/* Parse the declaration block of the at-rule called name into out. Kept out of line: the declaration list would sit
+   in the frame of every rule list an @media nests in a declaration block. */
+CSS_NOINLINE static void css_parse_at_declarations(css_buf *pool, cursor *cur, const css_char *name,
+                                                   Py_ssize_t name_len, css_buf *out) {
+    decl_vec decls = {NULL, 0, 0, pool->oom, 0};
+    int font_feature_block = css_is_font_feature_block_at(name, name_len);
+    css_parse_declarations(pool, cur, &decls, font_feature_block);
+    css_render_declarations(pool, &decls, cur->baseline, out,
+                            font_feature_block                                    ? CSS_DECL_FONT_FEATURE
+                            : css_run_ieq(name, name_len, "@font-feature-values") ? CSS_DECL_FONT_VALUES
+                                                                                  : CSS_DECL_NORMAL);
+    css_free(decls.items);
+}
+
 /* Render the at-rule at the cursor into out. Returns -1 for a statement at-rule, the length of the header (name,
    prelude and '{') of an @media block that may merge with a same-query sibling, or 0 for another at-rule with a
    block. */
-static Py_ssize_t css_parse_at(css_buf *pool, cursor *cur, css_buf *out, int in_declarations, int top) {
+static CSS_FORCEINLINE Py_ssize_t css_parse_at(css_buf *pool, cursor *cur, css_buf *out, int in_declarations, int top) {
     Py_ssize_t media_head = 0;
     if (cur->index == cur->media_at) {
         /* out is the caller's fresh piece buffer, so it can take over the prelude css_media_continues rendered */
@@ -805,14 +819,7 @@ static Py_ssize_t css_parse_at(css_buf *pool, cursor *cur, css_buf *out, int in_
                 css_run_ieq(name, name_len, "@media") && cur->vec->depth <= CSS_MAX_MEDIA_MERGE_DEPTH ? out->len : 0;
             css_parse_rules(pool, cur, 0, is_keyframes, media_head > 0 ? 1 + top : 0, out);
         } else {
-            decl_vec decls = {NULL, 0, 0, pool->oom, 0};
-            int font_feature_block = css_is_font_feature_block_at(name, name_len);
-            css_parse_declarations(pool, cur, &decls, font_feature_block);
-            css_render_declarations(pool, &decls, cur->baseline, out,
-                                    font_feature_block                                    ? CSS_DECL_FONT_FEATURE
-                                    : css_run_ieq(name, name_len, "@font-feature-values") ? CSS_DECL_FONT_VALUES
-                                                                                          : CSS_DECL_NORMAL);
-            css_free(decls.items);
+            css_parse_at_declarations(pool, cur, name, name_len, out);
         }
         cbuf_putc(out, '}');
         return media_head;
@@ -889,6 +896,52 @@ static int css_starts_custom_property(const token_vec *vec, Py_ssize_t index) {
     return vec->items[colon].delim == ':' && css_name_is_custom(name->text);
 }
 
+/* Append the declaration the tokens [start, end) make, if they make one. Kept out of line: css_parse_declarations
+   recurses once per nested block, and the value minifier inlined there would grow every level's frame. */
+CSS_NOINLINE static void css_push_declaration(css_buf *pool, token_vec *vec, Py_ssize_t start, Py_ssize_t end,
+                                              comp_vec *scratch, decl_vec *decls, int preserve_names) {
+    css_decl decl = {0};
+    if (css_make_declaration(pool, vec, start, end, scratch, &decl, preserve_names)) {
+        decl_vec_push(decls, decl);
+    }
+}
+
+/* Append the at-rule at the cursor, nested in a declaration list, to decls. Kept out of line for the reason
+   css_push_declaration is. */
+CSS_NOINLINE static void css_push_nested_at(css_buf *pool, cursor *cur, decl_vec *decls) {
+    css_buf nested = {NULL, 0, 0, pool->oom};
+    Py_ssize_t kind = css_parse_at(pool, cur, &nested, 1, 0);
+    css_decl decl = {0};
+    decl.prop_off = pool_run(pool, nested.data, nested.len);
+    decl.prop_len = nested.len;
+    decl.nested = 1;
+    decl.at_statement = kind < 0;
+    cbuf_free(&nested);
+    decl_vec_push(decls, decl);
+}
+
+/* Append the nested rule with the selector tokens [start, end) and the declarations in inner, then free them. Kept out
+   of line for the reason css_push_declaration is. */
+CSS_NOINLINE static void css_push_nested_rule(css_buf *pool, const cursor *cur, Py_ssize_t start, Py_ssize_t end,
+                                              decl_vec *inner, decl_vec *decls) {
+    css_buf selector = {NULL, 0, 0, pool->oom};
+    css_minify_selector(cur->vec, start, end, 0, &selector);
+    css_buf body = {NULL, 0, 0, pool->oom};
+    css_render_declarations(pool, inner, cur->baseline, &body, CSS_DECL_NORMAL);
+    css_decl decl = {0};
+    decl.prop_off = pool->len;
+    cbuf_put_run(pool, selector.data, selector.len);
+    cbuf_putc(pool, '{');
+    cbuf_put_run(pool, body.data, body.len);
+    cbuf_putc(pool, '}');
+    decl.prop_len = pool->len - decl.prop_off;
+    decl.nested = 1;
+    css_free(inner->items);
+    cbuf_free(&selector);
+    cbuf_free(&body);
+    decl_vec_push(decls, decl);
+}
+
 /* Parse a declaration list (between { }); appends declarations (and nested rules) to decls. */
 static void css_parse_declarations(css_buf *pool, cursor *cur, decl_vec *decls, int preserve_names) {
     if (!css_nesting_enter(cur->vec)) {
@@ -919,15 +972,7 @@ static void css_parse_declarations(css_buf *pool, cursor *cur, decl_vec *decls, 
             break;
         }
         if (token->kind == CSS_AT) {
-            css_buf nested = {NULL, 0, 0, pool->oom};
-            Py_ssize_t kind = css_parse_at(pool, cur, &nested, 1, 0);
-            css_decl decl = {0};
-            decl.prop_off = pool_run(pool, nested.data, nested.len);
-            decl.prop_len = nested.len;
-            decl.nested = 1;
-            decl.at_statement = kind < 0;
-            cbuf_free(&nested);
-            decl_vec_push(decls, decl);
+            css_push_nested_at(pool, cur, decls);
             continue;
         }
         Py_ssize_t segment_start = cur->index;
@@ -951,22 +996,7 @@ static void css_parse_declarations(css_buf *pool, cursor *cur, decl_vec *decls, 
             }
             decl_vec inner = {NULL, 0, 0, pool->oom, 0};
             css_parse_declarations(pool, cur, &inner, 0);
-            css_buf selector = {NULL, 0, 0, pool->oom};
-            css_minify_selector(cur->vec, segment_start, segment_end, 0, &selector);
-            css_buf body = {NULL, 0, 0, pool->oom};
-            css_render_declarations(pool, &inner, cur->baseline, &body, CSS_DECL_NORMAL);
-            css_decl decl = {0};
-            decl.prop_off = pool->len;
-            cbuf_put_run(pool, selector.data, selector.len);
-            cbuf_putc(pool, '{');
-            cbuf_put_run(pool, body.data, body.len);
-            cbuf_putc(pool, '}');
-            decl.prop_len = pool->len - decl.prop_off;
-            decl.nested = 1;
-            css_free(inner.items);
-            cbuf_free(&selector);
-            cbuf_free(&body);
-            decl_vec_push(decls, decl);
+            css_push_nested_rule(pool, cur, segment_start, segment_end, &inner, decls);
             if (attr) {
                 css_skip_item(cur);
             }
@@ -981,10 +1011,7 @@ static void css_parse_declarations(css_buf *pool, cursor *cur, decl_vec *decls, 
         if (terminator) {
             cur->index++;
         }
-        css_decl decl = {0};
-        if (css_make_declaration(pool, cur->vec, segment_start, segment_end, &scratch, &decl, preserve_names)) {
-            decl_vec_push(decls, decl);
-        }
+        css_push_declaration(pool, cur->vec, segment_start, segment_end, &scratch, decls, preserve_names);
         if (closed_brace) {
             break;
         }
@@ -1033,8 +1060,7 @@ typedef struct {
     int *oom;
 } rule_vec;
 
-/* Inlined into css_parse_rules, its only caller: out of line, passing the 64-byte item by value costs more than the
-   push. */
+/* Inlined into its callers: out of line, passing the 64-byte item by value costs more than the push. */
 static CSS_FORCEINLINE void rule_vec_push(rule_vec *vec, rule_item item) {
     if (vec->len == vec->cap) {
         size_t cap;
@@ -1105,52 +1131,42 @@ CSS_NOINLINE static Py_ssize_t css_skip_top_blank(const css_char *text, Py_ssize
     return index;
 }
 
-/* Parse a qualified rule into item (selector + rendered body), or recover a stray segment as opaque text. */
-static void css_parse_qualified(css_buf *pool, cursor *cur, int top, int keyframe, rule_item *item) {
-    item->is_rule = 0;
-    item->dropped = 0;
-    item->at_statement = 0;
-    item->text_off = 0;
-    item->text_len = 0;
-    Py_ssize_t prelude_start = cur->index;
-    Py_ssize_t prelude_end = css_read_until(cur, "{};");
-    css_token *token = cursor_peek(cur);
-    /* css_read_until stops only on a stop DELIM (or EOF -> NULL peek), so a non-NULL peek is always that DELIM */
-    if (token && token->delim == '{') {
-        cur->index++;
-        if (cur->vec->bad && css_holds_bad(cur->vec, prelude_start, prelude_end)) {
-            css_skip_block(cur);
-            return;
+/* Render into item the qualified rule whose prelude is the tokens [prelude_start, prelude_end) and whose block holds
+   decls, then free them. Kept out of line: css_parse_rules recurses through css_parse_qualified once per nesting
+   level, and the rendering buffers would sit in every level's frame. */
+CSS_NOINLINE static void css_render_qualified(css_buf *pool, const cursor *cur, Py_ssize_t prelude_start,
+                                              Py_ssize_t prelude_end, int keyframe, decl_vec *decls, rule_item *item) {
+    css_buf body = {NULL, 0, 0, pool->oom};
+    css_render_declarations(pool, decls, cur->baseline, &body, CSS_DECL_NORMAL);
+    if (body.len > 0) {
+        /* render the selector straight into the pool (it reads only the source tokens, never the pool scratch),
+           which avoids a per-rule temporary buffer allocation; the body needs its own buffer because rendering it
+           uses the pool as value scratch, so it is interned afterwards */
+        item->sel_off = pool->len;
+        css_minify_selector(cur->vec, prelude_start, prelude_end, keyframe, pool);
+        item->sel_len = pool->len - item->sel_off;
+        /* an empty prelude is not a selector list (CSS Syntax 3 §5.4.3), so the rule is invalid and dropped rather
+           than merged into the previous list as an empty entry; lightningcss 1.33.0 and csso 5.0.5 drop it too */
+        if (item->sel_len > 0) {
+            item->is_rule = 1;
+            item->body_off = pool_run(pool, body.data, body.len);
+            item->body_len = body.len;
         }
-        decl_vec decls = {NULL, 0, 0, pool->oom, 0};
-        css_parse_declarations(pool, cur, &decls, 0);
-        css_buf body = {NULL, 0, 0, pool->oom};
-        css_render_declarations(pool, &decls, cur->baseline, &body, CSS_DECL_NORMAL);
-        if (body.len > 0) {
-            /* render the selector straight into the pool (it reads only the source tokens, never the pool scratch),
-               which avoids a per-rule temporary buffer allocation; the body needs its own buffer because rendering it
-               uses the pool as value scratch, so it is interned afterwards */
-            item->sel_off = pool->len;
-            css_minify_selector(cur->vec, prelude_start, prelude_end, keyframe, pool);
-            item->sel_len = pool->len - item->sel_off;
-            /* an empty prelude is not a selector list (CSS Syntax 3 §5.4.3), so the rule is invalid and dropped rather
-               than merged into the previous list as an empty entry; lightningcss 1.33.0 and csso 5.0.5 drop it too */
-            if (item->sel_len > 0) {
-                item->is_rule = 1;
-                item->body_off = pool_run(pool, body.data, body.len);
-                item->body_len = body.len;
-            }
-        } else {
-            /* an empty rule writes nothing, yet a browser still counts it among the rules an @import has to precede,
-               so css_parse_rules gets the prelude's token range to keep the rule where that matters */
-            item->sel_off = prelude_start;
-            item->sel_len = prelude_end - prelude_start;
-        }
-        css_free(decls.items);
-        cbuf_free(&body);
-        return;
+    } else {
+        /* an empty rule writes nothing, yet a browser still counts it among the rules an @import has to precede,
+           so css_parse_rules gets the prelude's token range to keep the rule where that matters */
+        item->sel_off = prelude_start;
+        item->sel_len = prelude_end - prelude_start;
     }
-    /* A non-NULL peek here is a ';' or '}' stop (the '{' case returned above). At the top level both are prelude
+    css_free(decls->items);
+    cbuf_free(&body);
+}
+
+/* Recover the segment [prelude_start, prelude_end), which token (a ';' or '}' stop, or NULL at the end) ends before
+   any block, into item. Kept out of line for the reason css_render_qualified is. */
+CSS_NOINLINE static void css_recover_stray(css_buf *pool, cursor *cur, int top, const css_token *token,
+                                           Py_ssize_t prelude_start, Py_ssize_t prelude_end, rule_item *item) {
+    /* A non-NULL token is a ';' or '}' stop (css_parse_qualified takes the '{' case). At the top level both are prelude
        component values, so read on to the block: if one follows, the prelude holds a token no selector list can, so
        the invalid rule is dropped with its block (CSS Syntax 3 §5.4.3), matching lightningcss 1.33.0 and csso 5.0.5.
        With no block it is stray recovery text kept verbatim, and a stray '}' is that text's terminator to consume. */
@@ -1199,6 +1215,31 @@ static void css_parse_qualified(css_buf *pool, cursor *cur, int top, int keyfram
        qualified rule that takes in the rest of the sheet, so css_parse_rules has to know it was there. */
     item->stray = top && token && css_skip_top_blank(text.data, text.len) == text.len ? 2 : 1;
     cbuf_free(&text);
+}
+
+/* Parse a qualified rule into item (selector + rendered body), or recover a stray segment as opaque text. */
+static void css_parse_qualified(css_buf *pool, cursor *cur, int top, int keyframe, rule_item *item) {
+    item->is_rule = 0;
+    item->dropped = 0;
+    item->at_statement = 0;
+    item->text_off = 0;
+    item->text_len = 0;
+    Py_ssize_t prelude_start = cur->index;
+    Py_ssize_t prelude_end = css_read_until(cur, "{};");
+    css_token *token = cursor_peek(cur);
+    /* css_read_until stops only on a stop DELIM (or EOF -> NULL peek), so a non-NULL peek is always that DELIM */
+    if (token && token->delim == '{') {
+        cur->index++;
+        if (cur->vec->bad && css_holds_bad(cur->vec, prelude_start, prelude_end)) {
+            css_skip_block(cur);
+            return;
+        }
+        decl_vec decls = {NULL, 0, 0, pool->oom, 0};
+        css_parse_declarations(pool, cur, &decls, 0);
+        css_render_qualified(pool, cur, prelude_start, prelude_end, keyframe, &decls, item);
+        return;
+    }
+    css_recover_stray(pool, cur, top, token, prelude_start, prelude_end, item);
 }
 
 static int rule_run_eq(const css_buf *pool, Py_ssize_t a_off, Py_ssize_t a_len, Py_ssize_t b_off, Py_ssize_t b_len) {
@@ -2292,8 +2333,9 @@ CSS_NOINLINE static void css_put_held(css_buf *pool, rule_vec *items, css_buf *h
 }
 
 /* Append the bang comments of tokens [start, end) that no earlier step wrote, so each is written exactly once, after
-   the items its step added. */
-static void css_hoist_bangs(css_buf *pool, token_vec *vec, Py_ssize_t start, Py_ssize_t end, rule_vec *items) {
+   the items its step added. Kept out of line: only a sheet with a bang comment reaches it. */
+CSS_NOINLINE static void css_hoist_bangs(css_buf *pool, token_vec *vec, Py_ssize_t start, Py_ssize_t end,
+                                         rule_vec *items) {
     for (Py_ssize_t index = css_bang_first(vec, start); index < vec->bang_len && vec->bangs[index].index < end;
          index++) {
         css_bang *bang = &vec->bangs[index];
@@ -2309,129 +2351,95 @@ static void css_hoist_bangs(css_buf *pool, token_vec *vec, Py_ssize_t start, Py_
     }
 }
 
-/* Parse a rule list, collecting nodes so adjacent rules can be merged, then serialize. At the top level, declarations
-   between rules are stray text; nested (inside an at-block) a '}' ends the list. media is 1 for the list of an @media
-   block that may merge with a same-query sibling, 2 when that block sits at the top level. */
-static void css_parse_rules(css_buf *pool, cursor *cur, int top, int keyframe, int media, css_buf *out) {
-    if (!css_nesting_enter(cur->vec)) {
-        /* over-nested: drop the remaining rules rather than overflow the C stack; only a nested call bails, so
-           consume its closing brace when the input has one */
-        css_skip_block(cur);
-        return;
+/* Parse the qualified rule at the cursor and push it to items. Returns 0 when it minifies away, after holding its
+   prelude at the top level. Kept out of line, so the item sits outside the frame css_parse_rules takes per nesting
+   level. */
+CSS_NOINLINE static int css_push_qualified(css_buf *pool, cursor *cur, int top, int keyframe, rule_vec *items,
+                                           css_buf **held) {
+    rule_item item = {0};
+    css_parse_qualified(pool, cur, top, keyframe, &item);
+    if (item.is_rule || item.text_len > 0 || item.stray == 2) {
+        rule_vec_push(items, item);
+        return 1;
     }
-    rule_vec items = {NULL, 0, 0, pool->oom};
-    Py_ssize_t mark = pool->len;
+    if (top && item.sel_len > 0) {
+        css_hold_rule(held, pool, cur->vec, item.sel_off, item.sel_off + item.sel_len, NULL);
+    }
+    return 0;
+}
+
+/* A rule list being collected: its items and the state css_parse_rules keeps between steps. */
+typedef struct {
+    rule_vec items;
     /* css_media_continues folds only blocks that whitespace and comments separate, since it cannot tell a node that
        minifies away, and the blocks it folds may each end and start with a nested same-query block. joinable_at is
        items.len after a dropped node or a folded block boundary; an @media block pushed then that repeats the last
        item's query joins the run, re-minified at the next at-rule or the end of the list. */
-    Py_ssize_t joinable_at = -1;
-    media_run *run = NULL;
+    Py_ssize_t joinable_at;
+    media_run *run;
     /* at-rule blocks pushed, so a list with fewer than two skips css_drop_repeated_items */
-    Py_ssize_t blocks = 0;
+    Py_ssize_t blocks;
     /* Top-level rules that minify away, written back in front of the next statement css_orders_rules names: dropped,
        they would let a browser honor a statement it ignores in the input. Each keeps its prelude, since a browser
        counts only a valid rule. */
-    css_buf *held = NULL;
-    /* A step is one node, one skipped run, or one comment, and every bang comment its tokens hold is written after the
-       items the step added, so a comment inside a rule the minifier drops still reaches the output. */
-    while (cur->index < cur->vec->len) {
-        Py_ssize_t step_start = cur->index;
-        int ends = 0;
-        css_token *token = cursor_peek(cur);
-        if (token->kind == CSS_WS || token->kind == CSS_COMMENT) {
-            cur->index++;
-            goto step_end;
+    css_buf *held;
+} rule_list;
+
+/* Add the at-rule css_parse_at rendered into piece to list; kind is what css_parse_at returned for it. Kept out of
+   line, so the item sits outside the frame css_parse_rules takes per nesting level. */
+CSS_NOINLINE static void css_push_at(css_buf *pool, cursor *cur, rule_list *list, const css_buf *piece, Py_ssize_t kind,
+                                     const css_token *name, int top) {
+    /* css_parse_at always emits at least the lowercased at-rule name, so piece is never empty */
+    if (css_is_empty_conditional_atrule(piece->data, piece->len)) {
+        list->joinable_at = list->items.len;
+        if (top) {
+            css_hold_rule(&list->held, pool, cur->vec, 0, 0, piece);
         }
-        if (top && !cur->no_top_block &&
-            (token->kind == CSS_CDO || (token->kind == CSS_IDENT && token->text[0] == '-'))) {
-            Py_ssize_t skipped = css_comment_delim_tokens(cur->vec, cur->index);
-            if (skipped > 0) {
-                cur->index += skipped;
-                goto step_end;
-            }
-        }
-        if (token->kind == CSS_DELIM && token->delim == '}' && !top) {
-            cur->index++;
-            /* a same-query @media right after this block's '}' is pulled into this rule list so its rules merge
-               with ours now, not on the next call (#1065). Stray text that ends this list would become the prelude of
-               the first joined rule, so a list that ends in some keeps the next block apart. */
-            const rule_item *last = items.len > 0 ? &items.items[items.len - 1] : NULL;
-            int ends_in_stray = last != NULL && last->stray && !last->at_statement;
-            if (media && !ends_in_stray && css_media_continues(cur, pool, out, media == 2)) {
-                joinable_at = items.len;
-                goto step_end;
-            }
-            ends = 1;
-            goto step_end;
-        }
-        if (token->kind == CSS_AT) {
-            css_buf piece = {NULL, 0, 0, pool->oom};
-            const css_token *name = token;
-            Py_ssize_t kind = css_parse_at(pool, cur, &piece, 0, top);
-            /* css_parse_at always emits at least the lowercased at-rule name, so piece is never empty */
-            if (css_is_empty_conditional_atrule(piece.data, piece.len)) {
-                joinable_at = items.len;
-                if (top) {
-                    css_hold_rule(&held, pool, cur->vec, 0, 0, &piece);
-                }
-            } else if (kind <= 0 || joinable_at != items.len || !css_join_media(pool, &items, &piece, kind, &run)) {
-                if (run != NULL) {
-                    css_rejoin_media(pool, cur, &items, run);
-                    run = NULL;
-                }
-                /* after stray text the statement is a prelude component value either way */
-                if (held != NULL && held->len > 0 && kind < 0 && !cur->no_top_block) {
-                    css_put_held(pool, &items, held, name);
-                }
-                rule_item item = {0};
-                item.text_off = pool_run(pool, piece.data, piece.len);
-                item.text_len = piece.len;
-                item.at_statement = kind < 0;
-                item.unsniffed = css_unsniffed_charset(&piece, cur->vec, token);
-                rule_vec_push(&items, item);
-                blocks += kind >= 0;
-            }
-            cbuf_free(&piece);
-        } else {
-            rule_item item = {0};
-            css_parse_qualified(pool, cur, top, keyframe, &item);
-            if (item.is_rule || item.text_len > 0 || item.stray == 2) {
-                rule_vec_push(&items, item);
-            } else {
-                joinable_at = items.len;
-                if (top && item.sel_len > 0) {
-                    css_hold_rule(&held, pool, cur->vec, item.sel_off, item.sel_off + item.sel_len, NULL);
-                }
-            }
-        }
-    step_end:
-        if (cur->vec->bang_len > 0 && !cur->quiet) {
-            css_hoist_bangs(pool, cur->vec, step_start, cur->index, &items);
-        }
-        if (ends) {
-            break;
-        }
+        return;
     }
-    if (run != NULL) {
-        css_rejoin_media(pool, cur, &items, run);
+    if (kind > 0 && list->joinable_at == list->items.len &&
+        css_join_media(pool, &list->items, piece, kind, &list->run)) {
+        return;
     }
-    if (held != NULL) {
-        cbuf_free(held);
-        css_free(held);
+    if (list->run != NULL) {
+        css_rejoin_media(pool, cur, &list->items, list->run);
+        list->run = NULL;
+    }
+    /* after stray text the statement is a prelude component value either way */
+    if (list->held != NULL && list->held->len > 0 && kind < 0 && !cur->no_top_block) {
+        css_put_held(pool, &list->items, list->held, name);
+    }
+    rule_item item = {0};
+    item.text_off = pool_run(pool, piece->data, piece->len);
+    item.text_len = piece->len;
+    item.at_statement = kind < 0;
+    item.unsniffed = css_unsniffed_charset(piece, cur->vec, name);
+    rule_vec_push(&list->items, item);
+    list->blocks += kind >= 0;
+}
+
+/* Merge and write the rules list collected, then free it. Kept out of line, so the writer's state sits outside the
+   frame css_parse_rules takes per nesting level. */
+CSS_NOINLINE static void css_finish_rules(css_buf *pool, cursor *cur, rule_list *list, int top, int keyframe,
+                                          Py_ssize_t mark, css_buf *out) {
+    if (list->run != NULL) {
+        css_rejoin_media(pool, cur, &list->items, list->run);
+    }
+    if (list->held != NULL) {
+        cbuf_free(list->held);
+        css_free(list->held);
     }
     /* an item collected after a failed growth may point at pool text that was never written */
     if (*pool->oom) {                /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        css_free(items.items);       /* GCOVR_EXCL_LINE: allocation-failure path */
-        css_nesting_leave(cur->vec); /* GCOVR_EXCL_LINE: allocation-failure path */
+        css_free(list->items.items); /* GCOVR_EXCL_LINE: allocation-failure path */
         return;                      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* a block dropped for its later copy no longer stands between the rules around it, so they merge in this pass and
        not only when the output is minified again */
-    if (!keyframe && blocks > 1) {
-        css_drop_repeated_items(pool, &items);
+    if (!keyframe && list->blocks > 1) {
+        css_drop_repeated_items(pool, &list->items);
     }
-    css_merge_adjacent_rules(pool, &items, cur->baseline, cur->vec->depth);
+    css_merge_adjacent_rules(pool, &list->items, cur->baseline, cur->vec->depth);
     int prev_at_statement = 0;
     /* Top-level stray text reads on through the bang comments and at-statements after it when reparsed, and a block
        after it is dropped with it, so only those can follow it. The reparse consumes a `;` between them as stray text
@@ -2445,8 +2453,8 @@ static void css_parse_rules(css_buf *pool, cursor *cur, int top, int keyframe, i
     int delim_pending = 0;
     int delim_written = 0;
     int stray_since_delim = 0;
-    for (Py_ssize_t index = 0; index < items.len; index++) {
-        rule_item *item = &items.items[index];
+    for (Py_ssize_t index = 0; index < list->items.len; index++) {
+        rule_item *item = &list->items.items[index];
         if (item->dropped || (item->unsniffed && top && out->len == 0)) {
             continue;
         }
@@ -2499,7 +2507,70 @@ static void css_parse_rules(css_buf *pool, cursor *cur, int top, int keyframe, i
     /* out holds the list now and the items go with it, so nothing reads what the list put in the pool again; left
        there, a nested block's text would stay once per level it sits below, and once more per re-minified join */
     pool->len = mark;
-    css_free(items.items);
+    css_free(list->items.items);
+}
+
+/* Parse a rule list, collecting nodes so adjacent rules can be merged, then serialize. At the top level, declarations
+   between rules are stray text; nested (inside an at-block) a '}' ends the list. media is 1 for the list of an @media
+   block that may merge with a same-query sibling, 2 when that block sits at the top level. */
+static void css_parse_rules(css_buf *pool, cursor *cur, int top, int keyframe, int media, css_buf *out) {
+    if (!css_nesting_enter(cur->vec)) {
+        /* over-nested: drop the remaining rules rather than overflow the C stack; only a nested call bails, so
+           consume its closing brace when the input has one */
+        css_skip_block(cur);
+        return;
+    }
+    rule_list list = {.items = {NULL, 0, 0, pool->oom}, .joinable_at = -1};
+    Py_ssize_t mark = pool->len;
+    /* A step is one node, one skipped run, or one comment, and every bang comment its tokens hold is written after the
+       items the step added, so a comment inside a rule the minifier drops still reaches the output. */
+    while (cur->index < cur->vec->len) {
+        Py_ssize_t step_start = cur->index;
+        int ends = 0;
+        css_token *token = cursor_peek(cur);
+        if (token->kind == CSS_WS || token->kind == CSS_COMMENT) {
+            cur->index++;
+            goto step_end;
+        }
+        if (top && !cur->no_top_block &&
+            (token->kind == CSS_CDO || (token->kind == CSS_IDENT && token->text[0] == '-'))) {
+            Py_ssize_t skipped = css_comment_delim_tokens(cur->vec, cur->index);
+            if (skipped > 0) {
+                cur->index += skipped;
+                goto step_end;
+            }
+        }
+        if (token->kind == CSS_DELIM && token->delim == '}' && !top) {
+            cur->index++;
+            /* a same-query @media right after this block's '}' is pulled into this rule list so its rules merge
+               with ours now, not on the next call (#1065). Stray text that ends this list would become the prelude of
+               the first joined rule, so a list that ends in some keeps the next block apart. */
+            const rule_item *last = list.items.len > 0 ? &list.items.items[list.items.len - 1] : NULL;
+            int ends_in_stray = last != NULL && last->stray && !last->at_statement;
+            if (media && !ends_in_stray && css_media_continues(cur, pool, out, media == 2)) {
+                list.joinable_at = list.items.len;
+                goto step_end;
+            }
+            ends = 1;
+            goto step_end;
+        }
+        if (token->kind == CSS_AT) {
+            css_buf piece = {NULL, 0, 0, pool->oom};
+            Py_ssize_t kind = css_parse_at(pool, cur, &piece, 0, top);
+            css_push_at(pool, cur, &list, &piece, kind, token, top);
+            cbuf_free(&piece);
+        } else if (!css_push_qualified(pool, cur, top, keyframe, &list.items, &list.held)) {
+            list.joinable_at = list.items.len;
+        }
+    step_end:
+        if (cur->vec->bang_len > 0 && !cur->quiet) {
+            css_hoist_bangs(pool, cur->vec, step_start, cur->index, &list.items);
+        }
+        if (ends) {
+            break;
+        }
+    }
+    css_finish_rules(pool, cur, &list, top, keyframe, mark, out);
     css_nesting_leave(cur->vec);
 }
 

@@ -747,15 +747,10 @@ static int css_dedup_fill(css_buf *pool, decl_vec *decls, dedup_entry *table, ui
     return 0;
 }
 
-/* Drop earlier declarations a later one fully overrides. Pairwise for a small rule; for a large one (a framework
-   :root with hundreds of custom properties) a hash of property -> most-recent declaration makes it linear, since each
-   later declaration overrides only its own name and -- when it is a shorthand -- the few names in its longhand list. */
 #define CSS_DEDUP_STACK 512
-static void css_dedup(css_buf *pool, decl_vec *decls) {
-    if (decls->len <= 32) {
-        css_dedup_pairwise(pool, decls);
-        return;
-    }
+/* The hash path of css_dedup. Kept out of line, so its table takes stack only for a rule of over 32 declarations,
+   not under every rule at the deepest nesting. */
+CSS_NOINLINE static void css_dedup_hashed(css_buf *pool, decl_vec *decls) {
     decls->check_repeats = 1;
     Py_ssize_t cap = 64;
     while (cap < decls->len * 2) {
@@ -806,6 +801,17 @@ static void css_dedup(css_buf *pool, decl_vec *decls) {
     for (Py_ssize_t index = 0; index < count; index++) {
         decls->items[positions[index]].dropped = active[index].dropped;
     }
+}
+
+/* Drop earlier declarations a later one fully overrides. Pairwise for a small rule; for a large one (a framework
+   :root with hundreds of custom properties) a hash of property -> most-recent declaration makes it linear, since each
+   later declaration overrides only its own name and -- when it is a shorthand -- the few names in its longhand list. */
+static void css_dedup(css_buf *pool, decl_vec *decls) {
+    if (decls->len <= 32) {
+        css_dedup_pairwise(pool, decls);
+        return;
+    }
+    css_dedup_hashed(pool, decls);
 }
 
 #endif /* TURBOHTML_CSS_SELECTOR_H */

@@ -330,8 +330,9 @@ static void css_token_vec_free(token_vec *vec) {
     css_free(vec->closers);
 }
 
-/* Untrusted nesting drives the parsers into C recursion. 100 sits between rust-cssparser's 75 and WebKit's 128; the
-   deepest shape, nested @media, then needs about 42 KiB of stack with clang -O3, a third of a 128 KiB thread. */
+/* Untrusted nesting drives the parsers into C recursion. 100 sits between rust-cssparser's 75 and WebKit's 128. On
+   s390x, where every frame carries a 160-byte register save area, a level of the costliest shape, nested calc() groups,
+   takes about 730 bytes with gcc -O3, so the deepest input leaves a third of a 128 KiB thread free. */
 #define CSS_MAX_NESTING TH_DEPTH_LIMIT(100)
 
 static inline int css_nesting_enter(token_vec *vec) {

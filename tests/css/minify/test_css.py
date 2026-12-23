@@ -4006,7 +4006,8 @@ def test_minify_css_inline_takes_baseline() -> None:
     ],
 )
 def test_minify_css_survives_deep_nesting(mode: str) -> None:
-    # Each shape uses the deepest supported nesting for one bracket kind. Unterminated shapes reach end-of-input.
+    # Each shape uses the deepest supported nesting for one bracket kind, or for rules and declaration blocks taking
+    # turns, the costliest mix. Unterminated shapes reach end-of-input.
     nesting_shapes: str = """
 import sys
 import threading
@@ -4021,6 +4022,7 @@ SHAPES = {
     "nested-calc": (lambda n: "a{b:" + "calc(" * n + "1px" + ")" * n + "}", 99),
     "blocks-unterminated": (lambda n: "@media screen{" * n, 98),
     "declarations-unterminated": (lambda n: "a{" + "&{" * n, 98),
+    "rules-in-declarations": (lambda n: "a{" + "@media screen{a{" * n + "color:red" + "}}" * n + "}", 49),
 }
 if sys.argv[1] == "past-cap":
     for name, (build, _) in SHAPES.items():
@@ -4048,6 +4050,7 @@ else:
         "nested-calc",
         "blocks-unterminated",
         "declarations-unterminated",
+        "rules-in-declarations",
     )
     assert (result.returncode, result.stdout) == (0, "".join(f"{name} True\n" for name in shape_names)), result.stderr
 
