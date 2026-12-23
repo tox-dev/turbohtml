@@ -6063,6 +6063,11 @@ def test_kept_context_strings_stay_within_their_allowance(
     assert peak_bytes(script, ()) < limit
 
 
+def test_kept_empty_context_strings_answer() -> None:
+    document = parse_xml("<r><b/><b/></r>")
+    assert document.xpath("count(//b[../b[substring(string(..), position()) = '']])") == 2
+
+
 @pytest.mark.parametrize("seed", range(8))
 def test_kept_context_values_match_the_plain_evaluation(seed: int) -> None:
     # an extension that has run keeps the evaluation from keeping any value, which gives the plain evaluation to compare

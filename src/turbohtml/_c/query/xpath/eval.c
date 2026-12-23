@@ -3730,10 +3730,12 @@ static size_t keyed_slot(const xp_keyed_values *values, const xp_keyed_value *ke
 /* The slot holding the shared copy of text, or the empty slot where it goes. */
 static size_t shared_slot(const xp_shared_strings *strings, uint32_t hash, const Py_UCS4 *text, Py_ssize_t len) {
     size_t slot = hash & (strings->capacity - 1);
+    /* GCOVR_EXCL_BR_START: two texts that differ only past an equal keyed hash cannot be built on purpose */
     for (const xp_shared_string *entry = strings->entries[slot];
          entry != NULL &&
          (entry->hash != hash || entry->len != len || memcmp(entry->text, text, (size_t)len * sizeof(Py_UCS4)) != 0);
          entry = strings->entries[slot]) {
+        /* GCOVR_EXCL_BR_STOP */
         slot = (slot + 1) & (strings->capacity - 1);
     }
     return slot;
