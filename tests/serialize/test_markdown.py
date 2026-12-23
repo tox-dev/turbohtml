@@ -2404,12 +2404,31 @@ def test_converter_html_block_left_open_gets_its_end(html: str, result: str, exp
         pytest.param("<div><xmp>\n<a b='", "<div><xmp>\n<a b='\n\nx' onclick=alert(1) y='", id="text-left-open"),
         pytest.param("<div><title></title", "<div><title></title>\n\nx' onclick=alert(1) y='", id="text-end-tag"),
         pytest.param("<div><plaintext a='", "<div><plaintext a=''>\n\nx' onclick=alert(1) y='", id="plaintext"),
+        pytest.param("<x-a>\n<b title='", "<x-a>\n<b title=''>\n\nx' onclick=alert(1) y='", id="lone-tag-block"),
     ],
 )
 def test_converter_html_block_ending_inside_a_tag_closes_it(result: str, expected: str) -> None:
     html = "<p><u>a</u>x' onclick=alert(1) y='</p>"
     markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
     assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onclick]")
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("a <b\n<div title='", "a <b\n<div title=''>", id="open-tag-before"),
+        pytest.param("<div title='\n\n```\nx\n```", "<div title=''>\n\n```\nx\n```", id="fence-after"),
+        pytest.param("<div title='\n\n```\nx", "<div title=''>\n\n```\nx", id="fence-left-open-after"),
+        pytest.param(
+            "<div title='\n\n```\nx\n```\n<p title='", "<div title=''>\n\n```\nx\n```\n<p title=''>", id="two-blocks"
+        ),
+    ],
+)
+def test_converter_block_result_ending_inside_a_tag_closes_it(result: str, expected: str) -> None:
+    converters: dict[str, Converter] = {"section": lambda _element, _text: result}
+    markdown = parse("<section>s</section>x onclick=alert(1)&gt;").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{expected}\n\nx onclick=alert(1)>"
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onclick]")
 
 
@@ -2563,7 +2582,14 @@ def test_converter_code_fence_holds_no_html_block(result: str, expected: str) ->
     assert "<i>" not in MarkdownIt("commonmark", {"html": True}).render(markdown)
 
 
-@pytest.mark.parametrize("result", [pytest.param("a\n```<b", id="later-line"), pytest.param("```<b", id="first-line")])
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param("a\n```<b", id="later-line"),
+        pytest.param("```<b", id="first-line"),
+        pytest.param("a\n   ```<b", id="indented"),
+    ],
+)
 def test_converter_fence_opener_on_its_last_line_is_read_as_text(result: str) -> None:
     converters: dict[str, Converter] = {"u": lambda _element, _text: result}
     markdown = parse("<p><u>u</u> title=x&gt;<code>c</code></p>").to_markdown(Markdown(converters=converters))
@@ -2571,6 +2597,20 @@ def test_converter_fence_opener_on_its_last_line_is_read_as_text(result: str) ->
     # hold in its place
     assert markdown == f"{result[:-2]}\\<b title=x><!--`--><code>c</code>"
     assert _live_markup(markdown) == ["<!--`-->", "<code>", "</code>"]
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("a\n    ```<b", "a\n    ```\\<b title=x><code>c</code>", id="indented-code"),
+        pytest.param("a\n   `", "a\n   ` title=x><code>c</code>", id="spaces-to-the-end"),
+        pytest.param("a\n~~~`<b", "a\n~~~`<b title=x>`c`", id="tilde-fence"),
+    ],
+)
+def test_converter_line_that_opens_no_backtick_fence_keeps_raw_code_bare(result: str, expected: str) -> None:
+    converters: dict[str, Converter] = {"u": lambda _element, _text: result}
+    markdown = parse("<p><u>u</u> title=x&gt;<code>c</code></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
 
 
 @pytest.mark.parametrize(
@@ -2766,8 +2806,7 @@ def test_converter_result_left_open_survives_a_converted_element_holding_a_block
     html: str, result: str, expected: str
 ) -> None:
     converters: dict[str, Converter] = {"u": lambda _element, _text: result, "i": lambda _element, _text: "c"}
-    page = parse(html.format("&lt;img src=x onerror=alert(1)&gt;"))
-    markdown = page.to_markdown(Markdown(converters=converters))
+    markdown = parse(html.format("&lt;img src=x onerror=alert(1)&gt;")).to_markdown(Markdown(converters=converters))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 

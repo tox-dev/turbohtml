@@ -234,7 +234,9 @@ block's last line, with the quote its value waits for: that result comes out as 
 text element gets its end tag too, ``<script`` becomes ``<script></script>``, so the text after it stays out of the
 script. The contents of a ``<script>``, ``<style>`` or other raw text element that the result opens inside a block such
 as ``<div>`` stay the converter's to close: the writer cannot tell where the converter meant them to end, and a
-``<plaintext>`` element has no end at all.
+``<plaintext>`` element has no end at all. An HTML block that a result opens inside a list item or quote ends with that
+container, which the writer does not track: a block that a later line of the result opens after it, such as
+``<![CDATA[``, is the converter's to finish.
 
 The writer's own tags count too. Emphasis that delimiter runs cannot express is written as a raw tag such as
 ``<strong>``, and a result that starts with a line ending, after whitespace at most, leaves that tag alone on its line,
@@ -263,7 +265,9 @@ complete a character reference. Each replacement renders the same as the plain c
 would end such a construct too, with their backtick fence or a ``)`` they hold, so after a result whose backtick run has
 no closer, or whose link destination is still open, a code element is written as raw ``<code>`` HTML instead, its
 backticks as ``&#96;``. A result that starts with a backtick right after a code span the writer fenced gets an empty
-``<!---->`` comment before it, which keeps the two runs apart.
+``<!---->`` comment before it, which keeps the two runs apart. A ``)`` that a later result returns still ends the
+destination, taking the text between the two results into the URL: a converter that opens a link must close it in the
+same result.
 
 Block syntax that a result starts at the beginning of a line is left to the converter, because only a parse of the whole
 line would tell which block it opened. Such a result takes in the text that follows: a code fence opener makes that text
