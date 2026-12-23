@@ -62,6 +62,7 @@ enum xp_test {
     NT_TEXT,    /* text() */
     NT_COMMENT, /* comment() */
     NT_PI,      /* processing-instruction(); str holds the optional literal target */
+    NT_NS_STAR, /* prefix:*, any name in the namespace the prefix binds; str holds "prefix:*" */
 };
 
 typedef struct {
@@ -83,7 +84,7 @@ typedef struct {
     double num;         /* XN_NUM */
     Py_UCS4 *str;       /* owned name/literal; NULL when none */
     Py_ssize_t str_len;
-    Py_ssize_t prefix_len; /* NT_NAME: length of the "prefix" before the ':' in str, else 0 */
+    Py_ssize_t prefix_len; /* NT_NAME, NT_NS_STAR: length of the "prefix" before the ':' in str, else 0 */
 } xn;
 
 struct xp_program {
@@ -138,6 +139,7 @@ typedef enum {
     TK_NUM,
     TK_LITERAL,
     TK_NAME,
+    TK_NS_STAR, /* "prefix:*"; tstart/tlen span it and tprefix is the prefix length */
     TK_AND,
     TK_OR,
     TK_DIV,

@@ -1594,9 +1594,11 @@ static double default_priority(const Py_UCS4 *src, Py_ssize_t len) {
         ucs4_ascii_eq(name, name_len, "comment()") || ucs4_ascii_eq(name, name_len, "processing-instruction()")) {
         return -0.5;
     }
-    /* The -0.25 default for a prefixed wildcard (ns:*) has no case here: the reused
-       XPath engine rejects the "prefix:*" name test at compile time, so such a pattern
-       never reaches priority assignment. */
+    /* a wildcard after an axis (child::*) is -0.5 like a bare one, and a prefixed one (ns:*, child::ns:*) is -0.25; no
+       other single-step pattern ends in '*' */
+    if (name_len >= 3 && name[name_len - 1] == '*') {
+        return name[name_len - 3] == ':' ? -0.5 : -0.25;
+    }
     /* A single QName name test (including processing-instruction('literal')) is 0; any
        other single-step form (a bare function call pattern) defaults to 0.5. */
     for (Py_ssize_t index = 0; index < name_len; index++) {
@@ -5620,6 +5622,8 @@ static int pattern_name_test(void *context, th_node *node, Py_ssize_t attr, cons
     int prefixed = prefix_len < name_len;
     const Py_UCS4 *local = prefixed ? name + prefix_len + 1 : name;
     Py_ssize_t local_len = name_len - (prefixed ? prefix_len + 1 : 0);
+    /* prefix:*, which no NCName spells */
+    int any_local = local_len == 1 && local[0] == '*';
     const Py_UCS4 *wanted_uri = NULL;
     Py_ssize_t wanted_uri_len = 0;
     if (prefixed && scope->last_name == name) {
@@ -5667,7 +5671,8 @@ static int pattern_name_test(void *context, th_node *node, Py_ssize_t attr, cons
         const char *colon = memchr(source, ':', (size_t)source_len);
         Py_ssize_t source_prefix_len = colon == NULL ? 0 : colon - source;
         const char *source_local = colon == NULL ? source : colon + 1;
-        if (!pattern_local_equals_utf8(local, local_len, source_local, source_len - (source_local - source))) {
+        if (!any_local &&
+            !pattern_local_equals_utf8(local, local_len, source_local, source_len - (source_local - source))) {
             return 0;
         }
         if (source_prefix_len == 0) {
@@ -5698,7 +5703,8 @@ static int pattern_name_test(void *context, th_node *node, Py_ssize_t attr, cons
     if (eng->number_index.positions.count != 0) {
         source = number_name(eng, node);
     }
-    if (source.name_len != local_len || memcmp(source.name, local, (size_t)local_len * sizeof(Py_UCS4)) != 0) {
+    if (!any_local &&
+        (source.name_len != local_len || memcmp(source.name, local, (size_t)local_len * sizeof(Py_UCS4)) != 0)) {
         return 0;
     }
     if (source.ns == TH_NS_SVG) {

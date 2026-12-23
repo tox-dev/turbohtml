@@ -1831,6 +1831,84 @@ def test_xml_namespace_attribute_test_on_html_tree_matches_foreign_elements_only
     assert document.xpath("//@xml:lang") == ["it"]
 
 
+_NS_WILDCARD_MARKUP: Final[str] = (
+    '<r xmlns:n="urn:n" xmlns:m="urn:m"><n:a n:x="1" m:y="2" z="3" xml:lang="en"/><m:b/>'
+    '<n:c><d xmlns="urn:n"/></n:c><e/></r>'
+)
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        pytest.param("//n:*", ["n:a", "n:c", "d"], id="descendant-with-default-namespace"),
+        pytest.param("/r/child::n:*", ["n:a", "n:c"], id="child-axis"),
+        pytest.param("//*[self::m:*]", ["m:b"], id="self-axis"),
+        pytest.param("(//n:*)[2]", ["n:c"], id="positional"),
+        pytest.param("//q:*", [], id="namespace-no-element-is-in"),
+        pytest.param("/n:*", [], id="from-the-root"),
+    ],
+)
+def test_xml_namespace_wildcard_selects_elements(expr: str, expected: list[str]) -> None:
+    namespaces: Final[dict[str, str]] = {"n": "urn:n", "m": "urn:m", "q": "urn:q"}
+    assert tags(parse_xml(_NS_WILDCARD_MARKUP).xpath(expr, namespaces=namespaces)) == expected
+
+
+@pytest.mark.parametrize(
+    ("parser", "markup", "expr", "expected"),
+    [
+        pytest.param(parse_xml, _NS_WILDCARD_MARKUP, "//@n:*", ["1"], id="bound-namespace"),
+        pytest.param(parse_xml, _NS_WILDCARD_MARKUP, "//@m:*", ["2"], id="other-bound-namespace"),
+        pytest.param(parse_xml, _NS_WILDCARD_MARKUP, "//@xml:*", ["en"], id="xml-namespace"),
+        pytest.param(parse_xml, _NS_WILDCARD_MARKUP, "//*/namespace::n:*", [], id="namespace-nodes-have-no-namespace"),
+        pytest.param(parse_xml, "<r xml:lang='en' a='1'/>", "//@xml:*", ["en"], id="xml-tree-without-declarations"),
+        pytest.param(parse_xml, "<r xml:lang='en' a='1'/>", "//@n:*", [], id="no-declarations-other-namespace"),
+        pytest.param(
+            parse, '<p xml:lang="de" a="1">x</p><svg xml:lang="it" width="2"></svg>', "//@xml:*", ["it"], id="html"
+        ),
+        pytest.param(parse, "<svg b='2'></svg>", "//@n:*", [], id="html-tree-other-namespace"),
+    ],
+)
+def test_namespace_wildcard_selects_attributes(
+    parser: Callable[[str], turbohtml.Node], markup: str, expr: str, expected: list[str]
+) -> None:
+    assert parser(markup).xpath(expr, namespaces={"n": "urn:n", "m": "urn:m"}) == expected
+
+
+@pytest.mark.parametrize(
+    ("expr", "mapping", "expected"),
+    [
+        pytest.param("//svg:*", {"svg": _SVG}, ["svg", "circle", "rect"], id="svg"),
+        pytest.param("//m:*", {"m": _MATHML}, ["math", "mi"], id="mathml"),
+        pytest.param("//h:*[@id]", {"h": ""}, ["p"], id="null-namespace-is-html"),
+        pytest.param("//c:*", {"c": "urn:custom"}, [], id="custom-uri"),
+    ],
+)
+def test_namespace_wildcard_on_an_html_tree(
+    ns_doc: turbohtml.Node, expr: str, mapping: dict[str, str], expected: list[str]
+) -> None:
+    assert tags(ns_doc.xpath(expr, namespaces=mapping)) == expected
+
+
+@pytest.mark.parametrize(("expr", "expected"), [pytest.param("/.", 1, id="self"), pytest.param("/..", 0, id="parent")])
+def test_abbreviated_step_after_the_root(expr: str, expected: int) -> None:
+    assert len(cast("list[object]", parse_xml("<r/>").xpath(expr))) == expected
+
+
+@pytest.mark.parametrize(
+    ("expr", "message"),
+    [
+        pytest.param("//p:*", "undefined namespace prefix", id="unbound-prefix"),
+        pytest.param("//n :*", "invalid character", id="space-before-colon"),
+        pytest.param("//n: *", "invalid character", id="space-after-colon"),
+        pytest.param("$n:*", "expected a name after", id="variable"),
+        pytest.param("n:*()", "unexpected trailing tokens", id="function-call"),
+    ],
+)
+def test_namespace_wildcard_rejects(expr: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        parse_xml(_NS_WILDCARD_MARKUP).xpath(expr, namespaces={"n": "urn:n"})
+
+
 @pytest.mark.parametrize("expression", ["boolean(ancestor::article)", "boolean(../nav) and boolean(self::a)"])
 def test_xml_name_tests_between_attribute_writes(expression: str, work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], int]:

@@ -766,19 +766,27 @@ static TH_NOINLINE int ns_ensure(struct xp_ns_index *index, struct th_node *node
     return 0;
 }
 
-static XP_STEP_INLINE int ns_element_matches(const step_match *match, struct th_node *node) {
-    struct xp_ns_index *index = match->ns_index;
+/* The index slot of an element, filled on first use. NULL out of memory. */
+static XP_STEP_INLINE const ns_slot *ns_element_slot(struct xp_ns_index *index, struct th_node *node) {
     if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET) {
         if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                    /* GCOVR_EXCL_LINE */
+            return NULL;                  /* GCOVR_EXCL_LINE */
         }
     }
-    const ns_slot *slot = &index->slots[node->seq];
+    return &index->slots[node->seq];
+}
+
+static XP_STEP_INLINE int ns_element_matches(const step_match *match, struct th_node *node) {
+    const ns_slot *slot = ns_element_slot(match->ns_index, node);
+    if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
     return slot->local == match->want_local_id && slot->ns == match->want_ns_id;
 }
 
-static int ns_attribute_matches(const step_match *match, struct th_node *node, Py_ssize_t attr) {
-    struct xp_ns_index *index = match->ns_index;
+/* The expanded name of one attribute of an element, from an index brought up to date with its attributes. NULL out of
+   memory. */
+static const ns_pair *ns_attribute_pair(struct xp_ns_index *index, struct th_node *node, Py_ssize_t attr) {
     th_node_attr *attrs;
     Py_ssize_t count = th_node_attributes(node, &attrs);
     if (node->seq >= index->slot_capacity || index->slots[node->seq].local == NS_UNSET ||
@@ -787,11 +795,17 @@ static int ns_attribute_matches(const step_match *match, struct th_node *node, P
             index->slots[node->seq].local = NS_UNSET;
         }
         if (ns_ensure(index, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;                    /* GCOVR_EXCL_LINE */
+            return NULL;                  /* GCOVR_EXCL_LINE */
         }
     }
-    const ns_slot *slot = &index->slots[node->seq];
-    const ns_pair *pair = &index->pairs[slot->attrs + (size_t)attr];
+    return &index->pairs[index->slots[node->seq].attrs + (size_t)attr];
+}
+
+static int ns_attribute_matches(const step_match *match, struct th_node *node, Py_ssize_t attr) {
+    const ns_pair *pair = ns_attribute_pair(match->ns_index, node, attr);
+    if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
     return pair->local == match->want_local_id && pair->ns == match->want_ns_id;
 }
 
@@ -874,6 +888,44 @@ static XP_STEP_INLINE int element_name_matches(struct th_node *node, const step_
     return !match->ns_unmatchable && node->ns == match->want_ns;
 }
 
+/* prefix:* on an element: element_name_matches without the local name. */
+static int element_ns_matches(struct th_node *node, const step_match *match) {
+    if (match->name_test != NULL) {
+        return match->name_test(match->name_test_ctx, node, -1, match->qualified, match->qualified_len);
+    }
+    if (match->ns_index != NULL) {
+        const ns_slot *slot = ns_element_slot(match->ns_index, node);
+        if (slot == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE */
+        }
+        return slot->ns == match->want_ns_id;
+    }
+    return !match->ns_unmatchable && node->ns == match->want_ns;
+}
+
+/* prefix:* on an attribute: an XML tree with declarations reads its index; otherwise, as for a prefixed name test, only
+   an xml:-prefixed attribute is in a namespace, and only on an XML tree or a foreign element. */
+static int attribute_ns_matches(struct th_tree *tree, struct th_node *node, Py_ssize_t attr, const step_match *match) {
+    if (match->name_test != NULL) {
+        return match->name_test(match->name_test_ctx, node, attr, match->qualified, match->qualified_len);
+    }
+    if (match->ns_index != NULL) {
+        const ns_pair *pair = ns_attribute_pair(match->ns_index, node, attr);
+        if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;      /* GCOVR_EXCL_LINE */
+        }
+        return pair->ns == match->want_ns_id;
+    }
+    if (!match->xml_ns || (match->foreign_only && node->ns == TH_NS_HTML)) {
+        return 0;
+    }
+    th_node_attr *attrs;
+    th_node_attributes(node, &attrs);
+    Py_ssize_t name_len = 0;
+    const char *name = th_attr_name(tree, attrs[attr].name_atom, &name_len);
+    return name_len > 4 && memcmp(name, "xml:", 4) == 0;
+}
+
 /* Whether a node satisfies a step's node test on an element-principal axis. */
 static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step, const step_match *match) {
     switch (step->test) {
@@ -881,6 +933,8 @@ static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step
         return node->type == TH_NODE_ELEMENT ? element_name_matches(node, match) : 0;
     case NT_STAR:
         return node->type == TH_NODE_ELEMENT;
+    case NT_NS_STAR:
+        return node->type == TH_NODE_ELEMENT ? element_ns_matches(node, match) : 0;
     case NT_TEXT:
         return node->type == TH_NODE_TEXT;
     case NT_COMMENT:
@@ -981,6 +1035,12 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
             }
             if (step->test == NT_NAME && match->ns_index != NULL) {
                 hit = ns_attribute_matches(match, ctx, index);
+                if (hit < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+            }
+            if (step->test == NT_NS_STAR) {
+                hit = attribute_ns_matches(context->tree, ctx, index, match);
                 if (hit < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     return -1; /* GCOVR_EXCL_LINE */
                 }
@@ -3683,7 +3743,7 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     match->name_test = ctx->name_test;
     match->name_test_ctx = ctx->name_test_ctx;
     match->strict_no_ns = ctx->strict_no_ns;
-    if (step->test != NT_NAME) {
+    if (step->test != NT_NAME && step->test != NT_NS_STAR) {
         return 0;
     }
     if (step->prefix_len > 0) {
