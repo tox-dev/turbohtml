@@ -3226,7 +3226,7 @@ class _EscLatinEncoder(codecs.IncrementalEncoder):
         super().__init__(errors)
         self.extended = False
 
-    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-argument-shadowing, boolean-type-hint-positional-argument, boolean-default-value-positional-argument]  # the codecs API passes final positionally
+    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-parameter-shadowing, boolean-annotated-positional-parameter, boolean-positional-parameter-default]  # the codecs API passes final positionally
         out = bytearray()
         for character in input:
             if (code := ord(character)) < 0x80:
@@ -3266,7 +3266,7 @@ def test_encode_keeps_a_shift_code_under_a_stateless_codec_with_a_narrow_reperto
 
 
 class _NarrowEncoder(codecs.IncrementalEncoder):
-    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-argument-shadowing, boolean-type-hint-positional-argument, boolean-default-value-positional-argument, unused-method-argument, no-self-use]  # the codecs API passes final positionally
+    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-parameter-shadowing, boolean-annotated-positional-parameter, boolean-positional-parameter-default, unused-method-parameter, unused-self]  # the codecs API passes final positionally
         return codecs.charmap_encode(input, "strict", _NARROW_TABLE)[0]
 
 
@@ -3289,7 +3289,7 @@ class _FlushShiftEncoder(_NarrowEncoder):
         super().__init__(errors)
         self.wide = False
 
-    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-argument-shadowing, boolean-type-hint-positional-argument, boolean-default-value-positional-argument]  # the codecs API passes final positionally
+    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-parameter-shadowing, boolean-annotated-positional-parameter, boolean-positional-parameter-default]  # the codecs API passes final positionally
         self.wide = self.wide or any(0x100 <= ord(character) <= 0x17F for character in input)
         out = super().encode(input, final)
         if final and self.wide:
@@ -3394,13 +3394,13 @@ def test_encode_keeps_a_shift_code_when_the_incremental_encoder_fails(
 
 
 class _StartFailsEncoder(codecs.IncrementalEncoder):
-    def __init__(self, errors: str = "strict") -> None:  # ruff:ignore[unused-method-argument]  # the constructor is what fails
+    def __init__(self, errors: str = "strict") -> None:  # ruff:ignore[unused-method-parameter]  # the constructor is what fails
         msg = "cannot start"
         raise ValueError(msg)
 
 
 class _FlushFailsEncoder(_NarrowEncoder):
-    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-argument-shadowing, boolean-type-hint-positional-argument, boolean-default-value-positional-argument]  # the codecs API passes final positionally
+    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-parameter-shadowing, boolean-annotated-positional-parameter, boolean-positional-parameter-default]  # the codecs API passes final positionally
         if final:
             msg = "flush refused"
             raise ValueError(msg)
@@ -3408,7 +3408,7 @@ class _FlushFailsEncoder(_NarrowEncoder):
 
 
 class _TextEncoder(_NarrowEncoder):
-    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-argument-shadowing, boolean-type-hint-positional-argument, boolean-default-value-positional-argument, unused-method-argument, no-self-use]  # the codecs API passes final positionally
+    def encode(self, input: str, final: bool = False) -> bytes:  # ruff:ignore[builtin-parameter-shadowing, boolean-annotated-positional-parameter, boolean-positional-parameter-default, unused-method-parameter, unused-self]  # the codecs API passes final positionally
         return cast("bytes", input)
 
 

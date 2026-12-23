@@ -417,7 +417,7 @@ def test_keeps_a_deep_match_through_its_ancestor_chain() -> None:
 def test_rejects_a_non_str_selector() -> None:
     document = parse("<p>x</p>")
     with pytest.raises(TypeError):
-        getattr(document, "prune")(123)  # ruff:ignore[get-attr-with-constant]  # getattr keeps the bad arg from the type checker
+        getattr(document, "prune")(123)  # ruff:ignore[getattr-with-constant]  # getattr keeps the bad arg from the type checker
 
 
 def test_rejects_an_invalid_selector() -> None:
@@ -1065,7 +1065,7 @@ def shout(_context: SimpleNamespace, text: str) -> str:
     return text.upper()
 
 
-def echo(_context: SimpleNamespace, value: float | bool) -> float | bool:  # ruff:ignore[boolean-type-hint-positional-argument]  # positional by convention
+def echo(_context: SimpleNamespace, value: float | bool) -> float | bool:  # ruff:ignore[boolean-annotated-positional-parameter]  # positional by convention
     return value
 
 
