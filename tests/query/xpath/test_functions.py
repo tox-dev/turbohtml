@@ -1139,17 +1139,17 @@ def test_name_functions_read_the_expanded_name_on_an_xml_tree(expr: str, expecte
 )
 def test_name_functions_on_an_xml_tree_without_declarations(expr: str, expected: str) -> None:
     document: Final[Document] = parse_xml('<r xml:lang="en"/>')
-    root: Final[Element] = cast("Element", document.xpath("/*")[0])
+    root: Final[Element] = cast("list[Element]", document.xpath("/*"))[0]
     root.attrs["abc:x"] = "1"
     assert document.xpath(expr) == expected
 
 
 def _set_attribute(document: Document) -> None:
-    cast("Element", document.xpath("/r/*[1]")[0]).attrs["k"] = "v"
+    cast("list[Element]", document.xpath("/r/*[1]"))[0].attrs["k"] = "v"
 
 
 def _declare(document: Document) -> None:
-    cast("Element", document.xpath("/r")[0]).attrs["xmlns:z"] = "urn:z"
+    cast("list[Element]", document.xpath("/r"))[0].attrs["xmlns:z"] = "urn:z"
 
 
 @pytest.mark.parametrize(
@@ -1191,7 +1191,7 @@ def test_name_functions_of_an_attribute_snapshot(edit: Callable[[Element], None]
     # a Python call snapshots the attributes; one its element has lost since is out of the scope that bound its prefix
     def parts(function: str) -> str:
         document = parse_xml('<r xmlns:p="urn:p" a="0" p:x="1"/>')
-        root = cast("Element", document.xpath("/*")[0])
+        root = cast("list[Element]", document.xpath("/*"))[0]
 
         def call(_context: SimpleNamespace) -> bool:
             edit(root)
