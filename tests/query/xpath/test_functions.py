@@ -3062,8 +3062,8 @@ def test_regex_distinct_attribute_values_keep_their_budget() -> None:
         pytest.param("count(//p[re:replace(., 'foo', 'g', 'bar') != ''])", 30, id="re-replace"),
     ],
 )
-def test_regex_nested_element_strings_past_gathering_allowance_answer(expression: str, expected: float) -> None:
-    # a page nested 30 deep repeats its 200,000 characters 30 times, past the gathering allowance
+def test_regex_nested_element_strings_answer(expression: str, expected: float) -> None:
+    # a page nested 30 deep repeats its 200,000 characters 30 times
     document = parse_xml(f"{'<p>' * 30}{'x' * 200_000}{'</p>' * 30}")
     assert document.xpath(expression) == expected
 
@@ -3079,6 +3079,26 @@ def test_regex_nested_element_strings_use_the_operation_limit(text: int, express
     document = parse_xml(f"{'<p>' * 4000}{'x' * text}{'</p>' * 4000}")
     with pytest.raises(ValueError, match=r"evaluation exceeded the operation limit"):
         document.xpath(expression)
+
+
+@pytest.mark.parametrize(
+    "built",
+    [
+        pytest.param("replace(concat($s, position()), 'a', 'b')", id="replace"),
+        pytest.param("re:replace(concat($s, position()), 'a', 'g', 'b')", id="re-replace"),
+        pytest.param("concat($s, $s, position())", id="concat"),
+        pytest.param("translate(concat($s, position()), 'a', 'b')", id="translate"),
+        pytest.param("upper-case(concat($s, position()))", id="upper-case"),
+        pytest.param("substring(concat($s, position()), 2)", id="substring"),
+        pytest.param("normalize-space(concat($s, position()))", id="normalize-space"),
+        pytest.param("string(matches(concat($s, position()), 'z'))", id="matches"),
+    ],
+)
+def test_strings_built_per_context_use_the_operation_limit(built: str) -> None:
+    # each <p> builds its own copy of the 100,000-character variable, 400 million characters over the page
+    document = parse_xml(f"<r>{'<p/>' * 4000}</r>")
+    with pytest.raises(ValueError, match=r"evaluation exceeded the operation limit"):
+        document.xpath(f"count(//p[string-length({built}) = 0])", s="a" * 100_000)
 
 
 @pytest.mark.parametrize(
@@ -3110,19 +3130,19 @@ def test_regex_same_element_for_every_context_uses_the_operation_limit(expressio
         document.xpath(expression)
 
 
-def test_regex_distinct_element_strings_do_not_use_gathering_allowance() -> None:
+def test_regex_distinct_element_strings_answer() -> None:
     paragraph = f"<p>{'x' * 4000}</p>"
     document = parse_xml(f"<r>{paragraph * 3000}</r>")
     assert document.xpath("count(//p[matches(., '')])") == 3000
 
 
-def test_regex_text_nodes_do_not_use_element_gathering() -> None:
+def test_regex_text_nodes_answer() -> None:
     document = parse_xml("<p>text</p>")
     assert document.xpath("matches(/p/text(), 'text')") is True
     assert document.xpath("replace(/p/text(), 'text', 'new')") == "new"
 
 
-def test_regex_element_gathering_rechecks_after_edit() -> None:
+def test_regex_element_answers_after_edit() -> None:
     paragraph = parse_xml("<r><p>x</p></r>").select("p")[0]
 
     def append(_context: SimpleNamespace) -> str:
@@ -3133,7 +3153,7 @@ def test_regex_element_gathering_rechecks_after_edit() -> None:
     assert result == "truetrue"
 
 
-def test_regex_element_gathering_rechecks_after_other_tree_unlink() -> None:
+def test_regex_element_answers_after_other_tree_unlink() -> None:
     paragraph = parse_xml("<r><p>x</p></r>").select("p")[0]
     other = parse_xml("<r><x/></r>")
 
@@ -3370,7 +3390,7 @@ def test_regex_cache_counts_large_character_classes(mocker: MockerFixture) -> No
     with _forbid_python_re(mocker):
         tracing.start()
         try:
-            assert turbohtml.parse("<p>" * 16).xpath(expression) == 0
+            assert turbohtml.parse("<p>" * 8).xpath(expression) == 0
             peak: Final[int] = tracing.get_traced_memory()[1]
         finally:
             tracing.stop()

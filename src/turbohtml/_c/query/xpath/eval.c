@@ -2060,7 +2060,6 @@ typedef struct {
 
 struct xp_caches {
     xr_cache regex;
-    xp_regex_gather regex_gather;
     xp_number_verdict *numbers;
     const struct th_tree *numbers_tree;
     uint64_t numbers_version;
@@ -2151,22 +2150,6 @@ xr_cache *xp_regex_cache(xp_ctx *ctx) {
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     return &caches->regex;
-}
-
-xp_regex_gather *xp_regex_gather_state(xp_ctx *ctx) {
-    xp_caches *caches = caches_get(ctx->caches);
-    if (caches == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-        return NULL;      /* GCOVR_EXCL_LINE */
-    }
-    xp_regex_gather *state = &caches->regex_gather;
-    uint64_t version = th_tree_id_version(ctx->tree);
-    uint64_t unlinks = th_tree_unlinks();
-    if (state->tree != ctx->tree || state->version != version || state->unlinks != unlinks) {
-        PyMem_Free(state->seen.entries);
-        *state = (xp_regex_gather){.tree = ctx->tree, .version = version, .unlinks = unlinks};
-    }
-    return state;
 }
 
 static Py_ssize_t growth_spent(xp_caches *const *caches) {
@@ -3132,9 +3115,10 @@ typedef struct {
    string-value was built to XP_STRING_BUILT, or to its xp_kept_string. */
 typedef struct {
     size_t *operations;
-    size_t entered; /* *operations as the evaluation began; a pattern walk keeps it from match to match */
-    size_t chars;   /* copied characters short of a whole operation */
-    int stale;      /* an extension function ran, which can edit the tree, so kept text no longer stands */
+    size_t entered;     /* *operations as the evaluation began; a pattern walk keeps it from match to match */
+    size_t chars;       /* copied characters short of a whole operation */
+    size_t built_chars; /* characters functions built or regex calls read, short of a whole operation */
+    int stale;          /* an extension function ran, which can edit the tree, so kept text no longer stands */
     Py_ssize_t kept;
     th_node_map built;
     const th_node *free_node; /* the element whose build was the last read and walked free of the budget, or NULL */
@@ -3189,6 +3173,17 @@ static void charge_string(xp_string_scope *scope, size_t walked, Py_ssize_t len)
     size_t cost = walked * XP_NODE_EIGHTHS + scope->chars / XP_STRING_CHARS_PER_OPERATION * XP_OPERATION_EIGHTHS;
     scope->chars %= XP_STRING_CHARS_PER_OPERATION;
     charge_scope(scope, cost);
+}
+
+/* Characters a function builds, or a regex call reads, for one operation. Concatenating, translating, case mapping and
+   regex scanning measured 0.5 to 4 ns a character, so four of them land in the 8 to 44 ns an operation takes elsewhere. */
+#define XP_BUILT_CHARS_PER_OPERATION 4
+
+int xp_charge_built(xp_ctx *ctx, Py_ssize_t chars) {
+    string_scope->built_chars += (size_t)chars;
+    size_t operations = string_scope->built_chars / XP_BUILT_CHARS_PER_OPERATION;
+    string_scope->built_chars %= XP_BUILT_CHARS_PER_OPERATION;
+    return xp_charge(ctx, operations);
 }
 
 /* The order walks and rankings of a sort, which run inside an evaluation. They cost an eighth per node a walk passes
@@ -8084,7 +8079,6 @@ TH_NOINLINE int eval_held(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_r
    callers, which cost 6.4% on the transform-key benchmark. */
 static TH_NOINLINE void xp_caches_free(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
-    PyMem_Free(caches->regex_gather.seen.entries);
     PyMem_Free(caches->numbers);
     PyMem_Free(caches->positions.entries);
     PyMem_Free(caches->roots.entries);
@@ -8116,9 +8110,6 @@ void xp_shared_caches_free(xp_caches *caches) {
 static void xp_caches_clear_transient(xp_caches *caches) {
     xr_cache_clear(&caches->regex);
     caches->regex = (xr_cache){0};
-    /* The gathered elements and their running total belong to the evaluation just finished. */
-    PyMem_Free(caches->regex_gather.seen.entries);
-    caches->regex_gather = (xp_regex_gather){0};
     PyMem_Free(caches->positions.entries);
     caches->positions = (addr_map){0};
     /* The next evaluation may run on another tree, and this one may be freed before it. */
