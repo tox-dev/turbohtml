@@ -184,6 +184,11 @@ int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_nod
                      const xp_namespaces *namespaces, xp_extension_fn extension, void *extension_ctx,
                      xp_before_python_fn before_python, xp_result *out, const char **feature);
 
+/* Have every evaluation on this thread add the eighths of an operation it was charged (XP_OPERATION_EIGHTHS) to *sink
+   as it ends, or stop with NULL; returns the sink it replaces. A transform charges its evaluations to its own budget
+   through it, since each evaluation's limit alone lets a transform run any number of them. */
+size_t *xp_operation_sink(size_t *sink);
+
 /* What id() keeps from one lookup to the next: the root its last unindexed lookup walked, and the index of the
    elements under a root by id that a second lookup there builds. The index records the tree's id version
    (th_tree_id_version) it was built at and is rebuilt once it moves, so it outlives Python code that leaves the tree

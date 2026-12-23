@@ -1273,6 +1273,7 @@ typedef struct engine {
        level repeats */
     char errbuf[256];
     size_t operations_left; /* counts down so a charge costs one test; a disabled limit starts at SIZE_MAX */
+    size_t xpath_eighths;   /* what the run's XPath evaluations were charged and charge_operation has not yet taken */
     size_t operation_limit;
 } engine;
 
@@ -1512,11 +1513,19 @@ static size_t operation_allowance(size_t limit) {
     return limit == 0 ? SIZE_MAX : limit;
 }
 
+/* The eighths of an XPath operation (XP_OPERATION_EIGHTHS) that cost one operation of the transform. */
+#define XSLT_XPATH_EIGHTHS 32
+
+/* One operation, plus what the run's XPath evaluations were charged since the last one: each evaluation has a limit of
+   its own, which alone would let a transform run any number of them. */
 static int charge_operation(engine *eng, const char *phase) {
-    if (eng->operations_left != 0) {
-        eng->operations_left--;
+    size_t due = 1 + eng->xpath_eighths / XSLT_XPATH_EIGHTHS;
+    eng->xpath_eighths %= XSLT_XPATH_EIGHTHS;
+    if (due <= eng->operations_left) {
+        eng->operations_left -= due;
         return 0;
     }
+    eng->operations_left = 0;
     PyErr_Format(PyExc_ValueError, "xslt: %s exceeded the operation limit of %zu", phase, eng->operation_limit);
     return fail_py(eng);
 }
@@ -10062,6 +10071,7 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
         return NULL;                                                 /* GCOVR_EXCL_LINE */
     }
     PyObject *result = NULL;
+    size_t *outer_sink = xp_operation_sink(&eng->xpath_eighths);
     int rc = bind_globals(eng, params);
     if (rc == 0) {
         rc = eng->simplified ? instantiate_root(eng, sheet_root, out_root)
@@ -10075,6 +10085,7 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
         }
         result = eng->output_method == OUT_TEXT ? serialize_text(eng, out_root) : serialize_markup(eng, out_root);
     }
+    xp_operation_sink(outer_sink);
     strip_restore(eng);
     return result;
 }
