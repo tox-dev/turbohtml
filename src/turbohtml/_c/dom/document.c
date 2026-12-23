@@ -1731,6 +1731,7 @@ PyObject *handle_new(module_state *state, th_tree *tree, PyObject *source, PyObj
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     self->tree = tree;
+    th_tree_mark_handed(tree);
 #ifndef Py_GIL_DISABLED
     self->state = state;
 #endif

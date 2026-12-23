@@ -4127,8 +4127,9 @@ static int replace_attribute(engine *eng, th_node *out_parent, const Py_UCS4 *ur
 }
 
 /* The prefix a namespaced attribute takes on out_parent under section 7.1.3: one the element already binds to nsuri,
-   else a fresh ns_N it declares, spelled into generated. A copied source declaration can hold an ns_N name, which is
-   skipped so the attributes already in it keep their namespace. */
+   else a fresh ns_N it declares, spelled into generated. An ns_N name any result element declares is skipped, since
+   out_parent, or an attribute already on it, can rely on an ancestor's binding of it. The output tree interns only
+   names some element carries, so the test is one lookup however deep out_parent sits. */
 static int attribute_ns_prefix(engine *eng, th_node *out_parent, const Py_UCS4 *nsuri, Py_ssize_t nsuri_len,
                                char generated[32], const char **prefix, Py_ssize_t *prefix_len) {
     if (output_prefix_for_uri(eng, out_parent, nsuri, nsuri_len, prefix, prefix_len) < 0) { /* GCOVR_EXCL_BR_LINE */
@@ -4140,15 +4141,10 @@ static int attribute_ns_prefix(engine *eng, th_node *out_parent, const Py_UCS4 *
     char decl[40];
     int made;
     int decl_len;
-    const th_node_attr *taken;
     do {
         made = snprintf(generated, 32, "ns_%d", ++eng->ns_counter);
         decl_len = snprintf(decl, sizeof(decl), "xmlns:%s", generated);
-        uint32_t atom = th_attr_lookup(eng->out_tree, decl, decl_len);
-        if (own_attr(eng->out_tree, out_parent, atom, &taken) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return fail(eng, "out of memory");                       /* GCOVR_EXCL_LINE */
-        }
-    } while (taken != NULL);
+    } while (th_attr_lookup(eng->out_tree, decl, decl_len) != UINT32_MAX);
     if (th_node_attr_set(eng->out_tree, out_parent, decl, decl_len, nsuri, nsuri_len, 1) < 0) { /* GCOVR_EXCL_BR_LINE */
         return fail(eng, "out of memory");                                                      /* GCOVR_EXCL_LINE */
     }
