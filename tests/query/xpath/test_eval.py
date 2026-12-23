@@ -6104,6 +6104,7 @@ def test_sorts_after_a_tree_was_freed_rank_again() -> None:
     assert document.xpath(_FOLLOWING_UNDER_EACH, extensions=_FREES_A_TREE) == 96
 
 
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython frees the tree as t() returns")
 def test_sorts_ranking_again_after_every_extension_call_count_toward_operation_limit() -> None:
     document = parse_xml(f"<r>{f'{_NUMBERED_GROUPS}<p>' * 400}{'</p>' * 400}</r>")
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
