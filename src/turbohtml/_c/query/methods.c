@@ -986,6 +986,7 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
                     sel_sibling_memo *shared = selector_uses_scope(compiled) ? NULL : &siblings;
                     for (Py_ssize_t index = 0; index < group_count; index++) {
                         th_node *origin = group[index];
+                        const Py_ssize_t before = PyList_GET_SIZE(out);
                         /* each root is its own :scope, so each takes a stand-in of its own */
                         sel_deep_query deep;
                         sel_compiled *matcher = sel_deep_enter(compiled, &deep);
@@ -999,13 +1000,20 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
                             error = 1;          /* GCOVR_EXCL_LINE */
                             break;              /* GCOVR_EXCL_LINE */
                         }
+                        /* The roots together outgrew the memo they share. This root runs again, and the rest follow,
+                           with a memo of its own each, as select() runs them: find() raises only where a root's own
+                           select() does, and stops at the first such root. */
+                        if (shared != NULL && shared->table.failed) {
+                            if (PyList_SetSlice(out, before, PyList_GET_SIZE(out), NULL) < 0) { /* GCOVR_EXCL_BR_LINE */
+                                error = 1; /* GCOVR_EXCL_LINE: allocation failure */
+                                break;     /* GCOVR_EXCL_LINE: allocation failure */
+                            }
+                            shared = NULL;
+                            index--;
+                        }
                     }
                 }
                 sel_memo_free(&siblings.table);
-                if (!error && siblings.table.failed) {
-                    PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
-                    error = 1;
-                }
                 sel_position_memo_free(&positions);
                 batches[tree_first].size = PyList_GET_SIZE(out) - batches[tree_first].offset;
             }
