@@ -6083,6 +6083,31 @@ def test_string_values_rebuilt_after_python_ran_answer(source: str, expression: 
     assert document.xpath(expression, extensions={(None, "t"): lambda _context: True}) == expected
 
 
+_FOLLOWING_UNDER_EACH: Final[str] = "count(//*[t()][count(.//following::a) > 1])"
+
+
+def test_sorts_keep_ranks_across_extension_calls(work_steps: WorkSteps) -> None:
+    # every context sorts what follows its subtree, which needs the ranks of a deep tree that t() leaves standing
+    document = parse_xml(f"<r>{f'{_NUMBERED_GROUPS}<p>' * 60}{'</p>' * 60}</r>")
+    called = partial(document.xpath, _FOLLOWING_UNDER_EACH, extensions={(None, "t"): lambda _context: True})
+    work_steps.assert_within(called, partial(document.xpath, "count(//*[count(.//following::a) > 1])"), factor=3)
+    assert called() == 1977
+
+
+def test_sorts_after_a_tree_was_freed_rank_again() -> None:
+    # parse_xml's tree goes as t() returns, so ranks keyed on node addresses could name its nodes
+    document = parse_xml(f"<r>{f'{_NUMBERED_GROUPS}<p>' * 3}{'</p>' * 3}</r>")
+    extensions = {(None, "t"): lambda _context: parse_xml("<x/>").root is not None}
+    assert document.xpath(_FOLLOWING_UNDER_EACH, extensions=extensions) == 96
+
+
+def test_sorts_ranking_again_after_every_extension_call_count_toward_operation_limit() -> None:
+    document = parse_xml(f"<r>{f'{_NUMBERED_GROUPS}<p>' * 400}{'</p>' * 400}</r>")
+    extensions = {(None, "t"): lambda _context: parse_xml("<x/>").root is not None}
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        document.xpath(_FOLLOWING_UNDER_EACH, extensions=extensions)
+
+
 def test_string_value_follows_an_edit_made_mid_evaluation() -> None:
     document = parse_xml(f"<r><d>{'<i/>' * 70}</d></r>")
     target = document.select_one("d")

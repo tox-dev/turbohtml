@@ -2067,6 +2067,7 @@ struct xp_caches {
     Py_ssize_t rank_spent;
     Py_ssize_t rank_checked;
     uint64_t rank_unlinks;
+    uint64_t rank_frees;
     uint64_t unlinks;
     xp_lang_memo *langs;
     walk_map walks;
@@ -2155,6 +2156,8 @@ static void growth_restore(xp_caches **caches, Py_ssize_t spent) {
     }
 }
 
+static void charge_order(size_t eighths);
+
 static void ranks_forget(xp_caches *caches) {
     PyMem_Free(caches->ranks.entries);
     PyMem_Free(caches->rank_roots.entries);
@@ -2162,6 +2165,12 @@ static void ranks_forget(xp_caches *caches) {
     caches->rank_roots = (addr_map){0};
     caches->ranked_root_count = 0;
     caches->rank_unlinks = th_tree_unlinks();
+    caches->rank_frees = th_tree_frees();
+}
+
+/* Whether a node has left its parent or a tree was freed since the ranks were numbered (th_tree_frees). */
+static int ranks_stale(const xp_caches *caches) {
+    return caches->rank_unlinks != th_tree_unlinks() || caches->rank_frees != th_tree_frees();
 }
 
 static TH_NOINLINE void xp_order_forget(xp_caches *caches) {
@@ -2182,11 +2191,11 @@ static void positions_refresh(xp_caches *caches, const struct th_tree *tree) {
     }
 }
 
-/* Positions numbered before the first callback have no tree version, so discard them once. A callback can free a tree
-   without unlinking a node, and the ranks are keyed by node address, so they go on every callback. */
+/* Positions numbered before the first callback have no tree version, so discard them once. The ranks stay: a callback
+   that unlinks a node or frees a tree makes them stale (ranks_stale), and a node it adds has no rank, so a sort that
+   meets one ranks its set again. */
 TH_NOINLINE void xp_order_watch(xp_caches *caches, const struct th_tree *tree) {
     if (caches != NULL) {
-        ranks_forget(caches);
         positions_refresh(caches, tree);
     }
 }
@@ -2430,8 +2439,8 @@ static int sibling_order(struct th_node *left, struct th_node *right, Py_ssize_t
    the budget or the nodes lie in separate trees. Never called with left == right. */
 static int node_before(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
     if (*caches != NULL && (*caches)->ranks.count != 0) {
-        if ((*caches)->rank_unlinks != th_tree_unlinks()) { /* GCOVR_EXCL_BR_LINE: another thread unlinked a tree */
-            xp_order_forget(*caches);                       /* GCOVR_EXCL_LINE */
+        if (ranks_stale(*caches)) {
+            xp_order_forget(*caches);
         } else {
             Py_ssize_t left_root = addr_map_find(&(*caches)->rank_roots, left);
             if (left_root != 0 && left_root == addr_map_find(&(*caches)->rank_roots, right)) {
@@ -2736,6 +2745,7 @@ static void rank_trees(xp_caches **caches, const ranked_item *items, Py_ssize_t 
     }
     owner->rank_checked = owner->rank_spent;
     owner->rank_unlinks = th_tree_unlinks();
+    owner->rank_frees = th_tree_frees();
     for (Py_ssize_t index = 0; index < len; index++) {
         struct th_node *node = items[index].item.node;
         if (addr_map_find(&owner->rank_roots, node) != 0) {
@@ -2750,9 +2760,11 @@ static void rank_trees(xp_caches **caches, const ranked_item *items, Py_ssize_t 
             TH_WORK_STEP();
             size++;
         }
+        charge_order((size_t)size * XP_NODE_EIGHTHS);
         if (node != NULL) {
             return;
         }
+        charge_order((size_t)size * XP_OPERATION_EIGHTHS);
         Py_ssize_t root_index = owner->ranked_root_count + 1;
         Py_ssize_t rank = 0;
         owner->ranked_root_count = root_index;
@@ -2770,7 +2782,7 @@ static void rank_trees(xp_caches **caches, const ranked_item *items, Py_ssize_t 
 /* Fill each item's rank. Costs the skeleton between the set and where its paths join, plus one walk of each
    sibling list the evaluation has not numbered yet, instead of a walk per compared pair. */
 static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
-    if (*caches != NULL && (*caches)->rank_unlinks != th_tree_unlinks()) {
+    if (*caches != NULL && ranks_stale(*caches)) {
         xp_order_forget(*caches);
     }
     if (*caches != NULL && (*caches)->ranks.count != 0) {
@@ -2810,6 +2822,7 @@ static int rank_items(xp_caches **caches, ranked_item *items, Py_ssize_t len) {
         }
     }
     Py_ssize_t spent = skeleton.len;
+    charge_order((size_t)spent * XP_OPERATION_EIGHTHS);
     PyMem_Free(heads);
     PyMem_Free(skeleton.items);
     PyMem_Free(skeleton.index.entries);
@@ -2920,6 +2933,7 @@ static int sort_unique(xp_caches **caches, xp_nodeset *ns) {
             break;
         }
     }
+    charge_order((size_t)(initial_budget - budget) * XP_NODE_EIGHTHS);
     if (initial_budget - budget > ns->len * 16 && (*caches == NULL || (*caches)->ranks.count == 0)) {
         if (sort_ranked(caches, ns, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                        /* GCOVR_EXCL_LINE */
@@ -3058,13 +3072,26 @@ void xp_string_forget(void) {
     string_scope->stale = 1;
 }
 
-/* item_string cannot fail the evaluation, so the charge saturates at the limit and the next xp_charge raises. */
+/* String-value builds and sorts cannot fail the evaluation, so their charge saturates at the limit and the next
+   xp_charge raises. */
+static void charge_scope(xp_string_scope *scope, size_t eighths) {
+    size_t room = (size_t)XP_OPERATION_LIMIT * XP_OPERATION_EIGHTHS - *scope->operations;
+    *scope->operations += eighths < room ? eighths : room;
+}
+
 static void charge_string(xp_string_scope *scope, size_t walked, Py_ssize_t len) {
     scope->chars += (size_t)len;
     size_t cost = walked * XP_NODE_EIGHTHS + scope->chars / XP_STRING_CHARS_PER_OPERATION * XP_OPERATION_EIGHTHS;
     scope->chars %= XP_STRING_CHARS_PER_OPERATION;
-    size_t room = (size_t)XP_OPERATION_LIMIT * XP_OPERATION_EIGHTHS - *scope->operations;
-    *scope->operations += cost < room ? cost : room;
+    charge_scope(scope, cost);
+}
+
+/* The order walks and rankings of a sort, which run inside an evaluation. They cost an eighth per node a walk passes
+   and a whole operation per node a ranking numbers, which inserts it into a table. Ranks a callback leaves stale are
+   built again, so without the charge an extension call per context made each sort of a deep tree pay its whole
+   budget of walks uncounted. */
+static void charge_order(size_t eighths) {
+    charge_scope(string_scope, eighths);
 }
 
 /* Keep the text of a string-value built the second time, unless the evaluation went stale or has no room for it. */
@@ -7558,6 +7585,7 @@ static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *sou
             return -1;                                        /* GCOVR_EXCL_LINE: allocation failure */
         }
     }
+    charge_order((size_t)(xp_order_budget(target->len + source->len) - budget) * XP_NODE_EIGHTHS);
     PyMem_Free(ranked);
     xp_nodeset_free(target);
     xp_nodeset_free(source);
