@@ -157,9 +157,10 @@ class Sanitizer:
         prefixes = self.policy.attribute_prefixes
         # the walk compares prefixes as UTF-8, so a lone surrogate fails here, not on the first unlisted attribute; a
         # non-set or non-str prefix keeps the TypeError each sanitize call raises
-        for prefix in prefixes if isinstance(prefixes, (set, frozenset)) else ():
-            if isinstance(prefix, str):
-                str.encode(prefix)
+        if prefixes and isinstance(prefixes, (set, frozenset)):
+            for prefix in prefixes:
+                if isinstance(prefix, str):
+                    str.encode(prefix)
         (
             self._attributes,
             self._link_rel,
