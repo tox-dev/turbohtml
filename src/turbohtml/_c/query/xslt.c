@@ -960,12 +960,15 @@ typedef struct {
     Py_ssize_t index;
 } xslt_declared_at;
 
-/* The nearest declaration of one prefix at each node a climb for it has passed. */
+/* The nearest declaration of one prefix at each node a climb for it has passed. carried is the declaration of it in
+   scope inside the copy drop_redundant_declarations walks, NULL outside that walk or when no copied element above
+   declares it. */
 typedef struct {
     th_node_map resolved;
     xslt_declared_at *declared;
     size_t declared_count;
     size_t declared_capacity;
+    const th_node_attr *carried;
 } xslt_prefix_memo;
 
 typedef struct {
@@ -3073,6 +3076,9 @@ static int ns_binding_matches(const th_node_attr *attr, const Py_UCS4 *value, Py
 static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
                               Py_ssize_t value_len);
 static int own_attr(th_tree *indexed, th_node *node, uint32_t atom, const th_node_attr **found);
+static int declarations_reserve(xslt_declarations *decls, uint32_t atom);
+static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
+                                const th_node_attr **declared);
 static int pattern_declaration(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
                                Py_ssize_t prefix_len, const th_node_attr **declared);
 static int output_prefix_binding(engine *eng, th_node *element, const char *prefix, Py_ssize_t prefix_len,
@@ -3405,15 +3411,25 @@ static int default_in_scope(engine *eng, th_node *node, const th_node_attr **dec
     return 0;
 }
 
-/* Whether declaration attr of node, a copy's element, binds what is already in scope at its parent. inherited is the
-   default declaration in scope there, and outside the one at the copy's parent, found on first use. */
-static int declaration_in_scope(engine *eng, th_node *node, const th_node_attr *attr, const th_node_attr *inherited,
-                                th_node *copy, const th_node_attr **outside) {
-    Py_ssize_t name_len;
-    const char *name = th_attr_name(eng->out_tree, attr->name_atom, &name_len);
-    if (name_len != 5) {
-        return output_ns_in_scope(eng, node->parent, name, name_len, attr->value, attr->value_len);
+/* Whether prefixed declaration attr of a copy's element binds what is already in scope at its parent. A prefix the
+   walk carries no declaration for is answered at the copy's parent, where the memo keeps the answer for the next
+   element asking. */
+static int prefix_declaration_in_scope(engine *eng, const th_node_attr *attr, th_node *copy) {
+    xslt_declarations *decls = &eng->out_declarations;
+    const th_node_attr *declared = attr->name_atom < decls->capacity ? decls->prefixes[attr->name_atom].carried : NULL;
+    if (declared == NULL) {
+        int status = declarations_resolve(decls, eng->out_tree, copy->parent, attr->name_atom, &declared);
+        if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
     }
+    return declared != NULL && ns_binding_matches(declared, attr->value, attr->value_len);
+}
+
+/* Whether default declaration attr of a copy's element binds what is already in scope at its parent. inherited is the
+   default declaration in scope there, and outside the one at the copy's parent, found on first use. */
+static int default_declaration_in_scope(engine *eng, const th_node_attr *attr, const th_node_attr *inherited,
+                                        th_node *copy, const th_node_attr **outside) {
     if (inherited == &OUTSIDE_DEFAULT_NAMESPACE) {
         if (*outside == NULL && default_in_scope(eng, copy->parent, outside) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                                                              /* GCOVR_EXCL_LINE */
@@ -3423,33 +3439,56 @@ static int declaration_in_scope(engine *eng, th_node *node, const th_node_attr *
     return ns_binding_matches(inherited, attr->value, attr->value_len);
 }
 
+/* An element with children on the path of the walk in drop_redundant_declarations: where the prefixes it carries start
+   in the walk's restore list, and the default declaration its children inherit. */
+typedef struct {
+    th_node *node;
+    size_t restore_start;
+    const th_node_attr *inherited;
+} xslt_copy_frame;
+
+/* Puts back the carried declarations the walk replaced after restore_start. */
+static void uncarry_declarations(xslt_declarations *decls, const xslt_decl_restore *restores, size_t *restore_count,
+                                 size_t restore_start) {
+    while (*restore_count > restore_start) {
+        const xslt_decl_restore *restore = &restores[--*restore_count];
+        decls->prefixes[restore->atom].carried = restore->previous;
+    }
+}
+
 /* Removes the declarations of the copied subtree at copy that bind a prefix to the URI it already has in scope on the
    output, as libxslt does: the clone carries each source element's own declarations, which the output parent or the
    namespace nodes copied above may already hold. The walk runs in document order, so every ancestor's declarations
-   are settled before a descendant asks for them: no remembered scope answer points at a removed one, and the default
-   declaration each element with children leaves in scope is kept for them instead of climbing again. */
+   are settled before a descendant asks for them. It carries the declarations its path holds, each prefix's nearest in
+   the out_declarations memo and the default one in the path's frames, so no question climbs through the copy: a climb
+   per element would pass every ancestor, and remember each, once per prefix. */
 static int drop_redundant_declarations(engine *eng, th_node *copy) {
-    /* element with children -> one plus where in held its children find their default declaration, 0 for outside */
-    th_node_map defaults = {0};
-    const th_node_attr **held = NULL;
-    size_t held_count = 0;
-    size_t held_capacity = 0;
+    xslt_declarations *decls = &eng->out_declarations;
+    xslt_copy_frame *frames = NULL;
+    xslt_decl_restore *restores = NULL;
+    size_t frame_count = 0, frame_capacity = 0, restore_count = 0, restore_capacity = 0;
     const th_node_attr *outside = NULL;
+    int status = -1;
     for (th_node *node = copy; node != NULL; node = preorder_next(node, copy)) {
         if (node->type != TH_NODE_ELEMENT) {
             continue;
         }
-        Py_ssize_t inherited_at = node == copy ? 0 : th_node_map_find(&defaults, node->parent) - 1;
-        const th_node_attr *inherited = inherited_at == 0 ? &OUTSIDE_DEFAULT_NAMESPACE : held[inherited_at - 1];
+        while (frame_count > 0 && frames[frame_count - 1].node != node->parent) {
+            frame_count--;
+            uncarry_declarations(decls, restores, &restore_count, frames[frame_count].restore_start);
+        }
+        const th_node_attr *inherited =
+            frame_count == 0 ? &OUTSIDE_DEFAULT_NAMESPACE : frames[frame_count - 1].inherited;
         for (Py_ssize_t index = node->attr_count - 1; index >= 0; index--) {
             const th_node_attr *attr = &node->attrs[index];
             Py_ssize_t name_len;
             if (!is_xmlns_name(th_attr_name(eng->out_tree, attr->name_atom, &name_len), name_len)) {
                 continue;
             }
-            int in_scope = declaration_in_scope(eng, node, attr, inherited, copy, &outside);
+            int in_scope = name_len == 5 ? default_declaration_in_scope(eng, attr, inherited, copy, &outside)
+                                         : prefix_declaration_in_scope(eng, attr, copy);
             if (in_scope < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                goto oom;       /* GCOVR_EXCL_LINE */
+                goto done;      /* GCOVR_EXCL_LINE */
             }
             if (in_scope) {
                 th_node_attr_del_at(eng->out_tree, node, index);
@@ -3458,36 +3497,58 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
         if (node->first_child == NULL) {
             continue;
         }
+        if (frame_count == frame_capacity) {
+            size_t bytes;
+            /* GCOVR_EXCL_BR_START: allocation failure */
+            if (!th_grow_cap(frame_count + 1, frame_capacity, 16, sizeof(*frames), &frame_capacity, &bytes)) {
+                goto done; /* GCOVR_EXCL_LINE */
+            }
+            xslt_copy_frame *grown = PyMem_Realloc(frames, bytes);
+            if (grown == NULL) {
+                goto done; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            frames = grown;
+        }
         const th_node_attr *declared = xmlns_decl(eng->out_tree, node);
-        if (declared != NULL) {
-            if (held_count == held_capacity) {
+        frames[frame_count++] = (xslt_copy_frame){node, restore_count, declared != NULL ? declared : inherited};
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            uint32_t atom = node->attrs[index].name_atom;
+            Py_ssize_t name_len;
+            const char *name = th_attr_name(eng->out_tree, atom, &name_len);
+            if (name_len <= 6 || memcmp(name, "xmlns:", 6) != 0) {
+                continue;
+            }
+            if (restore_count == restore_capacity) {
                 size_t bytes;
                 /* GCOVR_EXCL_BR_START: allocation failure */
-                if (!th_grow_cap(held_count + 1, held_capacity, 8, sizeof(*held), &held_capacity, &bytes)) {
-                    goto oom; /* GCOVR_EXCL_LINE */
+                if (!th_grow_cap(restore_count + 1, restore_capacity, 16, sizeof(*restores), &restore_capacity,
+                                 &bytes)) {
+                    goto done; /* GCOVR_EXCL_LINE */
                 }
-                const th_node_attr **grown = PyMem_Realloc(held, bytes);
+                xslt_decl_restore *grown = PyMem_Realloc(restores, bytes);
                 if (grown == NULL) {
-                    goto oom; /* GCOVR_EXCL_LINE */
+                    goto done; /* GCOVR_EXCL_LINE */
                 }
                 /* GCOVR_EXCL_BR_STOP */
-                held = grown;
+                restores = grown;
             }
-            held[held_count++] = declared;
-            inherited_at = (Py_ssize_t)held_count;
-        }
-        if (th_node_map_insert(&defaults, node, inherited_at + 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            goto oom;                                                    /* GCOVR_EXCL_LINE */
+            if (declarations_reserve(decls, atom) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                goto done;                               /* GCOVR_EXCL_LINE */
+            }
+            restores[restore_count++] = (xslt_decl_restore){atom, decls->prefixes[atom].carried};
+            decls->prefixes[atom].carried = &node->attrs[index];
         }
     }
-    PyMem_Free(defaults.entries);
-    PyMem_Free(held);
+    status = 0;
+done:
+    uncarry_declarations(decls, restores, &restore_count, 0);
+    PyMem_Free(frames);
+    PyMem_Free(restores);
+    if (status < 0) {                      /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
     return 0;
-oom: /* GCOVR_EXCL_START: allocation-failure path */
-    PyMem_Free(defaults.entries);
-    PyMem_Free(held);
-    return fail(eng, "out of memory");
-    /* GCOVR_EXCL_STOP */
 }
 
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
@@ -5618,9 +5679,6 @@ static int decl_event_cmp(const void *left, const void *right) {
     return (a->order > b->order) - (a->order < b->order); /* GCOVR_EXCL_LINE: unique attribute names per node */
 }
 
-static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
-                                const th_node_attr **declared);
-
 static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
     size_t active_count = (size_t)TH_ATTR__DYNAMIC_BASE + th_tree_attr_generation(tree);
     const th_node_attr **active = PyMem_Calloc(active_count, sizeof(*active));
@@ -5746,12 +5804,7 @@ static const th_node_attr *declared_attr(xslt_declared_at at) {
     return at.node == NULL ? NULL : &at.node->attrs[at.index];
 }
 
-/* Resolves the declaration of a prefix in scope at node once the climb has given up. The memo records the answer at
-   every node the climb passes, so a climb stops at the first node already answered and each node of a tree is passed
-   once per prefix, however many names test it. indexed is the output tree, whose elements can take any number of
-   attributes, and NULL for the source and stylesheet (see own_attr). */
-static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
-                                const th_node_attr **declared) {
+static int declarations_reserve(xslt_declarations *decls, uint32_t atom) {
     if (atom >= decls->capacity) {
         size_t capacity;
         size_t bytes;
@@ -5767,6 +5820,18 @@ static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_n
         memset(grown + decls->capacity, 0, (capacity - decls->capacity) * sizeof(*grown));
         decls->prefixes = grown;
         decls->capacity = capacity;
+    }
+    return 0;
+}
+
+/* Resolves the declaration of a prefix in scope at node once the climb has given up. The memo records the answer at
+   every node the climb passes, so a climb stops at the first node already answered and each node of a tree is passed
+   once per prefix, however many names test it. indexed is the output tree, whose elements can take any number of
+   attributes, and NULL for the source and stylesheet (see own_attr). */
+static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
+                                const th_node_attr **declared) {
+    if (declarations_reserve(decls, atom) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                               /* GCOVR_EXCL_LINE */
     }
     xslt_prefix_memo *memo = &decls->prefixes[atom];
     const th_node_attr *found = NULL;

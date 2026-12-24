@@ -1937,6 +1937,12 @@ def test_transform_namespace_axis_copy_keeps_first_binding(result: str, expected
             '<o xmlns:c="urn:1"><x xmlns:c="urn:3"><y xmlns:c="urn:1"/></x></o>',
             id="child-under-rebound-prefix",
         ),
+        pytest.param(
+            '<r><s><a xmlns:p="urn:2"><x xmlns:p="urn:2"><y xmlns:p="urn:1"/></x></a><d xmlns:p="urn:1"/></s></r>',
+            '<o xmlns:p="urn:1"><xsl:copy-of select="/r/s"/></o>',
+            '<o xmlns:p="urn:1"><s><a xmlns:p="urn:2"><x><y xmlns:p="urn:1"/></x></a><d/></s></o>',
+            id="sibling-after-rebound-subtree",
+        ),
     ],
 )
 def test_transform_copy_of_drops_declarations_in_scope(source: str, result: str, expected: str) -> None:
@@ -1954,6 +1960,21 @@ def _redundant_declarations_copy(depth: int) -> Callable[[], object]:
     leaves = f"<f {declarations}/>" * depth
     source = turbohtml.parse_xml(f"<r {declarations}>{chain}{leaves}{'</e>' * depth}</r>")
     body = f'<xsl:template match="/"><o {declarations}><xsl:copy-of select="/*"/></o></xsl:template>'
+    return partial(Transform(_sheet(body, method="xml")), source)
+
+
+@pytest.mark.parametrize("prefixes", [1, 10])
+def test_transform_copy_of_fresh_prefix_per_level_stays_linear(prefixes: int, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(partial(_fresh_prefixes_copy, prefixes), (250, 1000))
+
+
+def _fresh_prefixes_copy(prefixes: int, depth: int) -> Callable[[], object]:
+    def declarations(level: int) -> str:
+        return " ".join(f'xmlns:p{level}_{index}="urn:{level}"' for index in range(prefixes))
+
+    chain = "".join(f"<e {declarations(level)}>" for level in range(depth))
+    source = turbohtml.parse_xml(f"<r>{chain}{'</e>' * depth}</r>")
+    body = '<xsl:template match="/"><o><xsl:copy-of select="/r/*"/></o></xsl:template>'
     return partial(Transform(_sheet(body, method="xml")), source)
 
 
