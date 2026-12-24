@@ -535,7 +535,7 @@ static PyObject *view_append(PyObject *self, PyObject *child) {
 }
 
 static PyObject *view_extend(PyObject *self, PyObject *children) {
-    PyObject *items = PySequence_List(children);
+    PyObject *items = th_list_of(children);
     if (items == NULL) {
         return NULL;
     }
@@ -1545,7 +1545,7 @@ static PyObject *view_filter(PyObject *args) {
         if (item == Py_None) {
             continue;
         }
-        PyObject *names = PyUnicode_Check(item) ? PyTuple_Pack(1, item) : PySequence_Tuple(item);
+        PyObject *names = PyUnicode_Check(item) ? PyTuple_Pack(1, item) : th_tuple_of(item);
         if (names == NULL) {
             Py_DECREF(result);
             return NULL;

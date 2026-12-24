@@ -120,8 +120,9 @@ def sanitize(html: str | Node, options: Policy | None = None) -> str:
     :param options: the policy to enforce; None uses bleach's default allowlist.
     :returns: the sanitized, safe HTML.
     :raises TypeError: if a set-typed policy field (``tags``, ``url_schemes``, ``remove_with_content``,
-        ``css_properties``, ``attribute_prefixes``, ``media_hosts``) holds a value that is not a set or frozenset, or
-        ``attribute_prefixes`` contains a non-string.
+        ``css_properties``, ``attribute_prefixes``, ``media_hosts``) holds a value that is not a set or frozenset,
+        ``attribute_prefixes`` contains a non-string, or a mapping field holds a key, value or pattern of the wrong
+        type.
     :raises ValueError: if ``attribute_prefixes`` contains an empty string, which would match every attribute.
     :raises RecursionError: if ``html`` is a node with more than 1,536 disallowed elements nested in one another, past
         any tree the HTML parser builds; a :func:`turbohtml.parse_xml` or hand-built tree has no depth cap.
@@ -135,11 +136,18 @@ class Sanitizer:
 
     :param options: the policy to enforce; None uses bleach's default allowlist.
     :ivar policy: the policy the sanitizer enforces.
+    :raises TypeError: if ``on_disallowed_tag`` is not an :class:`OnDisallowed`, or a mapping field of the policy
+        (``attributes``, ``set_attributes``, ``attribute_values``, ``allowed_styles``, ``transform_tags``) holds a key,
+        value or pattern of the wrong type.
     """
 
     def __init__(self, options: Policy | None = None) -> None:
         """Compile a policy into the form the C walk consumes."""
         self.policy = options if options is not None else Policy()
+        disposition = self.policy.on_disallowed_tag
+        if not isinstance(disposition, OnDisallowed):
+            msg = f"Policy.on_disallowed_tag must be an OnDisallowed, got {type(disposition).__name__}"
+            raise TypeError(msg)
         (
             self._attributes,
             self._link_rel,
