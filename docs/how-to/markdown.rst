@@ -291,9 +291,13 @@ leaves both alone and the link takes in the text:
     >>> print(turbohtml.parse("<p><i>a</i>y<u>b</u></p>").to_markdown(Markdown(converters=converters)))
     [a](y`)`
 
-A result that opens a code span inside its own open link, as ``[a](`` followed by a backtick does, gets its ``(``
+A result that opens a code span inside its own open link, as ``[a](`` followed by a backtick does, gets its ``]``
 escaped right away instead. Return such a link whole from one converter, or keep the code span and its ``)`` out of
 results that close a link.
+
+The writer reads the output the way CommonMark does, so where markdown-it disagrees, the escape can show there: after a
+table row or a link reference definition, markdown-it reads a line indented four columns as code, where commonmark.js
+reads it as more of the paragraph, and markdown-it then shows the backslash before a ``)`` on that line.
 
 To tell document text from a converter's own, the writer looks for the text it handed the converter in the result, first
 as is, then with the whitespace at its ends stripped. Text found in more than one place counts as document text in every
