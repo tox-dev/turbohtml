@@ -2243,7 +2243,7 @@ TH_NODE_API(static, int, view_strip_locked, (NodeObject * owner, PyObject *filte
         if (!unwrap) {
             view_strip_edit(tree, &targets, with_tail);
             /* GCOVR_EXCL_BR_START: allocation failure */
-        } else if (th_node_unwrap_all(tree, owner->node, targets.items, targets.count, 1) < 0) {
+        } else if (th_node_unwrap_all(tree, owner->node, targets.items, targets.count) < 0) {
             /* GCOVR_EXCL_BR_STOP */
             PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
             status = -1;      /* GCOVR_EXCL_LINE: allocation failure */

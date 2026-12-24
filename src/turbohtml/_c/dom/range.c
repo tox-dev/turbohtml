@@ -213,15 +213,23 @@ static void cursors_removed(struct sibling_cursor *cursors, th_node *child) {
     }
 }
 
-static void range_remove(HandleObject *handle, th_node *child) {
+static inline void range_unlink(HandleObject *handle, th_node *child, int recorded) {
     int current = child->parent != NULL && cursors_current(handle);
     if (current) {
         cursors_removed(handle->sibling_cursors, child);
     }
-    th_node_remove_silent(handle->tree, child);
+    if (recorded) {
+        th_node_remove_observed(handle->tree, child);
+    } else {
+        th_node_remove_silent(handle->tree, child);
+    }
     if (current) {
         handle->sibling_cursor_unlinks = th_tree_unlinks();
     }
+}
+
+static void range_remove(HandleObject *handle, th_node *child) {
+    range_unlink(handle, child, 1);
 }
 
 /* handle_drop_index for an edit Range makes itself, which keeps the cursors current: range_insert_before and
@@ -343,11 +351,12 @@ static th_node *split_data_node(HandleObject *handle, th_node *node, Py_ssize_t 
     return tail;
 }
 
-/* Move every child of a throwaway fragment onto parent, in order. */
+/* Move every child of a throwaway fragment onto parent, in order. Both are nodes this edit made and no observer can
+   watch, so taking a child out of the fragment queues no record. */
 static void adopt_fragment_children(HandleObject *handle, th_node *parent, th_node *fragment) {
     while (fragment->first_child != NULL) {
         th_node *child = fragment->first_child;
-        range_remove(handle, child);
+        range_unlink(handle, child, 0);
         range_insert_before(handle, parent, child, NULL);
     }
 }

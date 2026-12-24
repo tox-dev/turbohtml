@@ -47,6 +47,8 @@ typedef struct th_mo_reg {
     uint8_t has_filter;   /* an attributeFilter was given (an empty one matches no name) */
     th_mo_filter *filter; /* NULL when no attributeFilter was given or it was empty */
     Py_ssize_t filter_count;
+    /* For a transient registration, the subtree registration whose options it borrows; NULL for one observe() made. */
+    const struct th_mo_reg *source;
 } th_mo_reg;
 
 /* One queued record, holding raw node pointers (valid while the tree lives) and an
@@ -65,7 +67,8 @@ typedef struct {
 } th_mo_record;
 
 struct th_observer {
-    th_mo_reg *regs; /* linked through next_owned */
+    th_mo_reg *regs;       /* linked through next_owned */
+    Py_ssize_t transients; /* how many of regs are transient, so a drain with none skips the walk */
     th_mo_record *records;
     Py_ssize_t record_count;
     Py_ssize_t record_cap;
@@ -124,23 +127,46 @@ static void free_reg(th_mo_reg *reg) {
     reg->filter_count = 0;
 }
 
+/* Unlink reg from its target's registered observer list and free it; the caller unlinks it from its observer's. */
+static void drop_reg(th_mo_registry *registry, th_mo_reg *reg) {
+    if (reg->prev != NULL) {
+        reg->prev->next = reg->next;
+    } else {
+        registry->heads[th_node_map_find(&registry->index, reg->target) - 1] = reg->next;
+    }
+    if (reg->next != NULL) {
+        reg->next->prev = reg->prev;
+    }
+    registry->subtree_regs -= reg->subtree;
+    free_reg(reg);
+    PyMem_Free(reg);
+}
+
+/* Drop the observer's transient registrations, every one when source is NULL, else those borrowing source's options. */
+static void drop_transients(th_mo_registry *registry, th_observer *observer, const th_mo_reg *source) {
+    if (observer->transients == 0) {
+        return;
+    }
+    for (th_mo_reg **link = &observer->regs; *link != NULL;) {
+        th_mo_reg *reg = *link;
+        if (reg->source == NULL || (source != NULL && reg->source != source)) {
+            link = &reg->next_owned;
+            continue;
+        }
+        *link = reg->next_owned;
+        observer->transients--;
+        drop_reg(registry, reg);
+    }
+}
+
 /* Drop every registration and queued record, leaving the observer empty but allocated. */
 static void mo_clear(th_mo_registry *registry, th_observer *observer) {
     while (observer->regs != NULL) {
         th_mo_reg *reg = observer->regs;
         observer->regs = reg->next_owned;
-        if (reg->prev != NULL) {
-            reg->prev->next = reg->next;
-        } else {
-            registry->heads[th_node_map_find(&registry->index, reg->target) - 1] = reg->next;
-        }
-        if (reg->next != NULL) {
-            reg->next->prev = reg->prev;
-        }
-        registry->subtree_regs -= reg->subtree;
-        free_reg(reg);
-        PyMem_Free(reg);
+        drop_reg(registry, reg);
     }
+    observer->transients = 0;
     for (Py_ssize_t index = 0; index < observer->record_count; index++) {
         PyMem_Free(observer->records[index].old_value);
     }
@@ -249,8 +275,9 @@ static void queue_record(th_tree *tree, int kind, th_node *target, uint32_t atom
     /* an ancestor's registration only counts with the subtree option, so without one the climb is skipped: an edit
        deep in a tree whose observers all watch single nodes costs one lookup, not one per ancestor */
     for (const th_node *node = target; node != NULL; node = registry->subtree_regs > 0 ? node->parent : NULL) {
-        for (const th_mo_reg *reg = node_regs(registry, node); reg != NULL; reg = reg->next) {
+        for (const th_mo_reg *entry = node_regs(registry, node); entry != NULL; entry = entry->next) {
             TH_WORK_STEP();
+            const th_mo_reg *reg = entry->source != NULL ? entry->source : entry;
             if (node != target && !reg->subtree) {
                 continue;
             }
@@ -295,11 +322,60 @@ void th_mo_child_inserted(th_tree *tree, th_node *parent, th_node *child) {
     queue_record(tree, TH_MO_CHILD_LIST, parent, 0, NULL, 0, 0, child, NULL, child->prev_sibling, child->next_sibling);
 }
 
+static th_mo_reg **head_slot(th_mo_registry *registry, const th_node *target);
+
+/* The DOM "transient registered observers": a node leaving parent stays watched by every registration with the subtree
+   option on parent's inclusive ancestors until its observer next drains, so an edit made inside the removed subtree
+   before then still records. One transient per source and node is enough, as a record reaches an observer once. */
+static void add_transients(th_mo_registry *registry, th_node *parent, th_node *child) {
+    for (const th_node *node = parent; node != NULL; node = node->parent) {
+        for (const th_mo_reg *entry = node_regs(registry, node); entry != NULL; entry = entry->next) {
+            TH_WORK_STEP();
+            const th_mo_reg *source = entry->source != NULL ? entry->source : entry;
+            if (!source->subtree) {
+                continue;
+            }
+            const th_mo_reg *held = node_regs(registry, child);
+            while (held != NULL && held->source != source) {
+                TH_WORK_STEP();
+                held = held->next;
+            }
+            if (held != NULL) {
+                continue;
+            }
+            th_mo_reg **head = head_slot(registry, child);
+            /* GCOVR_EXCL_BR_START: allocation failure cannot be forced from a test */
+            th_mo_reg *reg = head == NULL ? NULL : PyMem_Calloc(1, sizeof(th_mo_reg));
+            if (reg == NULL) {
+                /* GCOVR_EXCL_BR_STOP */
+                return; /* GCOVR_EXCL_LINE: allocation-failure path; the removed subtree goes unwatched */
+            }
+            reg->target = child;
+            reg->observer = source->observer;
+            reg->source = source;
+            reg->subtree = 1;
+            registry->subtree_regs++;
+            reg->next = *head;
+            if (*head != NULL) {
+                (*head)->prev = reg;
+            }
+            *head = reg;
+            reg->next_owned = source->observer->regs;
+            source->observer->regs = reg;
+            source->observer->transients++;
+        }
+    }
+}
+
 void th_mo_child_removed(th_tree *tree, th_node *parent, th_node *child, th_node *prev, th_node *next) {
     if (!th_tree_has_observers(tree)) {
         return;
     }
     queue_record(tree, TH_MO_CHILD_LIST, parent, 0, NULL, 0, 0, NULL, child, prev, next);
+    th_mo_registry *registry = *th_tree_observers_ptr(tree);
+    if (registry->subtree_regs > 0) {
+        add_transients(registry, parent, child);
+    }
 }
 
 /* The attribute and character-data hooks run unconditionally; queue_record returns at
@@ -444,10 +520,10 @@ static int build_filter(PyObject *value, int *has_filter, th_mo_filter **out, Py
    make each observe() scan them all. */
 static th_mo_reg *find_reg(th_mo_reg *on_target, th_mo_reg *owned, const th_observer *observer, const th_node *target) {
     while (on_target != NULL && owned != NULL) {
-        if (on_target->observer == observer) {
+        if (on_target->observer == observer && on_target->source == NULL) {
             return on_target;
         }
-        if (owned->target == target) {
+        if (owned->target == target && owned->source == NULL) {
             return owned;
         }
         on_target = on_target->next;
@@ -481,6 +557,7 @@ static int store_reg(th_mo_registry *registry, th_observer *observer, th_node *t
                      int has_filter, th_mo_filter *filter, Py_ssize_t filter_count) {
     th_mo_reg *reg = find_reg(node_regs(registry, target), observer->regs, observer, target);
     if (reg != NULL) {
+        drop_transients(registry, observer, reg); /* they borrow the options this call replaces */
         registry->subtree_regs -= reg->subtree;
         free_reg(reg); /* replace the earlier options for this target */
     } else {
@@ -493,6 +570,7 @@ static int store_reg(th_mo_registry *registry, th_observer *observer, th_node *t
             return -1;                        /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         reg->observer = observer;
+        reg->source = NULL;
         reg->prev = NULL;
         reg->next = *head;
         if (*head != NULL) {
@@ -691,6 +769,8 @@ static PyObject *drain_locked(MutationObserverObject *observer, PyObject *handle
     inner->records = NULL;
     inner->record_count = 0;
     inner->record_cap = 0;
+    /* a drain stands in for the DOM's microtask delivery, which ends the transient registrations */
+    drop_transients(*th_tree_observers_ptr(tree), inner, NULL);
     for (Py_ssize_t index = 0; index < count; index++) {
         PyObject *record = build_record(state, handle, tree, &batch[index]);
         if (record == NULL || PyList_Append(records, record) < 0) { /* GCOVR_EXCL_BR_LINE */
