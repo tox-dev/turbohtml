@@ -5699,7 +5699,8 @@ static PyObject *policy_str(PyObject *value, const char *field, const char *what
 }
 
 /* A mapping's items() as a list of (key, value) pairs. A Mapping's items() is user code, and a pair the walk indexes
-   must hold exactly two entries. */
+   must hold exactly two entries. PyMapping_Items hands back a list items() returned as is, which the mapping may keep
+   and edit while a later value is read, so that list is copied. */
 static PyObject *policy_items(PyObject *mapping, const char *field, const char *what) {
     PyObject *items = th_items_of(mapping);
     if (items == NULL) {
@@ -5707,6 +5708,12 @@ static PyObject *policy_items(PyObject *mapping, const char *field, const char *
             PyErr_Format(PyExc_TypeError, "Policy.%s %s a mapping, got %.100s", field, what, Py_TYPE(mapping)->tp_name);
         }
         return NULL;
+    }
+    if (!PyDict_CheckExact(mapping)) {
+        Py_SETREF(items, PyList_GetSlice(items, 0, PyList_GET_SIZE(items)));
+        if (items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return NULL;     /* GCOVR_EXCL_LINE */
+        }
     }
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(items); index++) {
         PyObject *pair = PyList_GET_ITEM(items, index);

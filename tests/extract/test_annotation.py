@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from functools import partial
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
@@ -113,6 +113,22 @@ class _Overclaiming:
 def test_accepts_spans_as_a_tuple() -> None:
     # a tuple (not a list) exercises the non-list branch of the PySequence_Fast access macros
     assert annotation_surface("ab", ((0, 1, "x"), (1, 2, "x"))) == {"x": ["a", "b"]}
+
+
+def test_reads_spans_a_converting_offset_empties() -> None:
+    spans: list[tuple[int, int, str]] = []
+    spans.extend([(cast("int", _EmptyingOffset(spans)), 1, "x"), (1, 2, "y")])
+    assert annotation_surface("ab", spans) == {"x": ["a"], "y": ["b"]}
+    assert spans == []
+
+
+class _EmptyingOffset:
+    def __init__(self, spans: list[tuple[int, int, str]]) -> None:
+        self._spans = spans
+
+    def __index__(self) -> int:
+        self._spans.clear()
+        return 0
 
 
 def test_round_trips_to_annotated_text() -> None:

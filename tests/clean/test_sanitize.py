@@ -2763,6 +2763,20 @@ def test_mistyped_policy_mapping_raises_typeerror(
         Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # the wrong type is what the guard rejects
 
 
+def test_transform_tags_read_while_a_transform_empties_its_items() -> None:
+    items: list[tuple[str, Transform | str]] = []
+
+    class EmptyingTransform(Transform):
+        def __getattribute__(self, name: str) -> str | Mapping[str, str]:
+            items.clear()
+            return super().__getattribute__(name)
+
+    items.extend([("b", EmptyingTransform("strong")), ("i", "em")])
+    sanitizer = Sanitizer(Policy(transform_tags=_Items(cast("list[tuple[str] | int]", items))))
+    assert sanitizer.sanitize("<b>x</b><i>y</i>") == "<strong>x</strong><em>y</em>"
+    assert items == []
+
+
 @pytest.mark.parametrize(
     "fields",
     [
