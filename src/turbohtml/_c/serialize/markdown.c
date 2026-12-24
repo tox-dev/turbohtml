@@ -1441,13 +1441,13 @@ static int md_after_bracket(const md_ctx *ctx) {
    what follows turns into markup. A transliterated "<-" passes that on to its `<`.
    At a line start `=` and `-` also escape: after a paragraph line they would
    underline it into a setext heading. */
-static int md_link_paren_ends(md_ctx *ctx);
+static TH_NOINLINE int md_link_paren_ends(md_ctx *ctx);
 
 /* Whether the writer escapes a character of the given MD_ASCII classes in its text: a `)` only where it would end a
    link a result left open. */
 static inline int md_text_escapes(md_ctx *ctx, uint8_t kind) {
     uint8_t hit = kind & ctx->escape_mask;
-    return hit != 0 && (hit != MD_CH_PAREN || md_link_paren_ends(ctx));
+    return hit != 0 && (hit != MD_CH_PAREN || TH_UNLIKELY(md_link_paren_ends(ctx)));
 }
 
 static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
@@ -2749,7 +2749,7 @@ static int md_link_destination_open(md_ctx *ctx) {
 }
 
 /* Whether a `)` the writer writes next would end a link that a result left open, past the text read so far. */
-static int md_link_paren_ends(md_ctx *ctx) {
+static TH_NOINLINE int md_link_paren_ends(md_ctx *ctx) {
     if (ctx->converting) {
         return 0;
     }
@@ -6296,10 +6296,11 @@ static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_s
         int space = ch == ' ' || ch == '\t';
         memmove(link->tail, link->tail + 1, sizeof(link->tail) - sizeof(link->tail[0]));
         link->tail[11] = ch < 0x80 ? (Py_UCS4)tolower((int)ch) : ch;
-        for (int kind = 2; kind <= 5; kind++) {
+        /* every end an HTML block's line may hold ends with `>` */
+        for (int kind = 2; ch == '>' && kind <= 5; kind++) {
             link->line_ends |= md_tail_ends(link->tail, MD_HTML_BLOCK_ENDS[kind]) << kind;
         }
-        for (size_t index = 0; index < sizeof(MD_HTML_RAW_ENDS) / sizeof(MD_HTML_RAW_ENDS[0]); index++) {
+        for (size_t index = 0; ch == '>' && index < sizeof(MD_HTML_RAW_ENDS) / sizeof(MD_HTML_RAW_ENDS[0]); index++) {
             link->line_ends |= md_tail_ends(link->tail, MD_HTML_RAW_ENDS[index]) << 1;
         }
         int closer = link->line_closer;
@@ -6333,7 +6334,14 @@ static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_s
     }
     int doubt = link->line_doubt && link->raw == MD_RAW_NONE;
     int ends = doubt && md_line_ends_paragraph(link, whole);
-    link->between = doubt && whole && !ends ? 0 : link->between; /* the line goes on with a paragraph, or opens one */
+    /* the line goes on with a paragraph, or opens one, once it ends, or once its head is past what any block start
+       needs, but for a run of `=` or `-` that may still underline the line before */
+    int run = link->head_len == MD_LINK_HEAD && !link->line_mixed;
+    for (Py_ssize_t index = 0; run && index < MD_LINK_HEAD; index++) {
+        Py_UCS4 ch = link->head[index];
+        run = ch == ' ' || ch == '\t' || ch == '=' || ch == '-';
+    }
+    link->between = doubt && (whole || (link->head_len == MD_LINK_HEAD && !run)) && !ends ? 0 : link->between;
     if (ends) {
         md_link_drop(link);
         link->quotes = link->line_quotes;
@@ -6618,7 +6626,13 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
         if (pairs || md_link_alive(link)) {
             paired = !escaped && ch == '\\' && at + 1 < len;
             for (int index = 0; index < MD_HOLDS; index++) {
-                pair[index] = md_link_step(link->hold[index], 'x', 0);
+                if (link->hold[index].places == 0) {
+                    pair[index] = link->hold[index];
+                    continue; /* a hold that holds no link stays empty */
+                }
+                if (paired) {
+                    pair[index] = md_link_step(link->hold[index], 'x', 0);
+                }
                 link->hold[index] = md_link_step(link->hold[index], in_cell && ch == '\n' ? ' ' : ch, escaped);
             }
             for (int index = 0; pairs && index < MD_HOLDS; index++) {
