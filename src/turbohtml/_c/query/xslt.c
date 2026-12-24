@@ -9399,6 +9399,117 @@ static int prepare_html_leaves(engine *eng, th_node *root) {
     return 0;
 }
 
+static const char *foreign_namespace_uri(enum th_ns ns) {
+    return ns == TH_NS_SVG ? XP_SVG_NS_URI : XP_MATHML_NS_URI;
+}
+
+/* Declares the URI of foreign namespace ns as element's default namespace. */
+static int declare_foreign_default(engine *eng, th_node *element, enum th_ns ns) {
+    const char *uri = foreign_namespace_uri(ns);
+    Py_UCS4 wide[sizeof(XP_MATHML_NS_URI)];
+    Py_ssize_t length = (Py_ssize_t)strlen(uri);
+    for (Py_ssize_t index = 0; index < length; index++) {
+        wide[index] = (Py_UCS4)(unsigned char)uri[index];
+    }
+    return th_node_attr_set(eng->out_tree, element, "xmlns", 5, wide, length, 1);
+}
+
+typedef struct {
+    th_node *element;
+    const Py_UCS4 *stored; /* the default namespace its own or the nearest ancestor's xmlns attribute gives */
+    Py_ssize_t stored_len;
+    enum th_ns written; /* the foreign namespace the output binds as default there instead, TH_NS_HTML for stored */
+    int retarget;       /* its own declaration must name written once its descendants have read stored */
+} settle_frame;
+
+/* Makes the xmlns attributes of an XML result place every element on their own, so the writer can ignore the ns
+   enum. XPath puts an element with a foreign enum (xsl:element, or a copy from an HTML parse) in that namespace, and
+   any other unprefixed element where its own or the nearest ancestor's xmlns attribute says. The writer would
+   otherwise declare a namespace wherever the enum changes and drop the element's own declaration, which moves an
+   element below a foreign one into the wrong namespace. Returns whether the tree holds a foreign element, or -1 on
+   allocation failure. */
+static int settle_default_namespaces(engine *eng, th_node *root) {
+    int foreign = 0;
+    for (th_node *node = root->first_child; node != NULL && !foreign; node = preorder_next(node, root)) {
+        foreign = node->type == TH_NODE_ELEMENT && node->ns != TH_NS_HTML;
+    }
+    if (!foreign) {
+        return 0;
+    }
+    settle_frame *frames = NULL;
+    size_t depth = 0;
+    size_t capacity = 0;
+    const settle_frame outside = {NULL, NULL, 0, TH_NS_HTML, 0};
+    th_node *node = root->first_child;
+    while (node != NULL) {
+        if (node->type == TH_NODE_ELEMENT) {
+            const settle_frame *parent = depth == 0 ? &outside : &frames[depth - 1];
+            const th_node_attr *declared = xmlns_decl(eng->out_tree, node);
+            settle_frame frame = {node, parent->stored, parent->stored_len, parent->written, 0};
+            if (declared != NULL) {
+                frame.stored = declared->value;
+                frame.stored_len = declared->value_len;
+                frame.written = TH_NS_HTML;
+            }
+            int rc = 0;
+            /* a prefixed name places itself, and its children settle the default they need */
+            int unprefixed = !name_is_prefixed(node->text, node->text_len);
+            if (unprefixed && node->ns == TH_NS_HTML && frame.written != TH_NS_HTML) {
+                rc = th_node_attr_set(eng->out_tree, node, "xmlns", 5, frame.stored, frame.stored_len, 1);
+                frame.written = TH_NS_HTML;
+            } else if (unprefixed && node->ns != TH_NS_HTML && frame.written != node->ns &&
+                       (frame.written != TH_NS_HTML ||
+                        !ucs4_ascii_eq(frame.stored, frame.stored_len, foreign_namespace_uri(node->ns)))) {
+                frame.retarget = declared != NULL;
+                rc = declared != NULL ? 0 : declare_foreign_default(eng, node, node->ns);
+                frame.written = node->ns;
+            }
+            if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                goto oom; /* GCOVR_EXCL_LINE */
+            }
+            if (depth == capacity) {
+                size_t bytes;
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (!th_grow_cap(depth + 1, capacity, 16, sizeof(*frames), &capacity, &bytes)) {
+                    goto oom; /* GCOVR_EXCL_LINE */
+                }
+                settle_frame *grown = PyMem_Realloc(frames, bytes);
+                if (grown == NULL) {
+                    goto oom; /* GCOVR_EXCL_LINE */
+                }
+                /* GCOVR_EXCL_BR_STOP */
+                frames = grown;
+            }
+            frames[depth++] = frame;
+            if (node->first_child != NULL) {
+                node = node->first_child;
+                continue;
+            }
+        }
+        /* leave each element whose subtree is done; a non-element has no frame and no children */
+        for (;;) {
+            if (node->type == TH_NODE_ELEMENT) {
+                const settle_frame *done = &frames[--depth];
+                if (done->retarget && declare_foreign_default(eng, done->element, done->written) < 0) {
+                    goto oom; /* GCOVR_EXCL_LINE */
+                }
+            }
+            if (node->next_sibling != NULL || node->parent == root) {
+                break;
+            }
+            node = node->parent;
+        }
+        node = node->next_sibling;
+    }
+    PyMem_Free(frames);
+    return 1;
+oom: /* GCOVR_EXCL_START: allocation-failure path */
+    PyMem_Free(frames);
+    PyErr_NoMemory();
+    return -1;
+    /* GCOVR_EXCL_STOP */
+}
+
 /* Serialize the output tree's children as XML or HTML markup. */
 static PyObject *serialize_markup(engine *eng, th_node *root) {
     if (eng->output_method == OUT_HTML && prepare_html_leaves(eng, root) < 0) {
@@ -9406,6 +9517,12 @@ static PyObject *serialize_markup(engine *eng, th_node *root) {
     }
     th_serialize_opts opts = {0};
     opts.xml = eng->output_method == OUT_XML;
+    if (opts.xml) {
+        opts.xml_declared_ns = settle_default_namespaces(eng, root);
+        if (opts.xml_declared_ns < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return NULL;                /* GCOVR_EXCL_LINE */
+        }
+    }
     /* The default output method depends on the completed result's root element. */
     th_tree_set_xml(eng->out_tree, opts.xml);
     if (eng->output_method == OUT_HTML) {
