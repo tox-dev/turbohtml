@@ -470,6 +470,20 @@ def test_inclusive_ns_prefixes_of_another_type_raises(options: Canonical, error:
         _one("<svg><g/></svg>", "g").canonicalize(options)
 
 
+@pytest.mark.parametrize(
+    ("version", "error", "message"),
+    [
+        pytest.param("2.0", ValueError, r"version must be \"1.0\" or \"1.1\", got '2.0'", id="unknown-label"),
+        pytest.param(1.1, TypeError, "version must be a str, not float", id="float"),
+    ],
+)
+def test_canonical_version_outside_the_two_labels_raises(
+    version: str | float, error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error, match=message):
+        _one("<svg><g/></svg>", "g").canonicalize(Canonical(version=cast("Literal['1.0', '1.1']", version)))
+
+
 def test_exclusive_nested_use_renders_prefix_once() -> None:
     out = _one("<svg xlink:href=a><g xlink:href=b><rect/></g></svg>", "svg").canonicalize(Canonical(exclusive=True))
     assert out.count(b"xmlns:xlink") == 1

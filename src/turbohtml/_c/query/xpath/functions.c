@@ -2589,10 +2589,17 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
     Py_ssize_t held = 0;
     Py_ssize_t largest = 0;
     int condition = func_is(fn, "not") || func_is(fn, "boolean"); /* the argument is only read by to_boolean() */
+    int first_node = argc == 1 && prog->nodes[fn->first].kind == XN_PATH &&
+                     (func_is(fn, "string") || func_is(fn, "number") || func_is(fn, "string-length") ||
+                      func_is(fn, "normalize-space") || func_is(fn, "name") || func_is(fn, "local-name") ||
+                      func_is(fn, "namespace-uri"));
     for (int32_t arg_node = fn->first; arg_node >= 0; arg_node = prog->nodes[arg_node].next) {
         Py_ssize_t grown_before = held_cache == NULL ? 0 : held_cache->grown;
-        int arg_rc = condition ? eval_held(prog, arg_node, ctx, &args[filled], 1)
+        int arg_rc = first_node ? xp_first_namespace(prog, arg_node, ctx, &args[filled]) : 0;
+        if (arg_rc == 0) {
+            arg_rc = condition ? eval_held(prog, arg_node, ctx, &args[filled], 1)
                                : eval_held(prog, arg_node, ctx, &args[filled], 0);
+        }
         if (arg_rc < 0) {
             xp_live_leave(ctx, &frame);
             xp_gather_restore(ctx, gather_mark);

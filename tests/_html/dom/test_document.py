@@ -119,14 +119,81 @@ def test_reconstruct_rejects_node_data_of_another_type(
             "Document cannot be inserted",
             id="unlinkable-child",
         ),
+        pytest.param([("unknown", 0, 0)], ValueError, "unknown pickled node kind 8", id="unknown-root"),
+        pytest.param(
+            [("element", ("div", {}), 1), ("unknown", 0, 0)],
+            ValueError,
+            "unknown pickled node kind 8",
+            id="unknown-child",
+        ),
+        pytest.param(
+            [("text", "x", 1), ("element", ("b", {}), 0)],
+            ValueError,
+            "only a pickled element, document or fragment can have children",
+            id="text-with-child",
+        ),
+        pytest.param(
+            [("doctype", ("html", None, None), 1), ("text", "x", 0)],
+            ValueError,
+            "only a pickled element, document or fragment can have children",
+            id="doctype-with-child",
+        ),
+        pytest.param(
+            [("element", ("div", {}), 1), ("doctype", ("html", None, None), 0)],
+            ValueError,
+            "a doctype can only be a child of a Document",
+            id="doctype-under-element",
+        ),
+        pytest.param(
+            [("document", 0, 1), ("text", "x", 0)], ValueError, "cannot hold a Text", id="text-under-document"
+        ),
+        pytest.param(
+            [("document", 0, 2), ("element", ("a", {}), 0), ("element", ("b", {}), 0)],
+            ValueError,
+            "only one element",
+            id="two-document-elements",
+        ),
+        pytest.param(
+            [("document", 0, 2), ("element", ("a", {}), 0), ("doctype", ("html", None, None), 0)],
+            ValueError,
+            "doctype must come before its element",
+            id="doctype-after-element",
+        ),
+        pytest.param([("fragment", 7, 0)], TypeError, "must be None, a str or a tuple, not int", id="fragment-data"),
     ],
 )
 def test_reconstruct_tree_rejects_malformed_records(
-    records: list[tuple[str, tuple[str, dict[str, str] | int] | int, int]], error: type[Exception], message: str
+    records: list[tuple[str, tuple[str, dict[str, str] | int | None] | int | str, int]],
+    error: type[Exception],
+    message: str,
 ) -> None:
-    kinds = {"element": _kind(Element("div")), "document": _kind(parse(""))}
+    kinds = {
+        "element": _kind(Element("div")),
+        "document": _kind(parse("")),
+        "text": _kind(Text("x")),
+        "doctype": _kind(_DOCTYPE),
+        "fragment": _kind(DocumentFragment()),
+        "unknown": 8,
+    }
     with pytest.raises(error, match=message):
         _reconstruct_tree([(kinds[name], data, count) for name, data, count in records], 0)
+
+
+def test_reconstruct_tree_rejects_a_shared_node_as_the_root() -> None:
+    # a pickle always records the pickled node itself, so a live node first would hand back a foreign tree
+    with pytest.raises(ValueError, match="one tree"):
+        _reconstruct_tree([parse("<p>x</p>")], 0)  # ty: ignore[invalid-argument-type]  # crafted on purpose
+
+
+@pytest.mark.parametrize("kind", [pytest.param(-1, id="negative"), pytest.param(8, id="past-the-last")])
+def test_reconstruct_rejects_an_unknown_kind(kind: int) -> None:
+    with pytest.raises(ValueError, match=f"unknown pickled node kind {kind}"):
+        _reconstruct(kind, None, [])
+
+
+def test_reconstruct_rejects_children_under_a_leaf() -> None:
+    with pytest.raises(ValueError, match="only a pickled element, document or fragment can have children"):
+        _reconstruct(_kind(Comment("x")), "x", [Element("b")])
 
 
 @pytest.mark.parametrize(

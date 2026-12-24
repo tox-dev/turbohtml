@@ -2092,3 +2092,35 @@ def test_linkify_node_refreshes_element_index() -> None:
     linkify_node(document, Linkify(callbacks=[lambda _link: None], process_existing=True))
     assert document.find_all("a") == []
     assert document.select("* > a") == []
+
+
+@pytest.mark.parametrize("attribute", ["extra_tlds", "url_schemes", "skip_tags"])
+def test_linker_attribute_holding_a_non_str_raises(attribute: str) -> None:
+    linker = Linker()
+    setattr(linker, attribute, (5,))
+    with pytest.raises(TypeError, match=rf"Linker\.{attribute} must hold only str, not int"):
+        linker.linkify("<code>see a.example</code>")
+
+
+def test_linkify_folds_names_with_str_methods() -> None:
+    folded = Linkify(skip_tags=(_FoldOverride("CODE"),), extra_tlds=(_FoldOverride("ZZ"),))
+    html = "<code>a.example</code> b.zz <pre>c.example</pre>"
+    assert linkify(html, folded) == linkify(html, Linkify(skip_tags=("code",), extra_tlds=("zz",)))
+
+
+class _FoldOverride(str):  # ruff:ignore[subclass-builtin]  # the native fold must not dispatch to the subclass
+    __slots__ = ()
+
+    def lower(self) -> str:
+        return f"{self}-overridden"
+
+    def upper(self) -> str:
+        return f"{self}-overridden"
+
+    def strip(self, chars: str | None = None) -> str:
+        return f"{self}{chars}-overridden"
+
+
+def test_phone_settings_fold_with_str_methods() -> None:
+    phones = PhoneNumbers(regions=[_FoldOverride(" us ")], ignore_numbers_after=[_FoldOverride(" Order ")])
+    assert (phones.regions, phones.ignore_numbers_after) == (("US",), ("order",))

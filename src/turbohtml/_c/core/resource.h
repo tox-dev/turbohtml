@@ -37,6 +37,8 @@ typedef struct {
 #endif
 } th_resource_policy;
 
+/* 0 when value is None, a str or an os.PathLike, else -1 with a TypeError naming the argument. */
+int th_resource_check_argument(PyObject *value, const char *name);
 /* Load pathlib and urllib once and open root (None for no confinement); 0, or -1 with an exception set. */
 int th_resource_policy_init(th_resource_policy *policy, const char *what, const char *root_name, PyObject *root);
 void th_resource_policy_clear(th_resource_policy *policy);
