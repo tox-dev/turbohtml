@@ -276,6 +276,18 @@ def test_a_selector_of_another_type_is_named(call: Callable[[list[Element], str]
 
 
 @pytest.mark.parametrize(
+    ("call", "name"),
+    [
+        pytest.param(select_many, "_select_many", id="select_many"),
+        pytest.param(matches_many, "_matches_many", id="matches_many"),
+    ],
+)
+def test_nodes_not_in_a_list_are_rejected(call: Callable[[list[Element], str], list[Element]], name: str) -> None:
+    with pytest.raises(TypeError, match=rf"^{name}\(\) argument 1 must be list, not tuple$"):
+        call(cast("list[Element]", (_paragraph(),)), "p")
+
+
+@pytest.mark.parametrize(
     ("call", "message"),
     [
         pytest.param(query_attr, "attribute name", id="attr"),

@@ -1756,11 +1756,9 @@ static void release_namespaces(engine *eng, size_t count) {
    failure: -1 with the error set. */
 static int scope_push(engine *eng, const Py_UCS4 *name, Py_ssize_t name_len, xp_result value, th_node *rtf,
                       th_tree *rtf_tree, th_tree *owned_tree) {
+    /* only a selected node-set holds namespace nodes, and an owned fragment's value is its string */
     if (hold_namespaces(eng, namespace_items(&value)) < 0) {
         xp_result_free(&value);
-        if (owned_tree != NULL) {
-            th_tree_free(owned_tree);
-        }
         return -1;
     }
     if (eng->scope_len == eng->scope_cap) {
@@ -9491,8 +9489,12 @@ static int settle_default_namespaces(engine *eng, th_node *root) {
         for (;;) {
             if (node->type == TH_NODE_ELEMENT) {
                 const settle_frame *done = &frames[--depth];
-                if (done->retarget && declare_foreign_default(eng, done->element, done->written) < 0) {
-                    goto oom; /* GCOVR_EXCL_LINE */
+                if (done->retarget) {
+                    /* GCOVR_EXCL_BR_START: setting the attribute fails only on allocation */
+                    if (declare_foreign_default(eng, done->element, done->written) < 0) {
+                        goto oom; /* GCOVR_EXCL_LINE */
+                    }
+                    /* GCOVR_EXCL_BR_STOP */
                 }
             }
             if (node->next_sibling != NULL || node->parent == root) {
