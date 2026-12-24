@@ -873,16 +873,14 @@ typedef struct {
     int precedence;
 } xslt_space;
 
-/* An xsl:namespace-alias mapping (section 7.1.1): a literal result element or attribute in
-   the stylesheet-prefix namespace is emitted in the result-prefix namespace instead. */
+/* An xsl:namespace-alias mapping (section 7.1.1): a literal result element or attribute in the namespace the
+   stylesheet-prefix binds at the declaration is emitted in the namespace the result-prefix binds there instead. A zero
+   length is no namespace, which "#default" names when no default namespace is in scope. */
 typedef struct {
-    const Py_UCS4 *style_prefix;
-    Py_ssize_t style_prefix_len;
-    const Py_UCS4 *result_prefix;
-    Py_ssize_t result_prefix_len;
+    const Py_UCS4 *style_uri;
+    Py_ssize_t style_uri_len;
     const Py_UCS4 *result_uri;
     Py_ssize_t result_uri_len;
-    int precedence;
 } xslt_nsalias;
 
 typedef struct {
@@ -1171,6 +1169,7 @@ typedef struct engine {
     xslt_nsalias *aliases;
     Py_ssize_t naliases;
     Py_ssize_t aliases_cap;
+    int alias_to_none; /* some alias maps into no namespace, so literal result names may lose their prefix */
     xslt_expr *expressions;
     size_t expression_cap;
     size_t expression_count;
@@ -7546,8 +7545,7 @@ static int apply_templates(engine *eng, th_node *instruction, th_node *out_paren
 
 /* ---- the body instantiation walk ------------------------------------------ */
 
-static const Py_UCS4 *alias_result_uri(const engine *eng, const char *prefix, Py_ssize_t prefix_len,
-                                       Py_ssize_t *out_len);
+static const xslt_nsalias *namespace_alias(const engine *eng, const Py_UCS4 *uri, Py_ssize_t uri_len);
 
 /* Whether an output ancestor of `start` already binds namespace `name` (an "xmlns" or
    "xmlns:prefix" spelling) to the identical URI. The nearest binding wins, so a rebinding
@@ -7803,6 +7801,8 @@ static int lre_uses_decl(const engine *eng, const th_node *lre, const char *name
     return 0;
 }
 
+static int push_ns_decl(engine *eng, const char *name, Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t value_len);
+
 static int cache_ns_decl(engine *eng, th_node *lre, th_node *anc, const th_node_attr *attr, const char *name,
                          Py_ssize_t name_len, int prefixed) {
     if ((prefixed ? prefix_excluded(eng, lre, name + 6, name_len - 6) : prefix_excluded(eng, lre, "#default", 8)) &&
@@ -7821,17 +7821,22 @@ static int cache_ns_decl(engine *eng, th_node *lre, th_node *anc, const th_node_
             break;
         }
     }
-    /* A namespace-alias (section 7.1.1) rebinds a stylesheet prefix to its result URI; the
-       aliased declaration is emitted even when that URI is the XSLT namespace, which the
-       unaliased path drops. */
-    Py_ssize_t alias_len = 0;
-    const Py_UCS4 *aliased =
-        alias_result_uri(eng, prefixed ? name + 6 : "#default", prefixed ? name_len - 6 : 8, &alias_len);
-    const Py_UCS4 *value = aliased != NULL ? aliased : attr->value;
-    Py_ssize_t value_len = aliased != NULL ? alias_len : attr->value_len;
-    if (overridden || (aliased == NULL && ucs4_ascii_eq(attr->value, attr->value_len, XSLT_NS))) {
+    /* A namespace-alias (section 7.1.1) rebinds the declaration's URI to its result URI; the aliased declaration is
+       emitted even when that URI is the XSLT namespace, which the unaliased path drops. An alias into no namespace
+       drops it: the names it bound lose their prefix. */
+    const xslt_nsalias *alias = namespace_alias(eng, attr->value, attr->value_len);
+    if (overridden ||
+        (alias == NULL ? ucs4_ascii_eq(attr->value, attr->value_len, XSLT_NS) : alias->result_uri_len == 0)) {
         return 0;
     }
+    if (alias == NULL) {
+        return push_ns_decl(eng, name, name_len, attr->value, attr->value_len);
+    }
+    return push_ns_decl(eng, name, name_len, alias->result_uri, alias->result_uri_len);
+}
+
+static int push_ns_decl(engine *eng, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
+                        Py_ssize_t value_len) {
     if (eng->ns_decls_len == eng->ns_decls_cap) {
         size_t capacity;
         size_t bytes;
@@ -7877,6 +7882,16 @@ static int cache_namespace_decls(engine *eng, th_node *lre) {
             }
         }
     }
+    /* An unprefixed element with no default namespace in scope is in no namespace; when that is aliased, no
+       stylesheet declaration carries the result URI, so the element declares it. */
+    if (eng->naliases > 0 && !name_is_prefixed(lre->text, lre->text_len) && sheet_default_decl(eng, lre) == NULL) {
+        const xslt_nsalias *alias = namespace_alias(eng, NULL, 0);
+        if (alias != NULL && alias->result_uri_len > 0) {
+            if (push_ns_decl(eng, "xmlns", 5, alias->result_uri, alias->result_uri_len) < 0) { /* GCOVR_EXCL_BR_LINE */
+                return -1;                                                                     /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
     eng->ns_cached_element = lre;
     return 0;
 }
@@ -7891,8 +7906,14 @@ static int copy_namespace_decls(engine *eng, th_node *lre, th_node *copy, th_nod
             return -1;                             /* GCOVR_EXCL_LINE */
         }
     }
+    /* A prefixed element that an alias moved into no namespace lost its prefix, so a default declaration would pull it
+       into that namespace. */
+    int dropped_prefix = copy->text_len != lre->text_len;
     for (size_t index = 0; index < eng->ns_decls_len; index++) {
         const xslt_ns_decl *decl = &eng->ns_decls[index];
+        if (dropped_prefix && decl->name_len == 5) {
+            continue;
+        }
         int in_scope = output_ns_in_scope(eng, out_parent, decl->name, decl->name_len, decl->value, decl->value_len);
         if (in_scope < 0) {                    /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -7966,18 +7987,17 @@ static const Py_UCS4 *xsl_prefixed_attr(const engine *eng, const th_node *node, 
     return NULL;
 }
 
-/* Whether a literal result element that writes no default declaration is in no namespace: unprefixed, with no
-   stylesheet default in scope, unless a namespace-alias rebinds the default. Only asked where the output binds a
+/* Whether a literal result element that writes no default declaration is in no namespace: unprefixed with no
+   stylesheet default in scope, or a namespace-alias maps its namespace to none. Only asked where the output binds a
    default namespace, so a stylesheet default that was not written is that same non-empty binding. */
-static int lre_no_namespace(engine *eng, th_node *element) {
+static int lre_no_namespace(engine *eng, th_node *element, const th_node *copy) {
     if (name_is_prefixed(element->text, element->text_len)) {
-        return 0;
+        return !name_is_prefixed(copy->text, copy->text_len);
     }
-    Py_ssize_t alias_len = 0;
-    if (alias_result_uri(eng, "#default", 8, &alias_len) != NULL) {
-        return alias_len == 0;
-    }
-    return sheet_default_decl(eng, element) == NULL;
+    const th_node_attr *decl = sheet_default_decl(eng, element);
+    const xslt_nsalias *alias =
+        decl == NULL ? namespace_alias(eng, NULL, 0) : namespace_alias(eng, decl->value, decl->value_len);
+    return alias == NULL ? decl == NULL : alias->result_uri_len == 0;
 }
 
 /* The default-namespace state inside a literal result element once its namespace declarations are on the copy. A
@@ -7987,7 +8007,7 @@ static TH_NOINLINE int literal_children_bound(engine *eng, th_node *element, th_
     if (declared != NULL) {
         return declared->value_len > 0;
     }
-    if (eng->default_bound && lre_no_namespace(eng, element)) {
+    if (eng->default_bound && lre_no_namespace(eng, element, copy)) {
         if (undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                          /* GCOVR_EXCL_LINE */
         }
@@ -7996,26 +8016,57 @@ static TH_NOINLINE int literal_children_bound(engine *eng, th_node *element, th_
     return eng->default_bound;
 }
 
+/* Whether a namespace-alias maps the namespace a literal result name's prefix binds to no namespace, so the name is
+   emitted without the prefix. The xml prefix is never declared, so never aliased. Returns -1 on allocation failure. */
+static int prefix_aliased_to_none(engine *eng, th_node *element, const char *prefix, Py_ssize_t prefix_len) {
+    const th_node_attr *declared;
+    int resolved =
+        pattern_declaration(&eng->sheet_declarations, eng->sheet_tree, element, prefix, prefix_len, &declared);
+    if (resolved < 0) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    if (declared == NULL) {
+        return 0;
+    }
+    const xslt_nsalias *alias = namespace_alias(eng, declared->value, declared->value_len);
+    return alias != NULL && alias->result_uri_len == 0;
+}
+
 /* Copy a literal result element into the output, resolving attribute value
    templates, then instantiate its children inside it. */
 static int instantiate_literal(engine *eng, th_node *element, th_node *out_parent) {
-    uint16_t atom = atom_for_name(element->text, element->text_len);
-    th_node *copy = th_tree_make_element(eng->out_tree, element->text, element->text_len, atom, 0);
+    const Py_UCS4 *tag = element->text;
+    Py_ssize_t tag_len = element->text_len;
+    Py_ssize_t colon = qname_colon(tag, tag_len);
+    if (eng->alias_to_none && colon > 0) {
+        Py_ssize_t prefix_len = 0;
+        char *prefix = ucs4_to_utf8(tag, colon, &prefix_len);
+        if (prefix == NULL) {                  /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+        int unprefixed = prefix_aliased_to_none(eng, element, prefix, prefix_len);
+        PyMem_Free(prefix);
+        if (unprefixed < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        if (unprefixed) {
+            tag += colon + 1;
+            tag_len -= colon + 1;
+        }
+    }
+    uint16_t atom = atom_for_name(tag, tag_len);
+    th_node *copy = th_tree_make_element(eng->out_tree, tag, tag_len, atom, 0);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     /* Without a method from xsl:output, the html method can still be picked once the result's root element is known. */
     if ((eng->output_method == OUT_HTML || !eng->method_seen) && !name_is_prefixed(element->text, element->text_len)) {
-        Py_ssize_t length = 0;
-        const Py_UCS4 *uri = alias_result_uri(eng, "#default", 8, &length);
-        if (uri == NULL) {
-            const th_node_attr *decl = sheet_default_decl(eng, element);
-            if (decl != NULL) {
-                uri = decl->value;
-                length = decl->value_len;
-            }
-        }
-        copy->ns = result_namespace(uri, length);
+        const th_node_attr *decl = sheet_default_decl(eng, element);
+        const Py_UCS4 *uri = decl == NULL ? NULL : decl->value;
+        Py_ssize_t length = decl == NULL ? 0 : decl->value_len;
+        const xslt_nsalias *alias = namespace_alias(eng, uri, length);
+        copy->ns =
+            alias == NULL ? result_namespace(uri, length) : result_namespace(alias->result_uri, alias->result_uri_len);
     }
     if (copy_namespace_decls(eng, element, copy, out_parent) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;                                                  /* GCOVR_EXCL_LINE */
@@ -8046,6 +8097,17 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         }
         if (is_xsl_attr(eng, element, index)) {
             continue;
+        }
+        const char *colon_at = eng->alias_to_none ? memchr(name, ':', (size_t)name_len) : NULL;
+        if (colon_at != NULL) {
+            int unprefixed = prefix_aliased_to_none(eng, element, name, colon_at - name);
+            if (unprefixed < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                return -1;        /* GCOVR_EXCL_LINE */
+            }
+            if (unprefixed) {
+                name_len -= colon_at + 1 - name;
+                name = colon_at + 1;
+            }
         }
         Py_UCS4 *resolved;
         Py_ssize_t resolved_len = 0;
@@ -8657,36 +8719,38 @@ static int resolve_attribute_sets(engine *eng) {
     return height < 0 ? -1 : 0;
 }
 
-/* The namespace URI bound to prefix on the stylesheet root ("#default" resolves the default
-   namespace), or NULL when the prefix is not declared. */
-static const Py_UCS4 *resolve_prefix_uri(engine *eng, th_node *root, const Py_UCS4 *prefix, Py_ssize_t prefix_len,
-                                         Py_ssize_t *out_len) {
-    int is_default = ucs4_ascii_eq(prefix, prefix_len, "#default"); /* the helper length-checks internally */
-    for (Py_ssize_t index = 0; index < root->attr_count; index++) {
-        Py_ssize_t name_len = 0;
-        const char *name = th_attr_name(eng->sheet_tree, root->attrs[index].name_atom, &name_len);
-        if (is_default) {
-            if (name_len == 5 && memcmp(name, "xmlns", 5) == 0) {
-                *out_len = root->attrs[index].value_len;
-                return root->attrs[index].value;
-            }
-            continue;
-        }
-        if (name_len == prefix_len + 6 && memcmp(name, "xmlns:", 6) == 0) {
-            Py_ssize_t offset = 0;
-            while (offset < prefix_len && (Py_UCS4)(unsigned char)name[6 + offset] == prefix[offset]) {
-                offset++;
-            }
-            if (offset == prefix_len) {
-                *out_len = root->attrs[index].value_len;
-                return root->attrs[index].value;
+/* The namespace URI a stylesheet-prefix or result-prefix value binds in scope at the xsl:namespace-alias element, where
+   "#default" names the default namespace and finds no namespace when none is declared. Returns 1 when bound, 0 when
+   not, -1 on allocation failure. */
+static int resolve_alias_prefix(engine *eng, const th_node *element, const Py_UCS4 *prefix, Py_ssize_t prefix_len,
+                                const Py_UCS4 **out_uri, Py_ssize_t *out_len) {
+    *out_uri = NULL;
+    *out_len = 0;
+    int is_default = ucs4_ascii_eq(prefix, prefix_len, "#default");
+    Py_ssize_t utf8_len = 0;
+    char *utf8 = ucs4_to_utf8(prefix, prefix_len, &utf8_len);
+    if (utf8 == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    int found = 0;
+    for (const th_node *node = element; node != NULL && !found; node = node->parent) {
+        for (Py_ssize_t index = 0; index < node->attr_count && !found; index++) {
+            Py_ssize_t name_len = 0;
+            const char *name = th_attr_name(eng->sheet_tree, node->attrs[index].name_atom, &name_len);
+            found = is_default ? name_eq(name, name_len, "xmlns", 5)
+                               : name_len == utf8_len + 6 && memcmp(name, "xmlns:", 6) == 0 &&
+                                     memcmp(name + 6, utf8, (size_t)utf8_len) == 0;
+            if (found) {
+                *out_uri = node->attrs[index].value;
+                *out_len = node->attrs[index].value_len;
             }
         }
     }
-    return NULL;
+    PyMem_Free(utf8);
+    return found || is_default;
 }
 
-static int parse_namespace_alias(engine *eng, th_node *root, th_node *element) {
+static int parse_namespace_alias(engine *eng, th_node *element) {
     Py_ssize_t style_len = 0;
     const Py_UCS4 *style = attr_lookup(eng->sheet_tree, element, "stylesheet-prefix", 17, &style_len);
     Py_ssize_t result_len = 0;
@@ -8694,10 +8758,24 @@ static int parse_namespace_alias(engine *eng, th_node *root, th_node *element) {
     if (style == NULL || result == NULL) {
         return fail(eng, "xsl:namespace-alias requires stylesheet-prefix and result-prefix");
     }
-    Py_ssize_t uri_len = 0;
-    const Py_UCS4 *uri = resolve_prefix_uri(eng, root, result, result_len, &uri_len);
-    if (uri == NULL) {
+    const Py_UCS4 *result_uri;
+    Py_ssize_t result_uri_len;
+    int bound = resolve_alias_prefix(eng, element, result, result_len, &result_uri, &result_uri_len);
+    if (bound < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    if (!bound) {
         return fail(eng, "xsl:namespace-alias result-prefix is not a declared namespace");
+    }
+    const Py_UCS4 *style_uri;
+    Py_ssize_t style_uri_len;
+    bound = resolve_alias_prefix(eng, element, style, style_len, &style_uri, &style_uri_len);
+    if (bound < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    /* No literal result element can be in the namespace of an undeclared prefix, so its alias never applies. */
+    if (!bound) {
+        return 0;
     }
     if (eng->naliases == eng->aliases_cap) {
         Py_ssize_t cap = eng->aliases_cap == 0 ? TH_INITIAL_CAPACITY(4) : eng->aliases_cap * 2;
@@ -8708,33 +8786,20 @@ static int parse_namespace_alias(engine *eng, th_node *root, th_node *element) {
         eng->aliases = grown;
         eng->aliases_cap = cap;
     }
-    xslt_nsalias *alias = &eng->aliases[eng->naliases++];
-    alias->style_prefix = style;
-    alias->style_prefix_len = style_len;
-    alias->result_prefix = result;
-    alias->result_prefix_len = result_len;
-    alias->result_uri = uri;
-    alias->result_uri_len = uri_len;
-    alias->precedence = eng->precedence;
+    eng->aliases[eng->naliases++] = (xslt_nsalias){style_uri, style_uri_len, result_uri, result_uri_len};
+    eng->alias_to_none |= result_uri_len == 0;
     return 0;
 }
 
-/* The result namespace URI a namespace-alias remaps a stylesheet prefix to, or NULL when the
-   prefix is not aliased. "#default" names the default-namespace alias; prefix is an ASCII run. */
-static const Py_UCS4 *alias_result_uri(const engine *eng, const char *prefix, Py_ssize_t prefix_len,
-                                       Py_ssize_t *out_len) {
-    for (Py_ssize_t index = 0; index < eng->naliases; index++) {
+/* The namespace-alias for the stylesheet namespace uri (a zero length is no namespace), or NULL when it is not aliased.
+   The declarations are recorded in ascending import precedence and then document order, so the last match is the one
+   section 7.1.1 picks: the highest import precedence, and of those the one that occurs last. */
+static const xslt_nsalias *namespace_alias(const engine *eng, const Py_UCS4 *uri, Py_ssize_t uri_len) {
+    for (Py_ssize_t index = eng->naliases - 1; index >= 0; index--) {
         const xslt_nsalias *alias = &eng->aliases[index];
-        if (alias->style_prefix_len != prefix_len) {
-            continue;
-        }
-        Py_ssize_t offset = 0;
-        while (offset < prefix_len && alias->style_prefix[offset] == (Py_UCS4)(unsigned char)prefix[offset]) {
-            offset++;
-        }
-        if (offset == prefix_len) {
-            *out_len = alias->result_uri_len;
-            return alias->result_uri;
+        if (alias->style_uri_len == uri_len &&
+            (uri_len == 0 || memcmp(alias->style_uri, uri, (size_t)uri_len * sizeof(Py_UCS4)) == 0)) {
+            return alias;
         }
     }
     return NULL;
@@ -9617,7 +9682,7 @@ static int analyze_root(engine *eng, th_node *sheet_root, int *position) {
                 return -1;
             }
         } else if (is_xsl(eng, child, "namespace-alias")) {
-            if (parse_namespace_alias(eng, sheet_root, child) < 0) {
+            if (parse_namespace_alias(eng, child) < 0) {
                 return -1;
             }
         }
