@@ -60,10 +60,6 @@ int th_tree_has_xml_ns(const th_tree *tree) {
     return tree->has_xml_ns;
 }
 
-void th_tree_mark_reparse_hazard(th_tree *tree) {
-    tree->reparse_hazard = 1;
-}
-
 void th_tree_set_xml(th_tree *tree, int xml) {
     tree->xml = xml;
     tree->has_xml_ns = 0;

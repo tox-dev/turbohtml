@@ -652,10 +652,6 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
    as insert_foreign decides a parsed start tag. */
 int th_annotation_xml_is_html(const th_node *node);
 
-/* Whether node's encoding attribute would make it an HTML integration point were a reparse to read it as a MathML
-   annotation-xml, whatever namespace the tree gives it. */
-int th_annotation_xml_encoding_is_html(const th_node *node);
-
 /* Whether context names a real element the public parse_fragment() accepts: a known
    HTML tag, or any explicitly namespaced (svg/math) foreign element. */
 int th_tree_fragment_context_known(const char *context, Py_ssize_t context_len);
@@ -838,13 +834,8 @@ int th_doctype_is_quirky(th_node *node);
    pointer cleared, a foreign <html>, <plaintext>, a list-item scan barrier popped with an open p, a template closed
    over open elements, or a hidden input kept in a table (it stays only while its type attribute does). Without it,
    serialize-then-parse rebuilds the tree (measured on 8M fuzzed inputs), so the sanitizer re-checks only its own
-   edits; a tree not built by the parser reports 0 and gets the whole-tree pass from its caller, unless its builder
-   marks it with th_tree_mark_reparse_hazard. */
+   edits; a tree not built by the parser reports 0 and gets the whole-tree pass from its caller. */
 int th_tree_reparse_hazard(const th_tree *tree);
-
-/* Report a reparse hazard for a tree its builder assembled without the parser's checks, so the serializer looks at the
-   ancestors of each raw-text element before writing its text raw. */
-void th_tree_mark_reparse_hazard(th_tree *tree);
 /* Whether the depth cap moved an inserted node, so the parsed tree is flatter than an uncapped parse of its markup. */
 int th_tree_depth_capped(const th_tree *tree);
 

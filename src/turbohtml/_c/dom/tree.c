@@ -6298,10 +6298,6 @@ int th_annotation_xml_is_html(const th_node *node) {
     return is_html_annotation_xml(node);
 }
 
-int th_annotation_xml_encoding_is_html(const th_node *node) {
-    return annotation_xml_encoding_is_html(node);
-}
-
 th_tree *th_tree_parse_fragment(int kind, const void *data, Py_ssize_t length, const char *context,
                                 Py_ssize_t context_len, int positions, int locations, int scripting,
                                 int declarative_shadow) {
