@@ -7564,6 +7564,25 @@ def test_converter_result_link_after_indented_lines_takes_no_document_text(lines
     assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
 
 
+_RETURN_LEADS: Final[tuple[str, ...]] = ("\r\n" * 32, "a\r\n" * 32, "\r\n\r" * 16)
+_RETURN_TEXTS: Final[tuple[str, ...]] = ("//pwn.example)", "a(b)//pwn.example)", "[b]//pwn.example)")
+_RETURN_HOSTS: Final[tuple[str, ...]] = ("<p>x<i>{}</i>y)</p>", "<p>x<i>{}</i></p>", "<ul><li>x<i>{}</i></li></ul>")
+
+
+@pytest.mark.parametrize(
+    ("lead", "text", "host"),
+    [
+        pytest.param(lead, text, host, id=f"{lead[:3]!r}-{text!r}-{host}")
+        for lead, text, host in product(_RETURN_LEADS, _RETURN_TEXTS, _RETURN_HOSTS)
+    ],
+)
+def test_converter_result_link_after_carriage_returns_takes_no_document_text(lead: str, text: str, host: str) -> None:
+    # the writer finds the text it handed the converter in the result after the result's line endings become newlines
+    converters = {"i": lambda _element, content: f"{lead}[a]({content}"}
+    rendered = MarkdownIt("commonmark").render(parse(host.format(text)).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
 _DEFINITION_SPLITS: Final[tuple[tuple[str, str], ...]] = (
     ("[r]: ", "//pwn.example"),
     ("[r]:", " //pwn.example"),

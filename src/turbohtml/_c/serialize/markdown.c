@@ -7520,32 +7520,15 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     uint64_t version = *ctx->opt->mutation_version;
     PyObject *result = PyObject_CallFunctionObjArgs(converter, element, content, NULL);
     Py_ssize_t own = ++ctx->origin_next;
-    md_origin room[MD_MARKS_ROOM];
-    md_origin *marks = room;
-    Py_ssize_t mark_count = 0;
-    unsigned seen = result != NULL && PyUnicode_Check(result) ? md_result_chars(result) : 0;
-    ctx->tracing |= (seen & MD_RESULT_PAREN) != 0;
-    if (ctx->tracing && result != NULL && PyUnicode_Check(result)) {
-        /* no origin was recorded yet when the children hold only the writer's text */
-        const md_origin *children = child_origin_count > 0 ? &ctx->origins[child_origins] : NULL;
-        mark_count = md_result_origins(result, content, children, child_origin_count, own, &marks, room);
-    }
     Py_DECREF(converter);
     Py_DECREF(element);
-    Py_DECREF(content);
-    if (mark_count < 0) {  /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
-        Py_DECREF(tag);    /* GCOVR_EXCL_LINE: allocation-failure path */
-        Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
-        ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
-        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
     if (result != NULL && version != *ctx->opt->mutation_version) {
         Py_DECREF(result);
         result = NULL;
         PyErr_SetString(PyExc_RuntimeError, "to_markdown converter modified the tree");
     }
     if (result == NULL) {
-        PyMem_Free(marks != room ? marks : NULL);
+        Py_DECREF(content);
         Py_DECREF(tag);
         ctx->failed = 1;
         return;
@@ -7553,23 +7536,43 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     if (!PyUnicode_Check(result)) {
         PyErr_Format(PyExc_TypeError, "to_markdown converter for <%U> must return a str, not %.200s", tag,
                      Py_TYPE(result)->tp_name);
+        Py_DECREF(content);
         Py_DECREF(tag);
         Py_DECREF(result);
         ctx->failed = 1;
         return;
     }
     Py_DECREF(tag);
+    unsigned seen = md_result_chars(result);
     /* a reader ends a line at a carriage return, alone or before a newline, as at a newline (CommonMark 2.1), and
        the writer reads the lines it writes at newlines alone, so a result's line endings become newlines */
     if (seen & MD_RESULT_RETURN) {
         PyObject *unified = md_unify_line_endings(result);
         Py_DECREF(result);
         result = unified;
-        if (result == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            ctx->failed = 1;  /* GCOVR_EXCL_LINE: allocation-failure path */
-            return;           /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (result == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            Py_DECREF(content); /* GCOVR_EXCL_LINE: allocation-failure path */
+            ctx->failed = 1;    /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;             /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         seen = (seen & ~MD_RESULT_RETURN) | MD_RESULT_NEWLINE;
+    }
+    md_origin room[MD_MARKS_ROOM];
+    md_origin *marks = room;
+    Py_ssize_t mark_count = 0;
+    ctx->tracing |= (seen & MD_RESULT_PAREN) != 0;
+    /* the origins are places in the result as the writer puts it down, so they are found after its line endings
+       change; the children's text holds none to change, since the writer writes a carriage return as a space */
+    if (ctx->tracing) {
+        /* no origin was recorded yet when the children hold only the writer's text */
+        const md_origin *children = child_origin_count > 0 ? &ctx->origins[child_origins] : NULL;
+        mark_count = md_result_origins(result, content, children, child_origin_count, own, &marks, room);
+    }
+    Py_DECREF(content);
+    if (mark_count < 0) {  /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     if (ctx->line_has_content && block_start) {
         ctx->block_ended = 1;
