@@ -3108,6 +3108,30 @@ _DERIVATION_CASES: Final[list[pytest.ParameterSet]] = [
         id="xsi-type-simple-content-over-a-union-member-blocked",
     ),
     pytest.param(
+        _xsd('<xs:complexType name="t"/><xs:element name="r" type="t"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
+        False,
+        id="xsi-type-simple-for-a-complex-declared-type",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_UNION}{_INT_WITH_ATTRIBUTE}{_REF_H}<xs:element name="h" type="u"/>'
+            '<xs:element name="m" substitutionGroup="h" type="c"/>'
+        ),
+        '<r><m a="1">5</m></r>',
+        True,
+        id="member-simple-content-over-a-union-head",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_UNION}{_INT_WITH_ATTRIBUTE}{_REF_H}<xs:element name="h" type="u" block="extension"/>'
+            '<xs:element name="m" substitutionGroup="h" type="c"/>'
+        ),
+        "<r><m>5</m></r>",
+        False,
+        id="member-simple-content-over-a-union-head-blocked",
+    ),
+    pytest.param(
         _xsd(
             '<xs:simpleType name="small"><xs:restriction base="xs:int"/></xs:simpleType><xs:simpleType name="tiny">'
             '<xs:restriction base="small"/></xs:simpleType><xs:simpleType name="u">'
