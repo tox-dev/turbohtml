@@ -187,8 +187,7 @@ Building the result counts toward the same limit: about eight characters of text
 other node three. The result tree, together with the result tree fragments that variables and parameters hold, may also
 take 904 MiB of memory plus four times what the source document takes. A call that builds more raises ``ValueError``,
 whatever ``operation_limit`` is. Adjacent text in the result is one text node, as in libxslt, so a
-``cdata-section-elements`` element gets one CDATA section for each run of text; the html method writes a run that holds
-``>`` as escaped text.
+``cdata-section-elements`` element gets one CDATA section for each run of text.
 
 Building an ``xsl:key`` costs an operation per matched node and per value its ``use`` expression gives. The key tables
 and ``xsl:sort`` keys of a call share an allowance of 10 Mi characters plus the source document's length, and past it

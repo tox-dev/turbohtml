@@ -1130,7 +1130,14 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
         break;
     case TH_NODE_CDATA:
         if (opts->xml) {
-            sbuf_put_xml_cdata(out, node->text, node->text_len);
+            int closing_brackets = 0;
+            sbuf_puts(out, "<![CDATA[");
+            sbuf_put_xml_cdata_text(out, node->text, node->text_len, &closing_brackets);
+            while (opts->cdata_runs && node->next_sibling != NULL && node->next_sibling->type == TH_NODE_CDATA) {
+                node = node->next_sibling;
+                sbuf_put_xml_cdata_text(out, node->text, node->text_len, &closing_brackets);
+            }
+            sbuf_puts(out, "]]>");
             break;
         }
         if (!ucs4_has_gt(node->text, node->text_len)) {

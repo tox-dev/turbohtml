@@ -2927,23 +2927,10 @@ oom: /* GCOVR_EXCL_START: allocation-failure path */
     /* GCOVR_EXCL_STOP */
 }
 
-/* Append `data` to out_parent as text. Text that follows text extends it, as libxslt builds the result tree (XSLT 1.0
-   section 7.2): a node per xsl:value-of would cost 96 bytes each. A run that outgrows its arena block goes on in a new
-   node rather than copying itself again, so a run longer than a block spans a few nodes; apply_cdata_sections joins
-   them where the split would show. */
+/* Append a text node holding `data` to out_parent, merging is left to serialization. */
 static int emit_text(engine *eng, th_node *out_parent, const Py_UCS4 *data, Py_ssize_t len) {
     if (len == 0) {
         return 0;
-    }
-    th_node *last = out_parent->last_child;
-    if (last != NULL && last->type == TH_NODE_TEXT) {
-        int appended = th_node_append_text(eng->out_tree, last, data, len);
-        if (appended < 0) {                    /* GCOVR_EXCL_BR_LINE: alloc */
-            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-        }
-        if (appended == 0) {
-            return 0;
-        }
     }
     th_node *node = th_tree_make_data_node(eng->out_tree, TH_NODE_TEXT, data, len);
     if (node == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
@@ -2951,16 +2938,6 @@ static int emit_text(engine *eng, th_node *out_parent, const Py_UCS4 *data, Py_s
     }
     th_node_append_child(out_parent, node);
     return 0;
-}
-
-/* emit_text of the data of a Text node of tree. */
-static int emit_text_of(engine *eng, th_node *out_parent, th_tree *tree, th_node *text_node) {
-    Py_ssize_t text_len = text_node->text_len;
-    const Py_UCS4 *text = th_node_realize_text(tree, text_node);
-    if (text == NULL && text_len != 0) {   /* GCOVR_EXCL_BR_LINE: alloc */
-        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-    }
-    return emit_text(eng, out_parent, text, text_len);
 }
 
 /* Whether an expression is the self-context ".", which needs special handling when
@@ -3576,9 +3553,6 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
                    ? copy_attribute(eng, out_parent, item.node, xp_item_attribute(eng->src_tree, item))
                    : 0;
     }
-    if (item.node->type == TH_NODE_TEXT) {
-        return emit_text_of(eng, out_parent, eng->src_tree, item.node);
-    }
     th_node *copy = th_tree_copy_node(eng->out_tree, eng->src_tree, item.node);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -3625,12 +3599,6 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
         const xp_binding *binding = xp_binding_find(&vars, var->str, var->str_len);
         if (binding != NULL && binding->rtf != NULL) {
             for (th_node *child = binding->rtf->first_child; child != NULL; child = child->next_sibling) {
-                if (child->type == TH_NODE_TEXT) {
-                    if (emit_text_of(eng, out_parent, binding->rtf_tree, child) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                        return -1;                                                     /* GCOVR_EXCL_LINE */
-                    }
-                    continue;
-                }
                 th_node *copy = th_tree_copy_node(eng->out_tree, binding->rtf_tree, child);
                 if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -3919,11 +3887,7 @@ static int instantiate_without_element(engine *eng, th_node *instruction, th_nod
     while (holder->first_child != NULL) {
         th_node *child = holder->first_child;
         th_node_remove(child);
-        if (child->type != TH_NODE_TEXT) {
-            th_node_append_child(out_parent, child);
-        } else if (emit_text(eng, out_parent, child->text, child->text_len) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                             /* GCOVR_EXCL_LINE */
-        }
+        th_node_append_child(out_parent, child);
     }
     return 0;
 }
@@ -4650,10 +4614,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         }
         return instantiate_under(eng, instruction, element, bound, node);
     }
-    if (node->type == TH_NODE_TEXT) {
-        return emit_text_of(eng, out_parent, eng->src_tree, node);
-    }
-    if (node->type == TH_NODE_COMMENT || node->type == TH_NODE_PI) {
+    if (node->type == TH_NODE_TEXT || node->type == TH_NODE_COMMENT || node->type == TH_NODE_PI) {
         th_node *copy = th_tree_copy_node(eng->out_tree, eng->src_tree, node);
         if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -8416,10 +8377,6 @@ static int emit_literal_text(engine *eng, th_node *out_parent, const th_node *li
     if (literal->text_len == 0) {
         return 0;
     }
-    th_node *last = out_parent->last_child;
-    if (last != NULL && last->type == TH_NODE_TEXT) {
-        return emit_text(eng, out_parent, literal->text, literal->text_len);
-    }
     th_node *node = th_tree_make_data_node(eng->out_tree, TH_NODE_TEXT, NULL, 0);
     if (node == NULL) {                    /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -9312,53 +9269,20 @@ static int rule_order(const void *left_ptr, const void *right_ptr) {
 
 /* ---- output serialization ------------------------------------------------- */
 
-/* Join text and the Text nodes after it into text. emit_text leaves a run in several nodes only once it outgrows an
-   arena block, and a CDATA section per node would split it where libxslt writes one. Returns 0, or -1 with
-   MemoryError set. */
-static int join_text_run(engine *eng, th_node *text) {
-    Py_ssize_t total = 0;
-    for (th_node *piece = text; piece != NULL && piece->type == TH_NODE_TEXT; piece = piece->next_sibling) {
-        total += piece->text_len;
-    }
-    Py_UCS4 *joined = PyMem_Malloc((size_t)total * sizeof(Py_UCS4));
-    if (joined == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-        return -1;        /* GCOVR_EXCL_LINE */
-    }
-    memcpy(joined, text->text, (size_t)text->text_len * sizeof(Py_UCS4));
-    Py_ssize_t at = text->text_len;
-    while (text->next_sibling != NULL && text->next_sibling->type == TH_NODE_TEXT) {
-        th_node *piece = text->next_sibling;
-        memcpy(joined + at, piece->text, (size_t)piece->text_len * sizeof(Py_UCS4));
-        at += piece->text_len;
-        th_node_remove(piece);
-    }
-    int status = th_node_set_data(eng->out_tree, text, joined, total);
-    PyMem_Free(joined);
-    return status;
-}
-
-/* Retype direct text children of cdata-section-elements so the serializer wraps them in CDATA. Returns 0, or -1 with
-   MemoryError set. */
-static int apply_cdata_sections(engine *eng, th_node *node) {
+/* Retype direct text children of cdata-section-elements so the serializer wraps them in CDATA. */
+static void apply_cdata_sections(engine *eng, th_node *node) {
     for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
         if (child->type != TH_NODE_ELEMENT) {
             continue;
         }
         if (name_in_token_list(eng->cdata_elements, eng->cdata_elements_len, child->text, child->text_len)) {
             for (th_node *text = child->first_child; text != NULL; text = text->next_sibling) {
-                if (text->type != TH_NODE_TEXT) {
-                    continue;
+                if (text->type == TH_NODE_TEXT) {
+                    text->type = TH_NODE_CDATA;
                 }
-                if (text->next_sibling != NULL && text->next_sibling->type == TH_NODE_TEXT &&
-                    join_text_run(eng, text) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                    return -1;                      /* GCOVR_EXCL_LINE */
-                }
-                text->type = TH_NODE_CDATA;
             }
         }
     }
-    return 0;
 }
 
 /* Whether an element carries a non-empty default-namespace declaration (xmlns=""), which puts
@@ -9530,6 +9454,7 @@ static PyObject *serialize_markup(engine *eng, th_node *root) {
     }
     th_serialize_opts opts = {0};
     opts.xml = eng->output_method == OUT_XML;
+    opts.cdata_runs = 1;
     /* The default output method depends on the completed result's root element. */
     th_tree_set_xml(eng->out_tree, opts.xml);
     if (eng->output_method == OUT_HTML) {
@@ -10528,9 +10453,10 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
     }
     if (rc == 0) {
         auto_select_method(eng, out_root);
-        if (eng->cdata_elements == NULL || apply_cdata_sections(eng, out_root) == 0) {
-            result = eng->output_method == OUT_TEXT ? serialize_text(eng, out_root) : serialize_markup(eng, out_root);
+        if (eng->cdata_elements != NULL) {
+            apply_cdata_sections(eng, out_root);
         }
+        result = eng->output_method == OUT_TEXT ? serialize_text(eng, out_root) : serialize_markup(eng, out_root);
     }
     xp_operation_sink(outer_sink);
     strip_restore(eng);
