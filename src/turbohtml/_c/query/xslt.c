@@ -3125,8 +3125,14 @@ static int instantiate_detached(engine *eng, th_node *body, th_node *root) {
     return rc;
 }
 
+static int ns_binding_matches(const th_node_attr *attr, const Py_UCS4 *value, Py_ssize_t value_len) {
+    return attr->value_len == value_len &&
+           (value_len == 0 || memcmp(attr->value, value, (size_t)value_len * sizeof(Py_UCS4)) == 0);
+}
+
 static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_ssize_t name_len, const Py_UCS4 *value,
                               Py_ssize_t value_len);
+static int own_attr(th_tree *indexed, th_node *node, uint32_t atom, const th_node_attr **found);
 static int pattern_declaration(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
                                Py_ssize_t prefix_len, const th_node_attr **declared);
 static int output_prefix_binding(engine *eng, th_node *element, const char *prefix, Py_ssize_t prefix_len,
@@ -3365,10 +3371,32 @@ static int names_with_prefix(const th_node *element, const Py_UCS4 *prefix, Py_s
     return colon == prefix_len && memcmp(element->text, prefix, (size_t)colon * sizeof(Py_UCS4)) == 0;
 }
 
+/* Whether element's name or one of its attributes' names carries prefix, given in UTF-8 and as code points; an
+   unprefixed attribute is in no namespace, so only the element's name uses the empty prefix. */
+static int uses_prefix(engine *eng, const th_node *element, const char *prefix, Py_ssize_t prefix_len,
+                       const Py_UCS4 *wide, Py_ssize_t wide_len) {
+    if (names_with_prefix(element, wide, wide_len)) {
+        return 1;
+    }
+    for (Py_ssize_t index = 0; index < element->attr_count && prefix_len > 0; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(eng->out_tree, element->attrs[index].name_atom, &name_len);
+        if (name_len > prefix_len && name[prefix_len] == ':' && memcmp(name, prefix, (size_t)prefix_len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Copies namespace node item onto out_parent as the declaration that binds it: xmlns for the default namespace,
-   xmlns:prefix otherwise. As libxslt does, a prefix the element's own name uses is left alone, since rebinding it would
-   move the element to another namespace. */
+   xmlns:prefix otherwise. As libxslt does, it declares nothing for the xml namespace, which every element has without
+   a declaration, nor for a binding out_parent already has in scope, and the first binding of a prefix out_parent
+   declares stays. Nor does it bind a prefix that out_parent's name or attributes use, which would move them to another
+   namespace. */
 static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
+    if (xp_namespace_ordinal(item.attr) == 0) {
+        return 0;
+    }
     const char *prefix;
     Py_ssize_t prefix_len;
     const char *uri;
@@ -3388,12 +3416,21 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
         PyMem_Free(value);                               /* GCOVR_EXCL_LINE */
         return fail(eng, "out of memory");               /* GCOVR_EXCL_LINE */
     }
-    int rc = 0;
-    if (!names_with_prefix(out_parent, wide, wide_len)) {
-        Py_ssize_t name_len = prefix_len == 0 ? 5 : prefix_len + 6;
-        (void)snprintf(name, name_size, "xmlns:%.*s", (int)prefix_len, prefix);
+    Py_ssize_t name_len = prefix_len == 0 ? 5 : prefix_len + 6;
+    (void)snprintf(name, name_size, "xmlns:%.*s", (int)prefix_len, prefix);
+    Py_ssize_t declared_len;
+    /* asked at the parent, since out_parent declaring the prefix is the case above: an answer kept for out_parent
+       itself would go stale once it declares one, the cache dropping answers only below a node with children */
+    int rc = uses_prefix(eng, out_parent, prefix, prefix_len, wide, wide_len) ||
+                     attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL
+                 ? 1
+                 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
+    if (rc == 0) {
         rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
         output_ns_cache_invalidate(eng, out_parent, name, name_len);
+        /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its children
+           may no longer find its source parent's namespace nodes in scope */
+        eng->out_src = NULL;
     }
     PyMem_Free(wide);
     PyMem_Free(name);
@@ -3402,6 +3439,115 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     return 0;
+}
+
+/* Stands for an unbound default namespace, which an empty default declaration also leaves. */
+static const th_node_attr NO_DEFAULT_NAMESPACE = {0};
+/* Stands for the default namespace in scope at the copy's parent, looked up only once a declaration needs it. */
+static const th_node_attr OUTSIDE_DEFAULT_NAMESPACE = {0};
+
+/* The default namespace declaration in scope at output node, or NO_DEFAULT_NAMESPACE, into declared. Returns -1 on
+   allocation failure. */
+static int default_in_scope(engine *eng, th_node *node, const th_node_attr **declared) {
+    uint32_t atom = th_attr_lookup(eng->out_tree, "xmlns", 5);
+    for (; node != NULL; node = node->parent) {
+        if (node->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        if (own_attr(eng->out_tree, node, atom, declared) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                           /* GCOVR_EXCL_LINE */
+        }
+        if (*declared != NULL) {
+            return 0;
+        }
+    }
+    *declared = &NO_DEFAULT_NAMESPACE;
+    return 0;
+}
+
+/* Whether declaration attr of node, a copy's element, binds what is already in scope at its parent. inherited is the
+   default declaration in scope there, and outside the one at the copy's parent, found on first use. */
+static int declaration_in_scope(engine *eng, th_node *node, const th_node_attr *attr, const th_node_attr *inherited,
+                                th_node *copy, const th_node_attr **outside) {
+    Py_ssize_t name_len;
+    const char *name = th_attr_name(eng->out_tree, attr->name_atom, &name_len);
+    if (name_len != 5) {
+        return output_ns_in_scope(eng, node->parent, name, name_len, attr->value, attr->value_len);
+    }
+    if (inherited == &OUTSIDE_DEFAULT_NAMESPACE) {
+        if (*outside == NULL && default_in_scope(eng, copy->parent, outside) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                                              /* GCOVR_EXCL_LINE */
+        }
+        inherited = *outside;
+    }
+    return ns_binding_matches(inherited, attr->value, attr->value_len);
+}
+
+/* Removes the declarations of the copied subtree at copy that bind a prefix to the URI it already has in scope on the
+   output, as libxslt does: the clone carries each source element's own declarations, which the output parent or the
+   namespace nodes copied above may already hold. The walk runs in document order, so every ancestor's declarations
+   are settled before a descendant asks for them: no remembered scope answer points at a removed one, and the default
+   declaration each element with children leaves in scope is kept for them instead of climbing again. */
+static int drop_redundant_declarations(engine *eng, th_node *copy) {
+    /* element with children -> one plus where in held its children find their default declaration, 0 for outside */
+    th_node_map defaults = {0};
+    const th_node_attr **held = NULL;
+    size_t held_count = 0;
+    size_t held_capacity = 0;
+    const th_node_attr *outside = NULL;
+    for (th_node *node = copy; node != NULL; node = preorder_next(node, copy)) {
+        if (node->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        Py_ssize_t inherited_at = node == copy ? 0 : th_node_map_find(&defaults, node->parent) - 1;
+        const th_node_attr *inherited = inherited_at == 0 ? &OUTSIDE_DEFAULT_NAMESPACE : held[inherited_at - 1];
+        for (Py_ssize_t index = node->attr_count - 1; index >= 0; index--) {
+            const th_node_attr *attr = &node->attrs[index];
+            Py_ssize_t name_len;
+            if (!is_xmlns_name(th_attr_name(eng->out_tree, attr->name_atom, &name_len), name_len)) {
+                continue;
+            }
+            int in_scope = declaration_in_scope(eng, node, attr, inherited, copy, &outside);
+            if (in_scope < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                goto oom;       /* GCOVR_EXCL_LINE */
+            }
+            if (in_scope) {
+                th_node_attr_del_at(eng->out_tree, node, index);
+            }
+        }
+        if (node->first_child == NULL) {
+            continue;
+        }
+        const th_node_attr *declared = xmlns_decl(eng->out_tree, node);
+        if (declared != NULL) {
+            if (held_count == held_capacity) {
+                size_t bytes;
+                /* GCOVR_EXCL_BR_START: allocation failure */
+                if (!th_grow_cap(held_count + 1, held_capacity, 8, sizeof(*held), &held_capacity, &bytes)) {
+                    goto oom; /* GCOVR_EXCL_LINE */
+                }
+                const th_node_attr **grown = PyMem_Realloc(held, bytes);
+                if (grown == NULL) {
+                    goto oom; /* GCOVR_EXCL_LINE */
+                }
+                /* GCOVR_EXCL_BR_STOP */
+                held = grown;
+            }
+            held[held_count++] = declared;
+            inherited_at = (Py_ssize_t)held_count;
+        }
+        if (th_node_map_insert(&defaults, node, inherited_at + 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            goto oom;                                                    /* GCOVR_EXCL_LINE */
+        }
+    }
+    PyMem_Free(defaults.entries);
+    PyMem_Free(held);
+    return 0;
+oom: /* GCOVR_EXCL_START: allocation-failure path */
+    PyMem_Free(defaults.entries);
+    PyMem_Free(held);
+    return fail(eng, "out of memory");
+    /* GCOVR_EXCL_STOP */
 }
 
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
@@ -3432,6 +3578,10 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
         if (no_namespace && undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                                          /* GCOVR_EXCL_LINE */
         }
+    }
+    /* after the copy's own undeclaration, which the declarations below it are weighed against */
+    if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
+        return drop_redundant_declarations(eng, copy);
     }
     return 0;
 }
@@ -7398,11 +7548,6 @@ static int apply_templates(engine *eng, th_node *instruction, th_node *out_paren
 
 static const Py_UCS4 *alias_result_uri(const engine *eng, const char *prefix, Py_ssize_t prefix_len,
                                        Py_ssize_t *out_len);
-
-static int ns_binding_matches(const th_node_attr *attr, const Py_UCS4 *value, Py_ssize_t value_len) {
-    return attr->value_len == value_len &&
-           (value_len == 0 || memcmp(attr->value, value, (size_t)value_len * sizeof(Py_UCS4)) == 0);
-}
 
 /* Whether an output ancestor of `start` already binds namespace `name` (an "xmlns" or
    "xmlns:prefix" spelling) to the identical URI. The nearest binding wins, so a rebinding

@@ -2264,8 +2264,13 @@ PyObject *turbohtml_detect_rank(PyObject *Py_UNUSED(module), PyObject *args) {
                 PyObject *folded = PyObject_CallMethod(name, "casefold", NULL);
                 /* borrowed; NULL when the encoding names no language, which can never be the hinted one */
                 PyObject *named = PyDict_GetItem(languages, folded);
-                int preferred = confidence > 0.0 && named != NULL && PyObject_RichCompareBool(named, language, Py_EQ);
+                int preferred =
+                    confidence > 0.0 && named != NULL ? PyObject_RichCompareBool(named, language, Py_EQ) : 0;
                 Py_DECREF(folded);
+                if (preferred < 0) { /* a language hint whose comparison raises */
+                    status = -1;
+                    break;
+                }
                 if (preferred != (pass == 0)) {
                     continue;
                 }
@@ -2277,17 +2282,17 @@ PyObject *turbohtml_detect_rank(PyObject *Py_UNUSED(module), PyObject *args) {
                 break;        /* GCOVR_EXCL_LINE */
             }
         }
-        if (status < 0) { /* GCOVR_EXCL_BR_LINE: only an allocation failure sets it */
-            break;        /* GCOVR_EXCL_LINE */
+        if (status < 0) {
+            break;
         }
     }
     PyMem_Free(shaped);
     Py_DECREF(fallback);
     Py_XDECREF(permitted);
     Py_XDECREF(blocked);
-    if (status < 0) {   /* GCOVR_EXCL_BR_LINE: every failure above is an allocation failure */
-        Py_DECREF(out); /* GCOVR_EXCL_LINE */
-        return NULL;    /* GCOVR_EXCL_LINE */
+    if (status < 0) {
+        Py_DECREF(out);
+        return NULL;
     }
     if (PyList_GET_SIZE(out) == 0) {
         Py_DECREF(out);
@@ -2647,7 +2652,7 @@ PyType_Spec detect_stream_spec = {
 };
 
 /* Resolve the caller's language constraints (frozensets of ISO 639-3 codes, or None for allowed)
-   into a per-language allow flag. The shim always passes sets, so membership never raises. */
+   into a per-language allow flag. The caller checked both are sets. */
 static int th_lang_build_allow(PyObject *allowed, PyObject *excluded, uint8_t *allow) {
     for (int lang = 0; lang < (int)(sizeof(th_lang_meta_table) / sizeof(th_lang_meta_table[0])); lang++) {
         PyObject *code = PyUnicode_FromString(th_lang_meta_table[lang].code);
@@ -2672,6 +2677,15 @@ PyObject *turbohtml_detect_language(PyObject *module, PyObject *args) {
     PyObject *excluded;
     double threshold;
     if (!PyArg_ParseTuple(args, "UOOd", &text, &allowed, &excluded, &threshold)) {
+        return NULL;
+    }
+    if (allowed != Py_None && !PyAnySet_Check(allowed)) {
+        PyErr_Format(PyExc_TypeError, "allowed must be a frozenset of str or None, not %.100s",
+                     Py_TYPE(allowed)->tp_name);
+        return NULL;
+    }
+    if (!PyAnySet_Check(excluded)) {
+        PyErr_Format(PyExc_TypeError, "excluded must be a frozenset of str, not %.100s", Py_TYPE(excluded)->tp_name);
         return NULL;
     }
     uint8_t allow[sizeof(th_lang_meta_table) / sizeof(th_lang_meta_table[0])];
@@ -3459,8 +3473,14 @@ static PyObject *reconstruct_doctype(module_state *state, PyObject *data) {
     PyObject *name;
     PyObject *public_id;
     PyObject *system_id;
-    if (!PyArg_ParseTuple(data, "OOO", &name, &public_id, &system_id)) { /* GCOVR_EXCL_BR_LINE: we build this tuple */
-        return NULL;                                                     /* GCOVR_EXCL_LINE: unreachable */
+    if (!PyTuple_Check(data) || !PyArg_ParseTuple(data, "UOO", &name, &public_id, &system_id)) {
+        PyErr_SetString(PyExc_TypeError, "a pickled doctype must be a (name, public_id, system_id) tuple");
+        return NULL;
+    }
+    if ((public_id != Py_None && !PyUnicode_Check(public_id)) ||
+        (system_id != Py_None && !PyUnicode_Check(system_id))) {
+        PyErr_SetString(PyExc_TypeError, "a pickled doctype identifier must be a str or None");
+        return NULL;
     }
     int has_public = public_id != Py_None;
     int has_system = system_id != Py_None;
@@ -3595,6 +3615,10 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
     case TH_NODE_TEXT:
     case TH_NODE_COMMENT:
     case TH_NODE_CDATA:
+        if (!PyUnicode_Check(data)) {
+            PyErr_Format(PyExc_TypeError, "pickled node data must be a str, not %.100s", Py_TYPE(data)->tp_name);
+            return NULL;
+        }
         node = data_node_in_fresh_tree(state, kind, data);
         break;
     case TH_NODE_PI:
@@ -3606,11 +3630,14 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
         PyObject *tag;
         PyObject *element_attrs;
         int ns = TH_NS_HTML; /* an HTML element omits the namespace; a foreign one appends it */
-        /* GCOVR_EXCL_START: node_reduce builds this (tag, attrs[, ns]) tuple, so the parse never fails */
+        if (!PyTuple_Check(data)) {
+            PyErr_Format(PyExc_TypeError, "a pickled element must be a (tag, attrs[, ns]) tuple, not %.100s",
+                         Py_TYPE(data)->tp_name);
+            return NULL;
+        }
         if (!PyArg_ParseTuple(data, "UO|i", &tag, &element_attrs, &ns)) {
             return NULL;
         }
-        /* GCOVR_EXCL_STOP */
         if (ns < TH_NS_HTML || ns > TH_NS_MATHML) { /* guard the namespaces[] index against a crafted payload */
             PyErr_SetString(PyExc_ValueError, "namespace out of range");
             return NULL;

@@ -3503,14 +3503,22 @@ static int rw_compile_rules(rw_ctx *ctx, module_state *state, PyObject *handlers
     }
     for (Py_ssize_t index = 0; index < count; index++) {
         PyObject *pair = PySequence_GetItem(handlers, index);
-        if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: the shim always passes a real sequence of pairs */
+        if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: the shim always passes a tuple */
             return -1;      /* GCOVR_EXCL_LINE: defensive */
         }
-        PyObject *selector = PyTuple_GetItem(pair, 0);
-        PyObject *handler = PyTuple_GetItem(pair, 1);
-        if (selector == NULL || handler == NULL) { /* GCOVR_EXCL_BR_LINE: the shim always passes 2-tuples */
-            Py_DECREF(pair);                       /* GCOVR_EXCL_LINE: defensive */
-            return -1;                             /* GCOVR_EXCL_LINE: defensive */
+        /* the shim's tuple() keeps whatever the caller's iterable yields, so each item is checked here */
+        if (!PyTuple_Check(pair) || PyTuple_GET_SIZE(pair) != 2) {
+            PyErr_Format(PyExc_TypeError, "elements must hold (selector, handler) pairs, not %.100s",
+                         Py_TYPE(pair)->tp_name);
+            Py_DECREF(pair);
+            return -1;
+        }
+        PyObject *selector = PyTuple_GET_ITEM(pair, 0);
+        PyObject *handler = PyTuple_GET_ITEM(pair, 1);
+        if (!PyUnicode_Check(selector)) {
+            PyErr_Format(PyExc_TypeError, "an elements selector must be a str, not %.100s", Py_TYPE(selector)->tp_name);
+            Py_DECREF(pair);
+            return -1;
         }
         sel_compiled *compiled = selector_compile(state->selector_error, ctx->tree, selector);
         if (compiled == NULL) {

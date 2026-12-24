@@ -221,26 +221,34 @@ typedef struct {
     Py_ssize_t saved_fence_end;
 } md_table;
 
-/* A link destination or title that converter results wrote and left open (CommonMark 6.3), which a `)` or quote that
-   the writer puts after them could still end. */
+/* The part of an sbuf the writer uses. It fills its buffers through sbuf_reserve and the append helpers, which
+   touch these fields alone, and calls none of the HTML serializers' clone, raw text or text-only helpers that keep the
+   rest, so on every buffer here the rest stays as {0} set it, and saving this part saves the buffer. */
 typedef struct {
-    Py_ssize_t end;   /* where in out the result that left it open ends, -1 when none is open */
-    Py_ssize_t depth; /* the parentheses open since the `(` after `]`, that `(` included */
-    Py_UCS4 quote;    /* the quote that opened a title, 0 outside one */
-    Py_UCS4 previous; /* the last character read, 0 after an escaped one */
-    int angle;        /* in a destination opened with `<` */
-    int held;         /* the result being placed follows text and holds no `)`, so the link stays as it was */
-} md_link;
+    Py_UCS4 *data;
+    Py_ssize_t len;
+    Py_ssize_t cap;
+    int failed;
+} md_buffer;
 
-#define MD_NO_LINK ((md_link){.end = -1})
+static md_buffer md_buffer_of(const sbuf *buffer) {
+    return (md_buffer){.data = buffer->data, .len = buffer->len, .cap = buffer->cap, .failed = buffer->failed};
+}
+
+static void md_buffer_set(sbuf *buffer, md_buffer held) {
+    buffer->data = held.data;
+    buffer->len = held.len;
+    buffer->cap = held.cap;
+    buffer->failed = held.failed;
+}
 
 /* The output state a converted element's children render without, restored before
    the converter runs. */
 typedef struct {
     PyObject *tag;
     PyObject *converter; /* A nested converter can replace its entry before the outer call. */
-    sbuf out;
-    sbuf prefix;
+    md_buffer out;
+    md_buffer prefix;
     Py_ssize_t marker_base;
     Py_ssize_t line_start;
     Py_ssize_t line_checked;
@@ -277,8 +285,6 @@ typedef struct {
     int code_open;
     int code_raw;
     uint8_t paren;
-    md_link open_link;
-    int link_crossed;
     Py_ssize_t result_end;
     Py_ssize_t fence_end;
     Py_ssize_t code_end;
@@ -404,14 +410,12 @@ typedef struct {
     Py_ssize_t code_end;        /* the output length where the last code span the writer fenced with backticks ends */
     Py_ssize_t fence_tail;      /* where a backtick fence opener a result wrote ends, whose info string text joins */
     int raw_lost;               /* a result left a fence or HTML block open, which a later result's line may end */
-    int html_nested;   /* a result wrote a container marker at the head of a line, which its lines may sit in */
-    int g_bold;        /* google_doc: a CSS font-weight bold is in force from an ancestor */
-    int g_italic;      /* google_doc: a CSS font-style italic is in force from an ancestor */
-    int converting;    /* rendering a converted element's children, which its converter extends */
-    int code_open;     /* a converter's result left a backtick run that the rest of the paragraph could close */
-    int code_raw;      /* a result left a backtick run unmatched or a link destination open: code spans go raw */
-    md_link open_link; /* a link destination or title the results so far leave open */
-    int link_crossed;  /* text in this buffer was written after a link a result left open, with that link open */
+    int html_nested; /* a result wrote a container marker at the head of a line, which its lines may sit in */
+    int g_bold;      /* google_doc: a CSS font-weight bold is in force from an ancestor */
+    int g_italic;    /* google_doc: a CSS font-style italic is in force from an ancestor */
+    int converting;  /* rendering a converted element's children, which its converter extends */
+    int code_open;   /* a converter's result left a backtick run that the rest of the paragraph could close */
+    int code_raw;    /* a result left a backtick run unmatched or a link destination open: code spans go raw */
     /* A converter's children render into a buffer of their own, whose start continues the line the element sits on
        when lead_in is set: until the buffer's first newline, nothing there starts a line or a block. */
     int lead_in;
@@ -1151,27 +1155,6 @@ static TH_NOINLINE void md_emit_pending(md_ctx *ctx) {
     }
 }
 
-/* End a link destination or title that converter results left open before a later result that holds a `)`, so that
-   result cannot finish the link with the text written in between in its URL or title. The empty comment renders as
-   nothing as text, and wherever it lands in the link it fails it: a `<` that opens a destination closes none with a
-   second `<`, a bare one holds an unclosed `(` at the tab that ends it, either quote of a title closes it with a
-   character other than `)` after it, and a `(` title takes no `(`. Where only spaces and container markers precede it
-   on its line, `<!--` could open an HTML block, so an end tag that closes nothing goes first: a tag with more after it
-   on the line opens no block, and as a destination it closes on its own `>`, which the comment then fails. */
-static void md_end_link(md_ctx *ctx) {
-    const Py_UCS4 *data = ctx->out.data;
-    Py_ssize_t at = ctx->out.len;
-    while (at > 0 && data[at - 1] - 1 < 0x7F && strchr(" \t>-+*.)0123456789", (int)data[at - 1]) != NULL) {
-        TH_WORK_STEP();
-        at--;
-    }
-    if (at == 0 ? !ctx->lead_in : data[at - 1] == '\n') {
-        md_puts8(&ctx->out, "</x->");
-    }
-    md_puts8(&ctx->out, "<!--<\"'(\t-->");
-    ctx->open_link = MD_NO_LINK;
-}
-
 /* Called just before any visible character: settle the owed space first (so it
    stays outside an emphasis run), then open any markers that were waiting for
    real content. */
@@ -1297,9 +1280,6 @@ static const char *md_translit(Py_UCS4 ch) {
 static void md_close_open_syntax(md_ctx *ctx) {
     ctx->code_open = 0;
     ctx->code_raw = 0;
-    /* a converted element's children may start a line of their own that is still the parent's paragraph */
-    ctx->link_crossed |= ctx->open_link.end >= 0;
-    ctx->open_link = MD_NO_LINK;
     ctx->escape_mask &= (uint8_t)~MD_CH_PAREN;
     ctx->run_stop &= (uint8_t)~MD_CH_PAREN;
 }
@@ -2199,7 +2179,7 @@ static const char *md_pop_marker(md_ctx *ctx, Py_ssize_t marker) {
     return popped->emitted && !md_folded(popped) ? popped->close : NULL;
 }
 
-static int md_enter_converter(md_ctx *ctx, th_node *node);
+static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node);
 
 static inline int md_apply_converter(md_ctx *ctx, th_node *node) {
     return ctx->opt->converters != NULL && node->type == TH_NODE_ELEMENT && md_enter_converter(ctx, node);
@@ -4015,7 +3995,7 @@ static Py_UCS4 md_previous_list_marker(md_ctx *ctx);
    built-in rendering replaced, or the walk aborted by an error that leaves
    ctx->failed and a Python exception set), 0 when no converter applies and the
    caller should render the element normally. */
-static int md_enter_converter(md_ctx *ctx, th_node *node) {
+static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     PyObject *tag = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, node->text, node->text_len);
     if (tag == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         ctx->failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -4048,8 +4028,8 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     *saved = (md_converting){
         .tag = tag,
         .converter = Py_NewRef(converter),
-        .out = ctx->out,
-        .prefix = ctx->prefix,
+        .out = md_buffer_of(&ctx->out),
+        .prefix = md_buffer_of(&ctx->prefix),
         .marker_base = ctx->marker_base,
         .line_start = ctx->line_start,
         .line_checked = ctx->line_checked,
@@ -4087,8 +4067,6 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .code_open = ctx->code_open,
         .code_raw = ctx->code_raw,
         .paren = ctx->escape_mask & MD_CH_PAREN,
-        .open_link = ctx->open_link,
-        .link_crossed = ctx->link_crossed,
         .fence_end = ctx->fence_end,
         .code_end = ctx->code_end,
         .fence_tail = ctx->fence_tail,
@@ -4101,8 +4079,8 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     int lead_bracket = md_after_bracket(ctx);
     ctx->list_end_marker = md_previous_list_marker(ctx);
     ctx->code_span_base = ctx->code_span_count;
-    ctx->out = (sbuf){0};
-    ctx->prefix = (sbuf){0};
+    md_buffer_set(&ctx->out, (md_buffer){0});
+    md_buffer_set(&ctx->prefix, (md_buffer){0});
     ctx->marker_base = ctx->marker_count;
     ctx->pending = NULL;
     ctx->started = 0;
@@ -4131,12 +4109,6 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->lead_bracket = lead_bracket;
     ctx->lead_scan = 0;
     ctx->result_end = -1;
-    /* the children's buffer starts where the element sits: a link left open right before it is open at its start, and
-       one left open further back is open there with text between */
-    if (ctx->open_link.end >= 0) {
-        ctx->open_link.end = ctx->open_link.end == saved->out.len ? 0 : PY_SSIZE_T_MAX;
-    }
-    ctx->link_crossed = 0;
     ctx->fence_end = -1;
     ctx->code_end = -1;
     ctx->fence_tail = -1;
@@ -4184,23 +4156,6 @@ static int md_edge_space(md_ctx *ctx, th_node *root, int from_start) {
     return 0;
 }
 
-/* Whether text holds a `)` that no backslash escapes, which can end a link destination or title. */
-static int md_closes_paren(PyObject *text) {
-    Py_ssize_t len = PyUnicode_GET_LENGTH(text);
-    for (Py_ssize_t at = PyUnicode_FindChar(text, ')', 0, len, 1); at >= 0;
-         at = PyUnicode_FindChar(text, ')', at + 1, len, 1)) {
-        Py_ssize_t slashes = 0;
-        while (at - 1 - slashes >= 0 && PyUnicode_READ_CHAR(text, at - 1 - slashes) == '\\') {
-            TH_WORK_STEP();
-            slashes++;
-        }
-        if (slashes % 2 == 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 /* Move the cursor to where a converter's non-empty result goes: a registered block tag opens its own block line,
    anything else flows inline. */
 static void md_place_converted(md_ctx *ctx, th_node *node, PyObject *text) {
@@ -4213,17 +4168,7 @@ static void md_place_converted(md_ctx *ctx, th_node *node, PyObject *text) {
     if (ctx->line_has_content && md_edge_space(ctx, node, 1)) {
         ctx->space_pending = 1;
     }
-    /* right after the result that left a link open, as the converter wrote the two, or a block line ends it */
-    int chained = ctx->open_link.end == ctx->out.len;
     md_before_visible(ctx);
-    if (ctx->open_link.end >= 0 && !chained) {
-        ctx->link_crossed = 1;
-        if (md_closes_paren(text)) {
-            md_end_link(ctx);
-        } else {
-            ctx->open_link.held = 1;
-        }
-    }
     /* a backtick the result starts with would make the closing fence of the writer's code span before it a longer
        run, which closes nothing, so the code reads as Markdown; an empty comment, which renders as nothing, keeps them
        apart */
@@ -5809,48 +5754,6 @@ static void md_note_open_syntax(md_ctx *ctx, PyObject *result, unsigned seen, in
     ctx->amp_open = 1;
 }
 
-/* Follow the link destination and title that converter results open after a `](` (CommonMark 6.3) through result, from
-   where the results before it left them when nothing was written in between, and keep where one is still open at its
-   end. Read as the parentheses after that `(` balancing to none, with a title's quotes and a `<` destination's angle
-   brackets holding theirs, so it may answer open for a link a reader ends or fails, never the reverse. */
-static void md_note_link(md_ctx *ctx, PyObject *result, int after_bracket) {
-    md_link link = ctx->open_link;
-    if (link.held) {
-        ctx->open_link.held = 0;
-        return;
-    }
-    if (link.end < 0) {
-        link = (md_link){.previous = after_bracket ? ']' : 0};
-    }
-    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
-    for (Py_ssize_t at = 0; at < len; at++) {
-        TH_WORK_STEP();
-        Py_UCS4 ch = PyUnicode_READ_CHAR(result, at);
-        int space = link.previous == ' ' || link.previous == '\t' || link.previous == '\n';
-        if (ch == '\\') {
-            at++; /* an escaped character opens and closes nothing */
-            ch = 0;
-        } else if (link.depth == 0) {
-            link.depth = ch == '(' && link.previous == ']';
-        } else if (link.quote != 0) {
-            link.quote = ch == link.quote ? 0 : link.quote;
-        } else if (link.angle) {
-            link.angle = ch != '>';
-        } else if ((ch == '"' || ch == '\'') && space) {
-            link.quote = ch;
-        } else if (ch == '<' && (link.previous == '(' || space)) {
-            link.angle = 1;
-        } else if (ch == '(') {
-            link.depth++;
-        } else if (ch == ')') {
-            link.depth--;
-        }
-        link.previous = ch;
-    }
-    link.end = ctx->out.len;
-    ctx->open_link = link.depth > 0 ? link : MD_NO_LINK;
-}
-
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -5860,8 +5763,6 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
     int raw_ended = ctx->interrupt_blank;
-    /* the children wrote text after an open link, theirs or the parent's, which the result may carry */
-    int crossed = ctx->link_crossed || (ctx->open_link.end >= 0 && ctx->open_link.end < end);
     /* link text, a heading and a cell hold no block of their own, so a block boundary there would split them */
     int block_context = !saved->inline_only && !ctx->in_heading && !ctx->in_cell;
     int block_start =
@@ -5874,8 +5775,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     }
     PyMem_Free(data);
     PyMem_Free(ctx->prefix.data);
-    ctx->out = saved->out;
-    ctx->prefix = saved->prefix;
+    md_buffer_set(&ctx->out, saved->out);
+    md_buffer_set(&ctx->prefix, saved->prefix);
     ctx->marker_base = saved->marker_base;
     md_settle_pending(ctx);
     ctx->started = saved->started;
@@ -5915,8 +5816,6 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     /* a block the children started may have reset these, but the result lands back on the element's line */
     ctx->code_open = saved->code_open;
     ctx->code_raw = saved->code_raw;
-    ctx->open_link = saved->open_link;
-    ctx->link_crossed = saved->link_crossed;
     ctx->escape_mask = (uint8_t)((ctx->escape_mask & ~MD_CH_PAREN) | saved->paren);
     ctx->run_stop = (uint8_t)((ctx->run_stop & ~MD_CH_PAREN) | saved->paren);
     ctx->fence_end = saved->fence_end;
@@ -5944,23 +5843,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     int blank = PyUnicode_GET_LENGTH(content) == 0;
     uint64_t version = *ctx->opt->mutation_version;
     PyObject *result = PyObject_CallFunctionObjArgs(converter, element, content, NULL);
-    /* a result that holds that text puts it after the link */
-    Py_ssize_t carried = -1;
-    if (result != NULL && PyUnicode_Check(result) && crossed) {
-        carried = PyUnicode_Find(result, content, 0, PyUnicode_GET_LENGTH(result), 1);
-    }
     Py_DECREF(converter);
     Py_DECREF(element);
     Py_DECREF(content);
-    if (carried == -2) {   /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
-        Py_DECREF(tag);    /* GCOVR_EXCL_LINE: allocation-failure path */
-        Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
-        ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
-        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    if (carried >= 0 && ctx->open_link.end >= 0) {
-        ctx->open_link.end = PY_SSIZE_T_MAX; /* open, and not adjacent to the result */
-    }
     if (result != NULL && version != *ctx->opt->mutation_version) {
         Py_DECREF(result);
         result = NULL;
@@ -6089,13 +5974,6 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->interrupt_blank = 1;
         } else if (ctx->escape_prose) {
             md_note_open_syntax(ctx, result, seen, after_bracket);
-            /* only a `(` opens a destination, after a `]` in the result or right before it */
-            if (ctx->open_link.end >= 0 || (seen & MD_RESULT_PAREN)) {
-                md_note_link(ctx, result, after_bracket);
-            }
-            if (carried >= 0 && ctx->open_link.end >= 0) {
-                ctx->open_link.end = PY_SSIZE_T_MAX; /* the children's text sits in the link this result leaves open */
-            }
             ctx->code_raw |= unmatched || ((seen & MD_RESULT_LINK) == MD_RESULT_LINK && md_destination_open(result));
         }
         if (list_marker != 0) {
@@ -6851,7 +6729,6 @@ static void md_enter_cell(md_ctx *ctx, md_table *table) {
     table->saved_lead_scan = ctx->lead_scan;
     table->saved_result_end = ctx->result_end;
     ctx->result_end = -1;
-    ctx->open_link = MD_NO_LINK; /* a cell's text is its own, which no link outside it reaches into */
     ctx->lead_in = 0; /* the cell's buffer is its own line, which line_has_content already marks as continued */
     table->saved_fence_end = ctx->fence_end;
     ctx->table_end = -1;
@@ -8098,7 +7975,6 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.table_end = -1;
     ctx.html_head = -1;
     ctx.result_end = -1;
-    ctx.open_link = MD_NO_LINK;
     ctx.fence_end = -1;
     ctx.tag_line = -1;
     ctx.code_end = -1;

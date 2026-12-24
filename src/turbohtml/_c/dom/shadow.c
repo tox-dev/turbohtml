@@ -1169,13 +1169,20 @@ static PyObject *document_fragment_new(PyTypeObject *type, PyObject *args, PyObj
     if (!PyArg_ParseTupleAndKeywords(args, kwds, ":DocumentFragment", keywords)) {
         return NULL;
     }
+    /* the type is subclassable only so ShadowRoot can derive from it: the wrapper this returns is always a plain
+       DocumentFragment, and a Python subclass has no module state to build it from */
+    module_state *state = PyType_GetModuleState(type);
+    if (state == NULL) {
+        PyErr_Format(PyExc_TypeError, "cannot create '%.100s' instances", type->tp_name);
+        return NULL;
+    }
     th_tree *tree = th_tree_new();
     th_node *fragment = tree == NULL ? NULL : th_tree_make_fragment(tree); /* GCOVR_EXCL_BR_LINE: OOM only */
     if (fragment == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         th_tree_free(tree);      /* GCOVR_EXCL_LINE: allocation-failure path */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    return wrap_fresh_tree_node(PyType_GetModuleState(type), tree, fragment);
+    return wrap_fresh_tree_node(state, tree, fragment);
 }
 
 PyDoc_STRVAR(document_fragment_doc,
