@@ -5668,9 +5668,65 @@ def test_transform_attribute_with_namespace_reuses_existing_prefix() -> None:
     assert _collapse(_run("<r/>", body, method="xml")) == '<out xmlns:z="urn:z" z:thing="v"/>'
 
 
-def test_transform_attribute_empty_namespace_is_ignored() -> None:
-    body = '<xsl:template match="/"><out><xsl:attribute name="a" namespace="">v</xsl:attribute></out></xsl:template>'
-    assert _collapse(_run("<r/>", body, method="xml")) == '<out a="v"/>'
+@pytest.mark.parametrize("name", ["a", "p:a"])
+def test_transform_attribute_empty_namespace_keeps_local_name(name: str) -> None:
+    body = (
+        f'<xsl:template match="/"><out xmlns:p="urn:p"><xsl:attribute name="{name}" namespace="">v</xsl:attribute>'
+        "</out></xsl:template>"
+    )
+    assert _collapse(_run("<r/>", body, method="xml")) == '<out xmlns:p="urn:p" a="v"/>'
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        pytest.param(
+            '<out><xsl:attribute name="p:j" xmlns:p="urn:a">v</xsl:attribute></out>',
+            '<out xmlns:p="urn:a" p:j="v"/>',
+            id="declared-on-instruction",
+        ),
+        pytest.param(
+            '<out xmlns:p="urn:a"><xsl:attribute name="p:j">v</xsl:attribute></out>',
+            '<out xmlns:p="urn:a" p:j="v"/>',
+            id="bound-on-element",
+        ),
+        pytest.param(
+            '<p:out xmlns:p="urn:b"><xsl:attribute name="p:j" xmlns:p="urn:a">v</xsl:attribute></p:out>',
+            '<p:out xmlns:p="urn:b" xmlns:ns_1="urn:a" ns_1:j="v"/>',
+            id="element-rebinds-prefix",
+        ),
+        pytest.param(
+            "<out xmlns:p=\"urn:a\"><xsl:attribute name=\"{concat('p', ':j')}\">v</xsl:attribute></out>",
+            '<out xmlns:p="urn:a" p:j="v"/>',
+            id="computed-name",
+        ),
+        pytest.param(
+            '<out xmlns:p="urn:a" xmlns:q="urn:a"><xsl:attribute name="p:j">1</xsl:attribute>'
+            '<xsl:attribute name="q:j">2</xsl:attribute></out>',
+            '<out xmlns:p="urn:a" xmlns:q="urn:a" p:j="2"/>',
+            id="same-expanded-name-replaces",
+        ),
+        pytest.param(
+            '<out xmlns:p="urn:a" xsl:exclude-result-prefixes="p"><xsl:attribute name="p:j">v</xsl:attribute></out>',
+            '<out xmlns:p="urn:a" p:j="v"/>',
+            id="excluded-prefix",
+        ),
+        pytest.param(
+            '<out><xsl:attribute name="xml:lang">en</xsl:attribute></out>',
+            '<out xml:lang="en"/>',
+            id="xml-prefix",
+        ),
+    ],
+)
+def test_transform_attribute_prefix_uses_stylesheet_binding(template: str, expected: str) -> None:
+    body = f'<xsl:template match="/">{template}</xsl:template>'
+    assert _collapse(_run("<r/>", body, method="xml")) == expected
+
+
+@pytest.mark.parametrize("name", ["z:j", "{concat('z', ':j')}"])
+def test_transform_attribute_name_with_undeclared_prefix_is_dropped(name: str) -> None:
+    body = f'<xsl:template match="/"><out><xsl:attribute name="{name}">v</xsl:attribute></out></xsl:template>'
+    assert _collapse(_run("<r/>", body, method="xml")) == "<out/>"
 
 
 def test_transform_number_multiple_levels() -> None:
