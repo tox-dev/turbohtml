@@ -95,6 +95,10 @@ typedef struct {
 typedef struct {
     sel_simple *simples;
     int count;
+    /* a compound a sibling walk keys its records by, left of a ~ or leading a :has() argument with one: its number
+       among such compounds of the selector, nested lists included, where the sibling records keep its walks
+       (sel_memo.records); 0 for every other compound */
+    uint32_t number;
     char combinator; /* ' ', '>', '+', '~': the combinator joining the compound on the left */
 } sel_compound;
 
@@ -218,11 +222,10 @@ typedef struct {
     size_t dropped;
     /* A query in document order reaches the node the last walk for a key started from before any entry of the
        table, so the sibling walks stop there: the records of each key the selector walks for, which keep a long run
-       linear without an entry per sibling and key. An open-addressing table of record_mask + 1 slots, NULL until the
-       first walk records. */
+       linear without an entry per sibling and key. Indexed by the key's sel_compound.number, so a walk finds them
+       without a hash; record_capacity slots, NULL until the first walk records. */
     sel_sibling_records *records;
-    size_t record_mask;
-    size_t record_count;
+    size_t record_capacity;
 } sel_memo;
 
 /* SEL_MEMO_RESTARTED: a renewing store started over a table that other stores had filled, so it grows again while
@@ -312,6 +315,7 @@ typedef struct {
     Py_ssize_t compounds;   /* every compound parsed, nested lists included */
     int scoped;             /* a :scope was parsed, nested lists included */
     int max_depth;
+    uint32_t sibling_keys; /* the compounds numbered for sibling records (sel_compound.number) so far */
 } sel_parser;
 
 /* The deepest functional-pseudo nesting (:is()/:where()/:has()/:not(), and the 'of S'
