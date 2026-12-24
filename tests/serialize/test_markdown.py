@@ -7643,6 +7643,18 @@ def test_converter_result_definition_in_stripped_row(row: str, expected: str) ->
     assert parse(html).to_markdown(Markdown(converters=converters, tables=Markdown.Tables(mode="strip"))) == expected
 
 
+@pytest.mark.parametrize(
+    ("tag", "html"),
+    [
+        pytest.param("html", "<p>a</p>", id="root"),
+        pytest.param("v", "<svg><g><v>a</v></g></svg>", id="foreign"),
+    ],
+)
+def test_converter_result_definition_ends_document(tag: str, html: str) -> None:
+    # nothing follows the result, so the definition stays the converter's
+    assert parse(html).to_markdown(Markdown(converters={tag: _returns("[r]: /x")})) == "[r]: /x"
+
+
 _ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
 _ITEM_GAPS: Final[tuple[str, ...]] = (" ", "  ", "    ", "     ", "      ", "\t", " \t", "\n  ", "\n    ", "\n\n  ")
 _ITEM_INDENTS: Final[tuple[str, ...]] = ("  ", "   ", "    ", "      ", "        ", "\t", "  \t")
