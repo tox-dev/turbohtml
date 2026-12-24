@@ -203,6 +203,13 @@ PyObject *turbohtml_register_xpath_depth_error(PyObject *module, PyObject *type)
     Py_RETURN_NONE;
 }
 
+/* Whether a memo of the query failed. The query then raises, or select_many() runs the root again with a memo of its
+   own, so the candidates left would only repeat, without a memo, the walks that filled it: past the limit a sibling
+   walk goes the whole run, so finishing a long run costs its length squared. */
+static int memo_stopped(const sel_sibling_memo *own, const sel_sibling_memo *siblings) {
+    return own->table.failed != 0 || (siblings != NULL && siblings->table.failed != 0);
+}
+
 /* siblings, when not NULL, is the caller's sibling memo, which outlives this root; NULL keeps one for the root.
    scope_roots, when not NULL, is sel_ctx.scope_roots. */
 static int append_selected(PyObject *out, module_state *state, PyObject *handle, th_node *origin,
@@ -234,7 +241,7 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
                 error = 1;                                                 /* GCOVR_EXCL_LINE */
                 break;                                                     /* GCOVR_EXCL_LINE */
             }
-            if (limit > 0 && PyList_GET_SIZE(out) == limit) {
+            if ((limit > 0 && PyList_GET_SIZE(out) == limit) || memo_stopped(&memo, siblings)) {
                 break;
             }
         }
@@ -252,7 +259,7 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
                 error = 1;                                                 /* GCOVR_EXCL_LINE */
                 break;                                                     /* GCOVR_EXCL_LINE */
             }
-            if (limit > 0 && PyList_GET_SIZE(out) == limit) {
+            if ((limit > 0 && PyList_GET_SIZE(out) == limit) || memo_stopped(&memo, siblings)) {
                 break;
             }
         }
@@ -1183,6 +1190,9 @@ retry:;
                     found = node;
                     break;
                 }
+                if (memo_stopped(&memo, NULL)) {
+                    break;
+                }
             }
         } else {
             Py_ssize_t walked = 0;
@@ -1194,6 +1204,9 @@ retry:;
                 }
                 if (single != NULL ? sel_match_simple(node, single, &ctx) : selector_matches_c(node, compiled, &ctx)) {
                     found = node;
+                    break;
+                }
+                if (memo_stopped(&memo, NULL)) {
                     break;
                 }
             }
