@@ -2609,63 +2609,60 @@ int th_node_merge_next_text(th_tree *tree, th_node *first) {
     return 0;
 }
 
-/* The DOM order of edits for a run of Text nodes: the first node takes the merged data (one characterData record), then
-   the rest of the run leaves in tree order, empty nodes included (one childList record each). A run whose followers
-   are all empty leaves the data as it is and records only the removals, as browsers do. */
-static int normalize_children(th_tree *tree, th_node *root, int tracked) {
-    for (th_node *child = root->first_child; child != NULL;) {
-        th_node *next = child->next_sibling;
-        if (child->type == TH_NODE_TEXT) {
-            if (child->text_len == 0) {
-                normalize_unlink(tree, child, tracked);
-                child = next;
+/* Normalize the run of Text siblings that starts at child and point *after at the node behind it. The DOM order of
+   edits: an empty node leaves on its own; otherwise the node takes the merged data (one characterData record), then the
+   rest of the run leaves in tree order, empty nodes included (one childList record each). A run whose followers are
+   all empty leaves the data as it is and records only the removals, as browsers do. */
+static int normalize_run(th_tree *tree, th_node *child, int tracked, th_node **after) {
+    th_node *next = child->next_sibling;
+    *after = next;
+    if (child->text_len == 0) {
+        normalize_unlink(tree, child, tracked);
+        return 0;
+    }
+    if (tree->live_ranges != NULL) {
+        normalize_live_run(tree, child);
+    }
+    th_node *end = next;
+    Py_ssize_t merged_len = child->text_len;
+    while (end != NULL && end->type == TH_NODE_TEXT) {
+        merged_len += end->text_len;
+        end = end->next_sibling;
+    }
+    *after = end;
+    if (merged_len > child->text_len) {
+        const Py_UCS4 *old = need_text(tree, child);
+        if (old == NULL) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
+            return -1;     /* GCOVR_EXCL_LINE: allocation failure */
+        }
+        if (tree->observers != NULL) {
+            th_mo_char_data_changed(tree, child, old, child->text_len);
+        }
+        /* the merged text goes behind the first node's own when its buffer has room, so normalizing after each append
+           copies only the appended text */
+        Py_UCS4 *merged = text_room(tree, child, merged_len, child->text_len);
+        if (merged == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        Py_ssize_t offset = child->text_len;
+        for (th_node *part = next; part != end; part = part->next_sibling) {
+            if (part->text_len == 0) {
                 continue;
             }
-            if (tree->live_ranges != NULL) {
-                normalize_live_run(tree, child);
+            const Py_UCS4 *text = need_text(tree, part);
+            if (text == NULL) { /* GCOVR_EXCL_BR_LINE: text realization fails only on allocation failure */
+                return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
             }
-            th_node *end = next;
-            Py_ssize_t merged_len = child->text_len;
-            while (end != NULL && end->type == TH_NODE_TEXT) {
-                merged_len += end->text_len;
-                end = end->next_sibling;
-            }
-            if (merged_len > child->text_len) {
-                const Py_UCS4 *old = need_text(tree, child);
-                if (old == NULL) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
-                    return -1;     /* GCOVR_EXCL_LINE: allocation failure */
-                }
-                if (tree->observers != NULL) {
-                    th_mo_char_data_changed(tree, child, old, child->text_len);
-                }
-                /* the merged text goes behind the first node's own when its buffer has room, so normalizing after
-                   each append copies only the appended text */
-                Py_UCS4 *merged = text_room(tree, child, merged_len, child->text_len);
-                if (merged == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-                    return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
-                }
-                Py_ssize_t offset = child->text_len;
-                for (th_node *part = next; part != end; part = part->next_sibling) {
-                    if (part->text_len == 0) {
-                        continue;
-                    }
-                    const Py_UCS4 *text = need_text(tree, part);
-                    if (text == NULL) { /* GCOVR_EXCL_BR_LINE: text realization fails only on allocation failure */
-                        return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
-                    }
-                    memcpy(merged + offset, text, (size_t)part->text_len * sizeof(Py_UCS4));
-                    offset += part->text_len;
-                }
-                child->text_len = merged_len;
-                child->script_text_closes = 0;
-            }
-            while (next != end) {
-                th_node *after = next->next_sibling;
-                normalize_unlink(tree, next, tracked);
-                next = after;
-            }
+            memcpy(merged + offset, text, (size_t)part->text_len * sizeof(Py_UCS4));
+            offset += part->text_len;
         }
-        child = next;
+        child->text_len = merged_len;
+        child->script_text_closes = 0;
+    }
+    while (next != end) {
+        th_node *following = next->next_sibling;
+        normalize_unlink(tree, next, tracked);
+        next = following;
     }
     return 0;
 }
@@ -2682,25 +2679,29 @@ int th_node_normalize(th_tree *tree, th_node *root) {
     return normalize_subtree(tree, root, 0);
 }
 
+/* The DOM visits the Text descendants in tree order, so the walk is one pre-order pass that normalizes each run where
+   it meets it: a run inside an element is recorded before the runs behind that element. Only the runs among the
+   children of root and of elements merge; a template's content keeps its own. */
 static int normalize_subtree(th_tree *tree, th_node *root, int tracked) {
-    th_node *node = root;
+    th_node *parent = root;
+    th_node *node = root->first_child;
     for (;;) {
-        if (node == root || node->type == TH_NODE_ELEMENT) {
-            if (normalize_children(tree, node, tracked) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1;                                     /* GCOVR_EXCL_LINE: allocation failure */
+        if (node == NULL) {
+            if (parent == root) {
+                return 0;
             }
-        }
-        if (node->first_child != NULL) {
+            node = parent->next_sibling;
+            parent = parent->parent;
+        } else if (node->type == TH_NODE_TEXT && (parent == root || parent->type == TH_NODE_ELEMENT)) {
+            if (normalize_run(tree, node, tracked, &node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                       /* GCOVR_EXCL_LINE: allocation failure */
+            }
+        } else if (node->first_child != NULL) {
+            parent = node;
             node = node->first_child;
-            continue;
+        } else {
+            node = node->next_sibling;
         }
-        while (node != root && node->next_sibling == NULL) {
-            node = node->parent;
-        }
-        if (node == root) {
-            return 0;
-        }
-        node = node->next_sibling;
     }
 }
 
