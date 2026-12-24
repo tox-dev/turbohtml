@@ -279,6 +279,7 @@ typedef struct {
     Py_ssize_t code_span_count;
     Py_ssize_t html_head;
     Py_ssize_t html_mark;
+    Py_ssize_t html_tail;
     Py_ssize_t lead_scan;
     int lead_in;
     int lead_bracket;
@@ -403,6 +404,7 @@ typedef struct {
     Py_ssize_t list_over;       /* output length where a reader is out of that list; behind list_end until then */
     Py_ssize_t html_head;       /* where a converter left the head of the last line unsettled, or -1 */
     Py_ssize_t html_mark;       /* the output length then, past which a newline ends that line */
+    Py_ssize_t html_tail;       /* where the whitespace that line then ended with started, or -1 when unknown */
     Py_ssize_t tag_line;        /* md_line_tag: the head of the line it read, or -1 when it must read one afresh */
     Py_ssize_t tag_scan;        /* where its scan of that line stopped */
     int tag_kind;               /* what the line opens as far as that scan read */
@@ -1968,7 +1970,8 @@ static int md_splice_ascii(md_ctx *ctx, Py_ssize_t at, Py_ssize_t len, const cha
         data[index] = (Py_UCS4)(unsigned char)text[index];
     }
     ctx->out.len += shift;
-    ctx->tag_line = -1; /* the text md_line_tag read changed */
+    ctx->tag_line = -1;  /* the text md_line_tag read changed */
+    ctx->html_tail = -1; /* and so may the whitespace md_html_block_open found ending the line */
     /* a break recorded past the run moves with it; one before it no longer ends the output */
     if (ctx->break_end >= 0 && ctx->break_start > at) {
         ctx->break_start += shift;
@@ -4060,6 +4063,7 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
         .code_span_count = ctx->code_span_count,
         .html_head = ctx->html_head,
         .html_mark = ctx->html_mark,
+        .html_tail = ctx->html_tail,
         .lead_scan = ctx->lead_scan,
         .lead_in = ctx->lead_in,
         .lead_bracket = ctx->lead_bracket,
@@ -4755,6 +4759,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
     }
     if (resume >= 0 && md_head_settled(ctx, resume, from)) {
         ctx->html_mark = ctx->out.len;
+        ctx->html_tail = -1;
         close[0] = '\0';
         return 0;
     }
@@ -4792,6 +4797,10 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
     Py_ssize_t tag_count = 0;
     Py_ssize_t tag_cap = 0;
     Py_ssize_t grow = 0;
+    /* a line that results of whitespace alone keep extending would be trimmed whole again for each one, so the
+       resumed line is trimmed only back to where the last reading stopped, and from there to where its trim ended */
+    Py_ssize_t tail_mark = resume >= 0 && ctx->html_tail >= 0 ? ctx->html_mark : -1;
+    Py_ssize_t tail = -1;
     while (start <= ctx->out.len) {
         unsettled = -1;
         Py_ssize_t stop = start > from ? start : from; /* the line holds no newline before from */
@@ -4799,9 +4808,13 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
             stop++;
         }
         Py_ssize_t end = stop;
-        while (end > start && is_space(data[end - 1])) {
+        while (end > (tail_mark >= 0 ? tail_mark : start) && is_space(data[end - 1])) {
+            TH_WORK_STEP();
             end--;
         }
+        end = end == tail_mark ? ctx->html_tail : end;
+        tail_mark = -1;
+        tail = end;
         /* a blank line holds the prefix with its trailing spaces trimmed; the last line takes the text written next.
            An empty prefix may never have been allocated, and memcmp takes no NULL even for zero bytes. */
         Py_ssize_t shared = end - start < ctx->prefix.len ? end - start : ctx->prefix.len;
@@ -5006,6 +5019,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
     in_block |= touched;
     ctx->html_head = in_block ? -1 : unsettled;
     ctx->html_mark = ctx->out.len;
+    ctx->html_tail = tag_count > 0 ? -1 : tail; /* a closing text put on the line moved what follows it */
     return in_block;
 }
 
@@ -5809,6 +5823,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->code_span_count = saved->code_span_count;
     ctx->html_head = saved->html_head;
     ctx->html_mark = saved->html_mark;
+    ctx->html_tail = saved->html_tail;
     ctx->lead_scan = saved->lead_scan;
     ctx->lead_in = saved->lead_in;
     ctx->lead_bracket = saved->lead_bracket;
@@ -5946,6 +5961,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             }
             ctx->html_head += before - skipped;
             ctx->html_mark += open_count - skipped;
+            ctx->html_tail = -1;
         }
         /* a backslash that ends the result escapes whatever the writer puts next, the backslash of an escape or a
            hard break included; a second one makes both a literal backslash, which is what the lone one shows */
