@@ -61,3 +61,31 @@ def _count(work_steps: WorkSteps, document: Document, markdown: Markdown) -> int
     before = work_steps.read()
     document.to_markdown(markdown)
     return work_steps.read() - before
+
+
+@pytest.mark.parametrize("depth", [1, 2, 4, 8])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param("{}", id="pass-through"),
+        pytest.param("\n\n{}", id="blank-line"),
+        pytest.param("[a]({}", id="opens-link"),
+        pytest.param("{})", id="closes-link"),
+        pytest.param("```\n{}", id="fence"),
+        pytest.param("> {}", id="quote"),
+        pytest.param("    {}", id="indent"),
+        pytest.param("<div>{}", id="html"),
+    ],
+)
+@pytest.mark.parametrize(
+    "host",
+    [pytest.param("<p>{}</p>", id="siblings"), pytest.param("<p><s>{}</s></p>", id="one-wrapper")],
+)
+@pytest.mark.usefixtures("collector_held")
+def test_nested_converter_results_steps_grow_linearly(work_steps: WorkSteps, depth: int, wrap: str, host: str) -> None:
+    # every level finds its children's text in its result once, so the document text a result holds is traced in steps
+    # that grow with the depth, not with the results before it
+    unit = f"{'<s>' * depth}<u></u>x){'</s>' * depth}"
+    markdown = Markdown(converters={"s": lambda _element, text: wrap.format(text), "u": lambda _element, _text: "[a]("})
+    small, large = (_count(work_steps, parse(host.format(unit * count)), markdown) for count in (100, 200))
+    assert large <= 2.3 * small

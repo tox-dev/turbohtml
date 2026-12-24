@@ -219,7 +219,86 @@ typedef struct {
     int saved_lead_in;
     Py_ssize_t saved_result_end;
     Py_ssize_t saved_fence_end;
+    Py_ssize_t saved_origin_base;
 } md_table;
+
+/* The places a reader may stand in a link that converter results opened with a `](` (CommonMark 6.3): right after the
+   `(`, in a bare destination or one in `<>`, past the destination with or without whitespace after it, in a title of
+   either quote or of parentheses, and past the title. */
+enum {
+    MD_LINK_START = 1 << 0,
+    MD_LINK_BARE = 1 << 1,
+    MD_LINK_ANGLE = 1 << 2,
+    MD_LINK_TIGHT = 1 << 3,
+    MD_LINK_SPACED = 1 << 4,
+    MD_LINK_DOUBLE = 1 << 5,
+    MD_LINK_SINGLE = 1 << 6,
+    MD_LINK_PAREN = 1 << 7,
+    MD_LINK_TITLED = 1 << 8,
+};
+#define MD_LINK_TITLES (MD_LINK_DOUBLE | MD_LINK_SINGLE | MD_LINK_PAREN | MD_LINK_TITLED)
+
+#define MD_LINK_HEAD 16
+#define MD_STACK_TEXT 256 /* the characters of a result or its content read in place rather than in a new buffer */
+
+/* Links that converter results opened and left open, which a `)` that a later result returns could still end, held
+   as every place a reader may stand in one of them. */
+typedef struct {
+    unsigned places;   /* MD_LINK_* */
+    Py_ssize_t least;  /* the fewest parentheses a bare destination may have open */
+    Py_ssize_t most;   /* the most it may have open */
+    Py_ssize_t origin; /* the converter call whose result opened every link held, -1 when they differ */
+    Py_ssize_t opener; /* the `(` of the first link held in the text read last, -1 when one opened before that */
+    uint32_t ticks;    /* the backtick runs open before they opened: a run of one closes a code span around them */
+} md_hold;
+
+/* The links a reader holds: those no text of the writer's was read into, those it was read into that opened before
+   the text read last, and those it was read into that opened in it. A `)` that ends a link of the last two would take
+   the writer's text into its URL or title. */
+enum { MD_HOLD_CLEAN, MD_HOLD_OLD, MD_HOLD_NEW, MD_HOLDS };
+
+/* What a reader reads of the final output from where converter results opened a link: the links it may stand in, the
+   backtick runs that may open a code span around a later one, and the block a line opened. */
+typedef struct {
+    Py_ssize_t end; /* where in out the text read ends, -1 when nothing is read */
+    md_hold hold[MD_HOLDS];
+    Py_UCS4 previous; /* the last character read, 0 after an escaped one */
+    uint32_t runs;    /* the lengths of the backtick runs in the paragraph that no run closed yet, outside links */
+    int raw;          /* MD_RAW_*: the code block or HTML block a line opened, where no link opens */
+    int html;         /* the start condition of that HTML block */
+    Py_UCS4 fence;    /* the character of that code fence */
+    Py_ssize_t fence_len;
+    int line_open;          /* no newline ended the line read last yet */
+    int line_single;        /* it is a block of one line, an ATX heading, whose end ends the links in it */
+    Py_ssize_t line_quotes; /* the block quote markers it starts with */
+    /* those the paragraph's first line starts with, past which a marker opens a block quote that ends it: none on the
+       writer's own lines, where reading starts */
+    Py_ssize_t quotes;
+    int line_doubt;             /* its head left open whether it opens a block */
+    int line_tick;              /* past its head, a backtick */
+    int line_content;           /* past its head, a character other than a space or tab */
+    int line_mixed;             /* past its head, a character other than those and the first one of the head */
+    int line_ends;              /* the end conditions of HTML blocks 1 to 5 it meets, as bits */
+    int line_closer;            /* how far it reads as a closing fence: MD_CLOSER_* */
+    Py_ssize_t closer_len;      /* the fence characters it starts with */
+    Py_ssize_t head_len;        /* how much of the line head holds */
+    Py_UCS4 head[MD_LINK_HEAD]; /* the line's first characters */
+    Py_UCS4 tail[12];           /* its last characters, folded to lower case */
+} md_link;
+
+enum { MD_RAW_NONE, MD_RAW_FENCE, MD_RAW_HTML };
+enum { MD_CLOSER_INDENT, MD_CLOSER_RUN, MD_CLOSER_SPACE, MD_CLOSER_NOT };
+
+#define MD_NO_LINK ((md_link){.end = -1})
+
+/* From out offset at on, or from index at in a result, the text is what converter call id returned, the writer's own
+   text (MD_ORIGIN_WRITER), or either of them (MD_ORIGIN_EITHER), up to the next one. */
+typedef struct {
+    Py_ssize_t at;
+    Py_ssize_t id;
+} md_origin;
+
+enum { MD_ORIGIN_EITHER = -1, MD_ORIGIN_WRITER = 0 };
 
 /* The output state a converted element's children render without, restored before
    the converter runs. */
@@ -264,6 +343,8 @@ typedef struct {
     int code_open;
     int code_raw;
     uint8_t paren;
+    md_link open_link;
+    Py_ssize_t origin_base;
     Py_ssize_t result_end;
     Py_ssize_t fence_end;
     Py_ssize_t code_end;
@@ -343,6 +424,14 @@ typedef struct {
     md_reference *refs;         /* collected reference-link targets */
     Py_ssize_t ref_count;
     Py_ssize_t ref_cap;
+    /* Where the text in a converted element's output came from, in output order: the converter results placed there
+       and the writer's own text. Its parent may move that text anywhere in its own result, so what the text does to a
+       link is read only once a result lands in the final output, from these. */
+    md_origin *origins;
+    Py_ssize_t origin_base; /* entries below it belong to the output a converter set aside */
+    Py_ssize_t origin_count;
+    Py_ssize_t origin_cap;
+    Py_ssize_t origin_next;    /* the id the next converter call's result gets */
     md_code_span *code_spans;  /* the code spans written in the current cell, in output order */
     Py_ssize_t code_span_base; /* spans below it belong to the output a converter set aside */
     Py_ssize_t code_span_count;
@@ -389,12 +478,13 @@ typedef struct {
     Py_ssize_t code_end;        /* the output length where the last code span the writer fenced with backticks ends */
     Py_ssize_t fence_tail;      /* where a backtick fence opener a result wrote ends, whose info string text joins */
     int raw_lost;               /* a result left a fence or HTML block open, which a later result's line may end */
-    int html_nested; /* a result wrote a container marker at the head of a line, which its lines may sit in */
-    int g_bold;      /* google_doc: a CSS font-weight bold is in force from an ancestor */
-    int g_italic;    /* google_doc: a CSS font-style italic is in force from an ancestor */
-    int converting;  /* rendering a converted element's children, which its converter extends */
-    int code_open;   /* a converter's result left a backtick run that the rest of the paragraph could close */
-    int code_raw;    /* a result left a backtick run unmatched or a link destination open: code spans go raw */
+    int html_nested;   /* a result wrote a container marker at the head of a line, which its lines may sit in */
+    int g_bold;        /* google_doc: a CSS font-weight bold is in force from an ancestor */
+    int g_italic;      /* google_doc: a CSS font-style italic is in force from an ancestor */
+    int converting;    /* rendering a converted element's children, which its converter extends */
+    int code_open;     /* a converter's result left a backtick run that the rest of the paragraph could close */
+    int code_raw;      /* a result left a backtick run unmatched or a link destination open: code spans go raw */
+    md_link open_link; /* a link the results placed in the final output so far leave open */
     /* A converter's children render into a buffer of their own, whose start continues the line the element sits on
        when lead_in is set: until the buffer's first newline, nothing there starts a line or a block. */
     int lead_in;
@@ -637,6 +727,7 @@ enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
 
 static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end, int whole, Py_ssize_t *after);
 static int md_html_space(Py_UCS4 ch);
+static void md_link_cross(md_link *link, const sbuf *out, const sbuf *prefix, int in_cell);
 
 /* Whether the line being written is the first of a converter's buffer and continues the line around the element. The
    buffer is searched for a newline only past where the last call stopped, so the calls cost linear time in all. */
@@ -1255,10 +1346,55 @@ static const char *md_translit(Py_UCS4 ch) {
     return NULL;
 }
 
+/* Record that the text in out from offset at on came from id (md_origin). */
+static void md_add_origin(md_ctx *ctx, Py_ssize_t at, Py_ssize_t id) {
+    if (ctx->origin_count > ctx->origin_base) {
+        md_origin *last = &ctx->origins[ctx->origin_count - 1];
+        if (last->id == id) {
+            return;
+        }
+        if (last->at == at) {
+            last->id = id;
+            return;
+        }
+    }
+    if (ctx->origin_count == ctx->origin_cap) {
+        size_t cap;
+        size_t bytes;
+        int grew =
+            th_grow_cap((size_t)(ctx->origin_count + 1), (size_t)ctx->origin_cap, 8, sizeof(md_origin), &cap, &bytes);
+        if (!grew) {             /* GCOVR_EXCL_BR_LINE: size overflow needs a length no allocation could hold */
+            ctx->out.failed = 1; /* GCOVR_EXCL_LINE: size-overflow path, unreachable from a test */
+            return;              /* GCOVR_EXCL_LINE: size-overflow path, unreachable from a test */
+        }
+        md_origin *grown = PyMem_Realloc(ctx->origins, bytes);
+        if (grown == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            ctx->out.failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;              /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        ctx->origins = grown;
+        ctx->origin_cap = (Py_ssize_t)cap;
+    }
+    ctx->origins[ctx->origin_count++] = (md_origin){at, id};
+}
+
+/* Move the origins recorded past offset at by shift, for text put at at. They are in output order, so the walk stops
+   at the first one before it. */
+static void md_shift_origins(md_ctx *ctx, Py_ssize_t at, Py_ssize_t shift) {
+    if (ctx->open_link.end > at) {
+        ctx->open_link.end += shift; /* the text the link has read stays read */
+    }
+    for (Py_ssize_t index = ctx->origin_count - 1; index >= ctx->origin_base && ctx->origins[index].at > at; index--) {
+        TH_WORK_STEP();
+        ctx->origins[index].at += shift;
+    }
+}
+
 /* A code span or link destination a converter's result left open ends with its paragraph. */
 static void md_close_open_syntax(md_ctx *ctx) {
     ctx->code_open = 0;
     ctx->code_raw = 0;
+    ctx->open_link = MD_NO_LINK;
     ctx->escape_mask &= (uint8_t)~MD_CH_PAREN;
     ctx->run_stop &= (uint8_t)~MD_CH_PAREN;
 }
@@ -1422,6 +1558,7 @@ static void md_escape_split_reference(md_ctx *ctx, const Py_UCS4 *text, Py_ssize
     memmove(&ctx->out.data[amp], &ctx->out.data[amp - 1], (size_t)tail * sizeof(Py_UCS4));
     ctx->out.data[amp - 1] = '\\';
     ctx->out.len++;
+    md_shift_origins(ctx, amp - 1, 1);
     ctx->tag_line = -1; /* the text md_line_tag read moved */
 }
 
@@ -1948,6 +2085,7 @@ static int md_splice_ascii(md_ctx *ctx, Py_ssize_t at, Py_ssize_t len, const cha
     }
     ctx->out.len += shift;
     ctx->tag_line = -1; /* the text md_line_tag read changed */
+    md_shift_origins(ctx, at + len - 1, shift);
     /* a break recorded past the run moves with it; one before it no longer ends the output */
     if (ctx->break_end >= 0 && ctx->break_start > at) {
         ctx->break_start += shift;
@@ -4046,6 +4184,8 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
         .code_open = ctx->code_open,
         .code_raw = ctx->code_raw,
         .paren = ctx->escape_mask & MD_CH_PAREN,
+        .open_link = ctx->open_link,
+        .origin_base = ctx->origin_base,
         .fence_end = ctx->fence_end,
         .code_end = ctx->code_end,
         .fence_tail = ctx->fence_tail,
@@ -4088,6 +4228,8 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->lead_bracket = lead_bracket;
     ctx->lead_scan = 0;
     ctx->result_end = -1;
+    ctx->open_link = MD_NO_LINK; /* the children's text is read for links where their converter's result lands */
+    ctx->origin_base = ctx->origin_count;
     ctx->fence_end = -1;
     ctx->code_end = -1;
     ctx->fence_tail = -1;
@@ -4160,13 +4302,15 @@ static void md_place_converted(md_ctx *ctx, th_node *node, PyObject *text) {
    cursor for a non-empty one. A newline inside the string starts a fresh continuation line so an outer list or
    blockquote prefix keeps applying; every other code point is copied verbatim, since the converter already produced
    final Markdown. An empty result emits nothing, leaving no stray blank line behind. The ascending indexes in open
-   (md_lt_open) are turned into the output offsets their characters land at. */
+   (md_lt_open) and in marks, all below the result's length, are turned into the output offsets their characters land
+   at. */
 static void md_emit_converted(md_ctx *ctx, th_node *node, PyObject *text, int blank, Py_ssize_t *open,
-                              Py_ssize_t open_count) {
+                              Py_ssize_t open_count, md_origin *marks, Py_ssize_t mark_count) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(text);
     if (len == 0) {
         return;
     }
+    Py_ssize_t mark = 0;
     int inline_edges = !(node->ns == TH_NS_HTML && is_md_block(node->atom));
     int kind = PyUnicode_KIND(text);
     const void *data = PyUnicode_DATA(text);
@@ -4175,6 +4319,9 @@ static void md_emit_converted(md_ctx *ctx, th_node *node, PyObject *text, int bl
         Py_UCS4 character = PyUnicode_READ(kind, data, index);
         if (next < open_count && open[next] == index) {
             open[next++] = ctx->out.len;
+        }
+        while (mark < mark_count && marks[mark].at == index) {
+            marks[mark++].at = ctx->out.len;
         }
         if (character == '\n') {
             md_newline(ctx);
@@ -4947,14 +5094,19 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
         Py_ssize_t tail = ctx->out.len;
         Py_ssize_t shift = grow;
         Py_ssize_t next = count;
+        Py_ssize_t origin = ctx->origin_count;
         /* each offset moves by the text put at or before it, counted against where it stood */
-        Py_ssize_t was[] = {opener, raw_at, *settled, ctx->fence_end, unsettled};
-        Py_ssize_t *moved[] = {&opener, &raw_at, settled, &ctx->fence_end, &unsettled};
+        Py_ssize_t was[] = {opener, raw_at, *settled, ctx->fence_end, unsettled, ctx->open_link.end};
+        Py_ssize_t *moved[] = {&opener, &raw_at, settled, &ctx->fence_end, &unsettled, &ctx->open_link.end};
         for (Py_ssize_t index = tag_count; index > 0; index--) {
             md_tag_close *tag = &tags[index - 1];
             memmove(&out[tag->at + shift], &out[tag->at], (size_t)(tail - tag->at) * sizeof(Py_UCS4));
             while (next > 0 && open[next - 1] >= tag->at) {
                 open[--next] += shift;
+            }
+            while (origin > ctx->origin_base && ctx->origins[origin - 1].at >= tag->at) {
+                TH_WORK_STEP();
+                ctx->origins[--origin].at += shift;
             }
             for (size_t offset = 0; offset < sizeof(was) / sizeof(was[0]); offset++) {
                 *moved[offset] += was[offset] >= tag->at ? (Py_ssize_t)strlen(tag->text) : 0;
@@ -5669,10 +5821,18 @@ static void md_escape_open(md_ctx *ctx, const Py_ssize_t *open, Py_ssize_t count
     }
     Py_UCS4 *data = ctx->out.data;
     Py_ssize_t end = ctx->out.len;
+    Py_ssize_t origin = ctx->origin_count;
     for (Py_ssize_t index = count; index > 0; index--) {
         Py_ssize_t from = open[index - 1];
         memmove(&data[from + index], &data[from], (size_t)(end - from) * sizeof(Py_UCS4));
         data[from + index - 1] = '\\';
+        while (origin > ctx->origin_base && ctx->origins[origin - 1].at > from) {
+            TH_WORK_STEP();
+            ctx->origins[--origin].at += index;
+        }
+        if (ctx->open_link.end > from && ctx->open_link.end <= end) {
+            ctx->open_link.end += index;
+        }
         end = from;
     }
     ctx->out.len += count;
@@ -5733,6 +5893,714 @@ static void md_note_open_syntax(md_ctx *ctx, PyObject *result, unsigned seen, in
     ctx->amp_open = 1;
 }
 
+/* Where each place a reader may stand in the links goes on the character ch, which escaped says a backslash escapes. */
+static md_hold md_link_step(md_hold link, Py_UCS4 ch, int escaped) {
+    unsigned places = link.places;
+    int space = !escaped && (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r');
+    int open = !escaped && ch == '(';
+    int close = !escaped && ch == ')';
+    md_hold next = link;
+    next.places = 0;
+    next.least = PY_SSIZE_T_MAX;
+    next.most = -1;
+    Py_ssize_t least = PY_SSIZE_T_MAX;
+    Py_ssize_t most = -1;
+    if (places & MD_LINK_START) {
+        if (space) {
+            next.places |= MD_LINK_START;
+        } else if (!escaped && ch == '<') {
+            /* the writer may escape a `<` that it finds a tag left open after, which makes a bare destination */
+            next.places |= MD_LINK_ANGLE | MD_LINK_BARE;
+            least = most = 0;
+        } else if (!close) {
+            next.places |= MD_LINK_BARE;
+            least = most = open;
+        }
+    }
+    if (places & MD_LINK_BARE) {
+        if (space) {
+            next.places |= link.least == 0 ? MD_LINK_SPACED : 0; /* with parentheses open, whitespace fails it */
+        } else if (close) {
+            if (link.most > 0) {
+                next.places |= MD_LINK_BARE;
+                least = Py_MIN(least, link.least > 0 ? link.least - 1 : 0);
+                most = Py_MAX(most, link.most == PY_SSIZE_T_MAX ? link.most : link.most - 1);
+            }
+        } else {
+            next.places |= MD_LINK_BARE;
+            least = Py_MIN(least, link.least + open);
+            most = Py_MAX(most, link.most == PY_SSIZE_T_MAX ? link.most : link.most + open);
+        }
+    }
+    if ((places & MD_LINK_ANGLE) && (escaped || (ch != '\n' && ch != '\r'))) {
+        next.places |= !escaped && ch == '>' ? MD_LINK_TIGHT : MD_LINK_ANGLE;
+    }
+    if ((places & (MD_LINK_TIGHT | MD_LINK_SPACED)) && space) {
+        next.places |= MD_LINK_SPACED;
+    }
+    if ((places & MD_LINK_SPACED) && !escaped) {
+        next.places |= ch == '"' ? MD_LINK_DOUBLE : ch == '\'' ? MD_LINK_SINGLE : open ? MD_LINK_PAREN : 0;
+    }
+    if (places & MD_LINK_DOUBLE) {
+        next.places |= !escaped && ch == '"' ? MD_LINK_TITLED : MD_LINK_DOUBLE;
+    }
+    if (places & MD_LINK_SINGLE) {
+        next.places |= !escaped && ch == '\'' ? MD_LINK_TITLED : MD_LINK_SINGLE;
+    }
+    if ((places & MD_LINK_PAREN) && !open) {
+        next.places |= close ? MD_LINK_TITLED : MD_LINK_PAREN;
+    }
+    if ((places & MD_LINK_TITLED) && space) {
+        next.places |= MD_LINK_TITLED;
+    }
+    next.least = least;
+    next.most = most;
+    next.ticks = next.places != 0 ? next.ticks : 0;
+    return next;
+}
+
+/* Whether a reader may stand in any link. */
+static int md_link_alive(const md_link *link) {
+    return (link->hold[MD_HOLD_CLEAN].places | link->hold[MD_HOLD_OLD].places | link->hold[MD_HOLD_NEW].places) != 0;
+}
+
+/* Add the links held in from to those in into, and empty from. */
+static void md_hold_merge(md_hold *into, md_hold *from) {
+    if (from->places == 0) {
+        return;
+    }
+    if (into->places == 0) {
+        *into = *from;
+    } else {
+        int bare = into->places & MD_LINK_BARE;
+        int other = from->places & MD_LINK_BARE;
+        into->least = !other ? into->least : !bare ? from->least : Py_MIN(into->least, from->least);
+        into->most = !other ? into->most : !bare ? from->most : Py_MAX(into->most, from->most);
+        into->places |= from->places;
+        into->origin = into->origin == from->origin ? into->origin : -1;
+        into->opener = into->opener < 0 || from->opener < 0 ? -1 : Py_MIN(into->opener, from->opener);
+        into->ticks |= from->ticks;
+    }
+    *from = (md_hold){0};
+}
+
+/* The writer's text is read: the links held clean now hold it. */
+static void md_link_cross_holds(md_link *link) {
+    md_hold *clean = &link->hold[MD_HOLD_CLEAN];
+    md_hold_merge(&link->hold[clean->opener >= 0 ? MD_HOLD_NEW : MD_HOLD_OLD], clean);
+}
+
+/* Drop every link held: the paragraph ends, or a code span closes around them. */
+static void md_link_drop(md_link *link) {
+    for (int index = 0; index < MD_HOLDS; index++) {
+        link->hold[index] = (md_hold){0};
+    }
+}
+
+/* Whether a `)` ends a link at one of the places a reader may stand in them. */
+static int md_link_ends(const md_hold *link) {
+    return (link->places & (MD_LINK_START | MD_LINK_TIGHT | MD_LINK_SPACED | MD_LINK_TITLED)) != 0 ||
+           ((link->places & MD_LINK_BARE) && link->least == 0);
+}
+
+/* Whether the line whose head link holds ends the paragraph before it wherever it stands (CommonMark 4, 5): a blank
+   line, or past up to three spaces a block that may interrupt a paragraph: a code fence, an ATX heading, a thematic
+   break or setext underline, a list item that is not empty, with `1` for an ordered one, or an HTML block of start
+   condition 1 to 6. A code fence or HTML block it opens goes in link->raw. whole says a newline ended the line; short
+   of that, the text read next may still make it a paragraph line, so only a line its head already settles counts. A
+   line read here as going on with the paragraph keeps a link open longer, where a `)` it escapes renders as one. */
+static int md_line_ends_paragraph(md_link *link, int whole) {
+    const Py_UCS4 *data = link->head;
+    Py_ssize_t end = link->head_len;
+    int full = end == MD_LINK_HEAD;
+    whole &= !(full && link->line_mixed && link->line_content); /* only the head is read once the rest decides */
+    Py_ssize_t at = 0;
+    while (at < end && at < 4 && (data[at] == ' ' || data[at] == '\t')) {
+        at++;
+    }
+    if (at == end) {
+        return whole && !link->line_content;
+    }
+    if (data[at] == '\t' || at == 4) {
+        return 0; /* indented code does not interrupt a paragraph */
+    }
+    Py_UCS4 first = data[at];
+    Py_ssize_t after = at;
+    int html = md_html_block_start(data, at, end, 0, &after);
+    if ((html >= 2 && html <= 5) || ((html == 1 || html == 6) && (after < end || whole))) {
+        link->raw = MD_RAW_HTML;
+        link->html = html;
+        return 1;
+    }
+    Py_UCS4 mark = 0;
+    Py_ssize_t fence =
+        first == '~' || (first == '`' && whole && !link->line_tick) ? md_fence_run(data, at, end, &mark) : 0;
+    if (fence > 0) {
+        link->raw = MD_RAW_FENCE;
+        link->fence = mark;
+        link->fence_len = fence;
+        return 1;
+    }
+    Py_ssize_t run = at;
+    while (run < end && data[run] == first) {
+        run++;
+    }
+    if (first == '#') {
+        link->line_single =
+            run - at <= 6 && (run == end ? whole && !link->line_content : data[run] == ' ' || data[run] == '\t');
+        return link->line_single;
+    }
+    Py_ssize_t marker = first == '1' && run == at + 1 && run < end && (data[run] == '.' || data[run] == ')') ? run + 1
+                        : (first == '-' || first == '+' || first == '*') && run == at + 1                    ? run
+                                                                                                             : at;
+    if (marker > at && marker < end && (data[marker] == ' ' || data[marker] == '\t')) {
+        while (marker < end && (data[marker] == ' ' || data[marker] == '\t')) {
+            marker++;
+        }
+        if (marker < end || link->line_content) {
+            return 1; /* a list item with content */
+        }
+    }
+    if (!whole || link->line_mixed || (first != '-' && first != '*' && first != '_' && first != '=')) {
+        return 0;
+    }
+    Py_ssize_t count = 0;
+    for (Py_ssize_t index = at; index < end; index++) {
+        if (data[index] != first && data[index] != ' ' && data[index] != '\t') {
+            return 0;
+        }
+        count += data[index] == first;
+    }
+    return first == '=' || first == '-' || count >= 3 || full; /* a setext underline, or a thematic break */
+}
+
+/* Whether the characters folded into tail end with key. */
+static int md_tail_ends(const Py_UCS4 *tail, const char *key) {
+    size_t size = strlen(key);
+    for (size_t index = 0; index < size; index++) {
+        if (tail[12 - size + index] != (Py_UCS4)(unsigned char)key[index]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Read the line at data[at] into link's line up to its newline or len, and settle what the line does once that is
+   known: one that opens a block ends the paragraph and every link open in it, and one in a code block or HTML block
+   may end that block. */
+static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len) {
+    for (; at < len && data[at] != '\n'; at++) {
+        TH_WORK_STEP();
+        Py_UCS4 ch = data[at];
+        int space = ch == ' ' || ch == '\t';
+        memmove(link->tail, link->tail + 1, sizeof(link->tail) - sizeof(link->tail[0]));
+        link->tail[11] = ch < 0x80 ? (Py_UCS4)tolower((int)ch) : ch;
+        for (int kind = 2; kind <= 5; kind++) {
+            link->line_ends |= md_tail_ends(link->tail, MD_HTML_BLOCK_ENDS[kind]) << kind;
+        }
+        for (size_t index = 0; index < sizeof(MD_HTML_RAW_ENDS) / sizeof(MD_HTML_RAW_ENDS[0]); index++) {
+            link->line_ends |= md_tail_ends(link->tail, MD_HTML_RAW_ENDS[index]) << 1;
+        }
+        int closer = link->line_closer;
+        link->line_closer = closer == MD_CLOSER_INDENT && ch == ' ' && link->head_len < 3 ? MD_CLOSER_INDENT
+                            : closer <= MD_CLOSER_RUN && ch == link->fence                ? MD_CLOSER_RUN
+                            : closer >= MD_CLOSER_RUN && closer != MD_CLOSER_NOT && space ? MD_CLOSER_SPACE
+                                                                                          : MD_CLOSER_NOT;
+        link->closer_len += link->line_closer == MD_CLOSER_RUN;
+        if (link->head_len < MD_LINK_HEAD) {
+            link->head[link->head_len++] = ch;
+            continue;
+        }
+        Py_ssize_t lead = 0;
+        while (lead < MD_LINK_HEAD - 1 && (link->head[lead] == ' ' || link->head[lead] == '\t')) {
+            lead++;
+        }
+        link->line_tick |= ch == '`';
+        link->line_content |= !space;
+        link->line_mixed |= !space && ch != link->head[lead];
+    }
+    int whole = at < len;
+    if (link->line_doubt && link->raw == MD_RAW_NONE && md_line_ends_paragraph(link, whole)) {
+        md_link_drop(link);
+        link->runs = 0;
+        link->quotes = link->line_quotes;
+        link->line_doubt = 0;
+        link->line_closer = MD_CLOSER_NOT; /* the line that opens a code fence does not close it */
+    }
+    link->line_doubt &= !whole && link->raw == MD_RAW_NONE;
+    link->line_open = !whole;
+    if (!whole || link->raw == MD_RAW_NONE) {
+        return;
+    }
+    if (link->raw == MD_RAW_FENCE) {
+        link->raw = link->line_closer >= MD_CLOSER_RUN && link->line_closer != MD_CLOSER_NOT &&
+                            link->closer_len >= link->fence_len
+                        ? MD_RAW_NONE
+                        : MD_RAW_FENCE;
+    } else if (link->html >= 6) {
+        Py_ssize_t blank = 0;
+        while (blank < link->head_len && (link->head[blank] == ' ' || link->head[blank] == '\t')) {
+            blank++;
+        }
+        link->raw = blank == link->head_len && !link->line_content ? MD_RAW_NONE : MD_RAW_HTML;
+    } else {
+        link->raw = link->line_ends >> link->html & 1 ? MD_RAW_NONE : MD_RAW_HTML;
+    }
+}
+
+/* Start a line in link at data[at], past prefix: the container prefix the writer puts at the head of its lines, and
+   past block quote markers, which a reader takes as no text of the line whether they go on with a quote or open one.
+   Returns where the line's text starts. */
+static Py_ssize_t md_link_new_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len,
+                                   const sbuf *prefix) {
+    for (Py_ssize_t index = 0; prefix != NULL && index < prefix->len && at < len && data[at] == prefix->data[index];
+         index++) {
+        TH_WORK_STEP();
+        at++;
+    }
+    link->line_quotes = 0;
+    for (Py_ssize_t quote = at;; at = quote) {
+        while (quote < len && quote - at < 3 && data[quote] == ' ') {
+            TH_WORK_STEP();
+            quote++;
+        }
+        if (quote == len || data[quote] != '>') {
+            break;
+        }
+        quote += 1 + (quote + 1 < len && data[quote + 1] == ' ');
+        link->line_quotes++;
+    }
+    link->line_open = 1;
+    link->line_doubt = 1;
+    link->line_single = 0;
+    link->line_tick = 0;
+    link->line_content = 0;
+    link->line_mixed = 0;
+    link->line_ends = 0;
+    link->line_closer = MD_CLOSER_INDENT;
+    link->closer_len = 0;
+    link->head_len = 0;
+    memset(link->tail, 0, sizeof(link->tail));
+    return at;
+}
+
+/* Append value to the index list items of *count entries and room for *room. Returns -1 when it fails to grow. */
+static int md_push_index(Py_ssize_t **items, Py_ssize_t *count, Py_ssize_t *room, Py_ssize_t value) {
+    if (*count == *room) {
+        *room = *room == 0 ? 8 : *room * 2;
+        Py_ssize_t *grown = PyMem_Realloc(*items, sizeof(**items) * (size_t)*room);
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        *items = grown;
+    }
+    (*items)[(*count)++] = value;
+    return 0;
+}
+
+/* The backslashes a result gets to keep the writer's text out of a link: before each `)` in escapes, and before each
+   `(` in openers, which fails a link where it opens. */
+typedef struct {
+    Py_ssize_t *escapes;
+    Py_ssize_t count;
+    Py_ssize_t room;
+    Py_ssize_t *openers;
+    Py_ssize_t opener_count;
+    Py_ssize_t opener_room;
+    int find; /* the openers are still to be found: the first of two readings */
+} md_link_edits;
+
+/* The characters of text, in room when they fit there (MD_STACK_TEXT of them) or else in a new buffer; NULL when that
+   allocation fails. */
+static Py_UCS4 *md_ucs4(PyObject *text, Py_UCS4 *room) {
+    return PyUnicode_GET_LENGTH(text) < MD_STACK_TEXT ? PyUnicode_AsUCS4(text, room, MD_STACK_TEXT, 0)
+                                                      : PyUnicode_AsUCS4Copy(text);
+}
+
+/* The lengths of the backtick runs from each index of text on, one bit each, which close a code span that a run before
+   a link opened; NULL when the allocation fails. */
+static uint32_t *md_later_runs(const Py_UCS4 *data, Py_ssize_t len) {
+    uint32_t *later = PyMem_Malloc(sizeof(uint32_t) * (size_t)(len + 1));
+    if (later == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    later[len] = 0;
+    uint32_t seen = 0;
+    Py_ssize_t count = 0; /* the backticks from here on in a row */
+    for (Py_ssize_t at = len - 1; at >= 0; at--) {
+        TH_WORK_STEP();
+        count = data[at] == '`' ? count + 1 : 0;
+        if (count > 0 && count < 32 && (at == 0 || (data[at - 1] != '`' && data[at - 1] != '\\'))) {
+            seen |= (uint32_t)1 << count;
+        }
+        later[at] = seen;
+    }
+    return later;
+}
+
+/* Read data, of len characters, into the links that converter results open with a `](` (CommonMark 6.3), the way a
+   reader reads it, from where the text before left them. The text is the writer's when edits is NULL, with prefix the
+   container prefix it starts its lines with. Otherwise it is a result, whose characters come from converter call own
+   but where the ascending marks say otherwise (md_origin): the writer's text, or another call's result, that its
+   converter put in it. in_cell says a table cell holds it, whose newlines the writer turns into spaces.
+
+   The writer's text read into a link that is still open would sit in its URL or title once a `)` ends it, so edits
+   gets a backslash before every such `)` but one from the same source as the `(` that opened the link: a converter
+   may put its own content in a link it builds, and the writer writes its own links whole. `\)` ends no destination or
+   title, and a link whose destination or title only a `)` may follow fails. The link stays open past it, so the
+   escaping goes on until the text fails the link wherever a reader may stand in it, or a line ends the paragraph, which
+   no link reads across. A `\)` in a code span would show its backslash, so where the link opened in the same result,
+   the first reading collects the `(` that opened it into edits instead, which fails the link before any of it; the
+   second reading escapes those and the `)` still left. Returns -1 when edits fail to grow. */
+static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, const sbuf *prefix, int in_cell,
+                        const md_origin *marks, Py_ssize_t mark_count, Py_ssize_t own, md_link_edits *edits) {
+    uint32_t *later = NULL; /* md_later_runs, read once a link that a code span may void meets a `)` */
+    if (link->line_open && !in_cell) {
+        md_link_line(link, data, 0, len);
+    }
+    /* the openers in the text read before are out of reach */
+    md_hold_merge(&link->hold[MD_HOLD_OLD], &link->hold[MD_HOLD_NEW]);
+    link->hold[MD_HOLD_CLEAN].opener = -1;
+    Py_ssize_t origin = own;
+    Py_ssize_t mark = 0;
+    Py_ssize_t given = 0; /* the next opener the second reading escapes */
+    int escaped_next = 0;
+    /* markdown-it reads a backslash in a destination or title together with the character after it, whatever that
+       is, so a link a reader following CommonMark ends at that character may go on there: pair holds the links as
+       that reading has them past the two, which join those held once the second is read */
+    md_hold pair[MD_HOLDS] = {{0}};
+    int paired = 0;
+    Py_ssize_t run_end = 0; /* past the backtick run read last */
+    for (Py_ssize_t at = 0; at < len; at++) {
+        TH_WORK_STEP();
+        while (mark < mark_count && marks[mark].at <= at) {
+            origin = marks[mark++].id;
+        }
+        Py_UCS4 ch = data[at];
+        int escaped = escaped_next;
+        escaped_next = !escaped && ch == '\\' && at + 1 < len && md_is_ascii_punct(data[at + 1]);
+        if (escaped_next) {
+            link->previous = ch;
+            continue;
+        }
+        if (ch == '`' && !escaped && at >= run_end && link->raw == MD_RAW_NONE) {
+            run_end = at;
+            while (run_end < len && data[run_end] == '`') {
+                run_end++;
+            }
+            uint32_t size = run_end - at < 32 ? (uint32_t)1 << (run_end - at) : 0;
+            int closes = 0;
+            for (int index = 0; index < MD_HOLDS; index++) {
+                if (link->hold[index].ticks & size) {
+                    link->hold[index] = (md_hold){0}; /* a code span from before the links covers their openers */
+                    closes = 1;
+                }
+            }
+            link->runs = closes ? link->runs & ~size : md_link_alive(link) ? link->runs : link->runs ^ size;
+        }
+        if (edits != NULL && !edits->find && given < edits->opener_count && edits->openers[given] == at) {
+            given++;
+            escaped = 1;
+        }
+        if (!escaped && ch == ')' && edits != NULL) {
+            int need[MD_HOLDS] = {0};
+            for (int index = MD_HOLD_OLD; index < MD_HOLDS; index++) {
+                md_hold *hold = &link->hold[index];
+                need[index] =
+                    hold->places != 0 && md_link_ends(hold) && !(origin >= MD_ORIGIN_WRITER && hold->origin == origin);
+                if (need[index] && hold->ticks != 0 && later == NULL) {
+                    later = md_later_runs(data, len);
+                    if (later == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+                        return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
+                    }
+                }
+                need[index] = need[index] && (hold->ticks == 0 || !(later[at] & hold->ticks));
+            }
+            int failed = 0;
+            if (need[MD_HOLD_NEW] && !need[MD_HOLD_OLD] && edits->find) {
+                Py_ssize_t opener = link->hold[MD_HOLD_NEW].opener;
+                failed = (edits->opener_count == 0 || edits->openers[edits->opener_count - 1] != opener) &&
+                         md_push_index(&edits->openers, &edits->opener_count, &edits->opener_room, opener) < 0;
+                escaped = 1;
+            } else if (need[MD_HOLD_OLD] || need[MD_HOLD_NEW]) {
+                failed = md_push_index(&edits->escapes, &edits->count, &edits->room, at) < 0;
+                escaped = 1;
+            }
+            if (failed) {          /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+                PyMem_Free(later); /* GCOVR_EXCL_LINE: allocation-failure path */
+                return -1;         /* GCOVR_EXCL_LINE: allocation-failure path */
+            }
+        }
+        int opens = !escaped && ch == '(' && link->previous == ']' && link->raw == MD_RAW_NONE;
+        int pairs = paired;
+        paired = 0;
+        if (pairs || md_link_alive(link)) {
+            paired = !escaped && ch == '\\' && at + 1 < len;
+            for (int index = 0; index < MD_HOLDS; index++) {
+                pair[index] = md_link_step(link->hold[index], 'x', 0);
+                link->hold[index] = md_link_step(link->hold[index], in_cell && ch == '\n' ? ' ' : ch, escaped);
+            }
+            for (int index = 0; pairs && index < MD_HOLDS; index++) {
+                md_hold_merge(&link->hold[index], &pair[index]);
+            }
+            if (origin <= MD_ORIGIN_WRITER) {
+                md_link_cross_holds(link); /* the writer's character is in the links it leaves open */
+            }
+        }
+        if (opens) {
+            md_hold *clean = &link->hold[MD_HOLD_CLEAN];
+            md_hold fresh = {
+                .places = MD_LINK_START, .origin = origin, .opener = edits != NULL ? at : -1, .ticks = link->runs};
+            md_hold_merge(clean, &fresh);
+        }
+        link->previous = escaped ? 0 : ch;
+        if (ch == '\n' && !in_cell) {
+            int single = link->line_single;
+            if (single) {
+                md_link_drop(link);
+                link->runs = 0;
+            }
+            Py_ssize_t start = md_link_new_line(link, data, at + 1, len, edits == NULL ? prefix : NULL);
+            /* a quote marker past those of the paragraph opens a block quote, which ends it; one fewer goes on with it
+             */
+            if (!single && link->line_quotes > link->quotes && link->raw == MD_RAW_NONE) {
+                md_link_drop(link);
+                link->runs = 0;
+                single = 1;
+            }
+            link->quotes = single ? link->line_quotes : link->quotes;
+            md_link_line(link, data, start, len);
+            at = start - 1; /* the prefix and quote markers are no text of the link's */
+        }
+    }
+    PyMem_Free(later);
+    return 0;
+}
+
+/* Read the writer's text in out from where the link open there ends to the end. */
+static void md_link_cross(md_link *link, const sbuf *out, const sbuf *prefix, int in_cell) {
+    if (link->end >= 0 && link->end < out->len) {
+        md_link_read(link, out->data + link->end, out->len - link->end, prefix, in_cell, NULL, 0, 0, NULL);
+        link->end = out->len;
+    }
+}
+
+static int md_index_order(const void *left, const void *right) {
+    Py_ssize_t a = *(const Py_ssize_t *)left;
+    Py_ssize_t b = *(const Py_ssize_t *)right;
+    return (a > b) - (a < b);
+}
+
+/* Follow the links that converter results open with a `](` through result, a result of converter call own placed in
+   the final output, as md_link_read does, and return it with the backslashes that keeps the writer's text out of
+   them, as a new reference, or NULL on failure. */
+static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket, const md_origin *marks,
+                                Py_ssize_t mark_count, Py_ssize_t own) {
+    md_link link = ctx->open_link.end >= 0 ? ctx->open_link : MD_NO_LINK;
+    link.previous = after_bracket ? ']' : link.previous;
+    link.line_single |= ctx->in_heading == 1 && !ctx->heading_broken; /* the heading's line, which a newline ends */
+    md_link start = link;
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_UCS4 room[MD_STACK_TEXT];
+    Py_UCS4 *data = md_ucs4(result, room);
+    md_link_edits edits = {.find = 1};
+    /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
+    int failed = data == NULL || md_link_read(&link, data, len, NULL, ctx->in_cell, marks, mark_count, own, &edits) < 0;
+    if (!failed && edits.opener_count > 0) {
+        qsort(edits.openers, (size_t)edits.opener_count, sizeof(*edits.openers), md_index_order);
+        Py_ssize_t unique = 0;
+        for (Py_ssize_t index = 0; index < edits.opener_count; index++) {
+            TH_WORK_STEP();
+            if (unique == 0 || edits.openers[unique - 1] != edits.openers[index]) {
+                edits.openers[unique++] = edits.openers[index];
+            }
+        }
+        edits.opener_count = unique;
+        edits.find = 0;
+        edits.count = 0;
+        link = start;
+        failed = md_link_read(&link, data, len, NULL, ctx->in_cell, marks, mark_count, own, &edits) < 0;
+    }
+    if (data != room) {
+        PyMem_Free(data);
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    link.end = ctx->out.len; /* the reader's state goes on to the end of the paragraph, links or not */
+    ctx->open_link = link;
+    Py_ssize_t count = edits.count + edits.opener_count;
+    PyObject *copy = NULL;
+    if (!failed) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        copy = count == 0 ? Py_NewRef(result) : PyUnicode_New(len + count, PyUnicode_MAX_CHAR_VALUE(result));
+    }
+    if (copy != NULL && count > 0) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        Py_ssize_t from = 0;
+        Py_ssize_t to = 0;
+        Py_ssize_t escape = 0;
+        Py_ssize_t opener = 0;
+        while (escape < edits.count || opener < edits.opener_count) {
+            TH_WORK_STEP();
+            int take =
+                opener == edits.opener_count || (escape < edits.count && edits.escapes[escape] < edits.openers[opener]);
+            Py_ssize_t at = take ? edits.escapes[escape++] : edits.openers[opener++];
+            PyUnicode_CopyCharacters(copy, to, result, from, at - from);
+            to += at - from;
+            PyUnicode_WriteChar(copy, to++, '\\');
+            from = at;
+        }
+        PyUnicode_CopyCharacters(copy, to, result, from, len - from);
+    }
+    PyMem_Free(edits.escapes);
+    PyMem_Free(edits.openers);
+    if (failed) {         /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    return copy;
+}
+
+/* Append the origin {at, id} to *marks, which holds *count of them and room for *room. Returns -1 when it fails to
+   grow. */
+static int md_push_origin(md_origin **marks, Py_ssize_t *count, Py_ssize_t *room, Py_ssize_t at, Py_ssize_t id) {
+    if (*count > 0 && (*marks)[*count - 1].id == id) {
+        return 0;
+    }
+    if (*count == *room) {
+        *room = *room == 0 ? 8 : *room * 2;
+        md_origin *grown = PyMem_Realloc(*marks, sizeof(**marks) * (size_t)*room);
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        *marks = grown;
+    }
+    (*marks)[(*count)++] = (md_origin){at, id};
+    return 0;
+}
+
+/* Every place in text, of len characters, where the size characters at core occur, ascending, into a new *found.
+   Returns how many, or -1 on failure. */
+static Py_ssize_t md_find_all(const Py_UCS4 *text, Py_ssize_t len, const Py_UCS4 *core, Py_ssize_t size,
+                              Py_ssize_t **found) {
+    *found = NULL;
+    Py_ssize_t count = 0;
+    Py_ssize_t room = 0;
+    /* Knuth-Morris-Pratt: border[index] is the longest proper border of the first index characters */
+    Py_ssize_t border_room[MD_STACK_TEXT];
+    Py_ssize_t *border = size < MD_STACK_TEXT ? border_room : PyMem_Malloc(sizeof(Py_ssize_t) * (size_t)(size + 1));
+    if (border == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    border[0] = -1;
+    for (Py_ssize_t index = 0, fall = -1; index < size; index++) {
+        TH_WORK_STEP();
+        while (fall >= 0 && core[fall] != core[index]) {
+            fall = border[fall];
+        }
+        border[index + 1] = ++fall;
+    }
+    for (Py_ssize_t at = 0, match = 0; at < len; at++) {
+        TH_WORK_STEP();
+        while (match >= 0 && (match == size || core[match] != text[at])) {
+            match = border[match];
+        }
+        if (++match == size && md_push_index(found, &count, &room, at + 1 - size) < 0) {
+            count = -1; /* GCOVR_EXCL_LINE: allocation-failure path */
+            break;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+    }
+    if (border != border_room) {
+        PyMem_Free(border);
+    }
+    return count;
+}
+
+/* Where the text in result, which converter call own returned for content, came from (md_origin), into a new *marks:
+   the children's text, which children says the origins of in output order, keeps them where the result holds it as it
+   is, or else with the whitespace at its ends stripped; the rest is the converter's own. Children's text found in more
+   than one place could be any of them, so all of them hold text that could be either (MD_ORIGIN_EITHER). A result that
+   holds the text in neither form rewrote it and owns all of it, as it does when the text is blank. Returns how many
+   origins *marks holds, or -1 on failure. */
+static Py_ssize_t md_result_origins(PyObject *result, PyObject *content, const md_origin *children,
+                                    Py_ssize_t child_count, Py_ssize_t own, md_origin **marks) {
+    *marks = NULL;
+    Py_ssize_t size = PyUnicode_GET_LENGTH(content);
+    Py_ssize_t first = 0;
+    Py_ssize_t last = size;
+    while (first < last && Py_UNICODE_ISSPACE(PyUnicode_READ_CHAR(content, first))) {
+        TH_WORK_STEP();
+        first++;
+    }
+    while (last > first && Py_UNICODE_ISSPACE(PyUnicode_READ_CHAR(content, last - 1))) {
+        TH_WORK_STEP();
+        last--;
+    }
+    if (first == last) {
+        return 0;
+    }
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_ssize_t *found = NULL;
+    Py_ssize_t found_count = 1; /* a converter that hands its content back holds it once, from the start */
+    if (result != content) {
+        Py_UCS4 text_room[MD_STACK_TEXT];
+        Py_UCS4 core_room[MD_STACK_TEXT];
+        Py_UCS4 *text = md_ucs4(result, text_room);
+        Py_UCS4 *core = md_ucs4(content, core_room);
+        /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
+        found_count = text == NULL || core == NULL ? -1 : md_find_all(text, len, core, size, &found);
+        if (found_count == 0 && (first > 0 || last < size)) {
+            PyMem_Free(found);
+            found_count = md_find_all(text, len, core + first, last - first, &found);
+            size = last - first;
+        } else {
+            first = 0;
+            last = size;
+        }
+        if (text != text_room) {
+            PyMem_Free(text);
+        }
+        if (core != core_room) {
+            PyMem_Free(core);
+        }
+        /* GCOVR_EXCL_BR_STOP */
+    } else {
+        first = 0;
+        last = size;
+    }
+    Py_ssize_t count = 0;
+    Py_ssize_t room = 0;
+    int failed = found_count < 0; /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+    if (found_count == 1) {
+        Py_ssize_t start = found == NULL ? 0 : found[0];
+        Py_ssize_t origin = MD_ORIGIN_WRITER;
+        Py_ssize_t index = 0;
+        for (; index < child_count && children[index].at <= first; index++) {
+            TH_WORK_STEP();
+            origin = children[index].id;
+        }
+        failed = md_push_origin(marks, &count, &room, start, origin) < 0;
+        for (; !failed && index < child_count && children[index].at < last; index++) {
+            TH_WORK_STEP();
+            failed = md_push_origin(marks, &count, &room, children[index].at - first + start, children[index].id) < 0;
+        }
+        failed |= !failed && start + size < len && md_push_origin(marks, &count, &room, start + size, own) < 0;
+    }
+    for (Py_ssize_t index = 0; !failed && found_count > 1 && index < found_count; index++) {
+        TH_WORK_STEP();
+        Py_ssize_t start = found[index];
+        Py_ssize_t end = start + size;
+        while (index + 1 < found_count && found[index + 1] <= end) {
+            end = found[++index] + size;
+        }
+        failed = md_push_origin(marks, &count, &room, start, MD_ORIGIN_EITHER) < 0 ||
+                 (end < len && md_push_origin(marks, &count, &room, end, own) < 0);
+    }
+    PyMem_Free(found);
+    if (failed) {           /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        PyMem_Free(*marks); /* GCOVR_EXCL_LINE: allocation-failure path */
+        *marks = NULL;      /* GCOVR_EXCL_LINE: allocation-failure path */
+        return -1;          /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    return count;
+}
+
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -5742,6 +6610,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     }
     int table_ended = end == ctx->table_end; /* the converted children end with a pipe table */
     int raw_ended = ctx->interrupt_blank;
+    /* where the children's text came from, from the writer or from the results placed in it */
+    Py_ssize_t child_origins = ctx->origin_base;
+    Py_ssize_t child_origin_count = ctx->origin_count - child_origins;
     /* link text, a heading and a cell hold no block of their own, so a block boundary there would split them */
     int block_context = !saved->inline_only && !ctx->in_heading && !ctx->in_cell;
     int block_start =
@@ -5795,6 +6666,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     /* a block the children started may have reset these, but the result lands back on the element's line */
     ctx->code_open = saved->code_open;
     ctx->code_raw = saved->code_raw;
+    ctx->open_link = saved->open_link;
+    ctx->origin_count = ctx->origin_base;
+    ctx->origin_base = saved->origin_base;
     ctx->escape_mask = (uint8_t)((ctx->escape_mask & ~MD_CH_PAREN) | saved->paren);
     ctx->run_stop = (uint8_t)((ctx->run_stop & ~MD_CH_PAREN) | saved->paren);
     ctx->fence_end = saved->fence_end;
@@ -5822,15 +6696,30 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     int blank = PyUnicode_GET_LENGTH(content) == 0;
     uint64_t version = *ctx->opt->mutation_version;
     PyObject *result = PyObject_CallFunctionObjArgs(converter, element, content, NULL);
+    Py_ssize_t own = ++ctx->origin_next;
+    md_origin *marks = NULL;
+    Py_ssize_t mark_count = 0;
+    if (result != NULL && PyUnicode_Check(result)) {
+        /* no origin was recorded yet when the children hold only the writer's text */
+        const md_origin *children = child_origin_count > 0 ? &ctx->origins[child_origins] : NULL;
+        mark_count = md_result_origins(result, content, children, child_origin_count, own, &marks);
+    }
     Py_DECREF(converter);
     Py_DECREF(element);
     Py_DECREF(content);
+    if (mark_count < 0) {  /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        Py_DECREF(tag);    /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
     if (result != NULL && version != *ctx->opt->mutation_version) {
         Py_DECREF(result);
         result = NULL;
         PyErr_SetString(PyExc_RuntimeError, "to_markdown converter modified the tree");
     }
     if (result == NULL) {
+        PyMem_Free(marks);
         Py_DECREF(tag);
         ctx->failed = 1;
         return;
@@ -5859,6 +6748,21 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     if (len > 0) {
         md_place_converted(ctx, node, result);
     }
+    /* a result lands in the final output outside every converted element, where its links are read */
+    if (!ctx->converting && ctx->escape_prose && len > 0) {
+        md_link_cross(&ctx->open_link, &ctx->out, &ctx->prefix, ctx->in_cell);
+        PyObject *followed = md_follow_link(ctx, result, after_bracket, marks, mark_count, own);
+        Py_DECREF(result);
+        result = followed;
+        if (result == NULL) {  /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            PyMem_Free(marks); /* GCOVR_EXCL_LINE: allocation-failure path */
+            ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        len = PyUnicode_GET_LENGTH(result);
+    }
+    /* inside a converted element, the result's text keeps where it came from for the parent's result */
+    int traced = ctx->converting && len > 0;
     int starts = !ctx->line_has_content && !md_lead_continues(ctx); /* the result's first line may open a block */
     /* placing the result may have rewritten the output before it: a pending `**` that turns into `<strong>` */
     Py_ssize_t spliced = ctx->out.len;
@@ -5884,12 +6788,22 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         PyMem_Free(text);
         if (open_count < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             PyMem_Free(open);  /* GCOVR_EXCL_LINE: allocation-failure path */
+            PyMem_Free(marks); /* GCOVR_EXCL_LINE: allocation-failure path */
             Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
             ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
             return;            /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
-    md_emit_converted(ctx, node, result, blank, open, open_count);
+    Py_ssize_t emitted = ctx->out.len;
+    md_emit_converted(ctx, node, result, blank, open, open_count, traced ? marks : NULL, traced ? mark_count : 0);
+    if (traced) {
+        md_add_origin(ctx, emitted, own);
+        for (Py_ssize_t index = 0; index < mark_count; index++) {
+            TH_WORK_STEP();
+            md_add_origin(ctx, marks[index].at, marks[index].id);
+        }
+    }
+    PyMem_Free(marks);
     ctx->fence_tail = fence_tail > 0 ? ctx->out.len : fence_tail == 0 ? -1 : ctx->fence_tail;
     if (ctx->in_heading && seen & MD_RESULT_NEWLINE) {
         ctx->heading_broken = 1;
@@ -5934,6 +6848,13 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         }
         if (slashes % 2 == 1 && !isolated && !coded) {
             sbuf_putc(&ctx->out, '\\');
+        }
+        /* what the writer added to the result so far reads as part of it, unlike the writer's text after it */
+        if (traced) {
+            md_add_origin(ctx, ctx->out.len, MD_ORIGIN_WRITER);
+        }
+        if (!ctx->converting && ctx->open_link.end >= 0) {
+            ctx->open_link.end = ctx->out.len;
         }
         /* a converter that hands its content back leaves a table that ended it at the end of the output; text
            after it would run on along the table's last line, as one more row of a pipe table or inside the HTML
@@ -6708,6 +7629,11 @@ static void md_enter_cell(md_ctx *ctx, md_table *table) {
     table->saved_lead_scan = ctx->lead_scan;
     table->saved_result_end = ctx->result_end;
     ctx->result_end = -1;
+    ctx->open_link = MD_NO_LINK; /* a cell's text is its own, which no link outside it reaches into */
+    /* the cell renders into a buffer of its own, which goes into the table reflowed: what of it came from results is
+       lost there, and the table reads as the writer's text */
+    table->saved_origin_base = ctx->origin_base;
+    ctx->origin_base = ctx->origin_count;
     ctx->lead_in = 0; /* the cell's buffer is its own line, which line_has_content already marks as continued */
     table->saved_fence_end = ctx->fence_end;
     ctx->table_end = -1;
@@ -6768,6 +7694,9 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
     ctx->lead_scan = table->saved_lead_scan;
     ctx->result_end = table->saved_result_end;
     ctx->fence_end = table->saved_fence_end;
+    ctx->origin_count = ctx->origin_base;
+    ctx->origin_base = table->saved_origin_base;
+    ctx->open_link = MD_NO_LINK; /* a table row's line ends no link the cell leaves open */
     ctx->html_head = -1;
     ctx->tag_line = -1;
     ctx->code_end = -1;
@@ -7954,6 +8883,7 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.table_end = -1;
     ctx.html_head = -1;
     ctx.result_end = -1;
+    ctx.open_link = MD_NO_LINK;
     ctx.fence_end = -1;
     ctx.tag_line = -1;
     ctx.code_end = -1;
@@ -8018,6 +8948,7 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     PyMem_Free(ctx.prefix.data);
     PyMem_Free(ctx.refs);
     PyMem_Free(ctx.code_spans);
+    PyMem_Free(ctx.origins);
     if (ctx.failed) {
         PyMem_Free(ctx.out.data);
         return NULL;
