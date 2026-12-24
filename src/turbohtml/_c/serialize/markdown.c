@@ -8264,8 +8264,13 @@ static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, 
     if (origin == own) {
         return -1; /* a definition the converter writes is its own, around the text it was handed too */
     }
+    /* the markers end where at most three spaces before the `[` do */
+    Py_ssize_t head = at;
+    while (head > start && at - head < 3 && data[head - 1] == ' ') {
+        head--;
+    }
     Py_ssize_t parsed;
-    (void)md_definition_open_at(data, at, len, 0, &parsed);
+    (void)md_definition_open_at(data, head, len, 0, &parsed);
     if (parsed < 0) {
         return -1;
     }
