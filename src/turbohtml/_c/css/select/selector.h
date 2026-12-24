@@ -177,17 +177,22 @@ typedef struct {
    (sel_ctx.value_memo); a shorter value costs less to read than a probe. */
 #define SEL_VALUE_MEMO_MIN 256
 
-/* How the last general-sibling walk for one compound ended: the compound it looked for,
-   the node it started from and its match status. */
+/* How a sibling walk ended: the node it started from and its match status; a :has() walk also keeps the sibling it
+   matched (stop). */
 typedef struct {
-    const void *key;
     const th_node *node;
+    const th_node *stop;
     int status;
 } sel_sibling_record;
 
-/* One record per combinator position (mod this count), so the nested walks of a chain such
-   as a ~ b ~ c keep their own. */
+/* The last walks for one key, the compound a walk looked for (or the :has() argument): one per parent, the most
+   recent first, so the walks of a run nested in a run of the same key keep the outer run's record. */
 #define SEL_SIBLING_RECORDS 4
+
+typedef struct {
+    const void *key;
+    sel_sibling_record walks[SEL_SIBLING_RECORDS];
+} sel_sibling_records;
 
 /* A per-query open-addressing memo of (key, node) answers that hold for the whole query,
    so a driver walking many candidates computes each answer once. The :has() memo turns the
@@ -211,6 +216,13 @@ typedef struct {
        dropped when they started the table over (sel_memo_renew) */
     size_t lasting;
     size_t dropped;
+    /* A query in document order reaches the node the last walk for a key started from before any entry of the
+       table, so the sibling walks stop there: the records of each key the selector walks for, which keep a long run
+       linear without an entry per sibling and key. An open-addressing table of record_mask + 1 slots, NULL until the
+       first walk records. */
+    sel_sibling_records *records;
+    size_t record_mask;
+    size_t record_count;
 } sel_memo;
 
 /* SEL_MEMO_RESTARTED: a renewing store started over a table that other stores had filled, so it grows again while
@@ -219,9 +231,6 @@ enum { SEL_MEMO_LIMIT_REACHED = 2, SEL_MEMO_RESTARTED = 3 };
 
 typedef struct {
     sel_memo table;
-    /* A query in document order reaches the node the last walk started from before any
-       entry of the table, so the sibling walks stop there. */
-    sel_sibling_record last_walks[SEL_SIBLING_RECORDS];
 } sel_sibling_memo;
 
 /* The cascade's count of one 'of S' clause: map takes each element sibling it counted to its 1-based order in the
