@@ -11557,18 +11557,18 @@ def test_cdata_section_spans_a_run_longer_than_an_arena_block() -> None:
         pytest.param(
             '<xsl:template match="/"><xsl:for-each select="r/i"><x><xsl:value-of select="/r/s"/></x></xsl:for-each>'
             "</xsl:template>",
-            f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 100}</r>",
+            f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 300}</r>",
             id="text",
         ),
         pytest.param(
             '<xsl:template match="/"><xsl:copy-of select="//e"/></xsl:template>',
-            f"<r>{'<e>' * 3000}{'</e>' * 3000}</r>",
+            f"<r>{'<e>' * 5000}{'</e>' * 5000}</r>",
             id="copies",
         ),
         pytest.param(
             '<xsl:template match="/"><xsl:variable name="v"><xsl:for-each select="r/i"><x><xsl:value-of select="/r/s"/>'
             '</x></xsl:for-each></xsl:variable><xsl:value-of select="string-length($v)"/></xsl:template>',
-            f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 100}</r>",
+            f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 300}</r>",
             id="fragment",
         ),
         pytest.param(
@@ -11577,7 +11577,7 @@ def test_cdata_section_spans_a_run_longer_than_an_arena_block() -> None:
             '<xsl:variable name="v"><xsl:value-of select="/r/s"/></xsl:variable><xsl:if test="$n &gt; 0">'
             '<xsl:call-template name="t"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:if>'
             "</xsl:template>",
-            f"<r><s>{'a' * 1_000_000}</s></r>",
+            f"<r><s>{'a' * 4_000_000}</s></r>",
             id="held-fragments",
         ),
     ],

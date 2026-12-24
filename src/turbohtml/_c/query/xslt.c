@@ -1535,8 +1535,9 @@ static int charge_operation(engine *eng, const char *phase) {
 }
 
 /* What the result trees of a run may hold beyond four copies of the source, fragments included: an arena keeps every
-   byte until its tree is freed. */
-#define XSLT_RESULT_TREE_BYTES ((size_t)256 * 1024 * 1024)
+   byte until its tree is freed. It still fits nine million result elements (96 bytes each, a nested 3000 x 3000
+   xsl:for-each that 1.17.5 answered in about 3 seconds) with a tenth to spare. */
+#define XSLT_RESULT_TREE_BYTES ((size_t)904 * 1024 * 1024)
 
 /* Charge the bytes out_tree's arena took since the last charge, an eighth of an operation each: eight characters of
    text cost one operation, a node three. Nothing else bounds what one instruction builds, and a nested xsl:for-each
@@ -7951,10 +7952,14 @@ static TH_NOINLINE int literal_children_bound(engine *eng, th_node *element, th_
    templates, then instantiate its children inside it. */
 static int instantiate_literal(engine *eng, th_node *element, th_node *out_parent) {
     uint16_t atom = atom_for_name(element->text, element->text_len);
-    th_node *copy = th_tree_make_element(eng->out_tree, element->text, element->text_len, atom, 0);
+    /* No name copy: the copy borrows the compiled stylesheet's, which outlives the result tree, as literal text does.
+       A name of its own took 16 bytes or more beside each 96-byte element. */
+    th_node *copy = th_tree_make_element(eng->out_tree, element->text, 0, atom, 0);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
+    copy->text = element->text;
+    copy->text_len = element->text_len;
     /* Without a method from xsl:output, the html method can still be picked once the result's root element is known. */
     if ((eng->output_method == OUT_HTML || !eng->method_seen) && !name_is_prefixed(element->text, element->text_len)) {
         Py_ssize_t length = 0;
