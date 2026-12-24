@@ -420,7 +420,8 @@ static uintptr_t query_owner_key(PyObject *item) {
 PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
     PyObject *nodes;
     PyObject *selector;
-    if (!PyArg_ParseTuple(args, "O!U:_matches_many", &PyList_Type, &nodes, &selector)) {
+    if (!PyArg_ParseTuple(args, "O!O:_matches_many", &PyList_Type, &nodes, &selector) ||
+        check_selector_arg(selector) < 0) {
         return NULL;
     }
     Py_ssize_t count = PyList_GET_SIZE(nodes);
@@ -940,10 +941,23 @@ static int append_nested_scoped(PyObject *out, module_state *state, PyObject *ha
 PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
     PyObject *roots_obj;
     PyObject *selector;
-    if (!PyArg_ParseTuple(args, "O!U:_select_many", &PyList_Type, &roots_obj, &selector)) {
+    if (!PyArg_ParseTuple(args, "O!O:_select_many", &PyList_Type, &roots_obj, &selector) ||
+        check_selector_arg(selector) < 0) {
         return NULL;
     }
     Py_ssize_t count = PyList_GET_SIZE(roots_obj);
+    module_state *state = PyModule_GetState(module);
+    for (Py_ssize_t index = 0; index < count; index++) {
+        PyObject *root = PyList_GET_ITEM(roots_obj, index);
+        if (!is_node(root, state)) {
+            PyObject *name = PyType_GetName(Py_TYPE(root));
+            if (name != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                PyErr_Format(PyExc_TypeError, "select_many() roots must be nodes, not %U", name);
+                Py_DECREF(name);
+            }
+            return NULL;
+        }
+    }
     PyObject *out = PyList_New(0);
     if (out == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;   /* GCOVR_EXCL_LINE */
@@ -964,7 +978,6 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
     for (Py_ssize_t index = 0; index < count; index++) {
         roots[index].node = (NodeObject *)PyList_GET_ITEM(roots_obj, index);
     }
-    module_state *state = PyModule_GetState(module);
     int error = 0;
     PyObject *handles = NULL;
 #ifndef Py_GIL_DISABLED

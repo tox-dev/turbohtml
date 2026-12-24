@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
 import turbohtml
 from turbohtml import Element
 from turbohtml._html import (
+    matches_many,
     query_add_class,
     query_attr,
     query_children,
@@ -20,13 +21,14 @@ from turbohtml._html import (
     query_toggle_class,
     query_unique,
     select_limited,
+    select_many,
 )
 from turbohtml.build import E
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from turbohtml import Document
+    from turbohtml import Document, Node
 
 
 def test_unique_keeps_the_first_of_each_node() -> None:
@@ -231,3 +233,103 @@ def test_the_entries_reject_a_non_node(
 ) -> None:
     with pytest.raises(TypeError):
         entry(*args)
+
+
+def _paragraph() -> Element:
+    paragraph = turbohtml.parse("<p>a</p>").find("p")
+    assert paragraph is not None
+    return paragraph
+
+
+@pytest.mark.parametrize(
+    "roots",
+    [
+        pytest.param([5], id="int"),
+        pytest.param(["p"], id="str"),
+        pytest.param([turbohtml.parse("<p>a</p>"), None], id="later-none"),
+    ],
+)
+def test_select_many_rejects_a_root_that_is_not_a_node(roots: list[Document | int | str | None]) -> None:
+    with pytest.raises(TypeError, match=r"select_many\(\) roots must be nodes, not (int|str|NoneType)"):
+        select_many(cast("list[Element]", roots), "p")
+
+
+def test_select_many_searches_any_node_root() -> None:
+    document = turbohtml.parse("<p>a</p><b>b</b>")
+    bold = document.find("b")
+    assert bold is not None
+    text = bold.children[0]
+    assert [node.tag for node in select_many(cast("list[Element]", [document, text]), "p, b")] == ["p", "b"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(select_many, id="select_many"),
+        pytest.param(matches_many, id="matches_many"),
+        pytest.param(query_closest, id="closest"),
+    ],
+)
+def test_a_selector_of_another_type_is_named(call: Callable[[list[Element], str], list[Element]]) -> None:
+    with pytest.raises(TypeError, match=r"^selector must be a str$"):
+        call([_paragraph()], cast("str", 5))
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        pytest.param(query_attr, "attribute name", id="attr"),
+        pytest.param(query_has_class, "class name", id="has_class"),
+        pytest.param(query_add_class, "class name", id="add_class"),
+        pytest.param(query_remove_class, "class name", id="remove_class"),
+        pytest.param(query_toggle_class, "class name", id="toggle_class"),
+    ],
+)
+def test_a_name_of_another_type_is_named(call: Callable[[list[Element], str], object], message: str) -> None:
+    with pytest.raises(TypeError, match=f"^{message} must be a str$"):
+        call([_paragraph()], cast("str", b"x"))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(query_attr, id="attr"),
+        pytest.param(query_has_class, id="has_class"),
+        pytest.param(query_add_class, id="add_class"),
+        pytest.param(query_remove_class, id="remove_class"),
+        pytest.param(query_toggle_class, id="toggle_class"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("member", "type_name"),
+    [
+        pytest.param(lambda: 5, "int", id="int"),
+        pytest.param(lambda: turbohtml.parse("<p>a</p>"), "Document", id="document"),
+        pytest.param(lambda: _paragraph().children[0], "Text", id="text"),
+    ],
+)
+def test_attribute_entries_reject_a_member_that_is_not_an_element(
+    call: Callable[[list[Element], str], object], member: Callable[[], Node | int], type_name: str
+) -> None:
+    with pytest.raises(TypeError, match=f"^Query members must be Element instances, not {type_name}$"):
+        call(cast("list[Element]", [member()]), "x")
+
+
+def test_class_entries_check_each_member() -> None:
+    paragraph = _paragraph()
+    with pytest.raises(TypeError, match="not int"):
+        query_add_class(cast("list[Element]", [paragraph, 5]), "x")
+    assert paragraph.attrs["class"] == ["x"]
+
+
+@pytest.mark.parametrize(
+    "nodes",
+    [
+        pytest.param([5], id="int"),
+        pytest.param(["p"], id="str"),
+    ],
+)
+def test_text_rejects_a_member_that_is_not_a_node(nodes: list[int | str]) -> None:
+    paragraph = _paragraph()
+    with pytest.raises(TypeError, match=r"^Query members must be nodes, not (int|str)$"):
+        query_text(cast("list[Element]", [paragraph, *nodes]))

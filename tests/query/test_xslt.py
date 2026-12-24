@@ -3807,8 +3807,20 @@ def test_transform_top_level_param_evaluation_error_raises() -> None:
 
 def test_transform_non_node_source_raises() -> None:
     convert = Transform(_sheet('<xsl:template match="/">x</xsl:template>'))
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="source must be a parsed Node, not str"):
         convert("not a node")  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda: Transform(cast("Node", 5)), id="Transform"),
+        pytest.param(lambda: transform(cast("Node", 5), turbohtml.parse_xml("<r/>")), id="transform"),
+    ],
+)
+def test_transform_non_node_stylesheet_names_the_argument(call: Callable[[], object]) -> None:
+    with pytest.raises(TypeError, match="stylesheet must be a parsed Node, not int"):
+        call()
 
 
 def test_transform_unknown_xsl_element_instantiates_nothing() -> None:
@@ -5765,6 +5777,42 @@ def _import_sheet(href: str = "base.xsl") -> turbohtml.Document:
         '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
         f'<xsl:import href="{href}"/></xsl:stylesheet>'
     )
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        pytest.param({"base_url": 5}, "base_url must be a str, an os.PathLike or None, not int", id="base_url-int"),
+        pytest.param(
+            {"base_url": b"/x"}, "base_url must be a str, an os.PathLike or None, not bytes", id="base_url-bytes"
+        ),
+        pytest.param(
+            {"import_root": 5}, "import_root must be a str, an os.PathLike or None, not int", id="import_root"
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "sheet",
+    [
+        pytest.param(lambda: _sheet('<xsl:template match="/">x</xsl:template>'), id="self-contained"),
+        pytest.param(_import_sheet, id="importing"),
+    ],
+)
+def test_transform_resource_option_of_another_type_raises(
+    options: dict[str, int | bytes], message: str, sheet: Callable[[], turbohtml.Document]
+) -> None:
+    with pytest.raises(TypeError, match=message):
+        Transform(sheet(), **options)  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+
+
+def test_transform_accepts_a_path_base_url(tmp_path: Path) -> None:
+    (tmp_path / "base.xsl").write_text(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+        '<xsl:output method="text"/><xsl:template match="/">based</xsl:template></xsl:stylesheet>',
+        encoding="utf-8",
+    )
+    convert = Transform(_import_sheet(), base_url=tmp_path / "main.xsl")  # ty: ignore[invalid-argument-type]  # os.PathLike works too
+    assert convert(turbohtml.parse_xml("<r/>")) == "based"
 
 
 def test_transform_import_disabled_allows_self_contained_stylesheet() -> None:
