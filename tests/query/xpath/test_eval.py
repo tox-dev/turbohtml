@@ -2264,6 +2264,33 @@ def test_html_namespace_axis_holds_only_xml() -> None:
     assert parse('<p xmlns:a="urn:a">x</p>').xpath("//p/namespace::*") == [_XML_NS]
 
 
+def test_namespace_nodes_a_step_holds_are_bounded() -> None:
+    # every child has 201 namespace nodes, 4.2 million in all, past the 64 MiB the step's node-set may hold
+    with pytest.raises(ValueError, match="namespace node memory limit"):
+        _declaring_root(200, 21_000).xpath("count(//namespace::*)")
+
+
+def _declaring_root(prefixes: int, children: int) -> Document:
+    declarations = " ".join(f'xmlns:p{at}="urn:{at}"' for at in range(prefixes))
+    return parse_xml(f"<r {declarations}>{'<e/>' * children}</r>")
+
+
+def test_namespace_nodes_count_toward_operation_limit() -> None:
+    # each child lists its 5,001 namespace nodes in a node-set of its own, 55 million of them
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        _declaring_root(5_000, 11_000).xpath("count(//e[count(namespace::*) = 0])")
+
+
+def test_namespace_scope_climbs_count_toward_operation_limit() -> None:
+    # each of the 25,000 nested elements redeclares one prefix, so finding its two namespace nodes climbs and reads a
+    # declaration at every level above it: 312 million of each
+    depth = 25_000
+    opening = '<e xmlns:q="urn:q">'
+    document = parse_xml(f"<r>{opening * depth}{'</e>' * depth}</r>")
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        document.xpath("count(//e[count(namespace::*) = 0])")
+
+
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"
 
 

@@ -79,6 +79,10 @@ static PyObject *lowered_names(PyObject *names) {
 /* Fill the options from the trailing arguments every entry point shares; returns -1 with an error set. `allow` and
    `deny` are owned by the options afterwards, so clean_options_clear must run. */
 static int clean_options_take(clean_options *options, PyObject *allow, PyObject *deny) {
+    if (deny == Py_None) { /* only the allowlist has a None form: the query filter tests deny membership */
+        PyErr_SetString(PyExc_TypeError, "query_deny must be a frozenset of str, not None");
+        return -1;
+    }
     options->allow = lowered_names(allow);
     if (options->allow == NULL) {
         return -1;
@@ -978,6 +982,10 @@ TH_NODE_API(, PyObject *, turbohtml_document_extract_links, (PyObject * self, Py
     if (!PyArg_ParseTuple(args, "OppppOOOOOO:_extract_links", &base_url, &external_only, &options.strict,
                           &options.trailing_slash, &options.strip_fragment, &allow, &deny, &options.content,
                           &options.language_params, &options.language, &options.iso_639_1)) {
+        return NULL;
+    }
+    if (base_url != Py_None && !PyUnicode_Check(base_url)) {
+        PyErr_Format(PyExc_TypeError, "base_url must be a str or None, not %.100s", Py_TYPE(base_url)->tp_name);
         return NULL;
     }
     if (external_only && base_url == Py_None) {
