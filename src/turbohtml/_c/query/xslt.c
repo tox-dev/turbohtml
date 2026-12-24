@@ -3087,7 +3087,7 @@ static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
 }
 
 /* A declaration added below an answered climb changes only the answers for its own prefix; clearing every prefix
-   would let one generated declaration per element repeat the full climbs. */
+   would let one late namespace node per element repeat the full climbs. */
 static void output_ns_cache_invalidate(engine *eng, const th_node *node, const char *name, Py_ssize_t name_len) {
     if (node->first_child == NULL || name_len <= 6 || memcmp(name, "xmlns:", 6) != 0) {
         return;
@@ -3295,6 +3295,18 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
     }
     match_set_free(&seen);
     return rc;
+}
+
+/* Section 7.1.3 makes an attribute added to an element that already has children an error, and libxslt signals it.
+   Ignoring it, the other choice the section allows, would let a stylesheet that libxslt rejects run here. The output
+   tree holds no empty text node, so any child counts. */
+static int reject_late_attribute(engine *eng, const th_node *out_parent) {
+    if (out_parent->first_child == NULL) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError,
+                    "xslt: attribute nodes must be added before any child nodes are added to an element");
+    return fail_py(eng);
 }
 
 static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, const th_node_attr *attr);
@@ -4369,6 +4381,9 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
 static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) {
     if (out_parent->type != TH_NODE_ELEMENT) {
         return 0;
+    }
+    if (reject_late_attribute(eng, out_parent) < 0) {
+        return -1;
     }
     Py_ssize_t name_len = 0;
     const Py_UCS4 *name_avt = attr_lookup(eng->sheet_tree, instruction, "name", 4, &name_len);
@@ -7590,6 +7605,9 @@ static int output_prefix_binding(engine *eng, th_node *element, const char *pref
    prefixed name keeps the namespace it has in the source: a prefix nothing binds in the output is declared, one bound
    to another URI gives way to a prefix bound to the attribute's URI or a generated ns_N, as for xsl:attribute. */
 static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, const th_node_attr *attr) {
+    if (reject_late_attribute(eng, out_parent) < 0) {
+        return -1;
+    }
     Py_ssize_t name_len = 0;
     const char *name = th_attr_name(eng->src_tree, attr->name_atom, &name_len);
     const char *colon = memchr(name, ':', (size_t)name_len);
