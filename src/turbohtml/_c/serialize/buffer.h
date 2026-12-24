@@ -33,6 +33,14 @@ typedef struct {
     struct th_clone_seen *clone_seen;
     const struct th_node *rawtext_parent;
     int rawtext_blocked;
+    /* set by the writers that may leave a start tag out: the minifier's optional ones, the lossless writer's implied */
+    int drops_start_tags;
+    /* the element an inner serialization writes the children of: a reparse reads them as a fragment in its context */
+    const struct th_node *context_root;
+    /* ancestors the raw-text check climbed without its memo, held below the output written so the climbs stay linear */
+    Py_ssize_t rawtext_climbed;
+    /* the last parent that climb found under HTML elements alone, so its other raw-text children skip the climb */
+    const struct th_node *rawtext_html_parent;
     /* whether a text-only element encloses each element ser_in_text_only has walked (internal.h) */
     struct th_text_only_seen *text_only_seen;
     Py_ssize_t clone_copied;

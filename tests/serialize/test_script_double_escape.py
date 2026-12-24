@@ -227,11 +227,11 @@ def test_script_data_after_a_markup_child_is_read_with_it(
         pytest.param(Element("script", children=[Text("<!--<script>"), Element("i")]), id="markup"),
     ],
 )
-def test_script_nested_in_a_raw_text_element_adds_no_end_tag(nested: Element, write: Callable[[Node], str]) -> None:
+def test_script_nested_in_a_raw_text_element_stays_one_script(nested: Element, write: Callable[[Node], str]) -> None:
     outer: Final[Element] = Element("script", children=[Element("b", children=[nested]), Text("x<img src=x>")])
-    output: Final[str] = write(outer)
-    assert "</script></script>" not in output
-    assert parse(output).select("img") == []
+    reparsed: Final[Document] = parse(write(outer))
+    assert len(reparsed.select("script")) == 1
+    assert reparsed.select("img") == []
 
 
 @pytest.mark.parametrize(

@@ -1055,6 +1055,9 @@ static const th_noscript_span *mini_noscript_span(const th_minify_source *source
 static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_minify_opts *opts,
                              const th_serialize_opts *st) {
     th_node *node = root;
+    if (st->inner) {
+        out->context_root = root;
+    }
     int preserve = 0;
     int formatting = 0;
     int last_was_space =
@@ -1117,7 +1120,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 if (node->atom == TH_TAG_PLAINTEXT) {
                     after_plaintext = 1;
                 } else if (!(st->inner && node == root)) {
-                    ser_end_script_double_escape(out, node, content, 0);
+                    ser_end_rawtext(out, tree, node, content, 0);
                     ser_close_tag(out, node);
                 }
                 break;
@@ -1222,7 +1225,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
 
 Py_UCS4 *th_node_minify(th_tree *tree, th_node *node, const th_minify_opts *minify, const th_serialize_opts *opts,
                         Py_ssize_t *out_len) {
-    sbuf out = {0};
+    sbuf out = {.drops_start_tags = 1};
     th_serialize_opts context = *opts;
     th_xml_unwrap unwrap = {.spend = {0, 0, TH_XML_NS_BASE}};
     context.xml_unwrap = &unwrap; /* markup inside a raw-text element goes through the XML walk under xml */
