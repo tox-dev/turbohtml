@@ -3772,17 +3772,23 @@ typedef struct {
    ancestors, so a deep tree costs heap rather than C stack. A node is linked to its children once the last of them is
    rebuilt, bottom-up, as nested _reconstruct calls did. */
 PyObject *turbohtml_reconstruct_tree(PyObject *module, PyObject *args) {
-    PyObject *records;
+    PyObject *listed;
     int xml;
     int scripting = 0; /* absent from a pickle of a tree without it, and from one made before it was recorded */
-    if (!PyArg_ParseTuple(args, "O!i|p", &PyList_Type, &records, &xml, &scripting)) {
+    if (!PyArg_ParseTuple(args, "O!i|p", &PyList_Type, &listed, &xml, &scripting)) {
         return NULL;
     }
     module_state *state = PyModule_GetState(module);
-    Py_ssize_t total = PyList_GET_SIZE(records);
+    /* a record's kind and child count convert through __index__, which can edit the caller's list */
+    PyObject *records = PyList_AsTuple(listed);
+    if (records == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        return NULL;       /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_ssize_t total = PyTuple_GET_SIZE(records);
     reconstruct_frame *frames = PyMem_Malloc((size_t)(total > 0 ? total : 1) * sizeof(reconstruct_frame));
     PyObject *leaf_children = PyList_New(0);
     if (frames == NULL || leaf_children == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        Py_DECREF(records);                        /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(frames);                        /* GCOVR_EXCL_LINE: allocation-failure path */
         Py_XDECREF(leaf_children);                 /* GCOVR_EXCL_LINE: allocation-failure path */
         return PyErr_NoMemory();                   /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -3794,7 +3800,7 @@ PyObject *turbohtml_reconstruct_tree(PyObject *module, PyObject *args) {
         int kind;
         PyObject *data;
         Py_ssize_t count = 0;
-        PyObject *record = PyList_GET_ITEM(records, index);
+        PyObject *record = PyTuple_GET_ITEM(records, index);
         PyObject *node = NULL;
         if (PyObject_TypeCheck(record, (PyTypeObject *)state->node_type)) {
             if (index == 0) { /* the pickled node itself is always a record, never a shared wrapper */
@@ -3802,6 +3808,10 @@ PyObject *turbohtml_reconstruct_tree(PyObject *module, PyObject *args) {
             }
             node =
                 Py_NewRef(record); /* a node the pickle shares with another object, already rebuilt with its subtree */
+        } else if (!PyTuple_CheckExact(record)) {
+            /* parsing reads another sequence's items through __getitem__ and lends out ones it may have dropped */
+            PyErr_Format(PyExc_TypeError, "a pickled record must be a tuple, not %.100s", Py_TYPE(record)->tp_name);
+            break;
         } else if (!PyArg_Parse(record, "(iOn)", &kind, &data, &count)) {
             break;
         } else if (count < 0) {
@@ -3851,6 +3861,7 @@ PyObject *turbohtml_reconstruct_tree(PyObject *module, PyObject *args) {
     }
     PyMem_Free(frames);
     Py_DECREF(leaf_children);
+    Py_DECREF(records);
     return root;
 }
 

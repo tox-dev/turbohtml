@@ -2802,10 +2802,14 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
             goto fail;                                            /* GCOVR_EXCL_LINE */
         }
     }
-    Py_ssize_t position = 0;
-    PyObject *name;
-    PyObject *values;
-    while (PyDict_Next(properties, &position, &name, &values)) {
+    /* a nested item's attributes are read through Python, which can edit this dict, so the walk reads a snapshot */
+    Py_SETREF(properties, PyDict_Items(properties));
+    if (properties == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        goto fail;            /* GCOVR_EXCL_LINE */
+    }
+    for (Py_ssize_t position = 0; position < PyList_GET_SIZE(properties); position++) {
+        PyObject *name = PyTuple_GET_ITEM(PyList_GET_ITEM(properties, position), 0);
+        PyObject *values = PyTuple_GET_ITEM(PyList_GET_ITEM(properties, position), 1);
         Py_ssize_t name_length = microdata_json_text_size(name, *allowance);
         if (name_length < 0) {
             goto fail;
@@ -2839,7 +2843,14 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
                 }
                 *allowance -= value_length + 16 + depth * 8;
             }
-            PyObject *entry = nested ? microdata_as_dict(value, item_type, allowance, depth + 1) : Py_NewRef(value);
+            PyObject *entry;
+            if (nested) {
+                Py_INCREF(value); /* the nested walk runs Python, which can drop the value from its list */
+                entry = microdata_as_dict(value, item_type, allowance, depth + 1);
+                Py_DECREF(value);
+            } else {
+                entry = Py_NewRef(value);
+            }
             int added = entry == NULL ? -1 : PyList_Append(rendered, entry); /* GCOVR_EXCL_BR_LINE: allocation */
             Py_XDECREF(entry);
             if (added < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
