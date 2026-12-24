@@ -123,7 +123,17 @@ class Detection:
     tld: str | None = None
 
     def __post_init__(self) -> None:
-        """Reject an out-of-range threshold, the contradictory allowed+excluded combination, and a malformed TLD."""
+        """
+        Reject a str given for a list of encodings, an out-of-range threshold, allowed with excluded, and a bad TLD.
+
+        :raises TypeError: if ``allowed`` or ``excluded`` is a str or bytes rather than a collection of names.
+        :raises ValueError: if the threshold, the allowed+excluded combination, or the TLD is invalid.
+        """
+        for field, names in (("allowed", self.allowed), ("excluded", self.excluded)):
+            # a str is iterable, so allowed="koi8-r" would otherwise allow the encodings k, o, i, 8, - and r
+            if isinstance(names, (str, bytes, bytearray)):
+                msg = f"{field} must be a collection of str, not {type(names).__name__}"
+                raise TypeError(msg)
         if not 0.0 <= self.threshold <= 1.0:
             msg = f"threshold must be within [0.0, 1.0], got {self.threshold}"
             raise ValueError(msg)

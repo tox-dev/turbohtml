@@ -26,7 +26,7 @@ if not _CORPUS.exists():  # pragma: no cover  # the skip runs only without the v
 _XFAIL: Final[MappingProxyType[str, str]] = MappingProxyType({
     "REC/test-10-3": "not yet supported: locale-aware xsl:sort collation (lang='de') needs an ICU/locale layer "
     "turbohtml does not carry; the default is Unicode-codepoint collation",
-    "REC/test-12.4-1": "not yet supported: generate-id over the namespace:: axis needs the XPath namespace axis",
+    "REC/test-12.4-1": "generate-id() strings are implementation-defined; the expected output holds libxslt's",
     "REC/test-5.2-10": "not yet supported: id() over DTD-declared ID attributes needs a DTD layer the parser "
     "does not have",
     "REC/test-7.1.1-3": "libxslt keeps the namespace that the literal result element's xsl:exclude-result-prefixes "

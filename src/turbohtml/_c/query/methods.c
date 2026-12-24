@@ -265,9 +265,7 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
         }
         handle_note_walk(handle_obj, origin, walked);
     }
-    if (memo.table.slots != NULL) {
-        sel_memo_free(&memo.table);
-    }
+    sel_memo_free(&memo.table);
     if (memo.table.failed) {
         PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
         error = 1;
@@ -427,7 +425,8 @@ static uintptr_t query_owner_key(PyObject *item) {
 PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
     PyObject *nodes;
     PyObject *selector;
-    if (!PyArg_ParseTuple(args, "O!U:_matches_many", &PyList_Type, &nodes, &selector)) {
+    if (!PyArg_ParseTuple(args, "O!O:_matches_many", &PyList_Type, &nodes, &selector) ||
+        check_selector_arg(selector) < 0) {
         return NULL;
     }
     Py_ssize_t count = PyList_GET_SIZE(nodes);
@@ -468,7 +467,7 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
             sel_position_memo positions = {0}; /* a sibling position does not depend on the scope */
             sel_deep_query deep;
             compiled = sel_deep_enter(compiled, &deep);
-            for (; index < count; index++) {
+            for (; index < count && !memo_stopped(&sibling_memo, NULL); index++) {
                 item = PyList_GET_ITEM(nodes, order == NULL ? index : order[index].index);
                 if (!Py_IS_TYPE(item, (PyTypeObject *)state->element_type)) {
                     PyErr_SetString(PyExc_TypeError, "filter candidates must be Element instances");
@@ -947,10 +946,23 @@ static int append_nested_scoped(PyObject *out, module_state *state, PyObject *ha
 PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
     PyObject *roots_obj;
     PyObject *selector;
-    if (!PyArg_ParseTuple(args, "O!U:_select_many", &PyList_Type, &roots_obj, &selector)) {
+    if (!PyArg_ParseTuple(args, "O!O:_select_many", &PyList_Type, &roots_obj, &selector) ||
+        check_selector_arg(selector) < 0) {
         return NULL;
     }
     Py_ssize_t count = PyList_GET_SIZE(roots_obj);
+    module_state *state = PyModule_GetState(module);
+    for (Py_ssize_t index = 0; index < count; index++) {
+        PyObject *root = PyList_GET_ITEM(roots_obj, index);
+        if (!is_node(root, state)) {
+            PyObject *name = PyType_GetName(Py_TYPE(root));
+            if (name != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                PyErr_Format(PyExc_TypeError, "select_many() roots must be nodes, not %U", name);
+                Py_DECREF(name);
+            }
+            return NULL;
+        }
+    }
     PyObject *out = PyList_New(0);
     if (out == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;   /* GCOVR_EXCL_LINE */
@@ -971,7 +983,6 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
     for (Py_ssize_t index = 0; index < count; index++) {
         roots[index].node = (NodeObject *)PyList_GET_ITEM(roots_obj, index);
     }
-    module_state *state = PyModule_GetState(module);
     int error = 0;
     PyObject *handles = NULL;
 #ifndef Py_GIL_DISABLED
@@ -3141,7 +3152,7 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     th_node *last = NULL; /* the previous climb's answer, already in the map */
     int error = 0;
     Py_ssize_t position = from;
-    for (; position < to; position++) {
+    for (; position < to && !memo_stopped(&memo, NULL); position++) {
         Py_ssize_t index;
         th_node *node;
         const int take = closest_take(call, handle, group, position, &index, &node);
@@ -3276,7 +3287,7 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     th_node *last = NULL; /* the previous climb's answer, already output */
     int error = 0;
     Py_ssize_t position = from;
-    for (; position < to; position++) {
+    for (; position < to && !memo_stopped(&memo, &memo_other); position++) {
         Py_ssize_t index;
         th_node *start;
         const int take = closest_take(call, handle, group, position, &index, &start);
@@ -3512,26 +3523,30 @@ static int prune_keep_match(th_node_map *keep, th_node *node, th_node *origin) {
     return 0;
 }
 
-/* The query edits unlink under the tree lock with no Python call in between, so the iterator count holds for a whole
-   pass; the callers pass it as a literal, so the compiler clones each pass and a tree with no live iterator unlinks
-   without testing for one. */
-static inline void query_unlink(th_tree *tree, th_node *node, int iterators) {
-    if (iterators || th_tree_has_live_ranges(tree)) {
-        th_node_remove_silent(tree, node);
+/* The query edits unlink under the tree lock with no Python call in between, so whether the tree holds a live
+   iterator, a live Range or an observer holds for a whole pass; the callers pass it as a literal, so the compiler
+   clones each pass and a tree with none of them unlinks without testing for one. */
+static inline void query_unlink(th_tree *tree, th_node *node, int tracked) {
+    if (tracked) {
+        th_node_remove_observed(tree, node);
     } else {
         th_node_remove(node);
     }
 }
 
+static int tree_tracks_edits(const th_tree *tree) {
+    return th_tree_has_iterators(tree) || th_tree_has_live_ranges(tree) || th_tree_has_observers(tree);
+}
+
 /* Remove every node under origin that keep does not hold. Removing one node rewires only links outside the nodes
    still to visit, and subtree_after reads them before the remove, so no snapshot pointer goes stale. */
-static void prune_unkept(th_tree *tree, th_node *origin, const th_node_map *keep, int iterators) {
+static void prune_unkept(th_tree *tree, th_node *origin, const th_node_map *keep, int tracked) {
     th_node *node = origin->first_child;
     while (node != NULL) {
         Py_ssize_t mark = th_node_map_find(keep, node);
         if (mark == 0) {
             th_node *after = subtree_after(node, origin);
-            query_unlink(tree, node, iterators);
+            query_unlink(tree, node, tracked);
             node = after;
         } else if (mark == PRUNE_MATCH) {
             node = subtree_after(node, origin); /* a match: keep its whole subtree, skip it */
@@ -3582,7 +3597,8 @@ retry:;
                        &position_memo,
                        &memo.table,
                        NULL};
-        for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+        for (th_node *node = origin->first_child; node != NULL && !memo_stopped(&memo, NULL);
+             node = preorder_next(node, origin)) {
             if (node->type != TH_NODE_ELEMENT) {
                 continue;
             }
@@ -3606,7 +3622,7 @@ retry:;
         if (!error) {
             /* Pass 2: pure-C edit (see prune_unkept). */
             handle_drop_index(handle);
-            if (th_tree_has_iterators(tree_of(self))) {
+            if (tree_tracks_edits(tree_of(self))) {
                 prune_unkept(tree_of(self), origin, &keep, 1);
             } else {
                 prune_unkept(tree_of(self), origin, &keep, 0);
@@ -3658,9 +3674,9 @@ static int snapshot_push(node_snapshot *snapshot, th_node *node) {
 
 /* Detach each matched node (see query_unlink). A node never frees on remove, only unlinks, and re-detaching an
    already-detached node is a no-op, so a nested match whose ancestor already left the tree drops harmlessly. */
-static void remove_matches(th_tree *tree, const node_snapshot *snapshot, int iterators) {
+static void remove_matches(th_tree *tree, const node_snapshot *snapshot, int tracked) {
     for (Py_ssize_t at = 0; at < snapshot->count; at++) {
-        query_unlink(tree, snapshot->items[at], iterators);
+        query_unlink(tree, snapshot->items[at], tracked);
     }
 }
 
@@ -3690,7 +3706,8 @@ static int snapshot_matches(sel_compiled *compiled, th_node *origin, node_snapsh
                    &memo.table,
                    NULL};
     int result = 0;
-    for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+    for (th_node *node = origin->first_child; node != NULL && !memo_stopped(&memo, NULL);
+         node = preorder_next(node, origin)) {
         if (node->type != TH_NODE_ELEMENT) {
             continue;
         }
@@ -3736,7 +3753,7 @@ retry:;
             error = 1;                                           /* GCOVR_EXCL_LINE: allocation-failure path */
         } else if (snapshot.count > 0) {
             handle_drop_index(handle);
-            if (th_tree_has_iterators(tree_of(self))) {
+            if (tree_tracks_edits(tree_of(self))) {
                 remove_matches(tree_of(self), &snapshot, 1);
             } else {
                 remove_matches(tree_of(self), &snapshot, 0);
@@ -3779,7 +3796,7 @@ retry:;
         } else if (snapshot.count > 0) {
             handle_drop_index(handle);
             /* GCOVR_EXCL_BR_START: allocation failure */
-            if (th_node_unwrap_all(tree_of(self), origin, snapshot.items, snapshot.count, 0) < 0) {
+            if (th_node_unwrap_all(tree_of(self), origin, snapshot.items, snapshot.count) < 0) {
                 /* GCOVR_EXCL_BR_STOP */
                 PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
                 error = 1;        /* GCOVR_EXCL_LINE: allocation failure */

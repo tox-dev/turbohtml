@@ -112,6 +112,7 @@ th_node *th_element_attach_shadow(th_tree *tree, th_node *host, int mode) {
     tree->shadows[tree->shadow_count].host = host;
     tree->shadows[tree->shadow_count].root = root;
     tree->shadow_count++;
+    tree->edit_version++;
     return root;
 }
 
@@ -251,6 +252,7 @@ int th_node_rename(th_tree *tree, th_node *node, const Py_UCS4 *tag, Py_ssize_t 
     }
     node->atom = atom;
     tree->xmlns_version++; /* the XPath namespace index holds the old name resolved */
+    tree->edit_version++;
     node->css_name_safety = 0;
     node->xml_name_class = 0;
     if (node->parent != NULL) {
@@ -890,7 +892,7 @@ int th_node_set_data(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize
     if (replace_char_data(tree, node, data, len) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    tree->data_version++;
+    tree->edit_version++;
     if (tree->live_ranges != NULL) {
         th_live_replace_data(tree, node, 0, old_len, len);
     }
@@ -903,7 +905,7 @@ int th_node_delete_data(th_tree *tree, th_node *node, Py_ssize_t from, Py_ssize_
     if (delete_char_data(tree, node, from, to) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    tree->data_version++;
+    tree->edit_version++;
     th_live_replace_data(tree, node, from, to - from, 0);
     return 0;
 }
@@ -1047,6 +1049,12 @@ int th_node_attr_del(th_tree *tree, th_node *node, const char *name, Py_ssize_t 
 }
 
 void th_node_attrs_clear(th_tree *tree, th_node *node) {
+    if (tree->observers != NULL) {
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            const th_node_attr *attr = &node->attrs[index];
+            th_mo_attr_changed(tree, node, attr->name_atom, attr->value, attr->value_len, 1);
+        }
+    }
     tree->attr_version++;
     tree->id_version++;
     tree->radio_index_valid = 0;
@@ -1220,6 +1228,7 @@ static TH_NOINLINE void run_pre_removing_steps(th_tree *tree, th_node *child) {
 }
 
 void th_node_remove_silent(th_tree *tree, th_node *child) {
+    tree->edit_version++;
     if (tree->node_iterator_count > 0) {
         run_pre_removing_steps(tree, child);
     }
@@ -1229,9 +1238,17 @@ void th_node_remove_silent(th_tree *tree, th_node *child) {
     node_remove(child);
 }
 
+/* Out of line, like run_pre_removing_steps, and reached through a tail call: a tree with no observer pays one test,
+   and the edit primitives keep the inlining and frame they have without the record. */
+static TH_NOINLINE void remove_recorded(th_tree *tree, th_node *child) {
+    th_mo_child_removed(tree, child->parent, child, child->prev_sibling, child->next_sibling);
+    th_node_remove_silent(tree, child);
+}
+
 void th_node_remove_observed(th_tree *tree, th_node *child) {
-    if (child->parent != NULL) {
-        th_mo_child_removed(tree, child->parent, child, child->prev_sibling, child->next_sibling);
+    if (TH_UNLIKELY(tree->observers != NULL) && child->parent != NULL) {
+        remove_recorded(tree, child);
+        return;
     }
     th_node_remove_silent(tree, child);
 }
@@ -1420,19 +1437,20 @@ static int unwrap_positions(th_tree *tree, const unwrap_index *index, th_node_ma
     return 0;
 }
 
-/* th_node_remove_silent, or th_node_remove_observed when observed, without the pre-removing steps: the caller has
-   already moved the iterators to where the whole unwrap leaves them. */
-static void unwrap_unlink(th_tree *tree, th_node *child, int observed) {
-    if (observed) {
+/* th_node_remove_observed without the pre-removing steps: the caller has already moved the iterators to where the
+   whole unwrap leaves them. */
+static void unwrap_unlink(th_tree *tree, th_node *child) {
+    if (tree->observers != NULL) {
         th_mo_child_removed(tree, child->parent, child, child->prev_sibling, child->next_sibling);
     }
     if (tree->live_ranges != NULL) {
         th_live_removed(tree, child);
     }
+    tree->edit_version++;
     node_remove(child);
 }
 
-int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py_ssize_t count, int observed) {
+int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py_ssize_t count) {
     if (tree->node_iterator_count > 0) {
         unwrap_index index;
         if (unwrap_index_build(&index, origin, nodes, count) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -1460,17 +1478,13 @@ int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py
         th_node *parent = node->parent;
         while (node->first_child != NULL) {
             th_node *child = th_unwrap_child(node);
-            unwrap_unlink(tree, child, observed);
+            unwrap_unlink(tree, child);
             if (child->type == TH_NODE_CONTENT) {
                 continue;
             }
-            if (observed) {
-                th_node_insert_before_observed(tree, parent, child, node);
-            } else {
-                th_node_insert_before_live(tree, parent, child, node);
-            }
+            th_node_insert_before_live(tree, parent, child, node);
         }
-        unwrap_unlink(tree, node, observed);
+        unwrap_unlink(tree, node);
     }
     return 0;
 }
@@ -1535,6 +1549,7 @@ static TH_NOINLINE void child_inserted_hooked(th_tree *tree, th_node *parent, th
 }
 
 void th_node_append_child_observed(th_tree *tree, th_node *parent, th_node *child) {
+    tree->edit_version++;
     node_append(parent, child);
     if (tree->live_ranges != NULL) {
         th_live_inserted(tree, child);
@@ -1704,14 +1719,28 @@ const char *th_pre_insert_error(th_node *parent, th_node *const *nodes, Py_ssize
     return NULL;
 }
 
+/* The observed tail of th_node_insert_before_live, out of line for the reason remove_recorded is. */
+static TH_NOINLINE void inserted_recorded(th_tree *tree, th_node *parent, th_node *child) {
+    th_mo_child_inserted(tree, parent, child);
+    if (tree->live_ranges != NULL) {
+        th_live_inserted(tree, child);
+    }
+}
+
 void th_node_insert_before_live(th_tree *tree, th_node *parent, th_node *child, th_node *ref) {
+    tree->edit_version++;
     th_node_insert_before(parent, child, ref);
+    if (TH_UNLIKELY(tree->observers != NULL)) {
+        inserted_recorded(tree, parent, child);
+        return;
+    }
     if (tree->live_ranges != NULL) {
         th_live_inserted(tree, child);
     }
 }
 
 void th_node_insert_before_observed(th_tree *tree, th_node *parent, th_node *child, th_node *ref) {
+    tree->edit_version++;
     node_insert_before(parent, child, ref);
     if (tree->live_ranges != NULL) {
         th_live_inserted(tree, child);
@@ -2526,10 +2555,11 @@ th_tree *th_tree_copy_document(th_tree *src) {
     return dest;
 }
 
-static inline void normalize_unlink(th_tree *tree, th_node *child, int iterators) {
-    if (iterators || tree->live_ranges != NULL) {
-        th_node_remove_silent(tree, child);
+static inline void normalize_unlink(th_tree *tree, th_node *child, int tracked) {
+    if (tracked || tree->live_ranges != NULL) {
+        th_node_remove_observed(tree, child);
     } else {
+        tree->edit_version++;
         node_remove(child);
     }
 }
@@ -2560,6 +2590,11 @@ int th_node_merge_next_text(th_tree *tree, th_node *first) {
         if (need_text(tree, first) == NULL || need_text(tree, next) == NULL) {
             return -1; /* GCOVR_EXCL_LINE */
         }
+        /* GCOVR_EXCL_BR_STOP */
+        if (tree->observers != NULL) {
+            th_mo_char_data_changed(tree, first, first->text, first->text_len);
+        }
+        /* GCOVR_EXCL_BR_START: allocation failure */
         Py_UCS4 *merged = text_room(tree, first, length, first->text_len);
         if (merged == NULL) {
             return -1; /* GCOVR_EXCL_LINE */
@@ -2574,12 +2609,15 @@ int th_node_merge_next_text(th_tree *tree, th_node *first) {
     return 0;
 }
 
-static int normalize_children(th_tree *tree, th_node *root, int iterators) {
+/* The DOM order of edits for a run of Text nodes: the first node takes the merged data (one characterData record), then
+   the rest of the run leaves in tree order, empty nodes included (one childList record each). A run whose followers
+   are all empty leaves the data as it is and records only the removals, as browsers do. */
+static int normalize_children(th_tree *tree, th_node *root, int tracked) {
     for (th_node *child = root->first_child; child != NULL;) {
         th_node *next = child->next_sibling;
         if (child->type == TH_NODE_TEXT) {
             if (child->text_len == 0) {
-                normalize_unlink(tree, child, iterators);
+                normalize_unlink(tree, child, tracked);
                 child = next;
                 continue;
             }
@@ -2589,18 +2627,16 @@ static int normalize_children(th_tree *tree, th_node *root, int iterators) {
             th_node *end = next;
             Py_ssize_t merged_len = child->text_len;
             while (end != NULL && end->type == TH_NODE_TEXT) {
-                th_node *after = end->next_sibling;
-                if (end->text_len == 0) {
-                    normalize_unlink(tree, end, iterators);
-                } else {
-                    merged_len += end->text_len;
-                }
-                end = after;
+                merged_len += end->text_len;
+                end = end->next_sibling;
             }
-            next = child->next_sibling;
             if (merged_len > child->text_len) {
-                if (need_text(tree, child) == NULL) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
-                    return -1;                        /* GCOVR_EXCL_LINE: allocation failure */
+                const Py_UCS4 *old = need_text(tree, child);
+                if (old == NULL) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
+                    return -1;     /* GCOVR_EXCL_LINE: allocation failure */
+                }
+                if (tree->observers != NULL) {
+                    th_mo_char_data_changed(tree, child, old, child->text_len);
                 }
                 /* the merged text goes behind the first node's own when its buffer has room, so normalizing after
                    each append copies only the appended text */
@@ -2609,7 +2645,10 @@ static int normalize_children(th_tree *tree, th_node *root, int iterators) {
                     return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
                 }
                 Py_ssize_t offset = child->text_len;
-                for (th_node *part = child->next_sibling; part != end; part = part->next_sibling) {
+                for (th_node *part = next; part != end; part = part->next_sibling) {
+                    if (part->text_len == 0) {
+                        continue;
+                    }
                     const Py_UCS4 *text = need_text(tree, part);
                     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: text realization fails only on allocation failure */
                         return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -2622,7 +2661,7 @@ static int normalize_children(th_tree *tree, th_node *root, int iterators) {
             }
             while (next != end) {
                 th_node *after = next->next_sibling;
-                normalize_unlink(tree, next, iterators);
+                normalize_unlink(tree, next, tracked);
                 next = after;
             }
         }
@@ -2631,23 +2670,24 @@ static int normalize_children(th_tree *tree, th_node *root, int iterators) {
     return 0;
 }
 
-static int normalize_subtree(th_tree *tree, th_node *root, int iterators);
+static int normalize_subtree(th_tree *tree, th_node *root, int tracked);
 
-/* No Python code runs while normalize walks, so the iterator count cannot change mid-call: each literal below lets the
-   compiler clone the walk, and a tree with no live iterator unlinks without testing for one. */
+/* No Python code runs while normalize walks, so neither the iterator count nor the observers can change mid-call: each
+   literal below lets the compiler clone the walk, and a tree with no live iterator and no observer unlinks without
+   testing for either. */
 int th_node_normalize(th_tree *tree, th_node *root) {
-    if (th_tree_has_iterators(tree)) {
+    if (th_tree_has_iterators(tree) || tree->observers != NULL) {
         return normalize_subtree(tree, root, 1);
     }
     return normalize_subtree(tree, root, 0);
 }
 
-static int normalize_subtree(th_tree *tree, th_node *root, int iterators) {
+static int normalize_subtree(th_tree *tree, th_node *root, int tracked) {
     th_node *node = root;
     for (;;) {
         if (node == root || node->type == TH_NODE_ELEMENT) {
-            if (normalize_children(tree, node, iterators) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1;                                       /* GCOVR_EXCL_LINE: allocation failure */
+            if (normalize_children(tree, node, tracked) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                     /* GCOVR_EXCL_LINE: allocation failure */
             }
         }
         if (node->first_child != NULL) {

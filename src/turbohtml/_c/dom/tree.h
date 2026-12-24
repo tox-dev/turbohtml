@@ -337,6 +337,8 @@ th_tree *th_tree_parse_xml(int kind, const void *data, Py_ssize_t length);
 /* Every writer of a tag or attribute name shares one rule, so a name the DOM API refuses cannot reach the output
    through another API. Returns 0, or -1 with ValueError set. */
 int th_validate_markup_name(PyObject *name, int is_attr);
+/* th_validate_markup_name with the error message prefixed by owner, the API field that supplied the name. */
+int th_validate_owned_name(PyObject *name, int is_attr, const char *owner);
 
 /* Create an empty tree to own programmatically constructed nodes. Returns NULL on
    allocation failure (no Python error is set). */
@@ -490,8 +492,9 @@ int th_node_delete_data(th_tree *tree, th_node *node, Py_ssize_t from, Py_ssize_
    so it is for nodes no caller holds an iterator on (a parse, sanitize, schema or
    XSLT result tree, or a fragment built in the same call) and for XSLT's whitespace
    strip, which puts the nodes back before it returns; remove_silent runs the steps
-   without queuing a mutation record. A link that can nest a node deeper than before
-   needs th_tree_note_deepened. */
+   without queuing a mutation record, for a node moving between nodes the caller made
+   in the same call, which no observer can watch. A link that can nest a node deeper
+   than before needs th_tree_note_deepened. */
 void th_node_remove(th_node *child);
 void th_node_remove_silent(th_tree *tree, th_node *child);
 void th_node_append_child(th_node *parent, th_node *child);
@@ -502,9 +505,10 @@ static inline th_node *th_unwrap_child(th_node *node) {
     return child->type == TH_NODE_CONTENT && child->first_child != NULL ? child->first_child : child;
 }
 
-/* The same three edits, but each queues a childList mutation record for the tree's
-   MutationObservers (dom/observe.c). The binding layer routes user-driven structural
-   edits through these so observation covers the public Node/Element mutation API. */
+/* The same three edits for a node a caller can reach: each runs the DOM NodeIterator
+   pre-removing steps and the live Range updates and queues a childList mutation record
+   for the tree's MutationObservers (dom/observe.c), so every change to a tree a caller
+   holds reaches its observers. */
 void th_node_remove_observed(th_tree *tree, th_node *child);
 void th_node_append_child_observed(th_tree *tree, th_node *parent, th_node *child);
 void th_node_insert_before_observed(th_tree *tree, th_node *parent, th_node *child, th_node *ref);
@@ -517,6 +521,8 @@ void th_node_insert_before_observed(th_tree *tree, th_node *parent, th_node *chi
 struct th_live_range;
 int th_tree_has_live_ranges(const th_tree *tree);
 struct th_live_range **th_tree_live_ranges_ptr(th_tree *tree);
+/* th_node_insert_before_observed without the nest-bound upkeep, for a link that cannot nest a node deeper than before
+   or one the caller follows with th_tree_note_deepened. */
 void th_node_insert_before_live(th_tree *tree, th_node *parent, th_node *child, th_node *ref);
 void th_live_replace_data(th_tree *tree, th_node *node, Py_ssize_t offset, Py_ssize_t count, Py_ssize_t data_len);
 int th_removal_holds_pointer(const th_node *root, th_node *removed, const th_node *node);
@@ -554,11 +560,11 @@ int th_tree_add_node_iterator(th_tree *tree, th_node_iterator *iterator);
 void th_tree_remove_node_iterator(th_tree *tree, th_node_iterator *iterator);
 
 /* Unwrap count elements, strict descendants of origin listed in document order, one after another: each one's children
-   (a template's contents in place of its content node) move before it, then it leaves the tree, queuing mutation
-   records when observed is set. Live iterators end where those single unwraps would leave them, worked out from one
+   (a template's contents in place of its content node) move before it, then it leaves the tree, queuing a mutation
+   record for each move. Live iterators end where those single unwraps would leave them, worked out from one
    pre-order pass over origin's subtree rather than by running the pre-removing steps for every move. Returns 0, or -1
    on allocation failure before any edit. */
-int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py_ssize_t count, int observed);
+int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py_ssize_t count);
 /* The DOM "ensure pre-insertion validity" hierarchy rules (steps 4-6, and the replace variant): may nodes (count of
    them, gathered into one fragment when there are several) go into parent before child (NULL appends), or in place of
    the sibling run [run_first, run_last] when run_first is not NULL? A doctype belongs only under a Document, which
@@ -763,7 +769,16 @@ th_node *th_tree_document(th_tree *tree);
    cached compiled selector whose attribute atoms were resolved against the tree. */
 uint32_t th_tree_attr_generation(const th_tree *tree);
 uint64_t th_tree_attr_version(const th_tree *tree);
-uint64_t th_tree_data_version(const th_tree *tree);
+/* Moves on every change to the tree's structure or character data, never on an attribute write: a walk that runs Python
+   code (a to_markdown converter, serialize_iter between chunks, an XPath extension function) compares it before and
+   after to tell whether that code edited the tree under it. The tree-aware primitives (the _silent, _live and _observed
+   links and unlinks, the data writes, rename, attach_shadow, normalize) bump it themselves, and handle_drop_index does
+   for the binding-layer edits that relink through the bare th_node_remove/th_node_append_child/th_node_insert_before.
+   The parser builds through the bare inlines alone, so it pays nothing; XSLT whitespace stripping does too, and puts
+   every node back before any Python code can run. */
+uint64_t th_tree_edit_version(const th_tree *tree);
+const uint64_t *th_tree_edit_version_ptr(const th_tree *tree);
+void th_tree_note_edit(th_tree *tree);
 /* Moves on every write or delete of an id attribute and on edits that can add, drop or reorder
    elements with ids, so a cache of the tree's elements by id holds while it stands. */
 uint64_t th_tree_id_version(const th_tree *tree);
@@ -1350,7 +1365,7 @@ typedef struct {
     PyObject *converters;                                       /* borrowed dict {tag name: callable}; NULL disables */
     PyObject *(*wrap_node)(void *wrap_node_ctx, th_node *node); /* build an Element for a node; new ref or NULL */
     void *wrap_node_ctx;                                        /* opaque, handed to wrap_node */
-    const uint64_t *mutation_version;
+    const uint64_t *mutation_version;                           /* th_tree_edit_version_ptr of the rendered tree */
 } md_opts;
 
 /* The no-argument baseline configuration (opinionated GitHub-Flavored Markdown). */

@@ -19,10 +19,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from types import ModuleType
 
+    from traced_bytes import RetainedBytes
     from work_steps import WorkSteps
 
     from turbohtml import Document
 
+
+# a <b> holding four nested ones and an <i>: their walks take over the records each sibling key keeps per parent, so
+# the walks of the outer run store a sibling answer for every key
+_NESTED_B: Final[str] = f"{'<b>' * 5}<i></i>{'</b>' * 5}"
 
 _DOC: Final[str] = (
     "<ul id=list><li class=item>a</li><li class='item on'>b</li><li class=item>c</li></ul><p id=p>after</p>"
@@ -1174,7 +1179,7 @@ def test_find_many_roots_shares_sibling_walks(work_steps: WorkSteps) -> None:
         # 1,000 sibling walks from each of 1,700 siblings keep more answers than one root's memo holds, which a memo
         # shared without a limit would hide
         pytest.param(
-            f"<main>{'<b></b>' * 1700}</main><main></main>",
+            f"<main>{_NESTED_B * 1700}</main><main></main>",
             ",".join(f".t{index} ~ b" for index in range(1000)),
             id="sibling-walks",
         ),
@@ -1190,8 +1195,8 @@ def test_find_many_roots_limits_sibling_memo(markup: str, selector: str) -> None
 @pytest.mark.parametrize(
     "markup",
     [
-        pytest.param(f"<main>{'<b></b>' * 1000}</main>" * 2, id="no-match"),
-        pytest.param(f"<main>{'<b></b>' * 1000}<i class=t7></i><b></b></main>" * 2, id="match"),
+        pytest.param(f"<main>{_NESTED_B * 1000}</main>" * 2, id="no-match"),
+        pytest.param(f"<main>{_NESTED_B * 1000}<i class=t7></i><b></b></main>" * 2, id="match"),
     ],
 )
 def test_find_many_roots_falls_back_to_a_memo_per_root(markup: str) -> None:
@@ -1203,7 +1208,7 @@ def test_find_many_roots_falls_back_to_a_memo_per_root(markup: str) -> None:
 
 def test_find_many_roots_stops_at_the_first_root_over_its_memo(work_steps: WorkSteps) -> None:
     selector = ",".join(f".t{index} ~ b" for index in range(1000))
-    full = f"<main>{'<b></b>' * 1700}</main>"
+    full = f"<main>{_NESTED_B * 1700}</main>"
     work_steps.assert_within(
         partial(_find_over_memo, Query(parse(full * 4))("main"), selector),
         partial(_find_over_memo, Query(parse(f"{full}<main></main>"))("main"), selector),
@@ -1584,10 +1589,108 @@ def test_query_scoped_closest_limits_many_has_alternatives() -> None:
         Query(document.find_all("p")).closest(f":scope:has(~x{',~x' * 5500})")
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param(Element.select, id="select"),
+        pytest.param(Element.select_one, id="select_one"),
+        pytest.param(lambda main, selector: Query([main]).find(selector), id="find"),
+        pytest.param(lambda main, selector: Query(main.find_all("b")).filter(selector), id="filter"),
+        pytest.param(lambda main, selector: Query(main.find_all("b")).closest(selector), id="closest"),
+        pytest.param(
+            lambda main, selector: Query(main.find_all("b")).closest(f":scope, {selector}"), id="closest-scoped"
+        ),
+        pytest.param(lambda main, selector: main.find_all("b")[-1].matches(selector), id="matches"),
+        pytest.param(Element.prune, id="prune"),
+        pytest.param(Element.remove, id="remove"),
+        pytest.param(Element.strip_tags, id="strip_tags"),
+    ],
+)
+@pytest.mark.parametrize("selector", ["a ~ b", "b:has(~ b)"])
+def test_queries_free_the_sibling_records(
+    retained_bytes: RetainedBytes, query: Callable[[Element, str], object], selector: str
+) -> None:
+    # walks in document order end on their records and store no memo entry, so the records are all the memo holds
+    def run() -> None:
+        query(cast("Element", parse(f"<main>{'<a></a><b></b>' * 3}</main>").select_one("main")), selector)
+
+    for _ in range(64):
+        run()
+    before = retained_bytes(__file__)
+    for _ in range(4096):
+        run()
+    assert retained_bytes(__file__) - before < 32 * 1024
+
+
 def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
     first = parse("<p>x" * 2000).find_all("p")[0].children[0]
     with pytest.raises(ValueError, match="memo allowance"):
-        Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")  # ty: ignore[invalid-argument-type]  # the C walk takes text
+        Query([first]).closest(f":scope,:has(~x i{',~x i' * 1000})")  # ty: ignore[invalid-argument-type]  # the C walk takes text
+
+
+@pytest.mark.parametrize(
+    ("query", "selector"),
+    [
+        pytest.param(lambda main, selector: Query(main.find_all("b")).filter(selector), "~ b", id="filter"),
+        pytest.param(lambda main, selector: Query(main.find_all("b")).closest(selector), "~ b", id="closest"),
+        # the climbs from each <i> test its <b> under the stand-in scope, through the sibling memo
+        pytest.param(
+            lambda main, selector: Query(main.find_all("i")).closest(selector), "~ b:not(:scope)", id="closest-scoped"
+        ),
+        pytest.param(Element.prune, "~ b", id="prune"),
+        pytest.param(Element.remove, "~ b", id="remove"),
+        pytest.param(Element.strip_tags, "~ b", id="strip_tags"),
+    ],
+)
+def test_queries_stop_once_the_sibling_memo_fills(
+    work_steps: WorkSteps, query: Callable[[Element, str], object], selector: str
+) -> None:
+    # each outer <b> past the first 32 stores one sibling answer per alternative, so the memo fills near the 1,600th;
+    # past it every remaining <b> would walk all its siblings once per alternative
+    alternatives = ",".join(f"a{index} {selector}" for index in range(1000))
+    work_steps.assert_within(
+        partial(_query_over_memo, query, _sibling_run(4000), alternatives),
+        partial(_query_over_memo, query, _sibling_run(2000), alternatives),
+        factor=1.5,
+    )
+
+
+def _query_over_memo(query: Callable[[Element, str], object], main: Element, selector: str) -> None:
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        query(main, selector)
+
+
+def _sibling_run(count: int) -> Element:
+    return cast("Element", parse(f"<main>{_NESTED_B * count}</main>").select_one("main"))
+
+
+@pytest.mark.parametrize(
+    ("query", "selector"),
+    [
+        pytest.param(lambda runs, selector: Query(runs.find_all("b")).filter(selector), "~ b", id="filter"),
+        pytest.param(lambda runs, selector: Query(runs.find_all("b")).closest(selector), "~ b", id="closest"),
+        pytest.param(
+            lambda runs, selector: Query(runs.find_all("i")).closest(selector), "~ b:not(:scope)", id="closest-scoped"
+        ),
+        pytest.param(lambda runs, selector: Query(runs.find_all("main")).find(selector), "~ b", id="find"),
+        pytest.param(Element.select_one, "~ b", id="select_one"),
+        pytest.param(Element.prune, "~ b", id="prune"),
+        pytest.param(Element.remove, "~ b", id="remove"),
+        pytest.param(Element.strip_tags, "~ b", id="strip_tags"),
+    ],
+)
+def test_queries_answer_many_sibling_alternatives(
+    work_steps: WorkSteps, query: Callable[[Element, str], object], selector: str
+) -> None:
+    # the records of each alternative serve the walks of a flat run in document order, where an answer per sibling
+    # and alternative would fill the memo near the 3,200th <b>; the last <b> of each run matches
+    alternatives = ",".join(f"a{index} {selector}" for index in range(500))
+
+    def build(count: int) -> Callable[[], object]:
+        run = f"<main>{'<b><i></i></b>' * count}<a499></a499><b><i></i></b></main>"
+        return partial(query, cast("Element", parse(f"<div>{run * 2}</div>").select_one("div")), alternatives)
+
+    work_steps.assert_linear(build, (2000, 8000))
 
 
 def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:
@@ -1647,3 +1750,41 @@ def test_moving_large_subtree_after_css_path_scales_linearly(work_steps: WorkSte
         return move
 
     work_steps.assert_linear(build, (500, 2000))
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        pytest.param(lambda query: query.find(1), "selector", id="find"),
+        pytest.param(lambda query: query.filter(1), "selector", id="filter"),
+        pytest.param(lambda query: query.children(1), "selector", id="children"),
+        pytest.param(lambda query: query.siblings(1), "selector", id="siblings"),
+        pytest.param(lambda query: query.closest(1), "selector", id="closest"),
+        pytest.param(lambda query: query.attr(1), "attribute name", id="attr"),
+        pytest.param(lambda query: query.has_class(1), "class name", id="has_class"),
+        pytest.param(lambda query: query.add_class(1), "class name", id="add_class"),
+        pytest.param(lambda query: query.remove_class(1), "class name", id="remove_class"),
+        pytest.param(lambda query: query.toggle_class(1), "class name", id="toggle_class"),
+    ],
+)
+def test_query_names_an_argument_of_another_type(call: Callable[[Query], object], message: str) -> None:
+    with pytest.raises(TypeError, match=f"^{message} must be a str$"):
+        call(Query(_DOC)("li"))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda query: query.attr("id"), id="attr"),
+        pytest.param(lambda query: query.has_class("x"), id="has_class"),
+        pytest.param(lambda query: query.add_class("x"), id="add_class"),
+        pytest.param(lambda query: query.remove_class("x"), id="remove_class"),
+        pytest.param(lambda query: query.toggle_class("x"), id="toggle_class"),
+    ],
+)
+def test_query_attribute_methods_reject_a_text_member(call: Callable[[Query], object]) -> None:
+    paragraph = parse("<p>a</p>").find("p")
+    assert paragraph is not None
+    query = Query(cast("list[Element]", list(paragraph.children)))
+    with pytest.raises(TypeError, match=r"^Query members must be Element instances, not Text$"):
+        call(query)

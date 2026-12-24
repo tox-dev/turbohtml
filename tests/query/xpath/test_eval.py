@@ -2267,12 +2267,32 @@ def test_html_namespace_axis_holds_only_xml() -> None:
 def test_namespace_nodes_a_step_holds_are_bounded() -> None:
     # every child has 201 namespace nodes, 4.2 million in all, past the 64 MiB the step's node-set may hold
     with pytest.raises(ValueError, match="namespace node memory limit"):
-        _declaring_root(200, 21_000).xpath("count(//namespace::*)")
+        _declaring_root(200, 21_000).xpath("//namespace::* = 'urn:none'")
 
 
 def _declaring_root(prefixes: int, children: int) -> Document:
     declarations = " ".join(f'xmlns:p{at}="urn:{at}"' for at in range(prefixes))
     return parse_xml(f"<r {declarations}>{'<e/>' * children}</r>")
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(//namespace::*)", 21_001 * 201.0, id="count"),
+        pytest.param("count(/r/e/namespace::p7)", 21_000.0, id="count-named"),
+        pytest.param("boolean(/r/e/namespace::*)", True, id="exists"),
+        pytest.param("string(/r/e/namespace::*)", _XML_NS, id="string"),
+        pytest.param("string(number(/r/e/namespace::*))", "NaN", id="number"),
+        pytest.param("string-length(/r/e/namespace::p199)", 7.0, id="string-length"),
+        pytest.param("normalize-space(/r/e/namespace::p3)", "urn:3", id="normalize-space"),
+        pytest.param("name(/r/e/namespace::p9)", "p9", id="name"),
+        pytest.param("local-name(/r/e/namespace::p12)", "p12", id="local-name"),
+        pytest.param("namespace-uri(/r/e/namespace::*)", "", id="namespace-uri"),
+    ],
+)
+def test_namespace_nodes_read_but_not_held(expression: str, expected: float | str) -> None:
+    # the 4.2 million namespace nodes are counted, tested or read from the first, not held
+    assert _declaring_root(200, 21_000).xpath(expression) == expected
 
 
 def test_namespace_nodes_count_toward_operation_limit() -> None:
@@ -2289,6 +2309,44 @@ def test_namespace_scope_climbs_count_toward_operation_limit() -> None:
     document = parse_xml(f"<r>{opening * depth}{'</e>' * depth}</r>")
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
         document.xpath("count(//e[count(namespace::*) = 0])")
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(namespace::*)", 3.0, id="context"),
+        pytest.param("count(*/namespace::*)", 4.0, id="child"),
+        pytest.param("count(//namespace::*)", 10.0, id="every-element"),
+        pytest.param("count(.//namespace::b)", 2.0, id="named"),
+        pytest.param("count(//@*/namespace::*)", 0.0, id="attribute-has-none"),
+        pytest.param("count(//namespace::*/namespace::*)", 0.0, id="namespace-node-has-none"),
+        pytest.param("count(//namespace::text())", 0.0, id="text-test"),
+        pytest.param("count((//*)[2]/namespace::*)", 4.0, id="filtered-base"),
+        pytest.param("count(//namespace::*[1])", 3.0, id="predicate-holds"),
+        pytest.param("count(/)", 1.0, id="no-step"),
+        pytest.param("string(namespace::*)", _XML_NS, id="first-of-context"),
+        pytest.param("string(*/*/namespace::a)", "urn:a2", id="first-nested"),
+        pytest.param("name(*/namespace::*[2])", "b", id="first-with-predicate"),
+        pytest.param("name(@x)", "", id="first-of-other-axis"),
+        pytest.param("boolean(*/*/namespace::b)", True, id="exists"),
+        pytest.param("boolean(*/*/namespace::d)", False, id="exists-none"),
+        pytest.param("count(*/*[namespace::b])", 1.0, id="exists-predicate"),
+    ],
+)
+def test_xml_namespace_axis_read_from_context(expression: str, expected: str | float) -> None:
+    assert one(parse_xml(_IN_SCOPE_MARKUP), "/*").xpath(expression) == expected
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//*[$missing]/namespace::*)", id="count"),
+        pytest.param("string(//*[$missing]/namespace::*)", id="first"),
+    ],
+)
+def test_xml_namespace_axis_read_raises_from_earlier_step(expression: str) -> None:
+    with pytest.raises(ValueError, match="unbound variable"):
+        parse_xml(_IN_SCOPE_MARKUP).xpath(expression)
 
 
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"

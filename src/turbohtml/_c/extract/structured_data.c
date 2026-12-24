@@ -2751,12 +2751,18 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
         goto fail; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
+    /* MicrodataItem checks nothing on construction, so a nested item can hold any properties */
+    if (!PyDict_Check(properties)) {
+        PyErr_Format(PyExc_TypeError, "microdata properties must be a dict, not %.100s", Py_TYPE(properties)->tp_name);
+        goto fail;
+    }
     if (kind != Py_None) { /* itemtype is a space-separated list of types, the way microdata.Item.json writes it */
         if (!PyUnicode_Check(kind)) {
             PyErr_SetString(PyExc_TypeError, "microdata JSON fields must be strings");
             goto fail;
         }
-        PyObject *split = PyObject_CallMethod(kind, "split", NULL);
+        /* str's own split, not the type's: a subclass override could return a non-list */
+        PyObject *split = PyUnicode_Split(kind, NULL, -1);
         if (split == NULL) { /* GCOVR_EXCL_BR_LINE: str.split cannot fail here */
             goto fail;       /* GCOVR_EXCL_LINE */
         }
@@ -2796,10 +2802,14 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
             goto fail;                                            /* GCOVR_EXCL_LINE */
         }
     }
-    Py_ssize_t position = 0;
-    PyObject *name;
-    PyObject *values;
-    while (PyDict_Next(properties, &position, &name, &values)) {
+    /* a nested item's attributes are read through Python, which can edit this dict, so the walk reads a snapshot */
+    Py_SETREF(properties, PyDict_Items(properties));
+    if (properties == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        goto fail;            /* GCOVR_EXCL_LINE */
+    }
+    for (Py_ssize_t position = 0; position < PyList_GET_SIZE(properties); position++) {
+        PyObject *name = PyTuple_GET_ITEM(PyList_GET_ITEM(properties, position), 0);
+        PyObject *values = PyTuple_GET_ITEM(PyList_GET_ITEM(properties, position), 1);
         Py_ssize_t name_length = microdata_json_text_size(name, *allowance);
         if (name_length < 0) {
             goto fail;
@@ -2809,6 +2819,11 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
             goto fail;
         }
         *allowance -= name_length + 16 + depth * 16;
+        if (!PyList_Check(values)) {
+            PyErr_Format(PyExc_TypeError, "microdata property values must be a list, not %.100s",
+                         Py_TYPE(values)->tp_name);
+            goto fail;
+        }
         rendered = PyList_New(0);
         if (rendered == NULL) { /* GCOVR_EXCL_BR_LINE: list allocation cannot be forced */
             goto fail;          /* GCOVR_EXCL_LINE */
@@ -2828,7 +2843,14 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
                 }
                 *allowance -= value_length + 16 + depth * 8;
             }
-            PyObject *entry = nested ? microdata_as_dict(value, item_type, allowance, depth + 1) : Py_NewRef(value);
+            PyObject *entry;
+            if (nested) {
+                Py_INCREF(value); /* the nested walk runs Python, which can drop the value from its list */
+                entry = microdata_as_dict(value, item_type, allowance, depth + 1);
+                Py_DECREF(value);
+            } else {
+                entry = Py_NewRef(value);
+            }
             int added = entry == NULL ? -1 : PyList_Append(rendered, entry); /* GCOVR_EXCL_BR_LINE: allocation */
             Py_XDECREF(entry);
             if (added < 0) { /* GCOVR_EXCL_BR_LINE: allocation */

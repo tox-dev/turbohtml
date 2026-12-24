@@ -109,14 +109,18 @@ static int filter_matches(module_state *state, PyObject *filter, PyObject *value
         return filter == Py_True ? present : !present;
     }
     if (PyList_Check(filter)) {
-        Py_ssize_t count = PyList_GET_SIZE(filter);
-        for (Py_ssize_t index = 0; index < count; index++) {
-            int matched = filter_matches(state, PyList_GET_ITEM(filter, index), value);
-            if (matched != 0) {
-                return matched;
-            }
+        /* a list can hold itself, and a callable in it can edit it, so each item is held and the size re-read */
+        if (Py_EnterRecursiveCall(" while matching a find filter list") != 0) {
+            return -1;
         }
-        return 0;
+        int matched = 0;
+        for (Py_ssize_t index = 0; matched == 0 && index < PyList_GET_SIZE(filter); index++) {
+            PyObject *item = Py_NewRef(PyList_GET_ITEM(filter, index));
+            matched = filter_matches(state, item, value);
+            Py_DECREF(item);
+        }
+        Py_LeaveRecursiveCall();
+        return matched;
     }
     if (PyUnicode_Check(filter)) {
         if (value == NULL || value == Py_None) {
