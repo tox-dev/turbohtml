@@ -173,6 +173,11 @@ static Py_UCS4 *node_name_string(xp_ctx *ctx, xp_result *args, int argc, Py_ssiz
         *len = node->text_len;
         return ucs4_dup(node->text, node->text_len);
     }
+    if (node->type == TH_NODE_PI) {
+        /* a processing instruction is named by its target, the text up to the split point */
+        *len = node->attr_count;
+        return ucs4_dup(node->text, node->attr_count);
+    }
     *len = 0;
     return ucs4_dup(NULL, 0);
 }
@@ -1082,7 +1087,7 @@ static int gather_repeats(xp_gather *seen, Py_ssize_t index) {
     }
     if (seen->at != NULL) {
         seen->last = index;
-        return item.node->type != TH_NODE_COMMENT; /* nor a comment */
+        return item.node->type != TH_NODE_COMMENT && item.node->type != TH_NODE_PI; /* nor a comment or PI */
     }
     int follows = end == NULL ? 1 : gather_follows(seen, end, index);
     if (follows < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -2584,10 +2589,17 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
     Py_ssize_t held = 0;
     Py_ssize_t largest = 0;
     int condition = func_is(fn, "not") || func_is(fn, "boolean"); /* the argument is only read by to_boolean() */
+    int first_node = argc == 1 && prog->nodes[fn->first].kind == XN_PATH &&
+                     (func_is(fn, "string") || func_is(fn, "number") || func_is(fn, "string-length") ||
+                      func_is(fn, "normalize-space") || func_is(fn, "name") || func_is(fn, "local-name") ||
+                      func_is(fn, "namespace-uri"));
     for (int32_t arg_node = fn->first; arg_node >= 0; arg_node = prog->nodes[arg_node].next) {
         Py_ssize_t grown_before = held_cache == NULL ? 0 : held_cache->grown;
-        int arg_rc = condition ? eval_held(prog, arg_node, ctx, &args[filled], 1)
+        int arg_rc = first_node ? xp_first_namespace(prog, arg_node, ctx, &args[filled]) : 0;
+        if (arg_rc == 0) {
+            arg_rc = condition ? eval_held(prog, arg_node, ctx, &args[filled], 1)
                                : eval_held(prog, arg_node, ctx, &args[filled], 0);
+        }
         if (arg_rc < 0) {
             xp_live_leave(ctx, &frame);
             xp_gather_restore(ctx, gather_mark);

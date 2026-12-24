@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import UserList
 from functools import partial
 from typing import TYPE_CHECKING, Final
 
@@ -11,7 +12,7 @@ from turbohtml import Markdown, PlainText, parse
 if TYPE_CHECKING:
     from collections.abc import Mapping
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     Rules = Mapping[str, Sequence[str]]
 
@@ -546,6 +547,24 @@ def test_links_and_options_compose_with_annotations() -> None:
     assert [text2[s:e] for s, e, _ in labels2] == ["site (http://x)"]
 
 
+def test_rules_edited_while_their_labels_are_read() -> None:
+    rules: dict[str, Sequence[str]] = {"p": ["para"]}
+    rules["b"] = _RulesEditingLabels(rules, "bold")
+    assert spans_text("<p>a <b>b</b></p>", rules) == [("bold", "b"), ("para", "a b")]
+    assert len(rules) == 64
+
+
+class _RulesEditingLabels(UserList[str]):
+    def __init__(self, rules: dict[str, Sequence[str]], *labels: str) -> None:
+        super().__init__(labels)
+        self._rules = rules
+
+    def __iter__(self) -> Iterator[str]:
+        self._rules.clear()
+        self._rules.update({f"x{index}": ["x"] for index in range(64)})
+        return super().__iter__()
+
+
 def test_annotated_text_rejects_another_renderers_config() -> None:
     with pytest.raises(TypeError, match="options must be a PlainText, not Markdown"):
         parse("<p>x</p>").to_annotated_text({"a": ["link"]}, Markdown())  # ty: ignore[invalid-argument-type]  # wrong config class
@@ -568,11 +587,13 @@ def test_deeply_nested_annotations_grow_the_active_stack() -> None:
         pytest.param("notadict", TypeError, "dict", id="rules-not-dict"),
         pytest.param({5: ["x"]}, TypeError, "string", id="key-not-string"),
         pytest.param({"b": "bold"}, TypeError, "list", id="value-is-string"),
+        pytest.param({"b": b"bold"}, TypeError, "list", id="value-is-bytes"),
+        pytest.param({"b": bytearray(b"bold")}, TypeError, "list", id="value-is-bytearray"),
         pytest.param({"b": 5}, TypeError, "iterable", id="value-not-iterable"),
     ],
 )
 def test_invalid_rules(
-    rules: str | dict[int, list[str]] | dict[str, str] | dict[str, int], exc: type[Exception], match: str
+    rules: str | dict[int, list[str]] | dict[str, str | bytes | bytearray | int], exc: type[Exception], match: str
 ) -> None:
     with pytest.raises(exc, match=match):
         call_with(partial(parse("<p>x</p>").to_annotated_text), rules)
@@ -580,7 +601,7 @@ def test_invalid_rules(
 
 def call_with(
     convert: partial[tuple[str, list[tuple[int, int, str]]]],
-    *args: str | dict[int, list[str]] | dict[str, str] | dict[str, int],
+    *args: str | dict[int, list[str]] | dict[str, str | bytes | bytearray | int],
     **kwargs: str | int,
 ) -> tuple[str, list[tuple[int, int, str]]]:
     # Invoke the converter with arguments the static signature would reject, to drive

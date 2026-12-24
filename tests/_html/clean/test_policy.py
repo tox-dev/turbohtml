@@ -103,18 +103,19 @@ def test_the_compiler_rejects_a_non_mapping() -> None:
 
 
 def test_the_compiler_rejects_a_non_mapping_nest() -> None:
-    with pytest.raises(AttributeError, match="items"):
+    with pytest.raises(TypeError, match=r"Policy\.set_attributes values must be a mapping, got int"):
         sanitize_policy({}, frozenset(), {"a": 5}, {}, {}, {}, Transform)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
 
 
 def test_the_compiler_rejects_a_non_mapping_table() -> None:
-    with pytest.raises(AttributeError, match="items"):
+    with pytest.raises(TypeError, match=r"Policy\.set_attributes must be a mapping, got int"):
         sanitize_policy({}, frozenset(), 5, {}, {}, {}, Transform)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
 
 
-def test_the_compiler_rejects_a_non_iterable_rel() -> None:
-    with pytest.raises(TypeError):
-        sanitize_policy({}, 5, {}, {}, {}, {}, Transform)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+@pytest.mark.parametrize("tokens", [pytest.param(5, id="int"), pytest.param("noopener", id="str")])
+def test_the_compiler_rejects_a_non_set_rel(tokens: int | str) -> None:
+    with pytest.raises(TypeError, match=r"Policy\.add_link_rel must be a set or frozenset, got"):
+        sanitize_policy({}, tokens, {}, {}, {}, {}, Transform)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
 
 
 def test_rel_tokens_of_mixed_types_cannot_be_sorted() -> None:
@@ -128,12 +129,12 @@ def test_a_style_pattern_list_must_be_iterable() -> None:
 
 
 def test_a_style_property_must_be_a_str() -> None:
-    with pytest.raises(AttributeError, match="lower"):
+    with pytest.raises(TypeError, match=r"Policy\.allowed_styles property names must be str, got int"):
         _compile(allowed_styles={"p": {5: []}})
 
 
 def test_a_transform_table_must_be_a_mapping() -> None:
-    with pytest.raises(AttributeError, match="items"):
+    with pytest.raises(TypeError, match=r"Policy\.transform_tags must be a mapping, got int"):
         sanitize_policy({}, frozenset(), {}, {}, {}, 5, Transform)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
 
 

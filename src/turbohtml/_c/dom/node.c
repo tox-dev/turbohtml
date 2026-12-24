@@ -473,7 +473,7 @@ static PyObject *node_iter_elements(PyObject *self, PyObject *args, PyObject *kw
         if (PyUnicode_Check(tags_arg)) {
             tags = PyTuple_Pack(1, tags_arg);
         } else {
-            tags = PySequence_Tuple(tags_arg);
+            tags = th_tuple_of(tags_arg);
         }
         if (tags == NULL) {
             return NULL;
@@ -1380,7 +1380,8 @@ static int text_parse_rule(PyObject *key, PyObject *value, text_rule *rule, PyOb
         PyErr_SetString(PyExc_TypeError, "annotation_rules keys must be strings");
         return -1;
     }
-    if (PyUnicode_Check(value)) {
+    /* bytes would otherwise become one int label per byte */
+    if (PyUnicode_Check(value) || PyBytes_Check(value) || PyByteArray_Check(value)) {
         PyErr_SetString(PyExc_TypeError, "annotation_rules values must be a list of labels, not a string");
         return -1;
     }
@@ -1418,7 +1419,7 @@ static int text_parse_rule(PyObject *key, PyObject *value, text_rule *rule, PyOb
             rule->value = vbuf;
         }
     }
-    PyObject *labels = PySequence_Tuple(value);
+    PyObject *labels = th_tuple_of(value);
     if (labels == NULL) {
         return -1;
     }
@@ -1445,25 +1446,32 @@ static PyObject *node_annotated_render(PyObject *self, PyObject *rules_dict, PyO
     if (text_opts_from_spec(&opt, spec) < 0) {
         return NULL;
     }
-    Py_ssize_t rule_count = PyDict_Size(rules_dict);
+    /* reading a rule's labels runs the caller's iterator, which can edit the dict, and a rule points into its key's
+       UTF-8, so the rules come from a snapshot that holds every key */
+    PyObject *items = PyDict_Items(rules_dict);
+    if (items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_ssize_t rule_count = PyList_GET_SIZE(items);
     text_rule *rules = PyMem_Calloc((size_t)(rule_count > 0 ? rule_count : 1), sizeof(text_rule));
     PyObject **labels = PyMem_Calloc((size_t)(rule_count > 0 ? rule_count : 1), sizeof(PyObject *));
     Py_UCS4 **values = PyMem_Calloc((size_t)(rule_count > 0 ? rule_count : 1), sizeof(Py_UCS4 *));
     if (rules == NULL || labels == NULL || values == NULL) { /* GCOVR_EXCL_BR_LINE: cannot force an alloc failure */
+        Py_DECREF(items);                                    /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(rules);                                   /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(labels);                                  /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(values);                                  /* GCOVR_EXCL_LINE: allocation-failure path */
         return PyErr_NoMemory();                             /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    PyObject *key, *value;
-    Py_ssize_t pos = 0, filled_count = 0;
+    Py_ssize_t filled_count = 0;
     int failed = 0;
-    while (PyDict_Next(rules_dict, &pos, &key, &value)) {
-        if (text_parse_rule(key, value, &rules[filled_count], &labels[filled_count], &values[filled_count]) < 0) {
+    for (; filled_count < rule_count; filled_count++) {
+        PyObject *pair = PyList_GET_ITEM(items, filled_count);
+        if (text_parse_rule(PyTuple_GET_ITEM(pair, 0), PyTuple_GET_ITEM(pair, 1), &rules[filled_count],
+                            &labels[filled_count], &values[filled_count]) < 0) {
             failed = 1;
             break;
         }
-        filled_count++;
     }
     PyObject *result = NULL;
     if (!failed) {
@@ -1502,6 +1510,7 @@ static PyObject *node_annotated_render(PyObject *self, PyObject *rules_dict, PyO
     PyMem_Free(rules);
     PyMem_Free(labels);
     PyMem_Free(values);
+    Py_DECREF(items);
     return result;
 }
 
@@ -3213,8 +3222,16 @@ static int parse_canonical_spec(PyObject *spec, th_c14n_opts *opts, const char *
     if (!parsed) { /* GCOVR_EXCL_BR_LINE: _unpack only ever emits the known keys */
         return -1; /* GCOVR_EXCL_LINE: argument-error path */
     }
-    /* _unpack emits version only when it differs from the "1.0" default, i.e. is "1.1",
-       so its mere presence selects c14n 1.1 */
+    /* _unpack emits version only when it differs from the "1.0" default, so a valid one is "1.1"; Canonical does not
+       check the label, so any other value would select 1.1 silently */
+    if (version_obj != NULL && !PyUnicode_Check(version_obj)) {
+        PyErr_Format(PyExc_TypeError, "version must be a str, not %.100s", Py_TYPE(version_obj)->tp_name);
+        return -1;
+    }
+    if (version_obj != NULL && PyUnicode_CompareWithASCIIString(version_obj, "1.1") != 0) {
+        PyErr_Format(PyExc_ValueError, "version must be \"1.0\" or \"1.1\", got %R", version_obj);
+        return -1;
+    }
     opts->version = version_obj != NULL;
     opts->inclusive = NULL;
     opts->inclusive_count = 0;
@@ -3267,9 +3284,8 @@ static Py_NO_INLINE PyObject *canonicalize_failed(void) {
 static PyObject *node_canonicalize_from_spec(PyObject *self, PyObject *spec) {
     th_c14n_opts opts = {0};
     const char **inclusive_utf8;
-    /* parse_canonical_spec fails only on the excluded allocation/encode paths */
-    if (parse_canonical_spec(spec, &opts, &inclusive_utf8) < 0) { /* GCOVR_EXCL_BR_LINE */
-        return NULL;                                              /* GCOVR_EXCL_LINE */
+    if (parse_canonical_spec(spec, &opts, &inclusive_utf8) < 0) {
+        return NULL;
     }
     Py_ssize_t out_len;
     Py_UCS4 *data;

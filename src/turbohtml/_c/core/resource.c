@@ -490,6 +490,19 @@ PyObject *th_resource_read_text(th_resource_policy *policy, PyObject *path) {
     return resource_read_descriptor(policy, descriptor, path);
 }
 
+int th_resource_check_argument(PyObject *value, const char *name) {
+    if (value == Py_None || PyUnicode_Check(value) ||
+        PyObject_HasAttrString((PyObject *)Py_TYPE(value), "__fspath__")) {
+        return 0;
+    }
+    PyObject *type_name = PyType_GetName(Py_TYPE(value));
+    if (type_name != NULL) { /* GCOVR_EXCL_BR_LINE: only allocation fails */
+        PyErr_Format(PyExc_TypeError, "%s must be a str, an os.PathLike or None, not %U", name, type_name);
+        Py_DECREF(type_name);
+    }
+    return -1;
+}
+
 int th_resource_policy_init(th_resource_policy *policy, const char *what, const char *root_name, PyObject *root) {
     memset(policy, 0, sizeof(*policy));
     policy->what = what;

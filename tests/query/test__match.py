@@ -22,6 +22,7 @@ from turbohtml.query import (  # the soupsieve names
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from types import ModuleType
 
 
@@ -514,3 +515,31 @@ def test_corpus_exercises_the_fixtures() -> None:
         1 for selector in _ORACLE_SELECTORS if any(_oracle_hits(html, selector)[0] for html in _ORACLE_DOCS.values())
     )
     assert matching >= 90
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda node: compile("a").match(node), id="match"),
+        pytest.param(lambda node: compile("a").select_one(node), id="select_one"),
+        pytest.param(lambda node: compile("a").select(node), id="select"),
+        pytest.param(lambda node: list(compile("a").iselect(node)), id="iselect"),
+        pytest.param(lambda node: compile("a").closest(node), id="closest"),
+        pytest.param(lambda node: match("a", node), id="module-match"),
+        pytest.param(lambda node: select_one("a", node), id="module-select_one"),
+        pytest.param(lambda node: select("a", node), id="module-select"),
+        pytest.param(lambda node: closest("a", node), id="module-closest"),
+    ],
+)
+@pytest.mark.parametrize(("node", "type_name"), [pytest.param(5, "int", id="int"), pytest.param("a", "str", id="str")])
+def test_matcher_names_a_node_of_another_type(
+    call: Callable[[Element], object], node: int | str, type_name: str
+) -> None:
+    with pytest.raises(TypeError, match=f"^node must be a turbohtml Node, not {type_name}$"):
+        call(cast("Element", node))
+
+
+@pytest.mark.parametrize("options", [pytest.param(5, id="int"), pytest.param({"namespaces": None}, id="dict")])
+def test_compile_rejects_options_that_are_not_a_matching(options: int | dict[str, None]) -> None:
+    with pytest.raises(TypeError, match=r"^options must be a Matching or None, not (int|dict)$"):
+        compile("a", cast("Matching", options))

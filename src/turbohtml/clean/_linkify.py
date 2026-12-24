@@ -516,7 +516,7 @@ class Linker:
         self.skip_tags = linkify_fold(config.skip_tags, "skip_tags", 0) if config.skip_tags is not None else ()
         self.parse_email = config.parse_email
         self.process_existing = config.process_existing
-        self.extra_tlds = linkify_fold(config.extra_tlds, "extra_tlds", 0) if config.extra_tlds else ()
+        self.extra_tlds = linkify_fold(config.extra_tlds, "extra_tlds", 0) if config.extra_tlds is not None else ()
         self.url_schemes = (
             linkify_fold(config.schemes, "schemes", 0) if config.schemes is not None else _DEFAULT_URL_SCHEMES
         )

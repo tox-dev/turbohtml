@@ -786,6 +786,21 @@ def test_non_str_attribute_filter_is_rejected(attribute_filter: list[int | str])
         MutationObserver().observe(_div(), attributes=True, attribute_filter=attribute_filter)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
 
 
+@pytest.mark.parametrize(
+    "attribute_filter",
+    [
+        pytest.param("href", id="str"),
+        pytest.param(b"href", id="bytes"),
+        pytest.param(bytearray(b"href"), id="bytearray"),
+    ],
+)
+def test_a_str_attribute_filter_is_rejected(attribute_filter: str | bytes | bytearray) -> None:
+    # iterated, "href" would watch the attributes h, r, e and f
+    name = type(attribute_filter).__name__
+    with pytest.raises(TypeError, match=rf"^attribute_filter must be a collection of str, not {name}$"):
+        MutationObserver().observe(_div(), attributes=True, attribute_filter=attribute_filter)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+
+
 def test_non_iterable_attribute_filter_is_rejected() -> None:
     with pytest.raises(TypeError):
         MutationObserver().observe(_div(), attributes=True, attribute_filter=5)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection

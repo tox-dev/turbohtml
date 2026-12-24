@@ -4,6 +4,7 @@ import gc
 import json
 import re
 import weakref
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from html import escape
@@ -37,7 +38,7 @@ from turbohtml.clean import (
 from turbohtml.migration.bleach import clean
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from types import ModuleType
     from typing import Never
 
@@ -2619,6 +2620,276 @@ def test_non_set_policy_attributes_value_raises_typeerror(
         sanitize("<a href=x>l</a>", policy)
 
 
+class _Items(Mapping[str, str]):
+    # a Mapping whose items() hands back whatever it was given, pairs or not
+    def __init__(self, items: list[tuple[str] | int]) -> None:
+        self._items = items
+
+    def __getitem__(self, key: str) -> str:
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(())
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def items(self) -> list[tuple[str] | int]:  # ty: ignore[incompatible-method-override]  # the lie is the point
+        return self._items
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        pytest.param(
+            {"set_attributes": {"a": {"rel": 5}}},
+            r"Policy\.set_attributes attribute values must be str, got int",
+            id="set-attributes-int-value",
+        ),
+        pytest.param(
+            {"set_attributes": {"a": {"rel": b"x"}}},
+            r"Policy\.set_attributes attribute values must be str, got bytes",
+            id="set-attributes-bytes-value",
+        ),
+        pytest.param(
+            {"set_attributes": {"a": {5: "x"}}},
+            r"Policy\.set_attributes attribute names must be str, got int",
+            id="set-attributes-int-name",
+        ),
+        pytest.param(
+            {"set_attributes": {5: {"rel": "x"}}},
+            r"Policy\.set_attributes keys must be str, got int",
+            id="set-attributes-int-tag",
+        ),
+        pytest.param(
+            {"set_attributes": {"a": 5}},
+            r"Policy\.set_attributes values must be a mapping, got int",
+            id="set-attributes-int-table",
+        ),
+        pytest.param(
+            {"set_attributes": 5}, r"Policy\.set_attributes must be a mapping, got int", id="set-attributes-int"
+        ),
+        pytest.param(
+            {"set_attributes": _Items([("a",)])},
+            r"Policy\.set_attributes items\(\) must yield \(key, value\) pairs, got tuple",
+            id="set-attributes-one-tuple",
+        ),
+        pytest.param(
+            {"set_attributes": _Items([5])},
+            r"Policy\.set_attributes items\(\) must yield \(key, value\) pairs, got int",
+            id="set-attributes-int-item",
+        ),
+        pytest.param(
+            {"set_attributes": {"a": _Items([5])}},
+            r"Policy\.set_attributes items\(\) must yield \(key, value\) pairs, got int",
+            id="set-attributes-inner-int-item",
+        ),
+        pytest.param(
+            {"attribute_values": _Items([("a",)])},
+            r"Policy\.attribute_values items\(\) must yield \(key, value\) pairs, got tuple",
+            id="attribute-values-one-tuple",
+        ),
+        pytest.param(
+            {"attribute_values": {"a": {"title": [5]}}},
+            r"Policy\.attribute_values allowed values must be str, got int",
+            id="attribute-values-int-value",
+        ),
+        pytest.param(
+            {"attribute_values": {"a": {"title": "safe"}}},
+            r"Policy\.attribute_values allowed values must be a collection, not str",
+            id="attribute-values-str",
+        ),
+        pytest.param(
+            {"allowed_styles": _Items([("p",)])},
+            r"Policy\.allowed_styles items\(\) must yield \(key, value\) pairs, got tuple",
+            id="allowed-styles-one-tuple",
+        ),
+        pytest.param(
+            {"allowed_styles": {"p": {"color": [5]}}},
+            r"Policy\.allowed_styles patterns must be str or re\.Pattern\[str\], got int",
+            id="allowed-styles-int-pattern",
+        ),
+        pytest.param(
+            {"allowed_styles": {"p": {"color": [re.compile(rb"red")]}}},
+            r"Policy\.allowed_styles patterns must be str or re\.Pattern\[str\], got re\.Pattern",
+            id="allowed-styles-bytes-pattern",
+        ),
+        pytest.param(
+            {"allowed_styles": {"p": {"color": "red"}}},
+            r"Policy\.allowed_styles pattern lists must be a collection, not str",
+            id="allowed-styles-str",
+        ),
+        pytest.param(
+            {"allowed_styles": {"p": {5: ["red"]}}},
+            r"Policy\.allowed_styles property names must be str, got int",
+            id="allowed-styles-int-property",
+        ),
+        pytest.param(
+            {"attributes": {5: frozenset({"href"})}},
+            r"Policy\.attributes keys must be str, got int",
+            id="attributes-int-tag",
+        ),
+        pytest.param(
+            {"transform_tags": _Items([("b",)])},
+            r"Policy\.transform_tags items\(\) must yield \(key, value\) pairs, got tuple",
+            id="transform-one-tuple",
+        ),
+        pytest.param(
+            {"transform_tags": {5: "i"}}, r"Policy\.transform_tags keys must be str, got int", id="transform-int-source"
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i", {"c": 5})}},  # ty: ignore[invalid-argument-type]  # the guard
+            r"Policy\.transform_tags attribute values must be str, got int",
+            id="transform-int-attribute-value",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i", {5: "x"})}},  # ty: ignore[invalid-argument-type]  # the guard
+            r"Policy\.transform_tags attribute names must be str, got int",
+            id="transform-int-attribute-name",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i", 5)}},  # ty: ignore[invalid-argument-type]  # the guard
+            r"Policy\.transform_tags attributes must be a mapping, got int",
+            id="transform-int-attributes",
+        ),
+    ],
+)
+def test_mistyped_policy_mapping_raises_typeerror(
+    fields: dict[str, object],  # simplint: ignore[imprecise-annotation]  # each case mistypes a different field
+    message: str,
+) -> None:
+    # these shapes once crashed the interpreter, raised SystemError, or wrote bytes into an attribute value
+    with pytest.raises(TypeError, match=message):
+        Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # the wrong type is what the guard rejects
+
+
+def test_transform_tags_read_while_a_transform_empties_its_items() -> None:
+    items: list[tuple[str, Transform | str]] = []
+
+    class EmptyingTransform(Transform):
+        def __getattribute__(self, name: str) -> str | Mapping[str, str]:
+            items.clear()
+            return super().__getattribute__(name)
+
+    items.extend([("b", EmptyingTransform("strong")), ("i", "em")])
+    sanitizer = Sanitizer(Policy(transform_tags=_Items(cast("list[tuple[str] | int]", items))))
+    assert sanitizer.sanitize("<b>x</b><i>y</i>") == "<strong>x</strong><em>y</em>"
+    assert items == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"set_attributes": {"a": {"\ud800": "x"}}}, id="set-attributes-name"),
+        pytest.param({"transform_tags": {"b": "i\ud800"}}, id="transform-target"),
+        pytest.param({"transform_tags": {"b": Transform("i", {"\ud800": "x"})}}, id="transform-attribute-name"),
+    ],
+)
+def test_a_policy_name_that_cannot_encode_is_rejected_up_front(
+    fields: dict[str, dict[str, dict[str, str]] | dict[str, str | Transform]],
+) -> None:
+    with pytest.raises(UnicodeEncodeError):
+        Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # one field per case, each well typed
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        pytest.param(
+            {"set_attributes": {"a": {"x onclick": "d"}}},
+            r"^Policy\.set_attributes attribute name 'x onclick' contains an invalid character: ' '",
+            id="set-attributes-space",
+        ),
+        pytest.param(
+            {"set_attributes": {"a": {"": "d"}}},
+            r"^Policy\.set_attributes attribute name must not be empty$",
+            id="set-attributes-empty",
+        ),
+        pytest.param(
+            {"set_attributes": {"a": {"x=y": "d"}}},
+            r"^Policy\.set_attributes attribute name 'x=y' contains an invalid character: '='",
+            id="set-attributes-equals",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i", {"": "d"})}},
+            r"^Policy\.transform_tags attribute name must not be empty$",
+            id="transform-attribute-empty",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i", {"x>y": "d"})}},
+            r"^Policy\.transform_tags attribute name 'x>y' contains an invalid character: '>'",
+            id="transform-attribute-greater-than",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": "i onclick=alert(1)"}},
+            r"^Policy\.transform_tags tag name 'i onclick=alert\(1\)' contains an invalid character: ' '",
+            id="transform-target-space",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i/b")}},
+            r"^Policy\.transform_tags tag name 'i/b' contains an invalid character: '/'",
+            id="transform-target-solidus",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": "1a"}},
+            r"^Policy\.transform_tags tag '1a' must start with an ASCII letter$",
+            id="transform-target-digit",
+        ),
+    ],
+)
+def test_a_policy_name_the_output_would_not_reparse_is_rejected(
+    fields: dict[str, dict[str, dict[str, str]] | dict[str, str | Transform]], message: str
+) -> None:
+    # written verbatim, `x onclick` reparses as an onclick handler, and an empty name hung the walk
+    with pytest.raises(ValueError, match=message):
+        Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # one field per case, each well typed
+
+
+def test_names_the_output_reparses_unchanged_are_written() -> None:
+    policy = Policy(
+        tags=frozenset({"i", "svg"}),
+        attributes={"i": frozenset({"data-x", "aria-label", 'x"y', "é"}), "svg": frozenset({"xlink:href", "xml:lang"})},
+        set_attributes={"svg": {"xlink:href": "#a", "xml:lang": "en"}},
+        transform_tags={"b": Transform("I", {"data-x": "1", "aria-label": "l", 'x"y': "q", "é": "e"})},
+    )
+    once = sanitize("<b>t</b><svg></svg>", policy)
+    assert (once, parse_fragment(once).inner_html) == (
+        '<i data-x="1" aria-label="l" x"y="q" é="e">t</i><svg xlink:href="#a" xml:lang="en"></svg>',
+        '<i data-x="1" aria-label="l" x"y="q" é="e">t</i><svg xlink:href="#a" xml:lang="en"></svg>',
+    )
+
+
+def test_a_transform_target_isinstance_error_propagates() -> None:
+    with pytest.raises(LookupError):
+        Sanitizer(Policy(transform_tags={"b": _ClassLookupFails()}))  # ty: ignore[invalid-argument-type]  # the guard
+
+
+class _ClassLookupFails:
+    @property
+    def __class__(self) -> type:  # isinstance reads it and must see it fail
+        raise LookupError(self)
+
+
+def test_policy_keys_and_values_are_read_as_plain_str() -> None:
+    # a str subclass reaching the walk would run its own comparison there; the compiled policy holds plain copies
+    policy = Policy(
+        tags=frozenset({"a", "b", "i"}),
+        attributes={_Raising("a"): frozenset({"href", "rel"})},
+        set_attributes={_Raising("a"): {_Raising("rel"): _Raising("nofollow")}},
+        attribute_values={_Raising("a"): {_Raising("href"): frozenset({_Raising("/x")})}},
+        transform_tags={_Raising("b"): Transform(_Raising("i"), {_Raising("title"): _Raising("t")})},
+    )
+    assert sanitize('<a href="/x">t</a><b>u</b>', policy) == '<a href="/x" rel="nofollow">t</a><i>u</i>'
+
+
+class _Raising(str):  # ruff:ignore[subclass-builtin]  # the policy must copy a str subclass out of its keys
+    __slots__ = ()
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        raise AssertionError(other)
+
+
 class _TagSet(set[str]):
     pass
 
@@ -2650,6 +2921,17 @@ def test_set_and_frozenset_tags_are_accepted(tags: frozenset[str]) -> None:
 )
 def test_set_subclass_attribute_names_are_accepted(names: frozenset[str]) -> None:
     assert sanitize('<a href="x" title="t">l</a>', Policy(attributes={"a": names})) == '<a href="x">l</a>'
+
+
+def test_an_attribute_name_comparison_error_propagates() -> None:
+    with pytest.raises(AssertionError, match="href"):
+        sanitize('<a href="x">l</a>', Policy(attributes={"a": frozenset({_Raising("href")})}))
+
+
+@pytest.mark.parametrize("disposition", [pytest.param("escape", id="str"), pytest.param(None, id="none")])
+def test_on_disallowed_tag_must_be_an_enum_member(disposition: str | None) -> None:
+    with pytest.raises(TypeError, match=r"Policy\.on_disallowed_tag must be an OnDisallowed, got"):
+        Sanitizer(Policy(on_disallowed_tag=disposition))  # ty: ignore[invalid-argument-type]  # the guard is the point
 
 
 def test_escape_propagates_a_child_filter_error() -> None:
