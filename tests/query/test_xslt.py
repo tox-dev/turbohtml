@@ -2028,8 +2028,8 @@ def test_transform_namespace_axis_copy_keeps_first_binding(result: str, expected
         ),
         pytest.param(
             '<r><a xmlns:p="urn:1"/><b xmlns:p="urn:1"/></r>',
-            '<xsl:element name="p:o" namespace="urn:1"><w><xsl:copy-of select="/r/*"/></w></xsl:element>',
-            '<p:o xmlns:p="urn:1"><w><a/><b/></w></p:o>',
+            '<xsl:element name="p:o" namespace="urn:1"><w><v><u><xsl:copy-of select="/r/*"/></u></v></w></xsl:element>',
+            '<p:o xmlns:p="urn:1"><w><v><u><a/><b/></u></v></w></p:o>',
             id="declared-above-parent-unasked",
         ),
     ],
