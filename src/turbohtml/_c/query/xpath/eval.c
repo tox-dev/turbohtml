@@ -1243,8 +1243,10 @@ static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step
         return node->type == TH_NODE_TEXT;
     case NT_COMMENT:
         return node->type == TH_NODE_COMMENT;
-    case NT_PI:
-        return node->type == TH_NODE_PI;
+    case NT_PI: /* a literal names the one target to match: the text up to the split point */
+        return node->type == TH_NODE_PI &&
+               (step->str == NULL || (node->attr_count == step->str_len &&
+                                      memcmp(node->text, step->str, (size_t)step->str_len * sizeof(Py_UCS4)) == 0));
     default: /* NT_NODE: every node but a doctype, which XPath 1.0 has no node type for */
         return node->type != TH_NODE_DOCTYPE;
     }
@@ -3489,6 +3491,14 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
             charge_string(scope, 0, item.node->text_len);
         }
         return th_node_data(tree, item.node, len);
+    }
+    if (item.node->type == TH_NODE_PI) { /* the data after the target and the space that splits them */
+        Py_ssize_t start = item.node->attr_count + 1;
+        *len = item.node->text_len - start;
+        if (scope != NULL) {
+            charge_string(scope, 0, *len);
+        }
+        return ucs4_dup(item.node->text + start, *len);
     }
     return scope != NULL ? element_string(scope, tree, item.node, len) : th_node_text(tree, item.node, len);
 }

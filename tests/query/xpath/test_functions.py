@@ -1124,6 +1124,38 @@ def test_namespace_uri_context_node_counts_svg_subtree(foreign: turbohtml.Node) 
 @pytest.mark.parametrize(
     ("expr", "expected"),
     [
+        pytest.param("name(//processing-instruction())", "a", id="name"),
+        pytest.param("local-name(//processing-instruction('b'))", "b", id="local-name"),
+        pytest.param("namespace-uri(//processing-instruction('b'))", "", id="namespace-uri"),
+        pytest.param("name(/node()[1])", "a", id="before-root"),
+        pytest.param("name(/node()[last()])", "c", id="after-root"),
+        pytest.param("count(//processing-instruction()[name() = 'a'])", 2, id="name-predicate"),
+        pytest.param("string(//processing-instruction('b'))", "y z", id="string"),
+        pytest.param("string(/r/processing-instruction('a'))", "", id="string-without-data"),
+        pytest.param("string(/)", "t", id="root-string-skips-instructions"),
+        pytest.param("str:concat(/r | /r/processing-instruction())", "ty z", id="concat-element-and-inner-instruction"),
+        pytest.param("count(//processing-instruction('a'))", 2, id="literal-target"),
+        pytest.param("count(//processing-instruction(''))", 0, id="empty-literal-target"),
+        pytest.param("count(//processing-instruction('a '))", 0, id="literal-target-not-trimmed"),
+        pytest.param("count(//node()[self::processing-instruction('c')])", 1, id="literal-target-on-self"),
+    ],
+)
+def test_processing_instruction_name_and_value(expr: str, expected: str | int) -> None:
+    document: Final[Document] = parse_xml("<?a x?><!--c--><r xmlns:p='urn:p'>t<?b  y z?><p:e/><?a?></r><?c w?>")
+    assert document.xpath(expr) == expected
+
+
+def test_processing_instruction_name_on_html_tree() -> None:
+    document: Final[Document] = parse("<?php echo 1?><?xml-stylesheet href='s'?><p>x</p>")
+    expression: Final[str] = (
+        "concat(name(//processing-instruction('php')), '|', //processing-instruction(), '|', //comment())"
+    )
+    assert document.xpath(expression) == "php|echo 1|?xml-stylesheet href='s'?"
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
         pytest.param("local-name(/*)", "r", id="default-namespace-element-local"),
         pytest.param("namespace-uri(/*)", "urn:d", id="default-namespace-element-uri"),
         pytest.param("local-name(//*[name() = 'q:a'])", "a", id="prefixed-element-local"),
