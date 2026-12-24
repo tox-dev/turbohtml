@@ -6153,7 +6153,7 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
         ),
         pytest.param(
             "<p><i>a</i>y<u>b</u></p>",
-            {"i": _returns("`[a](x"), "u": _returns(")" + "`" * 33)},
+            {"i": _returns("`[a](x"), "u": _returns(f"){'`' * 33}")},
             "`[a](xy\\)`````````````````````````````````",
             "<p>`[a](xy)`````````````````````````````````</p>",
             id="long-backtick-run-after-closer",
