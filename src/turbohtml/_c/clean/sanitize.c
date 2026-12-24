@@ -2729,8 +2729,8 @@ static TH_WALK_INLINE int vet_attributes(sanitizer *s, th_node *element, PyObjec
             }
         }
         enum attribute_safety_result safety = apply_attribute_safety_at(s, element, tag, custom, index, 0);
-        if (safety == ATTRIBUTE_SAFETY_ERROR) { /* GCOVR_EXCL_BR_LINE: only allocation failures reach this path */
-            return -1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
+        if (safety == ATTRIBUTE_SAFETY_ERROR) {
+            return -1;
         }
         if (safety != ATTRIBUTE_SAFETY_KEPT) {
             late_written |= reparsed_atom(element) == TH_TAG_META;
@@ -5693,7 +5693,8 @@ static PyObject *policy_str(PyObject *value, const char *field, const char *what
         return NULL;
     }
     if (PyUnicode_AsUTF8AndSize(exact, NULL) == NULL) {
-        Py_CLEAR(exact);
+        Py_DECREF(exact);
+        return NULL;
     }
     return exact;
 }
@@ -5880,14 +5881,19 @@ static PyObject *policy_pattern(PyObject *pattern, module_state *state) {
     }
     if (PyObject_TypeCheck(pattern, (PyTypeObject *)state->pattern_type)) {
         PyObject *source = PyObject_GetAttrString(pattern, "pattern");
-        int text = source != NULL && PyUnicode_Check(source); /* GCOVR_EXCL_BR_LINE: a Pattern has a pattern */
-        Py_XDECREF(source);
-        if (text) {
-            return Py_NewRef(pattern);
-        }
         if (source == NULL) { /* GCOVR_EXCL_BR_LINE: a Pattern has a pattern */
             return NULL;      /* GCOVR_EXCL_LINE */
         }
+        if (PyUnicode_Check(source)) {
+            Py_DECREF(source);
+            return Py_NewRef(pattern);
+        }
+        /* named by its source type: the Pattern type's own name differs between interpreters */
+        PyErr_Format(PyExc_TypeError,
+                     "Policy.allowed_styles patterns must be str or re.Pattern[str], got re.Pattern[%.100s]",
+                     Py_TYPE(source)->tp_name);
+        Py_DECREF(source);
+        return NULL;
     }
     PyErr_Format(PyExc_TypeError, "Policy.allowed_styles patterns must be str or re.Pattern[str], got %.100s",
                  Py_TYPE(pattern)->tp_name);
@@ -5939,7 +5945,7 @@ static PyObject *policy_styles(PyObject *mapping, module_state *state) {
     Py_ssize_t position = 0;
     PyObject *tag, *props;
     int failed = 0;
-    while (!failed && PyDict_Next(nested, &position, &tag, &props)) {
+    while (!failed && PyDict_Next(nested, &position, &tag, &props)) { /* GCOVR_EXCL_BR_LINE: failed only on alloc */
         PyObject *lowered = PyDict_New();
         if (lowered == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             failed = 1;        /* GCOVR_EXCL_LINE */
@@ -5947,7 +5953,7 @@ static PyObject *policy_styles(PyObject *mapping, module_state *state) {
         }
         Py_ssize_t inner = 0;
         PyObject *prop, *patterns;
-        while (!failed && PyDict_Next(props, &inner, &prop, &patterns)) {
+        while (!failed && PyDict_Next(props, &inner, &prop, &patterns)) { /* GCOVR_EXCL_BR_LINE: failed only on alloc */
             PyObject *name = PyObject_CallMethod(prop, "lower", NULL);
             failed = name == NULL || PyDict_SetItem(lowered, name, patterns) < 0; /* GCOVR_EXCL_BR_LINE: alloc */
             Py_XDECREF(name);
