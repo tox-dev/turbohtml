@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Barrier
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
+import html5lib
 import pytest
 from bench import core
 from bench.ci import benchmarks
@@ -11917,6 +11918,55 @@ def test_html_output_keeps_html_rules_for_xhtml(source: str, body: str, expected
     assert _run(source, f'<xsl:template match="/">{body}</xsl:template>', method="html") == expected
 
 
+_START_TAG_NAME: Final[re.Pattern[str]] = re.compile(r"<([\w:-]+)")
+
+
+@pytest.mark.parametrize("element", ["script", "style"])
+@pytest.mark.parametrize(
+    ("ancestors", "raw"),
+    [
+        pytest.param("<div>", True, id="html"),
+        pytest.param("<svg>", False, id="svg"),
+        pytest.param("<SVG>", False, id="svg-uppercase"),
+        pytest.param("<math>", False, id="math"),
+        pytest.param('<svg xmlns="http://www.w3.org/2000/svg">', False, id="svg-namespace"),
+        pytest.param('<math xmlns="http://www.w3.org/1998/Math/MathML">', False, id="mathml-namespace"),
+        pytest.param(f'<svg xmlns="{_XHTML}">', False, id="xhtml-namespace"),
+        pytest.param('<svg xmlns="urn:a">', False, id="other-namespace"),
+        pytest.param('<p:svg xmlns:p="http://www.w3.org/2000/svg">', True, id="prefixed"),
+        pytest.param("<div><svg><g><a><text><tspan>", False, id="deep"),
+        pytest.param("<template><svg>", False, id="template-svg"),
+        pytest.param("<svg><template>", False, id="svg-template"),
+        pytest.param("<svg><foreignObject>", True, id="foreign-object"),
+        pytest.param("<svg><desc>", True, id="desc"),
+        pytest.param("<svg><title>", True, id="title"),
+        pytest.param("<svg><svg><foreignObject>", True, id="nested-svg-foreign-object"),
+        pytest.param("<svg><foreignObject><math>", False, id="foreign-object-math"),
+        pytest.param("<svg><mi>", False, id="svg-mi"),
+        pytest.param("<svg><p>", False, id="breakout"),
+        pytest.param("<math><mi>", True, id="mi"),
+        pytest.param("<math><mtext>", True, id="mtext"),
+        pytest.param("<math><desc>", False, id="math-desc"),
+        pytest.param("<math><mi><svg>", False, id="mi-svg"),
+        pytest.param("<math><svg><foreignObject>", False, id="math-svg-foreign-object"),
+        pytest.param('<math><annotation-xml encoding="text/html">', True, id="annotation-html"),
+        pytest.param('<math><annotation-xml encoding="application/xhtml+xml">', True, id="annotation-xhtml"),
+        pytest.param("<math><annotation-xml>", False, id="annotation"),
+        pytest.param("<math><annotation-xml><mi>", True, id="annotation-mi"),
+        pytest.param("<math><annotation-xml><svg>", False, id="annotation-svg"),
+        pytest.param("<math><annotation-xml><svg><foreignObject>", True, id="annotation-svg-foreign-object"),
+    ],
+)
+def test_html_output_escapes_raw_text_in_foreign_content(ancestors: str, element: str, *, raw: bool) -> None:
+    closing = "".join(f"</{tag}>" for tag in reversed(_START_TAG_NAME.findall(ancestors)))
+    body = f'{ancestors}<{element} xmlns="">&lt;img src=x onerror=alert(1)&gt;</{element}>{closing}'
+    out = _run("<r/>", f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    assert ("<img" in out) is raw
+    assert not turbohtml.parse(out).select("[onerror]")
+    assert not [node for node in html5lib.parse(out, namespaceHTMLElements=False).iter() if "onerror" in node.attrib]
+
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
@@ -11932,7 +11982,7 @@ def test_html_output_keeps_html_rules_for_xhtml(source: str, body: str, expected
         ),
         pytest.param(
             '<svg xmlns="http://www.w3.org/2000/svg"><g xmlns=""><style>a &lt; b</style></g></svg>',
-            '<svg xmlns="http://www.w3.org/2000/svg"><g xmlns=""><style>a < b</style></g></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><g xmlns=""><style>a &lt; b</style></g></svg>',
             id="undeclared",
         ),
         pytest.param(

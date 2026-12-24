@@ -9292,6 +9292,9 @@ static PyObject *serialize_markup(engine *eng, th_node *root) {
     /* The default output method depends on the completed result's root element. */
     th_tree_set_xml(eng->out_tree, opts.xml);
     if (eng->output_method == OUT_HTML) {
+        /* A raw-text element below an svg or math element is in foreign content once the output is parsed, where its
+           text is markup, and the serializer escapes it only for a tree marked this way. */
+        th_tree_mark_reparse_hazard(eng->out_tree);
         opts.inject_meta = 1;
         opts.charset = "UTF-8";
         opts.charset_len = 5;

@@ -472,25 +472,30 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
+/* The tag atom a reparse reads element's start tag as. XML nodes, and XSLT result elements written as XML, carry their
+   original name without an HTML tag atom; names longer than annotation-xml name no tag the callers test. */
+static inline uint16_t ser_reparsed_atom(const th_node *element) {
+    if (element->atom != TH_TAG_UNKNOWN) {
+        return element->atom;
+    }
+    char name[sizeof("annotation-xml") - 1];
+    if (element->text_len > (Py_ssize_t)sizeof(name)) {
+        return TH_TAG_UNKNOWN;
+    }
+    for (Py_ssize_t index = 0; index < element->text_len; index++) {
+        if (element->text[index] >= 128) {
+            return TH_TAG_UNKNOWN;
+        }
+        name[index] = (char)lower_ascii(element->text[index]);
+    }
+    return th_tag_lookup(name, element->text_len);
+}
+
 static inline int ser_text_only_parent(const th_node *parent) {
     if (parent->type != TH_NODE_ELEMENT || parent->ns != TH_NS_HTML) {
         return 0;
     }
-    uint16_t atom = parent->atom;
-    if (atom == TH_TAG_UNKNOWN) {
-        /* XML nodes carry their original name without an HTML tag atom. */
-        char name[sizeof("textarea") - 1];
-        if (parent->text_len > (Py_ssize_t)sizeof(name)) {
-            return 0;
-        }
-        for (Py_ssize_t index = 0; index < parent->text_len; index++) {
-            if (parent->text[index] >= 128) {
-                return 0;
-            }
-            name[index] = (char)lower_ascii(parent->text[index]);
-        }
-        atom = th_tag_lookup(name, parent->text_len);
-    }
+    uint16_t atom = ser_reparsed_atom(parent);
     return atom == TH_TAG_SCRIPT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA));
 }
 
@@ -671,12 +676,53 @@ static inline int is_rawtext_element(const th_node *node, int scripting) {
     return node->ns == TH_NS_HTML && is_rawtext_tag(node->atom, node->tag_flags, scripting);
 }
 
+/* Where a reparse reads an element's children: as HTML, in SVG or MathML foreign content, or under a MathML
+   annotation-xml that is no HTML integration point, where an svg start tag still opens SVG. */
+enum { SER_IN_HTML, SER_IN_SVG, SER_IN_MATHML, SER_IN_ANNOTATION, SER_CONTEXTS };
+
+/* Where a reparse reads the children of `element` when it reads its start tag in `context`. An svg or math start tag
+   opens foreign content whatever namespace the tree gives it, and only an integration point returns to HTML. A start
+   tag that breaks out of foreign content counts as foreign, which escapes more text than a reparse needs. */
+static inline uint8_t ser_reparsed_context(const th_node *element, uint8_t context) {
+    uint16_t atom = ser_reparsed_atom(element);
+    switch (context) {
+    case SER_IN_HTML:
+        return atom == TH_TAG_SVG ? SER_IN_SVG : atom == TH_TAG_MATH ? SER_IN_MATHML : SER_IN_HTML;
+    case SER_IN_SVG:
+        return atom == TH_TAG_FOREIGNOBJECT || atom == TH_TAG_DESC || atom == TH_TAG_TITLE ? SER_IN_HTML : SER_IN_SVG;
+    case SER_IN_ANNOTATION:
+        if (atom == TH_TAG_SVG) {
+            return SER_IN_SVG;
+        }
+        TH_FALLTHROUGH;
+    default:
+        if (atom == TH_TAG_MI || atom == TH_TAG_MO || atom == TH_TAG_MN || atom == TH_TAG_MS || atom == TH_TAG_MTEXT) {
+            return SER_IN_HTML;
+        }
+        if (atom == TH_TAG_ANNOTATION_XML) {
+            return th_annotation_xml_encoding_is_html(element) ? SER_IN_HTML : SER_IN_ANNOTATION;
+        }
+        return SER_IN_MATHML;
+    }
+}
+
 /* Foster parenting can place an HTML mglyph directly under a MathML text integration point. A nested form
-   ignored on reparse can also pop an SVG form and move later siblings into foreign content. */
+   ignored on reparse can also pop an SVG form and move later siblings into foreign content. An svg or math ancestor
+   puts the element in foreign content unless an integration point comes between, and there a reparse reads its text
+   as markup. The walk composes, for each start context of the ancestors it has passed, the context the element ends
+   up in, and reads what lies past the depth bound as HTML. */
 static inline int ser_rawtext_allowed(const th_node *up) {
     int foreign_form = 0;
+    uint8_t reached[SER_CONTEXTS] = {SER_IN_HTML, SER_IN_SVG, SER_IN_MATHML, SER_IN_ANNOTATION};
     for (int depth = 0; up != NULL && depth < TH_MAX_TREE_DEPTH; depth++, up = up->parent) {
         TH_WORK_STEP();
+        if (up->type == TH_NODE_ELEMENT) {
+            uint8_t composed[SER_CONTEXTS];
+            for (int context = 0; context < SER_CONTEXTS; context++) {
+                composed[context] = reached[ser_reparsed_context(up, (uint8_t)context)];
+            }
+            memcpy(reached, composed, sizeof(reached));
+        }
         if ((up->atom == TH_TAG_MGLYPH || up->atom == TH_TAG_MALIGNMARK) && up->ns == TH_NS_HTML &&
             up->parent != NULL && up->parent->ns == TH_NS_MATHML && up->parent->atom != TH_TAG_ANNOTATION_XML) {
             return 0;
@@ -688,7 +734,7 @@ static inline int ser_rawtext_allowed(const th_node *up) {
             foreign_form = up->ns != TH_NS_HTML;
         }
     }
-    return 1;
+    return reached[SER_IN_HTML] == SER_IN_HTML;
 }
 
 static inline int ser_writes_rawtext(sbuf *out, const th_tree *tree, const th_node *node) {
