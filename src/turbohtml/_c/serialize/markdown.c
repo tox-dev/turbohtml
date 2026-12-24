@@ -372,6 +372,7 @@ typedef struct {
     int lost;             /* the readers may part ways from here on */
     int risky;            /* a result read holds a backtick, tilde or `<`, which may open a block past a blank line */
     int bar;              /* the last line read opened a container or a block other than a paragraph, and holds a `|` */
+    Py_ssize_t start;     /* where the paragraph the last line read opens starts, or -1 */
 } md_scan;
 
 /* The output state a converted element's children render without, restored before
@@ -560,6 +561,7 @@ typedef struct {
     Py_ssize_t code_end;        /* the output length where the last code span the writer fenced with backticks ends */
     Py_ssize_t fence_tail;      /* where a backtick fence opener a result wrote ends, whose info string text joins */
     int raw_lost;               /* a result left a fence or HTML block open, which a later result's line may end */
+    int result_tag;             /* a result holds a `<` at a line's head, which may have left an HTML block open */
     int html_nested;   /* a result wrote a container marker at the head of a line, which its lines may sit in */
     int g_bold;        /* google_doc: a CSS font-weight bold is in force from an ancestor */
     int g_italic;      /* google_doc: a CSS font-style italic is in force from an ancestor */
@@ -813,6 +815,8 @@ enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
 static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end, int whole, Py_ssize_t *after);
 static int md_html_space(Py_UCS4 ch);
 static int md_scan_pipe(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end);
+static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end);
+static int md_scan_plain(Py_UCS4 ch);
 static int md_scan_delimiter(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end);
 static void md_link_cross(md_link *link, const sbuf *out, const sbuf *prefix, int in_cell);
 static int md_link_ends(const md_hold *link);
@@ -7338,8 +7342,163 @@ static int md_followed_in_block(const th_node *node) {
     }
 }
 
+/* Where the `:` is after the `]` that closes the link label (CommonMark 4.7) data holds from at, a place inside the
+   label, or -1 where an unescaped `[`, a blank line or the end of data comes first or no `:` follows the `]`. A label
+   may span lines and has no length bound here: markdown-it reads one past CommonMark's 999 characters. text is set
+   where the part read holds more than whitespace; blank tells whether the line at is on holds no more than whitespace
+   before it. */
+static Py_ssize_t md_label_colon(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, int *text, int blank) {
+    for (; at < len && data[at] != ']'; at++) {
+        TH_WORK_STEP();
+        if (data[at] == '[' || (data[at] == '\n' && blank)) {
+            return -1;
+        }
+        int space = data[at] == ' ' || data[at] == '\t';
+        blank = data[at] == '\n' || (blank && space);
+        *text |= !space && data[at] != '\n';
+        at += data[at] == '\\' && at + 1 < len && data[at + 1] != '\n';
+    }
+    return at + 1 < len && data[at + 1] == ':' ? at + 1 : -1;
+}
+
+/* Where the line of out that holds at starts, where no more than whitespace and block quote and list item markers come
+   before at on it, or -1; past a line head's worth of them, a line head before at, as at may still start the content
+   there. */
+static Py_ssize_t md_head_start(const Py_UCS4 *out, Py_ssize_t at) {
+    Py_ssize_t line = at;
+    while (line > 0 && at - line < (Py_ssize_t)4 * MD_LINK_HEAD &&
+           (out[line - 1] == ' ' || out[line - 1] == '\t' || out[line - 1] == '>' || out[line - 1] == '-' ||
+            out[line - 1] == '+' || out[line - 1] == '*' || out[line - 1] == '.' || out[line - 1] == ')' ||
+            is_ascii_digit(out[line - 1]))) {
+        TH_WORK_STEP();
+        line--;
+    }
+    return line == 0 || out[line - 1] == '\n' || at - line == (Py_ssize_t)4 * MD_LINK_HEAD ? line : -1;
+}
+
+/* The column text from from to to ends at, from column 0, with a tab going on to the next multiple of 4. */
+static Py_ssize_t md_columns(const Py_UCS4 *text, Py_ssize_t from, Py_ssize_t to) {
+    Py_ssize_t column = 0;
+    for (; from < to; from++) {
+        TH_WORK_STEP();
+        column = text[from] == '\t' ? column + 4 - column % 4 : column + 1;
+    }
+    return column;
+}
+
+/* Where the content starts of the line data holds from at, at column column: past the indentation and the block quote
+   and list item markers (CommonMark 5.1, 5.2) the line opens, or -1 where the content is indented code. */
+static Py_ssize_t md_line_content(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, Py_ssize_t column) {
+    Py_ssize_t indent = 0; /* columns of a tab after a block quote marker past the one the marker takes */
+    for (;;) {
+        TH_WORK_STEP();
+        while (at < len && (data[at] == ' ' || data[at] == '\t')) {
+            TH_WORK_STEP();
+            Py_ssize_t next = data[at] == '\t' ? column + 4 - column % 4 : column + 1;
+            indent += next - column;
+            column = next;
+            at++;
+        }
+        if (indent >= 4) {
+            return -1;
+        }
+        indent = 0;
+        if (at < len && data[at] == '>') {
+            at++;
+            column++;
+            if (at < len && (data[at] == ' ' || data[at] == '\t')) {
+                Py_ssize_t next = data[at] == '\t' ? column + 4 - column % 4 : column + 1;
+                indent = next - column - 1;
+                column = next;
+                at++;
+            }
+            continue;
+        }
+        Py_ssize_t marker = at;
+        while (marker < len && marker - at < 9 && is_ascii_digit(data[marker])) {
+            TH_WORK_STEP();
+            marker++;
+        }
+        int ordered = marker > at && marker < len && (data[marker] == '.' || data[marker] == ')');
+        if (!ordered && (marker > at || at == len || (data[at] != '-' && data[at] != '+' && data[at] != '*'))) {
+            return at;
+        }
+        /* the marker's spacing: one to four columns, or one before indented code */
+        Py_ssize_t after = marker + 1;
+        Py_ssize_t spaced = column + after - at;
+        while (after < len && (data[after] == ' ' || data[after] == '\t')) {
+            TH_WORK_STEP();
+            spaced = data[after] == '\t' ? spaced + 4 - spaced % 4 : spaced + 1;
+            after++;
+        }
+        Py_ssize_t width = spaced - (column + marker + 1 - at);
+        if (width == 0) {
+            return at;
+        }
+        if (width > 4) {
+            return -1;
+        }
+        at = after;
+        column = spaced;
+    }
+}
+
+/* Whether the line of out from at to end, of whitespace and `>` alone, is blank to a reader: it holds no `>` that an
+   indentation of four columns turns into text. */
+static int md_line_blank(const Py_UCS4 *out, Py_ssize_t at, Py_ssize_t end) {
+    Py_ssize_t column = 0;
+    Py_ssize_t indent = 0;
+    for (; at < end; at++) {
+        TH_WORK_STEP();
+        if (out[at] == '>' && indent >= 4) {
+            return 0;
+        }
+        Py_ssize_t next = out[at] == '\t' ? column + 4 - column % 4 : column + 1;
+        /* a block quote marker takes the column after it with it */
+        indent = out[at] == '>' ? -1 : indent + next - column;
+        column = next;
+    }
+    return 1;
+}
+
+/* How many backslashes come right before at in data. */
+static Py_ssize_t md_backslashes_before(const Py_UCS4 *data, Py_ssize_t at) {
+    Py_ssize_t run = at;
+    while (run > 0 && data[run - 1] == '\\') {
+        TH_WORK_STEP();
+        run--;
+    }
+    return at - run;
+}
+
+/* Whether the definition whose `:` is at colon in data leaves its destination unfinished at the end of data: none
+   yet, or one the next character would go on. */
+static int md_definition_unfinished(const Py_UCS4 *data, Py_ssize_t colon, Py_ssize_t len, int followed) {
+    Py_ssize_t at = colon + 1;
+    int lines = 0;
+    while (at < len && (data[at] == ' ' || data[at] == '\t' || (data[at] == '\n' && lines++ == 0))) {
+        TH_WORK_STEP();
+        at++;
+    }
+    if (at == len) {
+        return 1; /* the destination is whatever comes next */
+    }
+    if (data[at] == '<') {
+        while (at < len && data[at] != '>' && data[at] != '\n') {
+            TH_WORK_STEP();
+            at += data[at] == '\\' && at + 1 < len ? 2 : 1;
+        }
+        return at >= len;
+    }
+    while (at < len && data[at] != ' ' && data[at] != '\t' && data[at] != '\n') {
+        TH_WORK_STEP();
+        at++;
+    }
+    return at == len && followed;
+}
+
 /* Where in data the `:` is of a link reference definition (CommonMark 4.7) that the line from start opens and leaves
-   unfinished at the end of data, with no destination yet or one the next character would go on, or -1. */
+   unfinished at the end of data, or -1. */
 static Py_ssize_t md_definition_open_at(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len, int followed) {
     Py_ssize_t at = start;
     while (at < len && at - start < 3 && data[at] == ' ') {
@@ -7348,40 +7507,274 @@ static Py_ssize_t md_definition_open_at(const Py_UCS4 *data, Py_ssize_t start, P
     if (at == len || data[at] != '[') {
         return -1;
     }
-    int label = 0;
-    for (at++; at < len && data[at] != ']'; at++) {
-        TH_WORK_STEP();
-        if (data[at] == '[' || data[at] == '\n') {
-            return -1;
-        }
-        label |= data[at] != ' ' && data[at] != '\t';
-        at += data[at] == '\\' && at + 1 < len;
+    int text = 0;
+    Py_ssize_t colon = md_label_colon(data, at + 1, len, &text, 0);
+    return text && colon >= 0 && md_definition_unfinished(data, colon, len, followed) ? colon : -1;
+}
+
+/* Whether the `[` at at in the output starts the content of its line, past the continuation prefix the line starts
+   with as far as it matches the writer's and the markers after it. */
+static int md_opens_label(const md_ctx *ctx, Py_ssize_t at) {
+    const Py_UCS4 *out = ctx->out.data;
+    Py_ssize_t line = md_head_start(out, at);
+    if (line < 0) {
+        return 0;
     }
-    if (!label || at + 1 >= len || data[at + 1] != ':') {
+    Py_ssize_t shared = 0;
+    while (shared < ctx->prefix.len && out[line + shared] == ctx->prefix.data[shared]) {
+        TH_WORK_STEP();
+        shared++;
+    }
+    return md_line_content(out, line + shared, at + 1, md_columns(ctx->prefix.data, 0, shared)) == at;
+}
+
+/* Where in data, a result the writer puts at the end of out, the `:` is of a link reference definition whose label a
+   line of out opens and data closes, leaving the destination unfinished at its end, or -1. The look-back stops at the
+   nearest unescaped bracket or blank line, and runs only from a `]` that closes the label and stays in out for every
+   later look-back to stop at, so together they read each character of out about once. */
+static Py_ssize_t md_definition_continued(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, int followed) {
+    const Py_UCS4 *text = ctx->out.data;
+    Py_ssize_t at = ctx->out.len;
+    Py_ssize_t colon = 0;
+    if (data[0] == ':' && at > 0 && text[at - 1] == ']' && md_backslashes_before(text, at - 1) % 2 == 0) {
+        at--;
+    } else {
+        /* the output's last line goes on into the result, so a blank line may start in one and end in the other */
+        Py_ssize_t line = at;
+        while (line > 0 && (text[line - 1] == ' ' || text[line - 1] == '\t' || text[line - 1] == '>')) {
+            TH_WORK_STEP();
+            line--;
+        }
+        int label = 0;
+        colon =
+            md_label_colon(data, 0, len, &label, line > 0 && text[line - 1] == '\n' && md_line_blank(text, line, at));
+    }
+    if (colon < 0 || !md_definition_unfinished(data, colon, len, followed)) {
         return -1;
     }
-    Py_ssize_t colon = at + 1;
-    at = colon + 1;
-    int lines = 0;
-    while (at < len && (data[at] == ' ' || data[at] == '\t' || (data[at] == '\n' && lines++ == 0))) {
+    /* whether the line after the newline next read, which ends at end, holds no more than whitespace and `>`; the
+       output's last line goes on into the result */
+    int blank = 0;
+    Py_ssize_t end = at;
+    while (at > 0) {
         TH_WORK_STEP();
-        at++;
-    }
-    if (at == len) {
-        return colon; /* the destination is whatever comes next */
-    }
-    if (data[at] == '<') {
-        while (at < len && data[at] != '>' && data[at] != '\n') {
-            TH_WORK_STEP();
-            at += data[at] == '\\' && at + 1 < len ? 2 : 1;
+        Py_UCS4 character = text[--at];
+        if (character == '\n' && blank && md_line_blank(text, at + 1, end)) {
+            return -1;
         }
-        return at >= len ? colon : -1;
+        if ((character == '[' || character == ']') && md_backslashes_before(text, at) % 2 == 0) {
+            return character == '[' && md_opens_label(ctx, at) ? colon : -1;
+        }
+        end = character == '\n' ? at : end;
+        blank = character == '\n' || (blank && (character == ' ' || character == '\t' || character == '>'));
     }
-    while (at < len && data[at] != ' ' && data[at] != '\t' && data[at] != '\n') {
+    return -1;
+}
+
+/* Where the nearest bracket no backslash escapes is in data before at and past stop, or stop. */
+static Py_ssize_t md_bracket_before(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t stop) {
+    for (at--; at > stop; at--) {
         TH_WORK_STEP();
-        at++;
+        if ((data[at] == '[' || data[at] == ']') && md_backslashes_before(data, at) % 2 == 0) {
+            return at;
+        }
     }
-    return at == len && followed ? colon : -1;
+    return stop;
+}
+
+#define MD_LABEL_READINGS 4
+
+/* The ways readers may take the lines of a result, each read with md_scan from the result's start up to the line of a
+   label: the line of the output the result lands on may hold a paragraph open or not, and the line after a blank one,
+   or after one that may end an HTML block an earlier result left open, may start anew. */
+typedef struct {
+    int count;     /* the readings kept, 0 before the first line is read, or -1 once one is lost or there are more */
+    Py_ssize_t at; /* where the next line to read starts */
+    int tabbed;    /* the lines land at a column off a tab stop, so a tab in them stops elsewhere than md_scan reads */
+    md_scan scan[MD_LABEL_READINGS];
+} md_label_reading;
+
+/* Add a reading for a line that starts anew, unless one already has nothing open. */
+static void md_reading_fresh(md_label_reading *reading) {
+    for (int index = 0; index < reading->count; index++) {
+        const md_scan *scan = &reading->scan[index];
+        if ((scan->depth | scan->html | scan->para) == 0 && scan->fence == 0) {
+            return;
+        }
+    }
+    if (reading->count == MD_LABEL_READINGS) {
+        reading->count = -1;
+        return;
+    }
+    reading->scan[reading->count++] = (md_scan){.lazy = -1, .start = -1};
+}
+
+/* Read the line of data from reading->at to end in every reading: whether one of them may take the line to open a
+   paragraph, as every one does once the readings are given up. */
+static int md_reading_line(md_label_reading *reading, const Py_UCS4 *data, Py_ssize_t end, int tagged) {
+    Py_ssize_t start = reading->at;
+    int blank = 1;
+    int closer = 0; /* the line holds a `>`, which every end of an HTML block of start conditions 1 to 5 does */
+    for (Py_ssize_t index = start; index < end; index++) {
+        TH_WORK_STEP();
+        reading->count = data[index] == '\t' && reading->tabbed ? -1 : reading->count;
+        blank &= data[index] == ' ';
+        closer |= data[index] == '>';
+    }
+    int opens = 0;
+    for (int index = 0; index < reading->count; index++) {
+        md_scan *scan = &reading->scan[index];
+        md_scan_line(scan, data, start, end);
+        opens |= scan->start >= 0;
+        reading->count = scan->lost ? -1 : reading->count;
+    }
+    reading->at = end + 1;
+    if (reading->count > 0 && (blank || (tagged && closer))) {
+        md_reading_fresh(reading);
+    }
+    return opens || reading->count < 0;
+}
+
+#define MD_PARAGRAPH_LOOK 1024
+
+/* Whether the paragraph a result's line goes on, if any, holds no link reference definition to any reader, whose title
+   the result's lines might go on to close and start another definition after: back to a blank line or the start of
+   the output, every line holds paragraph text to every reader wherever it stands, past the writer's continuation
+   prefix and the markers after it, and none starts with `[`. marked tells the output's last line holds no more than
+   markers, or else text, which the result's first line goes on. The look back stops after MD_PARAGRAPH_LOOK
+   characters, and then it does not. */
+static int md_writer_paragraph(const md_ctx *ctx, int marked) {
+    const Py_UCS4 *out = ctx->out.data;
+    Py_ssize_t from = ctx->out.len;
+    if (marked) {
+        /* a line of markers alone goes on the paragraph of the lines before it, if any */
+        while (from > 0 && out[from - 1] != '\n') {
+            TH_WORK_STEP();
+            from--;
+        }
+        if (from == 0) {
+            return 1;
+        }
+        from--;
+    }
+    Py_ssize_t stop = from > MD_PARAGRAPH_LOOK ? from - MD_PARAGRAPH_LOOK : 0;
+    for (Py_ssize_t end = from;; end--) {
+        Py_ssize_t line = end;
+        int blank = 1;
+        while (line > stop && out[line - 1] != '\n') {
+            TH_WORK_STEP();
+            line--;
+            blank &= out[line] == ' ' || out[line] == '\t' || out[line] == '>';
+        }
+        if (line > 0 && out[line - 1] != '\n') {
+            return 0;
+        }
+        if (blank && md_line_blank(out, line, end)) {
+            return 1;
+        }
+        /* the prefix holds whitespace and `>` alone, which the line's end or its text past the markers is not */
+        Py_ssize_t shared = 0;
+        while (shared < ctx->prefix.len && out[line + shared] == ctx->prefix.data[shared]) {
+            TH_WORK_STEP();
+            shared++;
+        }
+        Py_ssize_t content = md_line_content(out, line + shared, end, md_columns(ctx->prefix.data, 0, shared));
+        /* past a line of markers alone the readings take on what holds the paragraph, all but a title it may hold */
+        if (content < 0 || (content < end && out[content] == '[') ||
+            (!marked && (content == end || !md_scan_plain(out[content])))) {
+            return 0;
+        }
+        if (line == 0) {
+            return 1;
+        }
+        end = line;
+    }
+}
+
+/* Whether the `[` at open in data, a result the writer puts at the end of out, may open a link label to a reader: it
+   starts the content of its line past the block quote and list item markers and indentation the line opens with, from
+   the column the output's line or the writer's continuation prefix ends at, and on a line after the result's first no
+   reading of the lines before takes the line into a paragraph, code fence or HTML block. Where the writer reads its
+   output for the blocks results leave open, the line is taken to open one. */
+static int md_label_opens(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, Py_ssize_t open,
+                          md_label_reading *reading) {
+    Py_ssize_t line = md_head_start(data, open);
+    if (line < 0) {
+        return 0;
+    }
+    if (line > 0 && data[line - 1] != '\n') {
+        return 1; /* a line head's worth of markers, which no line of the writer's holds */
+    }
+    Py_ssize_t head = md_head_start(ctx->out.data, ctx->out.len);
+    if (line == 0) {
+        return head >= 0 && md_line_content(data, 0, open + 1, md_columns(ctx->out.data, head, ctx->out.len)) == open;
+    }
+    /* indentation that is code past the writer's prefix may not be in a list item a line before opened */
+    Py_ssize_t later = md_columns(ctx->prefix.data, 0, ctx->prefix.len);
+    Py_ssize_t content = open == line ? open : md_line_content(data, line, open + 1, later);
+    if (content >= 0 && content != open) {
+        return 0;
+    }
+    if (ctx->scan.at >= 0) {
+        return 1;
+    }
+    if (reading->count == 0) {
+        /* md_scan reads every line from one column, which a first line put after other markers does not start at, and
+           takes a paragraph it goes on for one without a definition */
+        if ((head >= 0 && md_columns(ctx->out.data, head, ctx->out.len) != later) ||
+            !md_writer_paragraph(ctx, head >= 0)) {
+            reading->count = -1;
+            return 1;
+        }
+        reading->scan[0] = (md_scan){.para = 1, .lazy = -1, .start = -1};
+        reading->scan[1] = (md_scan){.lazy = -1, .start = -1};
+        reading->tabbed = later % 4 != 0;
+        /* a first line that goes on the output's line goes on the writer's paragraph there, unless an earlier result's
+           `<` may hold it in an HTML block this line ends, after which the line after may start anew */
+        reading->count = head < 0 ? 1 + ctx->result_tag : 2;
+        if (head < 0) {
+            while (data[reading->at] != '\n') {
+                TH_WORK_STEP();
+                reading->at++;
+            }
+            reading->at++;
+        }
+    }
+    while (reading->count > 0 && reading->at < line) {
+        Py_ssize_t end = reading->at;
+        while (data[end] != '\n') {
+            TH_WORK_STEP();
+            end++;
+        }
+        md_reading_line(reading, data, end, ctx->result_tag);
+    }
+    if (reading->count < 0) {
+        return 1;
+    }
+    Py_ssize_t end = line;
+    while (end < len && data[end] != '\n') {
+        TH_WORK_STEP();
+        end++;
+    }
+    return md_reading_line(reading, data, end, ctx->result_tag);
+}
+
+/* Whether a line of the result holds a `<` past no more than whitespace and block quote and list item markers, where
+   it may open an HTML block; the first line counts as one, wherever the output's line leaves it. */
+static int md_result_tag_head(PyObject *result) {
+    static const char lead[] = " \t>-+*.)0123456789";
+    int kind = PyUnicode_KIND(result);
+    const void *text = PyUnicode_DATA(result);
+    int head = 1;
+    for (Py_ssize_t at = 0; at < PyUnicode_GET_LENGTH(result); at++) {
+        TH_WORK_STEP();
+        Py_UCS4 ch = PyUnicode_READ(kind, text, at);
+        if (ch == '<' && head) {
+            return 1;
+        }
+        head = ch == '\n' || (head && ch < 0x80 && memchr(lead, (int)ch, sizeof(lead) - 1) != NULL);
+    }
+    return 0;
 }
 
 /* The result with its `:` escaped where it leaves a link reference definition open at its end, which would take the
@@ -7394,32 +7787,29 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
     if (data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    Py_ssize_t last = len;
-    while (last > 0 && data[last - 1] != '\n') {
-        last--;
-    }
-    Py_ssize_t before = last > 0 ? last - 1 : 0;
-    while (before > 0 && data[before - 1] != '\n') {
-        before--;
-    }
-    /* the result's first line opens a definition only where the output's line holds no more than whitespace and
-       block quote and list item markers yet; past a line head's worth of them it may */
-    const Py_UCS4 *out = ctx->out.data;
-    Py_ssize_t line = ctx->out.len;
-    while (line > 0 && ctx->out.len - line < (Py_ssize_t)4 * MD_LINK_HEAD &&
-           (out[line - 1] == ' ' || out[line - 1] == '\t' || out[line - 1] == '>' || out[line - 1] == '-' ||
-            out[line - 1] == '+' || out[line - 1] == '*' || out[line - 1] == '.' || out[line - 1] == ')' ||
-            is_ascii_digit(out[line - 1]))) {
-        TH_WORK_STEP();
-        line--;
-    }
-    int fresh = line == 0 || out[line - 1] == '\n' || ctx->out.len - line == (Py_ssize_t)4 * MD_LINK_HEAD;
     int followed = md_followed_in_block(node);
-    Py_ssize_t colon = -1;
-    for (int pass = 0; pass < 2 && colon < 0; pass++) {
-        Py_ssize_t start = pass == 0 ? before : last;
-        if (start > 0 || fresh) {
-            colon = md_definition_open_at(data, start, len, followed);
+    Py_ssize_t colon = md_definition_continued(ctx, data, len, followed);
+    /* a definition left unfinished holds no line ending past its `:` but the one right after it, so the `:` is on one
+       of the result's last two lines, and its label opens at the nearest unescaped bracket before the `]` */
+    Py_ssize_t tail = len;
+    for (int ends = 0; colon < 0 && tail > 0 && ends + (data[tail - 1] == '\n') < 2; tail--) {
+        TH_WORK_STEP();
+        ends += data[tail - 1] == '\n';
+    }
+    md_label_reading reading; /* its readings are set as the first line after the result's first is read */
+    reading.count = 0;
+    reading.at = 0;
+    Py_ssize_t stop = -1;
+    for (Py_ssize_t at = tail > 0 ? tail : 1; colon < 0 && at < len; at++) {
+        TH_WORK_STEP();
+        if (data[at] != ':' || data[at - 1] != ']' || md_backslashes_before(data, at - 1) % 2 != 0) {
+            continue;
+        }
+        Py_ssize_t open = md_bracket_before(data, at - 1, stop);
+        stop = at - 1;
+        if (open >= 0 && data[open] == '[' && md_definition_open_at(data, open, len, followed) == at &&
+            md_label_opens(ctx, data, len, open, &reading)) {
+            colon = at;
         }
     }
     PyObject *closed = colon < 0 ? Py_NewRef(result) : PyUnicode_New(len + 1, PyUnicode_MAX_CHAR_VALUE(result));
@@ -7791,6 +8181,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         }
     }
     ctx->scan.risky |= ctx->scan.at >= 0 && seen & (MD_RESULT_TICK | MD_RESULT_TILDE | MD_RESULT_LT);
+    ctx->result_tag |= (seen & MD_RESULT_LT) && !ctx->result_tag && md_result_tag_head(result);
     PyMem_Free(open);
     Py_DECREF(result);
 }
@@ -9368,6 +9759,7 @@ static int md_scan_delimiter(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t e
 
 /* Read one line of the output, from data[start] to end, as md_scan describes. */
 static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end) {
+    scan->start = -1;
     Py_ssize_t last = end;
     while (last > start && (data[last - 1] == ' ' || data[last - 1] == '\t')) {
         TH_WORK_STEP();
@@ -9489,6 +9881,7 @@ static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, P
             }
             scan->lost |= index >= end || (index + 1 < end && data[index + 1] == ':');
         }
+        scan->start = scan->para ? -1 : first;
         md_scan_text(scan, data, first, end);
         scan->bar = opened && md_scan_pipe(data, content, end);
         return;
