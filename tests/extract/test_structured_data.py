@@ -230,6 +230,7 @@ def test_json_rejects_properties_of_another_shape(properties: dict[str, str] | _
 
 
 def test_json_splits_a_type_with_str_split() -> None:
+    assert _SplitOverride("a b").split() == ["a bNone-1"]
     types = "https://schema.org/Book https://schema.org/Thing"
     item = MicrodataItem(type=_SplitOverride(types), id=None, properties={})
     assert json.loads(item.json()) == {"type": types.split(), "properties": {}}

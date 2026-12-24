@@ -2711,7 +2711,7 @@ class _Items(Mapping[str, str]):
         ),
         pytest.param(
             {"allowed_styles": {"p": {"color": [re.compile(rb"red")]}}},
-            r"Policy\.allowed_styles patterns must be str or re\.Pattern\[str\], got re\.Pattern",
+            r"Policy\.allowed_styles patterns must be str or re\.Pattern\[str\], got re\.Pattern\[bytes\]",
             id="allowed-styles-bytes-pattern",
         ),
         pytest.param(
@@ -2771,6 +2771,7 @@ def test_transform_tags_read_while_a_transform_empties_its_items() -> None:
             items.clear()
             return super().__getattribute__(name)
 
+    assert (len(_Items([("b",)])), "b" in _Items([("b",)]), [*_Items([("b",)])]) == (1, False, [])
     items.extend([("b", EmptyingTransform("strong")), ("i", "em")])
     sanitizer = Sanitizer(Policy(transform_tags=_Items(cast("list[tuple[str] | int]", items))))
     assert sanitizer.sanitize("<b>x</b><i>y</i>") == "<strong>x</strong><em>y</em>"

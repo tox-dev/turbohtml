@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from functools import partial
+from operator import length_hint
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -93,6 +94,7 @@ def test_accepts_spans_whose_iterator_claims_a_huge_length(
     render: Callable[[str, Iterable[tuple[int, int, str]]], dict[str, list[str]] | str],
     expected: dict[str, list[str]] | str,
 ) -> None:
+    assert length_hint(_Overclaiming((0, 1, "x"))) == sys.maxsize
     assert render("ab", _Overclaiming((0, 1, "x"), (1, 2, "x"))) == expected
 
 

@@ -5880,14 +5880,19 @@ static PyObject *policy_pattern(PyObject *pattern, module_state *state) {
     }
     if (PyObject_TypeCheck(pattern, (PyTypeObject *)state->pattern_type)) {
         PyObject *source = PyObject_GetAttrString(pattern, "pattern");
-        int text = source != NULL && PyUnicode_Check(source); /* GCOVR_EXCL_BR_LINE: a Pattern has a pattern */
-        Py_XDECREF(source);
-        if (text) {
-            return Py_NewRef(pattern);
-        }
         if (source == NULL) { /* GCOVR_EXCL_BR_LINE: a Pattern has a pattern */
             return NULL;      /* GCOVR_EXCL_LINE */
         }
+        if (PyUnicode_Check(source)) {
+            Py_DECREF(source);
+            return Py_NewRef(pattern);
+        }
+        /* named by its source type: the Pattern type's own name differs between interpreters */
+        PyErr_Format(PyExc_TypeError,
+                     "Policy.allowed_styles patterns must be str or re.Pattern[str], got re.Pattern[%.100s]",
+                     Py_TYPE(source)->tp_name);
+        Py_DECREF(source);
+        return NULL;
     }
     PyErr_Format(PyExc_TypeError, "Policy.allowed_styles patterns must be str or re.Pattern[str], got %.100s",
                  Py_TYPE(pattern)->tp_name);
