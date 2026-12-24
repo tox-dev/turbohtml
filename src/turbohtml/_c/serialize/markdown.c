@@ -6466,23 +6466,16 @@ static int md_tail_ends(const Py_UCS4 *tail, const char *key) {
     return 1;
 }
 
-/* Read the line at data[at] into link's line up to its newline or len, and settle what the line does once that is
-   known: one that opens a block ends the paragraph and every link open in it, and one in a code block or HTML block
-   may end that block. A newline in a table cell ends no line; outside one, the caller starts the next line there.
-   Returns 1 when the line is a paragraph's that is no block start outside a cell, whose end the caller finds, and
-   whose reading up to there it charges, leaving the line open until then. */
-static int md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, int in_cell) {
+/* md_link_line for a line that may open or end a block, or one in a table cell. */
+static TH_NOINLINE void md_link_line_read(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len,
+                                          int in_cell) {
     if (!link->line_doubt && link->raw == MD_RAW_NONE) {
-        /* nothing in a paragraph's line that is no block start counts before its end */
-        if (!in_cell) {
-            return 1;
-        }
         while (at < len && data[at] != '\n') {
             TH_WORK_STEP();
             at++;
         }
         link->line_open = at == len;
-        return 0;
+        return;
     }
     for (; at < len && data[at] != '\n'; at++) {
         TH_WORK_STEP();
@@ -6547,7 +6540,7 @@ static int md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ss
     link->line_doubt &= !whole && !decided && (link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT);
     link->line_open = !whole;
     if (!whole || link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT) {
-        return 0;
+        return;
     }
     if (link->raw == MD_RAW_FENCE) {
         link->raw = link->line_closer >= MD_CLOSER_RUN && link->line_closer != MD_CLOSER_NOT &&
@@ -6563,6 +6556,18 @@ static int md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ss
     } else {
         link->raw = link->line_ends >> link->html & 1 ? MD_RAW_NONE : MD_RAW_HTML;
     }
+}
+
+/* Read the line at data[at] into link's line up to its newline or len, and settle what the line does once that is
+   known: one that opens a block ends the paragraph and every link open in it, and one in a code block or HTML block
+   may end that block. A newline in a table cell ends no line; outside one, the caller starts the next line there.
+   Returns 1 when the line is a paragraph's that is no block start outside a cell, whose end the caller finds, and
+   whose reading up to there it charges, leaving the line open until then. */
+static inline int md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, int in_cell) {
+    if (!link->line_doubt && link->raw == MD_RAW_NONE && !in_cell) {
+        return 1; /* nothing in a paragraph's line that is no block start counts before its end */
+    }
+    md_link_line_read(link, data, at, len, in_cell);
     return 0;
 }
 
@@ -6953,7 +6958,9 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
     if (settled) {
         TH_WORK_STEPS_ADD(len);
     }
-    PyMem_Free(later);
+    if (later != NULL) { /* most readings need none, and freeing nothing still costs a call */
+        PyMem_Free(later);
+    }
     return 0;
 }
 
@@ -7122,8 +7129,12 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
         }
         PyUnicode_CopyCharacters(copy, to, result, from, len - from);
     }
-    PyMem_Free(edits.escapes);
-    PyMem_Free(edits.openers);
+    if (edits.escapes != NULL) {
+        PyMem_Free(edits.escapes);
+    }
+    if (edits.openers != NULL) {
+        PyMem_Free(edits.openers);
+    }
     if (failed) {         /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation-failure path */
     }
