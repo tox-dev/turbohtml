@@ -2253,6 +2253,14 @@ def test_transform_namespace_node_after_children_that_binds_nothing_new(result: 
     assert _run(_LATE_NAMESPACE_SOURCE, body, method="xml") == expected
 
 
+def test_transform_default_namespace_node_keeps_the_declared_default() -> None:
+    body = (
+        '<xsl:template match="/"><c:n xmlns:c="urn:C" xmlns="urn:Z">'
+        "<xsl:copy-of select=\"/r/*[2]/namespace::*[name() = '']\"/></c:n></xsl:template>"
+    )
+    assert _run(_LATE_NAMESPACE_SOURCE, body, method="xml") == '<c:n xmlns:c="urn:C" xmlns="urn:Z"/>'
+
+
 def test_transform_namespace_nodes_have_distinct_ids() -> None:
     body = (
         '<xsl:template match="/"><xsl:for-each select="/*/*/namespace::*">'
