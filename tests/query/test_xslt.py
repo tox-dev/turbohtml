@@ -2025,6 +2025,25 @@ def test_transform_namespace_axis_copy_keeps_first_binding(result: str, expected
             id="child-under-rebound-prefix",
         ),
         pytest.param(
+            '<r><s><a xmlns:p="urn:2" section="1"><x xmlns:p="urn:2"><y xmlns:p="urn:1"/></x></a><d xmlns:p="urn:1"/>'
+            "</s></r>",
+            '<o xmlns:p="urn:1"><xsl:copy-of select="/r/s"/></o>',
+            '<o xmlns:p="urn:1"><s><a xmlns:p="urn:2" section="1"><x><y xmlns:p="urn:1"/></x></a><d/></s></o>',
+            id="sibling-after-rebound-subtree",
+        ),
+        pytest.param(
+            '<r><a xmlns:p="urn:1"/><b xmlns:p="urn:1"/></r>',
+            '<o xmlns:p="urn:1"><w><xsl:copy-of select="/r/*"/></w></o>',
+            '<o xmlns:p="urn:1"><w><a/><b/></w></o>',
+            id="declared-above-parent",
+        ),
+        pytest.param(
+            '<r><a xmlns:p="urn:1"/><b xmlns:p="urn:1"/></r>',
+            '<xsl:element name="p:o" namespace="urn:1"><w><v><u><xsl:copy-of select="/r/*"/></u></v></w></xsl:element>',
+            '<p:o xmlns:p="urn:1"><w><v><u><a/><b/></u></v></w></p:o>',
+            id="declared-above-parent-unasked",
+        ),
+        pytest.param(
             '<a xmlns="urn:1"><b xmlns="urn:1"><c/></b></a>',
             '<o><xsl:copy-of select="/*"/></o>',
             '<o><a xmlns="urn:1"><b><c/></b></a></o>',
@@ -2132,6 +2151,34 @@ def _redundant_declarations_copy(depth: int) -> Callable[[], object]:
     source = turbohtml.parse_xml(f"<r {declarations}>{chain}{leaves}{'</e>' * depth}</r>")
     body = f'<xsl:template match="/"><o {declarations}><xsl:copy-of select="/*"/></o></xsl:template>'
     return partial(Transform(_sheet(body, method="xml")), source)
+
+
+@pytest.mark.parametrize("prefixes", [1, 10])
+def test_transform_copy_of_fresh_prefix_per_level_stays_linear(prefixes: int, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(partial(_fresh_prefixes_copy, prefixes), (250, 1000))
+
+
+def _fresh_prefixes_copy(prefixes: int, depth: int) -> Callable[[], object]:
+    def declarations(level: int) -> str:
+        return " ".join(f'xmlns:p{level}_{index}="urn:{level}"' for index in range(prefixes))
+
+    chain = "".join(f"<e {declarations(level)}>" for level in range(depth))
+    source = turbohtml.parse_xml(f"<r>{chain}{'</e>' * depth}</r>")
+    body = '<xsl:template match="/"><o><xsl:copy-of select="/r/*"/></o></xsl:template>'
+    return partial(Transform(_sheet(body, method="xml")), source)
+
+
+def test_transform_copies_under_deep_wrappers_share_scope_answers(work_steps: WorkSteps) -> None:
+    declarations = " ".join(f'xmlns:p{index}="urn:{index}"' for index in range(20))
+    source = turbohtml.parse_xml(f"<r>{f'<e {declarations}/>' * 2000}</r>")
+    work_steps.assert_within(partial(_wrapped_copies(300), source), partial(_wrapped_copies(1), source), factor=1.5)
+
+
+def _wrapped_copies(depth: int) -> Transform:
+    copies = '<xsl:for-each select="/r/e"><w><xsl:copy-of select="."/></w></xsl:for-each>'
+    return Transform(
+        _sheet(f'<xsl:template match="/">{"<d>" * depth}{copies}{"</d>" * depth}</xsl:template>', method="xml")
+    )
 
 
 _COPY_NAMESPACES_IDENTITY: Final[str] = (
