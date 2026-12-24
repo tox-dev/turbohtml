@@ -1943,6 +1943,12 @@ def test_transform_namespace_axis_copy_keeps_first_binding(result: str, expected
             '<o xmlns:p="urn:1"><s><a xmlns:p="urn:2"><x><y xmlns:p="urn:1"/></x></a><d/></s></o>',
             id="sibling-after-rebound-subtree",
         ),
+        pytest.param(
+            '<r><a xmlns:p="urn:1"/><b xmlns:p="urn:1"/></r>',
+            '<o xmlns:p="urn:1"><w><xsl:copy-of select="/r/*"/></w></o>',
+            '<o xmlns:p="urn:1"><w><a/><b/></w></o>',
+            id="declared-above-parent",
+        ),
     ],
 )
 def test_transform_copy_of_drops_declarations_in_scope(source: str, result: str, expected: str) -> None:

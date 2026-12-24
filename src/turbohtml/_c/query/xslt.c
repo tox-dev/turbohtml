@@ -961,8 +961,8 @@ typedef struct {
 } xslt_declared_at;
 
 /* The nearest declaration of one prefix at each node a climb for it has passed. carried is the declaration of it in
-   scope inside the copy drop_redundant_declarations walks, NULL outside that walk or when no copied element above
-   declares it. */
+   scope where drop_redundant_declarations walks a copy, UNBOUND_PREFIX for none, and NULL outside that walk or until
+   the walk needs it. */
 typedef struct {
     th_node_map resolved;
     xslt_declared_at *declared;
@@ -3077,8 +3077,8 @@ static int output_ns_in_scope(engine *eng, th_node *start, const char *name, Py_
                               Py_ssize_t value_len);
 static int own_attr(th_tree *indexed, th_node *node, uint32_t atom, const th_node_attr **found);
 static int declarations_reserve(xslt_declarations *decls, uint32_t atom);
-static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
-                                const th_node_attr **declared);
+static int declarations_lookup(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
+                               const th_node_attr **declared, int along);
 static int pattern_declaration(xslt_declarations *decls, th_tree *tree, th_node *node, const char *prefix,
                                Py_ssize_t prefix_len, const th_node_attr **declared);
 static int output_prefix_binding(engine *eng, th_node *element, const char *prefix, Py_ssize_t prefix_len,
@@ -3411,19 +3411,44 @@ static int default_in_scope(engine *eng, th_node *node, const th_node_attr **dec
     return 0;
 }
 
-/* Whether prefixed declaration attr of a copy's element binds what is already in scope at its parent. A prefix the
-   walk carries no declaration for is answered at the copy's parent, where the memo keeps the answer for the next
-   element asking. */
-static int prefix_declaration_in_scope(engine *eng, const th_node_attr *attr, th_node *copy) {
+/* Stands for a prefix nothing binds at the copy's parent. */
+static const th_node_attr UNBOUND_PREFIX = {0};
+
+/* Whether prefixed declaration attr of a copy's element binds what is already in scope at its parent: the declaration
+   the walk carries for its prefix, or else the one in scope at the copy's parent. That one is looked up once per prefix
+   and copy, and carried from then on, the atom added to outside for the walk to forget at its end. The memo keeps it at
+   the copy's parent only: the template nesting cap bounds the climb, while an answer at every node passed, for every
+   prefix a copy declares, would grow with the copy times its depth. */
+static int prefix_declaration_in_scope(engine *eng, const th_node_attr *attr, th_node *copy, uint32_t **outside,
+                                       size_t *outside_count, size_t *outside_capacity) {
     xslt_declarations *decls = &eng->out_declarations;
-    const th_node_attr *declared = attr->name_atom < decls->capacity ? decls->prefixes[attr->name_atom].carried : NULL;
-    if (declared == NULL) {
-        int status = declarations_resolve(decls, eng->out_tree, copy->parent, attr->name_atom, &declared);
-        if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;    /* GCOVR_EXCL_LINE */
-        }
+    uint32_t atom = attr->name_atom;
+    if (declarations_reserve(decls, atom) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                               /* GCOVR_EXCL_LINE */
     }
-    return declared != NULL && ns_binding_matches(declared, attr->value, attr->value_len);
+    if (decls->prefixes[atom].carried == NULL) {
+        if (*outside_count == *outside_capacity) {
+            size_t bytes;
+            /* GCOVR_EXCL_BR_START: allocation failure */
+            if (!th_grow_cap(*outside_count + 1, *outside_capacity, 16, sizeof(**outside), outside_capacity, &bytes)) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            uint32_t *grown = PyMem_Realloc(*outside, bytes);
+            if (grown == NULL) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            *outside = grown;
+        }
+        const th_node_attr *found;
+        if (declarations_lookup(decls, eng->out_tree, copy->parent, atom, &found, 0) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return -1;                                                                      /* GCOVR_EXCL_LINE */
+        }
+        (*outside)[(*outside_count)++] = atom;
+        decls->prefixes[atom].carried = found != NULL ? found : &UNBOUND_PREFIX;
+    }
+    const th_node_attr *declared = decls->prefixes[atom].carried;
+    return declared != &UNBOUND_PREFIX && ns_binding_matches(declared, attr->value, attr->value_len);
 }
 
 /* Whether default declaration attr of a copy's element binds what is already in scope at its parent. inherited is the
@@ -3460,13 +3485,15 @@ static void uncarry_declarations(xslt_declarations *decls, const xslt_decl_resto
    output, as libxslt does: the clone carries each source element's own declarations, which the output parent or the
    namespace nodes copied above may already hold. The walk runs in document order, so every ancestor's declarations
    are settled before a descendant asks for them. It carries the declarations its path holds, each prefix's nearest in
-   the out_declarations memo and the default one in the path's frames, so no question climbs through the copy: a climb
-   per element would pass every ancestor, and remember each, once per prefix. */
+   out_declarations and the default one in the path's frames, so no question climbs through the copy: a climb per
+   element would pass every ancestor once per prefix. */
 static int drop_redundant_declarations(engine *eng, th_node *copy) {
     xslt_declarations *decls = &eng->out_declarations;
     xslt_copy_frame *frames = NULL;
     xslt_decl_restore *restores = NULL;
+    uint32_t *outside_atoms = NULL;
     size_t frame_count = 0, frame_capacity = 0, restore_count = 0, restore_capacity = 0;
+    size_t outside_count = 0, outside_capacity = 0;
     const th_node_attr *outside = NULL;
     int status = -1;
     for (th_node *node = copy; node != NULL; node = preorder_next(node, copy)) {
@@ -3486,7 +3513,8 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
                 continue;
             }
             int in_scope = name_len == 5 ? default_declaration_in_scope(eng, attr, inherited, copy, &outside)
-                                         : prefix_declaration_in_scope(eng, attr, copy);
+                                         : prefix_declaration_in_scope(eng, attr, copy, &outside_atoms, &outside_count,
+                                                                       &outside_capacity);
             if (in_scope < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 goto done;      /* GCOVR_EXCL_LINE */
             }
@@ -3543,8 +3571,12 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
     status = 0;
 done:
     uncarry_declarations(decls, restores, &restore_count, 0);
+    for (size_t index = 0; index < outside_count; index++) {
+        decls->prefixes[outside_atoms[index]].carried = NULL;
+    }
     PyMem_Free(frames);
     PyMem_Free(restores);
+    PyMem_Free(outside_atoms);
     if (status < 0) {                      /* GCOVR_EXCL_BR_LINE: allocation failure */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
@@ -5679,6 +5711,9 @@ static int decl_event_cmp(const void *left, const void *right) {
     return (a->order > b->order) - (a->order < b->order); /* GCOVR_EXCL_LINE: unique attribute names per node */
 }
 
+static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
+                                const th_node_attr **declared);
+
 static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
     size_t active_count = (size_t)TH_ATTR__DYNAMIC_BASE + th_tree_attr_generation(tree);
     const th_node_attr **active = PyMem_Calloc(active_count, sizeof(*active));
@@ -5826,10 +5861,12 @@ static int declarations_reserve(xslt_declarations *decls, uint32_t atom) {
 
 /* Resolves the declaration of a prefix in scope at node once the climb has given up. The memo records the answer at
    every node the climb passes, so a climb stops at the first node already answered and each node of a tree is passed
-   once per prefix, however many names test it. indexed is the output tree, whose elements can take any number of
-   attributes, and NULL for the source and stylesheet (see own_attr). */
-static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
-                                const th_node_attr **declared) {
+   once per prefix, however many names test it. Without along, it records the answer at node alone: a caller asking
+   for many prefixes no other question shares would otherwise keep an answer per prefix at every ancestor. indexed is
+   the output tree, whose elements can take any number of attributes, and NULL for the source and stylesheet (see
+   own_attr). */
+static int declarations_lookup(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
+                               const th_node_attr **declared, int along) {
     if (declarations_reserve(decls, atom) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                               /* GCOVR_EXCL_LINE */
     }
@@ -5874,16 +5911,22 @@ static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_n
             found == NULL ? (xslt_declared_at){NULL, 0} : (xslt_declared_at){stop, found - stop->attrs};
         value = (Py_ssize_t)memo->declared_count;
     }
-    for (th_node *walk = node; walk != stop; walk = walk->parent) {
+    for (th_node *walk = node; walk != stop && (along || walk == node); walk = walk->parent) {
         if (th_node_map_insert(&memo->resolved, walk, value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                                              /* GCOVR_EXCL_LINE */
         }
     }
-    if (cached == 0 && stop != NULL && th_node_map_insert(&memo->resolved, stop, value) < 0) { /* GCOVR_EXCL_BR_LINE */
-        return -1;                                                                             /* GCOVR_EXCL_LINE */
+    if (cached == 0 && stop != NULL && (along || stop == node) &&
+        th_node_map_insert(&memo->resolved, stop, value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                                              /* GCOVR_EXCL_LINE */
     }
     *declared = found;
     return 0;
+}
+
+static int declarations_resolve(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
+                                const th_node_attr **declared) {
+    return declarations_lookup(decls, indexed, node, atom, declared, 1);
 }
 
 /* The declaration of prefix in scope at node: a bounded climb, and the memo for a node the climb cannot finish. Returns
