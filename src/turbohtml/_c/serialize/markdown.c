@@ -243,6 +243,7 @@ enum {
 #define MD_LINK_HEAD 16
 #define MD_MARKS_ROOM 16  /* the origins of a result kept in place rather than in a new buffer (md_push_origin) */
 #define MD_STACK_TEXT 256 /* the characters of a result or its content read in place rather than in a new buffer */
+#define MD_EDITS_ROOM 8   /* the backslashes of each kind a result gets kept in place (md_link_edits) */
 
 /* Links that converter results opened and left open, which a `)` that a later result returns could still end, held
    as every place a reader may stand in one of them. */
@@ -6616,13 +6617,19 @@ static Py_ssize_t md_link_new_line(md_link *link, const Py_UCS4 *data, Py_ssize_
     return at;
 }
 
-/* Append value to the index list items of *count entries and room for *room. Returns -1 when it fails to grow. */
-static int md_push_index(Py_ssize_t **items, Py_ssize_t *count, Py_ssize_t *room, Py_ssize_t value) {
+/* Append value to the index list items of *count entries and room for *room, which starts out as the caller's start,
+   moved to a new buffer once it outgrows that. Returns -1 when it fails to grow. */
+static int md_push_index(Py_ssize_t **items, Py_ssize_t *count, Py_ssize_t *room, const Py_ssize_t *start,
+                         Py_ssize_t value) {
     if (*count == *room) {
-        *room = *room == 0 ? 8 : *room * 2;
-        Py_ssize_t *grown = PyMem_Realloc(*items, sizeof(**items) * (size_t)*room);
+        *room *= 2;
+        Py_ssize_t *grown = *items == start ? PyMem_Malloc(sizeof(**items) * (size_t)*room)
+                                            : PyMem_Realloc(*items, sizeof(**items) * (size_t)*room);
         if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
             return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        if (*items == start) {
+            memcpy(grown, start, sizeof(**items) * (size_t)*count);
         }
         *items = grown;
     }
@@ -6633,25 +6640,25 @@ static int md_push_index(Py_ssize_t **items, Py_ssize_t *count, Py_ssize_t *room
 /* Collect the opener at data[opener] into openers: its `]` and the `[` that pairs with it in data, both escaped, so the
    brackets of any link text around it and the parentheses of any destination around it pair as they did. Where the
    `[` is out of reach only the `]` is, which fails the link all the same. Returns -1 when the list fails to grow. */
-static int md_push_opener(Py_ssize_t **openers, Py_ssize_t *count, Py_ssize_t *room, const Py_UCS4 *data,
-                          Py_ssize_t opener) {
-    Py_ssize_t start = -1;
+static int md_push_opener(Py_ssize_t **openers, Py_ssize_t *count, Py_ssize_t *room, const Py_ssize_t *start,
+                          const Py_UCS4 *data, Py_ssize_t opener) {
+    Py_ssize_t open = -1;
     Py_ssize_t depth = 0;
-    for (Py_ssize_t at = opener - 1; data[opener] == ']' && start < 0 && at >= 0; at--) {
+    for (Py_ssize_t at = opener - 1; data[opener] == ']' && open < 0 && at >= 0; at--) {
         TH_WORK_STEP();
         if (at > 0 && data[at - 1] == '\\') {
             continue; /* an escaped bracket pairs with none */
         }
         depth += data[at] == ']';
-        start = data[at] == '[' && depth == 0 ? at : -1;
+        open = data[at] == '[' && depth == 0 ? at : -1;
         depth -= data[at] == '[' && depth > 0;
     }
     /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
-    if (start >= 0 && md_push_index(openers, count, room, start) < 0) {
+    if (open >= 0 && md_push_index(openers, count, room, start, open) < 0) {
         return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* GCOVR_EXCL_BR_STOP */
-    return md_push_index(openers, count, room, opener);
+    return md_push_index(openers, count, room, start, opener);
 }
 
 /* The backslashes a result gets to keep the writer's text out of a link: before each `)` in escapes, and before each
@@ -6664,6 +6671,9 @@ typedef struct {
     Py_ssize_t opener_count;
     Py_ssize_t opener_room;
     int find; /* the openers are still to be found: the first of two readings */
+    /* where escapes and openers start out (md_push_index), which holds the few most results need */
+    Py_ssize_t escapes_start[MD_EDITS_ROOM];
+    Py_ssize_t openers_start[MD_EDITS_ROOM];
 } md_link_edits;
 
 /* The characters of text, in room when they fit there (MD_STACK_TEXT of them) or else in a new buffer; NULL when that
@@ -6839,11 +6849,12 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
                 Py_ssize_t opener = link->hold[MD_HOLD_NEW].opener;
                 /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
                 failed = (edits->opener_count == 0 || edits->openers[edits->opener_count - 1] != opener) &&
-                         md_push_opener(&edits->openers, &edits->opener_count, &edits->opener_room, data, opener) < 0;
+                         md_push_opener(&edits->openers, &edits->opener_count, &edits->opener_room,
+                                        edits->openers_start, data, opener) < 0;
                 /* GCOVR_EXCL_BR_STOP */
                 escaped = 1;
             } else if (needs && !fragile) {
-                failed = md_push_index(&edits->escapes, &edits->count, &edits->room, at) < 0;
+                failed = md_push_index(&edits->escapes, &edits->count, &edits->room, edits->escapes_start, at) < 0;
                 escaped = 1;
             }
             if (failed) {          /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
@@ -7050,14 +7061,22 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     Py_UCS4 room[MD_STACK_TEXT];
     Py_UCS4 *data = md_ucs4(result, room);
-    md_link_edits edits = {.find = 1};
+    md_link_edits edits; /* no initializer, which would clear the rooms that only count entries of are read */
+    edits.escapes = edits.escapes_start;
+    edits.count = 0;
+    edits.room = MD_EDITS_ROOM;
+    edits.openers = edits.openers_start;
+    edits.opener_count = 0;
+    edits.opener_room = MD_EDITS_ROOM;
+    edits.find = 1;
     /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
     int failed = data == NULL || md_link_read(&link, data, len, NULL, ctx->in_cell, marks, mark_count, own, &edits) < 0;
     /* a link the result leaves open past a backtick run it opened in it would show a backslash before the `)` that
        ends it, wherever that comes, so it fails at its `(` now */
     md_hold *left = &link.hold[MD_HOLD_CLEAN];
     if (!failed && left->places != 0 && left->opener >= 0 && left->inner != 0) {
-        failed = md_push_opener(&edits.openers, &edits.opener_count, &edits.opener_room, data, left->opener) < 0;
+        failed = md_push_opener(&edits.openers, &edits.opener_count, &edits.opener_room, edits.openers_start, data,
+                                left->opener) < 0;
     }
     /* a link opened before the result, which it leaves open past a backtick run, is out of reach: the run is escaped
        instead, every backtick of the last one of each such length, so no code span the `)` past it sits in opens */
@@ -7079,7 +7098,8 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
         if (stop > at && (inner & size) && (at == 0 || data[at - 1] != '\\')) {
             inner &= ~size;
             for (Py_ssize_t tick = at; !failed && tick < stop; tick++) {
-                failed = md_push_index(&edits.openers, &edits.opener_count, &edits.opener_room, tick) < 0;
+                failed = md_push_index(&edits.openers, &edits.opener_count, &edits.opener_room, edits.openers_start,
+                                       tick) < 0;
             }
         }
     }
@@ -7113,6 +7133,10 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
         copy = count == 0 ? Py_NewRef(result) : PyUnicode_New(len + count, PyUnicode_MAX_CHAR_VALUE(result));
     }
     if (copy != NULL && count > 0) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        /* the copy has the result's kind, so its characters move as they are */
+        int kind = PyUnicode_KIND(result);
+        const char *source = PyUnicode_DATA(result);
+        char *target = PyUnicode_DATA(copy);
         Py_ssize_t from = 0;
         Py_ssize_t to = 0;
         Py_ssize_t escape = 0;
@@ -7122,17 +7146,17 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
             int take =
                 opener == edits.opener_count || (escape < edits.count && edits.escapes[escape] < edits.openers[opener]);
             Py_ssize_t at = take ? edits.escapes[escape++] : edits.openers[opener++];
-            PyUnicode_CopyCharacters(copy, to, result, from, at - from);
+            memcpy(target + to * kind, source + from * kind, (size_t)((at - from) * kind));
             to += at - from;
-            PyUnicode_WriteChar(copy, to++, '\\');
+            PyUnicode_WRITE(kind, target, to++, '\\');
             from = at;
         }
-        PyUnicode_CopyCharacters(copy, to, result, from, len - from);
+        memcpy(target + to * kind, source + from * kind, (size_t)((len - from) * kind));
     }
-    if (edits.escapes != NULL) {
+    if (edits.escapes != edits.escapes_start) {
         PyMem_Free(edits.escapes);
     }
-    if (edits.openers != NULL) {
+    if (edits.openers != edits.openers_start) {
         PyMem_Free(edits.openers);
     }
     if (failed) {         /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
