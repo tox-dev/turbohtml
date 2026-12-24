@@ -281,6 +281,23 @@ its info string, a list, heading or quote marker makes it the item's content, ``
 following ``-``, and ``[label]:`` turns the following URL into the target of the converter's own ``[label]`` links. End
 such a result with a newline, or return the whole construct.
 
+A code fence that a result leaves open would take in the blocks after it, and the next fence the writer writes would
+close it and leave the code inside that block as Markdown. From the first result that holds a backtick or tilde, or
+under ``Markdown.Code(block_style="indented")`` one that holds a line ending, the writer reads its output line by line
+as a reader does, through the quotes and list items the lines open. It closes a fence left open at the top level where
+the block holding the result ends, so a result of three backticks in a paragraph comes out as that line with a second
+one below it, and closes one left open in a quote or list item right before its own code block in that container. An
+indented code block that a quote or list item the result left open would take in is fenced instead.
+
+A reader that took such a closing fence for an opening one would let the writer's next fence close it, so every code
+block after a closing fence the writer added is written as raw HTML on one line: ``<pre><code>`` with every space and
+ASCII punctuation character as a character reference, which no open block or fence can change. The writer takes that
+form too where readers may take the lines apart in different ways (for example after a lazy line, a paragraph that
+starts with a link reference definition, or a tab in the indentation of a quote or list item),
+with an HTML block still open, and in a converted element whose children hold a result that left a fence open, as the
+converter may move or repeat that text. A renderer that escapes raw HTML shows that block as its markup, and one that
+drops it shows nothing; a document without converters, or whose results close the blocks they open, never leads to it.
+
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).
 ``strip`` names tags whose markup is dropped while their text keeps flowing; ``convert`` names the only tags to keep
