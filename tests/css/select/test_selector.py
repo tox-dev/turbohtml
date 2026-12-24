@@ -3267,6 +3267,34 @@ def test_select_bounds_repeated_sibling_checks() -> None:
         document.select(selector)
 
 
+@pytest.mark.parametrize(
+    "query", [pytest.param(Document.select, id="select"), pytest.param(Document.select_one, id="select_one")]
+)
+@pytest.mark.parametrize("subject", ["b", "*"])  # the element index serves b; * walks the tree
+def test_select_stops_once_the_sibling_memo_fills(
+    work_steps: WorkSteps, query: Callable[[Document, str], object], subject: str
+) -> None:
+    # each <b> past the first 32 stores one sibling answer per alternative, so the memo fills near the 1,600th; past it
+    # every remaining <b> would walk all its siblings once per alternative
+    selector = ",".join(f"a{index} ~ {subject}" for index in range(1000))
+    work_steps.assert_within(
+        partial(_query_over_memo, query, _indexed_run(4000), selector),
+        partial(_query_over_memo, query, _indexed_run(2000), selector),
+        factor=1.5,
+    )
+
+
+def _query_over_memo(query: Callable[[Document, str], object], document: Document, selector: str) -> None:
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        query(document, selector)
+
+
+def _indexed_run(count: int) -> Document:
+    document = parse(f"<main>{'<b></b>' * count}</main>")
+    document.select("p")  # builds the element index, which select_one() reads only once built
+    return document
+
+
 def test_matches_bounds_repeated_has_subtree_walks() -> None:
     node = parse(f"<div>{'<span></span>' * 10000}</div>").select_one("div")
     assert isinstance(node, Element)
