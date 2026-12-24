@@ -2025,10 +2025,10 @@ def test_transform_namespace_axis_copy_keeps_first_binding(result: str, expected
             id="child-under-rebound-prefix",
         ),
         pytest.param(
-            '<r><s section="1"><a xmlns:p="urn:2"><x xmlns:p="urn:2"><y xmlns:p="urn:1"/></x></a><d xmlns:p="urn:1"/>'
+            '<r><s><a xmlns:p="urn:2" section="1"><x xmlns:p="urn:2"><y xmlns:p="urn:1"/></x></a><d xmlns:p="urn:1"/>'
             "</s></r>",
             '<o xmlns:p="urn:1"><xsl:copy-of select="/r/s"/></o>',
-            '<o xmlns:p="urn:1"><s section="1"><a xmlns:p="urn:2"><x><y xmlns:p="urn:1"/></x></a><d/></s></o>',
+            '<o xmlns:p="urn:1"><s><a xmlns:p="urn:2" section="1"><x><y xmlns:p="urn:1"/></x></a><d/></s></o>',
             id="sibling-after-rebound-subtree",
         ),
         pytest.param(

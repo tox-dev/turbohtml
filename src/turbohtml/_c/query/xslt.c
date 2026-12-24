@@ -986,6 +986,25 @@ typedef struct {
     size_t restore_start;
 } xslt_decl_frame;
 
+/* An element with children on the path of the walk in drop_redundant_declarations: where the prefixes it carries start
+   in the walk's restore list, and the default declaration its children inherit. */
+typedef struct {
+    th_node *node;
+    size_t restore_start;
+    const th_node_attr *inherited;
+} xslt_copy_frame;
+
+/* The lists drop_redundant_declarations walks with, kept across copies so a copy pays no allocation for them; each
+   walk starts them empty. */
+typedef struct {
+    xslt_copy_frame *frames;
+    size_t frame_capacity;
+    xslt_decl_restore *restores;
+    size_t restore_capacity;
+    uint32_t *outside;
+    size_t outside_capacity;
+} xslt_copy_walk;
+
 typedef struct {
     xslt_prefix_memo *prefixes;
     size_t capacity;
@@ -1270,6 +1289,7 @@ typedef struct engine {
     xslt_declarations src_declarations;
     xslt_declarations sheet_declarations;
     xslt_declarations out_declarations;
+    xslt_copy_walk copy_walk;
 
     /* Reuse sibling counts to avoid quadratic scans during repeated numbering. Default counts depend on expanded names,
        so every default count instruction shares this memo and the counts of its sibling run; a counted pattern keeps
@@ -3485,14 +3505,6 @@ static int default_declaration_in_scope(engine *eng, const th_node_attr *attr, c
     return ns_binding_matches(inherited, attr->value, attr->value_len);
 }
 
-/* An element with children on the path of the walk in drop_redundant_declarations: where the prefixes it carries start
-   in the walk's restore list, and the default declaration its children inherit. */
-typedef struct {
-    th_node *node;
-    size_t restore_start;
-    const th_node_attr *inherited;
-} xslt_copy_frame;
-
 /* Puts back the carried declarations the walk replaced after restore_start. */
 static void uncarry_declarations(xslt_declarations *decls, const xslt_decl_restore *restores, size_t *restore_count,
                                  size_t restore_start) {
@@ -3510,11 +3522,13 @@ static void uncarry_declarations(xslt_declarations *decls, const xslt_decl_resto
    element would pass every ancestor once per prefix. */
 static int drop_redundant_declarations(engine *eng, th_node *copy) {
     xslt_declarations *decls = &eng->out_declarations;
-    xslt_copy_frame *frames = NULL;
-    xslt_decl_restore *restores = NULL;
-    uint32_t *outside_atoms = NULL;
-    size_t frame_count = 0, frame_capacity = 0, restore_count = 0, restore_capacity = 0;
-    size_t outside_count = 0, outside_capacity = 0;
+    xslt_copy_walk *lists = &eng->copy_walk;
+    xslt_copy_frame *frames = lists->frames;
+    xslt_decl_restore *restores = lists->restores;
+    uint32_t *outside_atoms = lists->outside;
+    size_t frame_capacity = lists->frame_capacity, restore_capacity = lists->restore_capacity;
+    size_t outside_capacity = lists->outside_capacity;
+    size_t frame_count = 0, restore_count = 0, outside_count = 0;
     const th_node_attr *outside = NULL;
     int status = -1;
     for (th_node *node = copy; node != NULL; node = preorder_next(node, copy)) {
@@ -3527,6 +3541,7 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
         }
         const th_node_attr *inherited =
             frame_count == 0 ? &OUTSIDE_DEFAULT_NAMESPACE : frames[frame_count - 1].inherited;
+        int keeps_prefix = 0;
         for (Py_ssize_t index = node->attr_count - 1; index >= 0; index--) {
             const th_node_attr *attr = &node->attrs[index];
             Py_ssize_t name_len;
@@ -3542,6 +3557,8 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
             }
             if (in_scope) {
                 th_node_attr_del_at(eng->out_tree, node, index);
+            } else if (name_len > 5) {
+                keeps_prefix = 1;
             }
         }
         if (node->first_child == NULL) {
@@ -3562,7 +3579,7 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
         }
         const th_node_attr *declared = xmlns_decl(eng->out_tree, node);
         frames[frame_count++] = (xslt_copy_frame){node, restore_count, declared != NULL ? declared : inherited};
-        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+        for (Py_ssize_t index = 0; keeps_prefix && index < node->attr_count; index++) {
             uint32_t atom = node->attrs[index].name_atom;
             Py_ssize_t name_len;
             const char *name = th_attr_name(eng->out_tree, atom, &name_len);
@@ -3596,9 +3613,7 @@ done:
     for (size_t index = 0; index < outside_count; index++) {
         decls->prefixes[outside_atoms[index]].carried = NULL;
     }
-    PyMem_Free(frames);
-    PyMem_Free(restores);
-    PyMem_Free(outside_atoms);
+    *lists = (xslt_copy_walk){frames, frame_capacity, restores, restore_capacity, outside_atoms, outside_capacity};
     if (status < 0) {                      /* GCOVR_EXCL_BR_LINE: allocation failure */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
@@ -9757,6 +9772,9 @@ static void engine_clear(engine *eng) {
     PyMem_Free(eng->src_scope.resolved.entries);
     PyMem_Free(eng->src_scope.found);
     PyMem_Free(eng->src_scope.copied_decls);
+    PyMem_Free(eng->copy_walk.frames);
+    PyMem_Free(eng->copy_walk.restores);
+    PyMem_Free(eng->copy_walk.outside);
     if (eng->out_tree != NULL) {
         th_tree_free(eng->out_tree);
     }
@@ -9778,6 +9796,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->owns_model = 0;
     eng->src_tree = src_tree;
     eng->out_declarations = (xslt_declarations){0};
+    eng->copy_walk = (xslt_copy_walk){0};
     eng->source_length = th_tree_input_length(src_tree);
     eng->held_key_chars = 0;
     eng->held_namespaces = 0;
