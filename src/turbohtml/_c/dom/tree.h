@@ -592,8 +592,8 @@ th_node *th_node_next_including_shadow(th_tree *tree, th_node *node, th_node *ro
 th_node *th_tree_adopt_copy_sharing(th_tree *dest, th_tree *src, th_node *src_node, th_copy_memo *memo);
 /* How many nodes the tree's arena has ever held, linked or not: an upper bound on what adopting all of it copies. */
 uint32_t th_tree_node_count(const th_tree *tree);
-/* The bytes the arena of a tree that holds a node has handed out, the unused tails of its full blocks included: what
-   the tree keeps until it is freed, short of the newest block's free room. */
+/* The bytes the arena of a tree that holds a node has handed out. The unused tail a large allocation leaves in the
+   block before it is left out: the pages past what was written are never touched. */
 size_t th_tree_arena_used(const th_tree *tree);
 Py_ssize_t th_tree_input_length(const th_tree *tree);
 /* Whether node_seq has wrapped, after which two nodes of the tree may share a seq. */

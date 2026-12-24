@@ -12241,7 +12241,7 @@ def test_result_tree_allowance_rejects_a_negative_size(
 @pytest.mark.xdist_group("result-tree-memory")
 @pytest.mark.skipif(sys.maxsize < 1 << 32, reason="a 32-bit process cannot address the full allowance")
 def test_result_tree_memory_limit_at_full_size() -> None:
-    # a 5,000-deep chain whose every element copy-of copies again: 12.5 million elements, 1.2 GB
+    # a 5,000-deep chain whose every element copy-of copies again: 12.5 million elements, 1.4 GB with their names
     source = parse_xml(f"<r>{'<e>' * 5000}{'</e>' * 5000}</r>")
     with pytest.raises(ValueError, match=r"^xslt: result tree exceeds the memory limit$"):
         Transform(_sheet('<xsl:template match="/"><xsl:copy-of select="//e"/></xsl:template>'))(source)

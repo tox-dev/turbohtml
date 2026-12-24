@@ -1547,10 +1547,11 @@ static int charge_operation(engine *eng, const char *phase) {
     return charge_operations(eng, 1, phase);
 }
 
-/* What the result trees of a run may hold beyond four copies of the source, fragments included: an arena keeps every
-   byte until its tree is freed. It still fits nine million result elements (96 bytes each, a nested 3000 x 3000
-   xsl:for-each that 1.17.5 answered in about 3 seconds) with a tenth to spare. */
-#define XSLT_RESULT_TREE_BYTES ((size_t)904 * 1024 * 1024)
+/* What the result trees of a run may hold beyond four copies of the source, fragments and their string values
+   included: an arena keeps every byte until its tree is freed. It fits the 300 million characters, 1.2 GB, of 3000
+   xsl:value-of copies of a 100,000-character source string, which 1.17.5 answered in 0.7 seconds in 1.5 GB, and
+   nine million result elements (96 bytes each, a nested 3000 x 3000 xsl:for-each). */
+#define XSLT_RESULT_TREE_BYTES ((size_t)1152 * 1024 * 1024)
 
 #ifdef TH_COVERAGE_FLUSH
 static TH_STACK_THREAD_LOCAL size_t coverage_result_tree_bytes;
