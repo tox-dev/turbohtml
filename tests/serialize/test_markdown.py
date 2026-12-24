@@ -5639,7 +5639,7 @@ def _returns(result: str) -> Converter:
         pytest.param(
             "<p>x <s><u>a</u>//pwn.example<i>b</i></s></p>",
             {"u": _returns("[a]("), "i": _returns(")"), "s": lambda _element, text: f'[x](/y "{text}")'},
-            'x [x](/y "[a](//pwn.example)")',
+            'x [x](/y "[a](//pwn.example\\)")',
             '<p>x <a href="/y" title="[a](//pwn.example)">x</a></p>',
             id="title-by-parent",
         ),
@@ -5941,7 +5941,7 @@ def test_converter_result_link_takes_no_document_text(
 _NESTED_OUTERS: Final[tuple[str, ...]] = ("[a](", "[a](y(", "[a](y()")
 _NESTED_INNERS: Final[tuple[str, ...]] = ("[b](`", "[b](", "[b](y(", "x`[b](")
 _NESTED_CLOSERS: Final[tuple[str, ...]] = (")`", "))`", ")", "`)", " )`)", "`)`)")
-_HREF: Final[re.Pattern[str]] = re.compile(r'href="([^"]*)"')
+# the URL of each link and image in rendered HTML: the value of every href or src attribute
 _SOURCE: Final[re.Pattern[str]] = re.compile(r'(?:href|src)="([^"]*)"')
 
 
@@ -5956,7 +5956,7 @@ def test_converter_result_nested_links_take_no_document_text(outer: str, inner: 
     # an escape that fails one link leaves the parentheses every link around it counts as they were
     converters = {"i": _returns(outer), "u": _returns(inner), "q": _returns(closer)}
     markdown = parse("<p><i>a</i>//pwn.example<u>b</u>z<q>c</q></p>").to_markdown(Markdown(converters=converters))
-    assert "pwn.example" not in "".join(_HREF.findall(MarkdownIt("commonmark").render(markdown)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
 
 
 @pytest.mark.parametrize(
@@ -6057,6 +6057,31 @@ def test_converter_result_held_title_line_takes_no_document_text(host: str, titl
     converters = {"i": _returns("[a](x"), "u": _returns(title.format(line)), "q": _returns('")')}
     markdown = parse(host.format("<i>a</i>y<u>b</u>w<q>c</q>")).to_markdown(Markdown(converters=converters))
     assert "xy" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+_UNCLOSED_FIRSTS: Final[tuple[str, ...]] = ("[a](x '", '[a](x "', "[a](x (", "[a](x 't\n", "[a](<x")
+_UNCLOSED_MIDDLES: Final[tuple[str, ...]] = ("y", "y\n", "")
+_UNCLOSED_SECONDS: Final[tuple[str, ...]] = ("[a]( ", "[a](", "![a](")
+_UNCLOSED_TAILS: Final[tuple[str, ...]] = (")", "<em>)</em>", ")'", ') "')
+
+
+@pytest.mark.parametrize(
+    ("first", "middle", "second", "tail"),
+    [
+        pytest.param(first, middle, second, tail, id=f"{first!r}-{middle!r}-{second!r}-{tail!r}")
+        for first, middle, second, tail in product(
+            _UNCLOSED_FIRSTS, _UNCLOSED_MIDDLES, _UNCLOSED_SECONDS, _UNCLOSED_TAILS
+        )
+    ],
+)
+def test_converter_result_link_in_unclosed_title_takes_no_document_text(
+    first: str, middle: str, second: str, tail: str
+) -> None:
+    # a title or angle destination that never closes fails its link, and a link opened inside it is one then
+    converters = {"u": _returns(first), "v": _returns(second)}
+    html = f"<p><u>a</u>{middle}<v>b</v>//pwn.example{tail}</p>"
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
 
 
 _ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")

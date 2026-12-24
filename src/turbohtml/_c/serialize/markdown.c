@@ -258,8 +258,9 @@ typedef struct {
 
 /* The links a reader holds: those no text of the writer's was read into, those it was read into that opened before
    the text read last, and those it was read into that opened in it. A `)` that ends a link of the last two would take
-   the writer's text into its URL or title. */
-enum { MD_HOLD_CLEAN, MD_HOLD_OLD, MD_HOLD_NEW, MD_HOLDS };
+   the writer's text into its URL or title. Links opened in the title of one held are links only where that title
+   never closes: those no text of the writer's was read into, and those it was. */
+enum { MD_HOLD_CLEAN, MD_HOLD_TITLE, MD_HOLD_OLD, MD_HOLD_NEW, MD_HOLD_TITLE_HELD, MD_HOLDS };
 
 #define MD_LINK_ITEMS 16
 
@@ -748,6 +749,15 @@ static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t
 static int md_html_space(Py_UCS4 ch);
 static void md_link_cross(md_link *link, const sbuf *out, const sbuf *prefix, int in_cell);
 static int md_link_ends(const md_hold *link);
+
+/* The places a reader may stand in the links held, in all of them. */
+static unsigned md_link_held(const md_link *link) {
+    unsigned held = 0;
+    for (int index = 0; index < MD_HOLDS; index++) {
+        held |= link->hold[index].places;
+    }
+    return held;
+}
 
 /* Whether the line being written is the first of a converter's buffer and continues the line around the element. The
    buffer is searched for a newline only past where the last call stopped, so the calls cost linear time in all. */
@@ -2743,9 +2753,7 @@ static int md_link_destination_open(md_ctx *ctx) {
         return 0; /* the result that holds the element reads its text, the writer's links among it, for links */
     }
     md_link_cross(&ctx->open_link, &ctx->out, &ctx->prefix, ctx->in_cell);
-    unsigned held = ctx->open_link.hold[MD_HOLD_CLEAN].places | ctx->open_link.hold[MD_HOLD_OLD].places |
-                    ctx->open_link.hold[MD_HOLD_NEW].places;
-    return ctx->open_link.end >= 0 && (held & MD_LINK_DESTINATION) != 0;
+    return ctx->open_link.end >= 0 && (md_link_held(&ctx->open_link) & MD_LINK_DESTINATION) != 0;
 }
 
 /* Whether a `)` the writer writes next would end a link that a result left open, past the text read so far. */
@@ -6043,7 +6051,7 @@ static int md_link_waiting(const md_link *link) {
 
 /* Whether a reader may stand in any link. */
 static int md_link_alive(const md_link *link) {
-    return (link->hold[MD_HOLD_CLEAN].places | link->hold[MD_HOLD_OLD].places | link->hold[MD_HOLD_NEW].places) != 0;
+    return md_link_held(link) != 0;
 }
 
 /* Add the links held in from to those in into, and empty from. */
@@ -6070,14 +6078,17 @@ static void md_hold_merge(md_hold *into, md_hold *from) {
 /* The writer's text is read: the links held clean where it went into a destination now hold it. In a title, or past
    the destination, it leaves the URL the converter's own. */
 static void md_link_cross_holds(md_link *link) {
-    md_hold *clean = &link->hold[MD_HOLD_CLEAN];
-    md_hold crossed = *clean;
-    crossed.places &= MD_LINK_DESTINATION;
-    clean->places &= ~(unsigned)MD_LINK_DESTINATION;
-    if (clean->places == 0) {
-        *clean = (md_hold){0};
+    for (int index = MD_HOLD_CLEAN; index <= MD_HOLD_TITLE; index++) {
+        md_hold *clean = &link->hold[index];
+        md_hold crossed = *clean;
+        crossed.places &= MD_LINK_DESTINATION;
+        clean->places &= ~(unsigned)MD_LINK_DESTINATION;
+        if (clean->places == 0) {
+            *clean = (md_hold){0};
+        }
+        int into = index == MD_HOLD_TITLE ? MD_HOLD_TITLE_HELD : crossed.opener >= 0 ? MD_HOLD_NEW : MD_HOLD_OLD;
+        md_hold_merge(&link->hold[into], &crossed);
     }
-    md_hold_merge(&link->hold[crossed.opener >= 0 ? MD_HOLD_NEW : MD_HOLD_OLD], &crossed);
 }
 
 /* Drop every link held, and the backtick runs and `<` that wait for a close: the paragraph ends. */
@@ -6444,10 +6455,11 @@ static int md_push_opener(Py_ssize_t **openers, Py_ssize_t *count, Py_ssize_t *r
         start = data[at] == '[' && depth == 0 ? at : -1;
         depth -= data[at] == '[' && depth > 0;
     }
-    if (start >= 0 &&
-        md_push_index(openers, count, room, start) < 0) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
-        return -1;                                        /* GCOVR_EXCL_LINE: allocation-failure path */
+    /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
+    if (start >= 0 && md_push_index(openers, count, room, start) < 0) {
+        return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    /* GCOVR_EXCL_BR_STOP */
     return md_push_index(openers, count, room, opener);
 }
 
@@ -6568,8 +6580,7 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
         }
         if (!escaped && link->raw == MD_RAW_NONE && (ch == '<' || ch == '>')) {
             /* a `<` that opens an angle destination makes no autolink or tag */
-            unsigned starts =
-                link->hold[MD_HOLD_CLEAN].places | link->hold[MD_HOLD_OLD].places | link->hold[MD_HOLD_NEW].places;
+            unsigned starts = md_link_held(link);
             /* only a `<` whose autolink or tag the result closes holds a `)`: one a reader takes as text holds none,
                and the writer escapes one that the result leaves open */
             Py_ssize_t after = 0;
@@ -6590,13 +6601,27 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
                 }
                 need[index] = need[index] && (hold->ticks == 0 || !(later[at] & hold->ticks));
             }
+            /* a link the `)` ends unescaped closes, and the links opened in its title with it */
+            int completes = !need[MD_HOLD_OLD] && !need[MD_HOLD_NEW];
+            int ends = 0;
+            for (int index = MD_HOLD_CLEAN; completes && index <= MD_HOLD_NEW; index++) {
+                md_hold *hold = &link->hold[index];
+                ends |= index != MD_HOLD_TITLE && hold->places != 0 && md_link_ends(hold);
+            }
+            if (completes && ends) {
+                need[MD_HOLD_TITLE_HELD] = 0;
+                link->hold[MD_HOLD_TITLE] = (md_hold){0};
+                link->hold[MD_HOLD_TITLE_HELD] = (md_hold){0};
+            }
+            int needs = need[MD_HOLD_OLD] || need[MD_HOLD_NEW] || need[MD_HOLD_TITLE_HELD];
             /* once the link fails, a backtick run opened in it and closed past the `)`, or an autolink or tag it is in,
                would show a backslash before it: the link fails at its `(` instead, or where that is out of reach, the
                `)` ends it */
-            uint32_t inner = (need[MD_HOLD_OLD] ? link->hold[MD_HOLD_OLD].inner : 0) |
-                             (need[MD_HOLD_NEW] ? link->hold[MD_HOLD_NEW].inner : 0);
-            int fragile =
-                (need[MD_HOLD_OLD] || need[MD_HOLD_NEW]) && (link->tag || (inner != 0 && (later[at] & inner)));
+            uint32_t inner = 0;
+            for (int index = MD_HOLD_OLD; index < MD_HOLDS; index++) {
+                inner |= need[index] ? link->hold[index].inner : 0;
+            }
+            int fragile = needs && (link->tag || (inner != 0 && (later[at] & inner)));
             int failed = 0;
             /* a `)` that ends a link opened in the result fails it at its opener: one opened before that the same `)`
                ends too is the second reading's, which escapes the `)` where the first opener no longer holds it */
@@ -6607,7 +6632,7 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
                          md_push_opener(&edits->openers, &edits->opener_count, &edits->opener_room, data, opener) < 0;
                 /* GCOVR_EXCL_BR_STOP */
                 escaped = 1;
-            } else if ((need[MD_HOLD_OLD] || need[MD_HOLD_NEW]) && !fragile) {
+            } else if (needs && !fragile) {
                 failed = md_push_index(&edits->escapes, &edits->count, &edits->room, at) < 0;
                 escaped = 1;
             }
@@ -6616,11 +6641,12 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
                 return -1;         /* GCOVR_EXCL_LINE: allocation-failure path */
             }
         }
-        /* a `](` in the title of a link held is the title's text */
+        /* a `](` in the title of a link held is the title's text, but a link of its own where that title never
+           closes */
         unsigned held =
             link->hold[MD_HOLD_CLEAN].places | link->hold[MD_HOLD_OLD].places | link->hold[MD_HOLD_NEW].places;
         int titled = held != 0 && (held & ~(unsigned)(MD_LINK_DOUBLE | MD_LINK_SINGLE | MD_LINK_PAREN)) == 0;
-        int opens = !escaped && ch == '(' && link->previous == ']' && link->raw == MD_RAW_NONE && !titled;
+        int opens = !escaped && ch == '(' && link->previous == ']' && link->raw == MD_RAW_NONE;
         int pairs = paired;
         paired = 0;
         if (pairs || md_link_alive(link)) {
@@ -6645,10 +6671,12 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
         if (opens) {
             md_hold *clean = &link->hold[MD_HOLD_CLEAN];
             /* the opener escapes at its `]` where the result holds that, so the `(` still counts in the parentheses of
-               every destination around it, whose balance an escaped `(` would change */
-            Py_ssize_t opener = edits == NULL ? -1 : at > 0 ? at - 1 : at;
+               every destination around it, whose balance an escaped `(` would change; one opened in a title is a link
+               only where that title's link fails, which escaping its opener would not fail: its `)` is escaped
+               instead */
+            Py_ssize_t opener = edits == NULL || titled ? -1 : at > 0 ? at - 1 : at;
             md_hold fresh = {.places = MD_LINK_START, .origin = origin, .opener = opener, .ticks = link->runs};
-            md_hold_merge(clean, &fresh);
+            md_hold_merge(titled ? &link->hold[MD_HOLD_TITLE] : clean, &fresh);
         }
         link->previous = escaped ? 0 : ch;
         if (ch == '\n' && !in_cell) {
