@@ -389,7 +389,7 @@ static int build_filter(PyObject *value, int *has_filter, th_mo_filter **out, Py
     if (!*has_filter) {
         return 0;
     }
-    PyObject *sequence = PySequence_Fast(value, "attribute_filter must be an iterable of str");
+    PyObject *sequence = th_fast_of(value, "attribute_filter must be an iterable of str");
     if (sequence == NULL) {
         return -1;
     }

@@ -3336,7 +3336,9 @@ PyObject *make_element(PyTypeObject *type, PyObject *tag, PyObject *attrs, int x
     if (walk_dict) {
         attr_count = PyDict_GET_SIZE(attrs);
     } else if (attrs != NULL && attrs != Py_None) {
-        keys = PyMapping_Keys(attrs);
+        PyObject *names = PyObject_CallMethod(attrs, "keys", NULL);
+        keys = names == NULL ? NULL : th_list_of(names);
+        Py_XDECREF(names);
         if (keys == NULL) {
             if (PyErr_ExceptionMatches(PyExc_AttributeError)) { /* a non-mapping has no keys() to enumerate */
                 PyErr_SetString(PyExc_TypeError, "attrs must be a mapping");
@@ -3972,7 +3974,7 @@ TH_NODE_API(, PyObject *, node_append_child, (PyObject * self, PyObject *child),
    would silently lose what the caller passed; a hard error at construction time
    surfaces the programming mistake instead. */
 static int append_build_children(PyObject *element, PyObject *tag, PyObject *children) {
-    PyObject *sequence = PySequence_Fast(children, "children must be iterable");
+    PyObject *sequence = th_fast_of(children, "children must be iterable");
     if (sequence == NULL) {
         return -1;
     }
@@ -4024,7 +4026,7 @@ TH_NODE_API(static, PyObject *, element_append, (PyObject * self, PyObject *chil
 TH_NODE_API(static, PyObject *, element_extend, (PyObject * self, PyObject *iterable), (self, iterable),
             (PyObject * self, PyObject *iterable), (NodeObject *)self,
             iterable != NULL && is_node(iterable, state_of(self)) ? (NodeObject *)iterable : NULL) {
-    PyObject *list = PySequence_List(iterable);
+    PyObject *list = th_list_of(iterable);
     if (list == NULL) {
         return NULL;
     }
@@ -4084,7 +4086,7 @@ static int is_builder_mapping(module_state *state, PyObject *item, PyObject *map
 /* The node list a document section's items become: a str becomes a Text node, anything else passes through for the
    tree to accept or reject. */
 static PyObject *build_children(module_state *state, PyObject *items) {
-    PyObject *sequence = PySequence_Fast(items, "children must be an iterable");
+    PyObject *sequence = th_fast_of(items, "children must be an iterable");
     if (sequence == NULL) {
         return NULL;
     }
