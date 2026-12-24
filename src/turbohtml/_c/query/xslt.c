@@ -1552,6 +1552,25 @@ static int charge_operation(engine *eng, const char *phase) {
    xsl:for-each that 1.17.5 answered in about 3 seconds) with a tenth to spare. */
 #define XSLT_RESULT_TREE_BYTES ((size_t)904 * 1024 * 1024)
 
+#ifdef TH_COVERAGE_FLUSH
+static TH_STACK_THREAD_LOCAL size_t coverage_result_tree_bytes;
+
+PyObject *turbohtml_coverage_xslt_result_tree_bytes(PyObject *Py_UNUSED(module), PyObject *bytes) {
+    const size_t selected = PyLong_AsSize_t(bytes);
+    if (PyErr_Occurred()) {
+        return NULL;
+    }
+    coverage_result_tree_bytes = selected;
+    Py_RETURN_NONE;
+}
+
+/* A smaller allowance reaches each exit of the limit without building hundreds of megabytes; zero restores it. */
+#define RESULT_TREE_ALLOWANCE                                                                                          \
+    (coverage_result_tree_bytes != 0 ? coverage_result_tree_bytes : XSLT_RESULT_TREE_BYTES)
+#else
+#define RESULT_TREE_ALLOWANCE XSLT_RESULT_TREE_BYTES
+#endif
+
 /* Charge the bytes out_tree's arena took since the last charge, an eighth of an operation each: eight characters of
    text cost one operation, a node three. Nothing else bounds what one instruction builds, and a nested xsl:for-each
    adding a text node per iteration filled gigabytes before reaching the operation limit. */
@@ -9666,7 +9685,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->stack_floor = 0; /* the model may have been compiled on another thread */
 #endif
     eng->operations_left = operation_allowance(eng->operation_limit);
-    eng->out_limit = XSLT_RESULT_TREE_BYTES +
+    eng->out_limit = RESULT_TREE_ALLOWANCE +
                      4 * ((uint64_t)th_tree_arena_used(src_tree) + (uint64_t)eng->source_length * sizeof(Py_UCS4));
     eng->held_out_bytes = 0;
     eng->number_sites = (xslt_number_sites){0};

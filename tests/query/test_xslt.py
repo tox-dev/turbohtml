@@ -12178,39 +12178,73 @@ def test_cdata_section_spans_a_run_of_many_pieces() -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "source"),
+    ("body", "source", "allowance"),
     [
         pytest.param(
             '<xsl:template match="/"><xsl:for-each select="r/i"><x><xsl:value-of select="/r/s"/></x></xsl:for-each>'
             "</xsl:template>",
-            f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 300}</r>",
+            f"<r><s>{'a' * 10_000}</s>{'<i/>' * 300}</r>",
+            1 << 20,
             id="text",
         ),
         pytest.param(
             '<xsl:template match="/"><xsl:copy-of select="//e"/></xsl:template>',
-            f"<r>{'<e>' * 5000}{'</e>' * 5000}</r>",
+            f"<r>{'<e>' * 300}{'</e>' * 300}</r>",
+            1 << 20,
             id="copies",
         ),
         pytest.param(
-            '<xsl:template match="/"><xsl:variable name="v"><xsl:for-each select="r/i"><x><xsl:value-of select="/r/s"/>'
-            '</x></xsl:for-each></xsl:variable><xsl:value-of select="string-length($v)"/></xsl:template>',
-            f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 300}</r>",
-            id="fragment",
+            '<xsl:template match="/"><xsl:variable name="v"><xsl:for-each select="r/i"><xsl:for-each select="/r/i">'
+            '<x/></xsl:for-each></xsl:for-each></xsl:variable><xsl:copy-of select="$v"/></xsl:template>',
+            f"<r>{'<i/>' * 45}</r>",
+            300_000,
+            id="fragment-copy",
         ),
         pytest.param(
             '<xsl:template match="/"><xsl:call-template name="t"><xsl:with-param name="n" select="100"/>'
             '</xsl:call-template></xsl:template><xsl:template name="t"><xsl:param name="n"/>'
-            '<xsl:variable name="v"><xsl:value-of select="/r/s"/></xsl:variable><xsl:if test="$n &gt; 0">'
-            '<xsl:call-template name="t"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:if>'
+            f'<xsl:variable name="v"><xsl:text>{"a" * 10_000}</xsl:text></xsl:variable><xsl:value-of select="$n"/>'
+            '<xsl:if test="$n &gt; 0"><xsl:call-template name="t"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:if>'
             "</xsl:template>",
-            f"<r><s>{'a' * 4_000_000}</s></r>",
-            id="held-fragments",
+            "<r/>",
+            1 << 20,
+            id="held-fragment-strings",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:call-template name="t"><xsl:with-param name="p">'
+            f'<xsl:text>{"a" * 100_000}</xsl:text></xsl:with-param></xsl:call-template></xsl:template>'
+            '<xsl:template name="t"><xsl:param name="p"/><xsl:value-of select="string-length($p)"/></xsl:template>',
+            "<r/>",
+            600_000,
+            id="passed-fragment-string",
         ),
     ],
 )
-def test_result_tree_memory_limit(body: str, source: str) -> None:
+def test_result_tree_memory_limit(
+    xslt_result_tree_bytes: Callable[[int], None], body: str, source: str, allowance: int
+) -> None:  # pragma: no cover  # C coverage builds only
+    sheet = Transform(_sheet(body, method="xml"))
+    document = parse_xml(source)
+    assert sheet(document)
+    xslt_result_tree_bytes(allowance)
     with pytest.raises(ValueError, match=r"^xslt: result tree exceeds the memory limit$"):
-        Transform(_sheet(body))(parse_xml(source))
+        sheet(document)
+
+
+def test_result_tree_allowance_rejects_a_negative_size(
+    xslt_result_tree_bytes: Callable[[int], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    with pytest.raises(OverflowError):
+        xslt_result_tree_bytes(-1)
+
+
+@pytest.mark.xdist_group("result-tree-memory")
+@pytest.mark.skipif(sys.maxsize < 1 << 32, reason="a 32-bit process cannot address the full allowance")
+def test_result_tree_memory_limit_at_full_size() -> None:
+    # a 5,000-deep chain whose every element copy-of copies again: 12.5 million elements, 1.2 GB
+    source = parse_xml(f"<r>{'<e>' * 5000}{'</e>' * 5000}</r>")
+    with pytest.raises(ValueError, match=r"^xslt: result tree exceeds the memory limit$"):
+        Transform(_sheet('<xsl:template match="/"><xsl:copy-of select="//e"/></xsl:template>'))(source)
 
 
 def test_result_tree_memory_limit_releases_fragments() -> None:
