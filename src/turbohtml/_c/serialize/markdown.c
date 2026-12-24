@@ -2748,7 +2748,7 @@ static int md_link_destination_open(md_ctx *ctx) {
 
 /* Whether a `)` the writer writes next would end a link that a result left open, past the text read so far. */
 static int md_link_paren_ends(md_ctx *ctx) {
-    if (!(ctx->escape_mask & MD_CH_PAREN) || ctx->converting) {
+    if (ctx->converting) {
         return 0;
     }
     md_link_cross(&ctx->open_link, &ctx->out, &ctx->prefix, ctx->in_cell);
@@ -6642,14 +6642,13 @@ static int md_index_order(const void *left, const void *right) {
 /* A reader of the final output where a result is about to land, with no link open: past the line before and the
    whitespace, block quote and list item markers the result's line holds so far, when the result starts the line's
    content, which settles whether a paragraph is open there and how far the line is indented. Mid-line the result goes
-   on with a paragraph, as it does past more of those than any line of the writer's nests. */
+   on with a paragraph. The look back stops at the `(` of the result before on the line, which made it look too. */
 static md_link md_link_at_line(md_ctx *ctx) {
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t line = ctx->out.len;
-    while (line > 0 && ctx->out.len - line < 64 &&
-           (data[line - 1] == ' ' || data[line - 1] == '\t' || data[line - 1] == '>' || data[line - 1] == '-' ||
-            data[line - 1] == '+' || data[line - 1] == '*' || data[line - 1] == '.' || data[line - 1] == ')' ||
-            is_ascii_digit(data[line - 1]))) {
+    while (line > 0 && (data[line - 1] == ' ' || data[line - 1] == '\t' || data[line - 1] == '>' ||
+                        data[line - 1] == '-' || data[line - 1] == '+' || data[line - 1] == '*' ||
+                        data[line - 1] == '.' || data[line - 1] == ')' || is_ascii_digit(data[line - 1]))) {
         TH_WORK_STEP();
         line--;
     }

@@ -4,6 +4,7 @@ import re
 import sys
 from dataclasses import replace
 from functools import partial
+from itertools import product
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 from urllib.parse import unquote
@@ -5937,25 +5938,24 @@ def test_converter_result_link_takes_no_document_text(
     assert MarkdownIt("commonmark").render(markdown).strip() == rendered
 
 
-_NESTED_OUTERS = ("[a](", "[a](y(", "[a](y()")
-_NESTED_INNERS = ("[b](`", "[b](", "[b](y(", "x`[b](")
-_NESTED_CLOSERS = (")`", "))`", ")", "`)", " )`)", "`)`)")
+_NESTED_OUTERS: Final[tuple[str, ...]] = ("[a](", "[a](y(", "[a](y()")
+_NESTED_INNERS: Final[tuple[str, ...]] = ("[b](`", "[b](", "[b](y(", "x`[b](")
+_NESTED_CLOSERS: Final[tuple[str, ...]] = (")`", "))`", ")", "`)", " )`)", "`)`)")
+_HREF: Final[re.Pattern[str]] = re.compile(r'href="([^"]*)"')
 
 
 @pytest.mark.parametrize(
     ("outer", "inner", "closer"),
     [
         pytest.param(outer, inner, closer, id=f"{outer}-{inner}-{closer}")
-        for outer in _NESTED_OUTERS
-        for inner in _NESTED_INNERS
-        for closer in _NESTED_CLOSERS
+        for outer, inner, closer in product(_NESTED_OUTERS, _NESTED_INNERS, _NESTED_CLOSERS)
     ],
 )
 def test_converter_result_nested_links_take_no_document_text(outer: str, inner: str, closer: str) -> None:
     # an escape that fails one link leaves the parentheses every link around it counts as they were
     converters = {"i": _returns(outer), "u": _returns(inner), "q": _returns(closer)}
     markdown = parse("<p><i>a</i>//pwn.example<u>b</u>z<q>c</q></p>").to_markdown(Markdown(converters=converters))
-    assert "pwn.example" not in "".join(re.findall(r'href="([^"]*)"', MarkdownIt("commonmark").render(markdown)))
+    assert "pwn.example" not in "".join(_HREF.findall(MarkdownIt("commonmark").render(markdown)))
 
 
 @pytest.mark.parametrize(
@@ -5993,20 +5993,17 @@ def test_converter_result_link_escape_shows_nowhere(html: str, converters: dict[
     assert "\\" not in MarkdownIt("commonmark").render(markdown)
 
 
-_ITEM_MARKERS = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
-_ITEM_GAPS = (" ", "  ", "    ", "     ", "      ", "\t", " \t", "\n  ", "\n    ", "\n\n  ")
-_ITEM_INDENTS = ("  ", "   ", "    ", "      ", "        ", "\t", "  \t")
-_ITEM_OUTERS = ("", "> ", "- ")
+_ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
+_ITEM_GAPS: Final[tuple[str, ...]] = (" ", "  ", "    ", "     ", "      ", "\t", " \t", "\n  ", "\n    ", "\n\n  ")
+_ITEM_INDENTS: Final[tuple[str, ...]] = ("  ", "   ", "    ", "      ", "        ", "\t", "  \t")
+_ITEM_OUTERS: Final[tuple[str, ...]] = ("", "> ", "- ")
 
 
 @pytest.mark.parametrize(
     ("outer", "marker", "gap", "indent"),
     [
         pytest.param(outer, marker, gap, indent, id=f"{outer!r}-{marker}-{gap!r}-{indent!r}")
-        for outer in _ITEM_OUTERS
-        for marker in _ITEM_MARKERS
-        for gap in _ITEM_GAPS
-        for indent in _ITEM_INDENTS
+        for outer, marker, gap, indent in product(_ITEM_OUTERS, _ITEM_MARKERS, _ITEM_GAPS, _ITEM_INDENTS)
     ],
 )
 def test_converter_result_link_in_list_item_takes_no_document_text(
