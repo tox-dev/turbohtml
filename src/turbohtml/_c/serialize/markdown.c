@@ -1351,6 +1351,7 @@ enum {
     MD_CH_CONTEXT = 16,   /* escaped by what follows it (md_escape_by_context) */
     MD_CH_SPACE = 32,     /* part of a whitespace run */
     MD_CH_PAREN = 64,     /* escaped while a converter's result leaves a link destination open */
+    MD_CH_SLOW = 128,     /* a backtick or `)`, which may escape another way or not at all; in no mask */
 };
 
 static const uint8_t MD_ASCII[128] = {
@@ -1360,7 +1361,7 @@ static const uint8_t MD_ASCII[128] = {
     ['\r'] = MD_CH_SPACE,
     [' '] = MD_CH_SPACE,
     ['\\'] = MD_CH_ESCAPE,
-    ['`'] = MD_CH_ESCAPE,
+    ['`'] = MD_CH_ESCAPE | MD_CH_SLOW,
     ['['] = MD_CH_ESCAPE,
     [']'] = MD_CH_ESCAPE,
     ['~'] = MD_CH_ESCAPE,
@@ -1375,7 +1376,7 @@ static const uint8_t MD_ASCII[128] = {
     ['='] = MD_CH_ALL,
     ['|'] = MD_CH_ALL,
     ['!'] = MD_CH_ALL,
-    [')'] = MD_CH_PAREN,
+    [')'] = MD_CH_PAREN | MD_CH_SLOW,
 };
 
 /* Whether the `&` at text[index] opens something CommonMark decodes as a character
@@ -1531,17 +1532,23 @@ static inline int md_text_escapes(md_ctx *ctx, uint8_t kind) {
     return hit != 0 && (hit != MD_CH_PAREN || TH_UNLIKELY(md_link_paren_ends(ctx)));
 }
 
-static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
-    if (ctx->opt->transliterate) {
-        const char *ascii = md_translit(ch);
-        if (ascii != NULL) {
-            for (const char *cursor = ascii; *cursor != '\0'; cursor++) {
-                unsigned char folded = (unsigned char)*cursor;
-                md_put_char(ctx, folded, md_text_escapes(ctx, MD_ASCII[folded]) || (folded == '<' && escape));
-            }
-            return;
-        }
+static inline void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape);
+
+/* Write the ASCII md_translit gives ch, one character at a time, returning 0 when it gives none. Kept out of
+   md_put_char, which the escapes of its characters would otherwise weigh down on every call. */
+static TH_NOINLINE int md_put_translit(md_ctx *ctx, Py_UCS4 ch, int escape) {
+    const char *ascii = md_translit(ch);
+    if (ascii == NULL) {
+        return 0;
     }
+    for (const char *cursor = ascii; *cursor != '\0'; cursor++) {
+        unsigned char folded = (unsigned char)*cursor;
+        md_put_char(ctx, folded, md_text_escapes(ctx, MD_ASCII[folded]) || (folded == '<' && escape));
+    }
+    return 1;
+}
+
+static void md_put_plain(md_ctx *ctx, Py_UCS4 ch, int escape) {
     int line_start_marker = !ctx->line_has_content &&
                             (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=' || ch == '|' || ch == ':') &&
                             ctx->escape_prose;
@@ -1560,6 +1567,24 @@ static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
     }
     sbuf_putc(&ctx->out, ch);
     ctx->line_has_content = 1;
+}
+
+static inline void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
+    if (ctx->opt->transliterate && md_put_translit(ctx, ch, escape)) {
+        return;
+    }
+    md_put_plain(ctx, ch, escape);
+}
+
+/* Write ch behind a backslash, both in one reservation. */
+static inline void md_put_escaped(sbuf *out, Py_UCS4 ch) {
+    sbuf_reserve(out, 2);
+    if (out->failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return;        /* GCOVR_EXCL_LINE: allocation-failure path, unreachable from a test */
+    }
+    out->data[out->len] = '\\';
+    out->data[out->len + 1] = ch;
+    out->len += 2;
 }
 
 /* Write one content code point, escaping a pipe that would otherwise end the table
@@ -1781,7 +1806,16 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
                 md_put_char(ctx, ch, 0);
             }
         } else {
-            md_put_char(ctx, ch, md_text_escapes(ctx, kind) || by_context);
+            uint8_t hit = kind & ctx->escape_mask;
+            int escape = by_context;
+            if (TH_UNLIKELY(hit != 0)) {
+                escape = hit != MD_CH_PAREN || md_link_paren_ends(ctx) || by_context;
+            }
+            if (translit) {
+                md_put_char(ctx, ch, escape);
+            } else {
+                md_put_plain(ctx, ch, escape);
+            }
         }
         index++;
         /* past the word's first character nothing is at a line start, so an escaped
@@ -1796,17 +1830,17 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
             if (index > start) {
                 md_put_run(ctx, &text[start], index - start);
             }
-            uint8_t hit = index == len || text[index] >= 0x80 ? 0 : MD_ASCII[text[index]] & ctx->escape_mask;
+            uint8_t bits = index == len || text[index] >= 0x80 ? 0 : MD_ASCII[text[index]];
+            uint8_t hit = bits & ctx->escape_mask;
             if (hit == 0) {
                 break;
             }
-            if (text[index] == '`' && ctx->code_open) {
+            if (TH_UNLIKELY(bits & MD_CH_SLOW) && text[index] == '`' && ctx->code_open) {
                 md_puts8(&ctx->out, "&#96;");
-            } else if (TH_UNLIKELY(hit == MD_CH_PAREN) && !md_link_paren_ends(ctx)) {
+            } else if (TH_UNLIKELY(bits & MD_CH_SLOW) && hit == MD_CH_PAREN && !md_link_paren_ends(ctx)) {
                 sbuf_putc(&ctx->out, ')'); /* a `)` only escapes where it would end a link a result left open */
             } else {
-                sbuf_putc(&ctx->out, '\\');
-                sbuf_putc(&ctx->out, text[index]);
+                md_put_escaped(&ctx->out, text[index]);
             }
             index++;
         }
