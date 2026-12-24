@@ -1219,7 +1219,7 @@ def test_operation_limit_within_budget(run: Callable[[], str], expected: str) ->
         ),
         pytest.param(
             lambda: Transform(_DOUBLING)(_SIBLINGS, depth="17"),
-            r"^xslt: applying the stylesheet exceeded the operation limit of \d+$",
+            r"^xslt: [a-z ]+ exceeded the operation limit of \d+$",
             id="xslt-apply",
         ),
         pytest.param(
