@@ -26,6 +26,17 @@
 #include "serialize/buffer.h" /* the sbuf struct and its reserve/append hot path */
 #include "serialize/xml_text.h"
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+static inline int sbuf_ctz(unsigned value) {
+    unsigned long index;
+    _BitScanForward(&index, value);
+    return (int)index;
+}
+#else
+#define sbuf_ctz __builtin_ctz
+#endif
+
 /* The #document attribute sort works in fixed stack buffers: at most this many
    attributes are ordered, each rendered name capped at this many bytes. */
 #define MAX_SORTED_ATTRS 64
@@ -101,17 +112,6 @@ static inline int sbuf_block_has_special(const Py_UCS4 *text, int escape_quote, 
 
 #define SBUF_SCAN_STEP 8
 #define SBUF_VECTOR_FIND
-
-#if defined(_MSC_VER)
-#include <intrin.h>
-static inline int sbuf_ctz(unsigned value) {
-    unsigned long index;
-    _BitScanForward(&index, value);
-    return (int)index;
-}
-#else
-#define sbuf_ctz __builtin_ctz
-#endif
 
 /* Two vectors of four code points pack into one of eight 16-bit lanes. Every special is below 0x100 and
    the saturating pack maps anything wider to 0x7FFF, so the 16-bit compares match exactly the same code
