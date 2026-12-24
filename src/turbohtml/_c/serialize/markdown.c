@@ -128,7 +128,20 @@ enum {
     MD_MARK_STRIKE = 1,      /* a ~~ run: it must not touch another ~~ run */
     MD_MARK_OPEN_PUNCT = 2,  /* the content starts with punctuation */
     MD_MARK_CLOSE_FAILS = 4, /* the content ends with punctuation and an ordinary character follows */
+    MD_MARK_LABEL = 8,       /* a link's `[` written where a paragraph starts, which a reader may take as a label's */
+    MD_MARK_LABEL_READ = 16, /* md_line_opens_paragraph confirmed MD_MARK_LABEL, which it clears where it does not */
 };
+
+/* A code span written in link text whose `]:` may end the label of the link's `[` (md_code_ends_link_label): where it
+   starts, its text starts and ends, its `:` sits and it ends in out. Whether a reader takes the line as a definition
+   shows once the line ends (md_settle_label). */
+typedef struct {
+    Py_ssize_t start; /* -1 when no span waits */
+    Py_ssize_t text;
+    Py_ssize_t text_end;
+    Py_ssize_t colon;
+    Py_ssize_t end;
+} md_label_span;
 
 typedef struct {
     const char *open;
@@ -539,6 +552,8 @@ typedef struct {
     int block_ended;         /* a block in an inline element closed: next content opens a block */
     int interrupt_blank;     /* the next block cannot interrupt the paragraph before it, so a blank line ends it */
     int item_marker;         /* the line holds a list marker alone, so the item's first block takes no blank line */
+    int para_start;          /* the line was started as a block's, not as a hard or wrap break's continuation */
+    md_label_span label;     /* a code span that may end a link's label, until its line ends */
     int tight;               /* inside a list item: inline runs do not add blank lines */
     int list_depth;          /* nesting depth of the current list, for bullet cycling */
     int indent_levels;       /* list and quote nesting that indents the prefix, capped by TH_MAX_INDENT_LEVELS */
@@ -1008,7 +1023,16 @@ static void md_settle_fence(md_ctx *ctx) {
     ctx->fence_end = -1;
 }
 
+/* Where md_settle_label settles a code span: at a line ending inside its block, at the block's end, or where a
+   converter's result goes on with the line, which the writer cannot read yet. */
+enum { MD_SETTLE_LINE, MD_SETTLE_BLOCK, MD_SETTLE_FORCE };
+
+static void md_settle_label(md_ctx *ctx, int when);
+
 static void md_start_line(md_ctx *ctx, int loose) {
+    if (ctx->label.start >= 0) {
+        md_settle_label(ctx, MD_SETTLE_BLOCK);
+    }
     md_settle_fence(ctx);
     ctx->tag_line = -1; /* the trim below may cut the output back past where md_line_tag read */
     md_suspend_markers(ctx, ctx->marker_base);
@@ -1060,6 +1084,7 @@ static void md_start_line(md_ctx *ctx, int loose) {
     }
     ctx->interrupt_blank = 0;
     ctx->item_marker = 0;
+    ctx->para_start = 1;
     ctx->pending_loose = loose;
     ctx->space_pending = 0;
     ctx->drop_space = 1;
@@ -1077,10 +1102,14 @@ static void md_block_line(md_ctx *ctx, int loose) {
 /* Start a new continuation line inside the current block (a <br> or a code-block
    line break): one newline plus the prefix, content reset but the block open. */
 static void md_newline(md_ctx *ctx) {
+    if (ctx->label.start >= 0) {
+        md_settle_label(ctx, MD_SETTLE_LINE);
+    }
     md_settle_fence(ctx);
     sbuf_putc(&ctx->out, '\n');
     md_write_prefix(ctx);
     ctx->line_has_content = 0;
+    ctx->para_start = 0;
     ctx->space_pending = 0;
     ctx->drop_space = 1;
 }
@@ -1325,6 +1354,9 @@ static TH_NOINLINE void md_emit_pending(md_ctx *ctx) {
                 ctx->out.data[ctx->out.len - 1] = '\\';
                 sbuf_putc(&ctx->out, '!');
             }
+        }
+        if (marker->open[0] == '[' && !ctx->line_has_content && ctx->para_start) {
+            marker->flags |= MD_MARK_LABEL;
         }
         marker->open_at = ctx->out.len;
         if (marker->open[0] != '\0' && marker->open[1] == '\0') {
@@ -2721,9 +2753,9 @@ static Py_ssize_t md_code_newlines(Py_UCS4 *text, Py_ssize_t len) {
     return written;
 }
 
-/* How far back from a code span md_code_ends_label looks for the `[` of the label its text would end, past the 999
-   characters commonmark.js reads a label to: markdown-it reads one to any length, so a label still open that far back
-   counts as open. */
+/* How far back from a code span md_code_ends_label and md_code_ends_link_label look for the `[` of the label its text
+   would end, past the 999 characters commonmark.js reads a label to: markdown-it reads one to any length, so a label
+   still open that far back counts as open. */
 #define MD_LABEL_REACH 1024
 
 /* Whether code text, written as a code span, would end the label of a link reference definition that a converter's
@@ -2802,6 +2834,318 @@ static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t
     return line == 0 || data[line - 1] == '\n' || line == stop;
 }
 
+/* Whether a definition whose `]:` ends at at in code text may take a destination and title: the span's closing
+   backtick, or the space before it that a padded span holds (md_emit_code_span), sits on the definition's line, where
+   past a destination the text ends at a space only a title may follow and past a title the text closes nothing may.
+   A destination or title that runs on past the text ends with what the writer puts next. */
+static int md_code_takes_destination(const Py_UCS4 *text, Py_ssize_t at, Py_ssize_t len) {
+    /* md_emit_code_span's padding, for text that holds a `]:` and so is never all spaces */
+    int pad = text[0] == '`' || text[len - 1] == '`' || (text[0] == ' ' && text[len - 1] == ' ');
+    while (at < len && (text[at] == ' ' || text[at] == '\t')) {
+        TH_WORK_STEP();
+        at++;
+    }
+    if (at == len) {
+        return 1;
+    }
+    if (text[at] == '<') {
+        while (at < len && text[at] != '>') {
+            TH_WORK_STEP();
+            at += text[at] == '\\' ? 2 : 1;
+        }
+        if (at >= len) {
+            return 1;
+        }
+        at++;
+        if (at < len && text[at] != ' ' && text[at] != '\t') {
+            return 0;
+        }
+    } else {
+        while (at < len && text[at] != ' ' && text[at] != '\t') {
+            TH_WORK_STEP();
+            at++;
+        }
+        if (at == len) {
+            return !pad;
+        }
+    }
+    while (at < len && (text[at] == ' ' || text[at] == '\t')) {
+        TH_WORK_STEP();
+        at++;
+    }
+    if (at == len || (text[at] != '"' && text[at] != '\'' && text[at] != '(')) {
+        return 0;
+    }
+    /* a title the text closes leaves the backtick after it on its line */
+    Py_UCS4 close = text[at] == '(' ? ')' : text[at];
+    for (at++; at < len && text[at] != close; at += text[at] == '\\' ? 2 : 1) {
+        TH_WORK_STEP();
+    }
+    return at >= len;
+}
+
+/* Whether a reader starts a paragraph at the `[` at at, which the writer put at the head of a line it started as a
+   block's: past a blank line or a heading, thematic break or fence line, in a list item or block quote the line
+   opens, or past a line indented as code, but not where the line goes on with the paragraph of the line before, as
+   it does under single block spacing. */
+static int md_line_opens_paragraph(const Py_UCS4 *data, Py_ssize_t at) {
+    Py_ssize_t line = at;
+    while (line > 0 && data[line - 1] != '\n') {
+        TH_WORK_STEP();
+        line--;
+        if (data[line] != ' ' && data[line] != '>') {
+            return 1; /* a list item marker */
+        }
+    }
+    if (line == 0) {
+        return 1;
+    }
+    Py_ssize_t end = line - 1;
+    Py_ssize_t start = end;
+    while (start > 0 && data[start - 1] != '\n') {
+        TH_WORK_STEP();
+        start--;
+    }
+    /* the writer puts a blank line between blocks of different quote depth, so the line above is as deep or deeper */
+    Py_ssize_t head = start;
+    while (head < end && (data[head] == ' ' || data[head] == '>')) {
+        TH_WORK_STEP();
+        head++;
+    }
+    if (head == end || head - start >= at - line + 4) {
+        return 1;
+    }
+    Py_ssize_t digits = head;
+    while (digits < end && is_ascii_digit(data[digits])) {
+        TH_WORK_STEP();
+        digits++;
+    }
+    int bullet = digits == head && (data[head] == '-' || data[head] == '+' || data[head] == '*');
+    /* an item marker the line ends with opens an empty item, which takes no paragraph on from it */
+    if ((bullet || (digits > head && (data[digits] == '.' || data[digits] == ')'))) &&
+        (digits + 1 == end || data[digits + 1] == ' ')) {
+        head = digits + 1;
+        while (head < end && data[head] == ' ') {
+            TH_WORK_STEP();
+            head++;
+        }
+        if (head == end) {
+            return 1;
+        }
+    }
+    Py_UCS4 first = data[head];
+    if (first == '#') {
+        return 1;
+    }
+    /* a fence line, or one that is only a thematic break's or a setext underline's character */
+    Py_ssize_t run = head;
+    while (run < end && (data[run] == first || data[run] == ' ')) {
+        TH_WORK_STEP();
+        run++;
+    }
+    return run == end && (first == '-' || first == '*' || first == '_' || first == '=' ||
+                          ((first == '`' || first == '~') && end - head >= 3));
+}
+
+/* Whether code text, written as a code span in link text whose `[` starts a paragraph, would end that `[` as a link
+   reference definition's label: a reader reads a label to its first `]` no backslash escapes with no regard to code
+   spans (CommonMark 4.7), so the span's `]:` would make a definition of the paragraph, its destination the code's
+   text. The writer escapes the brackets of its own text, but not those of a code span. */
+static int md_code_ends_link_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len, Py_ssize_t *colon) {
+    if (ctx->link == NULL || ctx->in_cell) {
+        return 0;
+    }
+    Py_ssize_t index = 0;
+    while (index < len && text[index] != '[' && text[index] != ']') {
+        TH_WORK_STEP();
+        index += text[index] == '\\' ? 2 : 1;
+    }
+    if (index + 1 >= len || text[index] != ']' || text[index + 1] != ':' ||
+        !md_code_takes_destination(text, index + 2, len)) {
+        return 0;
+    }
+    *colon = index + 1;
+    /* the link's `[`, which a converted element's output holds none of */
+    md_marker *label = NULL;
+    for (Py_ssize_t mark = ctx->marker_base; mark < ctx->marker_count; mark++) {
+        TH_WORK_STEP();
+        if (ctx->markers[mark].open_len == 1 && ctx->out.data[ctx->markers[mark].open_at] == '[') {
+            label = &ctx->markers[mark];
+            break;
+        }
+    }
+    if (label == NULL || !(label->flags & MD_MARK_LABEL)) {
+        return 0;
+    }
+    /* the lines before the `[` stay as they are, so each link reads them once */
+    if (!(label->flags & MD_MARK_LABEL_READ)) {
+        if (!md_line_opens_paragraph(ctx->out.data, label->open_at)) {
+            label->flags &= (uint8_t)~MD_MARK_LABEL;
+            return 0;
+        }
+        label->flags |= MD_MARK_LABEL_READ;
+    }
+    const Py_UCS4 *data = ctx->out.data;
+    Py_ssize_t stop =
+        ctx->out.len - label->open_at > MD_LABEL_REACH ? ctx->out.len - MD_LABEL_REACH : label->open_at + 1;
+    for (Py_ssize_t at = ctx->out.len; at > stop;) {
+        TH_WORK_STEP();
+        Py_UCS4 ch = data[--at];
+        if (ch == '[' || ch == ']') {
+            Py_ssize_t slash = at;
+            while (slash > stop && data[slash - 1] == '\\') {
+                TH_WORK_STEP();
+                slash--;
+            }
+            if (slash == stop && stop > label->open_at + 1) {
+                return 1;
+            }
+            if ((at - slash) % 2 == 0) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* Whether the text from the `:` at colon in data to len holds the rest of a link reference definition (CommonMark
+   4.7): a destination, then optionally a title after whitespace, then a line ending, which a block written after the
+   span's line may put before len. 2 when a title is still open at len, which the next line may go on with. The span's
+   closing backtick ends the whitespace after the `:` before len. */
+static int md_line_defines(const Py_UCS4 *data, Py_ssize_t colon, Py_ssize_t len) {
+    Py_ssize_t at = colon + 1;
+    while (data[at] == ' ' || data[at] == '\t') {
+        TH_WORK_STEP();
+        at++;
+    }
+    if (data[at] == '<') {
+        for (at++; at < len && data[at] != '>'; at += data[at] == '\\' ? 2 : 1) {
+            TH_WORK_STEP();
+            if (data[at] == '<' || data[at] == '\n') {
+                return 0;
+            }
+        }
+        if (at >= len) {
+            return 0;
+        }
+        at++;
+    } else {
+        Py_ssize_t depth = 0;
+        Py_ssize_t from = at;
+        for (; at < len && data[at] > ' '; at++) {
+            TH_WORK_STEP();
+            /* a parenthesis behind a backslash counts for none, which an escaped backslash before it only misreads
+               toward a definition */
+            if (data[at - 1] == '\\') {
+                continue;
+            }
+            if (data[at] == ')' && depth == 0) {
+                break;
+            }
+            depth += data[at] == '(' ? 1 : data[at] == ')' ? -1 : 0;
+        }
+        if (at == from || depth != 0) {
+            return 0;
+        }
+    }
+    Py_ssize_t gap = at;
+    while (at < len && (data[at] == ' ' || data[at] == '\t')) {
+        TH_WORK_STEP();
+        at++;
+    }
+    if (at == len || data[at] == '\n') {
+        return 1;
+    }
+    if (at == gap || (data[at] != '"' && data[at] != '\'' && data[at] != '(')) {
+        return 0;
+    }
+    Py_UCS4 close = data[at] == '(' ? ')' : data[at];
+    for (at++; at < len && data[at] != close; at += data[at] == '\\' ? 2 : 1) {
+        TH_WORK_STEP();
+        if (close == ')' && data[at] == '(') {
+            return 0;
+        }
+    }
+    if (at >= len) {
+        return 2;
+    }
+    for (at++; at < len && (data[at] == ' ' || data[at] == '\t'); at++) {
+        TH_WORK_STEP();
+    }
+    return at == len || data[at] == '\n';
+}
+
+/* Settle the code span waiting to end its link's label (md_label_span) once its line ends: where the line holds the
+   definition whole, or where a converter's result goes on with it (MD_SETTLE_FORCE), the span is rewritten as raw
+   inline HTML, its `]` escaped, and the output after it moves along. A title still open waits for the next line. */
+static void md_settle_label(md_ctx *ctx, int when) {
+    md_label_span span = ctx->label;
+    int defines = when == MD_SETTLE_FORCE ? 1 : md_line_defines(ctx->out.data, span.colon, ctx->out.len);
+    /* a title that goes on past the line settles at a later line's end, read again from the `:` for as long as a label
+       is read; the block's end leaves it unclosed, which makes no definition */
+    if (defines == 2 && when == MD_SETTLE_LINE && ctx->out.len - span.colon <= MD_LABEL_REACH) {
+        return;
+    }
+    ctx->label.start = -1;
+    if (defines == 0 || (defines == 2 && when == MD_SETTLE_BLOCK)) {
+        return;
+    }
+    Py_ssize_t count = span.text_end - span.text;
+    Py_UCS4 *text = PyMem_Malloc(sizeof(Py_UCS4) * (size_t)count);
+    if (text == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        ctx->out.failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;              /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    memcpy(text, &ctx->out.data[span.text], sizeof(Py_UCS4) * (size_t)count);
+    Py_ssize_t raw = (Py_ssize_t)strlen("<code></code>");
+    for (Py_ssize_t index = 0; index < count; index++) {
+        TH_WORK_STEP();
+        raw += md_is_ascii_punct(text[index]) ? 2 : 1;
+    }
+    Py_ssize_t shift = raw - (span.end - span.start);
+    sbuf_reserve(&ctx->out, shift);
+    if (ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        PyMem_Free(text);  /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_UCS4 *data = ctx->out.data;
+    memmove(&data[span.end + shift], &data[span.end], sizeof(Py_UCS4) * (size_t)(ctx->out.len - span.end));
+    ctx->out.len += shift;
+    Py_ssize_t at = span.start;
+    for (const char *tag = "<code>"; *tag != '\0'; tag++) {
+        data[at++] = (unsigned char)*tag;
+    }
+    for (Py_ssize_t index = 0; index < count; index++) {
+        TH_WORK_STEP();
+        if (md_is_ascii_punct(text[index])) {
+            data[at++] = '\\';
+        }
+        data[at++] = text[index];
+    }
+    for (const char *tag = "</code>"; *tag != '\0'; tag++) {
+        data[at++] = (unsigned char)*tag;
+    }
+    PyMem_Free(text);
+    /* what was recorded past the span moves with it, as a block that closed before the line's end records its end;
+       a converter's result settles the span first (md_enter_converter), so what results marked lies before it */
+    for (Py_ssize_t mark = ctx->marker_base; mark < ctx->marker_count; mark++) {
+        TH_WORK_STEP();
+        ctx->markers[mark].open_at += ctx->markers[mark].open_at > span.start ? shift : 0;
+    }
+    Py_ssize_t *offsets[] = {&ctx->break_start, &ctx->break_end, &ctx->list_end,   &ctx->list_over, &ctx->table_end,
+                             &ctx->top_line,    &ctx->fence_end, &ctx->fence_tail, &ctx->lead_scan, &ctx->html_mark};
+    for (size_t index = 0; index < sizeof(offsets) / sizeof(offsets[0]); index++) {
+        *offsets[index] += *offsets[index] > span.start ? shift : 0;
+    }
+    /* the span is no longer fenced, and a fenced one after it on its line ends past it */
+    ctx->code_end = ctx->code_end == span.end ? -1 : ctx->code_end + shift;
+    ctx->tag_line = -1;
+    ctx->html_tail = -1;
+    ctx->line_start = 0;
+    ctx->line_checked = 0;
+    ctx->line_number_checked = ctx->line_number_start - 1;
+}
+
 /* Write an element's text as a code span. block marks a code block written inline,
    whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
@@ -2832,8 +3176,13 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
     /* a backtick right before this span would merge the two code runs into one (CommonMark 6.1), and a backtick run or
        link destination a converter's result left open would take this span's fence, or a `)` in it, as its end and
        read the code as Markdown; raw inline HTML holds neither, its content escaped so a reader takes it literally,
-       and its `]` escaped ends no link label a result opened */
-    if ((start > 0 && ctx->out.data[start - 1] == '`') || ctx->code_raw || md_code_ends_label(ctx, content.data, len)) {
+       and its `]` escaped ends no link label a result opened. A span that may end the label of its link's `[` goes raw
+       too, its `]` escaped, once the line it ends shows the definition whole (md_settle_label) */
+    Py_ssize_t colon = -1;
+    int label = md_code_ends_link_label(ctx, content.data, len, &colon);
+    /* a converted element's text lands where its converter puts it, so it cannot wait for its line to end */
+    if ((start > 0 && ctx->out.data[start - 1] == '`') || ctx->code_raw || (label && ctx->converting) ||
+        md_code_ends_label(ctx, content.data, len)) {
         /* a backtick fence opener that a result left as the line's head takes the text after it as its info string,
            which holds a backtick in the fenced form; a comment holding one keeps the raw form from opening the fence */
         Py_ssize_t tail = ctx->fence_tail;
@@ -2869,6 +3218,7 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         if (pad) {
             sbuf_putc(&ctx->out, ' ');
         }
+        Py_ssize_t text = ctx->out.len;
         md_put_run(ctx, content.data, len);
         if (pad) {
             sbuf_putc(&ctx->out, ' ');
@@ -2877,6 +3227,9 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
             sbuf_putc(&ctx->out, '`');
         }
         ctx->code_end = ctx->out.len;
+        if (label) {
+            ctx->label = (md_label_span){start, text, text + len, text + colon, ctx->out.len};
+        }
     }
     if (ctx->in_cell) {
         md_add_code_span(ctx, start);
@@ -4412,6 +4765,9 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
             return 1;           /* GCOVR_EXCL_LINE: unreachable hash-error path */
         }
         return 0;
+    }
+    if (ctx->label.start >= 0) {
+        md_settle_label(ctx, MD_SETTLE_FORCE); /* the converter's result goes on with the line */
     }
     md_converting *saved = PyMem_Malloc(sizeof(md_converting));
     md_frame *frame = NULL;
@@ -10955,6 +11311,8 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.result_end = -1;
     ctx.open_link = MD_NO_LINK;
     ctx.fence_end = -1;
+    ctx.para_start = 1;
+    ctx.label.start = -1;
     ctx.tag_line = -1;
     ctx.code_end = -1;
     ctx.fence_tail = -1;
@@ -10990,6 +11348,9 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
         md_push(&ctx, node, MD_WALK_BLOCK, MD_LEAVE_NONE);
     }
     md_run(&ctx);
+    if (ctx.label.start >= 0) {
+        md_settle_label(&ctx, MD_SETTLE_BLOCK);
+    }
     while (ctx.frame_count > 0) {
         md_frame *frame = &ctx.frames[--ctx.frame_count];
         if (frame->leave == MD_LEAVE_CONVERT) {

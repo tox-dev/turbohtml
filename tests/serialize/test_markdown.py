@@ -4,6 +4,7 @@ import re
 import sys
 from dataclasses import replace
 from functools import partial
+from html import escape
 from itertools import product
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
@@ -12207,3 +12208,323 @@ def test_code_language_fallback_with_backtick_names_no_language() -> None:
 def test_code_language_backtick_keeps_fence(source: str) -> None:
     rendered: Final[Document] = parse(MarkdownIt("commonmark").render(parse(source).to_markdown()))
     assert [(node.tag, node.text) for node in rendered.select("b, code")] == [("code", "<b>one</b>\n")]
+
+
+_LINK_CODE_HOSTS: Final[tuple[str, ...]] = (
+    "<p>{}</p>",
+    "<ul><li>{}</li></ul>",
+    "<ol start='7'><li>{}</li></ol>",
+    "<blockquote><p>{}</p></blockquote>",
+    "<ul><li><p>a</p><p>{}</p></li></ul>",
+    "<h2>h</h2><p>{}</p>",
+    "<h1>{}</h1>",
+    "<p>{}</p><ul><li>y</li></ul>",
+)
+_LINK_CODE_LINKS: Final[tuple[str, ...]] = (
+    "<a href='/u'>{}</a>",
+    "<a href='/u' title='t'>{}</a>",
+    "<b><a href='/u'>{}</a></b>",
+    "<a href='/u'>{}</a><br>'",
+    "<a href='/u'>{}</a>'",
+)
+_LINK_CODE_TEXTS: Final[tuple[str, ...]] = (
+    "]: //pwn.example",
+    "]:\n//pwn.example",
+    " ]: //pwn.example ",
+    "]: //pwn.example 't",
+    "]: <//pwn.example>",
+    "x]: //pwn.example",
+    "`]: //pwn.example",
+    "]:",
+)
+_LINK_CODE_OPTIONS: Final[tuple[Markdown, ...]] = (
+    Markdown(),
+    Markdown(wrapping=Markdown.Wrapping(width=12)),
+    Markdown(headings=Markdown.Headings(style="setext")),
+    Markdown(document=Markdown.Document(block_spacing="single")),
+)
+
+
+@pytest.mark.parametrize(
+    ("host", "link", "text", "options"),
+    [
+        pytest.param(host, link, text, options, id=f"{host}-{link}-{text!r}-{index}")
+        for host, link, text, (index, options) in product(
+            _LINK_CODE_HOSTS, _LINK_CODE_LINKS, _LINK_CODE_TEXTS, enumerate(_LINK_CODE_OPTIONS)
+        )
+    ],
+)
+def test_link_code_ends_no_label(host: str, link: str, text: str, options: Markdown) -> None:
+    # a reader reads a label to its first `]`, code span or not, so a `]:` in the link's code would make a definition
+    markdown = parse(host.format(link.format(f"<code>{escape(text)}</code>"))).to_markdown(options)
+    rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
+    assert [(anchor.attr("href"), anchor.text) for anchor in rendered.select("a")] == [("/u", text.replace("\n", " "))]
+
+
+_RAW_PWN: Final[str] = "<code>\\]\\: \\/p</code>"
+_OPEN_TITLE_CODE: Final[str] = "<code>]: /p 't</code><br>"
+
+
+@pytest.mark.parametrize(
+    ("html", "options", "expected"),
+    [
+        pytest.param("<p><a href='/u'><code>]: /p</code></a></p>", Markdown(), f"[{_RAW_PWN}](/u)", id="paragraph"),
+        pytest.param(
+            "<ul><li><a href='/u'><code>]: /p</code></a></li></ul><ul><li>y</li></ul>",
+            Markdown(),
+            f"- [{_RAW_PWN}](/u)\n* y",
+            id="list-before-list",
+        ),
+        pytest.param(
+            "<h1><a href='/u'><code>]: /p</code></a></h1>",
+            Markdown(headings=Markdown.Headings(style="setext")),
+            f"[{_RAW_PWN}](/u)\n=============",
+            id="setext-heading",
+        ),
+        pytest.param("<p><a href='/u'><code>]:</code></a></p>", Markdown(), "[<code>\\]\\:</code>](/u)", id="bare"),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code></a>'</p>",
+            Markdown(),
+            "[<code>\\]\\: \\/p \\'t</code>](/u)'",
+            id="title-closed-after",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code></a><br>u'</p>",
+            Markdown(),
+            "[<code>\\]\\: \\/p \\'t</code>](/u)  \nu'",
+            id="title-closed-next-line",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p</code><br><code>]: /q</code></a></p>",
+            Markdown(),
+            f"[{_RAW_PWN}  \n<code>\\]\\: \\/q</code>](/u)",
+            id="label-past-raw-code",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code><v>a</v></a></p>",
+            Markdown(converters={"v": _returns("'")}),
+            "[<code>\\]\\: \\/p \\'t</code>'](/u)",
+            id="result-after",
+        ),
+        pytest.param(
+            "<p><v>a</v></p><p><a href='/u'><code>]: /p</code> z</a></p>",
+            Markdown(converters={"v": _returns("r")}),
+            "r\n\n[`]: /p` z](/u)",
+            id="result-before",
+        ),
+        pytest.param(
+            "<p><v>a</v></p><p><a href='/u'><code>]: /p</code></a></p>",
+            Markdown(converters={"v": _returns("r")}),
+            f"r\n\n[{_RAW_PWN}](/u)",
+            id="result-before-definition",
+        ),
+        pytest.param("<p>x <a href='/u'><code>]: /p</code></a></p>", Markdown(), "x [`]: /p`](/u)", id="mid-line"),
+        pytest.param(
+            "<p>x<br><a href='/u'><code>]: /p</code></a></p>", Markdown(), "x  \n[`]: /p`](/u)", id="after-break"
+        ),
+        pytest.param("<h1><a href='/u'><code>]: /p</code></a></h1>", Markdown(), "# [`]: /p`](/u)", id="atx-heading"),
+        pytest.param(
+            "<p>a</p><p><a href='/u'><code>]: /p</code></a></p>",
+            Markdown(document=Markdown.Document(block_spacing="single")),
+            "a\n[`]: /p`](/u)",
+            id="paragraph-goes-on",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't'</code> z</a></p>", Markdown(), "[`]: /p 't'` z](/u)", id="title-closed"
+        ),
+        pytest.param("<p><a href='/u'><code>]: /p 't</code></a></p>", Markdown(), "[`]: /p 't`](/u)", id="title-open"),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code></a><br>u</p>",
+            Markdown(),
+            "[`]: /p 't`](/u)  \nu",
+            id="title-open-past-line",
+        ),
+        pytest.param("<p><a href='/u'><code>]: /p</code> z</a></p>", Markdown(), "[`]: /p` z](/u)", id="text-after"),
+        pytest.param(
+            "<p><a href='/u'><img src='/i' alt='i'><code>]: /p</code></a></p>",
+            Markdown(),
+            "[![i](/i)`]: /p`](/u)",
+            id="bracket-before",
+        ),
+        pytest.param("<p><a href='/u'><code>\\]: /p</code></a></p>", Markdown(), "[`\\]: /p`](/u)", id="escaped"),
+        pytest.param("<p><a href='/u'><code>[b]: /p</code></a></p>", Markdown(), "[`[b]: /p`](/u)", id="opener"),
+        pytest.param(
+            "<p><a href='/u'><code>]: &lt;/p</code></a></p>", Markdown(), "[`]: </p`](/u)", id="angle-unclosed"
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: &lt;/p&gt;</code></a></p>", Markdown(), "[`]: </p>`](/u)", id="angle-joined"
+        ),
+    ],
+)
+def test_link_code_label_output(html: str, options: Markdown, expected: str) -> None:
+    assert parse(html).to_markdown(options) == expected
+
+
+_SINGLE: Final[Markdown] = Markdown(document=Markdown.Document(block_spacing="single"))
+_LINK_CODE: Final[str] = "<a href='/u'><code>{}</code></a>"
+_BACKSLASHES: Final[str] = "\\" * 1100
+
+
+def _single_after(result: str) -> Markdown:
+    return Markdown(converters={"v": _returns(result)}, document=Markdown.Document(block_spacing="single"))
+
+
+@pytest.mark.parametrize(
+    ("html", "code", "options"),
+    [
+        pytest.param(f"<p>{_LINK_CODE}</p>", " ]: /p", Markdown(), id="space-before"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p ", Markdown(), id="space-after"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p`", Markdown(), id="backtick-after"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]:\t/p", Markdown(), id="tab"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]:  ", Markdown(), id="spaces-only"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a\\>b>", Markdown(), id="angle-escape"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a>b", Markdown(), id="angle-then-text"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a> 't", Markdown(), id="angle-title-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a> 't'", Markdown(), id="angle-title-closed"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a", Markdown(), id="angle-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a <b", Markdown(), id="angle-in-angle"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p x", Markdown(), id="word-after"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p (t", Markdown(), id="paren-title-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p (t(", Markdown(), id="paren-in-paren-title"),
+        pytest.param(f"<p>{_LINK_CODE})</p>", "]: /p (t", Markdown(), id="paren-title-closed-after"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", ']: /p "t\\"', Markdown(), id="title-escape"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p 't\\", Markdown(), id="title-backslash"),
+        pytest.param(f"<p>{_LINK_CODE}' x</p>", "]: /p 't", Markdown(), id="title-then-word"),
+        pytest.param(f"<p>{_LINK_CODE}'  </p>", "]: /p 't", Markdown(), id="title-then-space"),
+        pytest.param(f"<p>{_LINK_CODE}<br>u<br>v'</p>", "]: /p 't", Markdown(), id="title-over-lines"),
+        pytest.param(
+            f"<p>{_LINK_CODE}<br>{'u ' * 600}'</p>",
+            "]: /p 't",
+            Markdown(wrapping=Markdown.Wrapping(width=40)),
+            id="title-past-reach",
+        ),
+        pytest.param(f"<p>{_LINK_CODE}<br>u</p>", "]: /p", Markdown(), id="line-ends"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a\\ b", Markdown(), id="destination-escape"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a(b", Markdown(), id="destination-paren-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a(b)", Markdown(), id="destination-parens"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a)", Markdown(), id="destination-paren-close"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: \x7f", Markdown(), id="destination-delete"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "a\\]: /p", Markdown(), id="escaped-in-code"),
+        pytest.param(f"<p>{_LINK_CODE}<code>x</code></p>", "]: /p", Markdown(), id="code-after"),
+        pytest.param(f"<p>{_LINK_CODE}<br><code>x</code></p>", "]: /p", Markdown(), id="code-next-line"),
+        pytest.param(f"<ul><li>{_LINK_CODE}</li></ul><pre>x</pre>", "]: /p", Markdown(), id="fence-after-item"),
+        pytest.param(
+            f"<ul><li>{_LINK_CODE}</li></ul><table><tr><td>c</td></tr></table>", "]: /p", Markdown(), id="table-after"
+        ),
+        pytest.param(
+            f"<p>{_LINK_CODE}</p>", "]: /p", Markdown(links=Markdown.Links(style="reference")), id="reference-style"
+        ),
+        pytest.param(
+            f"<p><v>{_LINK_CODE}</v></p>",
+            "]: /p",
+            Markdown(converters={"v": lambda _element, text: text}),
+            id="converted",
+        ),
+        pytest.param("<p><a href='/u'>a [b <code>{}</code></a></p>", "]: /p", Markdown(), id="bracket-text"),
+        pytest.param("<p><a href='/u'>a\\[ <code>{}</code></a></p>", "]: /p", Markdown(), id="escaped-bracket-text"),
+        pytest.param(f"<p><a href='/u'>{'x' * 1100}<code>{{}}</code></a></p>", "]: /p", Markdown(), id="past-reach"),
+        pytest.param(
+            f"<p><a href='/u'>a]{'x' * 1100}<code>{{}}</code></a></p>", "]: /p", Markdown(), id="bracket-past-reach"
+        ),
+        pytest.param(
+            f"<p><a href='/u'>{_BACKSLASHES}[<code>{{}}</code></a></p>",
+            "]: /p",
+            Markdown(),
+            id="backslashes-past-reach",
+        ),
+        pytest.param(f"<blockquote><p>a</p><p>{_LINK_CODE}</p></blockquote>", "]: /p", _SINGLE, id="quoted-goes-on"),
+        pytest.param(f"<p>a</p><blockquote><p>{_LINK_CODE}</p></blockquote>", "]: /p", _SINGLE, id="quote-opens"),
+        pytest.param(
+            f"<pre>code</pre><p>{_LINK_CODE}</p>",
+            "]: /p",
+            Markdown(document=Markdown.Document(block_spacing="single"), code=Markdown.Code(block_style="indented")),
+            id="after-indented-code",
+        ),
+        pytest.param(f"<ol><li>a</li></ol><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-ordered-item"),
+        pytest.param(f"<ol><li></li></ol><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-empty-item"),
+        pytest.param(f"<h2>h</h2><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-heading"),
+        pytest.param(f"<hr><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-rule"),
+        pytest.param(f"<pre>x</pre><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-fence"),
+        pytest.param(
+            f"<h1>h</h1><p>{_LINK_CODE}</p>",
+            "]: /p",
+            Markdown(document=Markdown.Document(block_spacing="single"), headings=Markdown.Headings(style="setext")),
+            id="after-setext",
+        ),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("***"), id="after-stars"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("___"), id="after-underscores"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("~~~"), id="after-tildes"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("``"), id="after-backticks"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("-x"), id="after-dash-text"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("1."), id="after-bare-marker"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("12x"), id="after-digits"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("12"), id="after-number"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("* a"), id="after-star-item"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("1) a"), id="after-paren-item"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("+"), id="after-plus-item"),
+        pytest.param(f"<p>{_LINK_CODE}<em>x<br>y</em></p>", "]: /p", Markdown(), id="emphasis-across-break"),
+        pytest.param(f"<p><em>{_LINK_CODE}</em></p>", "]: /p", Markdown(), id="in-emphasis"),
+        pytest.param(f"<p>{_LINK_CODE}</p><blockquote><p>q</p></blockquote>", "]: /p", Markdown(), id="quote-after"),
+        pytest.param(
+            f"<p>{_LINK_CODE}'</p><blockquote><p>q</p></blockquote>", "]: /p 't", Markdown(), id="title-before-quote"
+        ),
+        pytest.param(
+            f"<p>{_LINK_CODE}</p><blockquote><p>q&gt;</p></blockquote>", "]: <a", Markdown(), id="angle-before-quote"
+        ),
+        pytest.param(
+            f"<p><v>a</v>{_LINK_CODE}</p>", "]: /p", Markdown(converters={"v": _returns("x")}), id="after-result"
+        ),
+        pytest.param(
+            "<p><a href='/u'><v><code>{}</code></v> z</a></p>",
+            "]: /p",
+            Markdown(converters={"v": lambda _element, text: text}),
+            id="converted-in-link",
+        ),
+        pytest.param(
+            f"<blockquote><blockquote><p>a</p></blockquote><p>{_LINK_CODE}</p></blockquote>",
+            "]: /p",
+            _SINGLE,
+            id="after-deeper-quote",
+        ),
+        pytest.param(f"<table><tr><td>{_LINK_CODE}</td></tr></table>", "]: /p", Markdown(), id="cell"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]x", Markdown(), id="bracket-no-colon"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]:)", Markdown(), id="paren-destination"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a\\>", Markdown(), id="angle-escape-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a>\t't", Markdown(), id="angle-tab"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p\t't", Markdown(), id="destination-tab"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a\\b", Markdown(), id="destination-escaped-letter"),
+        pytest.param(f"<p>{_LINK_CODE} <code>'\tx</code></p>", "]: /p 't", Markdown(), id="title-then-tab"),
+        pytest.param("<p><a href='/u'><em>e <code>{}</code></em></a></p>", "]: /p", Markdown(), id="emphasis"),
+        pytest.param("<p><a href='/u'>\\[ <code>{}</code></a></p>", "]: /p", Markdown(), id="escaped-bracket-first"),
+    ],
+)
+def test_link_code_keeps_link(html: str, code: str, options: Markdown) -> None:
+    rendered = parse(
+        MarkdownIt("commonmark", {"html": True}).render(parse(html.format(escape(code))).to_markdown(options))
+    )
+    assert [(anchor.attr("href"), anchor.select("code")[0].text) for anchor in rendered.select("a")] == [("/u", code)]
+
+
+@pytest.mark.parametrize(
+    ("markup", "options"),
+    [
+        pytest.param(lambda n: f"<p><a href='/u'>{'<code>]: /p</code> ' * n}</a></p>", Markdown(), id="spaced"),
+        pytest.param(
+            lambda n: f"<p><a href='/u'>{'<code>]: /p</code> ' * n}</a></p>",
+            Markdown(wrapping=Markdown.Wrapping(width=20)),
+            id="wrapped",
+        ),
+        pytest.param(lambda n: f"<p><a href='/u'>{'<code>]: /p</code><br>' * n}</a></p>", Markdown(), id="broken"),
+        pytest.param(lambda n: f"<p><a href='/u'>{_OPEN_TITLE_CODE * n}</a></p>", Markdown(), id="titles-open"),
+        pytest.param(
+            lambda n: f"<p>{'x ' * n}</p><p><a href='/u'>{'<code>]: /p</code><br>' * n}</a></p>",
+            Markdown(document=Markdown.Document(block_spacing="single")),
+            id="after-long-line",
+        ),
+        pytest.param(lambda n: "<p><a href='/u'><code>]: /p</code></a></p>" * n, Markdown(), id="paragraphs"),
+    ],
+)
+def test_link_code_label_steps_grow_linearly(
+    markup: Callable[[int], str], options: Markdown, work_steps: WorkSteps
+) -> None:
+    work_steps.assert_linear(lambda n: partial(parse(markup(n)).to_markdown, options), (500, 2000))
