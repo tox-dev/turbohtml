@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import UserList
 from functools import partial
 from typing import TYPE_CHECKING, Final
 
@@ -11,7 +12,7 @@ from turbohtml import Markdown, PlainText, parse
 if TYPE_CHECKING:
     from collections.abc import Mapping
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     Rules = Mapping[str, Sequence[str]]
 
@@ -544,6 +545,24 @@ def test_links_and_options_compose_with_annotations() -> None:
     )
     assert text2 == "site (http://x)"
     assert [text2[s:e] for s, e, _ in labels2] == ["site (http://x)"]
+
+
+def test_rules_edited_while_their_labels_are_read() -> None:
+    rules: dict[str, Sequence[str]] = {"p": ["para"]}
+    rules["b"] = _RulesEditingLabels(rules, "bold")
+    assert spans_text("<p>a <b>b</b></p>", rules) == [("bold", "b"), ("para", "a b")]
+    assert len(rules) == 64
+
+
+class _RulesEditingLabels(UserList[str]):
+    def __init__(self, rules: dict[str, Sequence[str]], *labels: str) -> None:
+        super().__init__(labels)
+        self._rules = rules
+
+    def __iter__(self) -> Iterator[str]:
+        self._rules.clear()
+        self._rules.update({f"x{index}": ["x"] for index in range(64)})
+        return super().__iter__()
 
 
 def test_annotated_text_rejects_another_renderers_config() -> None:

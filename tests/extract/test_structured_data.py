@@ -242,6 +242,33 @@ class _SplitOverride(str):  # ruff:ignore[subclass-builtin]  # the native split 
         return [f"{self}{sep}{maxsplit}"]
 
 
+def test_json_reads_properties_a_nested_item_empties() -> None:
+    properties: _Properties = {}
+    properties.update({"first": [_editing_item(properties.clear), "after"], "second": ["v"]})
+    assert json.loads(MicrodataItem(type=None, id=None, properties=properties).json()) == {
+        "properties": {"first": [{"properties": {}}, "after"], "second": ["v"]}
+    }
+    assert properties == {}
+
+
+def _editing_item(edit: Callable[[], None]) -> MicrodataItem:
+    class EditingItem(MicrodataItem):
+        def __getattribute__(self, name: str) -> str | _Properties | None:
+            edit()
+            return super().__getattribute__(name)
+
+    return EditingItem(type=None, id=None, properties={})
+
+
+def test_json_reads_values_a_nested_item_empties() -> None:
+    values: list[str | MicrodataItem] = []
+    values.extend([_editing_item(values.clear), "after"])
+    assert json.loads(MicrodataItem(type=None, id=None, properties={"p": values}).json()) == {
+        "properties": {"p": [{"properties": {}}]}
+    }
+    assert values == []
+
+
 def test_microdata_function_resolves_url_against_base() -> None:
     items = microdata('<div itemscope><a itemprop="u" href="/l">x</a></div>', "http://x.com/dir/")
     assert items == [MicrodataItem(type=None, id=None, properties={"u": ["http://x.com/l"]})]
