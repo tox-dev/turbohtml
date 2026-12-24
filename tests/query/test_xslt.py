@@ -12072,7 +12072,6 @@ def test_html_output_escapes_raw_text_in_foreign_content(ancestors: str, element
     assert not [node for node in html5lib.parse(out, namespaceHTMLElements=False).iter() if "onerror" in node.attrib]
 
 
-
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
