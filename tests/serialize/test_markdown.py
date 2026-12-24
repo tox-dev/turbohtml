@@ -7074,8 +7074,15 @@ def test_converter_result_link_takes_no_document_text(
 _NESTED_OUTERS: Final[tuple[str, ...]] = ("[a](", "[a](y(", "[a](y()")
 _NESTED_INNERS: Final[tuple[str, ...]] = ("[b](`", "[b](", "[b](y(", "x`[b](")
 _NESTED_CLOSERS: Final[tuple[str, ...]] = (")`", "))`", ")", "`)", " )`)", "`)`)")
-# the URL of each link and image in rendered HTML: the value of every href or src attribute
-_SOURCE: Final[re.Pattern[str]] = re.compile(r'(?:href|src)="([^"]*)"')
+_SOURCE: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?:href|src)  # the attribute a link or an image keeps its URL in
+    ="            # its quoted value opens
+    ([^"]*)       # the URL
+    "             # and closes
+    """,
+    re.VERBOSE,
+)
 
 
 @pytest.mark.parametrize(
