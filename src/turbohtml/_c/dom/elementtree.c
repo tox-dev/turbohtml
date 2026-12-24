@@ -535,7 +535,7 @@ static PyObject *view_append(PyObject *self, PyObject *child) {
 }
 
 static PyObject *view_extend(PyObject *self, PyObject *children) {
-    PyObject *items = PySequence_List(children);
+    PyObject *items = th_list_of(children);
     if (items == NULL) {
         return NULL;
     }
@@ -1545,7 +1545,7 @@ static PyObject *view_filter(PyObject *args) {
         if (item == Py_None) {
             continue;
         }
-        PyObject *names = PyUnicode_Check(item) ? PyTuple_Pack(1, item) : PySequence_Tuple(item);
+        PyObject *names = PyUnicode_Check(item) ? PyTuple_Pack(1, item) : th_tuple_of(item);
         if (names == NULL) {
             Py_DECREF(result);
             return NULL;
@@ -2243,7 +2243,7 @@ TH_NODE_API(static, int, view_strip_locked, (NodeObject * owner, PyObject *filte
         if (!unwrap) {
             view_strip_edit(tree, &targets, with_tail);
             /* GCOVR_EXCL_BR_START: allocation failure */
-        } else if (th_node_unwrap_all(tree, owner->node, targets.items, targets.count, 1) < 0) {
+        } else if (th_node_unwrap_all(tree, owner->node, targets.items, targets.count) < 0) {
             /* GCOVR_EXCL_BR_STOP */
             PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
             status = -1;      /* GCOVR_EXCL_LINE: allocation failure */

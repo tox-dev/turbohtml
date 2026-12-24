@@ -191,9 +191,10 @@ receives the :class:`~turbohtml.Element` and the already-converted Markdown of i
 for that element. A registered tag's built-in rendering is replaced; every other tag is untouched, and the hook costs
 nothing when the mapping is omitted.
 
-A converter may change attributes. Adding, removing or moving elements invalidates the saved positions of nodes and
-table cells, so :meth:`~turbohtml.Node.to_markdown` raises :exc:`RuntimeError` if a converter changes the tree
-structure.
+A converter may change attributes. Adding, removing or moving nodes invalidates the saved positions of nodes and table
+cells, so :meth:`~turbohtml.Node.to_markdown` raises :exc:`RuntimeError` if a converter changes the tree structure or
+its text, including through :meth:`~turbohtml.Element.normalize` or an in-place cleaner such as
+:func:`~turbohtml.clean.strip_comments_node`.
 
 .. testcode::
 
@@ -312,6 +313,24 @@ line would tell which block it opened. Such a result takes in the text that foll
 its info string, a list, heading or quote marker makes it the item's content, ``--`` becomes a thematic break with a
 following ``-``, and ``[label]:`` turns the following URL into the target of the converter's own ``[label]`` links. End
 such a result with a newline, or return the whole construct.
+
+A code fence that a result leaves open would take in the blocks after it, and the next fence the writer writes would
+close it and leave the code inside that block as Markdown. From the first result that holds a backtick or tilde, or
+under ``Markdown.Code(block_style="indented")`` one that holds a line ending, the writer reads its output line by line
+as a reader does, through the quotes and list items the lines open. It closes a fence left open at the top level where
+the block holding the result ends, so a result of three backticks in a paragraph comes out as that line with a second
+one below it, and closes one left open in a quote or list item right before its own code block in that container. An
+indented code block that a quote or list item the result left open would take in is fenced instead.
+
+Where the writer cannot close what a result left open, it writes its code block as raw HTML on one line: ``<pre><code>``
+with every space and ASCII punctuation character as a character reference, which no open block or fence can change. That
+happens where readers may take the lines apart in different ways (for example after a lazy line, a paragraph that starts
+with a link reference definition, a line that opens a fence, heading, quote or list item and holds a ``|`` above a table
+delimiter row, which markdown-it reads as a table, or a tab in the indentation of a quote or list item) and a result
+could have opened a fence or HTML block there, with an HTML block still open, and in a converted element whose children
+hold a result that left a fence open, as the converter may move or repeat that text. A renderer that escapes raw HTML
+shows that block as its markup, and one that drops it shows nothing; a document without converters, or whose results
+close the blocks they open, never leads to it.
 
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).

@@ -979,6 +979,7 @@ static int sel_complex_parse(sel_parser *parser, sel_complex *complex, int neste
         compounds[count].simples = simples;
         compounds[count].count = simple_count;
         compounds[count].combinator = combinator;
+        compounds[count].number = 0;
         count++;
         parser->compounds++;
         int saw_ws = parser->pos < parser->len && is_space(parser->src[parser->pos]);
@@ -1005,6 +1006,11 @@ static int sel_complex_parse(sel_parser *parser, sel_complex *complex, int neste
         free_compounds(compounds, count);
         PyMem_Free(compounds);
         return -1;
+    }
+    for (int index = 0; index < count; index++) {
+        if ((index + 1 < count && compounds[index + 1].combinator == '~') || compounds[index].combinator == '~') {
+            compounds[index].number = parser->sibling_keys++;
+        }
     }
     complex->compounds = compounds;
     complex->count = count;
@@ -1780,7 +1786,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->source_len = PyUnicode_GET_LENGTH(selector_str);
     compiled->quirks = th_tree_quirks(tree);
     compiled->tree = tree;
-    sel_parser parser = {compiled->source, 0, compiled->source_len, tree, 0, 0, 0, "unexpected token", 0, 0, 0};
+    sel_parser parser = {compiled->source, 0, compiled->source_len, tree, 0, 0, 0, "unexpected token", 0, 0, 0, 0};
     if (sel_parse_alts(&parser, &compiled->alts, &compiled->count, 0, 0, 0) < 0) {
         sel_raise(selector_error, selector_str, &parser);
         PyMem_Free(compiled->source);
@@ -1818,6 +1824,8 @@ static int sel_matches_alts(th_node *node, const sel_complex *alts, int count, c
 static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, const sel_ctx *ctx);
 static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result);
+static sel_sibling_record sel_record_get(const sel_memo *memo, const sel_compound *key, const th_node *parent);
+static void sel_record_put(sel_memo *memo, const sel_compound *key, sel_sibling_record record);
 static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result);
 
 int sel_eq(const Py_UCS4 *left, Py_ssize_t alen, const Py_UCS4 *right, Py_ssize_t blen, int ci) {
@@ -3404,6 +3412,14 @@ static inline enum sel_status sel_match_from(th_node *node, const sel_complex *c
     return sel_match_left(node, complex, index, anchor, ctx);
 }
 
+/* Whether a sibling walk of walked steps stores its answer under the nearest sibling. A walk that ended on the record
+   of the last walk for its key came in document order, and the record serves the next one, so a short such walk
+   leaves no entry: in a long run of short gaps, entries for every gap and key would fill the table. A walk that ends
+   on the record after twice the threshold still stores, so a later walk across it stops early. */
+static inline int sel_sibling_memo_keeps(int walked, int on_record) {
+    return walked >= (on_record ? 2 * SEL_SIBLING_MEMO_MIN_RUN : SEL_SIBLING_MEMO_MIN_RUN);
+}
+
 /* The general sibling combinator to the left of compounds[index]: some earlier element
    sibling of node matches compounds[index - 1] and everything left of it. Whether such a
    sibling exists at or before a node depends only on that node, so past the first
@@ -3422,9 +3438,10 @@ static TH_NOINLINE enum sel_status sel_match_sibling_walk(th_node *node, const s
     int walked = skip_nearest;
     sel_sibling_memo *siblings = anchor == NULL ? ctx->sibling_memo : NULL;
     sel_memo *memo = siblings != NULL ? &siblings->table : NULL;
-    sel_sibling_record *last = siblings != NULL ? &siblings->last_walks[(unsigned)index % SEL_SIBLING_RECORDS] : NULL;
-    if (last != NULL && last->node == node && last->key == target) {
-        return (enum sel_status)last->status;
+    /* a copy: the walks below can store records and move the table */
+    const sel_sibling_record last = memo != NULL ? sel_record_get(memo, target, node->parent) : (sel_sibling_record){0};
+    if (last.node == node) {
+        return (enum sel_status)last.status;
     }
     enum sel_status status = SEL_FAILS_ALL_SIBLINGS;
     for (; prev != NULL; prev = sel_prev_element(prev), walked++) {
@@ -3441,16 +3458,16 @@ static TH_NOINLINE enum sel_status sel_match_sibling_walk(th_node *node, const s
                 break;
             }
         }
-        if (last != NULL && last->node == prev && last->key == target) {
-            status = (enum sel_status)last->status;
+        if (last.node == prev) {
+            status = (enum sel_status)last.status;
             break;
         }
     }
     if (memo != NULL) {
-        if (walked >= SEL_SIBLING_MEMO_MIN_RUN) {
+        if (sel_sibling_memo_keeps(walked, last.node != NULL && last.node == prev)) {
             sel_memo_put(memo, target, nearest, status == SEL_MATCHES);
         }
-        *last = (sel_sibling_record){target, node, status};
+        sel_record_put(memo, target, (sel_sibling_record){node, NULL, status});
     }
     return status;
 }
@@ -3721,6 +3738,53 @@ void sel_memo_free(sel_memo *memo) {
     memo->slots = NULL;
     memo->mask = 0;
     memo->count = 0;
+    PyMem_Free(memo->records);
+    memo->records = NULL;
+    memo->record_capacity = 0;
+}
+
+/* The record of the last walk for key among the children of parent, or one with a NULL node when none is kept. A
+   compound of another selector can hold the same number, so the slot must also hold key. */
+static sel_sibling_record sel_record_get(const sel_memo *memo, const sel_compound *key, const th_node *parent) {
+    if (key->number >= memo->record_capacity || memo->records[key->number].key != key) {
+        return (sel_sibling_record){0};
+    }
+    const sel_sibling_records *slot = &memo->records[key->number];
+    for (int index = 0; index < SEL_SIBLING_RECORDS && slot->walks[index].node != NULL; index++) {
+        if (slot->walks[index].node->parent == parent) {
+            return slot->walks[index];
+        }
+    }
+    return (sel_sibling_record){0};
+}
+
+/* Keep record as the last walk for key among the children of its node's parent, in place of that parent's record or
+   else of the least recent one. The slots follow the compounds of the selector the table serves, so they grow with
+   it, not with the tree; a table that cannot grow keeps the records it has. */
+static void sel_record_put(sel_memo *memo, const sel_compound *key, sel_sibling_record record) {
+    if (key->number >= memo->record_capacity) {
+        const size_t capacity = ((size_t)key->number + 1) * 2;
+        sel_sibling_records *records = PyMem_Realloc(memo->records, capacity * sizeof(sel_sibling_records));
+        if (records == NULL) { /* GCOVR_EXCL_BR_LINE: a realloc failure cannot be forced from a test */
+            return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        memset(records + memo->record_capacity, 0, (capacity - memo->record_capacity) * sizeof(sel_sibling_records));
+        memo->records = records;
+        memo->record_capacity = capacity;
+    }
+    sel_sibling_records *slot = &memo->records[key->number];
+    if (slot->key != key) {
+        *slot = (sel_sibling_records){key, {{0}}};
+    }
+    int index = 0;
+    while (index < SEL_SIBLING_RECORDS - 1 && slot->walks[index].node != NULL &&
+           slot->walks[index].node->parent != record.node->parent) {
+        index++;
+    }
+    if (index > 0) {
+        memmove(&slot->walks[1], &slot->walks[0], (size_t)index * sizeof(sel_sibling_record));
+    }
+    slot->walks[0] = record;
 }
 
 /* Whether the complex selector writes :scope anywhere (directly or inside a nested
@@ -3977,6 +4041,17 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
     int found = 0;
     int walked = 0;
     th_node *sibling = sel_next_element_sibling(anchor);
+    th_node *const first = sibling;
+    /* Anchors in document order start each walk one sibling past the last, which started from this anchor: its answer
+       holds unless the anchor was its match. rel->compounds keys no compound walk, whose keys sit left of a
+       subject. */
+    const sel_sibling_record last =
+        memo != NULL && first != NULL ? sel_record_get(memo, rel->compounds, anchor->parent) : (sel_sibling_record){0};
+    if (last.node == anchor && (last.status == 0 || last.stop != anchor)) {
+        /* sel_has_match charged this argument for the anchor, which pays for the record */
+        sel_record_put(memo, rel->compounds, (sel_sibling_record){first, last.stop, last.status});
+        return last.status;
+    }
     for (; sibling != NULL; sibling = sel_next_element_sibling(sibling), walked++) {
         if (!sel_query_work(ctx)) {
             return 0;
@@ -4001,9 +4076,20 @@ static int sel_has_later_sibling(th_node *anchor, const sel_complex *rel, const 
         }
     }
     if (memo_from != NULL) {
+        /* Past the records, the entries serve anchors out of document order. A plain compound costs one test a
+           sibling, so every min_run-th sibling bounds such a walk to min_run steps for 1 / min_run of the entries
+           that a long run of many arguments would otherwise fill the table with. */
+        int skip = 0;
         for (th_node *passed = memo_from; passed != sibling; passed = sel_next_element_sibling(passed)) {
-            sel_memo_put(memo, rel->compounds, passed, found);
+            if (skip == 0) {
+                sel_memo_put(memo, rel->compounds, passed, found);
+                skip = min_run;
+            }
+            skip -= skip > 0;
         }
+    }
+    if (memo != NULL && first != NULL) {
+        sel_record_put(memo, rel->compounds, (sel_sibling_record){first, found ? sibling : NULL, found});
     }
     return found;
 }
@@ -4760,9 +4846,11 @@ static enum sel_status sel_deep_siblings(th_node *node, const sel_complex *compl
     const uint16_t target_atom = sel_compound_known_type_atom(target, ctx->tree);
     th_node *nearest = sel_prev_element(node);
     sel_sibling_memo *siblings = anchor == NULL ? ctx->sibling_memo : NULL;
-    sel_sibling_record *last = siblings != NULL ? &siblings->last_walks[(unsigned)index % SEL_SIBLING_RECORDS] : NULL;
-    if (last != NULL && last->node == node && last->key == target) {
-        return (enum sel_status)last->status;
+    /* a copy: the walks below can store records and move the table */
+    const sel_sibling_record last =
+        siblings != NULL ? sel_record_get(&siblings->table, target, node->parent) : (sel_sibling_record){0};
+    if (last.node == node) {
+        return (enum sel_status)last.status;
     }
     enum sel_status status = SEL_FAILS_ALL_SIBLINGS;
     int walked = 0;
@@ -4802,16 +4890,16 @@ static enum sel_status sel_deep_siblings(th_node *node, const sel_complex *compl
                 break;
             }
         }
-        if (last != NULL && last->node == prev && last->key == target) {
-            status = (enum sel_status)last->status;
+        if (last.node == prev) {
+            status = (enum sel_status)last.status;
             break;
         }
     }
     if (siblings != NULL) {
-        if (walked >= SEL_SIBLING_MEMO_MIN_RUN) {
+        if (sel_sibling_memo_keeps(walked, last.node != NULL && last.node == prev)) {
             sel_memo_put(&siblings->table, target, nearest, status == SEL_MATCHES);
         }
-        *last = (sel_sibling_record){target, node, status};
+        sel_record_put(&siblings->table, target, (sel_sibling_record){node, NULL, status});
     } else if (subject != 0) {
         /* the walk's own questions can rebind the scoped table, or drop the records past its limit */
         sel_deep_memo *table = sel_deep_sibling_table(complex, index, anchor, ctx, memo);
@@ -6100,7 +6188,7 @@ TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *
                                 .pseudo = compiled->climbs == SEL_CLIMBS_LISTS ? PSEUDO_DEEP_LISTS : PSEUDO_DEEP,
                                 .sub = compiled->alts,
                                 .sub_count = compiled->count};
-    deep->compound = (sel_compound){&deep->simple, 1, ' '};
+    deep->compound = (sel_compound){.simples = &deep->simple, .count = 1, .combinator = ' '};
     deep->complex = (sel_complex){&deep->compound, 1, 0, 0, 0};
     deep->compiled = *compiled;
     deep->compiled.alts = &deep->complex;

@@ -24,7 +24,7 @@ from turbohtml.detect import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from types import ModuleType
 
 _RUSSIAN_1251: Final[bytes] = "Программирование помогает понять структуру вычислительных систем сегодня здесь.".encode(
@@ -461,6 +461,18 @@ def test_distance_saturates_on_an_adversarial_text() -> None:
 def test_non_string_input_is_rejected() -> None:
     with pytest.raises(TypeError):
         detect_language(b"bytes")  # ty: ignore[invalid-argument-type]  # the detector requires text, not bytes
+
+
+def test_detect_language_lowers_a_str_subclass_with_str_lower() -> None:
+    text = "Die Ordnung muss für immer bleiben und gut funktionieren heute."
+    assert detect_language(_LowerOverride(text)) == detect_language(text)
+
+
+class _LowerOverride(str):  # ruff:ignore[subclass-builtin]  # the native scan must not dispatch to the subclass
+    __slots__ = ()
+
+    def lower(self) -> str:
+        return self.upper()
 
 
 @pytest.mark.parametrize("threshold", [pytest.param(1.5, id="above-one"), pytest.param(-0.1, id="below-zero")])
@@ -1034,6 +1046,112 @@ class _UncomparableLanguage(str):  # ruff:ignore[subclass-builtin]  # native com
     __hash__ = str.__hash__
 
 
+def _streamed(data: bytes, options: Detection) -> EncodingMatch:
+    detector = EncodingDetector(options)
+    detector.feed(data)
+    return detector.close()
+
+
+def _unchecked(options: Detection, **fields: object) -> Detection:
+    # an instance rebuilt by pickle with fields its __post_init__ would reject
+    for name, value in fields.items():
+        object.__setattr__(options, name, value)  # ruff:ignore[unnecessary-dunder-call]  # skips __post_init__
+    return options
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(detect, id="detect"),
+        pytest.param(detect_all, id="detect_all"),
+        pytest.param(_streamed, id="EncodingDetector"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        pytest.param(
+            _unchecked(Detection(), allowed="koi8-r"), "allowed must be a collection of str, not str", id="str"
+        ),
+        pytest.param(
+            _unchecked(Detection(), excluded=b"koi8-r"), "excluded must be a collection of str, not bytes", id="bytes"
+        ),
+        pytest.param(
+            _unchecked(Detection(), excluded=bytearray(b"koi8-r")),
+            "excluded must be a collection of str, not bytearray",
+            id="bytearray",
+        ),
+        pytest.param(
+            Detection(allowed=cast("frozenset[str]", frozenset({5}))),
+            "allowed must hold only str, not int",
+            id="int-member",
+        ),
+        pytest.param(
+            Detection(excluded=cast("frozenset[str]", [b"koi8-r"])),
+            "excluded must hold only str, not bytes",
+            id="excluded-bytes-member",
+        ),
+        pytest.param(
+            _unchecked(Detection(excluded=frozenset({"koi8-r"})), allowed=5),
+            "'int' object is not iterable",
+            id="allowed-with-excluded",
+        ),
+        pytest.param(Detection(language=cast("str", 5)), "language must be a str or None, not int", id="language-int"),
+        pytest.param(_unchecked(Detection(), tld=5), "tld must be a str or None, not int", id="tld-int"),
+    ],
+)
+def test_detection_option_of_another_type_raises(
+    call: Callable[[bytes, Detection], object], options: Detection, message: str
+) -> None:
+    with pytest.raises(TypeError, match=message):
+        call(_OPTIONS_RUSSIAN, options)
+
+
+@pytest.mark.parametrize("value", [pytest.param("koi8-r", id="str"), pytest.param(b"koi8-r", id="bytes")])
+@pytest.mark.parametrize("field", ["allowed", "excluded"])
+def test_detection_rejects_a_str_where_encodings_are_due(field: str, value: str | bytes) -> None:
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        Detection(**{field: value})  # ty: ignore[invalid-argument-type]  # the check is the point
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(detect, id="detect"),
+        pytest.param(_streamed, id="EncodingDetector"),
+    ],
+)
+def test_detection_tld_with_a_lone_surrogate_raises(call: Callable[[bytes, Detection], object]) -> None:
+    with pytest.raises(UnicodeEncodeError, match="surrogates not allowed"):
+        call(_OPTIONS_RUSSIAN, _unchecked(Detection(), tld="\udc80"))
+
+
+def test_detection_constraint_whose_iteration_raises_propagates() -> None:
+    with pytest.raises(LookupError, match="cannot iterate"):
+        detect(_OPTIONS_RUSSIAN, Detection(allowed=cast("frozenset[str]", _FailingCodes())))
+
+
+class _FailingCodes:
+    def __iter__(self) -> Iterator[str]:
+        yield "koi8-r"
+        msg = "cannot iterate"
+        raise LookupError(msg)
+
+
+def test_detection_constraint_folds_a_str_subclass_with_str_casefold() -> None:
+    codes = frozenset({_CasefoldOverride("WINDOWS-1251")})
+    assert detect_all(_OPTIONS_RUSSIAN, Detection(allowed=codes)) == detect_all(
+        _OPTIONS_RUSSIAN, Detection(allowed=frozenset({"windows-1251"}))
+    )
+
+
+class _CasefoldOverride(str):  # ruff:ignore[subclass-builtin]  # the native fold must not dispatch to the subclass
+    __slots__ = ()
+
+    def casefold(self) -> str:
+        return f"{self}-overridden"
+
+
 # Czech in ISO-8859-2. The hint decides on text like this, where the Central European encodings score alike and the
 # Cyrillic and Western TLDs disagree about whether ISO-8859-2 or windows-1252 should read it.
 _CZECH: Final[bytes] = "Příliš žluťoučký kůň úpěl ďábelské ódy".encode("iso-8859-2")
@@ -1235,7 +1353,7 @@ _MISDECODED_XFAIL: Final[pytest.MarkDecorator] = pytest.mark.xfail(
     strict=True, reason="Detector misdecodes the CP1252 fixture instead of preserving its accented text"
 )
 # UnicodeDammit guesses with the first detector it finds, cchardet before chardet and charset_normalizer, so it
-# misdecodes the legacy fixture exactly when it hands it to one of those two
+# misdecodes the legacy fixture exactly when it hands it to charset_normalizer
 _BS4_DETECTOR: Final[str | None] = (
     getattr(importlib.import_module("bs4.dammit").chardet_module, "__name__", None) if find_spec("bs4") else None
 )
@@ -1278,7 +1396,6 @@ def test_encoding_result_turbohtml_stream_preserves_decoded_text(case: int, expe
             case,
             expected,
             id=f"{module}-detect-{label}",
-            marks=_MISDECODED_XFAIL if module == "chardet" and case == 0 else (),
         )
         for module in ("chardet", "cchardet")
         for case, expected, label in _ENCODING_RESULTS
@@ -1299,7 +1416,6 @@ def test_encoding_result_chardet_detect_preserves_decoded_text(module: str, case
             case,
             expected,
             id=f"{module}-stream-{label}",
-            marks=_MISDECODED_XFAIL if module == "chardet" and case == 0 else (),
         )
         for module in ("chardet", "cchardet")
         for case, expected, label in _ENCODING_RESULTS
@@ -1338,7 +1454,7 @@ def test_encoding_result_charset_normalizer_preserves_decoded_text(case: int, ex
             case,
             expected,
             id=f"bs4-{label}",
-            marks=_MISDECODED_XFAIL if case == 0 and _BS4_DETECTOR in {"chardet", "charset_normalizer"} else (),
+            marks=_MISDECODED_XFAIL if case == 0 and _BS4_DETECTOR == "charset_normalizer" else (),
         )
         for case, expected, label in _ENCODING_RESULTS
     ],

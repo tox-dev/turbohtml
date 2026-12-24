@@ -87,6 +87,12 @@ change. Registration mirrors the DOM options: ``child_list``, ``attributes``, ``
 ``attribute_old_value``, ``character_data_old_value``, and an ``attribute_filter`` that limits which attribute names
 record.
 
+Bulk edits record the same way as the single edits they stand for: ``normalize()``, ``prune()``, ``remove()``,
+``strip_tags()``, :class:`~turbohtml.Range` edits, the in-place cleaners and ``linkify_node()`` queue a record for each
+node they add, remove or merge. A node removed from a watched subtree stays watched until the observer next drains its
+queue, as with the DOM's transient registrations, so the records of a nested removal still reach it. Renaming an
+element through ``tag`` records nothing: the DOM has no rename, so no record type describes one.
+
 Where turbohtml departs from the DOM is *when* the callback runs. The DOM observer is asynchronous: an edit only queues
 a record and schedules a microtask, so the callback fires later, after the current script settles and never in the
 middle of a half-finished edit. That timing needs an event loop to drain the microtask queue, and turbohtml is a library

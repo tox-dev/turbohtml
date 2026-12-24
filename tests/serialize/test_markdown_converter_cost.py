@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+from functools import partial
 from itertools import product
 from typing import TYPE_CHECKING, Final
 
@@ -89,3 +90,25 @@ def test_nested_converter_results_steps_grow_linearly(work_steps: WorkSteps, dep
     markdown = Markdown(converters={"s": lambda _element, text: wrap.format(text), "u": lambda _element, _text: "[a]("})
     small, large = (_count(work_steps, parse(host.format(unit * count)), markdown) for count in (100, 200))
     assert large <= 2.3 * small
+
+
+@pytest.mark.parametrize(
+    "result",
+    [pytest.param(" ", id="space"), pytest.param("\t", id="tab"), pytest.param(" \t ", id="mixed")],
+)
+@pytest.mark.parametrize(
+    "host",
+    [
+        pytest.param("<p>{}</p>", id="paragraph"),
+        pytest.param("<ul><li>{}</li></ul>", id="item"),
+        pytest.param("<ol><li>{}</li></ol>", id="ordered-item"),
+        pytest.param("<blockquote><p>{}</p></blockquote>", id="quote"),
+        pytest.param("<blockquote><ul><li>{}</li></ul></blockquote>", id="nested"),
+    ],
+)
+def test_whitespace_converter_results_steps_grow_linearly(work_steps: WorkSteps, host: str, result: str) -> None:
+    # whitespace alone settles no line head, so each result reads the line on from the same head
+    markdown = Markdown(converters={"u": lambda _element, _text: result})
+    work_steps.assert_linear(
+        lambda count: partial(parse(host.format("<u></u>" * count)).to_markdown, markdown), (500, 2000)
+    )
