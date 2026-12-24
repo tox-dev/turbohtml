@@ -5656,6 +5656,22 @@ static int require_prefixes(PyObject *prefixes) {
     return status;
 }
 
+/* Each Policy.attributes value reaches a PySet_Contains in the walk, so a value that is not a set is rejected here, as
+   require_anyset rejects the set-typed fields. */
+static int require_attribute_sets(PyObject *attributes) {
+    Py_ssize_t position = 0;
+    PyObject *tag;
+    PyObject *names;
+    while (PyDict_Next(attributes, &position, &tag, &names)) {
+        if (!PyAnySet_Check(names)) {
+            PyErr_Format(PyExc_TypeError, "Policy.attributes values must be a set or frozenset, got %.100s",
+                         Py_TYPE(names)->tp_name);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* A private tree keeps callbacks from changing the caller's source. */
 /* A fresh dict holding a mapping's items, the dict(mapping) copy the walk indexes. */
 static PyObject *policy_dict(PyObject *mapping) {
@@ -5871,6 +5887,10 @@ PyObject *turbohtml_sanitize_policy(PyObject *module, PyObject *args) {
     }
     module_state *state = PyModule_GetState(module);
     PyObject *parts[6] = {policy_dict(attributes), NULL, NULL, NULL, NULL, NULL};
+    if (parts[0] != NULL && require_attribute_sets(parts[0]) < 0) {
+        Py_DECREF(parts[0]);
+        parts[0] = NULL;
+    }
     if (parts[0] != NULL) {
         parts[1] = policy_link_rel(add_link_rel);
     }

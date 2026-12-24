@@ -92,6 +92,23 @@ def test_rewrite_rejects_non_str() -> None:
 
 
 @pytest.mark.parametrize(
+    ("elements", "message"),
+    [
+        pytest.param([5], r"elements must hold \(selector, handler\) pairs, not int", id="int"),
+        pytest.param(["p"], r"elements must hold \(selector, handler\) pairs, not str", id="str"),
+        pytest.param([("p",)], r"elements must hold \(selector, handler\) pairs, not tuple", id="short-pair"),
+        pytest.param([(5, print)], "an elements selector must be a str, not int", id="int-selector"),
+        pytest.param([(b"p", print)], "an elements selector must be a str, not bytes", id="bytes-selector"),
+    ],
+)
+def test_rewrite_rejects_an_element_rule_that_is_not_a_str_selector_pair(
+    elements: list[int | str | tuple[str] | tuple[int | bytes, Callable[..., None]]], message: str
+) -> None:
+    with pytest.raises(TypeError, match=message):
+        rewrite("<p>x</p>", elements=elements)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+
+
+@pytest.mark.parametrize(
     ("source", "selector", "expected"),
     [
         pytest.param("<p>x</p>", "p", '<p k="v">x</p>', id="type"),

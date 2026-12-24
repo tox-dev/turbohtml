@@ -148,8 +148,17 @@ static Py_UCS4 *node_name_string(xp_ctx *ctx, xp_result *args, int argc, Py_ssiz
         node = args[0].nodes.items[0].node;
         attr = args[0].nodes.items[0].attr;
     }
-    if (attr == -2) {
-        return ucs4_from_ascii(XP_XML_NS_PREFIX, sizeof(XP_XML_NS_PREFIX) - 1, len);
+    if (xp_is_namespace(attr)) {
+        /* a namespace node is named by its prefix, empty for the default namespace */
+        const char *prefix = "";
+        Py_ssize_t prefix_len = 0;
+        const char *uri;
+        Py_ssize_t uri_len;
+        int found = xp_namespace_parts(ctx->tree, (xp_item){node, attr}, &prefix, &prefix_len, &uri, &uri_len);
+        if (found < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return NULL; /* GCOVR_EXCL_LINE */
+        }
+        return ucs4_from_utf8(prefix, prefix_len, len);
     }
     if (xp_is_attribute(attr)) {
         Py_ssize_t blen;
@@ -1142,40 +1151,6 @@ static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_no
     return 0;
 }
 
-/* Characters of element input a regex call reads for one operation, past the gathering allowance: a literal search
-   over the 3.2G characters the operation limit then admits takes about a second. */
-#define XP_REGEX_CHARS_PER_OPERATION 32
-
-/* Whether a regex call pays the operation budget for its element input, which the regex searches anew on every call,
-   each time granted matching steps for its length. Elements nested inside one another repeat each other's text, so
-   once the distinct elements the calls have passed hold more than the gathering allowance, and for every element
-   passed again, the call pays for the characters it reads and the steps its search spends. Only one element's text is
-   held at a time, so the repeats cost time rather than memory. 1 or 0, or -1 with MemoryError. */
-static int regex_element_charged(xp_ctx *ctx, const xp_result *arg, Py_ssize_t len) {
-    if (arg->kind != XP_NODESET || arg->nodes.len == 0 || arg->nodes.items[0].attr != -1 ||
-        arg->nodes.items[0].node->type != TH_NODE_ELEMENT) {
-        return 0;
-    }
-    xp_regex_gather *state = xp_regex_gather_state(ctx);
-    if (state == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;       /* GCOVR_EXCL_LINE */
-    }
-    th_node *node = arg->nodes.items[0].node;
-    if (th_node_map_find(&state->seen, node) != 0) {
-        return 1;
-    }
-    if (th_node_map_insert(&state->seen, node, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyErr_NoMemory();                                /* GCOVR_EXCL_LINE */
-        return -1;                                       /* GCOVR_EXCL_LINE */
-    }
-    if (len <= XP_GATHER_ALLOWANCE - state->total) {
-        state->total += len;
-        return 0;
-    }
-    state->total = XP_GATHER_ALLOWANCE + 1;
-    return 1;
-}
-
 /* id(object): for each whitespace-separated token in the argument's string-value (a node-set argument contributes the
    string-value of each member), the first element in document order whose id attribute is that token. Out of line, so
    its lookup loop keeps its registers instead of sharing eval_function's. */
@@ -1329,10 +1304,11 @@ static long long regex_steps_spent(const xr_cache *cache) {
     return cache->allowance - cache->budget;
 }
 
-/* What a charged regex call costs the operation budget: the characters of its input and the steps its search spent
-   since spent was taken. */
-static size_t regex_input_cost(const xr_cache *cache, long long spent, Py_ssize_t input_len) {
-    return (size_t)(input_len / XP_REGEX_CHARS_PER_OPERATION) + (size_t)(regex_steps_spent(cache) - spent);
+/* A regex call searches its input anew every time, granted matching steps for its length, so it pays for the
+   characters it reads, as built text does (xp_charge_built), and for the steps its search spent since spent was taken.
+   -3 past the operation limit. */
+static int regex_charge(xp_ctx *ctx, const xr_cache *cache, long long spent, Py_ssize_t input_len) {
+    return xp_charge_built(ctx, input_len) < 0 ? -3 : xp_charge(ctx, (size_t)(regex_steps_spent(cache) - spent));
 }
 
 /* re:test(input, regex, flags?) and matches(input, pattern, flags?). */
@@ -1366,12 +1342,6 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     }
     /* GCOVR_EXCL_BR_STOP */
     xr_cache_validate_verdicts(cache, th_tree_attr_version(ctx->tree), th_tree_unlinks());
-    int charged = regex_element_charged(ctx, &args[0], input_len);
-    if (charged < 0) {             /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyMem_Free(owned_pattern); /* GCOVR_EXCL_LINE */
-        PyMem_Free(owned_input);   /* GCOVR_EXCL_LINE */
-        return -1;                 /* GCOVR_EXCL_LINE */
-    }
     xr_error error;
     /* An empty computed string can have a null buffer; the regex cache compares pattern buffers with memcmp. */
     const Py_UCS4 empty_pattern = 0;
@@ -1383,7 +1353,7 @@ static int regex_test(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     if (found < 0) {
         return regex_error(&error);
     }
-    if (charged && xp_charge(ctx, regex_input_cost(cache, spent, input_len)) < 0) {
+    if (regex_charge(ctx, cache, spent, input_len) < 0) {
         return -3;
     }
     result_bool(out, found);
@@ -1423,13 +1393,6 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
     }
     /* GCOVR_EXCL_BR_STOP */
     xr_cache_validate_verdicts(cache, th_tree_attr_version(ctx->tree), th_tree_unlinks());
-    int charged = regex_element_charged(ctx, &args[0], input_len);
-    if (charged < 0) {           /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyMem_Free(pattern);     /* GCOVR_EXCL_LINE */
-        PyMem_Free(owned_input); /* GCOVR_EXCL_LINE */
-        PyMem_Free(replacement); /* GCOVR_EXCL_LINE */
-        return -1;               /* GCOVR_EXCL_LINE */
-    }
     xr_error error;
     Py_UCS4 *result;
     Py_ssize_t result_len;
@@ -1444,7 +1407,7 @@ static int regex_replace(xp_ctx *ctx, xp_result *args, int argc, int exslt, xp_r
     if (rc < 0) {
         return regex_error(&error);
     }
-    if (charged && xp_charge(ctx, regex_input_cost(cache, spent, input_len)) < 0) {
+    if (regex_charge(ctx, cache, spent, input_len) < 0) {
         PyMem_Free(result);
         return -3;
     }
@@ -1913,7 +1876,7 @@ static inline int concat_text_view(th_tree *tree, th_node *node, const Py_UCS4 *
 
 static int concat_item_view(th_tree *tree, xp_item item, const Py_UCS4 **part, Py_ssize_t *len, Py_UCS4 **owned) {
     *owned = NULL;
-    if (item.attr == -2) {
+    if (xp_is_namespace(item.attr)) {
         *owned = item_string(tree, item, len);
     } else if (xp_is_attribute(item.attr)) {
         const th_node_attr *attr = xp_item_attribute(tree, item);
@@ -2008,7 +1971,7 @@ static inline int concat_item_chars(th_tree *tree, xp_item item, const void **ch
     *chars = NULL;
     *kind = PyUnicode_4BYTE_KIND;
     *len = 0;
-    if (item.attr == -2) {
+    if (xp_is_namespace(item.attr)) {
         return 0;
     }
     if (xp_is_attribute(item.attr)) {
@@ -2944,6 +2907,11 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         }
     } else {
         rc = raise_unknown_function(fn);
+    }
+    /* string() hands back a string-value, which its read already paid for */
+    if (rc == 0 && out->kind == XP_STRING && !func_is(fn, "string") &&
+        (rc = xp_charge_built(ctx, out->string_len)) < 0) {
+        xp_result_free(out);
     }
     xp_live_leave(ctx, &frame);
     xp_gather_restore(ctx, gather_mark);

@@ -229,7 +229,8 @@ static int xr_ranges_contain(const xr_range *ranges, int32_t count, Py_UCS4 ch) 
 /* re folds a case-insensitive class by testing the input's fold against the folds of its members; the members sharing a
    fold are the fold, its uppercase and FOLD_EXTRA. */
 static int xr_class_slow(const xr_class *cls, const xr_range *ranges, Py_UCS4 ch) {
-    const xr_range *own = ranges + cls->first;
+    /* a pattern without ranges allocates none, and C leaves NULL + 0 undefined */
+    const xr_range *own = cls->count > 0 ? ranges + cls->first : NULL;
     int inside;
     if (cls->fold) {
         Py_UCS4 folded = xr_fold(ch);
@@ -438,7 +439,7 @@ static int xr_range_order(const void *left, const void *right) {
    test. */
 static int32_t xr_class_finish(xr_parser *parser, int32_t index) {
     xr_class *cls = &parser->classes[index];
-    xr_range *own = parser->ranges + cls->first;
+    xr_range *own = cls->count > 0 ? parser->ranges + cls->first : NULL; /* as in xr_class_slow */
     if (cls->count > 1) { /* a class with no ranges may have none allocated, and qsort takes no NULL */
         qsort(own, (size_t)cls->count, sizeof(xr_range), xr_range_order);
     }

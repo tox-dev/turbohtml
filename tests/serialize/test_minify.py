@@ -1433,6 +1433,19 @@ def test_minify_js_rejects_non_jsminify() -> None:
         Minify(minify_js=123)  # ty: ignore[invalid-argument-type]  # wrong type on purpose, to test the guard
 
 
+@pytest.mark.parametrize("field", ["fold", "mangle"])
+def test_minify_js_toggle_whose_truth_test_raises_propagates(field: str) -> None:
+    options = JSMinify(**{field: _Undecided()})  # ty: ignore[invalid-argument-type]  # wrong type on purpose, to test the guard
+    with pytest.raises(LookupError, match="no truth value"):
+        Minify(minify_js=options)
+
+
+class _Undecided:
+    def __bool__(self) -> bool:
+        msg = "no truth value"
+        raise LookupError(msg)
+
+
 _DOC: Final[str] = (
     "<html><head><title>Hi</title></head><body><p class='lead'>one</p>  <p>two</p><!--note--></body></html>"
 )

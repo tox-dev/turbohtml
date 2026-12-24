@@ -3220,9 +3220,14 @@ static int parse_canonical_spec(PyObject *spec, th_c14n_opts *opts, const char *
     opts->inclusive_count = 0;
     *inclusive_utf8 = NULL;
     if (inclusive == NULL) {
-        /* _unpack omits an empty prefix tuple (it equals the default), so a present
-           inclusive is always non-empty and the malloc below is never zero-sized */
         return 0;
+    }
+    /* _unpack omits an empty prefix tuple (it equals the default), so a present tuple is never empty and the malloc
+       below is never zero-sized */
+    if (!PyTuple_Check(inclusive)) {
+        PyErr_Format(PyExc_TypeError, "inclusive_ns_prefixes must be a tuple of str, not %.100s",
+                     Py_TYPE(inclusive)->tp_name);
+        return -1;
     }
     Py_ssize_t count = PyTuple_GET_SIZE(inclusive);
     const char **names = PyMem_Malloc((size_t)count * sizeof(const char *));
@@ -3231,10 +3236,17 @@ static int parse_canonical_spec(PyObject *spec, th_c14n_opts *opts, const char *
         return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     for (Py_ssize_t index = 0; index < count; index++) {
-        names[index] = PyUnicode_AsUTF8(PyTuple_GET_ITEM(inclusive, index));
-        if (names[index] == NULL) { /* GCOVR_EXCL_BR_LINE: the config validates str members */
-            PyMem_Free(names);      /* GCOVR_EXCL_LINE: encode-failure path */
-            return -1;              /* GCOVR_EXCL_LINE: encode-failure path */
+        PyObject *prefix = PyTuple_GET_ITEM(inclusive, index);
+        if (!PyUnicode_Check(prefix)) {
+            PyErr_Format(PyExc_TypeError, "inclusive_ns_prefixes must hold only str, not %.100s",
+                         Py_TYPE(prefix)->tp_name);
+            PyMem_Free(names);
+            return -1;
+        }
+        names[index] = PyUnicode_AsUTF8(prefix);
+        if (names[index] == NULL) { /* a lone surrogate has no UTF-8 form */
+            PyMem_Free(names);
+            return -1;
         }
         opts->default_forced |= strcmp(names[index], "#default") == 0;
         opts->xlink_forced |= strcmp(names[index], "xlink") == 0;

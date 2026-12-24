@@ -81,8 +81,10 @@ also drop an ordinary attribute such as ``xmlnsx``:
     ['xmlns', 'p', 'x', 'y']
     2.0
 
-The namespace axis does not list these declarations: on a :func:`~turbohtml.parse_xml` tree it holds only the implicit
-``xml`` namespace.
+The namespace axis holds the namespaces in scope instead, as XPath 1.0 defines them: on a :func:`~turbohtml.parse_xml`
+tree, one node per prefix the element and its ancestors declare, the nearest declaration winning and ``xmlns=""``
+removing the default, plus the implicit ``xml`` namespace. ``name()`` of a namespace node is its prefix (empty for the
+default namespace) and its string value the URI. An HTML tree holds only ``xml``.
 
 To select foreign content by namespace, bind each prefix to a URI through ``namespaces`` (the same argument ``lxml``
 takes). A prefixed name test then matches an element whose namespace equals the bound URI and whose local name equals

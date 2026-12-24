@@ -981,6 +981,72 @@ def test_axis_on_contexts_in_separate_trees(axis: str, tag: str) -> None:
     assert set(node_list(result)) == {one(document, f"//{tag}"), one(detached, tag)}
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("$v | $w", ["2", "3", "1", "4"], id="union"),
+        pytest.param("$w | $v", ["1", "4", "2", "3"], id="union-swapped"),
+        pytest.param("f() | g()", ["2", "3", "1", "4"], id="extension-lists"),
+        pytest.param("$s/descendant-or-self::* | $w", ["1", "4", "s", "2", "3"], id="detached-subtree"),
+        pytest.param("set:distinct($v | $w)", ["2", "3", "4"], id="set-distinct"),
+        pytest.param("id('x1 x2 x4') | $v", ["2", "1", "4"], id="id"),
+        pytest.param("($v | $w)[last()]", ["4"], id="last"),
+        pytest.param("($v | $w)[position() = 2]", ["3"], id="position"),
+    ],
+)
+def test_union_across_a_detached_subtree_holds_each_node_once(expression: str, expected: list[str]) -> None:
+    result = node_list(across_a_detached_subtree(expression))
+    assert [cast("Element", node).attrs["i"] for node in result] == expected
+
+
+def across_a_detached_subtree(expression: str) -> XPathResult:
+    # each operand sorts the two trees in the order it meets them, and a merge must see both in one order
+    document = parse_xml(
+        "<r><a i='1' id='x1'>p</a><s i='s'><a i='2' id='x2'>q</a><a i='3'>p</a></s><a i='4' id='x4'>r</a></r>"
+    )
+    first, second, third, fourth = document.select("a")
+    detached = one(document, "/r/s")
+    detached.extract()
+    left, right = [second, first], [first, fourth, third, second]
+    extensions: Final[XPathExtensions] = {(None, "f"): lambda _context: left, (None, "g"): lambda _context: right}
+    namespaces: Final[dict[str, str]] = {"set": "http://exslt.org/sets"}
+    return document.xpath(expression, v=left, w=right, s=detached, extensions=extensions, namespaces=namespaces)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count($v | $w)", 4, id="union"),
+        pytest.param("count(set:distinct($w) | set:distinct($v))", 3, id="set-distinct"),
+    ],
+)
+def test_count_of_a_union_across_a_detached_subtree(expression: str, expected: float) -> None:
+    assert across_a_detached_subtree(expression) == expected
+
+
+def test_union_with_a_subtree_detached_mid_evaluation_holds_each_node_once() -> None:
+    document = parse_xml("<r><a i='1'/><s><a i='2'/><a i='3'/></s><a i='4'/></r>")
+    second, third, fourth = document.select("a")[1:]
+    detaching = iter([one(document, "/r/s")])
+    extensions: Final[XPathExtensions] = {(None, "t"): lambda _context: all(node.extract() for node in detaching)}
+    result = document.xpath("//a[t()] | $v", v=[third, second, fourth], extensions=extensions)
+    assert [cast("Element", node).attrs["i"] for node in node_list(result)] == ["1", "4", "2", "3"]
+
+
+def test_union_after_a_ranked_subtree_is_put_back_holds_each_node_once() -> None:
+    # appending a parentless subtree unlinks nothing, so the ranks numbered while it stood apart still stand
+    document = parse_xml(f"<r>{'<x/>' * 40}<d>{'<x/>' * 40}</d></r>")
+    detached = one(document, "/r/d")
+    detached.extract()
+    root = one(document, "/r")
+    putting_back = iter([detached])
+    extensions: Final[XPathExtensions] = {
+        (None, "t"): lambda _context: all(root.append(node) is None for node in putting_back)
+    }
+    result = document.xpath("($d//x | //x)[t()] | (//x | $d//x)", d=detached, extensions=extensions)
+    assert node_list(result) == document.xpath("//x")
+
+
 def test_xpath_attribute_snapshots_survive_further_steps() -> None:
     # a Python call snapshots the attributes it could see change, and the snapshots ride along to the later steps
     document = parse_xml("<r id='x'><child/></r>")
@@ -2121,6 +2187,108 @@ def test_xml_name_functions_after_an_attribute_write() -> None:
     assert element.xpath("local-name()") == "a"
     element.attrs["x:k"] = "1"
     assert element.xpath("concat(local-name(), '|', namespace-uri(@*), '|', local-name(@*))") == "a|urn:x|k"
+
+
+_IN_SCOPE_MARKUP: Final[str] = (
+    '<r xmlns="urn:d" xmlns:a="urn:a"><p xmlns:b="urn:b" xmlns:a="urn:a2"><q xmlns=""/></p></r>'
+)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param("/*", [("xml", _XML_NS), ("", "urn:d"), ("a", "urn:a")], id="root"),
+        pytest.param("/*/*", [("xml", _XML_NS), ("b", "urn:b"), ("a", "urn:a2"), ("", "urn:d")], id="shadowing"),
+        pytest.param("/*/*/*", [("xml", _XML_NS), ("b", "urn:b"), ("a", "urn:a2")], id="undeclared-default"),
+    ],
+)
+def test_xml_namespace_axis_lists_in_scope_namespaces(path: str, expected: list[tuple[str, str]]) -> None:
+    element = one(parse_xml(_IN_SCOPE_MARKUP), path)
+    assert element.xpath("count(namespace::*)") == len(expected)
+    names = "concat(name(namespace::*[{at}]), '|', local-name(namespace::*[{at}]), '|', namespace::*[{at}])"
+    assert [element.xpath(names.format(at=at)) for at in range(1, len(expected) + 1)] == [
+        f"{prefix}|{prefix}|{uri}" for prefix, uri in expected
+    ]
+    assert element.xpath("namespace::*") == [uri for _, uri in expected]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("string(/*/*/namespace::a)", "urn:a2", id="named-prefix"),
+        pytest.param("count(/*/*/namespace::missing)", 0.0, id="unknown-prefix"),
+        pytest.param("count(/*/*/namespace::node())", 4.0, id="node-test"),
+        pytest.param("count(/*/*/namespace::text())", 0.0, id="text-test"),
+        pytest.param("namespace-uri(/*/*/namespace::b)", "", id="no-namespace-uri"),
+        pytest.param("name((/*/*/@* | /*/*/namespace::*)[1])", "xml", id="namespace-nodes-before-attributes"),
+        pytest.param("name((/*/*/@* | /*/*/namespace::*)[last()])", "xmlns:a", id="attributes-last"),
+        pytest.param("count(/*/*/@*)", 2.0, id="attribute-axis-keeps-declarations"),
+        pytest.param("count(//namespace::*[name() = 'b']/..)", 2.0, id="parent-of-namespace-node"),
+        pytest.param("count(//namespace::*)", 10.0, id="every-element"),
+    ],
+)
+def test_xml_namespace_axis_node_tests(expression: str, expected: str | float) -> None:
+    assert parse_xml(_IN_SCOPE_MARKUP).xpath(expression) == expected
+
+
+def test_xml_namespace_axis_many_declarations() -> None:
+    declarations = " ".join(f'xmlns:p{at}="urn:{at}"' for at in range(12))
+    element = one(parse_xml(f'<r xmlns:xml="{_XML_NS}" {declarations}/>'), "/r")
+    assert element.xpath("namespace::*") == [_XML_NS, *(f"urn:{at}" for at in range(12))]
+
+
+def test_xml_namespace_axis_after_edits() -> None:
+    document = parse_xml('<r xmlns:a="urn:a"><p xmlns:a="urn:b"><q/></p><s/></r>')
+    element = one(document, "//q")
+    assert element.xpath("string(namespace::a)") == "urn:b"
+    one(document, "/r/s").append(element)
+    assert element.xpath("string(namespace::a)") == "urn:a"
+    one(document, "/r").attrs["xmlns:a"] = "urn:c"
+    assert element.xpath("string(namespace::a)") == "urn:c"
+    del one(document, "/r").attrs["xmlns:a"]
+    assert element.xpath("count(namespace::*)") == 1
+
+
+def test_xml_namespace_node_dropped_mid_evaluation() -> None:
+    root = one(parse_xml('<r xmlns:a="urn:a"/>'), "/r")
+
+    def drop(_context: SimpleNamespace) -> bool:
+        root.attrs.pop("xmlns:a", None)
+        return True
+
+    result = root.xpath("namespace::*[drop()]", extensions={(None, "drop"): drop})
+    assert result == [_XML_NS, ""]
+
+
+def test_html_namespace_axis_holds_only_xml() -> None:
+    assert parse('<p xmlns:a="urn:a">x</p>').xpath("//p/namespace::*") == [_XML_NS]
+
+
+def test_namespace_nodes_a_step_holds_are_bounded() -> None:
+    # every child has 201 namespace nodes, 4.2 million in all, past the 64 MiB the step's node-set may hold
+    with pytest.raises(ValueError, match="namespace node memory limit"):
+        _declaring_root(200, 21_000).xpath("count(//namespace::*)")
+
+
+def _declaring_root(prefixes: int, children: int) -> Document:
+    declarations = " ".join(f'xmlns:p{at}="urn:{at}"' for at in range(prefixes))
+    return parse_xml(f"<r {declarations}>{'<e/>' * children}</r>")
+
+
+def test_namespace_nodes_count_toward_operation_limit() -> None:
+    # each child lists its 5,001 namespace nodes in a node-set of its own, 55 million of them
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        _declaring_root(5_000, 11_000).xpath("count(//e[count(namespace::*) = 0])")
+
+
+def test_namespace_scope_climbs_count_toward_operation_limit() -> None:
+    # each of the 25,000 nested elements redeclares one prefix, so finding its two namespace nodes climbs and reads a
+    # declaration at every level above it: 312 million of each
+    depth = 25_000
+    opening = '<e xmlns:q="urn:q">'
+    document = parse_xml(f"<r>{opening * depth}{'</e>' * depth}</r>")
+    with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
+        document.xpath("count(//e[count(namespace::*) = 0])")
 
 
 _ATOM: Final[str] = "http://www.w3.org/2005/Atom"
@@ -4291,6 +4459,73 @@ def test_unsupported_type_after_a_valid_binding_frees_the_partial(variable_doc: 
         variable_doc.xpath("$good", good="x", bad=[1])  # ty: ignore[invalid-argument-type]  # the second binding is unsupported
 
 
+class _Text(str):  # ruff:ignore[subclass-builtin]  # the entries must accept a str subclass as a str
+    __slots__ = ()
+
+
+_PythonValue: TypeAlias = "float | str | bytes | dict[str, int] | Element | list[Element] | None"
+
+
+def _bind_variable(document: Document, value: _PythonValue) -> XPathResult:
+    return document.xpath("$v", v=cast("str", value))
+
+
+def _bind_compiled_variable(document: Document, value: _PythonValue) -> XPathResult:
+    return XPath("$v")(document, v=cast("str", value))
+
+
+def _return_from_extension(document: Document, value: _PythonValue) -> XPathResult:
+    return document.xpath("g()", extensions={(None, "g"): lambda _context: cast("str", value)})
+
+
+_XPATH_ENTRIES: Final[tuple[Callable[[Document, _PythonValue], XPathResult], ...]] = (
+    _bind_variable,
+    _bind_compiled_variable,
+    _return_from_extension,
+)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(5, 5.0, id="int"),
+        pytest.param(1.5, 1.5, id="float"),
+        pytest.param(True, True, id="bool"),
+        pytest.param(_Text("1"), "1", id="str-subclass"),
+        pytest.param("\ud800", "\ud800", id="lone-surrogate"),
+    ],
+)
+@pytest.mark.parametrize("entry", _XPATH_ENTRIES)
+def test_python_scalars_at_each_xpath_entry(
+    value: float | str, expected: float | str, entry: Callable[[Document, _PythonValue], XPathResult]
+) -> None:
+    assert entry(parse_xml("<r/>"), value) == expected
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [pytest.param(lambda root: [root], id="list"), pytest.param(lambda root: root, id="node")],
+)
+@pytest.mark.parametrize("entry", _XPATH_ENTRIES)
+def test_python_elements_at_each_xpath_entry(
+    wrap: Callable[[Element], Element | list[Element]], entry: Callable[[Document, _PythonValue], XPathResult]
+) -> None:
+    document = parse_xml("<r/>")
+    root = cast("Element", document.root)
+    assert entry(document, wrap(root)) == [root]
+
+
+@pytest.mark.parametrize(
+    "value", [pytest.param(None, id="none"), pytest.param(b"1", id="bytes"), pytest.param({"a": 1}, id="dict")]
+)
+@pytest.mark.parametrize("entry", _XPATH_ENTRIES)
+def test_python_values_of_another_type_at_each_xpath_entry_raise(
+    value: bytes | dict[str, int] | None, entry: Callable[[Document, _PythonValue], XPathResult]
+) -> None:
+    with pytest.raises(TypeError, match="must be str, int, float, bool, an element, or an iterable of elements"):
+        entry(parse_xml("<r/>"), value)
+
+
 def test_integer_too_large_for_a_double(variable_doc: turbohtml.Node) -> None:
     with pytest.raises(OverflowError):
         variable_doc.xpath("$n", n=10**400)
@@ -5022,8 +5257,8 @@ def test_xpath_callback_mixed_attribute_namespace() -> None:
         return []
 
     assert source.xpath("@id | namespace::* | empty()", extensions={(None, "empty"): empty}) == [
-        "value",
         "http://www.w3.org/XML/1998/namespace",
+        "value",
     ]
 
 
@@ -5969,25 +6204,37 @@ def test_kept_context_values_stay_within_their_allowance(peak_bytes: PeakBytes) 
 
 
 @pytest.mark.parametrize(
-    ("chars", "members", "limit"),
+    ("markup", "path", "limit"),
     [
-        # each of the 300 <b> keeps the 100,000 characters of string(..) until the allowance is full
-        pytest.param(100_000, 300, 80 << 20, id="allowance"),
+        # every <b> reads the same 100,000 characters of string(..), which the tables hold once
+        pytest.param("'<r>' + 'x' * 100_000 + '<b/>' * 300 + '</r>'", "..", 8 << 20, id="shared"),
+        # the 300 <b> hold 120 MB of distinct string(.) text, of which the tables keep what the allowance has room for
+        pytest.param(
+            "'<r>' + ''.join(f'<b>{n}' + 'x' * 100_000 + '</b>' for n in range(300)) + '</r>'",
+            ".",
+            200 << 20,
+            id="allowance",
+        ),
         # past XP_STRING_KEPT_CHARS a string-value is built again rather than kept
-        pytest.param(4_200_000, 6, 100 << 20, id="long-string"),
+        pytest.param("'<r>' + 'x' * 4_200_000 + '<b/>' * 6 + '</r>'", "..", 100 << 20, id="long-string"),
     ],
 )
 def test_kept_context_strings_stay_within_their_allowance(
-    chars: int, members: int, limit: int, peak_bytes: PeakBytes
+    markup: str, path: str, limit: int, peak_bytes: PeakBytes
 ) -> None:
     script: Final[str] = (
-        "import sys, tracemalloc\nfrom turbohtml import parse_xml\n"
-        "document = parse_xml(f\"<r>{'x' * int(sys.argv[1])}{'<b/>' * int(sys.argv[2])}</r>\")\n"
+        "import tracemalloc\nfrom turbohtml import parse_xml\n"
+        f"document = parse_xml({markup})\n"
         "tracemalloc.start()\n"
-        "assert document.xpath(\"count(//b[../b[substring(string(..), position()) = 'q']])\") == 0\n"
+        f"assert document.xpath(\"count(//b[../b[substring(string({path}), position()) = 'q']])\") == 0\n"
         "print(tracemalloc.get_traced_memory()[1])\n"
     )
-    assert peak_bytes(script, (str(chars), str(members))) < limit
+    assert peak_bytes(script, ()) < limit
+
+
+def test_kept_empty_context_strings_answer() -> None:
+    document = parse_xml("<r><b/><b/></r>")
+    assert document.xpath("count(//b[../b[substring(string(..), position()) = '']])") == 2
 
 
 @pytest.mark.parametrize("seed", range(8))

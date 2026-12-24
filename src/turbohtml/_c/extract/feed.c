@@ -419,6 +419,9 @@ static PyObject *ucs4_trimmed(const Py_UCS4 *value, Py_ssize_t len) {
     while (end > start && is_space(value[end - 1])) {
         end--;
     }
+    if (start == end) { /* an empty run may have no buffer, and C leaves NULL + 0 undefined */
+        return PyUnicode_New(0, 0);
+    }
     return ucs4_to_str(value + start, end - start);
 }
 

@@ -430,6 +430,46 @@ def test_inclusive_ns_prefixes_matches_within_a_longer_list() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("options", "error", "message"),
+    [
+        pytest.param(
+            Canonical(inclusive_ns_prefixes=cast("tuple[str, ...]", None)),
+            TypeError,
+            "inclusive_ns_prefixes must be a tuple of str, not NoneType",
+            id="none",
+        ),
+        pytest.param(
+            Canonical(exclusive=True, inclusive_ns_prefixes=cast("tuple[str, ...]", ["xlink"])),
+            TypeError,
+            "inclusive_ns_prefixes must be a tuple of str, not list",
+            id="list",
+        ),
+        pytest.param(
+            Canonical(exclusive=True, inclusive_ns_prefixes=cast("tuple[str, ...]", "xlink")),
+            TypeError,
+            "inclusive_ns_prefixes must be a tuple of str, not str",
+            id="str",
+        ),
+        pytest.param(
+            Canonical(exclusive=True, inclusive_ns_prefixes=cast("tuple[str, ...]", (5,))),
+            TypeError,
+            "inclusive_ns_prefixes must hold only str, not int",
+            id="int-member",
+        ),
+        pytest.param(
+            Canonical(exclusive=True, inclusive_ns_prefixes=("\ud800",)),
+            UnicodeEncodeError,
+            "surrogates not allowed",
+            id="lone-surrogate-member",
+        ),
+    ],
+)
+def test_inclusive_ns_prefixes_of_another_type_raises(options: Canonical, error: type[Exception], message: str) -> None:
+    with pytest.raises(error, match=message):
+        _one("<svg><g/></svg>", "g").canonicalize(options)
+
+
 def test_exclusive_nested_use_renders_prefix_once() -> None:
     out = _one("<svg xlink:href=a><g xlink:href=b><rect/></g></svg>", "svg").canonicalize(Canonical(exclusive=True))
     assert out.count(b"xmlns:xlink") == 1
