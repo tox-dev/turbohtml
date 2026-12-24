@@ -4611,7 +4611,7 @@ typedef struct {
 } md_tag_close;
 
 static int md_tok_space(Py_UCS4 ch) {
-    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r';
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f';
 }
 
 /* Whether data[at] starts the end tag of the element whose text the tokenizer is in. */
@@ -7975,7 +7975,7 @@ static TH_NOINLINE int md_result_closed(md_ctx *ctx, PyObject *result, unsigned 
     }
     /* the first line of a result that does not start its line continues the writer's paragraph */
     md_scan scan = {.para = !starts, .lazy = -1};
-    while (!starts && scan.at < len && text[scan.at] != '\n') {
+    while (!starts && text[scan.at] != '\n') {
         TH_WORK_STEP();
         scan.at++;
     }
@@ -8047,13 +8047,12 @@ static void md_scan_close(md_ctx *ctx) {
    reference: no line of it can close a code fence or end an HTML block, whatever a reader has open around it. */
 static void md_raw_code(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t end, const Py_UCS4 *lang, Py_ssize_t lang_len) {
     sbuf_puts(&ctx->out, "<pre><code");
-    if (lang != NULL && lang_len > 0) {
+    if (lang != NULL) {
         sbuf_puts(&ctx->out, " class=\"language-");
         sbuf_put_run(&ctx->out, lang, lang_len);
         sbuf_putc(&ctx->out, '"');
-    } else if (lang == NULL && ctx->opt->code_language[0] != '\0' &&
-               md_valid_language(PyUnicode_1BYTE_KIND, ctx->opt->code_language,
-                                 (Py_ssize_t)strlen(ctx->opt->code_language))) {
+    } else if (ctx->opt->code_language[0] != '\0' && md_valid_language(PyUnicode_1BYTE_KIND, ctx->opt->code_language,
+                                                                       (Py_ssize_t)strlen(ctx->opt->code_language))) {
         sbuf_puts(&ctx->out, " class=\"language-");
         md_puts8(&ctx->out, ctx->opt->code_language);
         sbuf_putc(&ctx->out, '"');

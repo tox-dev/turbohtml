@@ -4231,6 +4231,10 @@ _CODE_AFTER_TWO_RESULTS: Final[str] = "<p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pr
             "<p>x<s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>", {"s": " ", "b": "```"}, "x ```\n\n```\n<i>\n```", id="text"
         ),
         pytest.param(
+            _CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "```a```"}, "  ```a```\n\n```\n<i>\n```", id="code-span"
+        ),
+        pytest.param(_CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "é```"}, "  é```\n\n```\n<i>\n```", id="letter"),
+        pytest.param(
             _CODE_AFTER_TWO_RESULTS, {"s": "\n\u00a0", "b": "```"}, "\u00a0```\n\n```\n<i>\n```", id="no-break-space"
         ),
         pytest.param(
@@ -4399,6 +4403,142 @@ def test_converter_ordered_marker_split_across_results_keeps_the_code_after_it_c
 ) -> None:
     converters = {tag: _constant(result) for tag, result in results.items()}
     markdown = parse(html).to_markdown(Markdown(converters=converters, code=Markdown.Code(block_style="indented")))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+_CODE_AFTER_ONE_RESULT: Final[str] = "<p><u>a</u></p><pre>&lt;i&gt;</pre>"
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "options", "expected"),
+    [
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "<div\fid=x>"},
+            Markdown(),
+            "<div\fid=x>\n\n```\n<i>\n```",
+            id="form-feed-in-tag",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> ```\n\t> a"},
+            Markdown(),
+            "> ```\n\t> a\n\n```\n<i>\n```",
+            id="tab-before-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> ```\n    > a"},
+            Markdown(),
+            "> ```\n    > a\n\n```\n<i>\n```",
+            id="indented-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> ```\n> \ta"},
+            Markdown(),
+            "> ```\n> \ta\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tab-after-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> a\nb\n> c"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> a\nb\n> c\n\n    <i>",
+            id="lazy-then-quoted",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> a\n2. b"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> a\n2. b\n\n```\n<i>\n```",
+            id="lazy-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> > a\nb\n> c"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> > a\nb\n> c\n\n    <i>",
+            id="lazy-twice",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "a|b\n-|-\n2. x"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "a|b\n-|-\n2. x\n\n```\n<i>\n```",
+            id="item-after-table",
+        ),
+        pytest.param(
+            "<p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": f"\n{'- ' * 40}", "b": "```"},
+            Markdown(code=Markdown.Code(language="a b")),
+            f"{'- ' * 40}```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="raw-invalid-default-language",
+        ),
+        pytest.param(
+            "<p><s>a</s><b>a</b></p><pre>a b</pre>",
+            {"s": f"\n{'- ' * 40}", "b": "```"},
+            Markdown(),
+            f"{'- ' * 40}```\n\n<pre><code>a&#32;b</code></pre>",
+            id="raw-space",
+        ),
+        pytest.param(
+            "<p><u>a</u></p><ul><li><pre>&lt;i&gt;</pre></li></ul>",
+            {"u": "```"},
+            Markdown(),
+            "```\n```\n\n- \n  ```\n  <i>\n  ```",
+            id="item-opened-by-code",
+        ),
+        pytest.param(
+            "<p><u>a</u></p><ul><li><pre>&lt;i&gt;</pre></li></ul>",
+            {"u": "> a\n2. b"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> a\n2. b\n\n- \n  <pre><code>&#60;i&#62;</code></pre>",
+            id="item-opened-by-code-after-lazy",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><pre>&lt;i&gt;</pre></li></ul>",
+            {"u": "\n1.   x"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "- \n  1.   x\n\n  ```\n  <i>\n  ```",
+            id="wide-item-before-code",
+        ),
+        pytest.param(
+            "<ul><li><ul><li><u></u><pre>&lt;i&gt;</pre></li></ul></li></ul>",
+            {"u": "\n  ```\n\t```"},
+            Markdown(),
+            "- \n  - \n    \n      ```\n    \t```\n    ```\n    <i>\n    ```",
+            id="tab-in-nested-item",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><blockquote><pre>&lt;i&gt;</pre></blockquote></li></ul>",
+            {"u": "> a\nb"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "- > a\n  b\n  > <pre><code>&#60;i&#62;</code></pre>",
+            id="lazy-before-quote",
+        ),
+        pytest.param(
+            "<div><p><u>a</u></p><blockquote><pre>&lt;i&gt;</pre></blockquote></div>",
+            {"u": "```"},
+            Markdown(),
+            "```\n\n> ```\n> <i>\n> ```",
+            id="quote-in-converted-block",
+        ),
+        pytest.param(
+            "<p><u>a</u></p><blockquote><p>&lt;i&gt;</p></blockquote>",
+            {"u": "```"},
+            Markdown(),
+            "```\n```\n\n> \\<i>",
+            id="quote-after",
+        ),
+    ],
+)
+def test_converter_result_containers_keep_the_code_after_them_code(
+    html: str, results: dict[str, str], options: Markdown, expected: str
+) -> None:
+    converters = {"div": lambda _element, text: text} | {tag: _constant(result) for tag, result in results.items()}
+    markdown = parse(html).to_markdown(replace(options, converters=converters))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
 
