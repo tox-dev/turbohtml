@@ -123,7 +123,8 @@ def sanitize(html: str | Node, options: Policy | None = None) -> str:
         ``css_properties``, ``attribute_prefixes``, ``media_hosts``) holds a value that is not a set or frozenset,
         ``attribute_prefixes`` contains a non-string, or a mapping field holds a key, value or pattern of the wrong
         type.
-    :raises ValueError: if ``attribute_prefixes`` contains an empty string, which would match every attribute.
+    :raises ValueError: if ``attribute_prefixes`` contains an empty string, which would match every attribute, or a name
+        the sanitizer writes is not one :class:`turbohtml.Element` accepts (see :class:`Sanitizer`).
     :raises RecursionError: if ``html`` is a node with more than 1,536 disallowed elements nested in one another, past
         any tree the HTML parser builds; a :func:`turbohtml.parse_xml` or hand-built tree has no depth cap.
     """
@@ -139,6 +140,9 @@ class Sanitizer:
     :raises TypeError: if ``on_disallowed_tag`` is not an :class:`OnDisallowed`, or a mapping field of the policy
         (``attributes``, ``set_attributes``, ``attribute_values``, ``allowed_styles``, ``transform_tags``) holds a key,
         value or pattern of the wrong type.
+    :raises ValueError: if a name the sanitizer writes into the output (a ``set_attributes`` or :class:`Transform`
+        attribute name, a ``transform_tags`` target tag) is not one :class:`turbohtml.Element` accepts, or a target tag
+        does not start with an ASCII letter, since the output would reparse it as other names or as text.
     """
 
     def __init__(self, options: Policy | None = None) -> None:
@@ -513,7 +517,7 @@ def sanitize_report(html: str | Node, options: Policy | None = None) -> tuple[st
     :param options: the policy to enforce; None uses bleach's default allowlist.
     :returns: the sanitized HTML paired with one :class:`Removed` record per dropped element or attribute.
     :raises TypeError: like :func:`sanitize`, on a mistyped set-valued policy field.
-    :raises ValueError: like :func:`sanitize`, on an empty ``attribute_prefixes`` entry.
+    :raises ValueError: like :func:`sanitize`, on an empty ``attribute_prefixes`` entry or an invalid written name.
     :raises RecursionError: like :func:`sanitize`, on more than 1,536 nested disallowed elements.
     """
     return Sanitizer(options).sanitize_report(html)
@@ -530,7 +534,7 @@ def sanitize_node(node: _NODE_T, options: Policy | None = None) -> _NODE_T:
     :param options: the policy to enforce; None uses bleach's default allowlist.
     :returns: a new node of the same kind holding the sanitized subtree.
     :raises TypeError: if ``node`` is not a node, or on a mistyped set-valued policy field.
-    :raises ValueError: like :func:`sanitize`, on an empty ``attribute_prefixes`` entry.
+    :raises ValueError: like :func:`sanitize`, on an empty ``attribute_prefixes`` entry or an invalid written name.
     :raises RecursionError: like :func:`sanitize`, on more than 1,536 nested disallowed elements.
     """
     return Sanitizer(options).sanitize_node(node)
@@ -544,7 +548,7 @@ def sanitize_report_node(node: _NODE_T, options: Policy | None = None) -> tuple[
     :param options: the policy to enforce; None uses bleach's default allowlist.
     :returns: the sanitized copy paired with one :class:`Removed` record per dropped element or attribute.
     :raises TypeError: if ``node`` is not a node, or on a mistyped set-valued policy field.
-    :raises ValueError: like :func:`sanitize`, on an empty ``attribute_prefixes`` entry.
+    :raises ValueError: like :func:`sanitize`, on an empty ``attribute_prefixes`` entry or an invalid written name.
     :raises RecursionError: like :func:`sanitize`, on more than 1,536 nested disallowed elements.
     """
     return Sanitizer(options).sanitize_report_node(node)

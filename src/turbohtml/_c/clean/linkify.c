@@ -1954,6 +1954,19 @@ static int process_text(PyObject *module, PyObject *target, const apply_policy *
     return status;
 }
 
+/* Linker keeps its folded names as plain attributes a caller can reassign, and the matchers read every member as a
+   str. Returns -1 with a TypeError naming the attribute. */
+static int require_str_tuple(PyObject *names, const char *field) {
+    for (Py_ssize_t index = 0; index < PyTuple_GET_SIZE(names); index++) {
+        PyObject *name = PyTuple_GET_ITEM(names, index);
+        if (!PyUnicode_Check(name)) {
+            PyErr_Format(PyExc_TypeError, "Linker.%s must hold only str, not %.100s", field, Py_TYPE(name)->tp_name);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 PyObject *turbohtml_linkify_apply(PyObject *module, PyObject *args) {
     PyObject *owner;
     PyObject *callbacks;
@@ -1973,6 +1986,10 @@ PyObject *turbohtml_linkify_apply(PyObject *module, PyObject *args) {
         return NULL; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
+    if (require_str_tuple(extra_tlds, "extra_tlds") < 0 || require_str_tuple(url_schemes, "url_schemes") < 0 ||
+        require_str_tuple(skip_tags, "skip_tags") < 0) {
+        return NULL;
+    }
     /* nofollow and target_blank, when given, are the default callbacks the walk may run natively */
     int native = nofollow != NULL;
     for (Py_ssize_t index = 0; native && index < PyTuple_GET_SIZE(callbacks); index++) {
@@ -2031,6 +2048,11 @@ PyObject *turbohtml_linkify_fold(PyObject *Py_UNUSED(module), PyObject *args) {
     if (!PyArg_ParseTuple(args, "Osi:_linkify_fold", &values, &name, &kind)) {
         return NULL;
     }
+    /* a str is iterable, so skip_tags="pre" would otherwise skip the tags p, r and e */
+    if (PyUnicode_Check(values) || PyBytes_Check(values) || PyByteArray_Check(values)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a collection of str, not %.100s", name, Py_TYPE(values)->tp_name);
+        return NULL;
+    }
     PyObject *iterator = PyObject_GetIter(values);
     if (iterator == NULL) {
         return NULL;
@@ -2047,7 +2069,7 @@ PyObject *turbohtml_linkify_fold(PyObject *Py_UNUSED(module), PyObject *args) {
             Py_DECREF(value);
             break;
         }
-        PyObject *lowered = PyObject_CallMethod(value, kind == 3 ? "strip" : "lower", NULL);
+        PyObject *lowered = th_str_method(value, kind == 3 ? "strip" : "lower");
         Py_DECREF(value);
         if (lowered == NULL) { /* GCOVR_EXCL_BR_LINE: str.strip and str.lower only fail on allocation failure */
             break;             /* GCOVR_EXCL_LINE */

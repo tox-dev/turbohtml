@@ -5837,6 +5837,111 @@ def _canon(text: str) -> str:
     return _collapse(_CANON_PATTERN.sub("", text))
 
 
+@pytest.mark.parametrize(
+    ("declare", "body", "expected"),
+    [
+        pytest.param(
+            'xmlns:axsl="urn:X"',
+            '<xsl:namespace-alias stylesheet-prefix="axsl" result-prefix="xsl"/>'
+            '<xsl:template match="/"><o><axsl:a/><axsl:b xmlns:axsl="urn:Y"/><z:c xmlns:z="urn:X" z:d="1"/></o>'
+            "</xsl:template>",
+            '<o xmlns:axsl="http://www.w3.org/1999/XSL/Transform"><axsl:a/><axsl:b xmlns:axsl="urn:Y"/>'
+            '<z:c xmlns:z="http://www.w3.org/1999/XSL/Transform" z:d="1"/></o>',
+            id="namespace-uri-not-prefix",
+        ),
+        pytest.param(
+            'xmlns:b="urn:B"',
+            '<xsl:namespace-alias xmlns:a="urn:A" stylesheet-prefix="a" result-prefix="b"/>'
+            '<xsl:template match="/"><a:o xmlns:a="urn:A"/></xsl:template>',
+            '<a:o xmlns:a="urn:B" xmlns:b="urn:B"/>',
+            id="prefix-declared-on-alias",
+        ),
+        pytest.param(
+            'xmlns:b="urn:B"',
+            '<xsl:namespace-alias stylesheet-prefix="zz" result-prefix="b"/>'
+            '<xsl:template match="/"><o/></xsl:template>',
+            '<o xmlns:b="urn:B"/>',
+            id="undeclared-stylesheet-prefix",
+        ),
+        pytest.param(
+            'xmlns:a="urn:A" xmlns:b="urn:B" xmlns:c="urn:C"',
+            '<xsl:namespace-alias stylesheet-prefix="a" result-prefix="b"/>'
+            '<xsl:namespace-alias stylesheet-prefix="a" result-prefix="c"/>'
+            '<xsl:template match="/"><a:o/></xsl:template>',
+            '<a:o xmlns:a="urn:C" xmlns:b="urn:B" xmlns:c="urn:C"/>',
+            id="last-of-same-precedence",
+        ),
+        pytest.param(
+            'xmlns:q="urn:Q" xmlns:p="urn:P" xmlns:r="urn:R" xmlns:s="urn:S"',
+            '<xsl:namespace-alias stylesheet-prefix="q" result-prefix="#default"/>'
+            '<xsl:namespace-alias stylesheet-prefix="r" result-prefix="s"/><xsl:template match="/">'
+            '<q:o q:a="1" p:b="2" r:c="3" xml:lang="en" d="4"><q:i/><p:k/><r:m/></q:o></xsl:template>',
+            '<o xmlns:p="urn:P" xmlns:r="urn:S" xmlns:s="urn:S" a="1" p:b="2" r:c="3" xml:lang="en" d="4">'
+            "<i/><p:k/><r:m/></o>",
+            id="result-default-without-default",
+        ),
+        pytest.param(
+            'xmlns:q="urn:Q"',
+            '<xsl:namespace-alias stylesheet-prefix="q" result-prefix="#default"/><xsl:template match="/">'
+            '<w xmlns="urn:W"><q:o><q:i/></q:o><i xmlns="urn:Q"/></w></xsl:template>',
+            '<w xmlns="urn:W"><o xmlns=""><i/></o><i xmlns=""/></w>',
+            id="result-default-without-default-under-default",
+        ),
+        pytest.param(
+            'xmlns:s="urn:S"',
+            '<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="s"/>'
+            '<xsl:template match="/"><o a="1"><i/><e xmlns="urn:E"/></o></xsl:template>',
+            '<o xmlns:s="urn:S" xmlns="urn:S" a="1"><i/><e xmlns="urn:E"/></o>',
+            id="stylesheet-default-without-default",
+        ),
+        pytest.param(
+            'xmlns:s="urn:S" xmlns="urn:D"',
+            '<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="s"/>'
+            '<xsl:template match="/"><o><i xmlns="urn:E"/><j xmlns:p="urn:D"><p:k/></j></o></xsl:template>',
+            '<o xmlns:s="urn:S" xmlns="urn:S"><i xmlns="urn:E"/><j xmlns:p="urn:S"><p:k/></j></o>',
+            id="stylesheet-default",
+        ),
+        pytest.param(
+            "",
+            '<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="#default"/>'
+            '<xsl:template match="/"><w xmlns="urn:W"><xsl:apply-templates select="r"/></w></xsl:template>'
+            '<xsl:template match="r"><i/></xsl:template>',
+            '<w xmlns="urn:W"><i xmlns=""/></w>',
+            id="no-namespace-to-no-namespace",
+        ),
+        pytest.param(
+            'xmlns:a="urn:A" xmlns:b="urn:B" exclude-result-prefixes="a b"',
+            '<xsl:namespace-alias stylesheet-prefix="a" result-prefix="b"/>'
+            '<xsl:template match="/"><o><a:i/></o></xsl:template>',
+            '<o><a:i xmlns:a="urn:B"/></o>',
+            id="excluded",
+        ),
+    ],
+)
+def test_transform_namespace_alias_maps_namespace_uris(declare: str, body: str, expected: str) -> None:
+    assert _canon(transform(_sheet(body, method="xml", declare=declare), parse_xml("<r/>"))) == expected
+
+
+def test_transform_namespace_alias_import_precedence(tmp_path: Path) -> None:
+    (tmp_path / "base.xsl").write_text(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:a="urn:A" '
+        'xmlns:c="urn:C" xmlns:d="urn:D" xmlns:e="urn:E"><xsl:namespace-alias stylesheet-prefix="a" '
+        'result-prefix="c"/><xsl:namespace-alias stylesheet-prefix="d" result-prefix="e"/></xsl:stylesheet>',
+        encoding="utf-8",
+    )
+    main = tmp_path / "main.xsl"
+    main.write_text(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:z="urn:A" '
+        'xmlns:b="urn:B" xmlns:d="urn:D"><xsl:import href="base.xsl"/>'
+        '<xsl:output method="xml" omit-xml-declaration="yes"/>'
+        '<xsl:namespace-alias stylesheet-prefix="z" result-prefix="b"/>'
+        '<xsl:template match="/"><z:o><d:i/></z:o></xsl:template></xsl:stylesheet>',
+        encoding="utf-8",
+    )
+    result = transform(parse_xml(main.read_text(encoding="utf-8")), parse_xml("<r/>"), base_url=str(main))
+    assert _canon(result) == '<z:o xmlns:z="urn:B" xmlns:b="urn:B" xmlns:d="urn:E"><d:i/></z:o>'
+
+
 def test_transform_html_method_auto_selected_for_html_root() -> None:
     body = '<xsl:template match="/"><html><head><title>t</title></head><body>x</body></html></xsl:template>'
     result = _collapse(transform(_sheet(body, method=""), turbohtml.parse_xml("<r/>")))
@@ -11438,6 +11543,190 @@ def test_key_table_long_derived_values_have_allowance() -> None:
         sheet(source)
 
 
+def test_key_value_every_match_gives_is_held_once() -> None:
+    # each of the 2,000 items is filed under all 2,000 values, four million entries that one run per value holds
+    tracing = pytest.importorskip("tracemalloc")
+    sheet = Transform(
+        _sheet(
+            '<xsl:key name="k" match="i" use="/r/i/@a"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'v7'))\"/></xsl:template>"
+        )
+    )
+    source = parse_xml(_valued_items(2000))
+    tracing.start()
+    try:
+        result = sheet(source)
+        peak = tracing.get_traced_memory()[1]
+    finally:
+        tracing.stop()
+    assert (result, peak < 8_000_000) == ("2000", True)
+
+
+def _valued_items(count: int) -> str:
+    items = "".join(f'<i a="v{index}"/>' for index in range(count))
+    return f"<r>{items}</r>"
+
+
+def test_key_entries_that_form_no_runs_have_allowance() -> None:
+    # every other following sibling files each item under a value apart from its neighbours', 2.9 million runs
+    sheet = Transform(
+        _sheet(
+            '<xsl:key name="k" match="i" use="following-sibling::i[position() mod 2 = 1]/@a"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'v7'))\"/></xsl:template>"
+        )
+    )
+    source = parse_xml(_valued_items(3400))
+    with pytest.raises(ValueError, match="key values exceed the allowance"):
+        sheet(source)
+
+
+def test_key_build_is_charged_per_value() -> None:
+    # 300 items under 300 values each cost 90,000 operations, past a limit the 300 matches alone stay under
+    sheet = Transform(
+        _sheet(
+            '<xsl:key name="k" match="i" use="/r/i/@a"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'v7'))\"/></xsl:template>"
+        ),
+        operation_limit=20_000,
+    )
+    source = parse_xml(_valued_items(300))
+    with pytest.raises(ValueError, match=r"^xslt: [a-z ]+ exceeded the operation limit of 20000$"):
+        sheet(source)
+
+
+@pytest.mark.parametrize(
+    ("wanted", "expected"),
+    [
+        pytest.param("//x/@v | //x/@w", "abcdefgh", id="overlapping-runs"),
+        pytest.param("//x/@w | //x/@u", "cdefgh", id="contained-run"),
+        pytest.param("//x/@u | //x/@v", "abcdeg", id="disjoint-runs"),
+    ],
+)
+def test_key_over_node_set_merges_runs(wanted: str, expected: str) -> None:
+    body = (
+        '<xsl:key name="k" match="x" use="@v | @w | @u"/>'
+        f'<xsl:template match="/"><xsl:for-each select="key(\'k\', {wanted})">'
+        '<xsl:value-of select="@id"/></xsl:for-each></xsl:template>'
+    )
+    source = (
+        '<r><x id="a" v="p"/><x id="b" v="p"/><x id="c" v="p" w="q"/><x id="d" v="p" w="q"/><x id="e" v="p" w="q"/>'
+        '<x id="f" w="q"/><x id="g" w="q" u="s"/><x id="h" w="q"/></r>'
+    )
+    assert _run(source, body) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "params"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="//e/namespace::*">'
+            '<xsl:for-each select="//e/namespace::*">x</xsl:for-each></xsl:for-each></xsl:template>',
+            {},
+            id="nested-for-each",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:variable name="v" select="//e/namespace::*"/>'
+            '<xsl:apply-templates select="//e/namespace::*"/></xsl:template>',
+            {},
+            id="apply-templates",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:variable name="v" select="//e/namespace::*"/>'
+            '<xsl:variable name="w" select="//e/namespace::*"/></xsl:template>',
+            {},
+            id="variables",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:variable name="v" select="//e/namespace::*"/>'
+            '<xsl:call-template name="t"/></xsl:template>'
+            '<xsl:template name="t"><xsl:param name="p" select="//e/namespace::*"/></xsl:template>',
+            {},
+            id="default-param",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:variable name="v" select="//e/namespace::*"/>'
+            '<xsl:call-template name="t"><xsl:with-param name="p" select="$v"/></xsl:call-template></xsl:template>'
+            '<xsl:template name="t"><xsl:param name="p"/></xsl:template>',
+            {},
+            id="passed-param",
+        ),
+        pytest.param(
+            '<xsl:variable name="v" select="//e/namespace::*"/><xsl:variable name="w" select="//e/namespace::*"/>'
+            '<xsl:template match="/"/>',
+            {},
+            id="global-variables",
+        ),
+        pytest.param(
+            '<xsl:variable name="v" select="//e/namespace::*"/><xsl:param name="p"/><xsl:template match="/"/>',
+            {"p": "//e/namespace::*"},
+            id="supplied-param",
+        ),
+    ],
+)
+def test_held_namespace_nodes_have_allowance(body: str, params: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match=r"^xslt: held node-sets exceed the namespace node memory limit$"):
+        Transform(_sheet(body))(_namespace_spread(), **params)
+
+
+def _namespace_spread() -> turbohtml.Document:
+    # each //e/namespace::* selection holds 1,100 x 2,001 namespace nodes, past half the run's allowance
+    declarations = " ".join(f'xmlns:p{index}="u:{index}"' for index in range(2000))
+    return parse_xml(f"<r {declarations}>{'<e/>' * 1100}</r>")
+
+
+@pytest.mark.parametrize(
+    ("children", "match", "message"),
+    [
+        pytest.param(2100, "namespace::*", r"^XPath evaluation exceeds the namespace node memory limit$", id="memory"),
+        pytest.param(
+            25000,
+            "e[count(namespace::*) &gt; 0]",
+            r"^xslt: key match pattern error \(evaluation exceeded the operation limit\)$",
+            id="operations",
+        ),
+    ],
+)
+def test_key_match_keeps_its_limit_error(children: int, match: str, message: str) -> None:
+    declarations = " ".join(f'xmlns:p{index}="u:{index}"' for index in range(2000))
+    sheet = Transform(
+        _sheet(
+            f'<xsl:key name="k" match="{match}" use="."/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'u:7'))\"/></xsl:template>"
+        )
+    )
+    with pytest.raises(ValueError, match=message):
+        sheet(parse_xml(f"<r {declarations}>{'<e/>' * children}</r>"))
+
+
+def test_global_variables_are_charged_as_each_is_bound() -> None:
+    # each variable walks 20,000 elements, under the limit alone, and together past it before any template runs
+    variables = "".join(f'<xsl:variable name="v{index}" select="count(//e)"/>' for index in range(40))
+    sheet = Transform(_sheet(f'{variables}<xsl:template match="/">x</xsl:template>'), operation_limit=20_000)
+    with pytest.raises(ValueError, match=r"^xslt: evaluating an expression exceeded the operation limit of 20000$"):
+        sheet(parse_xml(f"<r>{'<e/>' * 20000}</r>"))
+
+
+def test_sort_keys_are_charged_as_each_is_evaluated() -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><xsl:for-each select="//e"><xsl:sort select="count(../e)"/>'
+            "</xsl:for-each></xsl:template>"
+        ),
+        operation_limit=20_000,
+    )
+    with pytest.raises(ValueError, match=r"^xslt: evaluating an expression exceeded the operation limit of 20000$"):
+        sheet(parse_xml(f"<r>{'<e/>' * 2000}</r>"))
+
+
+def test_namespace_nodes_held_by_an_iteration_are_released() -> None:
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="//e[position() &lt;= 3]">'
+        '<xsl:variable name="v" select="//e/namespace::*"/><xsl:value-of select="count($v)"/>,'
+        "</xsl:for-each></xsl:template>"
+    )
+    assert Transform(_sheet(body))(_namespace_spread()) == "2201100,2201100,2201100,"
+
+
 def test_transform_number_pattern_predicate_uses_element_context() -> None:
     body = (
         '<xsl:template match="/"><xsl:for-each select="//item/@*">'
@@ -11723,7 +12012,7 @@ def test_xpath_work_counts_toward_transform_operation_limit() -> None:
     body = '<xsl:template match="/"><xsl:for-each select="//a"><xsl:value-of select="count(preceding::a)"/>'
     sheet = _sheet(f"{body}</xsl:for-each></xsl:template>")
     source = parse_xml(f"<r>{'<a/>' * 2000}</r>")
-    with pytest.raises(ValueError, match="iterating selected nodes exceeded the operation limit of 50000"):
+    with pytest.raises(ValueError, match="evaluating an expression exceeded the operation limit of 50000"):
         Transform(sheet, operation_limit=50_000)(source)
     assert Transform(sheet, operation_limit=0)(source).endswith("19981999")
 

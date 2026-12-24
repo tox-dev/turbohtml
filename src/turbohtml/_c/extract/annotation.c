@@ -33,7 +33,11 @@ static void annotation_free_spans(annotation_span *items, Py_ssize_t count);
    an exception set on any malformed item or out-of-range offset. */
 static int annotation_parse_spans(PyObject *spans, Py_ssize_t text_len, annotation_span **out_spans,
                                   Py_ssize_t *out_count) {
-    PyObject *fast = PySequence_Fast(spans, "spans must be an iterable of (start, end, label) tuples");
+    PyObject *fast = th_fast_of(spans, "spans must be an iterable of (start, end, label) tuples");
+    /* an offset converts through __index__, which can edit the caller's list, so a list is read from a copy */
+    if (fast != NULL && PyList_CheckExact(fast)) {
+        Py_SETREF(fast, PyList_AsTuple(fast));
+    }
     if (fast == NULL) {
         return -1;
     }

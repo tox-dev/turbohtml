@@ -37,9 +37,14 @@ typedef struct {
 
 /* A new set holding the lowercased spelling of every name in `names`, or None when `names` is None: the query filter
    compares decoded, lowercased parameter names, so the caller's allow and deny lists fold once per call. */
-static PyObject *lowered_names(PyObject *names) {
+static PyObject *lowered_names(PyObject *names, const char *field) {
     if (names == Py_None) {
         return Py_NewRef(Py_None);
+    }
+    /* a str is iterable, so query_deny="id" would otherwise drop the parameters i and d */
+    if (PyUnicode_Check(names) || PyBytes_Check(names) || PyByteArray_Check(names)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a collection of str, not %.100s", field, Py_TYPE(names)->tp_name);
+        return NULL;
     }
     PyObject *iterator = PyObject_GetIter(names);
     if (iterator == NULL) {
@@ -57,7 +62,7 @@ static PyObject *lowered_names(PyObject *names) {
             Py_DECREF(name);
             break;
         }
-        PyObject *folded = PyObject_CallMethod(name, "lower", NULL);
+        PyObject *folded = th_str_method(name, "lower");
         Py_DECREF(name);
         if (folded == NULL) { /* GCOVR_EXCL_BR_LINE: str.lower only fails on allocation failure */
             break;            /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -83,12 +88,22 @@ static int clean_options_take(clean_options *options, PyObject *allow, PyObject 
         PyErr_SetString(PyExc_TypeError, "query_deny must be a frozenset of str, not None");
         return -1;
     }
-    options->allow = lowered_names(allow);
+    options->allow = lowered_names(allow, "query_allow");
     if (options->allow == NULL) {
         return -1;
     }
-    options->deny = lowered_names(deny);
+    options->deny = lowered_names(deny, "query_deny");
     return options->deny == NULL ? -1 : 0;
+}
+
+/* The language gates read the language as a str: UrlCleaning checks it on construction, but an instance rebuilt by
+   pickle or object.__setattr__ skips that. Returns -1 with a TypeError set. */
+static int clean_options_check_language(const clean_options *options) {
+    if (options->language == Py_None || PyUnicode_Check(options->language)) {
+        return 0;
+    }
+    PyErr_Format(PyExc_TypeError, "language must be a str or None, not %.100s", Py_TYPE(options->language)->tp_name);
+    return -1;
 }
 
 static void clean_options_clear(clean_options *options) {
@@ -777,7 +792,7 @@ PyObject *turbohtml_url_clean(PyObject *Py_UNUSED(module), PyObject *args) {
                           &options.language, &options.iso_639_1)) {
         return NULL;
     }
-    if (require_str(url) < 0) {
+    if (require_str(url) < 0 || clean_options_check_language(&options) < 0) {
         return NULL;
     }
     PyObject *result = NULL;
@@ -986,6 +1001,9 @@ TH_NODE_API(, PyObject *, turbohtml_document_extract_links, (PyObject * self, Py
     }
     if (base_url != Py_None && !PyUnicode_Check(base_url)) {
         PyErr_Format(PyExc_TypeError, "base_url must be a str or None, not %.100s", Py_TYPE(base_url)->tp_name);
+        return NULL;
+    }
+    if (clean_options_check_language(&options) < 0) {
         return NULL;
     }
     if (external_only && base_url == Py_None) {
