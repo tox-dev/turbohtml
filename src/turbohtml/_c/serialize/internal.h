@@ -1706,7 +1706,8 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
     xml_ns_emitted emitted = {0};
     const th_xml_unwrap_frame *unwrapped = ser_xml_unwrapped(opts->xml_unwrap, node->parent);
     const th_node *parent = unwrapped == NULL ? node->parent : unwrapped->anchor;
-    if (!opts->xml_declared_ns && (parent == NULL ? node->ns != TH_NS_HTML : parent->ns != node->ns)) {
+    /* the enum compare first: it is almost always false, and the flag is read only when it is true */
+    if ((parent == NULL ? node->ns != TH_NS_HTML : parent->ns != node->ns) && !opts->xml_declared_ns) {
         sbuf_puts(out, node->ns == TH_NS_HTML  ? " xmlns=\"\""
                        : node->ns == TH_NS_SVG ? " xmlns=\"http://www.w3.org/2000/svg\""
                                                : " xmlns=\"http://www.w3.org/1998/Math/MathML\"");

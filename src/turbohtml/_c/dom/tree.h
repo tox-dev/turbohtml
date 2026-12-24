@@ -170,6 +170,8 @@ struct th_node {
     uint8_t path_children_valid : 1;
     /* Lookups by name that scanned this element's attributes instead of building their index (node_attr_find_wide). */
     uint8_t attr_scans : 2;
+    /* XSLT result element only: an xmlns attribute copied onto it, not ns, gives its namespace. */
+    uint8_t copied_default_ns : 1;
     /* The origin seq for shared attribute values or an attribute-less parser clone, so checks can identify copies of
        one authored element. th_node_values_seq reads it only for shared attribute values. */
     uint32_t values_seq;
@@ -351,6 +353,10 @@ int th_tree_is_xml(const th_tree *tree);
 /* Whether an XML tree ever held an xmlns declaration. Without one every element is in no namespace, so a name test
    needs no namespace resolution. */
 int th_tree_has_xml_ns(const th_tree *tree);
+/* Whether tree may hold an SVG or MathML element: the parser made one, a copy came from a tree that may, or
+   th_tree_note_foreign said so. A tree without one never held such an element. */
+int th_tree_has_foreign(const th_tree *tree);
+void th_tree_note_foreign(th_tree *tree);
 /* Whether the HTML parser leaves SVG or MathML content at a start tag for element, whose reparsed tag atom is atom: a
    breakout tag name, or a font with color, face or size. */
 int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom);

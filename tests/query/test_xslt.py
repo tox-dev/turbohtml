@@ -12817,3 +12817,35 @@ def test_transform_xml_declares_namespaces_of_html_parsed_copy(body: str, expect
     )
     sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml")
     assert Transform(sheet)(page) == expected
+
+
+@pytest.mark.parametrize("method", ["xml", ""])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><e><svg><xsl:copy-of select="/*/@*"/>t</svg></e></xsl:template>',
+            f'<e xmlns="{_SVG_URI}"><svg xmlns="urn:p" k="1">t</svg></e>',
+            id="literal",
+        ),
+        pytest.param(
+            '<xsl:variable name="v"><g><svg><xsl:copy-of select="/*/@*"/><c/></svg></g></xsl:variable>'
+            '<xsl:template match="/"><e><xsl:copy-of select="$v"/></e></xsl:template>',
+            f'<e xmlns="{_SVG_URI}"><g xmlns="{_SVG_URI}"><svg xmlns="urn:p" k="1">'
+            f'<c xmlns="{_SVG_URI}"/></svg></g></e>',
+            id="variable-copy",
+        ),
+    ],
+)
+def test_transform_copied_default_declaration_moves_svg_literal(body: str, expected: str, method: str) -> None:
+    sheet = _sheet(body, method=method, declare=f'xmlns="{_SVG_URI}"')
+    assert _CANON_PATTERN.sub("", Transform(sheet)(parse_xml('<x xmlns="urn:p" k="1"/>'))) == expected
+
+
+def test_transform_copied_default_declaration_moves_literal_below_svg_element() -> None:
+    body = (
+        f'<xsl:template match="/"><xsl:element name="b:s" namespace="{_SVG_URI}">'
+        '<m><xsl:copy-of select="//*[@k=1]/@*"/></m></xsl:element></xsl:template>'
+    )
+    result = _run('<r><g xmlns="urn:o" k="1">z</g></r>', body, method="xml")
+    assert result == f'<b:s xmlns:b="{_SVG_URI}"><m xmlns="urn:o" k="1"/></b:s>'

@@ -6394,6 +6394,7 @@ th_tree *th_tree_parse_fragment_ex(int kind, const void *data, Py_ssize_t length
     /* a foreign context element makes the root act as that element's namespace,
        so the foreign-content rules apply to the fragment's content */
     if (ctx_ns != TH_NS_HTML) {
+        tree->has_foreign = 1;
         root->ns = ctx_ns;
         root->atom = ctx_atom;
         root->html_integration = html_integration;

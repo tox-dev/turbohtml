@@ -1243,6 +1243,9 @@ typedef struct engine {
        must undeclare. */
     int default_bound;
     th_node_map src_namespaced; /* source node -> one plus what source_namespaced answers for it */
+    /* Whether the run made a result element with an SVG or MathML marker; a copy of one sets th_tree_has_foreign */
+    int foreign_out;
+    int copied_default_ns; /* whether a literal result element took copied_default_ns, which a copy must carry */
     xslt_scope_memo src_scope;
     /* The source element whose copy is the output parent's nearest result element, when every namespace node of that
        element is already in scope there. A copy of one of its children then checks only its own declarations. */
@@ -3687,6 +3690,15 @@ done:
     return 0;
 }
 
+/* Carries copied_default_ns from the fragment subtree at root onto copy_root, its copy. */
+static void carry_copied_default_ns(th_node *root, th_node *copy_root) {
+    th_node *copy = copy_root;
+    for (th_node *source = root; source != NULL; source = preorder_next(source, root)) {
+        copy->copied_default_ns = source->copied_default_ns;
+        copy = preorder_next(copy, copy_root);
+    }
+}
+
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (xp_is_namespace(item.attr)) {
@@ -3747,6 +3759,9 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
                 th_node *copy = th_tree_copy_node(eng->out_tree, binding->rtf_tree, child);
                 if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+                }
+                if (eng->copied_default_ns) {
+                    carry_copied_default_ns(child, copy);
                 }
                 if (eng->default_bound && child->type == TH_NODE_ELEMENT && xmlns_decl(eng->out_tree, copy) == NULL) {
                     if (undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -4184,6 +4199,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     element->ns = result_namespace(uri, uri_len);
+    eng->foreign_out |= element->ns != TH_NS_HTML;
     th_node_append_child(out_parent, element);
     int rc = 0;
     if (uri_len == 0) {
@@ -4722,6 +4738,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
         element->ns = node->ns;
+        eng->foreign_out |= element->ns != TH_NS_HTML;
         th_node_append_child(out_parent, element);
         if (number_has_namespaces(eng)) {
             if (copy_namespaces(eng, out_parent, element, node, 0) < 0) {
@@ -4738,6 +4755,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
             /* An XML parse marks no element foreign, so its default namespace declaration decides. */
             if (th_tree_is_xml(eng->src_tree) && !name_is_prefixed(node->text, node->text_len)) {
                 element->ns = (enum th_ns)(namespaced - 1);
+                eng->foreign_out |= element->ns != TH_NS_HTML;
             }
         } else {
             if (bound && undeclare_default(eng, element) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -8360,6 +8378,7 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         const xslt_nsalias *alias = namespace_alias(eng, uri, length);
         copy->ns =
             alias == NULL ? result_namespace(uri, length) : result_namespace(alias->result_uri, alias->result_uri_len);
+        eng->foreign_out |= copy->ns != TH_NS_HTML;
     }
     if (copy_namespace_decls(eng, element, copy, out_parent) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
         return -1;                                                  /* GCOVR_EXCL_LINE */
@@ -8416,7 +8435,15 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         }
     }
     th_node_append_child(out_parent, copy);
-    return instantiate_under(eng, element, copy, bound, NULL);
+    /* The default method marks a literal for the html method's sake. The xml method marks none, so there a copied
+       default declaration places the literal, and the mark records that for the default method too. */
+    if (eng->method_seen || copy->ns == TH_NS_HTML || xmlns_decl(eng->out_tree, copy) != NULL) {
+        return instantiate_under(eng, element, copy, bound, NULL);
+    }
+    int rc = instantiate_under(eng, element, copy, bound, NULL);
+    copy->copied_default_ns = xmlns_decl(eng->out_tree, copy) != NULL;
+    eng->copied_default_ns |= copy->copied_default_ns;
+    return rc;
 }
 
 /* Whether an element is an extension element: its name carries a prefix declared in the
@@ -9677,14 +9704,10 @@ typedef struct {
    enum. XPath puts an element with a foreign enum (xsl:element, or a copy from an HTML parse) in that namespace, and
    any other unprefixed element where its own or the nearest ancestor's xmlns attribute says. The writer would
    otherwise declare a namespace wherever the enum changes and drop the element's own declaration, which moves an
-   element below a foreign one into the wrong namespace. Returns whether the tree holds a foreign element, or -1 on
-   allocation failure. */
+   element below a foreign one into the wrong namespace. Returns whether the run may have put a foreign element in the
+   result, or -1 on allocation failure. */
 static int settle_default_namespaces(engine *eng, th_node *root) {
-    int foreign = 0;
-    for (th_node *node = root->first_child; node != NULL && !foreign; node = preorder_next(node, root)) {
-        foreign = node->type == TH_NODE_ELEMENT && node->ns != TH_NS_HTML;
-    }
-    if (!foreign) {
+    if (!eng->foreign_out && !th_tree_has_foreign(eng->out_tree)) {
         return 0;
     }
     settle_frame *frames = NULL;
@@ -9702,18 +9725,19 @@ static int settle_default_namespaces(engine *eng, th_node *root) {
                 frame.stored_len = declared->value_len;
                 frame.written = TH_NS_HTML;
             }
+            enum th_ns marker = node->copied_default_ns ? TH_NS_HTML : (enum th_ns)node->ns;
             int rc = 0;
             /* a prefixed name places itself, and its children settle the default they need */
             int unprefixed = !name_is_prefixed(node->text, node->text_len);
-            if (unprefixed && node->ns == TH_NS_HTML && frame.written != TH_NS_HTML) {
+            if (unprefixed && marker == TH_NS_HTML && frame.written != TH_NS_HTML) {
                 rc = th_node_attr_set(eng->out_tree, node, "xmlns", 5, frame.stored, frame.stored_len, 1);
                 frame.written = TH_NS_HTML;
-            } else if (unprefixed && node->ns != TH_NS_HTML && frame.written != node->ns &&
+            } else if (unprefixed && marker != TH_NS_HTML && frame.written != marker &&
                        (frame.written != TH_NS_HTML ||
-                        !ucs4_ascii_eq(frame.stored, frame.stored_len, foreign_namespace_uri(node->ns)))) {
+                        !ucs4_ascii_eq(frame.stored, frame.stored_len, foreign_namespace_uri(marker)))) {
                 frame.retarget = declared != NULL;
-                rc = declared != NULL ? 0 : declare_foreign_default(eng, node, node->ns);
-                frame.written = node->ns;
+                rc = declared != NULL ? 0 : declare_foreign_default(eng, node, marker);
+                frame.written = marker;
             }
             if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 goto oom; /* GCOVR_EXCL_LINE */
@@ -9954,6 +9978,8 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->ns_decls_cap = 0;
     eng->default_bound = 0;
     eng->src_namespaced = (th_node_map){0};
+    eng->foreign_out = 0;
+    eng->copied_default_ns = 0;
     eng->src_scope = (xslt_scope_memo){0};
     eng->out_src = NULL;
     eng->ns_counter = 0;
