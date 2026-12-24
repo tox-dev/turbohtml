@@ -133,3 +133,16 @@ def test_code_spans_after_result_label_steps_grow_linearly(work_steps: WorkSteps
         lambda count: partial(parse(f"<p><v>a</v>{f'<code>{code}</code> ' * count}</p>").to_markdown, markdown),
         (500, 2000),
     )
+
+
+@pytest.mark.parametrize("wrap", [pytest.param("{}", id="identity"), pytest.param("[b{}", id="label")])
+def test_converted_code_spans_after_result_label_steps_grow_linearly(work_steps: WorkSteps, wrap: str) -> None:
+    # a span in a converted element looks back only through that element's own text, however deep it sits
+    markdown = Markdown(converters={"v": lambda _element, _text: "[a", "w": lambda _element, text: wrap.format(text)})
+    work_steps.assert_linear(
+        lambda count: partial(
+            parse(f"<p><v>a</v>{'<w>' * count}{'<code>]: y</code> ' * count}{'</w>' * count}</p>").to_markdown,
+            markdown,
+        ),
+        (500, 2000),
+    )

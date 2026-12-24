@@ -7765,6 +7765,43 @@ _BACKSLASH: Final[str] = "\\"
             id="markers-past-reach",
         ),
         pytest.param("<p><code>]: y</code></p>", {"v": _returns("[a")}, "`]: y`", id="no-label"),
+        pytest.param(
+            "<p><v>a</v><span><code>]: //pwn.example</code></span></p>",
+            {"v": _returns("[a"), "span": lambda _element, text: text},
+            "[a<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="converted-span",
+        ),
+        pytest.param(
+            "<p><v>a</v><em><code>]: //pwn.example</code></em></p>",
+            {"v": _returns("[a"), "em": lambda _element, text: f"*{text}*"},
+            "[a*<code>\\]\\: \\/\\/pwn\\.example</code>*",
+            id="converted-emphasis",
+        ),
+        pytest.param(
+            "<ul><li><v>a</v><b><code>]: //pwn.example</code></b></li></ul>",
+            {"v": _returns("[a"), "b": lambda _element, text: f"**{text}**"},
+            "- [a**<code>\\]\\: \\/\\/pwn\\.example</code>**",
+            id="converted-strong-in-item",
+        ),
+        pytest.param(
+            "<p><w><code>]: //pwn.example</code></w></p>",
+            {"w": lambda _element, text: f"[b{text}"},
+            "[b<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="converter-opens-label",
+        ),
+        pytest.param(
+            "<p><w><x>q</x><code>]: //pwn.example</code></w></p>",
+            {"x": _returns("]"), "w": lambda _element, text: f"[b\\{text}"},
+            "[b\\]<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="converter-escapes-closer",
+        ),
+        pytest.param(
+            "<p><w>x] <code>]: y</code></w></p>",
+            {"w": lambda _element, text: f"[b{text}"},
+            "[bx\\] <code>\\]\\: y</code>",
+            id="converted-escaped-closer",
+        ),
+        pytest.param("<p><v></v>x <code>]: y</code></p>", {"v": _returns("")}, "x `]: y`", id="no-bracket"),
     ],
 )
 def test_code_span_after_result_label(html: str, converters: dict[str, Converter], expected: str) -> None:

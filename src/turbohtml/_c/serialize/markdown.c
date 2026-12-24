@@ -2725,9 +2725,11 @@ static Py_ssize_t md_code_newlines(Py_UCS4 *text, Py_ssize_t len) {
 /* Whether code text, written as a code span, would end the label of a link reference definition that a converter's
    result opened at the head of a line before it: a reader reads a label to its first `]` no backslash escapes with no
    regard to code spans (CommonMark 4.7), so the span's `]:` would make a definition of the paragraph, the document text
-   in the span its destination. The writer's own text escapes its brackets, and its own link text keeps its `[`. */
+   in the span its destination. The writer's own text escapes its brackets, and its own link text keeps its `[`. A `[`
+   that a converter writes before its element's text is not in the output the span is written to, so a walk that reaches
+   the start of a converted element's text counts a label as open. */
 static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len) {
-    if (ctx->origin_next == 0 || !ctx->escape_prose || ctx->in_cell) {
+    if ((ctx->origin_next == 0 && !ctx->converting) || !ctx->escape_prose || ctx->in_cell) {
         return 0;
     }
     Py_ssize_t index = 0;
@@ -2744,7 +2746,7 @@ static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t
     int blank = 0; /* the line after the newline the walk reaches holds only whitespace and quote markers */
     for (;;) {
         if (at == stop) {
-            return stop > 0;
+            return stop > 0 || ctx->converting;
         }
         TH_WORK_STEP();
         Py_UCS4 ch = data[--at];
@@ -2764,7 +2766,9 @@ static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t
             TH_WORK_STEP();
             slash--;
         }
-        if (slash == stop && stop > 0) {
+        /* where the walk stops, a backslash before it may escape the bracket: the text before a converted element's
+           text is its converter's */
+        if (slash == stop && (stop > 0 || ctx->converting)) {
             return 1;
         }
         if ((at - slash) % 2 == 1) {
