@@ -12292,3 +12292,61 @@ def test_copy_namespace_scope_cache_changes_with_source_parent() -> None:
     body = '<xsl:template match="/"><out><xsl:copy-of select="//item"/></out></xsl:template>'
     source = '<r><a xmlns:p="urn:one"><item/></a><b xmlns:p="urn:two"><item/></b></r>'
     assert _run(source, body, method="xml") == ('<out><item xmlns:p="urn:one"/><item xmlns:p="urn:two"/></out>')
+
+
+_SVG_URI: Final[str] = "http://www.w3.org/2000/svg"
+_MATHML_URI: Final[str] = "http://www.w3.org/1998/Math/MathML"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            f'<xsl:element name="x" namespace="{_MATHML_URI}"><xsl:copy-of select="/*"/></xsl:element>',
+            f'<x xmlns="{_MATHML_URI}"><span xmlns="{_SVG_URI}"/></x>',
+            id="copy-of-svg-below-mathml-element",
+        ),
+        pytest.param(
+            f'<e xmlns="urn:a"><xsl:element name="x" namespace="{_SVG_URI}"><f xmlns="{_SVG_URI}"/></xsl:element></e>',
+            f'<e xmlns="urn:a"><x xmlns="{_SVG_URI}"><f/></x></e>',
+            id="literal-redeclares-element-namespace",
+        ),
+        pytest.param(
+            f'<math xmlns="{_MATHML_URI}"><xsl:element name="svg" namespace="{_SVG_URI}"><g/></xsl:element></math>',
+            f'<math xmlns="{_MATHML_URI}"><svg xmlns="{_SVG_URI}"><g xmlns="{_MATHML_URI}"/></svg></math>',
+            id="literal-keeps-stylesheet-default",
+        ),
+        pytest.param(
+            f'<xsl:element name="s:x" namespace="{_SVG_URI}"><y/></xsl:element>',
+            f'<s:x xmlns:s="{_SVG_URI}"><y/></s:x>',
+            id="prefixed-element-binds-no-default",
+        ),
+    ],
+)
+def test_transform_xml_keeps_namespace_below_foreign_element(body: str, expected: str) -> None:
+    result = _run(f'<span xmlns="{_SVG_URI}"/>', f'<xsl:template match="/">{body}</xsl:template>', method="xml")
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            """<out xmlns="urn:o"><xsl:copy-of select="//*[local-name()='svg']"/>t</out>""",
+            f'<out xmlns="urn:o"><svg xmlns="{_SVG_URI}">{"<g>" * 19}<g/>{"</g>" * 19}<foreignObject><p xmlns=""/>'
+            f'<math xmlns="{_MATHML_URI}"><mi/></math></foreignObject></svg>t</out>',
+            id="copy-of",
+        ),
+        pytest.param(
+            """<xsl:for-each select="//*[local-name()='svg']"><xsl:copy><k xmlns="urn:o"/></xsl:copy></xsl:for-each>""",
+            f'<svg xmlns="{_SVG_URI}"><k xmlns="urn:o"/></svg>',
+            id="copy-with-literal",
+        ),
+    ],
+)
+def test_transform_xml_declares_namespaces_of_html_parsed_copy(body: str, expected: str) -> None:
+    page = turbohtml.parse(
+        f"<svg>{'<g>' * 20}{'</g>' * 20}<foreignObject><p></p><math><mi></mi></math></foreignObject></svg>"
+    )
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml")
+    assert Transform(sheet)(page) == expected
