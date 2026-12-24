@@ -3763,10 +3763,7 @@ static sel_sibling_record sel_record_get(const sel_memo *memo, const sel_compoun
    it, not with the tree; a table that cannot grow keeps the records it has. */
 static void sel_record_put(sel_memo *memo, const sel_compound *key, sel_sibling_record record) {
     if (key->number >= memo->record_capacity) {
-        size_t capacity = memo->record_capacity == 0 ? 16 : memo->record_capacity * 2;
-        while (capacity <= key->number) {
-            capacity *= 2;
-        }
+        const size_t capacity = ((size_t)key->number + 1) * 2;
         sel_sibling_records *records = PyMem_Realloc(memo->records, capacity * sizeof(sel_sibling_records));
         if (records == NULL) { /* GCOVR_EXCL_BR_LINE: a realloc failure cannot be forced from a test */
             return;            /* GCOVR_EXCL_LINE: allocation-failure path */
