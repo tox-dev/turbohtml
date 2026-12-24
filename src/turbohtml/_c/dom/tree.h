@@ -1127,6 +1127,7 @@ typedef struct {
     int *charset_written;          /* non-NULL when charset is windows-1252: a writer sets *charset_written when it
                                       declares the label, so the caller refuses C1 controls that label misreads */
     int xml_prefixes;              /* TH_XML_PREFIXES_*, set with xml_unwrap */
+    int xml_declared_ns;           /* the xmlns attributes alone place each element: its ns enum declares none */
 } th_serialize_opts;
 
 typedef struct {

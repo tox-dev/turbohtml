@@ -14,7 +14,7 @@ from bench.ci import benchmarks
 from bench.core import OPERATIONS
 from bench.operations import INPUTS, Case
 
-from turbohtml import Comment, Document, Element, Namespace, Node, ShadowRoot, Text, parse, parse_xml
+from turbohtml import Comment, Document, DocumentFragment, Element, Namespace, Node, ShadowRoot, Text, parse, parse_xml
 from turbohtml.mutations import MutationObserver
 
 if TYPE_CHECKING:
@@ -2541,6 +2541,16 @@ def test_normalize_recurses_into_child_elements() -> None:
     bold = _found(paragraph, "b")
     assert len(bold) == 1  # the nested adjacent text merged too
     assert bold.html == "<b>xy</b>"
+
+
+def test_normalize_leaves_template_content_runs() -> None:
+    document = parse("<div><template>a</template><p>b</p></div>")
+    content = _found(document, "template").children[0]
+    assert isinstance(content, DocumentFragment)
+    content.append(Text("c"))
+    _found(document, "p").append(Text("d"))
+    _found(document, "div").normalize()
+    assert [len(content.children), len(_found(document, "p").children)] == [2, 1]
 
 
 @pytest.mark.parametrize("count", [pytest.param(3, id="small"), pytest.param(100, id="wide")])

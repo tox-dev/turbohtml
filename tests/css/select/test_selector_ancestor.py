@@ -728,6 +728,19 @@ def test_computed_style_nth_of_out_of_order_deep_tree() -> None:
     assert (colors[1], colors[1].count("red")) == (colors[0], 35)
 
 
+def test_deep_tree_filter_reuses_an_earlier_walks_sibling_answer() -> None:
+    # b100's walk to the a stores its answer under b99, b10's walk takes over the last-walk record, so b200's walk
+    # stops on the answer stored under b99
+    html: Final[str] = f"<section><div><a></a>{''.join(f'<b id=b{index}></b>' for index in range(1, 201))}</div>"
+    order: Final[list[str]] = ["b100", "b10", "b200"]
+    assert [_filtered_ids(document, order) for document in (parse(html), _deep(html))] == [order, order]
+
+
+def _filtered_ids(document: Document, order: list[str]) -> list[str | None]:
+    by_id: Final[dict[str | None, Element]] = {node.attr("id"): node for node in document.select("b")}
+    return [node.attr("id") for node in compile("section a ~ b").filter([by_id[name] for name in order])]
+
+
 def test_computed_style_deep_has_past_memo_limit() -> None:
     # 128 :has() arguments of two compounds keep two answers per element, past the bytes of answers the cascade keeps
     arguments: Final[int] = 128

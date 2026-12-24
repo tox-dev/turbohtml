@@ -26,6 +26,17 @@
 #include "serialize/buffer.h" /* the sbuf struct and its reserve/append hot path */
 #include "serialize/xml_text.h"
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+static inline int sbuf_ctz(unsigned value) {
+    unsigned long index;
+    _BitScanForward(&index, value);
+    return (int)index;
+}
+#else
+#define sbuf_ctz __builtin_ctz
+#endif
+
 /* The #document attribute sort works in fixed stack buffers: at most this many
    attributes are ordered, each rendered name capped at this many bytes. */
 #define MAX_SORTED_ATTRS 64
@@ -101,17 +112,6 @@ static inline int sbuf_block_has_special(const Py_UCS4 *text, int escape_quote, 
 
 #define SBUF_SCAN_STEP 8
 #define SBUF_VECTOR_FIND
-
-#if defined(_MSC_VER)
-#include <intrin.h>
-static inline int sbuf_ctz(unsigned value) {
-    unsigned long index;
-    _BitScanForward(&index, value);
-    return (int)index;
-}
-#else
-#define sbuf_ctz __builtin_ctz
-#endif
 
 /* Two vectors of four code points pack into one of eight 16-bit lanes. Every special is below 0x100 and
    the saturating pack maps anything wider to 0x7FFF, so the 16-bit compares match exactly the same code
@@ -1788,7 +1788,7 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
     xml_ns_emitted emitted = {0};
     const th_xml_unwrap_frame *unwrapped = ser_xml_unwrapped(opts->xml_unwrap, node->parent);
     const th_node *parent = unwrapped == NULL ? node->parent : unwrapped->anchor;
-    if (parent == NULL ? node->ns != TH_NS_HTML : parent->ns != node->ns) {
+    if (!opts->xml_declared_ns && (parent == NULL ? node->ns != TH_NS_HTML : parent->ns != node->ns)) {
         sbuf_puts(out, node->ns == TH_NS_HTML  ? " xmlns=\"\""
                        : node->ns == TH_NS_SVG ? " xmlns=\"http://www.w3.org/2000/svg\""
                                                : " xmlns=\"http://www.w3.org/1998/Math/MathML\"");
