@@ -3083,7 +3083,7 @@ static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
 }
 
 /* A declaration added below an answered climb changes only the answers for its own prefix; clearing every prefix
-   would let one generated declaration per element repeat the full climbs. */
+   would let one late namespace node per element repeat the full climbs. */
 static void output_ns_cache_invalidate(engine *eng, const th_node *node, const char *name, Py_ssize_t name_len) {
     if (node->first_child == NULL || name_len <= 6 || memcmp(name, "xmlns:", 6) != 0) {
         return;
@@ -3291,6 +3291,18 @@ static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_n
     }
     match_set_free(&seen);
     return rc;
+}
+
+/* Section 7.1.3 makes an attribute added to an element that already has children an error, and libxslt signals it.
+   Ignoring it, the other choice the section allows, would let a stylesheet that libxslt rejects run here. The output
+   tree holds no empty text node, so any child counts. */
+static int reject_late_attribute(engine *eng, const th_node *out_parent) {
+    if (out_parent->first_child == NULL) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError,
+                    "xslt: attribute nodes must be added before any child nodes are added to an element");
+    return fail_py(eng);
 }
 
 static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, const th_node_attr *attr);
@@ -4310,12 +4322,39 @@ static int attribute_ns_prefix(engine *eng, th_node *out_parent, const Py_UCS4 *
     return 0;
 }
 
-/* xsl:attribute name={avt}: set an attribute on the containing result element. */
-/* Place a namespaced attribute (xsl:attribute with a namespace) on out_parent under section
-   7.1.3: reuse a prefix the element already binds to that URI, else declare a fresh generated
-   ns_N prefix, then set the "prefix:local" attribute. */
+/* Whether a prefixed xsl:attribute name keeps its stylesheet prefix on out_parent: it does where the prefix is bound to
+   uri there, or bound nowhere, in which case out_parent declares it. Returns -1 on allocation failure. */
+static int keep_attribute_prefix(engine *eng, th_node *out_parent, const char *prefix, Py_ssize_t prefix_len,
+                                 const Py_UCS4 *uri, Py_ssize_t uri_len) {
+    const th_node_attr *declared;
+    if (output_prefix_binding(eng, out_parent, prefix, prefix_len, &declared) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory");                                           /* GCOVR_EXCL_LINE */
+    }
+    if (declared != NULL) {
+        return ns_binding_matches(declared, uri, uri_len);
+    }
+    char *decl = PyMem_Malloc((size_t)prefix_len + 7);
+    if (decl == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    int decl_len = snprintf(decl, (size_t)prefix_len + 7, "xmlns:%.*s", (int)prefix_len, prefix);
+    int rc = th_node_attr_set(eng->out_tree, out_parent, decl, decl_len, uri, uri_len, 1);
+    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        output_ns_cache_invalidate(eng, out_parent, decl, decl_len);
+    }
+    PyMem_Free(decl);
+    if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    return 1;
+}
+
+/* Place a namespaced attribute on out_parent under section 7.1.3: keep the preferred prefix, the one a name without a
+   namespace attribute was written with, where keep_attribute_prefix allows, else reuse a prefix the element already
+   binds to that URI, else declare a fresh generated ns_N prefix, then set the "prefix:local" attribute. */
 static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name, Py_ssize_t name_len,
-                           const Py_UCS4 *nsuri, Py_ssize_t nsuri_len, const Py_UCS4 *value, Py_ssize_t value_len) {
+                           const Py_UCS4 *nsuri, Py_ssize_t nsuri_len, const char *preferred, Py_ssize_t preferred_len,
+                           const Py_UCS4 *value, Py_ssize_t value_len) {
     Py_ssize_t local_start = 0;
     for (Py_ssize_t index = 0; index < name_len; index++) {
         if (name[index] == ':') {
@@ -4337,12 +4376,19 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
     if (replaced) {
         return 0;
     }
-    const char *prefix;
-    Py_ssize_t prefix_len = 0;
+    const char *prefix = preferred;
+    Py_ssize_t prefix_len = preferred_len;
+    int kept =
+        preferred == NULL ? 0 : keep_attribute_prefix(eng, out_parent, preferred, preferred_len, nsuri, nsuri_len);
+    if (kept < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;  /* GCOVR_EXCL_LINE */
+    }
     char generated[32];
-    int chosen = attribute_ns_prefix(eng, out_parent, nsuri, nsuri_len, generated, &prefix, &prefix_len);
-    if (chosen < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;    /* GCOVR_EXCL_LINE */
+    if (!kept) {
+        int chosen = attribute_ns_prefix(eng, out_parent, nsuri, nsuri_len, generated, &prefix, &prefix_len);
+        if (chosen < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
     }
     xb qname = {0};
     for (Py_ssize_t index = 0; index < prefix_len; index++) {
@@ -4374,9 +4420,37 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
     return 0;
 }
 
+/* The stylesheet declaration of the prefix of name, an xsl:attribute name without a namespace attribute, which section
+   7.1.3 expands with the declarations in effect on instruction. An unprefixed name, or one in the xml namespace, keeps
+   its spelling and gets NULL with a NULL *prefix; an undeclared prefix gets NULL with its spelling in *prefix, which
+   the caller owns. Returns -1 on allocation failure. */
+static int attribute_name_declaration(engine *eng, th_node *instruction, const Py_UCS4 *name, Py_ssize_t name_len,
+                                      char **prefix, Py_ssize_t *prefix_len, const th_node_attr **declared) {
+    *prefix = NULL;
+    *declared = NULL;
+    Py_ssize_t colon = qname_colon(name, name_len);
+    if (colon < 0 || ucs4_ascii_eq(name, colon, "xml")) {
+        return 0;
+    }
+    *prefix = ucs4_to_utf8(name, colon, prefix_len);
+    if (*prefix == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    int resolved =
+        pattern_declaration(&eng->sheet_declarations, eng->sheet_tree, instruction, *prefix, *prefix_len, declared);
+    if (resolved < 0) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    return 0;
+}
+
+/* xsl:attribute name={avt}: set an attribute on the containing result element. */
 static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) {
     if (out_parent->type != TH_NODE_ELEMENT) {
         return 0;
+    }
+    if (reject_late_attribute(eng, out_parent) < 0) {
+        return -1;
     }
     Py_ssize_t name_len = 0;
     const Py_UCS4 *name_avt = attr_lookup(eng->sheet_tree, instruction, "name", 4, &name_len);
@@ -4397,28 +4471,50 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
         return -1;
     }
     /* eval_avt yields a NULL buffer for an empty result, so a namespace="" attribute leaves nsuri
-       NULL and falls through to a plain name; a non-NULL nsuri always has a positive length. */
+       NULL and falls through to the name's local part; a non-NULL nsuri always has a positive length. */
     if (!computed_name_valid(nsuri != NULL ? NAME_NAMESPACED_ATTRIBUTE : NAME_ATTRIBUTE, name, resolved_len)) {
         PyMem_Free(name);
         PyMem_Free(nsuri);
         return 0; /* XSLT 1.0 7.1.3 recovery: skip the attribute */
+    }
+    char *prefix = NULL;
+    Py_ssize_t prefix_len = 0;
+    const th_node_attr *declared = NULL;
+    if (ns_avt == NULL) {
+        int found = attribute_name_declaration(eng, instruction, name, resolved_len, &prefix, &prefix_len, &declared);
+        if (found < 0) {        /* GCOVR_EXCL_BR_LINE: allocation failure */
+            PyMem_Free(name);   /* GCOVR_EXCL_LINE */
+            PyMem_Free(prefix); /* GCOVR_EXCL_LINE */
+            return -1;          /* GCOVR_EXCL_LINE */
+        }
+    }
+    if (prefix != NULL && declared == NULL) {
+        PyMem_Free(name);
+        PyMem_Free(prefix);
+        return 0; /* XSLT 1.0 7.1.3 recovery: a name that cannot be expanded is skipped */
     }
     Py_UCS4 *value;
     Py_ssize_t value_len = 0;
     if (instantiate_string(eng, instruction, &value, &value_len) < 0) {
         PyMem_Free(name);
         PyMem_Free(nsuri);
+        PyMem_Free(prefix);
         return -1;
     }
-    if (nsuri != NULL) {
-        int rc = do_attribute_ns(eng, out_parent, name, resolved_len, nsuri, nsuri_len, value, value_len);
+    if (nsuri != NULL || declared != NULL) {
+        int rc = nsuri != NULL
+                     ? do_attribute_ns(eng, out_parent, name, resolved_len, nsuri, nsuri_len, NULL, 0, value, value_len)
+                     : do_attribute_ns(eng, out_parent, name, resolved_len, declared->value, declared->value_len,
+                                       prefix, prefix_len, value, value_len);
         PyMem_Free(name);
         PyMem_Free(value);
         PyMem_Free(nsuri);
+        PyMem_Free(prefix);
         return rc;
     }
+    Py_ssize_t local_start = ns_avt == NULL ? 0 : qname_colon(name, resolved_len) + 1;
     Py_ssize_t utf8_len = 0;
-    char *utf8 = ucs4_to_utf8(name, resolved_len, &utf8_len);
+    char *utf8 = ucs4_to_utf8(name + local_start, resolved_len - local_start, &utf8_len);
     PyMem_Free(name);
     if (utf8 == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         PyMem_Free(value);                 /* GCOVR_EXCL_LINE */
@@ -7597,6 +7693,9 @@ static int output_prefix_binding(engine *eng, th_node *element, const char *pref
    prefixed name keeps the namespace it has in the source: a prefix nothing binds in the output is declared, one bound
    to another URI gives way to a prefix bound to the attribute's URI or a generated ns_N, as for xsl:attribute. */
 static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, const th_node_attr *attr) {
+    if (reject_late_attribute(eng, out_parent) < 0) {
+        return -1;
+    }
     Py_ssize_t name_len = 0;
     const char *name = th_attr_name(eng->src_tree, attr->name_atom, &name_len);
     const char *colon = memchr(name, ':', (size_t)name_len);
