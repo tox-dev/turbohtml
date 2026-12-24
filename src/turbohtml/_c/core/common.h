@@ -474,4 +474,11 @@ static inline uint64_t swar_haslane32(uint64_t word, uint32_t value) {
     return (lanes - 0x0000000100000001ULL) & ~lanes & 0x8000000080000000ULL;
 }
 
+/* Call str's own `name` method on the str `value`. A subclass override could return something that is not a str, so
+   only an exact str takes the cheaper bound-method call. */
+static inline PyObject *th_str_method(PyObject *value, const char *name) {
+    return PyUnicode_CheckExact(value) ? PyObject_CallMethod(value, name, NULL)
+                                       : PyObject_CallMethod((PyObject *)&PyUnicode_Type, name, "O", value);
+}
+
 #endif /* TURBOHTML_H */

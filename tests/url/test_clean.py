@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import pickle  # ruff:ignore[suspicious-pickle-import]  # round-tripping this test's own options
 from ipaddress import IPv6Address
 from typing import TYPE_CHECKING, Final
 
@@ -303,6 +304,61 @@ def test_extract_links_rejects_a_parameter_name_that_is_not_a_str() -> None:
 def test_query_deny_none_raises(call: Callable[[UrlCleaning], object]) -> None:
     with pytest.raises(TypeError, match="query_deny must be a frozenset of str, not None"):
         call(UrlCleaning(query_deny=None))  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda options: clean_url("http://x.example/de/a?lang=en", options), id="clean_url"),
+        pytest.param(
+            lambda options: extract_links('<a href="/a" hreflang="de">a</a>', "http://x.example/", options),
+            id="extract_links",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("language", "type_name"),
+    [
+        pytest.param(5, "int", id="int"),
+        pytest.param(b"de", "bytes", id="bytes"),
+        pytest.param(["de"], "list", id="list"),
+    ],
+)
+def test_unpickled_language_that_is_not_a_str_raises(
+    call: Callable[[UrlCleaning], object], language: int | bytes | list[str], type_name: str
+) -> None:
+    options = UrlCleaning()
+    object.__setattr__(options, "language", language)  # ruff:ignore[unnecessary-dunder-call]  # skips __post_init__
+    with pytest.raises(TypeError, match=f"language must be a str or None, not {type_name}"):
+        call(pickle.loads(pickle.dumps(options)))  # ruff:ignore[suspicious-pickle-usage]  # this test's own bytes
+
+
+@pytest.mark.parametrize("value", [pytest.param("id", id="str"), pytest.param(b"id", id="bytes")])
+@pytest.mark.parametrize("field", ["query_allow", "query_deny"])
+def test_query_names_as_a_bare_str_raise(field: str, value: str | bytes) -> None:
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        UrlCleaning(**{field: value})  # ty: ignore[invalid-argument-type]  # the check is the point
+
+
+@pytest.mark.parametrize("value", [pytest.param("id", id="str"), pytest.param(bytearray(b"id"), id="bytearray")])
+@pytest.mark.parametrize("field", ["query_allow", "query_deny"])
+def test_unpickled_query_names_as_a_bare_str_raise(field: str, value: str | bytearray) -> None:
+    options = UrlCleaning()
+    object.__setattr__(options, field, value)  # ruff:ignore[unnecessary-dunder-call]  # skips __post_init__
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        clean_url("https://a.com/?id=1&i=2", options)
+
+
+def test_query_names_fold_with_str_lower() -> None:
+    url = "https://a.com/?id=1&b=2"
+    assert clean_url(url, UrlCleaning(query_deny=frozenset({_LowerOverride("ID")}))) == "https://a.com/?b=2"
+
+
+class _LowerOverride(str):  # ruff:ignore[subclass-builtin]  # the native fold must not dispatch to the subclass
+    __slots__ = ()
+
+    def lower(self) -> str:
+        return self.upper()
 
 
 @pytest.mark.parametrize(
