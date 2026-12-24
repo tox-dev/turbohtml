@@ -265,9 +265,7 @@ static int append_selected(PyObject *out, module_state *state, PyObject *handle,
         }
         handle_note_walk(handle_obj, origin, walked);
     }
-    if (memo.table.slots != NULL) {
-        sel_memo_free(&memo.table);
-    }
+    sel_memo_free(&memo.table);
     if (memo.table.failed) {
         PyErr_SetString(PyExc_ValueError, "selector query exceeds memo allowance");
         error = 1;
