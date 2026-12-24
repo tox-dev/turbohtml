@@ -5603,11 +5603,46 @@ def _returns(result: str) -> Converter:
             id="code-span-after-opener",
         ),
         pytest.param(
-            "<p>x <i>a</i>y<u>b</u></p>",
-            {"i": _returns("[a]("), "u": _returns("`)`")},
-            "x [a](y`\\)`",
-            "<p>x [a](y<code>\\)</code></p>",
-            id="code-span-shows-escape",
+            "<p>x</p><div><u>a</u>doc<i>b</i></div>",
+            {"u": _returns("\n\n    [a]("), "i": _returns(")\n\n")},
+            "x\n\n\n\n    [a](doc)",
+            "<p>x</p>\n<pre><code>[a](doc)\n</code></pre>",
+            id="indented-code",
+        ),
+        pytest.param(
+            "<p>x <s><u>a</u>//pwn.example<i>b</i></s></p>",
+            {"u": _returns("[a]("), "i": _returns(")"), "s": lambda _element, text: f"\n\n    {text}\n\n"},
+            "x \n\n    [a](//pwn.example)",
+            "<p>x</p>\n<pre><code>[a](//pwn.example)\n</code></pre>",
+            id="indented-code-by-parent",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns('[a](x "'), "i": _returns('")')},
+            '[a](x "//pwn.example")',
+            '<p><a href="x" title="//pwn.example">a</a></p>',
+            id="title-double",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a](/ok '"), "i": _returns("')")},
+            "[a](/ok '//pwn.example')",
+            '<p><a href="/ok" title="//pwn.example">a</a></p>',
+            id="title-single",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a](x ("), "i": _returns("))")},
+            "[a](x (//pwn.example))",
+            '<p><a href="x" title="//pwn.example">a</a></p>',
+            id="title-paren",
+        ),
+        pytest.param(
+            "<p>x <s><u>a</u>//pwn.example<i>b</i></s></p>",
+            {"u": _returns("[a]("), "i": _returns(")"), "s": lambda _element, text: f'[x](/y "{text}")'},
+            'x [x](/y "[a](//pwn.example)")',
+            '<p>x <a href="/y" title="[a](//pwn.example)">x</a></p>',
+            id="title-by-parent",
         ),
         pytest.param(
             "<p><kbd>(</kbd>//pwn.example<i>a</i></p>",
@@ -5711,6 +5746,25 @@ def test_converter_result_link_takes_no_document_text(
     html: str, converters: dict[str, Converter], expected: str, rendered: str
 ) -> None:
     markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert MarkdownIt("commonmark").render(markdown).strip() == rendered
+
+
+@pytest.mark.parametrize(
+    ("result", "expected", "rendered"),
+    [
+        pytest.param("`)`", "x [a](y`)`", '<p>x <a href="y%60">a</a>`</p>', id="code-span"),
+        pytest.param(
+            "<http://e.test/)>",
+            "x [a](y<http://e.test/)>",
+            '<p>x <a href="y%3Chttp://e.test/">a</a>&gt;</p>',
+            id="autolink",
+        ),
+    ],
+)
+def test_converter_result_close_kept_where_a_backslash_shows(result: str, expected: str, rendered: str) -> None:
+    converters = {"i": _returns("[a]("), "u": _returns(result)}
+    markdown = parse("<p>x <i>a</i>y<u>b</u></p>").to_markdown(Markdown(converters=converters))
     assert markdown == expected
     assert MarkdownIt("commonmark").render(markdown).strip() == rendered
 

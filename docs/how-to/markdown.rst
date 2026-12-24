@@ -278,14 +278,18 @@ the URL. The writer escapes the ``(`` that opened it when both results end up in
 the ``)`` otherwise: results ``![a](`` and ``)`` around the text ``//pwn.example`` come out as ``![a](//pwn.example\)``.
 A link that one result returns whole stays a link, even around the text the converter was handed, and so does one that
 two results build with no document text between them. Such a link is the converter's own: a result of ``](//y.example)``
-inside an ``<a>`` closes the writer's link text and gives the link that URL. A reader shows the backslash when the ``)``
-sits in a code span, here as the code ``\)``:
+inside an ``<a>`` closes the writer's link text and gives the link that URL. Document text in a title leaves the URL the
+converter's own, so ``[a](x "`` and ``")`` around it stay a link. Where a backslash before the ``)`` would show, because
+it sits in a code span or an autolink once the link fails, and the ``(`` is in an earlier top-level result, the writer
+leaves both alone and the link takes in the text:
 
 .. doctest::
 
     >>> converters = {"i": lambda element, text: "[a](", "u": lambda element, text: "`)`"}
     >>> print(turbohtml.parse("<p><i>a</i>y<u>b</u></p>").to_markdown(Markdown(converters=converters)))
-    [a](y`\)`
+    [a](y`)`
+
+Return such a link whole from one converter, or keep the code span and its ``)`` out of results that close a link.
 
 To tell document text from a converter's own, the writer looks for the text it handed the converter in the result, first
 as is, then with the whitespace at its ends stripped. Text found in more than one place counts as document text in every
