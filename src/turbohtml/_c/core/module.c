@@ -40,10 +40,9 @@ PyObject *th_list_of(PyObject *iterable) {
     if (PyList_CheckExact(iterable) || PyTuple_CheckExact(iterable) || PyAnySet_CheckExact(iterable)) {
         return PySequence_List(iterable);
     }
-    /* list() copies a keys or items view under the dict's lock, so a resize by another thread cannot interrupt it the
-       way it interrupts an iterator with "dictionary changed size during iteration". A mappingproxy or dict subclass
-       policy field hands its items() view to policy_items. */
-    if (Py_IS_TYPE(iterable, &PyDictKeys_Type) || Py_IS_TYPE(iterable, &PyDictItems_Type)) {
+    /* list() copies a keys view under the dict's lock, so a resize by another thread cannot interrupt it the way it
+       interrupts an iterator with "dictionary changed size during iteration" */
+    if (Py_IS_TYPE(iterable, &PyDictKeys_Type)) {
         return PySequence_List(iterable);
     }
     PyObject *iterator = PyObject_GetIter(iterable);
@@ -776,6 +775,7 @@ static int html_traverse(PyObject *module, visitproc visit, void *arg) {
     Py_VISIT(state->pattern_type);           /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->re_compile);             /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->mapping_abc);            /* GCOVR_EXCL_BR_LINE: same */
+    Py_VISIT(state->dict_items_type);        /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->markup_type);            /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->xpath_string_type);      /* GCOVR_EXCL_BR_LINE: same */
     Py_VISIT(state->xpath_type);             /* GCOVR_EXCL_BR_LINE: same */
@@ -870,6 +870,7 @@ static int html_clear(PyObject *module) {
     Py_CLEAR(state->pattern_type);
     Py_CLEAR(state->re_compile);
     Py_CLEAR(state->mapping_abc);
+    Py_CLEAR(state->dict_items_type);
     Py_CLEAR(state->markup_type);
     Py_CLEAR(state->xpath_string_type);
     Py_CLEAR(state->xpath_type);
