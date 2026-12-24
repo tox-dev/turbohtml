@@ -6772,6 +6772,20 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
             "<p>[a](`xy)`</p>",
             id="failed-opener-after-result-bracket",
         ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u>w<q>c</q></p>",
+            {"i": _returns("- [a](x"), "u": _returns(' "t\n2. q\nz'), "q": _returns('")')},
+            '- [a](xy "t\n2. q\nzw")',
+            '<ul>\n<li>[a](xy &quot;t</li>\n</ul>\n<ol start="2">\n<li>q\nzw&quot;)</li>\n</ol>',
+            id="result-item-ended-by-sibling-list",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u>w<q>c</q></p>",
+            {"i": _returns("- [a](x"), "u": _returns(' "t\n2.\nz'), "q": _returns('")')},
+            '- [a](xy "t\n2.\nzw")',
+            '<ul>\n<li>[a](xy &quot;t</li>\n</ul>\n<ol start="2">\n<li></li>\n</ol>\n<p>zw&quot;)</p>',
+            id="result-item-ended-by-empty-sibling-list",
+        ),
     ],
 )
 def test_converter_result_link_reads_destination_and_title(
