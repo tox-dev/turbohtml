@@ -465,6 +465,7 @@ def test_non_string_input_is_rejected() -> None:
 
 def test_detect_language_lowers_a_str_subclass_with_str_lower() -> None:
     text = "Die Ordnung muss für immer bleiben und gut funktionieren heute."
+    assert _LowerOverride(text).lower() == text.upper()
     assert detect_language(_LowerOverride(text)) == detect_language(text)
 
 
@@ -1139,6 +1140,7 @@ class _FailingCodes:
 
 
 def test_detection_constraint_folds_a_str_subclass_with_str_casefold() -> None:
+    assert _CasefoldOverride("WINDOWS-1251").casefold() == "WINDOWS-1251-overridden"
     codes = frozenset({_CasefoldOverride("WINDOWS-1251")})
     assert detect_all(_OPTIONS_RUSSIAN, Detection(allowed=codes)) == detect_all(
         _OPTIONS_RUSSIAN, Detection(allowed=frozenset({"windows-1251"}))
