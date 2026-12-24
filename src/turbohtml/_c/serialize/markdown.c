@@ -2717,6 +2717,83 @@ static Py_ssize_t md_code_newlines(Py_UCS4 *text, Py_ssize_t len) {
     return written;
 }
 
+/* How far back from a code span md_code_ends_label looks for the `[` of the label its text would end, past the 999
+   characters commonmark.js reads a label to: markdown-it reads one to any length, so a label still open that far back
+   counts as open. */
+#define MD_LABEL_REACH 1024
+
+/* Whether code text, written as a code span, would end the label of a link reference definition that a converter's
+   result opened at the head of a line before it: a reader reads a label to its first `]` no backslash escapes with no
+   regard to code spans (CommonMark 4.7), so the span's `]:` would make a definition of the paragraph, the document text
+   in the span its destination. The writer's own text escapes its brackets, and its own link text keeps its `[`. */
+static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len) {
+    if (ctx->origin_next == 0 || !ctx->escape_prose || ctx->in_cell) {
+        return 0;
+    }
+    Py_ssize_t index = 0;
+    while (index < len && text[index] != '[' && text[index] != ']') {
+        TH_WORK_STEP();
+        index += text[index] == '\\' ? 2 : 1;
+    }
+    if (index + 1 >= len || text[index] != ']' || text[index + 1] != ':') {
+        return 0;
+    }
+    const Py_UCS4 *data = ctx->out.data;
+    Py_ssize_t at = ctx->out.len;
+    Py_ssize_t stop = at > MD_LABEL_REACH ? at - MD_LABEL_REACH : 0;
+    int blank = 0; /* the line after the newline the walk reaches holds only whitespace and quote markers */
+    for (;;) {
+        if (at == stop) {
+            return stop > 0;
+        }
+        TH_WORK_STEP();
+        Py_UCS4 ch = data[--at];
+        if (ch == '\n') {
+            if (blank) {
+                return 0; /* a blank line ends the paragraph, and a label with it */
+            }
+            blank = 1;
+            continue;
+        }
+        blank &= ch == ' ' || ch == '\t' || ch == '>';
+        if (ch != '[' && ch != ']') {
+            continue;
+        }
+        Py_ssize_t slash = at;
+        while (slash > stop && data[slash - 1] == '\\') {
+            TH_WORK_STEP();
+            slash--;
+        }
+        if (slash == stop && stop > 0) {
+            return 1;
+        }
+        if ((at - slash) % 2 == 1) {
+            continue;
+        }
+        if (ch == ']') {
+            return 0;
+        }
+        break;
+    }
+    for (Py_ssize_t mark = ctx->marker_base; mark < ctx->marker_count; mark++) {
+        TH_WORK_STEP();
+        const md_marker *marker = &ctx->markers[mark];
+        if (marker->open_at <= at && at < marker->open_at + marker->open_len) {
+            return 0; /* the `[` opens the writer's own link text */
+        }
+    }
+    /* a definition starts a line, past the indent and the block quote and list item markers its containers put there,
+       which a result may have opened too, so any indent counts */
+    Py_ssize_t line = at;
+    while (line > stop && (data[line - 1] == ' ' || data[line - 1] == '\t' || data[line - 1] == '>' ||
+                           data[line - 1] == '-' || data[line - 1] == '+' || data[line - 1] == '*' ||
+                           data[line - 1] == '.' || data[line - 1] == ')' || is_ascii_digit(data[line - 1]))) {
+        TH_WORK_STEP();
+        line--;
+    }
+    return line == 0 || data[line - 1] == '\n' || line == stop;
+}
+
 /* Write an element's text as a code span. block marks a code block written inline,
    whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
@@ -2746,8 +2823,9 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
     Py_ssize_t start = ctx->out.len;
     /* a backtick right before this span would merge the two code runs into one (CommonMark 6.1), and a backtick run or
        link destination a converter's result left open would take this span's fence, or a `)` in it, as its end and
-       read the code as Markdown; raw inline HTML holds neither, its content escaped so a reader takes it literally */
-    if ((start > 0 && ctx->out.data[start - 1] == '`') || ctx->code_raw) {
+       read the code as Markdown; raw inline HTML holds neither, its content escaped so a reader takes it literally,
+       and its `]` escaped ends no link label a result opened */
+    if ((start > 0 && ctx->out.data[start - 1] == '`') || ctx->code_raw || md_code_ends_label(ctx, content.data, len)) {
         /* a backtick fence opener that a result left as the line's head takes the text after it as its info string,
            which holds a backtick in the fenced form; a comment holding one keeps the raw form from opening the fence */
         Py_ssize_t tail = ctx->fence_tail;

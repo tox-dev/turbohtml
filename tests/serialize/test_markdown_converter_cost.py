@@ -112,3 +112,24 @@ def test_whitespace_converter_results_steps_grow_linearly(work_steps: WorkSteps,
     work_steps.assert_linear(
         lambda count: partial(parse(host.format("<u></u>" * count)).to_markdown, markdown), (500, 2000)
     )
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        pytest.param("[a", id="label-open"),
+        pytest.param("x", id="no-label"),
+        pytest.param("-[a", id="label-after-dash"),
+    ],
+)
+@pytest.mark.parametrize(
+    "code",
+    [pytest.param("]: y", id="closer"), pytest.param("q", id="plain")],
+)
+def test_code_spans_after_result_label_steps_grow_linearly(work_steps: WorkSteps, lead: str, code: str) -> None:
+    # every span that could end the label looks back a bounded stretch for its `[`, however many spans came before
+    markdown = Markdown(converters={"v": lambda _element, _text: lead})
+    work_steps.assert_linear(
+        lambda count: partial(parse(f"<p><v>a</v>{f'<code>{code}</code> ' * count}</p>").to_markdown, markdown),
+        (500, 2000),
+    )
