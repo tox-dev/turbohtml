@@ -552,15 +552,27 @@ def test_document_rejects_non_node_section_item(section: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "value",
-    [pytest.param("ab", id="str"), pytest.param(b"ab", id="bytes"), pytest.param(bytearray(b"ab"), id="bytearray")],
+    ("value", "markup"),
+    [
+        pytest.param("ab", "ab", id="ascii"),
+        pytest.param("", "", id="empty"),
+        pytest.param("a<&\U0001f600", "a&lt;&amp;\U0001f600", id="escaped-and-astral"),
+    ],
 )
 @pytest.mark.parametrize("section", ["head", "body"])
-def test_document_rejects_a_str_section(section: str, value: str | bytes | bytearray) -> None:
-    # iterated, body="ab" would become one Text node per character
-    with pytest.raises(
-        TypeError, match=rf"^{section} must be a collection of nodes and str, not {type(value).__name__}$"
-    ):
+def test_document_wraps_a_bare_str_section_in_one_text_node(section: str, value: str, markup: str) -> None:
+    page = document(charset=None, **{section: value})
+    expected = {"head": f"<head>{markup}</head><body></body>", "body": f"<head></head><body>{markup}</body>"}[section]
+    assert page.serialize() == f"<!DOCTYPE html><html>{expected}</html>"
+    holder = page.find(section)
+    assert holder is not None
+    assert [(type(child), child.text) for child in holder.children] == [(Text, value)]
+
+
+@pytest.mark.parametrize("value", [pytest.param(b"ab", id="bytes"), pytest.param(bytearray(b"ab"), id="bytearray")])
+@pytest.mark.parametrize("section", ["head", "body"])
+def test_document_rejects_a_bytes_section(section: str, value: bytes | bytearray) -> None:
+    with pytest.raises(TypeError, match="child must be a node"):
         document(**{section: value})  # ty: ignore[invalid-argument-type]  # the check is the point
 
 

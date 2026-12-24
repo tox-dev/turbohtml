@@ -537,8 +537,8 @@ def parse_fragment(
     allow_declarative_shadow_roots: bool = False,
 ) -> Element: ...
 def build_document(
-    head: Iterable[Node | str],
-    body: Iterable[Node | str],
+    head: str | Iterable[Node | str],
+    body: str | Iterable[Node | str],
     title: str | None = None,
     lang: str | None = None,
     charset: str | None = None,
