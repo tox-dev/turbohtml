@@ -20,6 +20,10 @@ if TYPE_CHECKING:
     from traced_bytes import RetainedBytes
     from work_steps import WorkSteps
 
+# a <b> holding four nested ones: their walks take over the records each sibling key keeps per parent, so the walks of
+# the outer run store a sibling answer for every key
+_NESTED_B: Final[str] = f"{'<b>' * 5}{'</b>' * 5}"
+
 _DOC: Final[str] = (
     '<section id="s" class="box wide">'
     '<h2 class="title">T</h2>'
@@ -3274,8 +3278,9 @@ def test_select_bounds_repeated_sibling_checks() -> None:
 def test_select_stops_once_the_sibling_memo_fills(
     work_steps: WorkSteps, query: Callable[[Document, str], object], subject: str
 ) -> None:
-    # each <b> past the first 32 stores one sibling answer per alternative, so the memo fills near the 1,600th; past it
-    # every remaining <b> would walk all its siblings once per alternative
+    # the four nested <b> take over the records of each alternative, so each outer <b> past the first 32 stores one
+    # sibling answer per alternative and the memo fills near the 1,600th; past it every remaining <b> would walk all
+    # its siblings once per alternative
     selector = ",".join(f"a{index} ~ {subject}" for index in range(1000))
     work_steps.assert_within(
         partial(_query_over_memo, query, _indexed_run(4000), selector),
@@ -3290,9 +3295,38 @@ def _query_over_memo(query: Callable[[Document, str], object], document: Documen
 
 
 def _indexed_run(count: int) -> Document:
-    document = parse(f"<main>{'<b></b>' * count}</main>")
+    document = parse(f"<main>{_NESTED_B * count}</main>")
     document.select("p")  # builds the element index, which select_one() reads only once built
     return document
+
+
+@pytest.mark.parametrize(
+    ("selector", "item"),
+    [
+        pytest.param("a{index} ~ b", "<b></b>", id="general-sibling"),
+        pytest.param(":is(a{index} ~ b)", "<b></b>", id="is"),
+        pytest.param("b:has(~ a{index})", "<b></b>", id="has"),
+        pytest.param("a{index} ~ b", f"<b></b>{'<c></c>' * 32}", id="general-sibling-gaps"),
+        pytest.param("a{index} ~ b", "<b><b></b></b>", id="general-sibling-nested"),
+    ],
+)
+def test_select_answers_many_sibling_alternatives(work_steps: WorkSteps, selector: str, item: str) -> None:
+    # the records of each alternative serve the walks in document order, where an answer per sibling and alternative
+    # would fill the memo near the 3,200th <b>
+    alternatives = ",".join(selector.format(index=index) for index in range(500))
+
+    def build(count: int) -> Callable[[], list[Element]]:
+        return partial(parse(f"<main><a499></a499>{item * count}<a499></a499></main>").select, alternatives)
+
+    assert len(build(1000)()) == 1000
+    work_steps.assert_linear(build, (1000, 4000))
+
+
+def test_select_has_later_sibling_walks_past_a_matching_anchor() -> None:
+    # each walk starts where the last one matched, so the record of that walk cannot answer
+    main = parse(f"<main>{'<b></b>' * 40}<i></i></main>").select_one("main")
+    assert isinstance(main, Element)
+    assert main.select("b:has(~ b)") == main.find_all("b")[:-1]
 
 
 def test_matches_bounds_repeated_has_subtree_walks() -> None:

@@ -82,6 +82,11 @@ safety. Mapping a tag to ``script`` still drops it. The sanitizer scrubs added a
 policy must allowlist them. Browsers treat HTML transform targets and injected attribute names as ASCII
 case-insensitive, and the sanitizer follows that rule.
 
+Every name the sanitizer writes from the policy -- a ``set_attributes`` or :class:`Transform` attribute name and a
+``transform_tags`` target tag -- must be one :class:`~turbohtml.Element` accepts, and a target tag must start with an
+ASCII letter. Building the :class:`Sanitizer` raises :exc:`ValueError` otherwise, because the output would reparse such
+a name as other names (``x onclick`` as an ``onclick`` handler) or as text.
+
 .. testcode::
 
     from turbohtml.clean import sanitize, Policy, Transform

@@ -506,6 +506,37 @@ def _watched_edits(count: int) -> partial[list[MutationRecord]]:
     return partial(_edit_each, spans, observer)
 
 
+def test_removal_steps_stay_linear_in_the_subtree_observers(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(_removal_under_observers, (200, 800))
+
+
+def _removal_under_observers(count: int) -> partial[None]:
+    div = _div("<div id=a><b></b></div>")
+    observers = [MutationObserver() for _ in range(count)]
+    for observer in observers:
+        observer.observe(div, child_list=True, subtree=True)
+    return partial(_extract_watched, _element(div.children[0]), observers)
+
+
+def _extract_watched(node: Element, _observers: list[MutationObserver]) -> None:
+    node.extract()
+
+
+def test_observe_again_skips_the_transients_of_other_targets(work_steps: WorkSteps) -> None:
+    work_steps.assert_within(_observe_again_beside(4000), _observe_again_beside(0), factor=1.5)
+
+
+def _observe_again_beside(foreign: int) -> partial[None]:
+    document = parse(f"<div id=a>{'<i></i>' * 8}</div><div id=b>{'<i></i>' * foreign}</div>")
+    own, other = _element(document.find(id="a")), _element(document.find(id="b"))
+    observer = MutationObserver()
+    observer.observe(own, child_list=True, subtree=True)
+    observer.observe(other, child_list=True, subtree=True)
+    for node in [*own.children, *other.children]:
+        node.extract()
+    return partial(observer.observe, own, child_list=True, subtree=True)
+
+
 def test_watch_without_subtree_on_an_ancestor_ignores_a_descendant_edit() -> None:
     doc = parse("<div id=a><p id=b></p></div>")
     outer = _element(doc.find(id="a"))
@@ -783,6 +814,21 @@ def test_observe_rejects_unknown_keyword() -> None:
 )
 def test_non_str_attribute_filter_is_rejected(attribute_filter: list[int | str]) -> None:
     with pytest.raises(TypeError):
+        MutationObserver().observe(_div(), attributes=True, attribute_filter=attribute_filter)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+
+
+@pytest.mark.parametrize(
+    "attribute_filter",
+    [
+        pytest.param("href", id="str"),
+        pytest.param(b"href", id="bytes"),
+        pytest.param(bytearray(b"href"), id="bytearray"),
+    ],
+)
+def test_a_str_attribute_filter_is_rejected(attribute_filter: str | bytes | bytearray) -> None:
+    # iterated, "href" would watch the attributes h, r, e and f
+    name = type(attribute_filter).__name__
+    with pytest.raises(TypeError, match=rf"^attribute_filter must be a collection of str, not {name}$"):
         MutationObserver().observe(_div(), attributes=True, attribute_filter=attribute_filter)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
 
 

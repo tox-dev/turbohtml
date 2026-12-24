@@ -83,8 +83,10 @@ fragment variable copies its nodes.
 The processor is validated against libxslt's own XSLT 1.0 Recommendation corpus -- the ``REC`` and ``REC2``
 stylesheet/source/expected-output triples it ships, which are the worked examples from the spec run through the
 reference implementation. ``tests/conformance/test_xslt_conformance.py`` runs turbohtml over every triple and asserts
-byte-equal output (whitespace normalized per output method). Of the 79 cases, 76 pass exactly; the three that remain use
-the locale-collation, DTD-id, and XPath namespace-axis layers turbohtml does not carry, and are marked ``xfail`` with
-that reason. The corpus is the pinned ``tests/conformance/libxslt`` submodule.
+byte-equal output (whitespace normalized per output method). Of the 79 cases, 75 pass exactly. The other four are marked
+``xfail`` with their reason: one sorts with a German collation, which needs a locale layer turbohtml does not carry; one
+calls ``id()`` on DTD-declared ID attributes, which needs a DTD layer; one compares the strings ``generate-id()``
+returns, which differ between implementations; and in one libxslt keeps a namespace that XSLT 1.0 section 7.1.1 drops.
+The corpus is the pinned ``tests/conformance/libxslt`` submodule.
 
 For the XPath engine underneath, see :doc:`queries`; for a port from lxml, see :doc:`/migration/lxml`.

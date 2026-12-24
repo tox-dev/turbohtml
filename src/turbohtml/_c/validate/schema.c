@@ -1632,6 +1632,10 @@ PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
         return NULL; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
+    if (th_resource_check_argument(base_url, "base_url") < 0 ||
+        th_resource_check_argument(include_root, "include_root") < 0) {
+        return NULL;
+    }
     th_tree *tree = parse_schema_source(source);
     if (tree == NULL) {
         return NULL;
@@ -1690,18 +1694,23 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
                                      args, kwargs, "OO|$p", keywords, &capsule, &node_obj, &collect_errors)) {
         return NULL; /* GCOVR_EXCL_LINE */
     }
-    th_schema *schema = PyCapsule_GetPointer(capsule, CAPSULE_NAME);
-    if (schema == NULL) { /* GCOVR_EXCL_BR_LINE: the shim always passes the capsule it compiled */
-        return NULL;      /* GCOVR_EXCL_LINE */
-    }
-    th_tree *tree;
-    th_node *node;
-    if (turbohtml_node_borrow(module, node_obj, &tree, &node) < 0) {
+    if (!PyCapsule_IsValid(capsule, CAPSULE_NAME)) {
+        PyErr_SetString(PyExc_TypeError, "schema must be a compiled schema from _schema_compile");
         return NULL;
     }
+    th_schema *schema = PyCapsule_GetPointer(capsule, CAPSULE_NAME);
+    th_tree *tree = NULL;
+    th_node *node = NULL;
+    if (is_node(node_obj, PyModule_GetState(module))) {
+        (void)turbohtml_node_borrow(module, node_obj, &tree, &node); /* only a non-node fails to borrow */
+    }
     /* Both validators read the root's tag name and attributes, which only an element has. */
-    if (node->type != TH_NODE_DOCUMENT && node->type != TH_NODE_ELEMENT) {
-        PyErr_SetString(PyExc_TypeError, "schema validation requires a Document or an Element");
+    if (node == NULL || (node->type != TH_NODE_DOCUMENT && node->type != TH_NODE_ELEMENT)) {
+        PyObject *type_name = PyType_GetName(Py_TYPE(node_obj));
+        if (type_name != NULL) { /* GCOVR_EXCL_BR_LINE: only allocation fails */
+            PyErr_Format(PyExc_TypeError, "schema validation requires a Document or an Element, not %U", type_name);
+            Py_DECREF(type_name);
+        }
         return NULL;
     }
     PyObject *errors = PyList_New(0);
