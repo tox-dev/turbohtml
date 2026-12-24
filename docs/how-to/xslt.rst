@@ -131,9 +131,9 @@ element copy its namespace nodes along with it:
     <q:out xmlns:q="urn:1"><q:e xmlns:ns_1="urn:2" ns_1:a="1"/></q:out>
     <q:out xmlns:q="urn:1"><f xmlns:p="urn:2"/></q:out>
 
-A copied ``xmlns`` attribute moves an unprefixed literal result element the same way, along with the elements inside it
-that inherit the default namespace. This holds below an SVG or MathML element too, under both the ``xml`` and the
-default output method.
+On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. Copied onto an unprefixed
+literal result element, it moves that element into its namespace, along with the elements inside it that inherit the
+default namespace. This holds below an SVG or MathML element too, under both the ``xml`` and the default output method.
 
 *********************
  Import a stylesheet
@@ -188,7 +188,7 @@ Building the result counts toward the same limit: about eight characters of text
 other node three. The result tree, together with the result tree fragments that variables and parameters hold and their
 string values, may also take 1152 MiB of memory plus four times what the source document takes. A call that builds more
 raises ``ValueError``, whatever ``operation_limit`` is. Adjacent text in the result is one text node, as in libxslt, so
-a ``cdata-section-elements`` element gets one CDATA section for each run of text.
+under the ``xml`` method a ``cdata-section-elements`` element gets one CDATA section for each run of text.
 
 Building an ``xsl:key`` costs an operation per matched node and per value its ``use`` expression gives. The key tables
 and ``xsl:sort`` keys of a call share an allowance of 10 Mi characters plus the source document's length, and past it

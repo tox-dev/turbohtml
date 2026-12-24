@@ -12926,12 +12926,12 @@ def test_transform_xml_declares_namespaces_of_html_parsed_copy(body: str, expect
     ("body", "expected"),
     [
         pytest.param(
-            '<xsl:template match="/"><e><svg><xsl:copy-of select="/*/@*"/>t</svg></e></xsl:template>',
+            '<xsl:template match="/"><e><svg><xsl:copy-of select="//x/@*"/>t</svg></e></xsl:template>',
             f'<e xmlns="{_SVG_URI}"><svg xmlns="urn:p" k="1">t</svg></e>',
             id="literal",
         ),
         pytest.param(
-            '<xsl:variable name="v"><g><svg><xsl:copy-of select="/*/@*"/><c/></svg></g></xsl:variable>'
+            '<xsl:variable name="v"><g><svg><xsl:copy-of select="//x/@*"/><c/></svg></g></xsl:variable>'
             '<xsl:template match="/"><e><xsl:copy-of select="$v"/></e></xsl:template>',
             f'<e xmlns="{_SVG_URI}"><g xmlns="{_SVG_URI}"><svg xmlns="urn:p" k="1">'
             f'<c xmlns="{_SVG_URI}"/></svg></g></e>',
@@ -12940,8 +12940,9 @@ def test_transform_xml_declares_namespaces_of_html_parsed_copy(body: str, expect
     ],
 )
 def test_transform_copied_default_declaration_moves_svg_literal(body: str, expected: str, method: str) -> None:
+    # an HTML element keeps xmlns as an ordinary attribute, so copying it declares the default namespace
     sheet = _sheet(body, method=method, declare=f'xmlns="{_SVG_URI}"')
-    assert _CANON_PATTERN.sub("", Transform(sheet)(parse_xml('<x xmlns="urn:p" k="1"/>'))) == expected
+    assert _CANON_PATTERN.sub("", Transform(sheet)(turbohtml.parse('<x xmlns="urn:p" k="1">'))) == expected
 
 
 def test_transform_copied_default_declaration_moves_literal_below_svg_element() -> None:
@@ -12949,5 +12950,5 @@ def test_transform_copied_default_declaration_moves_literal_below_svg_element() 
         f'<xsl:template match="/"><xsl:element name="b:s" namespace="{_SVG_URI}">'
         '<m><xsl:copy-of select="//*[@k=1]/@*"/></m></xsl:element></xsl:template>'
     )
-    result = _run('<r><g xmlns="urn:o" k="1">z</g></r>', body, method="xml")
+    result = Transform(_sheet(body, method="xml"))(turbohtml.parse('<r><g xmlns="urn:o" k="1">z</g></r>'))
     assert result == f'<b:s xmlns:b="{_SVG_URI}"><m xmlns="urn:o" k="1"/></b:s>'
