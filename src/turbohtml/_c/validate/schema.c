@@ -989,6 +989,10 @@ typedef struct th_schema {
     Py_ssize_t edecl_cap;
     struct edecl *wild_items;
     Py_ssize_t wild_cap;
+    /* the declarations of one content model sorted by node, refilled for each element that a substitution group
+       member may stand in for; see xsd_substitute_decl */
+    th_node **sorted_decls;
+    Py_ssize_t sorted_cap;
     named_vec attr_names;
     named_vec identities;
     struct xfacet_entry *facet_entries;
@@ -1732,6 +1736,8 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     local.edecl_cap = 0;
     local.wild_items = NULL;
     local.wild_cap = 0;
+    local.sorted_decls = NULL;
+    local.sorted_cap = 0;
     local.attr_names = (named_vec){0};
     attr_scope tree_ns = {.tree = local.tree, .mem = &local.mem};
     local.tree_ns = &tree_ns;

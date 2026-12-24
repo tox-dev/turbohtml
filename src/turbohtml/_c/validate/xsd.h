@@ -3132,9 +3132,12 @@ static int xsd_node_order(const void *left, const void *right) {
 /* The declaration of a child no particle names that stands in for a particle's element through a substitution group
    (§3.3.6): its own global declaration, when one of the heads its chain reaches is declared in the content model and
    lets it substitute. The chain is at most TH_XSD_MAX_REF_DEPTH long; the model's declarations are sorted into
-   *sorted the first time a child that has a head asks, so a child costs a name lookup and a search per head. */
-static th_node *xsd_substitute_decl(th_schema *schema, const qname *name, const edecl_vec *decls, th_node ***sorted) {
-    if (!u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
+   schema->sorted_decls the first time a child of the element that has a head asks (*sorted then turns 1), so a child
+   costs a name lookup and a search per head. That buffer is the one of the validate() call, as one per element would
+   stay in the arena until validation ends. It grows only for a model larger than any before, so what it ever takes is
+   bounded by the schema's content models together. */
+static th_node *xsd_substitute_decl(th_schema *schema, const qname *name, const edecl_vec *decls, int *sorted) {
+    if (decls->count == 0 || !u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
         return NULL;
     }
     th_node *global = named_find(&schema->elements, name->local, name->local_len);
@@ -3142,20 +3145,25 @@ static th_node *xsd_substitute_decl(th_schema *schema, const qname *name, const 
     if (head == NULL) {
         return NULL;
     }
-    if (*sorted == NULL) {
-        *sorted = arena_alloc(&schema->mem, (size_t)(decls->count + 1) * sizeof(th_node *));
-        if (*sorted == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-            return NULL;       /* GCOVR_EXCL_LINE */
+    if (!*sorted) {
+        if (decls->count > schema->sorted_cap) {
+            th_node **grown = arena_alloc(&schema->mem, (size_t)decls->count * sizeof(th_node *));
+            if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return NULL;     /* GCOVR_EXCL_LINE */
+            }
+            schema->sorted_decls = grown;
+            schema->sorted_cap = decls->count;
         }
         TH_WORK_STEPS_ADD(decls->count);
         for (Py_ssize_t index = 0; index < decls->count; index++) {
-            (*sorted)[index] = decls->items[index].decl;
+            schema->sorted_decls[index] = decls->items[index].decl;
         }
-        qsort(*sorted, (size_t)decls->count, sizeof(th_node *), xsd_node_order);
+        qsort(schema->sorted_decls, (size_t)decls->count, sizeof(th_node *), xsd_node_order);
+        *sorted = 1;
     }
     for (; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
         TH_WORK_STEP();
-        if (bsearch(&head, *sorted, (size_t)decls->count, sizeof(th_node *), xsd_node_order) != NULL &&
+        if (bsearch(&head, schema->sorted_decls, (size_t)decls->count, sizeof(th_node *), xsd_node_order) != NULL &&
             xsd_member_find(xsd_xnode(schema, schema_node_qname(schema, head)), name) == global) {
             return global;
         }
@@ -3629,7 +3637,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     for (Py_ssize_t index = 0; index < nmodels; index++) {
         xsd_collect_edecls(schema, models[index], &decls);
     }
-    th_node **particle_decls = NULL;
+    int sorted = 0;
     for (Py_ssize_t index = 0; index < nchildren; index++) {
         child_decls[index] = NULL;
         for (Py_ssize_t decl = 0; decl < decls.count; decl++) {
@@ -3639,7 +3647,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
             }
         }
         if (child_decls[index] == NULL) {
-            child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &particle_decls);
+            child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &sorted);
         }
     }
     for (Py_ssize_t index = 0; index < nchildren; index++) {

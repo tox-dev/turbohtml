@@ -4169,6 +4169,26 @@ def test_children_beside_many_heads_cost_linear_steps(work_steps: WorkSteps) -> 
     work_steps.assert_linear(build, (250, 1000))
 
 
+def test_member_lookup_memory_does_not_grow_with_model_and_elements(peak_bytes: PeakBytes) -> None:
+    # each element sorts its model's declarations into one buffer of the validate() call, not a copy of its own
+    def schema(count: int) -> str:
+        choice = "".join(f'<xs:element name="e{index}"/>' for index in range(count))
+        return _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="w" maxOccurs="unbounded">'
+            f'<xs:complexType><xs:choice minOccurs="0">{choice}</xs:choice></xs:complexType></xs:element>'
+            '</xs:sequence></xs:complexType></xs:element><xs:element name="h"/>'
+            '<xs:element name="m" substitutionGroup="h"/>'
+        )
+
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import XMLSchema\n"
+        "schema = XMLSchema(sys.argv[1])\ndocument = parse_xml(sys.argv[2])\n"
+        "tracemalloc.start()\nschema.validate(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    document: Final[str] = f"<r>{'<w><m/></w>' * 2000}</r>"
+    assert peak_bytes(script, (schema(1000), document)) < 2 * peak_bytes(script, (schema(10), document))
+
+
 def test_xsi_type_down_a_long_simple_type_chain_in_linear_steps(work_steps: WorkSteps) -> None:
     # every element names the deepest type of the chain, which the derivation spans relate to xs:string without a walk
     def build(count: int) -> Callable[[], ValidationResult]:
