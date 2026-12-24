@@ -971,6 +971,7 @@ def test_code(html: str, expected: str) -> None:
         pytest.param("<p><del>a</del><em>_</em></p>", "~~a~~<em>\\_</em>", id="strike-before-emphasis-punct"),
         pytest.param("<p><em>_</em><del>a</del></p>", "*\\_*<del>a</del>", id="emphasis-punct-before-strike"),
         pytest.param("<p><strong>_</strong><del>a</del></p>", "**\\_**<del>a</del>", id="strong-punct-before-strike"),
+        pytest.param("<p><em><del>a</del></em></p>", "*~~a~~*", id="strike-in-emphasis-at-line-start"),
         pytest.param("<p>a<b>  </b>b</p>", "a b", id="whitespace-only-emphasis-dropped"),
         pytest.param("<p><strong><b>x</b>e</strong></p>", "**<strong>x</strong>e**", id="nested-strong-before-text"),
         pytest.param("<p><strong><em>x</em></strong></p>", "**_x_**", id="emphasis-inside-strong"),
@@ -1332,6 +1333,7 @@ _LOOSE_NAV_HTML: Final[str] = (
             id="ordered-and-menu-nested-directly-in-list",
         ),
         pytest.param("<ul><li><em>a</em> b <strong>c</strong></li></ul>", "- *a* b **c**", id="item-inline-run"),
+        pytest.param('<ul><li>a<img src="i"></li></ul>', "- a![](i)", id="item-text-then-image"),
         pytest.param("<ul><li><h2>x</h2><p>y</p></li></ul>", "- ## x\n  y", id="heading-on-item-marker"),
         pytest.param(
             _LOOSE_NAV_HTML,
