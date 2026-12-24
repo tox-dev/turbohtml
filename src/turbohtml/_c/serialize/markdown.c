@@ -1813,7 +1813,7 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
             uint8_t hit = kind & ctx->escape_mask;
             int escape = by_context;
             if (TH_UNLIKELY(hit != 0)) {
-                escape = hit != MD_CH_PAREN || md_link_paren_ends(ctx) || by_context;
+                escape = hit != MD_CH_PAREN || md_link_paren_ends(ctx); /* no context escapes a `)` */
             }
             if (translit) {
                 md_put_char(ctx, ch, escape);
@@ -6467,17 +6467,8 @@ static int md_tail_ends(const Py_UCS4 *tail, const char *key) {
     return 1;
 }
 
-/* md_link_line for a line that may open or end a block, or one in a table cell. */
-static TH_NOINLINE void md_link_line_read(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len,
-                                          int in_cell) {
-    if (!link->line_doubt && link->raw == MD_RAW_NONE) {
-        while (at < len && data[at] != '\n') {
-            TH_WORK_STEP();
-            at++;
-        }
-        link->line_open = at == len;
-        return;
-    }
+/* md_link_line for a line that may open or end a block. */
+static TH_NOINLINE void md_link_line_read(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len) {
     for (; at < len && data[at] != '\n'; at++) {
         TH_WORK_STEP();
         Py_UCS4 ch = data[at];
@@ -6561,14 +6552,15 @@ static TH_NOINLINE void md_link_line_read(md_link *link, const Py_UCS4 *data, Py
 
 /* Read the line at data[at] into link's line up to its newline or len, and settle what the line does once that is
    known: one that opens a block ends the paragraph and every link open in it, and one in a code block or HTML block
-   may end that block. A newline in a table cell ends no line; outside one, the caller starts the next line there.
-   Returns 1 when the line is a paragraph's that is no block start outside a cell, whose end the caller finds, and
-   whose reading up to there it charges, leaving the line open until then. */
-static inline int md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, int in_cell) {
-    if (!link->line_doubt && link->raw == MD_RAW_NONE && !in_cell) {
+   may end that block. The caller starts the next line at the newline, and reads no line in a table cell, whose
+   newlines end none: a cell's text starts with no link open. Returns 1 when the line is a paragraph's that is no
+   block start, whose end the caller finds, and whose reading up to there it charges, leaving the line open until
+   then. */
+static inline int md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len) {
+    if (!link->line_doubt && link->raw == MD_RAW_NONE) {
         return 1; /* nothing in a paragraph's line that is no block start counts before its end */
     }
-    md_link_line_read(link, data, at, len, in_cell);
+    md_link_line_read(link, data, at, len);
     return 0;
 }
 
@@ -6735,14 +6727,15 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
     uint32_t *later = NULL; /* md_later_runs, read once a link that a code span may void meets a `)` */
     /* md_link_line left the line the text starts on to this reading, which charges it once its end is found; every
        line after a newline starts in doubt, which md_link_line reads */
-    int settled = link->line_open && md_link_line(link, data, 0, len, in_cell);
+    int settled = link->line_open && md_link_line(link, data, 0, len);
     /* the openers in the text read before are out of reach */
     md_hold_merge(&link->hold[MD_HOLD_OLD], &link->hold[MD_HOLD_NEW]);
     link->hold[MD_HOLD_CLEAN].opener = -1;
     Py_ssize_t origin = own;
     Py_ssize_t mark = 0;
     Py_ssize_t given = 0; /* the next opener the second reading escapes, at next_given */
-    Py_ssize_t next_given = edits != NULL && !edits->find && edits->opener_count > 0 ? edits->openers[0] : -1;
+    /* a second reading follows only a first that found openers */
+    Py_ssize_t next_given = edits != NULL && !edits->find ? edits->openers[0] : -1;
     int escaped_next = 0;
     /* markdown-it reads a backslash in a destination or title together with the character after it, whatever that
        is, so a link a reader following CommonMark ends at that character may go on there: pair holds the links as
@@ -6923,7 +6916,7 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
             }
             link->quotes = single ? link->line_quotes : link->quotes;
             link->between |= single; /* past a heading's line, or in a new block quote, no paragraph is open */
-            md_link_line(link, data, start, len, in_cell);
+            md_link_line(link, data, start, len);
             at = start - 1; /* the prefix and quote markers are no text of the link's */
         } else if (md_link_class(ch) != MD_LC_OTHER && at + 1 < len &&
                    (md_link_class(ch) == 0 ? md_link_class(data[at + 1]) == 0 && !escaped && !pairs
@@ -6933,17 +6926,20 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
                them, and no `(` opens a link where no `]` comes before it */
             unsigned live = ch == '(' || ch == ')' ? md_link_live(link) : 0;
             int index = live != 0 && (live & (live - 1)) == 0 ? sbuf_ctz(live) : 0;
-            int bare = live != 0 && (live & (live - 1)) == 0 && link->hold[index].places == MD_LINK_BARE &&
-                       (index >= MD_HOLD_OLD || origin > MD_ORIGIN_WRITER);
+            /* a clean hold that the writer's text went into has crossed already (md_link_cross_holds), so a bare one
+               reads the converter's own text, where parentheses only count */
+            int bare = live != 0 && (live & (live - 1)) == 0 && link->hold[index].places == MD_LINK_BARE;
             if (bare || (ch != '(' && ch != ')')) {
                 Py_ssize_t stop = mark < mark_count && marks[mark].at < len ? marks[mark].at : len;
                 Py_ssize_t run = at + 1;
                 if (bare) {
                     md_hold *hold = &link->hold[index];
                     Py_UCS4 previous = link->previous;
+                    /* no `]` comes before a `(` in the run, and no opener the second reading escapes is one: those
+                       are brackets and backticks, or a `(` that starts the result */
                     for (; run < stop; run++) {
                         unsigned kind = md_link_class(data[run]);
-                        if (kind == MD_LC_OPEN && run != next_given && previous != ']') {
+                        if (kind == MD_LC_OPEN) {
                             hold->least++;
                             hold->most++;
                         } else if (kind == MD_LC_CLOSE && hold->least > 0) {
