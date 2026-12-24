@@ -161,8 +161,8 @@ static char *ucs4_to_utf8(const Py_UCS4 *src, Py_ssize_t len, Py_ssize_t *out_le
 /* The interned tag atom for a result element name, so an HTML-method serialization
    treats a known void element (br, img, ...) correctly. TH_TAG_UNKNOWN for a name
    that is not a known HTML tag; the name is matched ASCII-case-insensitively. Callers
-   give an element in a namespace TH_TAG_UNKNOWN instead: section 16.2 writes it as XML,
-   with no void, raw-text or head rules. */
+   give an element written_as_xml TH_TAG_UNKNOWN instead, so it gets no void, raw-text or
+   head rules. */
 static uint16_t atom_for_name(const Py_UCS4 *name, Py_ssize_t len) {
     if (len > 64) {
         return TH_TAG_UNKNOWN;
@@ -2991,10 +2991,19 @@ static enum th_ns result_namespace(const Py_UCS4 *uri, Py_ssize_t length) {
     return ucs4_ascii_eq(uri, length, XP_MATHML_NS_URI) ? TH_NS_MATHML : TH_NS_HTML;
 }
 
+/* Whether the html method writes an element in namespace uri as XML (section 16.2). XHTML's elements are the HTML
+   elements, so they keep the HTML rules. */
+static int written_as_xml(const Py_UCS4 *uri, Py_ssize_t length) {
+    return length > 0 && !ucs4_ascii_eq(uri, length, XP_XHTML_NS_URI);
+}
+
+/* The kind source_namespaced gives an XHTML default namespace, past result_namespace's node kinds. */
+enum { SOURCE_XHTML = TH_NS_MATHML + 1 };
+
 /* Whether the nearest default namespace declaration on source node `node` or an ancestor is non-empty: 0 when it is
-   not, else one plus the node kind of its URI per result_namespace. A walk stops at a node an earlier walk answered and
-   records its answer for the nodes it passed, so a run answers each node once rather than rewalking a deep ancestor
-   chain for every copy. Returns -1 when the memo cannot grow. */
+   not, else one plus the node kind of its URI per result_namespace, or SOURCE_XHTML for XHTML. A walk stops at a node
+   an earlier walk answered and records its answer for the nodes it passed, so a run answers each node once rather than
+   rewalking a deep ancestor chain for every copy. Returns -1 when the memo cannot grow. */
 static int source_namespaced(engine *eng, const th_node *node) {
     const th_node *stop = node;
     int namespaced = 0;
@@ -3007,7 +3016,11 @@ static int source_namespaced(engine *eng, const th_node *node) {
         }
         const th_node_attr *decl = xmlns_decl(eng->src_tree, stop);
         if (decl != NULL) {
-            namespaced = decl->value_len > 0 ? 1 + (int)result_namespace(decl->value, decl->value_len) : 0;
+            if (decl->value_len > 0) {
+                namespaced = 1 + (written_as_xml(decl->value, decl->value_len)
+                                      ? (int)result_namespace(decl->value, decl->value_len)
+                                      : SOURCE_XHTML);
+            }
             break;
         }
     }
@@ -3933,6 +3946,40 @@ static int declare_element_ns(engine *eng, th_node *element, th_node *out_parent
     return 0;
 }
 
+/* Marks result element `element` when the html method writes it as XML under a name void in HTML, so that a childless
+   one ends with "/>" as the xml method writes it, not with an end tag. A prefixed name is in the namespace the output
+   binds its prefix to; as_xml tells for an unprefixed one. Returns -1 on allocation failure. */
+static int mark_xml_empty(engine *eng, th_node *element, int as_xml) {
+    Py_ssize_t colon = 0;
+    while (colon < element->text_len && element->text[colon] != ':') {
+        colon++;
+    }
+    int prefixed = colon < element->text_len;
+    if (!prefixed && !as_xml) {
+        return 0;
+    }
+    Py_ssize_t start = prefixed ? colon + 1 : 0;
+    if (!th_tag_is_void(atom_for_name(element->text + start, element->text_len - start))) {
+        return 0;
+    }
+    if (prefixed) {
+        Py_ssize_t prefix_len = 0;
+        char *prefix = ucs4_to_utf8(element->text, colon, &prefix_len);
+        if (prefix == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        const th_node_attr *declared = NULL;
+        int status = output_prefix_binding(eng, element, prefix, prefix_len, &declared);
+        PyMem_Free(prefix);
+        if (status < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
+        as_xml = declared != NULL && written_as_xml(declared->value, declared->value_len);
+    }
+    element->xml_empty = (uint8_t)as_xml;
+    return 0;
+}
+
 /* Creates the element xsl:element names, in namespace uri (section 7.1.2), and declares what that needs: the default
    namespace for an unprefixed name, the name's prefix otherwise, or a generated ns_N when the prefix is reserved. */
 static int instantiate_element(engine *eng, th_node *instruction, th_node *out_parent, const Py_UCS4 *name,
@@ -3976,7 +4023,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
             text_colon = made;
         }
     }
-    uint16_t atom = uri_len == 0 ? atom_for_name(text, text_len) : TH_TAG_UNKNOWN;
+    uint16_t atom = written_as_xml(uri, uri_len) ? TH_TAG_UNKNOWN : atom_for_name(text, text_len);
     th_node *element = th_tree_make_element(eng->out_tree, text, text_len, atom, 0);
     if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
         xb_free(&qname);                   /* GCOVR_EXCL_LINE */
@@ -3996,6 +4043,9 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
     xb_free(&qname);
     if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: alloc */
         return -1; /* GCOVR_EXCL_LINE */
+    }
+    if (mark_xml_empty(eng, element, written_as_xml(uri, uri_len)) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory");                                /* GCOVR_EXCL_LINE */
     }
     Py_ssize_t use_len = 0;
     const Py_UCS4 *use = attr_lookup(eng->sheet_tree, instruction, "use-attribute-sets", 18, &use_len);
@@ -4446,8 +4496,8 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
         /* An XML parse marks no element foreign, so its default namespace declaration decides. */
-        int xml_namespaced =
-            namespaced && th_tree_is_xml(eng->src_tree) && !name_is_prefixed(node->text, node->text_len);
+        int xml_namespaced = namespaced && namespaced - 1 != SOURCE_XHTML && th_tree_is_xml(eng->src_tree) &&
+                             !name_is_prefixed(node->text, node->text_len);
         uint16_t atom = xml_namespaced ? TH_TAG_UNKNOWN : atom_for_name(node->text, node->text_len);
         th_node *element = th_tree_make_element(eng->out_tree, node->text, node->text_len, atom, 0);
         if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
@@ -4459,6 +4509,9 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
             if (copy_namespaces(eng, out_parent, element, node, 0) < 0) {
                 return -1;
             }
+        }
+        if (mark_xml_empty(eng, element, xml_namespaced) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory");                  /* GCOVR_EXCL_LINE */
         }
         int bound = eng->default_bound;
         if (namespaced) {
@@ -7968,7 +8021,7 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
             }
         }
     }
-    uint16_t atom = length == 0 ? atom_for_name(element->text, element->text_len) : TH_TAG_UNKNOWN;
+    uint16_t atom = written_as_xml(uri, length) ? TH_TAG_UNKNOWN : atom_for_name(element->text, element->text_len);
     th_node *copy = th_tree_make_element(eng->out_tree, element->text, element->text_len, atom, 0);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -8021,6 +8074,9 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         }
     }
     th_node_append_child(out_parent, copy);
+    if (mark_xml_empty(eng, copy, written_as_xml(uri, length)) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory");                            /* GCOVR_EXCL_LINE */
+    }
     return instantiate_under(eng, element, copy, bound, NULL);
 }
 

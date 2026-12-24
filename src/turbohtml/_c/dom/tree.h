@@ -170,6 +170,9 @@ struct th_node {
     uint8_t path_children_valid : 1;
     /* Lookups by name that scanned this element's attributes instead of building their index (node_attr_find_wide). */
     uint8_t attr_scans : 2;
+    /* Element of an XSLT html-method result written as XML (section 16.2) under a void name: HTML syntax ends it
+       with "/>" when it has no children, as the xml method writes it, where it would otherwise take an end tag. */
+    uint8_t xml_empty : 1;
     /* The origin seq for shared attribute values or an attribute-less parser clone, so checks can identify copies of
        one authored element. th_node_values_seq reads it only for shared attribute values. */
     uint32_t values_seq;

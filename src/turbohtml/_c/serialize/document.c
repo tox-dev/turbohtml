@@ -1091,6 +1091,10 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             }
             break;
         }
+        if (node->xml_empty && node->first_child == NULL) {
+            sbuf_puts(out, "/>");
+            break;
+        }
         sbuf_putc(out, '>');
         ser_inject_head_meta(out, tree, node, opts);
         int wrapped_cell = cell_wrap != NULL && table_cell_needs_wrap(node, root);
