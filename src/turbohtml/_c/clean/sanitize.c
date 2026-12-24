@@ -880,13 +880,17 @@ static int attr_allowed(sanitizer *s, PyObject *tag, uint32_t atom, const char *
         return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     int allowed = 0;
-    for (int which = 0; which < 2 && !allowed; which++) {
+    for (int which = 0; which < 2 && allowed == 0; which++) {
         if (sets[which] != NULL) {
-            allowed = PySet_Contains(sets[which], attr) || PySet_Contains(sets[which], s->star);
+            /* a set member's own comparison can raise, and -1 must not read as allowed */
+            allowed = PySet_Contains(sets[which], attr);
+            if (allowed == 0) {
+                allowed = PySet_Contains(sets[which], s->star);
+            }
         }
     }
     Py_DECREF(attr);
-    if (!allowed && PySet_GET_SIZE(s->attribute_prefixes) > 0) {
+    if (allowed == 0 && PySet_GET_SIZE(s->attribute_prefixes) > 0) {
         allowed = name_has_allowed_prefix(s, name, len);
     }
     return allowed;
@@ -5656,30 +5660,84 @@ static int require_prefixes(PyObject *prefixes) {
     return status;
 }
 
-/* Each Policy.attributes value reaches a PySet_Contains in the walk, so a value that is not a set is rejected here, as
-   require_anyset rejects the set-typed fields. */
-static int require_attribute_sets(PyObject *attributes) {
+/* An exact str copy of a policy key or value, so the walk's lookups never run a str subclass's own hashing or
+   comparison. A name the walk writes into the tree must also encode as UTF-8; encoding here caches the bytes the walk
+   reads. */
+static PyObject *policy_str(PyObject *value, const char *field, const char *what, int name) {
+    if (!PyUnicode_Check(value)) {
+        PyErr_Format(PyExc_TypeError, "Policy.%s %s must be str, got %.100s", field, what, Py_TYPE(value)->tp_name);
+        return NULL;
+    }
+    PyObject *exact = PyUnicode_FromObject(value);
+    if (exact == NULL) { /* GCOVR_EXCL_BR_LINE: copying a str only fails on allocation failure */
+        return NULL;     /* GCOVR_EXCL_LINE */
+    }
+    if (name && PyUnicode_AsUTF8AndSize(exact, NULL) == NULL) {
+        Py_CLEAR(exact);
+    }
+    return exact;
+}
+
+/* A mapping's items() as a list of (key, value) pairs. A Mapping's items() is user code, and a pair the walk indexes
+   must hold exactly two entries. */
+static PyObject *policy_items(PyObject *mapping, const char *field, const char *what) {
+    PyObject *items = PyMapping_Items(mapping);
+    if (items == NULL) {
+        if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+            PyErr_Format(PyExc_TypeError, "Policy.%s %s a mapping, got %.100s", field, what, Py_TYPE(mapping)->tp_name);
+        }
+        return NULL;
+    }
+    for (Py_ssize_t index = 0; index < PyList_GET_SIZE(items); index++) {
+        PyObject *pair = PyList_GET_ITEM(items, index);
+        if (!PyTuple_Check(pair) || PyTuple_GET_SIZE(pair) != 2) {
+            PyErr_Format(PyExc_TypeError, "Policy.%s items() must yield (key, value) pairs, got %.100s", field,
+                         Py_TYPE(pair)->tp_name);
+            Py_DECREF(items);
+            return NULL;
+        }
+    }
+    return items;
+}
+
+/* Policy.attributes copied into a dict keyed by exact str. Each value reaches a PySet_Contains in the walk, so a value
+   that is not a set is rejected here. */
+static PyObject *policy_attributes(PyObject *mapping) {
+    PyObject *copied = PyObject_CallOneArg((PyObject *)&PyDict_Type, mapping);
+    if (copied == NULL) {
+        return NULL;
+    }
+    PyObject *out = PyDict_New();
     Py_ssize_t position = 0;
     PyObject *tag;
     PyObject *names;
-    while (PyDict_Next(attributes, &position, &tag, &names)) {
+    int failed = out == NULL; /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+    while (!failed && PyDict_Next(copied, &position, &tag, &names)) {
         if (!PyAnySet_Check(names)) {
             PyErr_Format(PyExc_TypeError, "Policy.attributes values must be a set or frozenset, got %.100s",
                          Py_TYPE(names)->tp_name);
-            return -1;
+            failed = 1;
+            break;
         }
+        PyObject *key = policy_str(tag, "attributes", "keys", 0);
+        failed = key == NULL || PyDict_SetItem(out, key, names) < 0; /* GCOVR_EXCL_BR_LINE: alloc */
+        Py_XDECREF(key);
     }
-    return 0;
-}
-
-/* A private tree keeps callbacks from changing the caller's source. */
-/* A fresh dict holding a mapping's items, the dict(mapping) copy the walk indexes. */
-static PyObject *policy_dict(PyObject *mapping) {
-    return PyObject_CallOneArg((PyObject *)&PyDict_Type, mapping);
+    Py_DECREF(copied);
+    if (failed) {
+        Py_XDECREF(out);
+        return NULL;
+    }
+    return out;
 }
 
 /* The rel value add_link_rel asks for: its tokens sorted and space-joined, or None when there are none. */
 static PyObject *policy_link_rel(PyObject *tokens) {
+    if (!PyAnySet_Check(tokens)) { /* a str would sort into one token per character */
+        PyErr_Format(PyExc_TypeError, "Policy.add_link_rel must be a set or frozenset, got %.100s",
+                     Py_TYPE(tokens)->tp_name);
+        return NULL;
+    }
     PyObject *sorted_tokens = PySequence_List(tokens);
     if (sorted_tokens == NULL || PyList_Sort(sorted_tokens) < 0) {
         Py_XDECREF(sorted_tokens);
@@ -5700,10 +5758,12 @@ static PyObject *policy_link_rel(PyObject *tokens) {
     return joined;
 }
 
-/* Rebuild a two-level mapping {tag: {name: value}} with `inner` applied to each leaf value. */
-static PyObject *policy_nested(PyObject *mapping, PyObject *(*inner)(PyObject *value, module_state *state),
+typedef PyObject *(*policy_leaf)(PyObject *value, module_state *state);
+
+/* Rebuild a two-level mapping {tag: {name: value}} keyed by exact str, with `inner` applied to each leaf value. */
+static PyObject *policy_nested(PyObject *mapping, const char *field, const char *names, int encode, policy_leaf inner,
                                module_state *state) {
-    PyObject *items = PyMapping_Items(mapping);
+    PyObject *items = policy_items(mapping, field, "must be");
     if (items == NULL) {
         return NULL;
     }
@@ -5714,22 +5774,22 @@ static PyObject *policy_nested(PyObject *mapping, PyObject *(*inner)(PyObject *v
     }
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(items); index++) {
         PyObject *pair = PyList_GET_ITEM(items, index);
-        PyObject *leaves = PyMapping_Items(PyTuple_GET_ITEM(pair, 1));
+        PyObject *tag = policy_str(PyTuple_GET_ITEM(pair, 0), field, "keys", 0);
+        PyObject *leaves = tag == NULL ? NULL : policy_items(PyTuple_GET_ITEM(pair, 1), field, "values must be");
         PyObject *rebuilt = leaves == NULL ? NULL : PyDict_New();
         int failed = rebuilt == NULL;
         for (Py_ssize_t leaf = 0; !failed && leaf < PyList_GET_SIZE(leaves); leaf++) {
             PyObject *entry = PyList_GET_ITEM(leaves, leaf);
-            PyObject *value = inner(PyTuple_GET_ITEM(entry, 1), state);
-            if (value == NULL) {
-                failed = 1;
-                break;
-            }
-            failed = PyDict_SetItem(rebuilt, PyTuple_GET_ITEM(entry, 0), value) < 0; /* GCOVR_EXCL_BR_LINE: alloc */
-            Py_DECREF(value);
+            PyObject *name = policy_str(PyTuple_GET_ITEM(entry, 0), field, names, encode);
+            PyObject *value = name == NULL ? NULL : inner(PyTuple_GET_ITEM(entry, 1), state);
+            failed = value == NULL || PyDict_SetItem(rebuilt, name, value) < 0; /* GCOVR_EXCL_BR_LINE: alloc */
+            Py_XDECREF(name);
+            Py_XDECREF(value);
         }
-        if (!failed && PyDict_SetItem(out, PyTuple_GET_ITEM(pair, 0), rebuilt) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            failed = 1;                                                               /* GCOVR_EXCL_LINE */
+        if (!failed && PyDict_SetItem(out, tag, rebuilt) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            failed = 1;                                         /* GCOVR_EXCL_LINE */
         } /* GCOVR_EXCL_LINE: llvm attributes the unexecuted fall-through to this brace */
+        Py_XDECREF(tag);
         Py_XDECREF(leaves);
         Py_XDECREF(rebuilt);
         if (failed) {
@@ -5743,17 +5803,75 @@ static PyObject *policy_nested(PyObject *mapping, PyObject *(*inner)(PyObject *v
 }
 
 static PyObject *policy_str_leaf(PyObject *value, module_state *Py_UNUSED(state)) {
-    return Py_NewRef(value);
+    return policy_str(value, "set_attributes", "attribute values", 0);
+}
+
+/* A str is iterable, so a bare str where a collection belongs would quietly allow each of its characters. */
+static int policy_collection(PyObject *value, const char *field, const char *what) {
+    if (PyUnicode_Check(value) || PyBytes_Check(value) || PyByteArray_Check(value)) {
+        PyErr_Format(PyExc_TypeError, "Policy.%s %s must be a collection, not %.100s", field, what,
+                     Py_TYPE(value)->tp_name);
+        return -1;
+    }
+    return 0;
 }
 
 static PyObject *policy_frozenset_leaf(PyObject *value, module_state *Py_UNUSED(state)) {
-    return PyFrozenSet_New(value);
+    if (policy_collection(value, "attribute_values", "allowed values") < 0) {
+        return NULL;
+    }
+    PyObject *iterator = PyObject_GetIter(value);
+    PyObject *values = iterator == NULL ? NULL : PyFrozenSet_New(NULL);
+    if (values == NULL) {
+        Py_XDECREF(iterator);
+        return NULL;
+    }
+    PyObject *item;
+    while ((item = PyIter_Next(iterator)) != NULL) {
+        PyObject *exact = policy_str(item, "attribute_values", "allowed values", 0);
+        Py_DECREF(item);
+        if (exact == NULL || PySet_Add(values, exact) < 0) { /* GCOVR_EXCL_BR_LINE: a str add only fails on alloc */
+            Py_XDECREF(exact);
+            break;
+        }
+        Py_DECREF(exact);
+    }
+    Py_DECREF(iterator);
+    if (PyErr_Occurred()) {
+        Py_DECREF(values);
+        return NULL;
+    }
+    return values;
 }
 
-/* The compiled patterns an allowed_styles property lists: a compiled pattern is kept as is, a str is compiled. The
-   tuple is built fresh rather than patched in place: a tuple handed back by the sequence conversion is not a fresh
-   allocation on every interpreter, and only a fresh one takes PyTuple_SET_ITEM. */
+/* A style pattern compiled for str values: a bytes pattern would raise on every value the walk searches. */
+static PyObject *policy_pattern(PyObject *pattern, module_state *state) {
+    if (PyUnicode_Check(pattern)) {
+        return PyObject_CallOneArg(state->re_compile, pattern);
+    }
+    if (PyObject_TypeCheck(pattern, (PyTypeObject *)state->pattern_type)) {
+        PyObject *source = PyObject_GetAttrString(pattern, "pattern");
+        int text = source != NULL && PyUnicode_Check(source); /* GCOVR_EXCL_BR_LINE: a Pattern has a pattern */
+        Py_XDECREF(source);
+        if (text) {
+            return Py_NewRef(pattern);
+        }
+        if (source == NULL) { /* GCOVR_EXCL_BR_LINE: a Pattern has a pattern */
+            return NULL;      /* GCOVR_EXCL_LINE */
+        }
+    }
+    PyErr_Format(PyExc_TypeError, "Policy.allowed_styles patterns must be str or re.Pattern[str], got %.100s",
+                 Py_TYPE(pattern)->tp_name);
+    return NULL;
+}
+
+/* The compiled patterns an allowed_styles property lists. The tuple is built fresh rather than patched in place: a
+   tuple handed back by the sequence conversion is not a fresh allocation on every interpreter, and only a fresh one
+   takes PyTuple_SET_ITEM. */
 static PyObject *policy_patterns_leaf(PyObject *value, module_state *state) {
+    if (policy_collection(value, "allowed_styles", "pattern lists") < 0) {
+        return NULL;
+    }
     PyObject *listed = PySequence_Tuple(value);
     if (listed == NULL) {
         return NULL;
@@ -5765,10 +5883,7 @@ static PyObject *policy_patterns_leaf(PyObject *value, module_state *state) {
         return NULL;        /* GCOVR_EXCL_LINE */
     }
     for (Py_ssize_t index = 0; index < count; index++) {
-        PyObject *pattern = PyTuple_GET_ITEM(listed, index);
-        PyObject *compiled = PyObject_TypeCheck(pattern, (PyTypeObject *)state->pattern_type)
-                                 ? Py_NewRef(pattern)
-                                 : PyObject_CallOneArg(state->re_compile, pattern);
+        PyObject *compiled = policy_pattern(PyTuple_GET_ITEM(listed, index), state);
         if (compiled == NULL) {
             Py_DECREF(listed);
             Py_DECREF(patterns);
@@ -5782,7 +5897,7 @@ static PyObject *policy_patterns_leaf(PyObject *value, module_state *state) {
 
 /* allowed_styles with each property name lowercased, the spelling the walk looks a declaration up by. */
 static PyObject *policy_styles(PyObject *mapping, module_state *state) {
-    PyObject *nested = policy_nested(mapping, policy_patterns_leaf, state);
+    PyObject *nested = policy_nested(mapping, "allowed_styles", "property names", 0, policy_patterns_leaf, state);
     if (nested == NULL) {
         return NULL;
     }
@@ -5802,14 +5917,10 @@ static PyObject *policy_styles(PyObject *mapping, module_state *state) {
         }
         Py_ssize_t inner = 0;
         PyObject *prop, *patterns;
-        while (PyDict_Next(props, &inner, &prop, &patterns)) {
+        while (!failed && PyDict_Next(props, &inner, &prop, &patterns)) {
             PyObject *name = PyObject_CallMethod(prop, "lower", NULL);
-            if (name == NULL) {
-                failed = 1; /* a property name that is not a str */
-                break;
-            }
-            failed = PyDict_SetItem(lowered, name, patterns) < 0; /* GCOVR_EXCL_BR_LINE: a str key only fails on OOM */
-            Py_DECREF(name);
+            failed = name == NULL || PyDict_SetItem(lowered, name, patterns) < 0; /* GCOVR_EXCL_BR_LINE: alloc */
+            Py_XDECREF(name);
         }
         if (!failed && PyDict_SetItem(out, tag, lowered) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             failed = 1;                                         /* GCOVR_EXCL_LINE */
@@ -5817,8 +5928,32 @@ static PyObject *policy_styles(PyObject *mapping, module_state *state) {
         Py_XDECREF(lowered);
     }
     Py_DECREF(nested);
+    if (failed) {       /* GCOVR_EXCL_BR_LINE: only allocation failure fails here */
+        Py_DECREF(out); /* GCOVR_EXCL_LINE */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    return out;
+}
+
+/* The attributes a Transform adds, as a dict of exact str names and values. */
+static PyObject *policy_transform_attributes(PyObject *transform) {
+    PyObject *added = PyObject_GetAttrString(transform, "attributes");
+    PyObject *items = added == NULL ? NULL : policy_items(added, "transform_tags", "attributes must be");
+    Py_XDECREF(added);
+    PyObject *out = items == NULL ? NULL : PyDict_New();
+    int failed = out == NULL;
+    for (Py_ssize_t index = 0; !failed && index < PyList_GET_SIZE(items); index++) {
+        PyObject *pair = PyList_GET_ITEM(items, index);
+        PyObject *name = policy_str(PyTuple_GET_ITEM(pair, 0), "transform_tags", "attribute names", 1);
+        PyObject *value =
+            name == NULL ? NULL : policy_str(PyTuple_GET_ITEM(pair, 1), "transform_tags", "attribute values", 0);
+        failed = value == NULL || PyDict_SetItem(out, name, value) < 0; /* GCOVR_EXCL_BR_LINE: alloc */
+        Py_XDECREF(name);
+        Py_XDECREF(value);
+    }
+    Py_XDECREF(items);
     if (failed) {
-        Py_DECREF(out);
+        Py_XDECREF(out);
         return NULL;
     }
     return out;
@@ -5827,7 +5962,7 @@ static PyObject *policy_styles(PyObject *mapping, module_state *state) {
 /* transform_tags normalized to {source: (target_tag, added_attributes)}: a bare str renames, a Transform renames and
    adds attributes, anything else is a TypeError and an empty target tag a ValueError. */
 static PyObject *policy_transforms(PyObject *mapping, PyObject *transform_type) {
-    PyObject *items = PyMapping_Items(mapping);
+    PyObject *items = policy_items(mapping, "transform_tags", "must be");
     if (items == NULL) {
         return NULL;
     }
@@ -5837,32 +5972,34 @@ static PyObject *policy_transforms(PyObject *mapping, PyObject *transform_type) 
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(items); index++) {
-        PyObject *source = PyTuple_GET_ITEM(PyList_GET_ITEM(items, index), 0);
+        PyObject *source = policy_str(PyTuple_GET_ITEM(PyList_GET_ITEM(items, index), 0), "transform_tags", "keys", 0);
         PyObject *target = PyTuple_GET_ITEM(PyList_GET_ITEM(items, index), 1);
-        PyObject *name;
-        PyObject *attributes;
-        if (PyUnicode_Check(target)) {
+        PyObject *name = NULL;
+        PyObject *attributes = NULL;
+        if (source != NULL && PyUnicode_Check(target)) {
             name = Py_NewRef(target);
             attributes = PyDict_New();
-        } else if (PyObject_IsInstance(target, transform_type) == 1) {
-            name = PyObject_GetAttrString(target, "tag");
-            PyObject *added = name == NULL ? NULL : PyObject_GetAttrString(target, "attributes");
-            attributes = added == NULL ? NULL : policy_dict(added);
-            Py_XDECREF(added);
-        } else {
-            PyErr_Format(PyExc_TypeError, "transform_tags[%R] must be a str or Transform, got %s", source,
-                         Py_TYPE(target)->tp_name);
-            name = NULL;
-            attributes = NULL;
+        } else if (source != NULL) {
+            int transform = PyObject_IsInstance(target, transform_type);
+            if (transform > 0) {
+                name = PyObject_GetAttrString(target, "tag");
+                attributes = name == NULL ? NULL : policy_transform_attributes(target);
+            } else if (transform == 0) {
+                PyErr_Format(PyExc_TypeError, "transform_tags[%R] must be a str or Transform, got %s", source,
+                             Py_TYPE(target)->tp_name);
+            }
         }
-        int failed = name == NULL || attributes == NULL; /* GCOVR_EXCL_BR_LINE: a Transform's fields always read */
+        int failed = name == NULL || attributes == NULL;
         if (!failed && (!PyUnicode_Check(name) || PyUnicode_GET_LENGTH(name) == 0)) {
             PyErr_Format(PyExc_ValueError, "transform_tags[%R] target tag must be a non-empty string", source);
             failed = 1;
         }
-        PyObject *rule = failed ? NULL : PyTuple_Pack(2, name, attributes);
+        PyObject *tag = failed ? NULL : policy_str(name, "transform_tags", "target tags", 1);
+        PyObject *rule = tag == NULL ? NULL : PyTuple_Pack(2, tag, attributes);
         failed = rule == NULL || PyDict_SetItem(out, source, rule) < 0; /* GCOVR_EXCL_BR_LINE: allocation */
         Py_XDECREF(rule);
+        Py_XDECREF(tag);
+        Py_XDECREF(source);
         Py_XDECREF(name);
         Py_XDECREF(attributes);
         if (failed) {
@@ -5877,7 +6014,8 @@ static PyObject *policy_transforms(PyObject *mapping, PyObject *transform_type) 
 
 /* _sanitize_policy(attributes, add_link_rel, set_attributes, attribute_values, allowed_styles, transform_tags,
    transform_type) -> (attributes, link_rel, set_attributes, attribute_values, allowed_styles, transform_tags): the
-   forms of a Policy the walk indexes, compiled once per Sanitizer. */
+   forms of a Policy the walk indexes, compiled once per Sanitizer. Every key and str leaf comes out an exact str and
+   every container an exact dict, frozenset or tuple, so the walk reads them without type checks. */
 PyObject *turbohtml_sanitize_policy(PyObject *module, PyObject *args) {
     PyObject *attributes, *add_link_rel, *set_attributes, *attribute_values, *allowed_styles, *transform_tags,
         *transform_type;
@@ -5886,19 +6024,16 @@ PyObject *turbohtml_sanitize_policy(PyObject *module, PyObject *args) {
         return NULL;
     }
     module_state *state = PyModule_GetState(module);
-    PyObject *parts[6] = {policy_dict(attributes), NULL, NULL, NULL, NULL, NULL};
-    if (parts[0] != NULL && require_attribute_sets(parts[0]) < 0) {
-        Py_DECREF(parts[0]);
-        parts[0] = NULL;
-    }
+    PyObject *parts[6] = {policy_attributes(attributes), NULL, NULL, NULL, NULL, NULL};
     if (parts[0] != NULL) {
         parts[1] = policy_link_rel(add_link_rel);
     }
     if (parts[1] != NULL) {
-        parts[2] = policy_nested(set_attributes, policy_str_leaf, state);
+        parts[2] = policy_nested(set_attributes, "set_attributes", "attribute names", 1, policy_str_leaf, state);
     }
     if (parts[2] != NULL) {
-        parts[3] = policy_nested(attribute_values, policy_frozenset_leaf, state);
+        parts[3] =
+            policy_nested(attribute_values, "attribute_values", "attribute names", 0, policy_frozenset_leaf, state);
     }
     if (parts[3] != NULL) {
         parts[4] = policy_styles(allowed_styles, state);
