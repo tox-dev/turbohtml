@@ -479,8 +479,9 @@ void th_node_attr_del_at(th_tree *tree, th_node *node, Py_ssize_t index);
 int th_node_set_data(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize_t len);
 
 /* Append len code points to a Text node's character data, for a tree under construction that no Range, observer or
-   iterator follows yet. The buffer grows geometrically, so a run of appends copies each code point a bounded number
-   of times. Returns 0, or -1 on allocation failure (no Python error is set). */
+   iterator follows yet. The first append copies the text into a buffer that doubles in
+   place at the arena's end. Returns 0; 1 when the buffer has a capacity and cannot grow in place, where the caller
+   starts a new Text node instead of copying the run again; or -1 on allocation failure (no Python error is set). */
 int th_node_append_text(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize_t len);
 
 /* Remove the [from, to) code-point run from a node's character data, storing none of the text

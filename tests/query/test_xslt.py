@@ -11532,6 +11532,25 @@ def test_adjacent_result_text_is_one_node(content: str, expected: str) -> None:
     assert _canon(transform(_sheet(body, method=""), source)) == expected
 
 
+def test_html_cdata_run_holding_gt_is_escaped_text() -> None:
+    # the html method writes a CDATA section holding ">" as text, and the run is one section, not one per piece
+    body = (
+        '<xsl:output method="html" cdata-section-elements="d"/>'
+        '<xsl:template match="/"><d>a<xsl:text>&gt;</xsl:text>b</d><d>a<xsl:text>c</xsl:text></d></xsl:template>'
+    )
+    assert transform(_sheet(body, method=""), parse_xml("<r/>")).strip() == "<d>a&gt;b</d><d><![CDATA[ac]]></d>"
+
+
+def test_cdata_section_spans_a_run_longer_than_an_arena_block() -> None:
+    # 800 KB of text outgrows the arena blocks the run is built in, and still serializes as one section
+    source = parse_xml(f"<r><s>{'a' * 1000}</s>{'<i/>' * 200}</r>")
+    body = (
+        '<xsl:output cdata-section-elements="d"/><xsl:template match="/"><d><xsl:for-each select="r/i">'
+        '<xsl:value-of select="/r/s"/></xsl:for-each></d></xsl:template>'
+    )
+    assert transform(_sheet(body, method="xml"), source) == f"<d><![CDATA[{'a' * 200_000}]]></d>"
+
+
 @pytest.mark.parametrize(
     ("body", "source"),
     [

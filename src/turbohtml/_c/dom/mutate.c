@@ -883,67 +883,52 @@ static int delete_char_data(th_tree *tree, th_node *node, Py_ssize_t from, Py_ss
     return 0;
 }
 
-/* Room for len code points of a text buffer: the buffer itself when it holds them, else the buffer grown where it lies
-   when it ends the arena's newest block. Nothing else points past it, so the block's free room extends it in place,
-   and a buffer that fills the block alone grows with the block; text_room would copy it and keep every smaller buffer
-   a long run of appends passed through. NULL when the buffer does not end the newest block, when it shares a block
-   that lacks the room, or on allocation failure. The fuzzing build's poisoned gap after each allocation keeps a buffer
-   from ending a block. */
-static Py_UCS4 *text_block_room(th_tree *tree, th_node *node, Py_ssize_t len) {
-    arena_block *block = tree->arena;
-    size_t capacity = node->text_capacity_shift ? (size_t)1 << node->text_capacity_shift : 0;
-    if ((size_t)len <= capacity) {
-        return node->text;
-    }
-    char *start = (char *)node->text;
-    if (capacity == 0 || start + capacity * sizeof(Py_UCS4) != block->data + block->used) {
-        return NULL;
-    }
-    size_t slots;
-    size_t bytes;
-    size_t offset = (size_t)(start - block->data);
-    /* GCOVR_EXCL_BR_START: allocation-size overflow */
-    if (!th_grow_cap((size_t)len, capacity, 16, sizeof(Py_UCS4), &slots, &bytes) ||
-        bytes > PY_SSIZE_T_MAX - sizeof(arena_block) - offset) {
-        return NULL; /* GCOVR_EXCL_LINE */
-    }
-    /* GCOVR_EXCL_BR_STOP */
-    if (offset + bytes > (size_t)block->cap) {
-        if (offset != 0) {
-            return NULL;
-        }
-        arena_block *grown = PyMem_Realloc(block, sizeof(arena_block) + bytes);
-        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
-        }
-        tree->arena_bytes += bytes - (size_t)grown->cap;
-        grown->cap = (Py_ssize_t)bytes;
-        tree->arena = grown;
-        block = grown;
-        node->text = (void *)grown->data;
-    }
-    block->used = (Py_ssize_t)(offset + bytes);
-    TH_WORK_STEPS_ADD(slots); /* as text_room does, so a run's count does not depend on where its buffer lies */
-    while (((size_t)1 << node->text_capacity_shift) < slots) { /* th_grow_cap doubles, so a power of two */
-        node->text_capacity_shift++;
-    }
-    return node->text;
+/* Where a text buffer's arena allocation ends: its recorded capacity, or for a buffer written once, exact to its
+   length, the length rounded as arena_alloc rounds it. */
+static char *text_allocation_end(const th_node *node, size_t capacity) {
+    size_t bytes = capacity ? capacity : (size_t)node->text_len;
+    return (char *)node->text + ((bytes * sizeof(Py_UCS4) + 15) & ~(size_t)15);
 }
 
 int th_node_append_text(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize_t len) {
     Py_ssize_t keep = node->text_len;
-    /* GCOVR_EXCL_BR_START: allocation failure */
-    if (need_text(tree, node) == NULL) {
-        return -1; /* GCOVR_EXCL_LINE */
+    size_t capacity = node->text_capacity_shift ? (size_t)1 << node->text_capacity_shift : 0;
+    Py_UCS4 *room = need_text(tree, node);
+    if (room == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    Py_UCS4 *room = text_block_room(tree, node, keep + len);
-    if (room == NULL) {
-        room = text_room(tree, node, keep + len, keep);
+    if ((size_t)(keep + len) > capacity) {
+        size_t slots;
+        size_t bytes;
+        /* GCOVR_EXCL_BR_START: allocation-size overflow */
+        if (!th_grow_cap((size_t)(keep + len), capacity, 16, sizeof(Py_UCS4), &slots, &bytes) ||
+            bytes > PY_SSIZE_T_MAX) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        arena_block *block = tree->arena;
+        char *start = (char *)node->text;
+        /* a buffer that ends the newest block grows into its free room: nothing else points past it */
+        if (keep > 0 && start >= block->data && text_allocation_end(node, capacity) == block->data + block->used &&
+            (size_t)(start - block->data) + bytes <= (size_t)block->cap) {
+            block->used = (Py_ssize_t)((size_t)(start - block->data) + bytes);
+        } else if (capacity > 0) {
+            return 1; /* growing elsewhere would copy the whole run again */
+        } else {
+            /* the first write of a borrowed or exact buffer copies it once into one that can grow */
+            room = arena_alloc(tree, (Py_ssize_t)bytes);
+            if (room == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+            }
+            memcpy(room, node->text, (size_t)keep * sizeof(Py_UCS4));
+            node->text = room;
+        }
+        TH_WORK_STEPS_ADD(slots);
+        node->text_capacity_shift = 0;
+        while (((size_t)1 << node->text_capacity_shift) < slots) { /* th_grow_cap doubles, so a power of two */
+            node->text_capacity_shift++;
+        }
     }
-    if (room == NULL) {
-        return -1; /* GCOVR_EXCL_LINE */
-    }
-    /* GCOVR_EXCL_BR_STOP */
     memcpy(room + keep, data, (size_t)len * sizeof(Py_UCS4));
     node->text_len = keep + len;
     node->script_text_closes = 0;
