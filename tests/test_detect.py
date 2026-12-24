@@ -24,6 +24,7 @@ from turbohtml.detect import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from types import ModuleType
 
 _RUSSIAN_1251: Final[bytes] = "Программирование помогает понять структуру вычислительных систем сегодня здесь.".encode(
@@ -471,6 +472,61 @@ def test_language_detection_rejects_an_out_of_range_threshold(threshold: float) 
 def test_language_detection_rejects_allowed_with_excluded() -> None:
     with pytest.raises(ValueError, match="mutually exclusive"):
         LanguageDetection(allowed=frozenset({"eng"}), excluded=frozenset({"deu"}))
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        pytest.param(
+            LanguageDetection(allowed=cast("frozenset[str]", ["eng"])),
+            "allowed must be a frozenset of str or None, not list",
+            id="allowed-list",
+        ),
+        pytest.param(
+            LanguageDetection(excluded=cast("frozenset[str]", ["eng"])),
+            "excluded must be a frozenset of str, not list",
+            id="excluded-list",
+        ),
+        pytest.param(
+            LanguageDetection(excluded=cast("frozenset[str]", None)),
+            "excluded must be a frozenset of str, not NoneType",
+            id="excluded-none",
+        ),
+    ],
+)
+def test_language_detection_rejects_a_constraint_that_is_not_a_set(options: LanguageDetection, message: str) -> None:
+    with pytest.raises(TypeError, match=message):
+        detect_language("the quick brown fox jumps over the lazy dog", options)
+
+
+class _CodeSet(set[str]):
+    pass
+
+
+class _CodeFrozenSet(frozenset[str]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        pytest.param(cast("frozenset[str]", {"eng"}), id="set"),
+        pytest.param(cast("frozenset[str]", _CodeSet({"eng"})), id="set-subclass"),
+        pytest.param(_CodeFrozenSet({"eng"}), id="frozenset-subclass"),
+    ],
+)
+@pytest.mark.parametrize(
+    "constrain",
+    [
+        pytest.param(lambda codes: LanguageDetection(allowed=codes), id="allowed"),
+        pytest.param(lambda codes: LanguageDetection(excluded=codes), id="excluded"),
+    ],
+)
+def test_language_detection_accepts_any_set_constraint(
+    constrain: Callable[[frozenset[str]], LanguageDetection], codes: frozenset[str]
+) -> None:
+    text = "the quick brown fox jumps over the lazy dog"
+    assert detect_language(text, constrain(codes)) == detect_language(text, constrain(frozenset({"eng"})))
 
 
 @pytest.mark.parametrize(
@@ -961,6 +1017,21 @@ def test_language_hint_prefers_the_matching_model() -> None:
 
 def test_language_hint_without_positive_evidence_changes_nothing() -> None:
     assert detect(_OPTIONS_RUSSIAN, Detection(language="Thai")) == detect(_OPTIONS_RUSSIAN)
+
+
+def test_language_hint_whose_comparison_raises_propagates() -> None:
+    with pytest.raises(LookupError, match="cannot compare a language"):
+        detect(_OPTIONS_RUSSIAN, Detection(language=_UncomparableLanguage("Russian")))
+
+
+class _UncomparableLanguage(str):  # ruff:ignore[subclass-builtin]  # native comparison accepts str subclasses
+    __slots__ = ()
+
+    def __eq__(self, _other: object) -> bool:
+        msg = "cannot compare a language"
+        raise LookupError(msg)
+
+    __hash__ = str.__hash__
 
 
 # Czech in ISO-8859-2. The hint decides on text like this, where the Central European encodings score alike and the

@@ -293,6 +293,32 @@ def test_extract_links_rejects_a_parameter_name_that_is_not_a_str() -> None:
 
 
 @pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda options: clean_url("https://a.com/?x=1", options), id="clean_url"),
+        pytest.param(lambda options: normalize_url("https://a.com/?x=1", options), id="normalize_url"),
+        pytest.param(lambda options: extract_links("<a href=/b>b</a>", "https://a.com/", options), id="extract_links"),
+    ],
+)
+def test_query_deny_none_raises(call: Callable[[UrlCleaning], object]) -> None:
+    with pytest.raises(TypeError, match="query_deny must be a frozenset of str, not None"):
+        call(UrlCleaning(query_deny=None))  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+
+
+@pytest.mark.parametrize(
+    ("base_url", "type_name"),
+    [
+        pytest.param(5, "int", id="int"),
+        pytest.param(b"https://a.com/", "bytes", id="bytes"),
+        pytest.param(["https://a.com/"], "list", id="list"),
+    ],
+)
+def test_extract_links_rejects_a_base_url_that_is_not_a_str(base_url: int | bytes | list[str], type_name: str) -> None:
+    with pytest.raises(TypeError, match=f"base_url must be a str or None, not {type_name}"):
+        extract_links("<a href=/b>b</a>", base_url)  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+
+
+@pytest.mark.parametrize(
     ("url", "expected"),
     [
         pytest.param("http://x.com:443/", "http://x.com:443/", id="another-scheme-default-is-kept"),
