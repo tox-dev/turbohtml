@@ -7326,8 +7326,11 @@ static int md_followed_in_block(const th_node *node) {
 }
 
 /* Where in data the `:` is of a link reference definition (CommonMark 4.7) that the line from start opens and leaves
-   unfinished at the end of data, with no destination yet or one the next character would go on, or -1. */
-static Py_ssize_t md_definition_open_at(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len, int followed) {
+   unfinished at the end of data, with no destination yet or one the next character would go on, or -1. *parsed gets
+   the `:` of any definition the line opens, finished or not, or -1. */
+static Py_ssize_t md_definition_open_at(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len, int followed,
+                                        Py_ssize_t *parsed) {
+    *parsed = -1;
     Py_ssize_t at = start;
     while (at < len && at - start < 3 && data[at] == ' ') {
         at++;
@@ -7348,6 +7351,7 @@ static Py_ssize_t md_definition_open_at(const Py_UCS4 *data, Py_ssize_t start, P
         return -1;
     }
     Py_ssize_t colon = at + 1;
+    *parsed = colon;
     at = colon + 1;
     int lines = 0;
     while (at < len && (data[at] == ' ' || data[at] == '\t' || (data[at] == '\n' && lines++ == 0))) {
@@ -7371,23 +7375,78 @@ static Py_ssize_t md_definition_open_at(const Py_UCS4 *data, Py_ssize_t start, P
     return at == len && followed ? colon : -1;
 }
 
+/* Where the `:` is of a link reference definition that the line of data from start opens, past the block quote and
+   list item markers the line holds, to escape: one the definition leaves open at the end of data, or one a converter
+   call other than own wrote whose destination holds the writer's text, which the marks say came from it, or -1. */
+static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len, int followed,
+                                         const md_origin *marks, Py_ssize_t mark_count, Py_ssize_t own) {
+    Py_ssize_t at = start;
+    while (at < len && (data[at] == ' ' || data[at] == '\t' || data[at] == '>' || data[at] == '-' || data[at] == '+' ||
+                        data[at] == '*' || data[at] == '.' || data[at] == ')' || is_ascii_digit(data[at]))) {
+        TH_WORK_STEP();
+        at++;
+    }
+    /* the markers end where at most three spaces before the `[` do */
+    Py_ssize_t head = at;
+    while (head > start && at - head < 3 && data[head - 1] == ' ') {
+        head--;
+    }
+    Py_ssize_t parsed;
+    Py_ssize_t colon = md_definition_open_at(data, head, len, followed, &parsed);
+    if (colon >= 0 || parsed < 0 || mark_count == 0) {
+        return colon;
+    }
+    Py_ssize_t mark = 0;
+    Py_ssize_t origin = own;
+    for (; mark < mark_count && marks[mark].at <= at; mark++) {
+        origin = marks[mark].id;
+    }
+    if (origin == own) {
+        return -1; /* a definition the converter writes is its own, around the text it was handed too */
+    }
+    /* the destination may start on the next line, past that line's block quote markers */
+    int broken = 0;
+    for (at = parsed + 1; at < len; at++) {
+        TH_WORK_STEP();
+        if (data[at] == '\n' && !broken) {
+            broken = 1;
+        } else if (data[at] != ' ' && data[at] != '\t' && !(broken && data[at] == '>')) {
+            break;
+        }
+    }
+    /* an angle destination open at the end of data left the definition open above, so a backslash in one here has a
+       character after it */
+    int angle = at < len && data[at] == '<';
+    Py_ssize_t end = at + angle;
+    for (; end < len && data[end] != '\n' && (angle ? data[end] != '>' : data[end] != ' ' && data[end] != '\t');
+         end++) {
+        TH_WORK_STEP();
+        end += angle && data[end] == '\\';
+    }
+    for (Py_ssize_t index = at; index < end; index++) {
+        TH_WORK_STEP();
+        for (; mark < mark_count && marks[mark].at <= index; mark++) {
+            origin = marks[mark].id;
+        }
+        if (origin <= MD_ORIGIN_WRITER) {
+            return parsed;
+        }
+    }
+    return -1;
+}
+
 /* The result with its `:` escaped where it leaves a link reference definition open at its end, which would take the
-   text after it into the definition's destination: as a new reference, or NULL on failure. A definition the result
-   finishes, or one whose destination it ends where its block does, stays the converter's. */
-static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *result) {
+   text after it into the definition's destination, and where a definition a converter call nested in it wrote takes
+   the writer's text into its destination (md_definition_to_close): as a new reference, or NULL on failure. The marks
+   of the result's origins move past each backslash. A definition the result finishes, or one whose destination it
+   ends where its block does, stays the converter's. */
+static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *result, md_origin *marks,
+                                     Py_ssize_t mark_count, Py_ssize_t own) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     Py_UCS4 room[MD_STACK_TEXT];
     Py_UCS4 *data = md_ucs4(result, room);
     if (data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    Py_ssize_t last = len;
-    while (last > 0 && data[last - 1] != '\n') {
-        last--;
-    }
-    Py_ssize_t before = last > 0 ? last - 1 : 0;
-    while (before > 0 && data[before - 1] != '\n') {
-        before--;
     }
     /* the result's first line opens a definition only where the output's line holds no more than whitespace and
        block quote and list item markers yet; past a line head's worth of them it may */
@@ -7402,21 +7461,41 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
     }
     int fresh = line == 0 || out[line - 1] == '\n' || ctx->out.len - line == (Py_ssize_t)4 * MD_LINK_HEAD;
     int followed = md_followed_in_block(node);
-    Py_ssize_t colon = -1;
-    for (int pass = 0; pass < 2 && colon < 0; pass++) {
-        Py_ssize_t start = pass == 0 ? before : last;
-        if (start > 0 || fresh) {
-            colon = md_definition_open_at(data, start, len, followed);
+    Py_ssize_t colons_start[MD_EDITS_ROOM];
+    Py_ssize_t *colons = colons_start;
+    Py_ssize_t count = 0;
+    Py_ssize_t colon_room = MD_EDITS_ROOM;
+    PyObject *closed = NULL;
+    for (Py_ssize_t start = fresh ? 0 : -1; start < len;) {
+        Py_ssize_t colon = start < 0 ? -1 : md_definition_to_close(data, start, len, followed, marks, mark_count, own);
+        /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
+        if (colon >= 0 && md_push_index(&colons, &count, &colon_room, colons_start, colon) < 0) {
+            goto done; /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        for (start++; start < len && data[start - 1] != '\n'; start++) {
+            TH_WORK_STEP();
         }
     }
-    PyObject *closed = colon < 0 ? Py_NewRef(result) : PyUnicode_New(len + 1, PyUnicode_MAX_CHAR_VALUE(result));
-    if (closed != NULL && colon >= 0) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+    closed = count == 0 ? Py_NewRef(result) : PyUnicode_New(len + count, PyUnicode_MAX_CHAR_VALUE(result));
+    if (closed != NULL && count > 0) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         int kind = PyUnicode_KIND(closed);
         void *target = PyUnicode_DATA(closed);
+        Py_ssize_t shift = 0;
+        Py_ssize_t mark = 0;
         for (Py_ssize_t index = 0; index < len; index++) {
-            PyUnicode_WRITE(kind, target, index + (index >= colon), data[index]);
+            for (; mark < mark_count && marks[mark].at <= index; mark++) {
+                marks[mark].at += shift;
+            }
+            if (shift < count && colons[shift] == index) {
+                PyUnicode_WRITE(kind, target, index + shift++, '\\');
+            }
+            PyUnicode_WRITE(kind, target, index + shift, data[index]);
         }
-        PyUnicode_WRITE(kind, target, colon, '\\');
+    }
+done:
+    if (colons != colons_start) {
+        PyMem_Free(colons);
     }
     if (data != room) {
         PyMem_Free(data);
@@ -7568,7 +7647,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_origin room[MD_MARKS_ROOM];
     md_origin *marks = room;
     Py_ssize_t mark_count = 0;
-    ctx->tracing |= (seen & MD_RESULT_PAREN) != 0;
+    /* a result that may open a link, or a definition, which needs a `]` and a `:`, has its origins kept for the parent
+       results that read it */
+    ctx->tracing |= (seen & MD_RESULT_PAREN) || (~seen & (MD_RESULT_BRACKET | MD_RESULT_COLON)) == 0;
     /* the origins are places in the result as the writer puts it down, so they are found after its line endings
        change; the children's text holds none to change, since the writer writes a carriage return as a space */
     if (ctx->tracing) {
@@ -7596,13 +7677,13 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     if (len > 0) {
         md_place_converted(ctx, node, result);
     }
-    /* a result lands in the final output outside every converted element, where its links are read: one that holds
-       no `(` opens none, so only one that does, or a link held open, needs the reading */
-    if (!ctx->converting && ctx->escape_prose && len > 0 && (ctx->open_link.end >= 0 || (seen & MD_RESULT_PAREN))) {
-        md_link_cross(&ctx->open_link, &ctx->out, &ctx->prefix, ctx->in_cell);
-        PyObject *followed = md_follow_link(ctx, result, after_bracket, marks, mark_count, own);
+    /* a definition takes the text after it into its destination wherever the writer puts it, and a definition that a
+       nested converter call writes takes the writer's text in the result; before the links are read, the marks still
+       index the result as the converter returned it */
+    if (!ctx->converting && !ctx->in_cell && ctx->escape_prose && len > 0 && (seen & MD_RESULT_COLON)) {
+        PyObject *closed = md_close_definition(ctx, node, result, marks, mark_count, own);
         Py_DECREF(result);
-        result = followed;
+        result = closed;
         if (result == NULL) {                         /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
             PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
             ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -7610,11 +7691,13 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         }
         len = PyUnicode_GET_LENGTH(result);
     }
-    /* a definition takes the text after it into its destination wherever the writer puts it */
-    if (!ctx->converting && !ctx->in_cell && ctx->escape_prose && len > 0 && (seen & MD_RESULT_COLON)) {
-        PyObject *closed = md_close_definition(ctx, node, result);
+    /* a result lands in the final output outside every converted element, where its links are read: one that holds
+       no `(` opens none, so only one that does, or a link held open, needs the reading */
+    if (!ctx->converting && ctx->escape_prose && len > 0 && (ctx->open_link.end >= 0 || (seen & MD_RESULT_PAREN))) {
+        md_link_cross(&ctx->open_link, &ctx->out, &ctx->prefix, ctx->in_cell);
+        PyObject *followed = md_follow_link(ctx, result, after_bracket, marks, mark_count, own);
         Py_DECREF(result);
-        result = closed;
+        result = followed;
         if (result == NULL) {                         /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
             PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
             ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
