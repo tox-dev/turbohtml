@@ -3019,9 +3019,16 @@ static int name_rejects(Py_UCS4 character, int is_attr) {
 }
 
 int th_validate_markup_name(PyObject *name, int is_attr) {
+    return th_validate_owned_name(name, is_attr, NULL);
+}
+
+int th_validate_owned_name(PyObject *name, int is_attr, const char *owner) {
+    const char *space = owner == NULL ? "" : " ";
+    owner = owner == NULL ? "" : owner;
     Py_ssize_t len = PyUnicode_GET_LENGTH(name);
     if (len == 0) {
-        PyErr_SetString(PyExc_ValueError, is_attr ? "attribute name must not be empty" : "tag must not be empty");
+        PyErr_Format(PyExc_ValueError, "%s%s%s", owner, space,
+                     is_attr ? "attribute name must not be empty" : "tag must not be empty");
         return -1;
     }
     int kind = PyUnicode_KIND(name);
@@ -3032,7 +3039,7 @@ int th_validate_markup_name(PyObject *name, int is_attr) {
         if (name_rejects(character, is_attr)) {
             PyObject *ch = PyUnicode_FromOrdinal((int)character);
             if (ch != NULL) { /* GCOVR_EXCL_BR_LINE: a forbidden character is ASCII and always builds */
-                PyErr_Format(PyExc_ValueError, "%s name %R contains an invalid character: %R (%s)",
+                PyErr_Format(PyExc_ValueError, "%s%s%s name %R contains an invalid character: %R (%s)", owner, space,
                              is_attr ? "attribute" : "tag", name, ch,
                              is_attr ? "an attribute name cannot hold ASCII whitespace, NUL, '/', '=' or '>'"
                                      : "a tag name cannot hold a space, a C0 control, '/', '<', '>', '=' or a quote");
