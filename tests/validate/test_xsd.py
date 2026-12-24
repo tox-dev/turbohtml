@@ -2988,6 +2988,7 @@ _BLOCKING_CHAIN: Final[str] = (
     "</xs:complexContent></xs:complexType>"
 )
 _UNION: Final[str] = '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+_RESTRICTED_UNION: Final[str] = f'{_UNION}<xs:simpleType name="v"><xs:restriction base="u"/></xs:simpleType>'
 _INT_WITH_ATTRIBUTE: Final[str] = (
     '<xs:complexType name="c"><xs:simpleContent><xs:extension base="xs:int"><xs:attribute name="a"/></xs:extension>'
     "</xs:simpleContent></xs:complexType>"
@@ -3069,13 +3070,16 @@ _DERIVATION_CASES: Final[list[pytest.ParameterSet]] = [
         id="xsi-type-union-member",
     ),
     pytest.param(
-        _xsd(
-            '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
-            '<xs:simpleType name="v"><xs:restriction base="u"/></xs:simpleType><xs:element name="r" type="v"/>'
-        ),
+        _xsd('<xs:simpleType name="s"><xs:restriction base="xs:int"/></xs:simpleType><xs:element name="r" type="s"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:string">5</r>',
+        False,
+        id="xsi-type-outside-a-named-atomic-type",
+    ),
+    pytest.param(
+        _xsd('<xs:simpleType name="l"><xs:list itemType="xs:int"/></xs:simpleType><xs:element name="r" type="l"/>'),
         f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
         False,
-        id="xsi-type-member-of-a-restricted-union",
+        id="xsi-type-item-type-of-a-list",
     ),
     pytest.param(
         _xsd(
@@ -3815,6 +3819,51 @@ def test_xsi_type_nil_abstract_substitution_and_empty_content_match_lxml(
             True,
             id="group-reference-to-an-empty-sequence",
         ),
+        # §3.14.2 gives a restriction of a union the union's variety, so §3.14.6 clause 2.2.4 reaches its member types;
+        # lxml looks through a union only where xs:union is written
+        pytest.param(
+            _xsd(f'{_RESTRICTED_UNION}<xs:element name="r" type="v"/>'),
+            f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
+            True,
+            id="xsi-type-member-of-a-restricted-union",
+        ),
+        pytest.param(
+            _xsd(
+                f'{_RESTRICTED_UNION}<xs:simpleType name="w"><xs:restriction base="v"/></xs:simpleType>'
+                '<xs:element name="r" type="w"/>'
+            ),
+            f'<r {_XSI_XS} xsi:type="xs:date">2020-01-01</r>',
+            True,
+            id="xsi-type-member-of-a-twice-restricted-union",
+        ),
+        pytest.param(
+            _xsd(f'{_RESTRICTED_UNION}{_INT_WITH_ATTRIBUTE}<xs:element name="r" type="v"/>'),
+            f'<r {_XSI} xsi:type="c" a="1">5</r>',
+            True,
+            id="xsi-type-simple-content-over-a-restricted-union-member",
+        ),
+        pytest.param(
+            _xsd(
+                f'{_RESTRICTED_UNION}{_REF_H}<xs:element name="h" type="v"/>'
+                '<xs:element name="m" substitutionGroup="h" type="xs:int"/>'
+            ),
+            "<r><m>5</m></r>",
+            True,
+            id="member-typed-by-a-restricted-union-member",
+        ),
+        # an empty CDATA section adds no character information item (cvc-complex-type clause 2.1, cvc-elt clause 3.2.1)
+        pytest.param(
+            _xsd('<xs:element name="r"><xs:complexType/></xs:element>'),
+            "<r><![CDATA[]]><!--c--><![CDATA[]]></r>",
+            True,
+            id="empty-content-with-empty-cdata",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'),
+            f'<r {_XSI} xsi:nil="true"><![CDATA[]]></r>',
+            True,
+            id="nil-with-empty-cdata",
+        ),
     ],
 )
 def test_derivation_cases_where_lxml_departs_from_the_specification(schema: str, document: str, *, valid: bool) -> None:
@@ -4079,6 +4128,43 @@ def test_substitution_group_members_match_in_linear_steps(work_steps: WorkSteps)
         members = "".join(f'<xs:element name="m{index}" substitutionGroup="h"/>' for index in range(count))
         schema: Final[XMLSchema] = XMLSchema(_xsd(f'{_REF_H}<xs:element name="h"/>{members}'))
         return partial(schema.validate, parse_xml(f"<r>{''.join(f'<m{index}/>' for index in range(count))}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_children_no_particle_names_cost_linear_steps(work_steps: WorkSteps) -> None:
+    # a child in another namespace cannot belong to a substitution group, so it costs no search of the declarations
+    def build(count: int) -> Callable[[], ValidationResult]:
+        choice = "".join(f'<xs:element name="e{index}"/>' for index in range(count))
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                '<xs:element name="r"><xs:complexType><xs:sequence><xs:choice minOccurs="0" maxOccurs="unbounded">'
+                f'{choice}</xs:choice><xs:any namespace="##other" processContents="skip" minOccurs="0"'
+                ' maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>'
+            )
+        )
+        return partial(schema.validate, parse_xml(f'<r xmlns:o="urn:o">{"<o:x/>" * count}</r>'))
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_children_beside_many_heads_cost_linear_steps(work_steps: WorkSteps) -> None:
+    # a child no particle names looks up its own declaration, not every head of the content model
+    def build(count: int) -> Callable[[], ValidationResult]:
+        refs = "".join(f'<xs:element ref="h{index}"/>' for index in range(count))
+        heads = "".join(
+            f'<xs:element name="h{index}"/><xs:element name="m{index}" substitutionGroup="h{index}"/>'
+            for index in range(count)
+        )
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                '<xs:element name="r"><xs:complexType><xs:sequence><xs:choice minOccurs="0" maxOccurs="unbounded">'
+                f'{refs}</xs:choice><xs:any namespace="##other" processContents="skip" minOccurs="0"'
+                ' maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>'
+                f"{heads}"
+            )
+        )
+        return partial(schema.validate, parse_xml(f'<r xmlns:o="urn:o">{"<o:x/>" * count}<z/><z/></r>'))
 
     work_steps.assert_linear(build, (250, 1000))
 

@@ -2855,19 +2855,19 @@ static int xsd_type_within(const th_schema *schema, int type, int base) {
 
 static int xsd_derives(th_schema *schema, int derived, int base, unsigned blocked, int passing);
 
-/* XSD 1.0 §3.14.6 clause 2.2.4: a simple type also derives from a union that has a member type it derives from. */
+/* XSD 1.0 §3.14.6 clause 2.2.4: a simple type also derives from a union that has a member type it derives from. A
+   restriction of a union is a union too (§3.14.2: its {variety} is its base's), with the same member types. */
 static int xsd_derives_member(th_schema *schema, int derived, int base, unsigned blocked, int passing) {
     const xtype *target = &schema->types[base];
     if (target->node == NULL || target->complex || (blocked & XSD_DERIVE_RESTRICTION) != 0) {
         return 0;
     }
-    /* lxml and xmlschema look through a union only, not through a restriction of one */
-    const xfacet_entry *entry = xsd_facet_entry(schema, target->node);
-    if (entry->variety != XSD_UNION) {
+    const xfacet_entry *root = xsd_facet_entry(schema, target->node)->root;
+    if (root == NULL || root->variety != XSD_UNION) {
         return 0;
     }
-    for (Py_ssize_t index = 0; index < entry->member_count; index++) {
-        const xsd_member *member = &entry->members[index];
+    for (Py_ssize_t index = 0; index < root->member_count; index++) {
+        const xsd_member *member = &root->members[index];
         const int type =
             member->type != NULL ? xsd_xnode(schema, schema_node_qname(schema, member->type))->type : member->builtin;
         if (xsd_derives(schema, derived, type, blocked, passing)) {
@@ -2890,7 +2890,8 @@ static int xsd_derives(th_schema *schema, int derived, int base, unsigned blocke
         const xtype *type = &schema->types[at];
         if (!type->complex) {
             if (!xsd_type_within(schema, at, base)) {
-                /* a complex type with simple content reaches the union through its simple base (§3.4.6 clause 2.4.2) */
+                /* a complex type with simple content reaches the union through its simple base (§3.4.6 clause 2.3.2.2)
+                 */
                 return (methods & (blocked | (passing ? passed : 0))) == 0 &&
                        xsd_derives_member(schema, at, base, blocked, passing);
             }
@@ -3121,6 +3122,45 @@ static th_node *xsd_member_find(const xnode *head, const qname *name) {
         }
     }
     return low < head->member_count && qname_eq(name, &head->members[low]) ? head->members[low].decl : NULL;
+}
+
+static int xsd_node_order(const void *left, const void *right) {
+    const uintptr_t first = (uintptr_t)*(th_node *const *)left, second = (uintptr_t)*(th_node *const *)right;
+    return (first > second) - (first < second);
+}
+
+/* The declaration of a child no particle names that stands in for a particle's element through a substitution group
+   (§3.3.6): its own global declaration, when one of the heads its chain reaches is declared in the content model and
+   lets it substitute. The chain is at most TH_XSD_MAX_REF_DEPTH long; the model's declarations are sorted into
+   *sorted the first time a child that has a head asks, so a child costs a name lookup and a search per head. */
+static th_node *xsd_substitute_decl(th_schema *schema, const qname *name, const edecl_vec *decls, th_node ***sorted) {
+    if (!u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
+        return NULL;
+    }
+    th_node *global = named_find(&schema->elements, name->local, name->local_len);
+    th_node *head = global != NULL ? xsd_xnode(schema, schema_node_qname(schema, global))->head : NULL;
+    if (head == NULL) {
+        return NULL;
+    }
+    if (*sorted == NULL) {
+        *sorted = arena_alloc(&schema->mem, (size_t)(decls->count + 1) * sizeof(th_node *));
+        if (*sorted == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return NULL;       /* GCOVR_EXCL_LINE */
+        }
+        TH_WORK_STEPS_ADD(decls->count);
+        for (Py_ssize_t index = 0; index < decls->count; index++) {
+            (*sorted)[index] = decls->items[index].decl;
+        }
+        qsort(*sorted, (size_t)decls->count, sizeof(th_node *), xsd_node_order);
+    }
+    for (; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
+        TH_WORK_STEP();
+        if (bsearch(&head, *sorted, (size_t)decls->count, sizeof(th_node *), xsd_node_order) != NULL &&
+            xsd_member_find(xsd_xnode(schema, schema_node_qname(schema, head)), name) == global) {
+            return global;
+        }
+    }
+    return NULL;
 }
 
 /* Build the type table: each type's base, its block, final and abstract attributes, and its derivation span. Then
@@ -3478,10 +3518,10 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     int mixed = xsd_is_mixed(schema, ctype);
     if (!mixed) {
         /* element-only content allows whitespace between the children, empty content allows none (cvc-complex-type
-           clause 2.1) */
+           clause 2.1); an empty CDATA section holds no character */
         int empty = -1;
         for (th_node *child = instance->first_child; child != NULL; child = child->next_sibling) {
-            if (!is_chardata(child)) {
+            if (!is_chardata(child) || child->text_len == 0) {
                 continue;
             }
             if (empty < 0) {
@@ -3589,6 +3629,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     for (Py_ssize_t index = 0; index < nmodels; index++) {
         xsd_collect_edecls(schema, models[index], &decls);
     }
+    th_node **particle_decls = NULL;
     for (Py_ssize_t index = 0; index < nchildren; index++) {
         child_decls[index] = NULL;
         for (Py_ssize_t decl = 0; decl < decls.count; decl++) {
@@ -3597,12 +3638,8 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
                 break;
             }
         }
-        /* a child no particle names may stand in for one through a substitution group (XSD 1.0 §3.3.6) */
-        for (Py_ssize_t decl = 0; child_decls[index] == NULL && decl < decls.count; decl++) {
-            const xnode *head = xsd_xnode(schema, schema_node_qname(schema, decls.items[decl].decl));
-            if (head->member_count > 0) {
-                child_decls[index] = xsd_member_find(head, &names[index]);
-            }
+        if (child_decls[index] == NULL) {
+            child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &particle_decls);
         }
     }
     for (Py_ssize_t index = 0; index < nchildren; index++) {
@@ -3754,7 +3791,7 @@ static int xsd_xsi_nil(valctx *ctx, th_node *instance, const xnode *own, const t
 static void xsd_validate_nil(valctx *ctx, th_node *instance, th_node *decl, int type) {
     th_schema *schema = ctx->schema;
     for (th_node *child = instance->first_child; child != NULL; child = child->next_sibling) {
-        if (child->type == TH_NODE_ELEMENT || is_chardata(child)) {
+        if (child->type == TH_NODE_ELEMENT || (is_chardata(child) && child->text_len > 0)) {
             report(ctx, instance, "structure", "an element with xsi:nil must be empty");
             break;
         }
