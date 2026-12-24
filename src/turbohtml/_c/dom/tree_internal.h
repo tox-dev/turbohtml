@@ -146,7 +146,10 @@ typedef struct {
 struct th_tree {
     struct xp_ns_index *ns_index; /* the XPath namespace index of an XML tree, built on first namespaced query */
     arena_block *arena;
-    size_t arena_bytes; /* what the arena handed out from the blocks before the newest, for th_tree_arena_used */
+    /* For th_tree_arena_used: what the blocks below counted_block handed out. A block below the newest is never
+       written again, so its count holds; arena_alloc keeps no tally, which would grow it past the inliner's limit. */
+    arena_block *counted_block;
+    size_t counted_bytes;
     th_node *document;
     th_node **open; /* stack of open elements */
     Py_ssize_t open_len;
@@ -321,9 +324,6 @@ static inline void *arena_alloc(th_tree *tree, Py_ssize_t size) {
         fresh->next = tree->arena;
         fresh->used = 0;
         fresh->cap = cap;
-        if (block != NULL) {
-            tree->arena_bytes += (size_t)block->used;
-        }
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
         /* Poison the fresh block and unpoison each allocation, as lexbor's mraw does, so a read past one reports
            (https://github.com/lexbor/lexbor/blob/f4cbbcd91359a0ec9499e3ce7e263de629482d61/source/lexbor/core/mraw.c#L182-L217).

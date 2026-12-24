@@ -2512,9 +2512,20 @@ uint32_t th_tree_node_count(const th_tree *tree) {
     return tree->node_seq;
 }
 
-size_t th_tree_arena_used(const th_tree *tree) {
-    const arena_block *newest = tree->arena;
-    return tree->arena_bytes + (size_t)newest->used;
+const void *th_tree_newest_block(const th_tree *tree) {
+    return tree->arena;
+}
+
+size_t th_tree_arena_used(th_tree *tree) {
+    arena_block *newest = tree->arena;
+    if (newest != tree->counted_block) {
+        const arena_block *stop = tree->counted_block != NULL ? tree->counted_block->next : NULL;
+        for (const arena_block *block = newest->next; block != stop; block = block->next) {
+            tree->counted_bytes += (size_t)block->used;
+        }
+        tree->counted_block = newest;
+    }
+    return tree->counted_bytes + (size_t)newest->used;
 }
 
 Py_ssize_t th_tree_input_length(const th_tree *tree) {

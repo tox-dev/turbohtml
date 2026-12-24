@@ -1312,7 +1312,8 @@ typedef struct engine {
     /* what the result trees may hold: XSLT_RESULT_TREE_BYTES and four copies of the source, which overflows a 32-bit
        size_t for a source of a few hundred million characters */
     uint64_t out_limit;
-    size_t out_charged;    /* the arena bytes of out_tree that charge_run has charged */
+    size_t out_charged;        /* the arena bytes of out_tree that charge_run has charged */
+    const void *charged_block; /* out_tree's newest arena block when charge_result_tree last ran */
     size_t held_out_bytes; /* the arenas of the other live result trees: fragments and the trees they are built for */
 } engine;
 
@@ -1603,6 +1604,7 @@ PyObject *turbohtml_coverage_xslt_result_tree_bytes(PyObject *Py_UNUSED(module),
 static TH_NOINLINE int charge_result_tree(engine *eng, size_t arena) {
     eng->xpath_eighths += arena - eng->out_charged;
     eng->out_charged = arena;
+    eng->charged_block = th_tree_newest_block(eng->out_tree);
     if ((uint64_t)arena + eng->held_out_bytes > eng->out_limit) {
         PyErr_SetString(PyExc_ValueError, "xslt: result tree exceeds the memory limit");
         return fail_py(eng);
@@ -1610,9 +1612,12 @@ static TH_NOINLINE int charge_result_tree(engine *eng, size_t arena) {
     return 0;
 }
 
+/* Charge once out_tree's arena has taken a new block, so the limits see the tree at most a block late and the end of
+   the run charges the rest: summing the arena after every instruction cost 8% of a small transform. */
 static int charge_built(engine *eng) {
-    size_t arena = th_tree_arena_used(eng->out_tree);
-    return arena == eng->out_charged ? 0 : charge_result_tree(eng, arena);
+    return th_tree_newest_block(eng->out_tree) == eng->charged_block
+               ? 0
+               : charge_result_tree(eng, th_tree_arena_used(eng->out_tree));
 }
 
 /* charge_operation for a step of a run, which also pays for the result tree the steps before it built. */
@@ -1889,13 +1894,13 @@ static void scope_drop(engine *eng, Py_ssize_t mark) {
         xp_binding *binding = &eng->scope[--eng->scope_len];
         size_t slot = str_slot_hash(binding->name, binding->name_len) & ((size_t)eng->scope_cap - 1);
         eng->scope_heads[slot] = binding->previous;
-        Py_ssize_t fragment_text_len = binding->rtf != NULL ? binding->value.string_len : 0;
+        if (binding->rtf != NULL) { /* the string value of its own fragment or of bind_params' copy */
+            eng->held_out_bytes -= (size_t)binding->value.string_len * sizeof(Py_UCS4);
+        }
         release_namespaces(eng, namespace_items(&binding->value));
         xp_result_free(&binding->value);
         if (binding->owned_tree != NULL) {
-            fragment_free(eng, binding->owned_tree, fragment_text_len);
-        } else {
-            eng->held_out_bytes -= (size_t)fragment_text_len * sizeof(Py_UCS4); /* bind_params' copy */
+            fragment_free(eng, binding->owned_tree, 0);
         }
     }
 }
@@ -7373,7 +7378,9 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     size_t output_charged = eng->out_charged;
     size_t output_bytes = th_tree_arena_used(output_tree);
     eng->held_out_bytes += output_bytes;
+    const void *output_block = eng->charged_block;
     eng->out_charged = th_tree_arena_used(fragment_tree);
+    eng->charged_block = th_tree_newest_block(fragment_tree);
     xslt_out_binding *output_bindings = eng->out_bindings;
     size_t output_bindings_cap = eng->out_bindings_cap;
     size_t output_bindings_len = eng->out_bindings_len;
@@ -7392,6 +7399,7 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     declarations_free(&eng->out_declarations);
     eng->out_tree = output_tree;
     eng->out_charged = output_charged;
+    eng->charged_block = output_block;
     eng->held_out_bytes -= output_bytes;
     eng->out_bindings = output_bindings;
     eng->out_bindings_cap = output_bindings_cap;
@@ -8773,7 +8781,10 @@ static int instantiate_body(engine *eng, th_node *body, th_node *out_parent) {
                 continue;
             }
         }
-        if ((rc = charge_run(eng, "applying the stylesheet")) < 0) {
+        /* literal text adds one node that borrows the stylesheet's text, which the next instruction's charge covers */
+        rc = child->type == TH_NODE_ELEMENT ? charge_run(eng, "applying the stylesheet")
+                                            : charge_operation(eng, "applying the stylesheet");
+        if (rc < 0) {
             break;
         }
         rc = instantiate_child(eng, child, kind, out_parent);
@@ -10787,6 +10798,7 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
     }
     eng->out_charged = th_tree_arena_used(eng->out_tree);
+    eng->charged_block = th_tree_newest_block(eng->out_tree);
     eng->cur_node = eng->src_root;
     eng->cur_attr = -1;
     eng->ctx_pos = 1;
@@ -10806,7 +10818,7 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
                                              NULL, 0, out_root);
     }
     if (rc == 0) {
-        rc = charge_built(eng);
+        rc = charge_result_tree(eng, th_tree_arena_used(eng->out_tree));
     }
     if (rc == 0) {
         auto_select_method(eng, out_root);
