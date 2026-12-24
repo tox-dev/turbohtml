@@ -8240,32 +8240,34 @@ static int md_result_tag_head(PyObject *result) {
 
 /* Where the `:` is of a link reference definition that the line of data from start opens, past the block quote and
    list item markers the line holds, to escape: one, finished or not, whose label a converter call other than own wrote
-   and whose destination holds the writer's text, which the marks say came from it, or -1. */
+   and whose destination holds the writer's text, which the marks say came from it, or -1. The lines are read in order,
+   so *seen, the marks before the line's `[`, goes on from where the line before left it. */
 static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len, const md_origin *marks,
-                                         Py_ssize_t mark_count, Py_ssize_t own) {
+                                         Py_ssize_t mark_count, Py_ssize_t own, Py_ssize_t *seen) {
     Py_ssize_t at = start;
     while (at < len && (data[at] == ' ' || data[at] == '\t' || data[at] == '>' || data[at] == '-' || data[at] == '+' ||
                         data[at] == '*' || data[at] == '.' || data[at] == ')' || is_ascii_digit(data[at]))) {
         TH_WORK_STEP();
         at++;
     }
-    /* the markers end where at most three spaces before the `[` do */
-    Py_ssize_t head = at;
-    while (head > start && at - head < 3 && data[head - 1] == ' ') {
-        head--;
-    }
-    Py_ssize_t parsed;
-    (void)md_definition_open_at(data, head, len, 0, &parsed);
-    if (parsed < 0) {
+    /* the label is read only when a nested call wrote its `[`, which most lines of most results fail */
+    if (at == len || data[at] != '[') {
         return -1;
     }
-    Py_ssize_t mark = 0;
-    Py_ssize_t origin = own;
-    for (; mark < mark_count && marks[mark].at <= at; mark++) {
-        origin = marks[mark].id;
+    Py_ssize_t mark = *seen;
+    while (mark < mark_count && marks[mark].at <= at) {
+        TH_WORK_STEP();
+        mark++;
     }
+    *seen = mark;
+    Py_ssize_t origin = mark > 0 ? marks[mark - 1].id : own;
     if (origin == own) {
         return -1; /* a definition the converter writes is its own, around the text it was handed too */
+    }
+    Py_ssize_t parsed;
+    (void)md_definition_open_at(data, at, len, 0, &parsed);
+    if (parsed < 0) {
+        return -1;
     }
     /* the destination may start on the next line, past that line's block quote markers */
     int broken = 0;
@@ -8345,8 +8347,10 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
     /* only a result whose origins were kept holds a nested call's text; its first line opens a definition only where
        the output's line holds no more than whitespace and block quote and list item markers yet */
     int first = mark_count > 0 && md_head_start(ctx->out.data, ctx->out.len) >= 0;
+    Py_ssize_t seen = 0;
     for (Py_ssize_t start = 0; mark_count > 0 && start < len;) {
-        Py_ssize_t nested = start > 0 || first ? md_definition_to_close(data, start, len, marks, mark_count, own) : -1;
+        Py_ssize_t nested =
+            start > 0 || first ? md_definition_to_close(data, start, len, marks, mark_count, own, &seen) : -1;
         /* the `:` of the definition left unfinished goes among these in order, and once */
         if (colon >= 0 && colon < nested) {
             /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
