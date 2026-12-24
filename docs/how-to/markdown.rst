@@ -293,13 +293,12 @@ indented code block that a quote or list item the result left open would take in
 Where the writer cannot close what a result left open, it writes its code block as raw HTML on one line: ``<pre><code>``
 with every space and ASCII punctuation character as a character reference, which no open block or fence can change. That
 happens where readers may take the lines apart in different ways (for example after a lazy line, a paragraph that starts
-with a link reference definition, a line that opens a fence, heading, quote or list item and holds a ``|`` above a
-table delimiter row, which markdown-it reads as a table, or a tab in the indentation of a quote or list item) and a
-result could have opened a
-fence or HTML block there, with an HTML block still open, and in a converted element whose children hold a result that
-left a fence open, as the converter may move or repeat that text. A renderer that escapes raw HTML shows that block as
-its markup, and one that drops it shows nothing; a document without converters, or whose results close the blocks they
-open, never leads to it.
+with a link reference definition, a line that opens a fence, heading, quote or list item and holds a ``|`` above a table
+delimiter row, which markdown-it reads as a table, or a tab in the indentation of a quote or list item) and a result
+could have opened a fence or HTML block there, with an HTML block still open, and in a converted element whose children
+hold a result that left a fence open, as the converter may move or repeat that text. A renderer that escapes raw HTML
+shows that block as its markup, and one that drops it shows nothing; a document without converters, or whose results
+close the blocks they open, never leads to it.
 
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).
