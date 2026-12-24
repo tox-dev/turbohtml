@@ -2031,6 +2031,11 @@ PyObject *turbohtml_linkify_fold(PyObject *Py_UNUSED(module), PyObject *args) {
     if (!PyArg_ParseTuple(args, "Osi:_linkify_fold", &values, &name, &kind)) {
         return NULL;
     }
+    /* a str is iterable, so skip_tags="pre" would otherwise skip the tags p, r and e */
+    if (PyUnicode_Check(values) || PyBytes_Check(values) || PyByteArray_Check(values)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a collection of str, not %.100s", name, Py_TYPE(values)->tp_name);
+        return NULL;
+    }
     PyObject *iterator = PyObject_GetIter(values);
     if (iterator == NULL) {
         return NULL;

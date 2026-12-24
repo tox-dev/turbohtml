@@ -389,6 +389,12 @@ static int build_filter(PyObject *value, int *has_filter, th_mo_filter **out, Py
     if (!*has_filter) {
         return 0;
     }
+    /* a str is iterable, so attribute_filter="href" would otherwise watch the attributes h, r, e and f */
+    if (PyUnicode_Check(value) || PyBytes_Check(value) || PyByteArray_Check(value)) {
+        PyErr_Format(PyExc_TypeError, "attribute_filter must be a collection of str, not %.100s",
+                     Py_TYPE(value)->tp_name);
+        return -1;
+    }
     PyObject *sequence = PySequence_Fast(value, "attribute_filter must be an iterable of str");
     if (sequence == NULL) {
         return -1;

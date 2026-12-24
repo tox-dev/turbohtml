@@ -568,11 +568,13 @@ def test_deeply_nested_annotations_grow_the_active_stack() -> None:
         pytest.param("notadict", TypeError, "dict", id="rules-not-dict"),
         pytest.param({5: ["x"]}, TypeError, "string", id="key-not-string"),
         pytest.param({"b": "bold"}, TypeError, "list", id="value-is-string"),
+        pytest.param({"b": b"bold"}, TypeError, "list", id="value-is-bytes"),
+        pytest.param({"b": bytearray(b"bold")}, TypeError, "list", id="value-is-bytearray"),
         pytest.param({"b": 5}, TypeError, "iterable", id="value-not-iterable"),
     ],
 )
 def test_invalid_rules(
-    rules: str | dict[int, list[str]] | dict[str, str] | dict[str, int], exc: type[Exception], match: str
+    rules: str | dict[int, list[str]] | dict[str, str | bytes | bytearray | int], exc: type[Exception], match: str
 ) -> None:
     with pytest.raises(exc, match=match):
         call_with(partial(parse("<p>x</p>").to_annotated_text), rules)
@@ -580,7 +582,7 @@ def test_invalid_rules(
 
 def call_with(
     convert: partial[tuple[str, list[tuple[int, int, str]]]],
-    *args: str | dict[int, list[str]] | dict[str, str] | dict[str, int],
+    *args: str | dict[int, list[str]] | dict[str, str | bytes | bytearray | int],
     **kwargs: str | int,
 ) -> tuple[str, list[tuple[int, int, str]]]:
     # Invoke the converter with arguments the static signature would reject, to drive

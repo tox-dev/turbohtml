@@ -4083,7 +4083,13 @@ static int is_builder_mapping(module_state *state, PyObject *item, PyObject *map
    an exception set when children is not iterable or holds a non-node. */
 /* The node list a document section's items become: a str becomes a Text node, anything else passes through for the
    tree to accept or reject. */
-static PyObject *build_children(module_state *state, PyObject *items) {
+static PyObject *build_children(module_state *state, PyObject *items, const char *name) {
+    /* a str is iterable, so body="text" would otherwise become one Text node per character */
+    if (PyUnicode_Check(items) || PyBytes_Check(items) || PyByteArray_Check(items)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a collection of nodes and str, not %.100s", name,
+                     Py_TYPE(items)->tp_name);
+        return NULL;
+    }
     PyObject *sequence = PySequence_Fast(items, "children must be an iterable");
     if (sequence == NULL) {
         return NULL;
@@ -4108,8 +4114,8 @@ static PyObject *build_children(module_state *state, PyObject *items) {
     return children;
 }
 
-static int shell_fill(module_state *state, PyObject *handle, th_node *section, PyObject *children) {
-    PyObject *nodes = build_children(state, children);
+static int shell_fill(module_state *state, PyObject *handle, th_node *section, PyObject *children, const char *name) {
+    PyObject *nodes = build_children(state, children, name);
     if (nodes == NULL) {
         return -1;
     }
@@ -4182,7 +4188,8 @@ PyObject *turbohtml_build_document(PyObject *module, PyObject *args, PyObject *k
         return NULL;   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     PyObject *handle = ((NodeObject *)doc)->handle;
-    if (shell_fill(state, handle, head_node, head_arg) < 0 || shell_fill(state, handle, body_node, body_arg) < 0) {
+    if (shell_fill(state, handle, head_node, head_arg, "head") < 0 ||
+        shell_fill(state, handle, body_node, body_arg, "body") < 0) {
         Py_DECREF(doc);
         return NULL;
     }

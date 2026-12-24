@@ -1380,7 +1380,8 @@ static int text_parse_rule(PyObject *key, PyObject *value, text_rule *rule, PyOb
         PyErr_SetString(PyExc_TypeError, "annotation_rules keys must be strings");
         return -1;
     }
-    if (PyUnicode_Check(value)) {
+    /* bytes would otherwise become one int label per byte */
+    if (PyUnicode_Check(value) || PyBytes_Check(value) || PyByteArray_Check(value)) {
         PyErr_SetString(PyExc_TypeError, "annotation_rules values must be a list of labels, not a string");
         return -1;
     }

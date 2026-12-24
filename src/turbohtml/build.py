@@ -111,8 +111,8 @@ def document(
         :class:`turbohtml.Text` node.
     :param body: the ``<body>`` content; a string becomes a :class:`turbohtml.Text` node.
     :returns: the assembled :class:`turbohtml.Document`.
-    :raises TypeError: if ``title``, ``lang``, or ``charset`` is neither a str nor ``None``, or a head or body item is
-        not a node or string.
+    :raises TypeError: if ``title``, ``lang``, or ``charset`` is neither a str nor ``None``, ``head`` or ``body`` is
+        itself a str or bytes, or a head or body item is not a node or string.
     """
     return build_document(head, body, title, lang, charset)
 

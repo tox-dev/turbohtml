@@ -551,6 +551,19 @@ def test_document_rejects_non_node_section_item(section: str) -> None:
         document(**{section: [42]})  # ty: ignore[invalid-argument-type]  # neither a node nor a string
 
 
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param("ab", id="str"), pytest.param(b"ab", id="bytes"), pytest.param(bytearray(b"ab"), id="bytearray")],
+)
+@pytest.mark.parametrize("section", ["head", "body"])
+def test_document_rejects_a_str_section(section: str, value: str | bytes | bytearray) -> None:
+    # iterated, body="ab" would become one Text node per character
+    with pytest.raises(
+        TypeError, match=rf"^{section} must be a collection of nodes and str, not {type(value).__name__}$"
+    ):
+        document(**{section: value})  # ty: ignore[invalid-argument-type]  # the check is the point
+
+
 def test_document_sections_take_any_iterable() -> None:
     page = document(body=(part for part in ("a", E.b("c"))))
     assert page.serialize().endswith("<body>a<b>c</b></body></html>")
