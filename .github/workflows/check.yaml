@@ -72,7 +72,8 @@ jobs:
           cat ".tox/$TOX_ENV/cbuild/meson-info/intro-compilers.json"
           ".tox/$TOX_ENV/bin/gcovr" ".tox/$TOX_ENV/cbuild" --root "$PWD" \
             --filter 'src/turbohtml/_c/css/select/selector.c' \
-            --gcov-executable "$COV_GCOV" --json ".tox/$TOX_ENV/tmp/selector-coverage.json"
+            --gcov-executable "$COV_GCOV" --gcov-suspicious-hits-threshold 1099511627776 \
+            --json ".tox/$TOX_ENV/tmp/selector-coverage.json"
           jq '[.files[].lines[] | select(.line_number == 379)]' ".tox/$TOX_ENV/tmp/selector-coverage.json"
         env:
           TOX_ENV: ${{ matrix.py }}

@@ -3467,7 +3467,8 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
         for (Py_ssize_t index = node->attr_count - 1; index >= 0; index--) {
             const th_node_attr *attr = &node->attrs[index];
             Py_ssize_t name_len;
-            if (!is_xmlns_name(th_attr_name(eng->out_tree, attr->name_atom, &name_len), name_len)) {
+            const char *name = th_attr_name(eng->out_tree, attr->name_atom, &name_len);
+            if (!is_xmlns_name(name, name_len)) {
                 continue;
             }
             int in_scope = declaration_in_scope(eng, node, attr, inherited, copy, &outside);
