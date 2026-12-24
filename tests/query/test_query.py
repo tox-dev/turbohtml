@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from types import ModuleType
 
+    from traced_bytes import RetainedBytes
     from work_steps import WorkSteps
 
     from turbohtml import Document
@@ -1586,6 +1587,39 @@ def test_query_scoped_closest_limits_many_has_alternatives() -> None:
     document = parse("<p>" * 5500)
     with pytest.raises(ValueError, match="memo allowance"):
         Query(document.find_all("p")).closest(f":scope:has(~x{',~x' * 5500})")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param(Element.select, id="select"),
+        pytest.param(Element.select_one, id="select_one"),
+        pytest.param(lambda main, selector: Query([main]).find(selector), id="find"),
+        pytest.param(lambda main, selector: Query(main.find_all("b")).filter(selector), id="filter"),
+        pytest.param(lambda main, selector: Query(main.find_all("b")).closest(selector), id="closest"),
+        pytest.param(
+            lambda main, selector: Query(main.find_all("b")).closest(f":scope, {selector}"), id="closest-scoped"
+        ),
+        pytest.param(lambda main, selector: main.find_all("b")[-1].matches(selector), id="matches"),
+        pytest.param(Element.prune, id="prune"),
+        pytest.param(Element.remove, id="remove"),
+        pytest.param(Element.strip_tags, id="strip_tags"),
+    ],
+)
+@pytest.mark.parametrize("selector", ["a ~ b", "b:has(~ b)"])
+def test_queries_free_the_sibling_records(
+    retained_bytes: RetainedBytes, query: Callable[[Element, str], object], selector: str
+) -> None:
+    # walks in document order end on their records and store no memo entry, so the records are all the memo holds
+    def run() -> None:
+        query(cast("Element", parse(f"<main>{'<a></a><b></b>' * 3}</main>").select_one("main")), selector)
+
+    for _ in range(64):
+        run()
+    before = retained_bytes(__file__)
+    for _ in range(4096):
+        run()
+    assert retained_bytes(__file__) - before < 32 * 1024
 
 
 def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
