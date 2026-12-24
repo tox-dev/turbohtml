@@ -1949,6 +1949,17 @@ def test_transform_namespace_axis_copy_never_declares_xml(copy: str) -> None:
         ),
         pytest.param('<o xmlns:p="urn:q"><n>{copy}</n></o>', '<o xmlns:p="urn:q"><n/></o>', id="parent-binds-same-uri"),
         pytest.param("<o><n>{copy}<m>{copy}</m></n></o>", '<o><n xmlns:p="urn:q"><m/></n></o>', id="nested-copy"),
+        pytest.param('<n a="v">{copy}</n>', '<n a="v" xmlns:p="urn:q"/>', id="attribute-shorter-than-prefix"),
+        pytest.param(
+            '<n xmlns:q="urn:z" q:x="v">{copy}</n>',
+            '<n xmlns:q="urn:z" q:x="v" xmlns:p="urn:q"/>',
+            id="attribute-of-another-prefix",
+        ),
+        pytest.param(
+            '<p:out xmlns:p="urn:z" xmlns="urn:e">{copy}</p:out>',
+            '<p:out xmlns:p="urn:z" xmlns="urn:e"/>',
+            id="prefixed-keeps-its-default",
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -2012,6 +2023,18 @@ def test_transform_namespace_axis_copy_keeps_first_binding(result: str, expected
             '<xsl:copy-of select="/r/g/namespace::c"/><xsl:copy-of select="y"/></xsl:copy></xsl:for-each></o>',
             '<o xmlns:c="urn:1"><x xmlns:c="urn:3"><y xmlns:c="urn:1"/></x></o>',
             id="child-under-rebound-prefix",
+        ),
+        pytest.param(
+            '<a xmlns="urn:1"><b xmlns="urn:1"><c/></b></a>',
+            '<o><xsl:copy-of select="/*"/></o>',
+            '<o><a xmlns="urn:1"><b><c/></b></a></o>',
+            id="default-redeclared-below",
+        ),
+        pytest.param(
+            '<a xmlns="urn:1"><b xmlns="urn:2"><c/></b></a>',
+            '<o><xsl:copy-of select="/*"/></o>',
+            '<o><a xmlns="urn:1"><b xmlns="urn:2"><c/></b></a></o>',
+            id="default-rebound-below",
         ),
     ],
 )
@@ -11768,6 +11791,49 @@ def test_key_value_every_match_gives_is_held_once() -> None:
 def _valued_items(count: int) -> str:
     items = "".join(f'<i a="v{index}"/>' for index in range(count))
     return f"<r>{items}</r>"
+
+
+def test_key_build_is_charged_per_match() -> None:
+    # each of the 1,000 matches costs an operation, past a limit the template alone stays under
+    sheet = Transform(
+        _sheet(
+            '<xsl:key name="k" match="e" use="name()"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'e'))\"/></xsl:template>"
+        ),
+        operation_limit=500,
+    )
+    with pytest.raises(ValueError, match=r"^xslt: building a key exceeded the operation limit of 500$"):
+        sheet(parse_xml(f"<r>{'<e/>' * 1000}</r>"))
+
+
+def test_key_build_charges_namespace_values_above_attribute_values() -> None:
+    # 100 elements file 100 values each: as attributes they stay under the limit, as namespace nodes, each two
+    # operations dearer, they pass it
+    template = "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'u:7'))\"/></xsl:template>"
+    by_attribute = Transform(_sheet(f'<xsl:key name="k" match="e" use="@*"/>{template}'), operation_limit=30_000)
+    by_namespace = Transform(
+        _sheet(f'<xsl:key name="k" match="e" use="namespace::*"/>{template}'), operation_limit=30_000
+    )
+    attributes = " ".join(f'a{index}="u:{index}"' for index in range(100))
+    assert by_attribute(parse_xml(f"<r>{f'<e {attributes}/>' * 100}</r>")) == "100"
+    declarations = " ".join(f'xmlns:p{index}="u:{index}"' for index in range(99))
+    with pytest.raises(ValueError, match=r"^xslt: [a-z ]+ exceeded the operation limit of 30000$"):
+        by_namespace(parse_xml(f"<r {declarations}>{'<e/>' * 100}</r>"))
+
+
+def test_key_attribute_values_set_after_parsing_have_allowance() -> None:
+    # a use naming one attribute reads it straight off each match; 900 values of 12,000 characters pass the allowance
+    sheet = Transform(
+        _sheet(
+            '<xsl:key name="k" match="i" use="@a"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'v'))\"/></xsl:template>"
+        )
+    )
+    source = parse_xml(f"<r>{'<i/>' * 900}</r>")
+    for index, item in enumerate(source.select("i")):
+        item.attrs["a"] = f"{index}{'v' * 12000}"
+    with pytest.raises(ValueError, match="key values exceed the allowance"):
+        sheet(source)
 
 
 def test_key_entries_that_form_no_runs_have_allowance() -> None:
