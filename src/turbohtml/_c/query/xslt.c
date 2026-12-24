@@ -3612,6 +3612,10 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
                     }
                 }
                 th_node_append_child(out_parent, copy);
+                /* a copy can outgrow its fragment, whose literal names it copies where the fragment borrows them */
+                if (charge_built(eng) < 0) {
+                    return -1;
+                }
             }
             return 0;
         }
