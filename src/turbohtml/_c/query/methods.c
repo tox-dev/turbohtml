@@ -468,7 +468,7 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
             sel_position_memo positions = {0}; /* a sibling position does not depend on the scope */
             sel_deep_query deep;
             compiled = sel_deep_enter(compiled, &deep);
-            for (; index < count; index++) {
+            for (; index < count && !memo_stopped(&sibling_memo, NULL); index++) {
                 item = PyList_GET_ITEM(nodes, order == NULL ? index : order[index].index);
                 if (!Py_IS_TYPE(item, (PyTypeObject *)state->element_type)) {
                     PyErr_SetString(PyExc_TypeError, "filter candidates must be Element instances");
@@ -3141,7 +3141,7 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     th_node *last = NULL; /* the previous climb's answer, already in the map */
     int error = 0;
     Py_ssize_t position = from;
-    for (; position < to; position++) {
+    for (; position < to && !memo_stopped(&memo, NULL); position++) {
         Py_ssize_t index;
         th_node *node;
         const int take = closest_take(call, handle, group, position, &index, &node);
@@ -3276,7 +3276,7 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     th_node *last = NULL; /* the previous climb's answer, already output */
     int error = 0;
     Py_ssize_t position = from;
-    for (; position < to; position++) {
+    for (; position < to && !memo_stopped(&memo, &memo_other); position++) {
         Py_ssize_t index;
         th_node *start;
         const int take = closest_take(call, handle, group, position, &index, &start);
@@ -3582,7 +3582,8 @@ retry:;
                        &position_memo,
                        &memo.table,
                        NULL};
-        for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+        for (th_node *node = origin->first_child; node != NULL && !memo_stopped(&memo, NULL);
+             node = preorder_next(node, origin)) {
             if (node->type != TH_NODE_ELEMENT) {
                 continue;
             }
@@ -3690,7 +3691,8 @@ static int snapshot_matches(sel_compiled *compiled, th_node *origin, node_snapsh
                    &memo.table,
                    NULL};
     int result = 0;
-    for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+    for (th_node *node = origin->first_child; node != NULL && !memo_stopped(&memo, NULL);
+         node = preorder_next(node, origin)) {
         if (node->type != TH_NODE_ELEMENT) {
             continue;
         }
