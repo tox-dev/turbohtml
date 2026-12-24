@@ -3367,10 +3367,14 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
             PyErr_SetString(PyExc_ValueError, "xslt: the default namespace node must be added before any child nodes "
                                               "are added to an element");
         } else {
-            PyErr_Format(PyExc_ValueError,
-                         "xslt: namespace node for prefix '%.*s' must be added before any child nodes are added to an "
-                         "element",
-                         (int)prefix_len, prefix);
+            PyObject *name = PyUnicode_DecodeUTF8(prefix, prefix_len, "surrogatepass");
+            if (name != NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+                PyErr_Format(PyExc_ValueError,
+                             "xslt: namespace node for prefix '%U' must be added before any child nodes are added to "
+                             "an element",
+                             name);
+                Py_DECREF(name);
+            }
         }
         return fail_py(eng);
     }
