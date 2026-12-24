@@ -4236,7 +4236,7 @@ _CODE_AFTER_TWO_RESULTS: Final[str] = "<p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pr
         ),
         pytest.param(
             _CODE_AFTER_TWO_RESULTS,
-            {"s": "\n" + "- " * 40, "b": "```"},
+            {"s": f"\n{'- ' * 40}", "b": "```"},
             f"{'- ' * 40}```\n\n<pre><code>&#60;i&#62;</code></pre>",
             id="long-head",
         ),
@@ -4245,8 +4245,7 @@ _CODE_AFTER_TWO_RESULTS: Final[str] = "<p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pr
 def test_converter_fence_after_whitespace_results_keeps_the_code_after_it_code(
     html: str, results: dict[str, str], expected: str
 ) -> None:
-    converters = {tag: _constant(result) for tag, result in results.items()}
-    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    markdown = parse(html).to_markdown(Markdown(converters={tag: _constant(result) for tag, result in results.items()}))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
 
@@ -4320,13 +4319,13 @@ _CODE_AFTER_THREE_RESULTS: Final[str] = "<p><s>a</s><b>a</b><i>a</i></p><pre>&lt
         pytest.param("<p>``<b>a</b></p><pre>&lt;i&gt;</pre>", {"b": "`"}, "\\`\\``\n\n```\n<i>\n```", id="writer-run"),
         pytest.param(
             _CODE_AFTER_THREE_RESULTS,
-            {"s": "\n" + "- " * 40 + "``", "b": "`", "i": ""},
+            {"s": f"\n{'- ' * 40}``", "b": "`", "i": ""},
             f"{'- ' * 40}```\n\n<pre><code>&#60;i&#62;</code></pre>",
             id="long-head",
         ),
         pytest.param(
             _CODE_AFTER_THREE_RESULTS,
-            {"s": "\n" + "`" * 70, "b": "`", "i": ""},
+            {"s": f"\n{'`' * 70}", "b": "`", "i": ""},
             f"{'`' * 71}\n{'`' * 71}\n\n```\n<i>\n```",
             id="long-run",
         ),
@@ -4335,8 +4334,7 @@ _CODE_AFTER_THREE_RESULTS: Final[str] = "<p><s>a</s><b>a</b><i>a</i></p><pre>&lt
 def test_converter_fence_run_split_across_results_keeps_the_code_after_it_code(
     html: str, results: dict[str, str], expected: str
 ) -> None:
-    converters = {tag: _constant(result) for tag, result in results.items()}
-    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    markdown = parse(html).to_markdown(Markdown(converters={tag: _constant(result) for tag, result in results.items()}))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
 
