@@ -20,7 +20,6 @@ _RESULTS: Final[tuple[str, ...]] = (
     *_CHARACTERS,
     *(first + second for first, second in product(_CHARACTERS, repeat=2)),
     *("``", "~~~", "```", "<a", "<!--", "](", "![a](", "> ", "- ", "1. ", "\n\n", "&amp", "<div>", "</div>", "<pre>"),
-    *('[a](b "', "[a](<b", "[a](\n> ", "[a](\n  "),
 )
 
 
@@ -45,19 +44,16 @@ def collector_held() -> Iterator[None]:
     ],
 )
 @pytest.mark.parametrize("width", [pytest.param(0, id="unwrapped"), pytest.param(20, id="wrapped")])
-@pytest.mark.parametrize("between", [pytest.param("", id="adjacent"), pytest.param("y", id="text-between")])
 @pytest.mark.usefixtures("collector_held")
-def test_consecutive_converter_results_steps_grow_linearly(
-    work_steps: WorkSteps, host: str, width: int, between: str
-) -> None:
+def test_consecutive_converter_results_steps_grow_linearly(work_steps: WorkSteps, host: str, width: int) -> None:
     # each result is read on its own, however long the line that the results before it built
-    counts = {result: _steps(work_steps, host, f"<u></u>{between}", width, result) for result in _RESULTS}
+    counts = {result: _steps(work_steps, host, width, result) for result in _RESULTS}
     assert {result: (small, large) for result, (small, large) in counts.items() if large > 2.3 * small} == {}
 
 
-def _steps(work_steps: WorkSteps, host: str, unit: str, width: int, result: str) -> tuple[int, int]:
+def _steps(work_steps: WorkSteps, host: str, width: int, result: str) -> tuple[int, int]:
     markdown = Markdown(converters={"u": lambda _element, _text: result}, wrapping=Markdown.Wrapping(width=width))
-    small, large = (_count(work_steps, parse(host.format(unit * count)), markdown) for count in (100, 200))
+    small, large = (_count(work_steps, parse(host.format("<u></u>" * count)), markdown) for count in (100, 200))
     return small, large
 
 

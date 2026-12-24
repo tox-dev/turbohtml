@@ -271,10 +271,9 @@ complete a character reference. Each replacement renders the same as the plain c
 would end such a construct too, with their backtick fence or a ``)`` they hold, so after a result whose backtick run has
 no closer, or whose link destination is still open, a code element is written as raw ``<code>`` HTML instead, its
 backticks as ``&#96;``. A result that starts with a backtick right after a code span the writer fenced gets an empty
-``<!---->`` comment before it, which keeps the two runs apart. When text separates a result that leaves a link
-destination or title open from a later result that holds a ``)``, the writer puts an HTML comment before the later
-result. The comment renders as nothing, but readers fail the link where it stands, so the ``)`` stays text and the URL
-never takes in the text. Two results with nothing between them still make one link, as the converter wrote them.
+``<!---->`` comment before it, which keeps the two runs apart. A ``)`` that a later result returns still ends the
+destination, taking the text between the two results into the URL: a converter that opens a link must close it in the
+same result.
 
 Block syntax that a result starts at the beginning of a line is left to the converter, because only a parse of the whole
 line would tell which block it opened. Such a result takes in the text that follows: a code fence opener makes that text
