@@ -7210,13 +7210,15 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
             link->previous = ch;
             continue;
         }
+        int written = 0; /* a backtick the second reading writes as `&#96;`, which no code span reads */
         if (TH_UNLIKELY(at == next_given)) {
             given++;
             next_given = given < edits->opener_count ? edits->openers[given] : -1;
             escaped = 1;
+            written = ch == '`';
         }
         /* a backslash escapes a backtick, but one that a code span may be open around is that span's text */
-        if (ch == '`' && at >= run_end && link->raw == MD_RAW_NONE && (!escaped || md_link_waiting(link))) {
+        if (ch == '`' && !written && at >= run_end && link->raw == MD_RAW_NONE && (!escaped || md_link_waiting(link))) {
             run_end = at;
             while (run_end < len && data[run_end] == '`') {
                 run_end++;
@@ -7525,8 +7527,9 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
         failed = md_push_opener(&edits.openers, &edits.opener_count, &edits.opener_room, edits.openers_start, data,
                                 left->opener) < 0;
     }
-    /* a link opened before the result, which it leaves open past a backtick run, is out of reach: the run is escaped
-       instead, every backtick of the last one of each such length, so no code span the `)` past it sits in opens */
+    /* a link opened before the result, which it leaves open past a backtick run, is out of reach: the run is written
+       as `&#96;` instead, every backtick of the last one of each such length, so no code span the `)` past it sits in
+       opens; a backslash would not do, since a code span open before the run takes it as text and closes there */
     uint32_t inner = left->opener < 0 && left->places != 0 ? left->inner : 0;
     for (int index = MD_HOLD_OLD; index < MD_HOLDS; index++) {
         inner |= link.hold[index].places != 0 ? link.hold[index].inner : 0;
@@ -7565,6 +7568,11 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
         link = *start;
         failed = md_link_read(&link, data, len, NULL, ctx->in_cell, marks, mark_count, own, &edits) < 0;
     }
+    Py_ssize_t ticks = 0; /* each takes `&#96;` for itself, four characters more than it */
+    for (Py_ssize_t index = 0; data != NULL && index < edits.opener_count; index++) {
+        TH_WORK_STEP();
+        ticks += data[edits.openers[index]] == '`';
+    }
     if (data != room) {
         PyMem_Free(data);
     }
@@ -7577,7 +7585,8 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
     Py_ssize_t count = edits.count + edits.opener_count;
     PyObject *copy = NULL;
     if (!failed) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
-        copy = count == 0 ? Py_NewRef(result) : PyUnicode_New(len + count, PyUnicode_MAX_CHAR_VALUE(result));
+        copy =
+            count == 0 ? Py_NewRef(result) : PyUnicode_New(len + count + 3 * ticks, PyUnicode_MAX_CHAR_VALUE(result));
     }
     if (copy != NULL && count > 0) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         /* the copy has the result's kind, so its characters move as they are */
@@ -7595,8 +7604,15 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
             Py_ssize_t at = take ? edits.escapes[escape++] : edits.openers[opener++];
             memcpy(target + to * kind, source + from * kind, (size_t)((at - from) * kind));
             to += at - from;
-            PyUnicode_WRITE(kind, target, to++, '\\');
             from = at;
+            if (PyUnicode_READ(kind, source, at) == '`') {
+                for (const char *entity = "&#96;"; *entity != '\0'; entity++) {
+                    PyUnicode_WRITE(kind, target, to++, (Py_UCS4)*entity);
+                }
+                from++;
+            } else {
+                PyUnicode_WRITE(kind, target, to++, '\\');
+            }
         }
         memcpy(target + to * kind, source + from * kind, (size_t)((len - from) * kind));
     }
