@@ -2602,6 +2602,23 @@ def test_non_set_policy_field_raises_typeerror(field: str, value: list[str] | st
         sanitize("<b>x", policy)
 
 
+@pytest.mark.parametrize(
+    ("attributes", "message"),
+    [
+        pytest.param({"a": ["href"]}, r"Policy\.attributes values must be a set or frozenset, got list", id="list"),
+        pytest.param({"a": "href"}, r"Policy\.attributes values must be a set or frozenset, got str", id="str"),
+        pytest.param({"a": 5}, r"Policy\.attributes values must be a set or frozenset, got int", id="int"),
+        pytest.param(5, "'int' object is not iterable", id="not-a-mapping"),
+    ],
+)
+def test_non_set_policy_attributes_value_raises_typeerror(
+    attributes: dict[str, list[str] | str | int] | int, message: str
+) -> None:
+    policy = Policy(attributes=cast("dict[str, frozenset[str]]", attributes))
+    with pytest.raises(TypeError, match=message):
+        sanitize("<a href=x>l</a>", policy)
+
+
 class _TagSet(set[str]):
     pass
 
@@ -2622,6 +2639,17 @@ class _TagFrozenSet(frozenset[str]):
 def test_set_and_frozenset_tags_are_accepted(tags: frozenset[str]) -> None:
     # every set-like type (including subclasses) passes the type guard and sanitizes normally
     assert sanitize("<b>x</b>", Policy(tags=tags)) == "<b>x</b>"
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        pytest.param(_TagSet({"href"}), id="set-subclass"),
+        pytest.param(_TagFrozenSet({"href"}), id="frozenset-subclass"),
+    ],
+)
+def test_set_subclass_attribute_names_are_accepted(names: frozenset[str]) -> None:
+    assert sanitize('<a href="x" title="t">l</a>', Policy(attributes={"a": names})) == '<a href="x">l</a>'
 
 
 def test_escape_propagates_a_child_filter_error() -> None:

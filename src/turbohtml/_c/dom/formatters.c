@@ -6,7 +6,8 @@
 #include "core/ascii.h"
 
 /* Read the two toggles off a JSMinify and cache them as flags. The argument was already
-   confirmed to be a JSMinify, so the attributes always exist; only allocation can fail. */
+   confirmed to be a JSMinify, so the attributes always exist; a toggle whose truth test
+   raises fails the read. */
 static int minify_unpack_js(PyObject *config, unsigned char *fold, unsigned char *mangle) {
     PyObject *fold_attr = PyObject_GetAttrString(config, "fold");
     if (fold_attr == NULL) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
@@ -17,10 +18,15 @@ static int minify_unpack_js(PyObject *config, unsigned char *fold, unsigned char
         Py_DECREF(fold_attr);  /* GCOVR_EXCL_LINE */
         return -1;             /* GCOVR_EXCL_LINE */
     }
-    *fold = (unsigned char)(PyObject_IsTrue(fold_attr) == 1);
-    *mangle = (unsigned char)(PyObject_IsTrue(mangle_attr) == 1);
+    int fold_set = PyObject_IsTrue(fold_attr);
+    int mangle_set = fold_set < 0 ? -1 : PyObject_IsTrue(mangle_attr);
     Py_DECREF(fold_attr);
     Py_DECREF(mangle_attr);
+    if (mangle_set < 0) {
+        return -1;
+    }
+    *fold = (unsigned char)fold_set;
+    *mangle = (unsigned char)mangle_set;
     return 0;
 }
 
@@ -78,8 +84,8 @@ static PyObject *minify_new(PyTypeObject *type, PyObject *args, PyObject *kwds) 
             PyErr_SetString(PyExc_TypeError, "minify_js must be a JSMinify or None");
             return NULL;
         }
-        if (minify_unpack_js(minify_js, &js_fold, &js_mangle) < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
-            return NULL;                                             /* GCOVR_EXCL_LINE */
+        if (minify_unpack_js(minify_js, &js_fold, &js_mangle) < 0) {
+            return NULL;
         }
         js = 1;
     }
