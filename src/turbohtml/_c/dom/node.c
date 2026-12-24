@@ -1446,25 +1446,32 @@ static PyObject *node_annotated_render(PyObject *self, PyObject *rules_dict, PyO
     if (text_opts_from_spec(&opt, spec) < 0) {
         return NULL;
     }
-    Py_ssize_t rule_count = PyDict_Size(rules_dict);
+    /* reading a rule's labels runs the caller's iterator, which can edit the dict, and a rule points into its key's
+       UTF-8, so the rules come from a snapshot that holds every key */
+    PyObject *items = PyDict_Items(rules_dict);
+    if (items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_ssize_t rule_count = PyList_GET_SIZE(items);
     text_rule *rules = PyMem_Calloc((size_t)(rule_count > 0 ? rule_count : 1), sizeof(text_rule));
     PyObject **labels = PyMem_Calloc((size_t)(rule_count > 0 ? rule_count : 1), sizeof(PyObject *));
     Py_UCS4 **values = PyMem_Calloc((size_t)(rule_count > 0 ? rule_count : 1), sizeof(Py_UCS4 *));
     if (rules == NULL || labels == NULL || values == NULL) { /* GCOVR_EXCL_BR_LINE: cannot force an alloc failure */
+        Py_DECREF(items);                                    /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(rules);                                   /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(labels);                                  /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(values);                                  /* GCOVR_EXCL_LINE: allocation-failure path */
         return PyErr_NoMemory();                             /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    PyObject *key, *value;
-    Py_ssize_t pos = 0, filled_count = 0;
+    Py_ssize_t filled_count = 0;
     int failed = 0;
-    while (PyDict_Next(rules_dict, &pos, &key, &value)) {
-        if (text_parse_rule(key, value, &rules[filled_count], &labels[filled_count], &values[filled_count]) < 0) {
+    for (; filled_count < rule_count; filled_count++) {
+        PyObject *pair = PyList_GET_ITEM(items, filled_count);
+        if (text_parse_rule(PyTuple_GET_ITEM(pair, 0), PyTuple_GET_ITEM(pair, 1), &rules[filled_count],
+                            &labels[filled_count], &values[filled_count]) < 0) {
             failed = 1;
             break;
         }
-        filled_count++;
     }
     PyObject *result = NULL;
     if (!failed) {
@@ -1503,6 +1510,7 @@ static PyObject *node_annotated_render(PyObject *self, PyObject *rules_dict, PyO
     PyMem_Free(rules);
     PyMem_Free(labels);
     PyMem_Free(values);
+    Py_DECREF(items);
     return result;
 }
 
