@@ -30,7 +30,8 @@ static PyObject *list_drain(PyObject *iterator) {
         Py_DECREF(item);
     }
     if (PyErr_Occurred()) {
-        Py_CLEAR(list);
+        Py_XDECREF(list);
+        return NULL;
     }
     return list;
 }
