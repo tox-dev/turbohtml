@@ -1537,11 +1537,11 @@ static int md_after_bracket(const md_ctx *ctx) {
    underline it into a setext heading. */
 static TH_NOINLINE int md_link_paren_ends(md_ctx *ctx);
 
-/* Whether the writer escapes a character of the given MD_ASCII classes in its text: a `)` only where it would end a
-   link a result left open. */
+/* Whether the writer escapes a character of the given MD_ASCII classes in a transliteration: a `)` there never for a
+   link a result left open, as each follows the `(` its transliteration opens, which no reader lets it end the link
+   past. */
 static inline int md_text_escapes(md_ctx *ctx, uint8_t kind) {
-    uint8_t hit = kind & ctx->escape_mask;
-    return hit != 0 && (hit != MD_CH_PAREN || TH_UNLIKELY(md_link_paren_ends(ctx)));
+    return (kind & ctx->escape_mask & ~MD_CH_PAREN) != 0;
 }
 
 static inline void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape);
@@ -4876,7 +4876,7 @@ typedef struct {
 } md_tag_close;
 
 static int md_tok_space(Py_UCS4 ch) {
-    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r';
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f';
 }
 
 /* Whether data[at] starts the end tag of the element whose text the tokenizer is in. */
@@ -6129,7 +6129,7 @@ static void md_note_open_syntax(md_ctx *ctx, PyObject *result, unsigned seen, in
 /* Where each place a reader may stand in the links goes on the character ch, which escaped says a backslash escapes. */
 static inline void md_link_step(md_hold *link, Py_UCS4 ch, int escaped) {
     unsigned places = link->places;
-    int space = !escaped && (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r');
+    int space = !escaped && (ch == ' ' || ch == '\t' || ch == '\n');
     int open = !escaped && ch == '(';
     int close = !escaped && ch == ')';
     if (places == MD_LINK_BARE && !space && (!close || link->most > 0)) {
@@ -6168,7 +6168,7 @@ static inline void md_link_step(md_hold *link, Py_UCS4 ch, int escaped) {
             most = Py_MAX(most, link->most + open);
         }
     }
-    if ((places & MD_LINK_ANGLE) && (escaped || (ch != '\n' && ch != '\r'))) {
+    if ((places & MD_LINK_ANGLE) && (escaped || ch != '\n')) {
         next |= !escaped && ch == '>' ? MD_LINK_TIGHT : MD_LINK_ANGLE;
     }
     if ((places & (MD_LINK_TIGHT | MD_LINK_SPACED)) && space) {
@@ -6536,7 +6536,7 @@ static TH_NOINLINE void md_link_line_read(md_link *link, const Py_UCS4 *data, Py
         link->line_closer = MD_CLOSER_NOT; /* the line that opens a code fence does not close it */
     }
     /* a full head past which the line holds another character decides it: a paragraph's line, read no further */
-    int decided = doubt && !ends && link->raw == MD_RAW_NONE && link->head_len == MD_LINK_HEAD && link->line_mixed;
+    int decided = doubt && !ends && link->head_len == MD_LINK_HEAD && link->line_mixed;
     link->line_doubt &= !whole && !decided && (link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT);
     link->line_open = !whole;
     if (!whole || link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT) {
@@ -6997,19 +6997,20 @@ static int md_index_order(const void *left, const void *right) {
    the final output, as md_link_read does, and return it with the backslashes that keeps the writer's text out of
    them, as a new reference, or NULL on failure. */
 /* Whether the line of out that starts at at holds content indented four columns past the prefix the writer puts
-   before it, which reads as code with no paragraph open and as more of one with a paragraph open. */
-static int md_line_indented(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, const sbuf *prefix) {
-    for (Py_ssize_t index = 0; index < prefix->len && at < len && data[at] == prefix->data[index]; index++) {
+   before it, which reads as code with no paragraph open and as more of one with a paragraph open. The line ends with a
+   newline, which no prefix holds, so the reads stop there. */
+static int md_line_indented(const Py_UCS4 *data, Py_ssize_t at, const sbuf *prefix) {
+    for (Py_ssize_t index = 0; index < prefix->len && data[at] == prefix->data[index]; index++) {
         TH_WORK_STEP();
         at++;
     }
     int col = 0;
-    while (at < len && (data[at] == ' ' || data[at] == '\t')) {
+    while (data[at] == ' ' || data[at] == '\t') {
         TH_WORK_STEP();
         col = data[at] == '\t' ? col + 4 - col % 4 : col + 1;
         at++;
     }
-    return col >= 4 && at < len && data[at] != '\n';
+    return col >= 4 && data[at] != '\n';
 }
 
 /* A reader of the final output where a result is about to land, with no link open: past the line before and the
@@ -7040,7 +7041,7 @@ static md_link md_link_at_line(md_ctx *ctx) {
             TH_WORK_STEP();
             before--;
         }
-    } while (before > 0 && md_line_indented(data, before, line, &ctx->prefix) && ++lines < MD_LINK_HEAD);
+    } while (before > 0 && md_line_indented(data, before, &ctx->prefix) && ++lines < MD_LINK_HEAD);
     link.between = lines < MD_LINK_HEAD; /* the line before goes on with no paragraph, or the output starts with it */
     link.end = md_link_new_line(&link, data, before, ctx->out.len, &ctx->prefix);
     md_link_cross(&link, &ctx->out, &ctx->prefix, 0);
@@ -7323,7 +7324,7 @@ static int md_later_cell(const th_node *node) {
    those of its inline ancestors. A pipe cell holds no definition, so a cell's row is reached only in a stripped table,
    whose rows join their cells on one line. */
 static int md_followed_in_block(const th_node *node) {
-    for (; node != NULL; node = node->parent) {
+    for (;; node = node->parent) {
         uint16_t atom = node->parent != NULL && node->parent->ns == TH_NS_HTML ? node->parent->atom : TH_TAG_UNKNOWN;
         if (atom == TH_TAG_TR) {
             return md_later_cell(node);
@@ -7335,7 +7336,6 @@ static int md_followed_in_block(const th_node *node) {
             return 0;
         }
     }
-    return 0; /* GCOVR_EXCL_LINE: every element a converter renders has a parent */
 }
 
 /* Where in data the `:` is of a link reference definition (CommonMark 4.7) that the line from start opens and leaves
@@ -9612,7 +9612,7 @@ static TH_NOINLINE int md_result_closed(md_ctx *ctx, PyObject *result, unsigned 
     }
     /* the first line of a result that does not start its line continues the writer's paragraph */
     md_scan scan = {.para = !starts, .lazy = -1};
-    while (!starts && scan.at < len && text[scan.at] != '\n') {
+    while (!starts && text[scan.at] != '\n') {
         TH_WORK_STEP();
         scan.at++;
     }
@@ -9684,13 +9684,12 @@ static void md_scan_close(md_ctx *ctx) {
    reference: no line of it can close a code fence or end an HTML block, whatever a reader has open around it. */
 static void md_raw_code(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t end, const Py_UCS4 *lang, Py_ssize_t lang_len) {
     sbuf_puts(&ctx->out, "<pre><code");
-    if (lang != NULL && lang_len > 0) {
+    if (lang != NULL) {
         sbuf_puts(&ctx->out, " class=\"language-");
         sbuf_put_run(&ctx->out, lang, lang_len);
         sbuf_putc(&ctx->out, '"');
-    } else if (lang == NULL && ctx->opt->code_language[0] != '\0' &&
-               md_valid_language(PyUnicode_1BYTE_KIND, ctx->opt->code_language,
-                                 (Py_ssize_t)strlen(ctx->opt->code_language))) {
+    } else if (ctx->opt->code_language[0] != '\0' && md_valid_language(PyUnicode_1BYTE_KIND, ctx->opt->code_language,
+                                                                       (Py_ssize_t)strlen(ctx->opt->code_language))) {
         sbuf_puts(&ctx->out, " class=\"language-");
         md_puts8(&ctx->out, ctx->opt->code_language);
         sbuf_putc(&ctx->out, '"');
