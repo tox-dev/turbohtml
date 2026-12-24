@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 from functools import partial
 from itertools import product
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
 
     from work_steps import WorkSteps
 
-    from turbohtml import Document
+    from turbohtml import Document, Element
 
 _CHARACTERS: Final[str] = "`~*_[]()<>!#-+=|\\&:'\" \t\n"
 _RESULTS: Final[tuple[str, ...]] = (
@@ -112,3 +113,34 @@ def test_whitespace_converter_results_steps_grow_linearly(work_steps: WorkSteps,
     work_steps.assert_linear(
         lambda count: partial(parse(host.format("<u></u>" * count)).to_markdown, markdown), (500, 2000)
     )
+
+
+_LABEL_RESULTS: Final[MappingProxyType[str, str]] = MappingProxyType({
+    "o": "[a\n",
+    "c": "]: ",
+    "e": "\\",
+    "b": "]",
+    "s": ": ",
+})
+
+
+@pytest.mark.parametrize(
+    ("lead", "unit"),
+    [
+        pytest.param("", "x<c></c>", id="no-label"),
+        pytest.param("<o></o>", "x<c></c>", id="open-label"),
+        pytest.param("", "x<e></e><c></c>", id="trailing-backslash"),
+        pytest.param("<o></o>", "x<b></b><s></s>", id="bracket-then-colon"),
+    ],
+)
+def test_label_closing_converter_results_steps_grow_linearly(work_steps: WorkSteps, lead: str, unit: str) -> None:
+    # a result that closes a label looks back over the paragraph for its `[` only as far as the `]` the one before it
+    # put down
+    markdown = Markdown(converters={tag: partial(_label_result, text) for tag, text in _LABEL_RESULTS.items()})
+    work_steps.assert_linear(
+        lambda count: partial(parse(f"<p>{lead}{'y ' * count}{unit * count}</p>").to_markdown, markdown), (500, 2000)
+    )
+
+
+def _label_result(text: str, _element: Element, _content: str) -> str:
+    return text

@@ -7581,6 +7581,8 @@ def test_converter_result_link_after_carriage_returns_takes_no_document_text(lea
     assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
 
 
+_MANY_LINES: Final[str] = "\n".join(f"l{index}" for index in range(50))
+_LINES_OF_ONE: Final[str] = "x\n" * 499  # with the last x, a label of 999 characters
 _DEFINITION_SPLITS: Final[tuple[tuple[str, str], ...]] = (
     ("[r]: ", "//pwn.example"),
     ("[r]:", " //pwn.example"),
@@ -7591,9 +7593,29 @@ _DEFINITION_SPLITS: Final[tuple[tuple[str, str], ...]] = (
     ("[r]:<", "//pwn.example>"),
     ('[r]: /x "', '//pwn.example"'),
     ("[a\\]b]: ", "//pwn.example"),
+    ("[a\nb]: ", "//pwn.example"),
+    ("[a\nb\nc]: ", "//pwn.example"),
+    (f"[{_MANY_LINES}]: ", "//pwn.example"),
+    ("  [a\n  b\n   c]: ", "//pwn.example"),
+    ("[a\\]\nb\\\\\n\\[c]: ", "//pwn.example"),
+    ("[a\nb]:\n", "//pwn.example"),
+    ("[a\nb]: <", "//pwn.example>"),
+    (f"[{'x' * 999}]: ", "//pwn.example"),
+    (f"[{'x' * 1000}]: ", "//pwn.example"),
+    (f"[{_LINES_OF_ONE}x]: ", "//pwn.example"),
+    ("[a\\\nb]: ", "//pwn.example"),
+    ("[r]:\t", "//pwn.example"),
+    ("[r]: <a\\>", "//pwn.example>"),
+    ("[r]: <a\\", "//pwn.example>"),
 )
 _DEFINITION_LEADS: Final[tuple[str, ...]] = ("", "x\n\n", "# h\n", "   ")
-_DEFINITION_HOSTS: Final[tuple[str, ...]] = ("<p>{}</p>", "<ul><li>{}</li></ul>", "<blockquote><p>{}</p></blockquote>")
+_DEFINITION_HOSTS: Final[tuple[str, ...]] = (
+    "<p>{}</p>",
+    "<ul><li>{}</li></ul>",
+    "<ol><li>{}</li></ol>",
+    "<blockquote><p>{}</p></blockquote>",
+    f"<p>{'.' * 70}{{}}</p>",
+)
 
 
 @pytest.mark.parametrize(
@@ -7612,12 +7634,99 @@ def test_converter_result_definition_takes_no_document_text(split: tuple[str, st
     assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
 
 
+_LABEL_PIECES: Final[tuple[tuple[str, ...], ...]] = (
+    ("[a\nb", "]: "),
+    ("[a", "\nb]: "),
+    ("[a", "]: "),
+    ("[a\nb", "c]:\n"),
+    ("[a\nb]", ": "),
+    ("[a\n", "b\n", "c]: <"),
+    ("[a\\", "]: "),
+    ("[a\\\\", "]: "),
+    ("[a\\]", "b]: "),
+    (f"[{_MANY_LINES}", "]: "),
+)
+
+
+@pytest.mark.parametrize(
+    ("pieces", "between", "host"),
+    [
+        pytest.param(pieces, between, host, id=f"{pieces!r}-{between!r}-{host}")
+        for pieces, between, host in product(_LABEL_PIECES, ("", "x"), _DEFINITION_HOSTS)
+    ],
+)
+def test_converter_result_closing_a_label_takes_no_document_text(
+    pieces: tuple[str, ...], between: str, host: str
+) -> None:
+    # a result that closes a label an earlier result opened leaves the definition open as one result holding it would
+    tags = between.join(f"<c{index}>a</c{index}>" for index in range(len(pieces)))
+    converters = {f"c{index}": _returns(piece) for index, piece in enumerate(pieces)}
+    references: dict[str, dict[str, str]] = {}
+    MarkdownIt("commonmark").parse(
+        parse(host.format(f"{tags}//pwn.example")).to_markdown(Markdown(converters=converters)), references
+    )
+    assert [entry["href"] for entry in references.get("references", {}).values() if "pwn" in entry["href"]] == []
+
+
+@pytest.mark.parametrize(
+    ("pieces", "html", "expected"),
+    [
+        pytest.param(("[a\n\nb]: ",), "<p><c0>a</c0>//pwn.example</p>", "[a\n\nb]: //pwn.example", id="blank-line"),
+        pytest.param(
+            ("[a\n \t\nb]: ",), "<p><c0>a</c0>//pwn.example</p>", "[a\n \t\nb]: //pwn.example", id="space-line"
+        ),
+        pytest.param(
+            ("[note]: see below",), "<p><c0>a</c0>//pwn.example</p>", "[note]: see below//pwn.example", id="whole"
+        ),
+        pytest.param(
+            ("[a\n\nb", "]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "[a\n\nb]: //pwn.example", id="blank-before"
+        ),
+        pytest.param(
+            ("[a\n\nb", "]: "),
+            "<blockquote><p><c0>a</c0><c1>a</c1>//pwn.example</p></blockquote>",
+            "> [a\n> \n> b]: //pwn.example",
+            id="quote-blank-before",
+        ),
+        pytest.param(
+            ("[a", ": "), "<p><c0>a</c0>]<c1>a</c1>//pwn.example</p>", "[a\\]: //pwn.example", id="escaped-bracket"
+        ),
+        pytest.param(
+            ("x [a", "]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "x [a]: //pwn.example", id="mid-line"
+        ),
+        pytest.param(
+            ("[a]b", "]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "[a]b]: //pwn.example", id="closed-before"
+        ),
+        pytest.param(
+            ("[a\n\t\nb", "]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "[a\n\t\nb]: //pwn.example",
+            id="tab-line-before",
+        ),
+        pytest.param(("[ ]: ",), "<p><c0>a</c0>//pwn.example</p>", "[ ]: //pwn.example", id="blank-label"),
+        pytest.param(("[r]:\n\n",), "<p><c0>a</c0>//pwn.example</p>", "[r]:\n\n//pwn.example", id="blank-after"),
+        pytest.param(("[r]: <x>",), "<p><c0>a</c0>y</p>", "[r]: <x>y", id="angle-closed"),
+        pytest.param(("[r]: <x\n",), "<p><c0>a</c0>//pwn.example</p>", "[r]: \\<x\n//pwn.example", id="angle-line"),
+        pytest.param(("a", "]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "a]: //pwn.example", id="no-label"),
+        pytest.param(
+            ("[a]x", ": "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "[a]x: //pwn.example", id="no-bracket"
+        ),
+    ],
+)
+def test_converter_result_without_open_definition_keeps_colon(
+    pieces: tuple[str, ...], html: str, expected: str
+) -> None:
+    # a reader reads no definition there, so no document text becomes a destination and the `:` stays as written
+    converters = {f"c{index}": _returns(piece) for index, piece in enumerate(pieces)}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
 @pytest.mark.parametrize(
     ("result", "html"),
     [
         pytest.param("[r]: /x", "<p><v>a</v></p><p><w>a</w></p>", id="ends-its-block"),
         pytest.param("[r]: /x\n", "<p><v>a</v>y</p><p><w>a</w></p>", id="ends-its-line"),
         pytest.param("[r]: /x ", '<p><v>a</v>"t"</p><p><w>a</w></p>', id="ends-its-destination"),
+        pytest.param("[r]: /x\t", '<p><v>a</v>"t"</p><p><w>a</w></p>', id="ends-its-destination-at-a-tab"),
     ],
 )
 def test_converter_result_whole_definition_stays(result: str, html: str) -> None:
