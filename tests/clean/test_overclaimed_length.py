@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator, Mapping
+from operator import length_hint
 from typing import Generic, TypeVar, cast
 
 import pytest
@@ -130,3 +131,10 @@ def test_policy_collections_claiming_a_huge_length_are_read_item_by_item(
     policy: Policy, html: str, expected: str
 ) -> None:
     assert sanitize(html, policy) == expected
+
+
+def test_overclaiming_helpers_hold_few_items_yet_report_a_huge_length() -> None:
+    assert (len(_Overclaiming("a")), next(iter(iter(_Overclaiming("a"))))) == (sys.maxsize, "a")
+    assert (length_hint(iter(_Overclaiming("a"))), len(_OverclaimingFrozenset({"a"}))) == (sys.maxsize, sys.maxsize)
+    mapping = _OverclaimingMapping({"b": "i"})
+    assert (len(mapping), next(iter(mapping)), mapping["b"]) == (sys.maxsize, "b", "i")

@@ -1103,7 +1103,7 @@ TH_NODE_API(static, PyObject *, shadow_root_set_inner_html, (PyObject * self, Py
     Py_BEGIN_CRITICAL_SECTION(((NodeObject *)self)->handle);
     handle_drop_index(((NodeObject *)self)->handle);
     while (root->first_child != NULL) {
-        th_node_remove_silent(dest, root->first_child);
+        th_node_remove_observed(dest, root->first_child);
     }
     th_tree_note_deepened(dest);
     th_copy_memo memo = {0}; /* one for all the top-level nodes, so attribute values they share are copied once */
@@ -1113,7 +1113,7 @@ TH_NODE_API(static, PyObject *, shadow_root_set_inner_html, (PyObject * self, Py
             error = 1;      /* GCOVR_EXCL_LINE: allocation-failure path */
             break;          /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        th_node_append_child(root, copy);
+        th_node_append_child_observed(dest, root, copy);
     }
     th_copy_memo_free(&memo);
     Py_END_CRITICAL_SECTION();

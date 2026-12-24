@@ -2153,7 +2153,7 @@ int th_node_collect_text(th_tree *tree, th_node *node, Py_UCS4 *buf, Py_ssize_t 
 /* The WHATWG-conformant defaults the html/inner_html accessors serialize under:
    minimal escaping, source attribute order, no charset injection. */
 static const th_serialize_opts ser_default_opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0,    0, 0,    NULL, 0,
-                                                   NULL,          NULL, NULL, NULL, NULL, 0, NULL, 0};
+                                                   NULL,          NULL, NULL, NULL, NULL, 0, NULL, 0,    0};
 
 /* The HTML accessors use fixed options, so their walk can compile away the per-node XML and Markdown checks. */
 static void serialize_default_html(sbuf *out, th_tree *tree, th_node *root) {
@@ -2175,7 +2175,7 @@ Py_UCS4 *th_node_markdown_html(th_tree *tree, th_node *node, th_markdown_html co
                                Py_ssize_t *out_len) {
     sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, (int)context, NULL,
-                                    clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
+                                    clone_budget,  NULL, NULL, NULL, 0, NULL, 0, 0};
     serialize_compact(&out, tree, node, &opts);
     return sbuf_finish(&out, out_len);
 }
@@ -2184,7 +2184,7 @@ Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_htm
                                    Py_ssize_t *out_len) {
     sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, (int)context, NULL,
-                                    clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
+                                    clone_budget,  NULL, NULL, NULL, 0, NULL, 0, 0};
     ser_open_tag(&out, tree, node, &opts);
     sbuf_putc(&out, '>');
     return sbuf_finish(&out, out_len);
@@ -2194,7 +2194,7 @@ Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell
                                      Py_ssize_t *out_len) {
     sbuf out = {0};
     const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0, 0,    0, NULL, TH_MARKDOWN_HTML_CELL, NULL,
-                                    clone_budget,  NULL, NULL, NULL, 0, NULL, 0};
+                                    clone_budget,  NULL, NULL, NULL, 0, NULL, 0, 0};
     th_node *current = node;
     while (current != NULL) {
         current = serialize_compact_step(&out, tree, current, node, &opts, wrap);
@@ -2220,7 +2220,7 @@ Py_UCS4 *th_node_inner_html(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
 
 /* The inner_html defaults with XML/XHTML syntax on, the same rules Node.serialize(Html(xml=True)) emits under. */
 static const th_serialize_opts ser_xml_opts = {TH_FMT_WHATWG, 0,    0,    NULL, 0,    1, 0,    NULL, 0,
-                                               NULL,          NULL, NULL, NULL, NULL, 0, NULL, 0};
+                                               NULL,          NULL, NULL, NULL, NULL, 0, NULL, 0,    0};
 
 /* The children of node as XML. A non-NULL spend has each child of an XML tree carry the namespace declarations it
    inherits, charged to that account; NULL leaves them out. */

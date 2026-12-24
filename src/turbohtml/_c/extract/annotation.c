@@ -34,14 +34,15 @@ static void annotation_free_spans(annotation_span *items, Py_ssize_t count);
 static int annotation_parse_spans(PyObject *spans, Py_ssize_t text_len, annotation_span **out_spans,
                                   Py_ssize_t *out_count) {
     PyObject *fast = th_fast_of(spans, "spans must be an iterable of (start, end, label) tuples");
-    /* an offset converts through __index__, which can edit the caller's list, so a list is read from a copy */
+    /* an offset converts through __index__, which can edit the caller's list, so a list is read from a copy. th_fast_of
+       hands back an exact list or tuple, so from here on fast is a tuple. */
     if (fast != NULL && PyList_CheckExact(fast)) {
         Py_SETREF(fast, PyList_AsTuple(fast));
     }
     if (fast == NULL) {
         return -1;
     }
-    Py_ssize_t count = PySequence_Fast_GET_SIZE(fast);
+    Py_ssize_t count = PyTuple_GET_SIZE(fast);
     annotation_span *items = PyMem_Calloc((size_t)(count > 0 ? count : 1), sizeof(annotation_span));
     if (items == NULL) {  /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         Py_DECREF(fast);  /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -49,7 +50,7 @@ static int annotation_parse_spans(PyObject *spans, Py_ssize_t text_len, annotati
         return -1;        /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     for (Py_ssize_t index = 0; index < count; index++) {
-        PyObject *item = PySequence_Fast_GET_ITEM(fast, index);
+        PyObject *item = PyTuple_GET_ITEM(fast, index);
         if (!PyTuple_Check(item)) {
             PyErr_SetString(PyExc_TypeError, "each span must be a (start, end, label) tuple");
             annotation_free_spans(items, index);

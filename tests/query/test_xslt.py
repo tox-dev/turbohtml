@@ -1949,6 +1949,17 @@ def test_transform_namespace_axis_copy_never_declares_xml(copy: str) -> None:
         ),
         pytest.param('<o xmlns:p="urn:q"><n>{copy}</n></o>', '<o xmlns:p="urn:q"><n/></o>', id="parent-binds-same-uri"),
         pytest.param("<o><n>{copy}<m>{copy}</m></n></o>", '<o><n xmlns:p="urn:q"><m/></n></o>', id="nested-copy"),
+        pytest.param('<n a="v">{copy}</n>', '<n a="v" xmlns:p="urn:q"/>', id="attribute-shorter-than-prefix"),
+        pytest.param(
+            '<n xmlns:q="urn:z" q:x="v">{copy}</n>',
+            '<n xmlns:q="urn:z" q:x="v" xmlns:p="urn:q"/>',
+            id="attribute-of-another-prefix",
+        ),
+        pytest.param(
+            '<p:out xmlns:p="urn:z" xmlns="urn:e">{copy}</p:out>',
+            '<p:out xmlns:p="urn:z" xmlns="urn:e"/>',
+            id="prefixed-keeps-its-default",
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -2013,11 +2024,120 @@ def test_transform_namespace_axis_copy_keeps_first_binding(result: str, expected
             '<o xmlns:c="urn:1"><x xmlns:c="urn:3"><y xmlns:c="urn:1"/></x></o>',
             id="child-under-rebound-prefix",
         ),
+        pytest.param(
+            '<r><s><a xmlns:p="urn:2" section="1"><x xmlns:p="urn:2"><y xmlns:p="urn:1"/></x></a><d xmlns:p="urn:1"/>'
+            "</s></r>",
+            '<o xmlns:p="urn:1"><xsl:copy-of select="/r/s"/></o>',
+            '<o xmlns:p="urn:1"><s><a xmlns:p="urn:2" section="1"><x><y xmlns:p="urn:1"/></x></a><d/></s></o>',
+            id="sibling-after-rebound-subtree",
+        ),
+        pytest.param(
+            '<r><a xmlns:p="urn:1"/><b xmlns:p="urn:1"/></r>',
+            '<o xmlns:p="urn:1"><w><xsl:copy-of select="/r/*"/></w></o>',
+            '<o xmlns:p="urn:1"><w><a/><b/></w></o>',
+            id="declared-above-parent",
+        ),
+        pytest.param(
+            '<r><a xmlns:p="urn:1"/><b xmlns:p="urn:1"/></r>',
+            '<xsl:element name="p:o" namespace="urn:1"><w><v><u><xsl:copy-of select="/r/*"/></u></v></w></xsl:element>',
+            '<p:o xmlns:p="urn:1"><w><v><u><a/><b/></u></v></w></p:o>',
+            id="declared-above-parent-unasked",
+        ),
+        pytest.param(
+            '<a xmlns="urn:1"><b xmlns="urn:1"><c/></b></a>',
+            '<o><xsl:copy-of select="/*"/></o>',
+            '<o><a xmlns="urn:1"><b><c/></b></a></o>',
+            id="default-redeclared-below",
+        ),
+        pytest.param(
+            '<a xmlns="urn:1"><b xmlns="urn:2"><c/></b></a>',
+            '<o><xsl:copy-of select="/*"/></o>',
+            '<o><a xmlns="urn:1"><b xmlns="urn:2"><c/></b></a></o>',
+            id="default-rebound-below",
+        ),
     ],
 )
 def test_transform_copy_of_drops_declarations_in_scope(source: str, result: str, expected: str) -> None:
     body = f'<xsl:template match="/">{result}</xsl:template>'
     assert _run(source, body, method="xml") == expected
+
+
+_PREFIXED_IN_NO_DEFAULT: Final[str] = '<r xmlns:p="urn:p"><p:e><f/><p:g/></p:e></r>'
+
+
+@pytest.mark.parametrize(
+    ("source", "result", "expected"),
+    [
+        pytest.param(
+            _PREFIXED_IN_NO_DEFAULT,
+            '<o xmlns="urn:d"><xsl:copy-of select="/r/*"/></o>',
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns=""><f/><p:g/></p:e></o>',
+            id="copy-of",
+        ),
+        pytest.param(
+            _PREFIXED_IN_NO_DEFAULT,
+            '<xsl:variable name="v"><xsl:copy-of select="/r/*"/></xsl:variable>'
+            '<o xmlns="urn:d"><xsl:copy-of select="$v"/></o>',
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns=""><f/><p:g/></p:e></o>',
+            id="fragment",
+        ),
+        pytest.param(
+            _PREFIXED_IN_NO_DEFAULT,
+            '<o xmlns="urn:d"><xsl:for-each select="/r/*"><xsl:copy><n/></xsl:copy></xsl:for-each></o>',
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns=""><n xmlns="urn:d"/></p:e></o>',
+            id="copy",
+        ),
+        pytest.param(
+            _PREFIXED_IN_NO_DEFAULT,
+            '<o><xsl:copy-of select="/r/*"/></o>',
+            '<o><p:e xmlns:p="urn:p"><f/><p:g/></p:e></o>',
+            id="no-default-on-parent",
+        ),
+        pytest.param(
+            '<r xmlns="urn:s" xmlns:p="urn:p"><p:e><f/></p:e></r>',
+            '<o xmlns="urn:d"><xsl:copy-of select="/*/*"/></o>',
+            '<o xmlns="urn:d"><p:e xmlns="urn:s" xmlns:p="urn:p"><f/></p:e></o>',
+            id="source-default",
+        ),
+        pytest.param(
+            '<r xmlns:p="urn:p"><p:e/><g xmlns="urn:g"/></r>',
+            '<o><xsl:for-each select="/r/*[1]"><xsl:copy><xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/>'
+            '<xsl:for-each select="/r"><xsl:copy/></xsl:for-each></xsl:copy></xsl:for-each></o>',
+            '<o><p:e xmlns:p="urn:p" xmlns="urn:g"><r xmlns=""/></p:e></o>',
+            id="default-copied-before-child",
+        ),
+        pytest.param(
+            '<r xmlns:p="urn:p"><p:e><f/></p:e><g xmlns="urn:g"/></r>',
+            '<o xmlns="urn:d"><xsl:for-each select="/r/*[1]"><xsl:copy>'
+            '<xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/><xsl:copy-of select="*"/><n/>'
+            "</xsl:copy></xsl:for-each></o>",
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns="urn:g"><f xmlns=""/><n xmlns="urn:d"/></p:e></o>',
+            id="default-copied-over-undeclaration",
+        ),
+        pytest.param(
+            '<r xmlns:p="urn:p"><p:e><f/></p:e><g xmlns="urn:d"/></r>',
+            '<o xmlns="urn:d"><xsl:for-each select="/r/*[1]"><xsl:copy>'
+            '<xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/><xsl:copy-of select="*"/><n/>'
+            "</xsl:copy></xsl:for-each></o>",
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p"><f xmlns=""/><n/></p:e></o>',
+            id="inherited-default-copied-over-undeclaration",
+        ),
+    ],
+)
+def test_transform_prefixed_copy_keeps_source_default_namespace(source: str, result: str, expected: str) -> None:
+    body = f'<xsl:template match="/">{result}</xsl:template>'
+    assert _run(source, body, method="xml") == expected
+
+
+def test_transform_prefixed_copy_keeps_expanded_names() -> None:
+    body = '<xsl:template match="/"><o xmlns="urn:d"><xsl:copy-of select="/r/*"/></o></xsl:template>'
+    output = turbohtml.parse_xml(_run(_PREFIXED_IN_NO_DEFAULT, body, method="xml"))
+    names = [
+        output.xpath(f"concat('{{', namespace-uri((//*)[{index}]), '}}', local-name((//*)[{index}]))")
+        for index in (2, 3, 4)
+    ]
+    assert names == ["{urn:p}e", "{}f", "{urn:p}g"]
+    assert output.xpath("count(/*/*/namespace::*)") == 2
 
 
 def test_transform_copy_of_dropping_declarations_stays_linear(work_steps: WorkSteps) -> None:
@@ -2031,6 +2151,34 @@ def _redundant_declarations_copy(depth: int) -> Callable[[], object]:
     source = turbohtml.parse_xml(f"<r {declarations}>{chain}{leaves}{'</e>' * depth}</r>")
     body = f'<xsl:template match="/"><o {declarations}><xsl:copy-of select="/*"/></o></xsl:template>'
     return partial(Transform(_sheet(body, method="xml")), source)
+
+
+@pytest.mark.parametrize("prefixes", [1, 10])
+def test_transform_copy_of_fresh_prefix_per_level_stays_linear(prefixes: int, work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(partial(_fresh_prefixes_copy, prefixes), (250, 1000))
+
+
+def _fresh_prefixes_copy(prefixes: int, depth: int) -> Callable[[], object]:
+    def declarations(level: int) -> str:
+        return " ".join(f'xmlns:p{level}_{index}="urn:{level}"' for index in range(prefixes))
+
+    chain = "".join(f"<e {declarations(level)}>" for level in range(depth))
+    source = turbohtml.parse_xml(f"<r>{chain}{'</e>' * depth}</r>")
+    body = '<xsl:template match="/"><o><xsl:copy-of select="/r/*"/></o></xsl:template>'
+    return partial(Transform(_sheet(body, method="xml")), source)
+
+
+def test_transform_copies_under_deep_wrappers_share_scope_answers(work_steps: WorkSteps) -> None:
+    declarations = " ".join(f'xmlns:p{index}="urn:{index}"' for index in range(20))
+    source = turbohtml.parse_xml(f"<r>{f'<e {declarations}/>' * 2000}</r>")
+    work_steps.assert_within(partial(_wrapped_copies(300), source), partial(_wrapped_copies(1), source), factor=1.5)
+
+
+def _wrapped_copies(depth: int) -> Transform:
+    copies = '<xsl:for-each select="/r/e"><w><xsl:copy-of select="."/></w></xsl:for-each>'
+    return Transform(
+        _sheet(f'<xsl:template match="/">{"<d>" * depth}{copies}{"</d>" * depth}</xsl:template>', method="xml")
+    )
 
 
 _COPY_NAMESPACES_IDENTITY: Final[str] = (
@@ -4793,7 +4941,7 @@ def test_transform_aliased_default_namespace_literal_is_not_undeclared() -> None
     assert 'xmlns=""' not in transform(sheet, turbohtml.parse_xml("<r><n/></r>"))
 
 
-def test_transform_copy_of_result_tree_fragment_undeclares_only_no_namespace_roots() -> None:
+def test_transform_copy_of_result_tree_fragment_undeclares_roots_without_default() -> None:
     body = (
         '<xsl:variable name="v">t<n/><p:q xmlns:p="urn:p"/><k xmlns="urn:k"/></xsl:variable>'
         '<xsl:template match="/"><html xmlns="http://www.w3.org/1999/xhtml"><xsl:copy-of select="$v"/></html>'
@@ -4801,7 +4949,8 @@ def test_transform_copy_of_result_tree_fragment_undeclares_only_no_namespace_roo
     )
     result = transform(_sheet(body, method="xml"), turbohtml.parse_xml("<r/>"))
     assert result == (
-        '<html xmlns="http://www.w3.org/1999/xhtml">t<n xmlns=""/><p:q xmlns:p="urn:p"/><k xmlns="urn:k"/></html>'
+        '<html xmlns="http://www.w3.org/1999/xhtml">t<n xmlns=""/><p:q xmlns:p="urn:p" xmlns=""/>'
+        '<k xmlns="urn:k"/></html>'
     )
 
 
@@ -4817,11 +4966,6 @@ def test_transform_copy_of_result_tree_fragment_undeclares_only_no_namespace_roo
             '<r xmlns="urn:s"><n/></r>',
             '<xsl:template match="*"><xsl:copy-of select="."/></xsl:template>',
             id="namespaced-copy-of",
-        ),
-        pytest.param(
-            '<r xmlns:p="urn:p"><p:n/></r>',
-            '<xsl:template match="*"><xsl:copy/></xsl:template>',
-            id="prefixed-copy",
         ),
         pytest.param(
             "<r><n>t</n></r>",
@@ -5231,7 +5375,7 @@ def test_transform_copy_default_namespace_under_literal_default(source: str, exp
     [
         pytest.param(
             '<r xmlns:p="urn:p"><p:n/></r>',
-            '<html xmlns="http://www.w3.org/1999/xhtml"><p:n xmlns:p="urn:p"/></html>',
+            '<html xmlns="http://www.w3.org/1999/xhtml"><p:n xmlns:p="urn:p" xmlns=""/></html>',
             id="prefixed-element",
         ),
         pytest.param(
@@ -5456,6 +5600,58 @@ def test_transform_preserve_space_keeps_whitespace() -> None:
 def test_transform_strip_space_honors_xml_space_preserve() -> None:
     body = '<xsl:strip-space elements="p"/><xsl:template match="/"><xsl:apply-templates select="//p"/></xsl:template>'
     assert _run('<r><p xml:space="preserve"> <b>x</b> </p></r>', body) == " x "
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param('<r xml:space="preserve"><p xml:space="default"> <b>x</b> </p></r>', "x", id="nearer-default"),
+        pytest.param('<r xml:space="preserve"><p xml:space="other"> <b>x</b> </p></r>', " x ", id="other-inherits"),
+    ],
+)
+def test_transform_strip_space_nearest_xml_space_decides(source: str, expected: str) -> None:
+    body = '<xsl:strip-space elements="p"/><xsl:template match="/"><xsl:apply-templates select="//p"/></xsl:template>'
+    assert _run(source, body) == expected
+
+
+@pytest.mark.parametrize(
+    ("declare", "template", "expected"),
+    [
+        pytest.param("", "<out> <b/> </out>", "<out><b/></out>", id="stripped"),
+        pytest.param(
+            "", '<out xml:space="preserve"> <b/> </out>', '<out xml:space="preserve"> <b/> </out>', id="literal"
+        ),
+        pytest.param('xml:space="preserve"', "<out> <b/> </out>", "<out> <b/> </out>", id="stylesheet"),
+        pytest.param(
+            'xml:space="preserve"',
+            '<out> <c xml:space="default"> <b/> </c> <d xml:space="other"> <b/> </d></out>',
+            '<out> <c xml:space="default"><b/></c> <d xml:space="other"> <b/> </d></out>',
+            id="nearer-default",
+        ),
+        pytest.param(
+            "",
+            '<out><xsl:if test="1" xml:space="preserve"> <b/> </xsl:if></out>',
+            "<out> <b/> </out>",
+            id="instruction",
+        ),
+        pytest.param('xml:space="preserve"', "<out> <!--c--> <b/></out>", "<out>  <b/></out>", id="around-comment"),
+        pytest.param(
+            'xml:space="preserve"',
+            '\t<xsl:param name="p"/><!--c-->\n<xsl:param name="q"/> <out/>',
+            " <out/>",
+            id="before-param",
+        ),
+        pytest.param(
+            'xml:space="preserve"',
+            '<out><xsl:for-each select="r/i">\t<xsl:sort select="."/>\n<xsl:value-of select="."/></xsl:for-each></out>',
+            "<out>\na\nb</out>",
+            id="before-sort",
+        ),
+    ],
+)
+def test_transform_xml_space_keeps_stylesheet_whitespace(declare: str, template: str, expected: str) -> None:
+    sheet = _sheet(f'<xsl:template match="/">{template}</xsl:template>', method="xml", declare=declare)
+    assert Transform(sheet)(turbohtml.parse_xml("<r><i>b</i><i>a</i></r>")) == expected
 
 
 def test_transform_strip_space_prefixed_wildcard() -> None:
@@ -11644,6 +11840,49 @@ def _valued_items(count: int) -> str:
     return f"<r>{items}</r>"
 
 
+def test_key_build_is_charged_per_match() -> None:
+    # each of the 1,000 matches costs an operation, past a limit the template alone stays under
+    sheet = Transform(
+        _sheet(
+            '<xsl:key name="k" match="e" use="name()"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'e'))\"/></xsl:template>"
+        ),
+        operation_limit=500,
+    )
+    with pytest.raises(ValueError, match=r"^xslt: building a key exceeded the operation limit of 500$"):
+        sheet(parse_xml(f"<r>{'<e/>' * 1000}</r>"))
+
+
+def test_key_build_charges_namespace_values_above_attribute_values() -> None:
+    # 100 elements file 100 values each: as attributes they stay under the limit, as namespace nodes, each two
+    # operations dearer, they pass it
+    template = "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'u:7'))\"/></xsl:template>"
+    by_attribute = Transform(_sheet(f'<xsl:key name="k" match="e" use="@*"/>{template}'), operation_limit=30_000)
+    by_namespace = Transform(
+        _sheet(f'<xsl:key name="k" match="e" use="namespace::*"/>{template}'), operation_limit=30_000
+    )
+    attributes = " ".join(f'a{index}="u:{index}"' for index in range(100))
+    assert by_attribute(parse_xml(f"<r>{f'<e {attributes}/>' * 100}</r>")) == "100"
+    declarations = " ".join(f'xmlns:p{index}="u:{index}"' for index in range(99))
+    with pytest.raises(ValueError, match=r"^xslt: [a-z ]+ exceeded the operation limit of 30000$"):
+        by_namespace(parse_xml(f"<r {declarations}>{'<e/>' * 100}</r>"))
+
+
+def test_key_attribute_values_set_after_parsing_have_allowance() -> None:
+    # a use naming one attribute reads it straight off each match; 900 values of 12,000 characters pass the allowance
+    sheet = Transform(
+        _sheet(
+            '<xsl:key name="k" match="i" use="@a"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'v'))\"/></xsl:template>"
+        )
+    )
+    source = parse_xml(f"<r>{'<i/>' * 900}</r>")
+    for index, item in enumerate(source.select("i")):
+        item.attrs["a"] = f"{index}{'v' * 12000}"
+    with pytest.raises(ValueError, match="key values exceed the allowance"):
+        sheet(source)
+
+
 def test_key_entries_that_form_no_runs_have_allowance() -> None:
     # every other following sibling files each item under a value apart from its neighbours', 2.9 million runs
     sheet = Transform(
@@ -12345,3 +12584,61 @@ def test_copy_namespace_scope_cache_changes_with_source_parent() -> None:
     body = '<xsl:template match="/"><out><xsl:copy-of select="//item"/></out></xsl:template>'
     source = '<r><a xmlns:p="urn:one"><item/></a><b xmlns:p="urn:two"><item/></b></r>'
     assert _run(source, body, method="xml") == ('<out><item xmlns:p="urn:one"/><item xmlns:p="urn:two"/></out>')
+
+
+_SVG_URI: Final[str] = "http://www.w3.org/2000/svg"
+_MATHML_URI: Final[str] = "http://www.w3.org/1998/Math/MathML"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            f'<xsl:element name="x" namespace="{_MATHML_URI}"><xsl:copy-of select="/*"/></xsl:element>',
+            f'<x xmlns="{_MATHML_URI}"><span xmlns="{_SVG_URI}"/></x>',
+            id="copy-of-svg-below-mathml-element",
+        ),
+        pytest.param(
+            f'<e xmlns="urn:a"><xsl:element name="x" namespace="{_SVG_URI}"><f xmlns="{_SVG_URI}"/></xsl:element></e>',
+            f'<e xmlns="urn:a"><x xmlns="{_SVG_URI}"><f/></x></e>',
+            id="literal-redeclares-element-namespace",
+        ),
+        pytest.param(
+            f'<math xmlns="{_MATHML_URI}"><xsl:element name="svg" namespace="{_SVG_URI}"><g/></xsl:element></math>',
+            f'<math xmlns="{_MATHML_URI}"><svg xmlns="{_SVG_URI}"><g xmlns="{_MATHML_URI}"/></svg></math>',
+            id="literal-keeps-stylesheet-default",
+        ),
+        pytest.param(
+            f'<xsl:element name="s:x" namespace="{_SVG_URI}"><y/></xsl:element>',
+            f'<s:x xmlns:s="{_SVG_URI}"><y/></s:x>',
+            id="prefixed-element-binds-no-default",
+        ),
+    ],
+)
+def test_transform_xml_keeps_namespace_below_foreign_element(body: str, expected: str) -> None:
+    result = _run(f'<span xmlns="{_SVG_URI}"/>', f'<xsl:template match="/">{body}</xsl:template>', method="xml")
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            """<out xmlns="urn:o"><xsl:copy-of select="//*[local-name()='svg']"/>t</out>""",
+            f'<out xmlns="urn:o"><svg xmlns="{_SVG_URI}">{"<g>" * 19}<g/>{"</g>" * 19}<foreignObject><p xmlns=""/>'
+            f'<math xmlns="{_MATHML_URI}"><mi/></math></foreignObject></svg>t</out>',
+            id="copy-of",
+        ),
+        pytest.param(
+            """<xsl:for-each select="//*[local-name()='svg']"><xsl:copy><k xmlns="urn:o"/></xsl:copy></xsl:for-each>""",
+            f'<svg xmlns="{_SVG_URI}"><k xmlns="urn:o"/></svg>',
+            id="copy-with-literal",
+        ),
+    ],
+)
+def test_transform_xml_declares_namespaces_of_html_parsed_copy(body: str, expected: str) -> None:
+    page = turbohtml.parse(
+        f"<svg>{'<g>' * 20}{'</g>' * 20}<foreignObject><p></p><math><mi></mi></math></foreignObject></svg>"
+    )
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml")
+    assert Transform(sheet)(page) == expected
