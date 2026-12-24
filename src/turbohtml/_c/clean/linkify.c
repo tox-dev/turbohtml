@@ -1636,7 +1636,7 @@ static int replace_anchor_text(th_tree *tree, th_node *anchor, PyObject *text) {
         return -1;        /* GCOVR_EXCL_LINE */
     }
     while (anchor->first_child != NULL) {
-        th_node_remove_silent(tree, anchor->first_child);
+        th_node_remove_observed(tree, anchor->first_child);
     }
     Py_ssize_t text_len = PyUnicode_GET_LENGTH(text);
     th_node *child = text_len > 0 ? th_tree_make_data_node(tree, TH_NODE_TEXT, points, text_len) : NULL;
@@ -1645,7 +1645,7 @@ static int replace_anchor_text(th_tree *tree, th_node *anchor, PyObject *text) {
         return -1;                       /* GCOVR_EXCL_LINE */
     }
     if (child != NULL) {
-        th_node_append_child(anchor, child);
+        th_node_insert_before_live(tree, anchor, child, NULL);
     }
     return 0;
 }
@@ -1668,10 +1668,10 @@ static void unwrap_anchor(th_tree *tree, th_node *anchor) {
     }
     while (anchor->first_child != NULL) {
         th_node *child = anchor->first_child;
-        th_node_remove_silent(tree, child);
+        th_node_remove_observed(tree, child);
         th_node_insert_before_live(tree, parent, child, anchor);
     }
-    th_node_remove_silent(tree, anchor);
+    th_node_remove_observed(tree, anchor);
 }
 
 TH_NODE_API(static, int, snapshot_existing,
@@ -1890,7 +1890,7 @@ TH_NODE_API(static, int, apply_text,
                 th_node_remove(child);
                 th_node_insert_before_live(tree, parent, child, node);
             }
-            th_node_remove_silent(tree, node);
+            th_node_remove_observed(tree, node);
             handle_drop_slots((HandleObject *)handle);
         }
     }
@@ -2046,6 +2046,11 @@ PyObject *turbohtml_linkify_fold(PyObject *Py_UNUSED(module), PyObject *args) {
     const char *name;
     int kind;
     if (!PyArg_ParseTuple(args, "Osi:_linkify_fold", &values, &name, &kind)) {
+        return NULL;
+    }
+    /* a str is iterable, so skip_tags="pre" would otherwise skip the tags p, r and e */
+    if (PyUnicode_Check(values) || PyBytes_Check(values) || PyByteArray_Check(values)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a collection of str, not %.100s", name, Py_TYPE(values)->tp_name);
         return NULL;
     }
     PyObject *iterator = PyObject_GetIter(values);

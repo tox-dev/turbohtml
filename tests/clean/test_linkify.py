@@ -278,6 +278,29 @@ def test_linkify_checks_each_skip_tag_by_exact_name() -> None:
     assert out == '<code><a href="http://x.com">http://x.com</a></code>'
 
 
+_NOT_A_COLLECTION: Final[list[pytest.ParameterSet]] = [
+    pytest.param("pre", id="str"),
+    pytest.param("", id="empty-str"),
+    pytest.param(b"pre", id="bytes"),
+    pytest.param(bytearray(b"pre"), id="bytearray"),
+]
+
+
+@pytest.mark.parametrize("value", _NOT_A_COLLECTION)
+@pytest.mark.parametrize("field", ["skip_tags", "extra_tlds", "schemes"])
+def test_linkify_rejects_a_str_where_names_are_due(field: str, value: str | bytes | bytearray) -> None:
+    # iterated, skip_tags="pre" would skip the tags p, r and e and leave <pre> linked
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        Linker(Linkify(**{field: value}))  # ty: ignore[invalid-argument-type]  # the check is the point
+
+
+@pytest.mark.parametrize("value", _NOT_A_COLLECTION)
+@pytest.mark.parametrize("field", ["tlds", "schemes"])
+def test_detector_rejects_a_str_where_names_are_due(field: str, value: str | bytes | bytearray) -> None:
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        LinkDetector(**{field: value})  # ty: ignore[invalid-argument-type]  # the check is the point
+
+
 def test_linkify_walk_does_not_depend_on_python_recursion_limit() -> None:
     out = linkify(f"{'<div>' * 1200}http://x.com{'</div>' * 1200}", Linkify(callbacks=_no_callbacks()))
     assert out.count('<a href="http://x.com">') == 1
@@ -2080,6 +2103,7 @@ def test_linker_attribute_holding_a_non_str_raises(attribute: str) -> None:
 
 
 def test_linkify_folds_names_with_str_methods() -> None:
+    assert _FoldOverride("CODE").lower() == "CODE-overridden"
     folded = Linkify(skip_tags=(_FoldOverride("CODE"),), extra_tlds=(_FoldOverride("ZZ"),))
     html = "<code>a.example</code> b.zz <pre>c.example</pre>"
     assert linkify(html, folded) == linkify(html, Linkify(skip_tags=("code",), extra_tlds=("zz",)))
@@ -2099,5 +2123,6 @@ class _FoldOverride(str):  # ruff:ignore[subclass-builtin]  # the native fold mu
 
 
 def test_phone_settings_fold_with_str_methods() -> None:
+    assert (_FoldOverride(" us ").strip(), _FoldOverride(" us ").upper()) == (" us None-overridden", " us -overridden")
     phones = PhoneNumbers(regions=[_FoldOverride(" us ")], ignore_numbers_after=[_FoldOverride(" Order ")])
     assert (phones.regions, phones.ignore_numbers_after) == (("US",), ("order",))

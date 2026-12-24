@@ -350,6 +350,7 @@ def test_unpickled_query_names_as_a_bare_str_raise(field: str, value: str | byte
 
 
 def test_query_names_fold_with_str_lower() -> None:
+    assert _LowerOverride("ID").lower() == "ID"
     url = "https://a.com/?id=1&b=2"
     assert clean_url(url, UrlCleaning(query_deny=frozenset({_LowerOverride("ID")}))) == "https://a.com/?b=2"
 
