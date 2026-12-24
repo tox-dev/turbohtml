@@ -7627,6 +7627,22 @@ def test_converter_result_whole_definition_stays(result: str, html: str) -> None
     assert _SOURCE.findall(rendered) == ["/x"]
 
 
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        pytest.param('<td><v>a</v></td><td>"t"</td>', '[r]\\: /x "t"\n\n[r]', id="next-cell"),
+        pytest.param('<td><v>a</v></td> <th>"t"</th>', '[r]\\: /x "t"\n\n[r]', id="next-header-cell"),
+        pytest.param('<th><v>a</v></th><td></td><td>"t"</td>', '[r]\\: /x  "t"\n\n[r]', id="empty-cell-between"),
+        pytest.param("<td><v>a</v></td> <script></script>", "[r]: /x\n\n[r]", id="last-cell"),
+    ],
+)
+def test_converter_result_definition_in_stripped_row(row: str, expected: str) -> None:
+    # a stripped table joins a row's cells on one line, so a later cell's text would go on the definition's line
+    converters = {"v": _returns("[r]: /x"), "w": _returns("[r]")}
+    html = f"<table><tr>{row}</tr></table><p><w>a</w></p>"
+    assert parse(html).to_markdown(Markdown(converters=converters, tables=Markdown.Tables(mode="strip"))) == expected
+
+
 _ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
 _ITEM_GAPS: Final[tuple[str, ...]] = (" ", "  ", "    ", "     ", "      ", "\t", " \t", "\n  ", "\n    ", "\n\n  ")
 _ITEM_INDENTS: Final[tuple[str, ...]] = ("  ", "   ", "    ", "      ", "        ", "\t", "  \t")

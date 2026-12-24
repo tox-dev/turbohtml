@@ -7310,15 +7310,28 @@ static TH_NOINLINE PyObject *md_unify_line_endings(PyObject *text) {
     return unified;
 }
 
+/* Whether a cell follows node in its row. */
+static int md_later_cell(const th_node *node) {
+    const th_node *cell = node->next_sibling;
+    while (cell != NULL && (cell->type != TH_NODE_ELEMENT || (cell->atom != TH_TAG_TD && cell->atom != TH_TAG_TH))) {
+        cell = cell->next_sibling;
+    }
+    return cell != NULL;
+}
+
 /* Whether text the writer puts down after node lands in the block node's output ends, past the node's siblings and
-   those of its inline ancestors. */
+   those of its inline ancestors. A pipe cell holds no definition, so a cell's row is reached only in a stripped table,
+   whose rows join their cells on one line. */
 static int md_followed_in_block(const th_node *node) {
     for (; node != NULL; node = node->parent) {
+        uint16_t atom = node->parent != NULL && node->parent->ns == TH_NS_HTML ? node->parent->atom : TH_TAG_UNKNOWN;
+        if (atom == TH_TAG_TR) {
+            return md_later_cell(node);
+        }
         if (node->next_sibling != NULL) {
             return 1;
         }
-        uint16_t atom = node->parent != NULL && node->parent->ns == TH_NS_HTML ? node->parent->atom : TH_TAG_UNKNOWN;
-        if (node->parent == NULL || is_md_block(atom) || atom == TH_TAG_TD || atom == TH_TAG_TH) {
+        if (node->parent == NULL || is_md_block(atom)) {
             return 0;
         }
     }
