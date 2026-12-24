@@ -473,8 +473,12 @@ int xp_pattern_is_static(const xp_program *prog);
 int xp_pattern_reads_call(const xp_program *prog);
 int xp_step_reads_position(const xp_program *prog, int32_t step_index);
 int xp_single_attribute_atom(const xp_program *prog, struct th_tree *tree, uint32_t *atom);
-/* The number of nodes count() of the path at path_idx selects from the context, answered from the walk memo, or 0 with
-   nothing counted when the memo does not apply. */
+/* The number of nodes count() of the path at path_idx selects from the context, answered from the walk memo or, for a
+   path ending in a namespace step, without holding its nodes; 0 with nothing counted when neither applies. */
 int xp_count_walk(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssize_t *count);
+/* For a function that reads only the first node of its argument: when the path at idx ends in a namespace step with
+   no predicate, 1 with out set to the namespace nodes of the first element that has any, in document order, instead
+   of the elements times prefixes the path can select; 0 with nothing done for any other path. */
+int xp_first_namespace(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out);
 
 #endif /* TURBOHTML_XPATH_INTERNAL_H */

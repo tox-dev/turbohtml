@@ -190,6 +190,14 @@ whatever ``operation_limit`` is. Adjacent text in the result is one text node, a
 ``cdata-section-elements`` element gets one CDATA section for each run of text; the html method writes a run that holds
 ``>`` as escaped text.
 
+Building an ``xsl:key`` costs an operation per matched node and per value its ``use`` expression gives. The key tables
+and ``xsl:sort`` keys of a call share an allowance of 10 Mi characters plus the source document's length, and past it
+the call raises ``ValueError``. Every element of a :func:`~turbohtml.parse_xml` tree has a namespace node per prefix in
+scope, so a document that declares thousands of prefixes on its root makes ``//*/namespace::*`` far larger than the
+document. The node-sets that enclosing ``xsl:for-each`` and ``xsl:apply-templates`` instructions and the variables and
+parameters in scope hold may together keep about four million namespace nodes (64 MiB). Past that the call raises
+``ValueError``.
+
 An untrusted stylesheet can name local files. The resolver rejects an ``href`` that maps to a UNC path
 (``\\host\share\...`` or ``file:////host/share/...``), which on Windows reaches a remote host over SMB. Local paths
 still resolve, so disable imports before accepting a stylesheet from outside the application, even if the caller passes

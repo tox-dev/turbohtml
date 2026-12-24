@@ -337,6 +337,8 @@ th_tree *th_tree_parse_xml(int kind, const void *data, Py_ssize_t length);
 /* Every writer of a tag or attribute name shares one rule, so a name the DOM API refuses cannot reach the output
    through another API. Returns 0, or -1 with ValueError set. */
 int th_validate_markup_name(PyObject *name, int is_attr);
+/* th_validate_markup_name with the error message prefixed by owner, the API field that supplied the name. */
+int th_validate_owned_name(PyObject *name, int is_attr, const char *owner);
 
 /* Create an empty tree to own programmatically constructed nodes. Returns NULL on
    allocation failure (no Python error is set). */
@@ -772,7 +774,16 @@ th_node *th_tree_document(th_tree *tree);
    cached compiled selector whose attribute atoms were resolved against the tree. */
 uint32_t th_tree_attr_generation(const th_tree *tree);
 uint64_t th_tree_attr_version(const th_tree *tree);
-uint64_t th_tree_data_version(const th_tree *tree);
+/* Moves on every change to the tree's structure or character data, never on an attribute write: a walk that runs Python
+   code (a to_markdown converter, serialize_iter between chunks, an XPath extension function) compares it before and
+   after to tell whether that code edited the tree under it. The tree-aware primitives (the _silent, _live and _observed
+   links and unlinks, the data writes, rename, attach_shadow, normalize) bump it themselves, and handle_drop_index does
+   for the binding-layer edits that relink through the bare th_node_remove/th_node_append_child/th_node_insert_before.
+   The parser builds through the bare inlines alone, so it pays nothing; XSLT whitespace stripping does too, and puts
+   every node back before any Python code can run. */
+uint64_t th_tree_edit_version(const th_tree *tree);
+const uint64_t *th_tree_edit_version_ptr(const th_tree *tree);
+void th_tree_note_edit(th_tree *tree);
 /* Moves on every write or delete of an id attribute and on edits that can add, drop or reorder
    elements with ids, so a cache of the tree's elements by id holds while it stands. */
 uint64_t th_tree_id_version(const th_tree *tree);
@@ -1359,7 +1370,7 @@ typedef struct {
     PyObject *converters;                                       /* borrowed dict {tag name: callable}; NULL disables */
     PyObject *(*wrap_node)(void *wrap_node_ctx, th_node *node); /* build an Element for a node; new ref or NULL */
     void *wrap_node_ctx;                                        /* opaque, handed to wrap_node */
-    const uint64_t *mutation_version;
+    const uint64_t *mutation_version;                           /* th_tree_edit_version_ptr of the rendered tree */
 } md_opts;
 
 /* The no-argument baseline configuration (opinionated GitHub-Flavored Markdown). */

@@ -236,7 +236,7 @@ struct th_tree {
     uint32_t attr_rec_cap;
     uint32_t *attr_slots; /* slot -> record index + 1; 0 marks an empty slot */
     uint64_t attr_version;
-    uint64_t data_version;
+    uint64_t edit_version; /* see th_tree_edit_version */
     uint64_t xmlns_version;
     uint64_t id_version;
     /* set while the handle keeps a slot cache, cleared by a write or removal of slot=, or of name= on a <slot>: the

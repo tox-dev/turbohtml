@@ -144,6 +144,21 @@ def test_clean_css_sanitizer_not_implemented() -> None:
         clean("<p>x</p>", css_sanitizer=object())
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("pre", id="str"),
+        pytest.param(b"pre", id="bytes"),
+        pytest.param(bytearray(b"pre"), id="bytearray"),
+    ],
+)
+@pytest.mark.parametrize("field", ["tags", "protocols"])
+def test_clean_rejects_a_str_where_names_are_due(field: str, value: str | bytes | bytearray) -> None:
+    # iterated, tags="pre" would allow the tags p, r and e and escape <pre>
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        clean("<pre>x</pre>", **{field: value})  # ty: ignore[invalid-argument-type]  # the check is the point
+
+
 def test_exported_constants() -> None:
     assert "a" in ALLOWED_TAGS
     assert ALLOWED_ATTRIBUTES["a"] == frozenset({"href", "title"})

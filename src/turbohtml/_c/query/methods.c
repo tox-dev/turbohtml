@@ -427,7 +427,8 @@ static uintptr_t query_owner_key(PyObject *item) {
 PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
     PyObject *nodes;
     PyObject *selector;
-    if (!PyArg_ParseTuple(args, "O!U:_matches_many", &PyList_Type, &nodes, &selector)) {
+    if (!PyArg_ParseTuple(args, "O!O:_matches_many", &PyList_Type, &nodes, &selector) ||
+        check_selector_arg(selector) < 0) {
         return NULL;
     }
     Py_ssize_t count = PyList_GET_SIZE(nodes);
@@ -468,7 +469,7 @@ PyObject *turbohtml_matches_many(PyObject *module, PyObject *args) {
             sel_position_memo positions = {0}; /* a sibling position does not depend on the scope */
             sel_deep_query deep;
             compiled = sel_deep_enter(compiled, &deep);
-            for (; index < count; index++) {
+            for (; index < count && !memo_stopped(&sibling_memo, NULL); index++) {
                 item = PyList_GET_ITEM(nodes, order == NULL ? index : order[index].index);
                 if (!Py_IS_TYPE(item, (PyTypeObject *)state->element_type)) {
                     PyErr_SetString(PyExc_TypeError, "filter candidates must be Element instances");
@@ -947,10 +948,23 @@ static int append_nested_scoped(PyObject *out, module_state *state, PyObject *ha
 PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
     PyObject *roots_obj;
     PyObject *selector;
-    if (!PyArg_ParseTuple(args, "O!U:_select_many", &PyList_Type, &roots_obj, &selector)) {
+    if (!PyArg_ParseTuple(args, "O!O:_select_many", &PyList_Type, &roots_obj, &selector) ||
+        check_selector_arg(selector) < 0) {
         return NULL;
     }
     Py_ssize_t count = PyList_GET_SIZE(roots_obj);
+    module_state *state = PyModule_GetState(module);
+    for (Py_ssize_t index = 0; index < count; index++) {
+        PyObject *root = PyList_GET_ITEM(roots_obj, index);
+        if (!is_node(root, state)) {
+            PyObject *name = PyType_GetName(Py_TYPE(root));
+            if (name != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                PyErr_Format(PyExc_TypeError, "select_many() roots must be nodes, not %U", name);
+                Py_DECREF(name);
+            }
+            return NULL;
+        }
+    }
     PyObject *out = PyList_New(0);
     if (out == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return NULL;   /* GCOVR_EXCL_LINE */
@@ -971,7 +985,6 @@ PyObject *turbohtml_select_many(PyObject *module, PyObject *args) {
     for (Py_ssize_t index = 0; index < count; index++) {
         roots[index].node = (NodeObject *)PyList_GET_ITEM(roots_obj, index);
     }
-    module_state *state = PyModule_GetState(module);
     int error = 0;
     PyObject *handles = NULL;
 #ifndef Py_GIL_DISABLED
@@ -3141,7 +3154,7 @@ static int closest_plain(closest_call *call, PyObject *handle, sel_compiled *com
     th_node *last = NULL; /* the previous climb's answer, already in the map */
     int error = 0;
     Py_ssize_t position = from;
-    for (; position < to; position++) {
+    for (; position < to && !memo_stopped(&memo, NULL); position++) {
         Py_ssize_t index;
         th_node *node;
         const int take = closest_take(call, handle, group, position, &index, &node);
@@ -3276,7 +3289,7 @@ static int closest_scoped(closest_call *call, PyObject *handle, sel_compiled *co
     th_node *last = NULL; /* the previous climb's answer, already output */
     int error = 0;
     Py_ssize_t position = from;
-    for (; position < to; position++) {
+    for (; position < to && !memo_stopped(&memo, &memo_other); position++) {
         Py_ssize_t index;
         th_node *start;
         const int take = closest_take(call, handle, group, position, &index, &start);
@@ -3582,7 +3595,8 @@ retry:;
                        &position_memo,
                        &memo.table,
                        NULL};
-        for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+        for (th_node *node = origin->first_child; node != NULL && !memo_stopped(&memo, NULL);
+             node = preorder_next(node, origin)) {
             if (node->type != TH_NODE_ELEMENT) {
                 continue;
             }
@@ -3690,7 +3704,8 @@ static int snapshot_matches(sel_compiled *compiled, th_node *origin, node_snapsh
                    &memo.table,
                    NULL};
     int result = 0;
-    for (th_node *node = origin->first_child; node != NULL; node = preorder_next(node, origin)) {
+    for (th_node *node = origin->first_child; node != NULL && !memo_stopped(&memo, NULL);
+         node = preorder_next(node, origin)) {
         if (node->type != TH_NODE_ELEMENT) {
             continue;
         }

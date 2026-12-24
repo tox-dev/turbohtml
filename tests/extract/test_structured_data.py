@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from functools import partial
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, SupportsIndex, cast
 
 import pytest
 
@@ -207,6 +207,66 @@ def test_json_omits_absent_type_and_id() -> None:
 def test_json_is_two_space_indented() -> None:
     item = microdata('<div itemscope><span itemprop="name">Ada</span></div>')[0]
     assert item.json() == '{\n  "properties": {\n    "name": [\n      "Ada"\n    ]\n  }\n}'
+
+
+_Properties = dict[str, list[str | MicrodataItem]]
+
+
+@pytest.mark.parametrize(
+    ("properties", "message"),
+    [
+        pytest.param({"name": "Ada"}, "microdata property values must be a list, not str", id="str-values"),
+        pytest.param(
+            {"author": [MicrodataItem(type=None, id=None, properties=cast("_Properties", []))]},
+            "microdata properties must be a dict, not list",
+            id="nested-list-properties",
+        ),
+    ],
+)
+def test_json_rejects_properties_of_another_shape(properties: dict[str, str] | _Properties, message: str) -> None:
+    item = MicrodataItem(type=None, id=None, properties=cast("_Properties", properties))
+    with pytest.raises(TypeError, match=message):
+        item.json()
+
+
+def test_json_splits_a_type_with_str_split() -> None:
+    types = "https://schema.org/Book https://schema.org/Thing"
+    item = MicrodataItem(type=_SplitOverride(types), id=None, properties={})
+    assert json.loads(item.json()) == {"type": types.split(), "properties": {}}
+
+
+class _SplitOverride(str):  # ruff:ignore[subclass-builtin]  # the native split must not dispatch to the subclass
+    __slots__ = ()
+
+    def split(self, sep: str | None = None, maxsplit: SupportsIndex = -1) -> list[str]:
+        return [f"{self}{sep}{maxsplit}"]
+
+
+def test_json_reads_properties_a_nested_item_empties() -> None:
+    properties: _Properties = {}
+    properties.update({"first": [_editing_item(properties.clear), "after"], "second": ["v"]})
+    assert json.loads(MicrodataItem(type=None, id=None, properties=properties).json()) == {
+        "properties": {"first": [{"properties": {}}, "after"], "second": ["v"]}
+    }
+    assert properties == {}
+
+
+def _editing_item(edit: Callable[[], None]) -> MicrodataItem:
+    class EditingItem(MicrodataItem):
+        def __getattribute__(self, name: str) -> str | _Properties | None:
+            edit()
+            return super().__getattribute__(name)
+
+    return EditingItem(type=None, id=None, properties={})
+
+
+def test_json_reads_values_a_nested_item_empties() -> None:
+    values: list[str | MicrodataItem] = []
+    values.extend([_editing_item(values.clear), "after"])
+    assert json.loads(MicrodataItem(type=None, id=None, properties={"p": values}).json()) == {
+        "properties": {"p": [{"properties": {}}]}
+    }
+    assert values == []
 
 
 def test_microdata_function_resolves_url_against_base() -> None:

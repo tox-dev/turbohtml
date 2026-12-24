@@ -112,6 +112,7 @@ th_node *th_element_attach_shadow(th_tree *tree, th_node *host, int mode) {
     tree->shadows[tree->shadow_count].host = host;
     tree->shadows[tree->shadow_count].root = root;
     tree->shadow_count++;
+    tree->edit_version++;
     return root;
 }
 
@@ -251,6 +252,7 @@ int th_node_rename(th_tree *tree, th_node *node, const Py_UCS4 *tag, Py_ssize_t 
     }
     node->atom = atom;
     tree->xmlns_version++; /* the XPath namespace index holds the old name resolved */
+    tree->edit_version++;
     node->css_name_safety = 0;
     node->xml_name_class = 0;
     if (node->parent != NULL) {
@@ -942,7 +944,7 @@ int th_node_set_data(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize
     if (replace_char_data(tree, node, data, len) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    tree->data_version++;
+    tree->edit_version++;
     if (tree->live_ranges != NULL) {
         th_live_replace_data(tree, node, 0, old_len, len);
     }
@@ -955,7 +957,7 @@ int th_node_delete_data(th_tree *tree, th_node *node, Py_ssize_t from, Py_ssize_
     if (delete_char_data(tree, node, from, to) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                                    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    tree->data_version++;
+    tree->edit_version++;
     th_live_replace_data(tree, node, from, to - from, 0);
     return 0;
 }
@@ -1272,6 +1274,7 @@ static TH_NOINLINE void run_pre_removing_steps(th_tree *tree, th_node *child) {
 }
 
 void th_node_remove_silent(th_tree *tree, th_node *child) {
+    tree->edit_version++;
     if (tree->node_iterator_count > 0) {
         run_pre_removing_steps(tree, child);
     }
@@ -1481,6 +1484,7 @@ static void unwrap_unlink(th_tree *tree, th_node *child, int observed) {
     if (tree->live_ranges != NULL) {
         th_live_removed(tree, child);
     }
+    tree->edit_version++;
     node_remove(child);
 }
 
@@ -1587,6 +1591,7 @@ static TH_NOINLINE void child_inserted_hooked(th_tree *tree, th_node *parent, th
 }
 
 void th_node_append_child_observed(th_tree *tree, th_node *parent, th_node *child) {
+    tree->edit_version++;
     node_append(parent, child);
     if (tree->live_ranges != NULL) {
         th_live_inserted(tree, child);
@@ -1757,6 +1762,7 @@ const char *th_pre_insert_error(th_node *parent, th_node *const *nodes, Py_ssize
 }
 
 void th_node_insert_before_live(th_tree *tree, th_node *parent, th_node *child, th_node *ref) {
+    tree->edit_version++;
     th_node_insert_before(parent, child, ref);
     if (tree->live_ranges != NULL) {
         th_live_inserted(tree, child);
@@ -1764,6 +1770,7 @@ void th_node_insert_before_live(th_tree *tree, th_node *parent, th_node *child, 
 }
 
 void th_node_insert_before_observed(th_tree *tree, th_node *parent, th_node *child, th_node *ref) {
+    tree->edit_version++;
     node_insert_before(parent, child, ref);
     if (tree->live_ranges != NULL) {
         th_live_inserted(tree, child);
@@ -2587,6 +2594,7 @@ static inline void normalize_unlink(th_tree *tree, th_node *child, int iterators
     if (iterators || tree->live_ranges != NULL) {
         th_node_remove_silent(tree, child);
     } else {
+        tree->edit_version++;
         node_remove(child);
     }
 }

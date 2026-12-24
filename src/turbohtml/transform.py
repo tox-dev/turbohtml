@@ -74,7 +74,8 @@ def transform(  # ruff:ignore[too-many-parameters]  # keep the public import opt
     :param operation_limit: maximum operations per call. Set to zero to disable the limit for trusted stylesheets.
     :param params: top-level ``xsl:param`` values, each an XPath expression string; pass text through
         :func:`strparam`.
-    :raises TypeError: if a parameter value is not a str.
+    :raises TypeError: if ``stylesheet`` or ``source`` is not a parsed node, ``base_url`` or ``import_root`` is not a
+        str, an os.PathLike or None, or a parameter value is not a str.
     :raises ValueError: if the operation limit is negative or the transform exceeds it.
     :returns: the transformed document serialized under the stylesheet's ``xsl:output`` method.
     """
@@ -99,6 +100,8 @@ class Transform:
     :param operation_limit: maximum operations per call, counting instructions, template calls, selected nodes, the
         work of the stylesheet's XPath expressions and the result tree they build. Set to zero to disable the limit for
         trusted stylesheets.
+    :raises TypeError: if ``stylesheet`` is not a parsed node, or ``base_url`` or ``import_root`` is not a str, an
+        os.PathLike or None.
     """
 
     __slots__ = ("_compiled",)
@@ -126,7 +129,7 @@ class Transform:
         :param source: the document to transform, a parsed tree.
         :param params: top-level ``xsl:param`` values, each an XPath expression string; wrap a plain string in
             :func:`strparam` (``convert(doc, title=strparam(title))``) so its quotes cannot end the literal.
-        :raises TypeError: if a parameter value is not a str.
+        :raises TypeError: if ``source`` is not a parsed node or a parameter value is not a str.
         :raises ValueError: if the transform exceeds the operation limit or the result tree memory limit, the stylesheet
             or an expression is malformed, a referenced key or named template is undeclared, or the html output method
             would write a processing instruction that holds ``>``.
