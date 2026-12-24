@@ -6819,6 +6819,22 @@ static int md_index_order(const void *left, const void *right) {
 /* Follow the links that converter results open with a `](` through result, a result of converter call own placed in
    the final output, as md_link_read does, and return it with the backslashes that keeps the writer's text out of
    them, as a new reference, or NULL on failure. */
+/* Whether the line of out that starts at at holds content indented four columns past the prefix the writer puts
+   before it, which reads as code with no paragraph open and as more of one with a paragraph open. */
+static int md_line_indented(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, const sbuf *prefix) {
+    for (Py_ssize_t index = 0; index < prefix->len && at < len && data[at] == prefix->data[index]; index++) {
+        TH_WORK_STEP();
+        at++;
+    }
+    int col = 0;
+    while (at < len && (data[at] == ' ' || data[at] == '\t')) {
+        TH_WORK_STEP();
+        col = data[at] == '\t' ? col + 4 - col % 4 : col + 1;
+        at++;
+    }
+    return col >= 4 && at < len && data[at] != '\n';
+}
+
 /* A reader of the final output where a result is about to land, with no link open: past the line before and the
    whitespace, block quote and list item markers the result's line holds so far, when the result starts the line's
    content, which settles whether a paragraph is open there and how far the line is indented. Mid-line the result goes
@@ -6836,12 +6852,19 @@ static md_link md_link_at_line(md_ctx *ctx) {
     if (ctx->in_cell || (line > 0 && data[line - 1] != '\n')) {
         return link;
     }
-    Py_ssize_t before = line > 0 ? line - 1 : 0;
-    while (before > 0 && data[before - 1] != '\n') {
-        TH_WORK_STEP();
-        before--;
-    }
-    link.between = 1; /* the line before goes on with no paragraph, or the output starts with it */
+    /* a line before indented four columns is code only with no paragraph open before it, so the look back goes on
+       past such lines to one that settles that, for as many lines as a line head holds, and past that takes the
+       paragraph as open */
+    Py_ssize_t before = line;
+    int lines = 0;
+    do {
+        before = before > 0 ? before - 1 : 0;
+        while (before > 0 && data[before - 1] != '\n') {
+            TH_WORK_STEP();
+            before--;
+        }
+    } while (before > 0 && md_line_indented(data, before, line, &ctx->prefix) && ++lines < MD_LINK_HEAD);
+    link.between = lines < MD_LINK_HEAD; /* the line before goes on with no paragraph, or the output starts with it */
     link.end = md_link_new_line(&link, data, before, ctx->out.len, &ctx->prefix);
     md_link_cross(&link, &ctx->out, &ctx->prefix, 0);
     return link;

@@ -7224,6 +7224,26 @@ def test_converter_result_link_in_unclosed_title_takes_no_document_text(
     assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
 
 
+_INDENTED_LINES: Final[tuple[str, ...]] = ("    y\n", "\ty\n", "     y\n", "    y\n    z\n", "  \ty\n")
+_INDENTED_STARTS: Final[tuple[str, ...]] = ("\t", "    ", "")
+_INDENTED_HOSTS: Final[tuple[str, ...]] = ("<p>{}</p>", "<ul><li>{}</li></ul>", "<blockquote><p>{}</p></blockquote>")
+
+
+@pytest.mark.parametrize(
+    ("lines", "start", "host"),
+    [
+        pytest.param(lines, start, host, id=f"{lines!r}-{start!r}-{host}")
+        for lines, start, host in product(_INDENTED_LINES, _INDENTED_STARTS, _INDENTED_HOSTS)
+    ],
+)
+def test_converter_result_link_after_indented_lines_takes_no_document_text(lines: str, start: str, host: str) -> None:
+    # an indented line after a paragraph's goes on with it, so a link that opens on the next line is one
+    converters = {"u": _returns(f"[x\n{lines}{start}"), "v": _returns("]("), "w": _returns(")")}
+    html = host.format("<u>a</u><v>b</v>//pwn.example<w>c</w>")
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
 _ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
 _ITEM_GAPS: Final[tuple[str, ...]] = (" ", "  ", "    ", "     ", "      ", "\t", " \t", "\n  ", "\n    ", "\n\n  ")
 _ITEM_INDENTS: Final[tuple[str, ...]] = ("  ", "   ", "    ", "      ", "        ", "\t", "  \t")
