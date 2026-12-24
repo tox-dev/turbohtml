@@ -5702,14 +5702,22 @@ static PyObject *policy_str(PyObject *value, const char *field, const char *what
 /* A mapping's items() as a new list of (key, value) pairs. A Mapping's items() is user code, and a pair the walk
    indexes must hold exactly two entries. The pairs are read one by one into a list of the walk's own: PyMapping_Items
    hands back a list items() returned as is, which the mapping may keep and edit while a later value is read, and
-   preallocates for whatever length any other result reports, so a claim of sys.maxsize raised MemoryError. */
-static PyObject *policy_items(PyObject *mapping, const char *field, const char *what) {
+   preallocates for whatever length any other result reports, so a claim of sys.maxsize raised MemoryError. A
+   mappingproxy or dict subclass hands back a dict_items view, which list() copies under the dict's lock: another
+   thread's resize interrupts an item-by-item read with "dictionary changed size during iteration". */
+static PyObject *policy_items(PyObject *mapping, const char *field, const char *what, module_state *state) {
     PyObject *items;
     if (PyDict_CheckExact(mapping)) {
         items = PyDict_Items(mapping);
     } else {
         PyObject *listed = PyObject_CallMethod(mapping, "items", NULL);
-        items = listed == NULL ? NULL : th_list_of(listed);
+        if (listed == NULL) {
+            items = NULL;
+        } else if (Py_IS_TYPE(listed, (PyTypeObject *)state->dict_items_type)) {
+            items = PySequence_List(listed);
+        } else {
+            items = th_list_of(listed);
+        }
         Py_XDECREF(listed);
     }
     if (items == NULL) {
@@ -5793,7 +5801,7 @@ typedef PyObject *(*policy_leaf)(PyObject *value, module_state *state);
 /* Rebuild a two-level mapping {tag: {name: value}} keyed by exact str, with `inner` applied to each leaf value. */
 static PyObject *policy_nested(PyObject *mapping, const char *field, const char *names, enum policy_text kind,
                                policy_leaf inner, module_state *state) {
-    PyObject *items = policy_items(mapping, field, "must be");
+    PyObject *items = policy_items(mapping, field, "must be", state);
     if (items == NULL) {
         return NULL;
     }
@@ -5805,7 +5813,7 @@ static PyObject *policy_nested(PyObject *mapping, const char *field, const char 
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(items); index++) {
         PyObject *pair = PyList_GET_ITEM(items, index);
         PyObject *tag = policy_str(PyTuple_GET_ITEM(pair, 0), field, "keys", POLICY_TEXT);
-        PyObject *leaves = tag == NULL ? NULL : policy_items(PyTuple_GET_ITEM(pair, 1), field, "values must be");
+        PyObject *leaves = tag == NULL ? NULL : policy_items(PyTuple_GET_ITEM(pair, 1), field, "values must be", state);
         PyObject *rebuilt = leaves == NULL ? NULL : PyDict_New();
         int failed = rebuilt == NULL;
         for (Py_ssize_t leaf = 0; !failed && leaf < PyList_GET_SIZE(leaves); leaf++) {
@@ -5972,9 +5980,9 @@ static PyObject *policy_styles(PyObject *mapping, module_state *state) {
 }
 
 /* The attributes a Transform adds, as a dict of exact str names and values. */
-static PyObject *policy_transform_attributes(PyObject *transform) {
+static PyObject *policy_transform_attributes(PyObject *transform, module_state *state) {
     PyObject *added = PyObject_GetAttrString(transform, "attributes");
-    PyObject *items = added == NULL ? NULL : policy_items(added, "transform_tags", "attributes must be");
+    PyObject *items = added == NULL ? NULL : policy_items(added, "transform_tags", "attributes must be", state);
     Py_XDECREF(added);
     PyObject *out = items == NULL ? NULL : PyDict_New();
     int failed = out == NULL;
@@ -5999,8 +6007,8 @@ static PyObject *policy_transform_attributes(PyObject *transform) {
 
 /* transform_tags normalized to {source: (target_tag, added_attributes)}: a bare str renames, a Transform renames and
    adds attributes, anything else is a TypeError and an empty target tag a ValueError. */
-static PyObject *policy_transforms(PyObject *mapping, PyObject *transform_type) {
-    PyObject *items = policy_items(mapping, "transform_tags", "must be");
+static PyObject *policy_transforms(PyObject *mapping, PyObject *transform_type, module_state *state) {
+    PyObject *items = policy_items(mapping, "transform_tags", "must be", state);
     if (items == NULL) {
         return NULL;
     }
@@ -6022,7 +6030,7 @@ static PyObject *policy_transforms(PyObject *mapping, PyObject *transform_type) 
             int transform = PyObject_IsInstance(target, transform_type);
             if (transform > 0) {
                 name = PyObject_GetAttrString(target, "tag");
-                attributes = name == NULL ? NULL : policy_transform_attributes(target);
+                attributes = name == NULL ? NULL : policy_transform_attributes(target, state);
             } else if (transform == 0) {
                 PyErr_Format(PyExc_TypeError, "transform_tags[%R] must be a str or Transform, got %s", source,
                              Py_TYPE(target)->tp_name);
@@ -6079,7 +6087,7 @@ PyObject *turbohtml_sanitize_policy(PyObject *module, PyObject *args) {
         parts[4] = policy_styles(allowed_styles, state);
     }
     if (parts[4] != NULL) {
-        parts[5] = policy_transforms(transform_tags, transform_type);
+        parts[5] = policy_transforms(transform_tags, transform_type, state);
     }
     PyObject *compiled =
         parts[5] == NULL ? NULL : PyTuple_Pack(6, parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
