@@ -134,7 +134,7 @@ def _undo_one(record: MutationRecord) -> None:
     match record.type:
         case "childList":
             for added in record.added_nodes:
-                assert added.parent is target
+                assert added.parent == target
                 added.extract()
             for removed in record.removed_nodes:
                 _relink_removed(record, removed)
@@ -153,10 +153,10 @@ def _undo_one(record: MutationRecord) -> None:
 
 def _relink_removed(record: MutationRecord, removed: Node) -> None:
     if record.next_sibling is not None:
-        assert record.next_sibling.parent is record.target
+        assert record.next_sibling.parent == record.target
         record.next_sibling.insert_before(removed)
     elif record.previous_sibling is not None:
-        assert record.previous_sibling.parent is record.target
+        assert record.previous_sibling.parent == record.target
         record.previous_sibling.insert_after(removed)
     else:
         assert isinstance(record.target, Element)
