@@ -396,8 +396,7 @@ typedef struct {
     th_serialize_opts opts;         /* escape / attribute-order / meta options; opts.charset is a static "utf-8" */
     th_ser_cursor cursor;           /* the walk's resume point between chunks */
     const th_indent_opts *indent;
-    uint64_t mutation_version; /* the handle's mutation_version when the stream started */
-    uint64_t data_version;
+    uint64_t edit_version; /* the tree's edit and attribute versions when the stream started */
     uint64_t attr_version;
 } SerializeIterObject;
 

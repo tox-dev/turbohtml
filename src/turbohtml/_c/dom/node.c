@@ -628,7 +628,7 @@ PyType_Spec string_walker_spec = {
 };
 
 /* opts.charset is static, layout keeps the indent buffer alive and handle pins the tree, but an edit can still detach
-   or move the resume node, so each chunk first compares the handle's mutation_version with the one recorded here. */
+   or move the resume node, so each chunk first compares the tree's edit version with the one recorded here. */
 static PyObject *serialize_iter_new(module_state *state, PyObject *handle, th_node *root, const th_serialize_opts *opts,
                                     const th_indent_opts *indent, PyObject *layout) {
     PyTypeObject *type = (PyTypeObject *)state->serialize_iter_type;
@@ -651,8 +651,7 @@ static PyObject *serialize_iter_new(module_state *state, PyObject *handle, th_no
     self->cursor.text_only_seen = NULL;
     self->cursor.pretty_runs = (th_pretty_runs){0};
     self->indent = indent;
-    self->mutation_version = ((HandleObject *)handle)->mutation_version;
-    self->data_version = th_tree_data_version(((HandleObject *)handle)->tree);
+    self->edit_version = th_tree_edit_version(((HandleObject *)handle)->tree);
     self->attr_version = th_tree_attr_version(((HandleObject *)handle)->tree);
     return (PyObject *)self;
 }
@@ -669,8 +668,6 @@ static void serialize_iter_dealloc(PyObject *self) {
     Py_DECREF(type);
 }
 
-/* normalize and strip_comments unlink nodes without bumping mutation_version, so a detached resume node shows only as
-   a broken parent chain, not as a version change. */
 static int cursor_reaches_root(const th_node *cursor, const th_node *root) {
     for (const th_node *node = cursor; node != NULL; node = node->parent) {
         if (node == root) {
@@ -692,10 +689,8 @@ static PyObject *serialize_iter_next(PyObject *self) {
     /* the chunk walks live tree nodes; hold the per-tree lock so a concurrent mutate
        cannot rewire them mid-chunk (a no-op on the GIL build) */
     Py_BEGIN_CRITICAL_SECTION(iter->handle);
-    changed = handle->mutation_version != iter->mutation_version ||
-              th_tree_data_version(handle->tree) != iter->data_version ||
-              th_tree_attr_version(handle->tree) != iter->attr_version ||
-              !cursor_reaches_root(iter->cursor.node, iter->root);
+    changed = th_tree_edit_version(handle->tree) != iter->edit_version ||
+              th_tree_attr_version(handle->tree) != iter->attr_version;
     if (!changed) {
         data = th_node_serialize_chunk(handle->tree, iter->root, &iter->opts, iter->indent, &iter->cursor, &out_len);
     }
@@ -1282,7 +1277,7 @@ static PyObject *node_markdown_render(PyObject *self, PyObject *spec) {
        its own once the converters are unpacked, so the walk and the elements it wraps stay on the tree it started in */
     PyObject *handle = Py_NewRef(((NodeObject *)self)->handle);
     wrap_ctx.handle = handle;
-    opt.mutation_version = &((HandleObject *)handle)->mutation_version;
+    opt.mutation_version = th_tree_edit_version_ptr(((HandleObject *)handle)->tree);
     Py_ssize_t out_len;
     Py_UCS4 *data;
     Py_BEGIN_CRITICAL_SECTION(handle);
