@@ -1731,11 +1731,10 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
             }
             if (text[index] == '`' && ctx->code_open) {
                 md_puts8(&ctx->out, "&#96;");
+            } else if (TH_UNLIKELY(hit == MD_CH_PAREN) && !md_link_paren_ends(ctx)) {
+                sbuf_putc(&ctx->out, ')'); /* a `)` only escapes where it would end a link a result left open */
             } else {
-                /* a `)` only escapes where it would end a link a result left open */
-                if (hit != MD_CH_PAREN || md_link_paren_ends(ctx)) {
-                    sbuf_putc(&ctx->out, '\\');
-                }
+                sbuf_putc(&ctx->out, '\\');
                 sbuf_putc(&ctx->out, text[index]);
             }
             index++;
@@ -6301,6 +6300,15 @@ static int md_tail_ends(const Py_UCS4 *tail, const char *key) {
    known: one that opens a block ends the paragraph and every link open in it, and one in a code block or HTML block
    may end that block. */
 static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len) {
+    if (!link->line_doubt && link->raw == MD_RAW_NONE) {
+        /* a paragraph's line that is no block start: nothing in it counts before its end */
+        while (at < len && data[at] != '\n') {
+            TH_WORK_STEP();
+            at++;
+        }
+        link->line_open = at == len;
+        return;
+    }
     for (; at < len && data[at] != '\n'; at++) {
         TH_WORK_STEP();
         Py_UCS4 ch = data[at];
@@ -6359,7 +6367,9 @@ static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_s
         link->line_doubt = 0;
         link->line_closer = MD_CLOSER_NOT; /* the line that opens a code fence does not close it */
     }
-    link->line_doubt &= !whole && (link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT);
+    /* a full head past which the line holds another character decides it: a paragraph's line, read no further */
+    int decided = doubt && !ends && link->raw == MD_RAW_NONE && link->head_len == MD_LINK_HEAD && link->line_mixed;
+    link->line_doubt &= !whole && !decided && (link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT);
     link->line_open = !whole;
     if (!whole || link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT) {
         return;
@@ -6641,20 +6651,20 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
                 return -1;         /* GCOVR_EXCL_LINE: allocation-failure path */
             }
         }
+        int opens = !escaped && ch == '(' && link->previous == ']' && link->raw == MD_RAW_NONE;
         /* a `](` in the title of a link held is the title's text, but a link of its own where that title never
            closes */
         unsigned held =
-            link->hold[MD_HOLD_CLEAN].places | link->hold[MD_HOLD_OLD].places | link->hold[MD_HOLD_NEW].places;
+            opens ? link->hold[MD_HOLD_CLEAN].places | link->hold[MD_HOLD_OLD].places | link->hold[MD_HOLD_NEW].places
+                  : 0;
         int titled = held != 0 && (held & ~(unsigned)(MD_LINK_DOUBLE | MD_LINK_SINGLE | MD_LINK_PAREN)) == 0;
-        int opens = !escaped && ch == '(' && link->previous == ']' && link->raw == MD_RAW_NONE;
         int pairs = paired;
         paired = 0;
         if (pairs || md_link_alive(link)) {
             paired = !escaped && ch == '\\' && at + 1 < len;
             for (int index = 0; index < MD_HOLDS; index++) {
                 if (link->hold[index].places == 0) {
-                    pair[index] = link->hold[index];
-                    continue; /* a hold that holds no link stays empty */
+                    continue; /* a hold that holds no link stays empty, and so does its pair */
                 }
                 if (paired) {
                     pair[index] = md_link_step(link->hold[index], 'x', 0);
