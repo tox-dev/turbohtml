@@ -1326,8 +1326,14 @@ static int apply_descendant_step(xp_nodeset *out, struct th_node *root, const xn
 #define XP_NAMESPACE_HELD_ITEMS (((size_t)64 * 1024 * 1024) / sizeof(xp_item))
 
 /* The namespace nodes of element (xp_namespace_count) the node test passes: a name test passes the one whose prefix it
-   names, compared as UTF-8. -1 with MemoryError or ValueError set, -3 past the operation limit. */
-static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, xp_ctx *context, struct th_node *element, const xn *step) {
+   names, compared as UTF-8. They go to out, or with tally set are only counted there, which holds none of them. A node
+   that is not an element, and a node test for text, comments or processing instructions, select none. -1 with
+   MemoryError or ValueError set, -3 past the operation limit. */
+static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, xp_ctx *context, struct th_node *element, const xn *step,
+                                            Py_ssize_t *tally) {
+    if (element->type != TH_NODE_ELEMENT || (step->test != NT_STAR && step->test != NT_NODE && step->test != NT_NAME)) {
+        return 0;
+    }
     struct th_tree *tree = context->tree;
     Py_ssize_t count = xp_namespace_count(tree, element);
     if (count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -1335,6 +1341,10 @@ static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, xp_ctx *context, st
     }
     if (xp_charge_weighted(context, (size_t)count, XP_NAMESPACE_EIGHTHS) < 0) {
         return -3;
+    }
+    if (tally != NULL && step->test != NT_NAME) {
+        *tally += count;
+        return 0;
     }
     char *wanted = NULL;
     Py_ssize_t wanted_len = 0;
@@ -1354,6 +1364,10 @@ static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, xp_ctx *context, st
         (void)xp_namespace_parts(tree, (xp_item){element, xp_namespace_attr(ordinal)}, &prefix, &prefix_len, &uri,
                                  &uri_len);
         if (wanted != NULL && (prefix_len != wanted_len || memcmp(prefix, wanted, (size_t)prefix_len) != 0)) {
+            continue;
+        }
+        if (tally != NULL) {
+            ++*tally;
             continue;
         }
         if ((size_t)out->len >= XP_NAMESPACE_HELD_ITEMS) {
@@ -1493,10 +1507,7 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
     case AX_NAMESPACE:
         /* The node test matches a namespace node for *, node(), and a name equal to its prefix, but not
            text()/comment()/pi() or prefix:*, since a namespace node has no namespace URI. */
-        if (ctx->type != TH_NODE_ELEMENT || (step->test != NT_STAR && step->test != NT_NODE && step->test != NT_NAME)) {
-            return 0;
-        }
-        return apply_namespace_step(out, context, ctx, step);
+        return apply_namespace_step(out, context, ctx, step, NULL);
     default: { /* AX_PRECEDING_SIBLING */
         Py_ssize_t from = out->len;
         for (struct th_node *node = ctx->prev_sibling; node != NULL; node = node->prev_sibling) {
@@ -4578,11 +4589,12 @@ static int eval_path_step(const xp_program *prog, const xn *step, const step_mat
                           xp_nodeset *current, xp_nodeset *following);
 static int eval_path_step_inner(const xp_program *prog, const xn *step, const step_match *match, xp_ctx *ctx,
                                 xp_nodeset *current, xp_nodeset *following, xp_nodeset *accepted, xp_seen *seen);
-static int eval_steps(const xp_program *prog, int32_t first, xp_ctx *ctx, xp_nodeset *contexts, xp_nodeset *current,
-                      xp_nodeset *following, int exists);
+static int eval_steps(const xp_program *prog, int32_t first, int32_t until, xp_ctx *ctx, xp_nodeset *contexts,
+                      xp_nodeset *current, xp_nodeset *following, int exists);
 
-static int eval_path_inner(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_nodeset *out, xp_nodeset *current,
-                           xp_nodeset *following, int exists) {
+/* The nodes the path's steps before until select, all of them at -1. */
+static int eval_path_inner(const xp_program *prog, int32_t path_idx, int32_t until, xp_ctx *ctx, xp_nodeset *out,
+                           xp_nodeset *current, xp_nodeset *following, int exists) {
     const xn *root = &prog->nodes[path_idx];
     xp_item start;
     xp_nodeset initial;
@@ -4605,7 +4617,7 @@ static int eval_path_inner(const xp_program *prog, int32_t path_idx, xp_ctx *ctx
         *current = base.nodes; /* take ownership */
     } else {
         start = (xp_item){root->absolute ? tree_root(ctx) : ctx->node, root->absolute ? -1 : ctx->attr};
-        if (root->first < 0) {
+        if (root->first == until) {
             if (ns_push(current, start.node, start.attr) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 return -1;                                      /* GCOVR_EXCL_LINE */
             }
@@ -4614,7 +4626,7 @@ static int eval_path_inner(const xp_program *prog, int32_t path_idx, xp_ctx *ctx
             contexts = &initial;
         }
     }
-    int rc = eval_steps(prog, root->first, ctx, contexts, current, following, exists);
+    int rc = eval_steps(prog, root->first, until, ctx, contexts, current, following, exists);
     if (rc < 0) {
         return rc;
     }
@@ -4622,9 +4634,9 @@ static int eval_path_inner(const xp_program *prog, int32_t path_idx, xp_ctx *ctx
     return 0;
 }
 
-static int eval_steps(const xp_program *prog, int32_t first, xp_ctx *ctx, xp_nodeset *contexts, xp_nodeset *current,
-                      xp_nodeset *following, int exists) {
-    for (int32_t si = first; si >= 0; si = prog->nodes[si].next) {
+static int eval_steps(const xp_program *prog, int32_t first, int32_t until, xp_ctx *ctx, xp_nodeset *contexts,
+                      xp_nodeset *current, xp_nodeset *following, int exists) {
+    for (int32_t si = first; si != until; si = prog->nodes[si].next) {
         const xn *step = &prog->nodes[si];
         step_match match;
         int resolved = build_step_match(prog, ctx, step, &match);
@@ -4634,9 +4646,11 @@ static int eval_steps(const xp_program *prog, int32_t first, xp_ctx *ctx, xp_nod
             return resolved;
         }
         /* A path that is only asked whether it selects a node needs one node of its last step, unless a predicate
-           could reject the node found. Self, parent, attribute and namespace take no walk that could be cut short. */
+           could reject the node found. Self, parent and attribute take no walk that could be cut short; a namespace
+           step stops after the first context that has one, where its elements' namespace nodes could number elements
+           times prefixes. */
         match.first = exists && step->next < 0 && step->first < 0 && step->axis != AX_SELF && step->axis != AX_PARENT &&
-                      step->axis != AX_ATTRIBUTE && step->axis != AX_NAMESPACE;
+                      step->axis != AX_ATTRIBUTE;
         if (following->snapshots) {
             for (Py_ssize_t index = 0; index < following->len; index++) {
                 item_release(following->items[index]);
@@ -5907,7 +5921,7 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
     /* Mark covered contexts during the subtree walk: checking ancestry per context is quadratic on deep trees. */
     int skip_nested = overlap && (step->axis == AX_DESCENDANT || step->axis == AX_DESCENDANT_OR_SELF);
     Py_ssize_t covered = 0;
-    if (match->first && !overlap) { /* nested contexts keep the one walk that covers them all */
+    if (match->first && !overlap && step->axis != AX_NAMESPACE) { /* nested contexts keep the walk that covers all */
         return eval_first_step(step, match, ctx, current, following);
     }
     if (overlap && (step->axis == AX_FOLLOWING || step->axis == AX_PRECEDING)) {
@@ -6087,7 +6101,7 @@ static int walk_rest_item(const walk_plan *plan, xp_item item, xp_nodeset *out) 
     sub.depth += XP_PREDICATE_DEPTH;
     xp_nodeset initial = {.items = &item, .len = 1};
     xp_nodeset following = {0};
-    return eval_steps(plan->prog, plan->rest, &sub, &initial, out, &following, 1);
+    return eval_steps(plan->prog, plan->rest, -1, &sub, &initial, out, &following, 1);
 }
 
 /* The nodes the rest of the path selects from node, into out, which is empty on entry. */
@@ -7326,7 +7340,71 @@ static int count_descendants_once(const xp_program *prog, int32_t path_idx, xp_c
     return 1;
 }
 
+/* The last step of the path at path_idx when it is a namespace step with no predicate, else -1. Every element has a
+   namespace node per prefix in scope, so such a step can select elements times prefixes: 5.6 million nodes from a
+   1.5 MB document whose root declares 30 prefixes, past what a step may hold (XP_NAMESPACE_HELD_ITEMS). Its callers
+   need only the count or the first node, and hold no more than one element's. */
+static int32_t namespace_tail(const xp_program *prog, int32_t path_idx) {
+    int32_t last = prog->nodes[path_idx].first;
+    if (last < 0) {
+        return -1;
+    }
+    while (prog->nodes[last].next >= 0) {
+        last = prog->nodes[last].next;
+    }
+    return prog->nodes[last].axis == AX_NAMESPACE && prog->nodes[last].first < 0 ? last : -1;
+}
+
+/* count() of a path namespace_tail accepts: the steps before the namespace step select the elements, whose namespace
+   nodes are counted, each charged as the step charges it. 0 for any other path. */
+static int count_namespace_nodes(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssize_t *count) {
+    int32_t last = namespace_tail(prog, path_idx);
+    if (last < 0) {
+        return 0;
+    }
+    xp_nodeset contexts;
+    xp_nodeset current = {0};
+    xp_nodeset following = {0};
+    int rc = eval_path_inner(prog, path_idx, last, ctx, &contexts, &current, &following, 0);
+    if (rc < 0) {
+        return rc;
+    }
+    Py_ssize_t total = 0;
+    for (Py_ssize_t index = 0; index < contexts.len && rc == 0; index++) {
+        xp_item item = contexts.items[index];
+        if (item.attr == -1) { /* an attribute or namespace node has no namespace nodes */
+            rc = apply_namespace_step(NULL, ctx, item.node, &prog->nodes[last], &total);
+        }
+    }
+#ifdef XP_OPERATION_LIMIT
+    if (rc == 0 && xp_charge_nodes(ctx, (size_t)(contexts.len + total)) < 0) { /* GCOVR_EXCL_BR_LINE: limit */
+        rc = -3;                                                               /* GCOVR_EXCL_LINE */
+    }
+#endif
+    xp_nodeset_free(&contexts);
+    *count = total;
+    return rc < 0 ? rc : 1;
+}
+
+int xp_first_namespace(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *out) {
+    if (namespace_tail(prog, idx) < 0) {
+        return 0;
+    }
+    xp_nodeset current = {0};
+    xp_nodeset following = {0};
+    memset(out, 0, sizeof(*out));
+    out->kind = XP_NODESET;
+    /* an existence test stops the namespace step after the first context that has a namespace node, and its nodes
+       come first in document order */
+    int rc = eval_path_inner(prog, idx, -1, ctx, &out->nodes, &current, &following, 1);
+    return rc < 0 ? rc : 1;
+}
+
 int xp_count_walk(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, Py_ssize_t *count) {
+    int counted = count_namespace_nodes(prog, path_idx, ctx, count);
+    if (counted != 0) {
+        return counted;
+    }
     if (prog->nodes[path_idx].first < 0 || prog->nodes[prog->nodes[path_idx].first].next >= 0) {
         return 0;
     }
@@ -7482,7 +7560,7 @@ static int eval_path(const xp_program *prog, int32_t path_idx, xp_ctx *ctx, xp_n
     }
     xp_nodeset current = {0};
     xp_nodeset following = {0};
-    return eval_path_inner(prog, path_idx, ctx, out, &current, &following, exists);
+    return eval_path_inner(prog, path_idx, -1, ctx, out, &current, &following, exists);
 }
 
 /* Existential comparison of two scalar values (neither a node-set). */
