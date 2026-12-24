@@ -860,6 +860,8 @@ static void md_suspend_markers(md_ctx *ctx, Py_ssize_t base);
 static void md_close_open_syntax(md_ctx *ctx);
 static void md_scan_close(md_ctx *ctx);
 static TH_NOINLINE int md_result_closed(md_ctx *ctx, PyObject *result, unsigned seen, int starts);
+static int md_result_heads(PyObject *result);
+static int md_head_blank(md_ctx *ctx);
 
 /* A result's closing fence closes only if the line ends where the result left it (md_html_block_open). */
 static void md_settle_fence(md_ctx *ctx) {
@@ -6000,6 +6002,11 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         md_place_converted(ctx, node, result);
     }
     int starts = !ctx->line_has_content && !md_lead_continues(ctx); /* the result's first line may open a block */
+    /* so may one put after markers and whitespace alone, which may leave the line no content to a reader */
+    int heads =
+        starts || (!ctx->in_cell &&
+                   (seen & (MD_RESULT_TICK | MD_RESULT_TILDE) || ctx->opt->code_block_style == TH_MD_CODE_INDENTED) &&
+                   md_result_heads(result) && md_head_blank(ctx));
     /* placing the result may have rewritten the output before it: a pending `**` that turns into `<strong>` */
     Py_ssize_t spliced = ctx->out.len;
     int fence_tail = has_run || !(seen & MD_RESULT_NEWLINE) ? -1 : 0; /* -1 keeps the last one */
@@ -6108,10 +6115,15 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     }
     /* a result may leave a code fence open, and where code blocks are indented a list item, from a line it starts
        or one past a line ending in it; a table cell holds one line of a row, written to a buffer of its own */
-    if ((seen & MD_RESULT_NEWLINE || starts) && !ctx->in_cell &&
-        (seen & (MD_RESULT_TICK | MD_RESULT_TILDE) || ctx->opt->code_block_style == TH_MD_CODE_INDENTED) &&
-        !md_result_closed(ctx, result, seen, starts)) {
-        md_scan_start(ctx);
+    if ((seen & MD_RESULT_NEWLINE || heads) && !ctx->in_cell &&
+        (seen & (MD_RESULT_TICK | MD_RESULT_TILDE) || ctx->opt->code_block_style == TH_MD_CODE_INDENTED)) {
+        /* markers that may not open a container leave a reader its line either way, so a result after them is read
+           both as continuing the line and as starting one */
+        int closed = (!(seen & MD_RESULT_NEWLINE) && !starts) || md_result_closed(ctx, result, seen, starts);
+        closed &= heads == starts || md_result_closed(ctx, result, seen, 1);
+        if (!closed) {
+            md_scan_start(ctx);
+        }
     }
     ctx->scan.risky |= ctx->scan.at >= 0 && seen & (MD_RESULT_TICK | MD_RESULT_TILDE | MD_RESULT_LT);
     PyMem_Free(open);
@@ -7830,25 +7842,50 @@ static void md_scan_to(md_ctx *ctx, Py_ssize_t stop) {
     md_scan_lines(&ctx->scan, ctx->out.data, stop);
 }
 
+/* Whether a result read as the start of a line could open a block there: a line is paragraph text unless it starts
+   with a character a block marker or indentation does, and a backtick or tilde starts a fence only in a run of three.
+ */
+static int md_result_heads(PyObject *result) {
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    if (len == 0) {
+        return 0;
+    }
+    int kind = PyUnicode_KIND(result);
+    const void *data = PyUnicode_DATA(result);
+    Py_UCS4 first = PyUnicode_READ(kind, data, 0);
+    Py_ssize_t run = 1;
+    while (run < 3 && run < len && PyUnicode_READ(kind, data, run) == first) {
+        run++;
+    }
+    return first == '`' || first == '~' ? run == 3 : first == ' ' || first == '\t' || !md_scan_plain(first);
+}
+
+/* Whether the line holds nothing before the end of the output but container and list item markers and whitespace,
+   which another result or a hard break may have put there: a result written next starts the line to a reader. The
+   look back stops after 64 characters, past the markers of any nesting a reader keeps apart, and takes the line for
+   one. */
+static int md_head_blank(md_ctx *ctx) {
+    static const char lead[] = " \t>-*+.)0123456789";
+    const Py_UCS4 *data = ctx->out.data;
+    Py_ssize_t at = ctx->out.len;
+    Py_ssize_t stop = at > 64 ? at - 64 : 0;
+    while (at > stop && data[at - 1] != '\n') {
+        TH_WORK_STEP();
+        if (data[at - 1] >= 0x80 || memchr(lead, (int)data[at - 1], sizeof(lead) - 1) == NULL) {
+            return 0;
+        }
+        at--;
+    }
+    return 1;
+}
+
 /* Whether a result that starts a line or holds a line ending leaves no block open that the lines after it could fall
    into, read from its own lines alone. */
 static TH_NOINLINE int md_result_closed(md_ctx *ctx, PyObject *result, unsigned seen, int starts) {
-    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
-    if (!(seen & MD_RESULT_NEWLINE)) {
-        if (len == 0) {
-            return 1;
-        }
-        /* a line of its own is paragraph text unless it starts with a character a block marker or indentation does,
-           and a backtick or tilde starts a fence only in a run of three */
-        Py_UCS4 first = PyUnicode_READ_CHAR(result, 0);
-        Py_ssize_t run = 1;
-        while (run < 3 && run < len && PyUnicode_READ_CHAR(result, run) == first) {
-            run++;
-        }
-        if (first == '`' || first == '~' ? run < 3 : first != ' ' && first != '\t' && md_scan_plain(first)) {
-            return 1;
-        }
+    if (!(seen & MD_RESULT_NEWLINE) && !md_result_heads(result)) {
+        return 1;
     }
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     Py_UCS4 *text = PyUnicode_AsUCS4Copy(result);
     if (text == NULL) {  /* GCOVR_EXCL_BR_LINE: a copy that fails to allocate cannot be forced from a test */
         ctx->failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */

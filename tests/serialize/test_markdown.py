@@ -4162,6 +4162,75 @@ def test_converter_result_read_as_a_table_keeps_the_code_after_it_code(
     assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("i")
 
 
+_CODE_AFTER_TWO_RESULTS: Final[str] = "<p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>"
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected"),
+    [
+        pytest.param(_CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "```"}, "  ```\n```\n\n```\n<i>\n```", id="spaces"),
+        pytest.param(_CODE_AFTER_TWO_RESULTS, {"s": "\n ", "b": "```"}, " ```\n```\n\n```\n<i>\n```", id="space"),
+        pytest.param(_CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "~~~"}, "  ~~~\n~~~\n\n```\n<i>\n```", id="tilde"),
+        pytest.param(
+            _CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "```\n"}, "  ```\n\n```\n\n```\n<i>\n```", id="line-ending"
+        ),
+        pytest.param(
+            "<p><s>a</s><i>a</i><b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": "\n  ", "i": "", "b": "```"},
+            "  ```\n```\n\n```\n<i>\n```",
+            id="empty-between",
+        ),
+        pytest.param(
+            "<blockquote><p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre></blockquote>",
+            {"s": "\n  ", "b": "```"},
+            "> \n>   ```\n>\n> ```\n> ```\n> <i>\n> ```",
+            id="quote",
+        ),
+        pytest.param(
+            "<ul><li>y<s>a</s><b>a</b><pre>&lt;i&gt;</pre></li></ul>",
+            {"s": "  \n  ", "b": "```"},
+            "- y  \n    ```\n  ```\n  ```\n  <i>\n  ```",
+            id="item-hard-break",
+        ),
+        pytest.param(
+            "<p>x<s>a</s> <b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": "  \n  ", "b": "```"},
+            "x  \n   ```\n```\n\n```\n<i>\n```",
+            id="text-hard-break",
+        ),
+        pytest.param(
+            "<p>x<br><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": "  ", "b": "```"},
+            "x  \n  ```\n```\n\n```\n<i>\n```",
+            id="writer-hard-break",
+        ),
+        pytest.param(
+            "<p>x<s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>", {"s": " ", "b": "```"}, "x ```\n\n```\n<i>\n```", id="text"
+        ),
+        pytest.param(
+            _CODE_AFTER_TWO_RESULTS, {"s": "\n\u00a0", "b": "```"}, "\u00a0```\n\n```\n<i>\n```", id="no-break-space"
+        ),
+        pytest.param(
+            _CODE_AFTER_TWO_RESULTS,
+            {"s": "\n" + "- " * 40, "b": "```"},
+            f"{'- ' * 40}```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="long-head",
+        ),
+    ],
+)
+def test_converter_fence_after_whitespace_results_keeps_the_code_after_it_code(
+    html: str, results: dict[str, str], expected: str
+) -> None:
+    converters = {tag: _constant(result) for tag, result in results.items()}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+def _constant(result: str) -> Converter:
+    return lambda _element, _text: result
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
