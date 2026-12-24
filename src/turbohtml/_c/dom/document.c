@@ -2073,35 +2073,46 @@ static int detect_name_listed(PyObject *names, PyObject *name) {
     return listed; /* GCOVR_EXCL_BR_LINE: membership cannot fail for a str in a set */
 }
 
-/* The case-folded members of `names` as a set, or NULL when there are none to match against. */
-static PyObject *detect_folded_set(PyObject *names) {
+/* The case-folded members of `names` as a set, or NULL when there are none to match against. NULL with a TypeError set
+   when `names` is a str, whose characters would filter, or holds a non-str: Detection checks neither, and an instance
+   rebuilt by pickle skips its __post_init__ besides. */
+static PyObject *detect_folded_set(PyObject *names, const char *field) {
     if (names == Py_None) {
         return NULL;
     }
-    PyObject *folded = PySet_New(NULL);
-    /* GCOVR_EXCL_BR_START: allocation and iteration over a validated tuple cannot fail */
-    if (folded == NULL) {
-        return NULL; /* GCOVR_EXCL_LINE */
+    if (PyUnicode_Check(names)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a frozenset of str, not str", field);
+        return NULL;
     }
     PyObject *iterator = PyObject_GetIter(names);
     if (iterator == NULL) {
-        Py_DECREF(folded); /* GCOVR_EXCL_LINE */
-        return NULL;       /* GCOVR_EXCL_LINE */
+        return NULL;
+    }
+    PyObject *folded = PySet_New(NULL);
+    if (folded == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        Py_DECREF(iterator); /* GCOVR_EXCL_LINE: allocation-failure path */
+        return NULL;         /* GCOVR_EXCL_LINE */
     }
     PyObject *name;
     while ((name = PyIter_Next(iterator)) != NULL) {
-        PyObject *lower = PyObject_CallMethod(name, "casefold", NULL);
-        int added = lower == NULL ? -1 : PySet_Add(folded, lower);
-        Py_XDECREF(lower);
+        if (!PyUnicode_Check(name)) {
+            PyErr_Format(PyExc_TypeError, "%s must hold only str, not %.100s", field, Py_TYPE(name)->tp_name);
+            Py_DECREF(name);
+            break;
+        }
+        PyObject *lower = th_str_method(name, "casefold");
         Py_DECREF(name);
-        if (added < 0) {
-            Py_DECREF(iterator); /* GCOVR_EXCL_LINE */
-            Py_DECREF(folded);   /* GCOVR_EXCL_LINE */
-            return NULL;         /* GCOVR_EXCL_LINE */
+        int added = lower == NULL ? -1 : PySet_Add(folded, lower); /* GCOVR_EXCL_BR_LINE: allocation */
+        Py_XDECREF(lower);
+        if (added < 0) { /* GCOVR_EXCL_BR_LINE: casefold and a str insert fail only on allocation failure */
+            break;       /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
     Py_DECREF(iterator);
-    /* GCOVR_EXCL_BR_STOP */
+    if (PyErr_Occurred()) {
+        Py_DECREF(folded);
+        return NULL;
+    }
     if (PySet_GET_SIZE(folded) == 0) { /* an empty option list filters nothing, so skip the lookups entirely */
         Py_DECREF(folded);
         return NULL;
@@ -2220,6 +2231,16 @@ PyObject *turbohtml_detect_rank(PyObject *Py_UNUSED(module), PyObject *args) {
         PyErr_SetString(PyExc_TypeError, "_detect_rank() result must be a tuple or None");
         return NULL;
     }
+    if (language != Py_None && !PyUnicode_Check(language)) {
+        PyErr_Format(PyExc_TypeError, "language must be a str or None, not %.100s", Py_TYPE(language)->tp_name);
+        return NULL;
+    }
+    PyObject *permitted = detect_folded_set(allowed, "allowed");
+    PyObject *blocked = PyErr_Occurred() ? NULL : detect_folded_set(excluded, "excluded");
+    if (PyErr_Occurred()) {
+        Py_XDECREF(permitted);
+        return NULL;
+    }
     PyObject *winner = PyTuple_GET_ITEM(result, 0);
     int certain = PyObject_IsTrue(PyTuple_GET_ITEM(result, 1));
     PyObject *scored = PyTuple_GET_ITEM(result, 2);
@@ -2227,20 +2248,13 @@ PyObject *turbohtml_detect_rank(PyObject *Py_UNUSED(module), PyObject *args) {
     Py_ssize_t room = PyList_GET_SIZE(scored) + 1;
     detect_candidate *shaped = PyMem_Malloc((size_t)room * sizeof(*shaped));
     PyObject *out = PyList_New(0);
-    PyObject *permitted = detect_folded_set(allowed);
-    PyObject *blocked = detect_folded_set(excluded);
-    /* GCOVR_EXCL_BR_START: allocation cannot be forced to fail */
-    if (shaped == NULL || out == NULL || PyErr_Occurred() != NULL) {
-        PyMem_Free(shaped);                        /* GCOVR_EXCL_LINE */
-        Py_XDECREF(out);                           /* GCOVR_EXCL_LINE */
-        Py_XDECREF(permitted);                     /* GCOVR_EXCL_LINE */
-        Py_XDECREF(blocked);                       /* GCOVR_EXCL_LINE */
-        if (shaped == NULL && !PyErr_Occurred()) { /* GCOVR_EXCL_LINE: allocation-failure path */
-            return PyErr_NoMemory();               /* GCOVR_EXCL_LINE: allocation-failure path */
-        }
-        return NULL; /* GCOVR_EXCL_LINE */
+    if (shaped == NULL || out == NULL) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced to fail */
+        PyMem_Free(shaped);              /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_XDECREF(out);                 /* GCOVR_EXCL_LINE */
+        Py_XDECREF(permitted);           /* GCOVR_EXCL_LINE */
+        Py_XDECREF(blocked);             /* GCOVR_EXCL_LINE */
+        return PyErr_NoMemory();         /* GCOVR_EXCL_LINE */
     }
-    /* GCOVR_EXCL_BR_STOP */
     PyObject *fallback = PyUnicode_FromString("windows-1252");
     if (fallback == NULL) {    /* GCOVR_EXCL_BR_LINE: string allocation cannot be forced to fail */
         PyMem_Free(shaped);    /* GCOVR_EXCL_LINE */
@@ -2325,6 +2339,22 @@ static th_tld tld_argument(const char *label) {
     return label == NULL ? TH_TLD_GENERIC : th_tld_classify(label, (Py_ssize_t)strlen(label));
 }
 
+/* Read a Detection's tld into `label`, NULL for no hint. Detection checks the label on construction, but an instance
+   rebuilt by pickle skips that, and PyUnicode_AsUTF8's own TypeError would not name the field. Returns -1 with an
+   error set. */
+static int tld_label(PyObject *value, const char **label) {
+    *label = NULL;
+    if (value == Py_None) {
+        return 0;
+    }
+    if (!PyUnicode_Check(value)) {
+        PyErr_Format(PyExc_TypeError, "tld must be a str or None, not %.100s", Py_TYPE(value)->tp_name);
+        return -1;
+    }
+    *label = PyUnicode_AsUTF8(value);
+    return *label == NULL ? -1 : 0;
+}
+
 PyObject *turbohtml_detect_encoding(PyObject *module, PyObject *const *args, Py_ssize_t nargs) {
     (void)module;
     /* fast-call by hand: detect() runs once per document, often on a few bytes, where tuple parsing is a visible share
@@ -2334,8 +2364,8 @@ PyObject *turbohtml_detect_encoding(PyObject *module, PyObject *const *args, Py_
         return NULL;
     }
     PyObject *data = args[0];
-    const char *label = NULL;
-    if (args[1] != Py_None && (label = PyUnicode_AsUTF8(args[1])) == NULL) {
+    const char *label;
+    if (tld_label(args[1], &label) < 0) {
         return NULL;
     }
     PyObject *cache = nargs == 4 ? args[2] : Py_None;
@@ -2447,13 +2477,15 @@ static PyObject *detect_stream_new(PyTypeObject *type, PyObject *args, PyObject 
         if (label == NULL) {
             return NULL;
         }
-        const char *text = label == Py_None ? NULL : PyUnicode_AsUTF8(label);
-        if (text == NULL && label != Py_None) {
-            Py_DECREF(label);
+        const char *text;
+        int read = tld_label(label, &text);
+        if (read == 0) {
+            tld = tld_argument(text);
+        }
+        Py_DECREF(label);
+        if (read < 0) {
             return NULL;
         }
-        tld = tld_argument(text);
-        Py_DECREF(label);
     }
     DetectStreamObject *self = (DetectStreamObject *)type->tp_alloc(type, 0);
     if (self == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -2692,7 +2724,7 @@ PyObject *turbohtml_detect_language(PyObject *module, PyObject *args) {
     if (th_lang_build_allow(allowed, excluded, allow) < 0) { /* GCOVR_EXCL_BR_LINE: allocation-failure path */
         return NULL;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    PyObject *lowered = PyObject_CallMethod(text, "lower", NULL);
+    PyObject *lowered = th_str_method(text, "lower");
     if (lowered == NULL) { /* GCOVR_EXCL_BR_LINE: str.lower on a valid str never fails */
         return NULL;       /* GCOVR_EXCL_LINE: unreachable lowercase error */
     }

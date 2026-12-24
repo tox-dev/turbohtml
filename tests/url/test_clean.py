@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import pickle  # ruff:ignore[suspicious-pickle-import]  # round-tripping this test's own options
 from ipaddress import IPv6Address
 from typing import TYPE_CHECKING, Final
 
@@ -303,6 +304,45 @@ def test_extract_links_rejects_a_parameter_name_that_is_not_a_str() -> None:
 def test_query_deny_none_raises(call: Callable[[UrlCleaning], object]) -> None:
     with pytest.raises(TypeError, match="query_deny must be a frozenset of str, not None"):
         call(UrlCleaning(query_deny=None))  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda options: clean_url("http://x.example/de/a?lang=en", options), id="clean_url"),
+        pytest.param(
+            lambda options: extract_links('<a href="/a" hreflang="de">a</a>', "http://x.example/", options),
+            id="extract_links",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("language", "type_name"),
+    [
+        pytest.param(5, "int", id="int"),
+        pytest.param(b"de", "bytes", id="bytes"),
+        pytest.param(["de"], "list", id="list"),
+    ],
+)
+def test_unpickled_language_that_is_not_a_str_raises(
+    call: Callable[[UrlCleaning], object], language: int | bytes | list[str], type_name: str
+) -> None:
+    options = UrlCleaning()
+    object.__setattr__(options, "language", language)  # ruff:ignore[unnecessary-dunder-call]  # skips __post_init__
+    with pytest.raises(TypeError, match=f"language must be a str or None, not {type_name}"):
+        call(pickle.loads(pickle.dumps(options)))  # ruff:ignore[suspicious-pickle-usage]  # this test's own bytes
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        pytest.param("query_allow", "query_allow must be a frozenset of str or None, not str", id="query_allow"),
+        pytest.param("query_deny", "query_deny must be a frozenset of str, not str", id="query_deny"),
+    ],
+)
+def test_query_names_as_a_bare_str_raise(field: str, message: str) -> None:
+    with pytest.raises(TypeError, match=message):
+        clean_url("https://a.com/?id=1&i=2", UrlCleaning(**{field: "id"}))  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
 
 
 @pytest.mark.parametrize(
