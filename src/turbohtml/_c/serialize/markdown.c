@@ -6117,69 +6117,95 @@ static void md_note_open_syntax(md_ctx *ctx, PyObject *result, unsigned seen, in
 }
 
 /* Where each place a reader may stand in the links goes on the character ch, which escaped says a backslash escapes. */
-static md_hold md_link_step(md_hold link, Py_UCS4 ch, int escaped) {
-    unsigned places = link.places;
+static inline void md_link_step(md_hold *link, Py_UCS4 ch, int escaped) {
+    unsigned places = link->places;
     int space = !escaped && (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r');
     int open = !escaped && ch == '(';
     int close = !escaped && ch == ')';
-    md_hold next = link;
-    next.places = 0;
-    next.least = PY_SSIZE_T_MAX;
-    next.most = -1;
+    if (places == MD_LINK_BARE && !space && (!close || link->most > 0)) {
+        /* in a bare destination, all but whitespace and a `)` that closes no parenthesis keep it one */
+        link->least = close ? (link->least > 0 ? link->least - 1 : 0) : link->least + open;
+        link->most += open - close;
+        return;
+    }
+    unsigned next = 0;
     Py_ssize_t least = PY_SSIZE_T_MAX;
     Py_ssize_t most = -1;
     if (places & MD_LINK_START) {
         if (space) {
-            next.places |= MD_LINK_START;
+            next |= MD_LINK_START;
         } else if (!escaped && ch == '<') {
             /* the writer may escape a `<` that it finds a tag left open after, which makes a bare destination */
-            next.places |= MD_LINK_ANGLE | MD_LINK_BARE;
+            next |= MD_LINK_ANGLE | MD_LINK_BARE;
             least = most = 0;
         } else if (!close) {
-            next.places |= MD_LINK_BARE;
+            next |= MD_LINK_BARE;
             least = most = open;
         }
     }
     if (places & MD_LINK_BARE) {
         if (space) {
-            next.places |= link.least == 0 ? MD_LINK_SPACED : 0; /* with parentheses open, whitespace fails it */
+            next |= link->least == 0 ? MD_LINK_SPACED : 0; /* with parentheses open, whitespace fails it */
         } else if (close) {
-            if (link.most > 0) {
-                next.places |= MD_LINK_BARE;
-                least = link.least > 0 ? link.least - 1 : 0;
-                most = link.most - 1;
+            if (link->most > 0) {
+                next |= MD_LINK_BARE;
+                least = link->least > 0 ? link->least - 1 : 0;
+                most = link->most - 1;
             }
         } else {
-            next.places |= MD_LINK_BARE;
-            least = Py_MIN(least, link.least + open);
-            most = Py_MAX(most, link.most + open);
+            next |= MD_LINK_BARE;
+            least = Py_MIN(least, link->least + open);
+            most = Py_MAX(most, link->most + open);
         }
     }
     if ((places & MD_LINK_ANGLE) && (escaped || (ch != '\n' && ch != '\r'))) {
-        next.places |= !escaped && ch == '>' ? MD_LINK_TIGHT : MD_LINK_ANGLE;
+        next |= !escaped && ch == '>' ? MD_LINK_TIGHT : MD_LINK_ANGLE;
     }
     if ((places & (MD_LINK_TIGHT | MD_LINK_SPACED)) && space) {
-        next.places |= MD_LINK_SPACED;
+        next |= MD_LINK_SPACED;
     }
     if ((places & MD_LINK_SPACED) && !escaped) {
-        next.places |= ch == '"' ? MD_LINK_DOUBLE : ch == '\'' ? MD_LINK_SINGLE : open ? MD_LINK_PAREN : 0;
+        next |= ch == '"' ? MD_LINK_DOUBLE : ch == '\'' ? MD_LINK_SINGLE : open ? MD_LINK_PAREN : 0;
     }
     if (places & MD_LINK_DOUBLE) {
-        next.places |= !escaped && ch == '"' ? MD_LINK_TITLED : MD_LINK_DOUBLE;
+        next |= !escaped && ch == '"' ? MD_LINK_TITLED : MD_LINK_DOUBLE;
     }
     if (places & MD_LINK_SINGLE) {
-        next.places |= !escaped && ch == '\'' ? MD_LINK_TITLED : MD_LINK_SINGLE;
+        next |= !escaped && ch == '\'' ? MD_LINK_TITLED : MD_LINK_SINGLE;
     }
     if ((places & MD_LINK_PAREN) && !open) {
-        next.places |= close ? MD_LINK_TITLED : MD_LINK_PAREN;
+        next |= close ? MD_LINK_TITLED : MD_LINK_PAREN;
     }
     if ((places & MD_LINK_TITLED) && space) {
-        next.places |= MD_LINK_TITLED;
+        next |= MD_LINK_TITLED;
     }
-    next.least = least;
-    next.most = most;
-    next.ticks = next.places != 0 ? next.ticks : 0;
-    return next;
+    link->places = next;
+    link->least = least;
+    link->most = most;
+    link->ticks = next != 0 ? link->ticks : 0;
+}
+
+/* What an ASCII character is to md_link_read: 0 for plain text, a run of which past a plain character steps every hold
+   to where the first left it, and apart from that a parenthesis or another character it reads as more than text. */
+enum { MD_LC_OTHER = 1, MD_LC_OPEN, MD_LC_CLOSE };
+
+static const uint8_t MD_LINK_MARKS[128] = {
+    ['\\'] = MD_LC_OTHER, ['`'] = MD_LC_OTHER,  ['<'] = MD_LC_OTHER,  ['>'] = MD_LC_OTHER,  ['('] = MD_LC_OPEN,
+    [')'] = MD_LC_CLOSE,  ['['] = MD_LC_OTHER,  [']'] = MD_LC_OTHER,  ['"'] = MD_LC_OTHER,  ['\''] = MD_LC_OTHER,
+    [' '] = MD_LC_OTHER,  ['\t'] = MD_LC_OTHER, ['\r'] = MD_LC_OTHER, ['\n'] = MD_LC_OTHER,
+};
+
+static inline unsigned md_link_class(Py_UCS4 ch) {
+    return ch < 0x80 ? MD_LINK_MARKS[ch] : 0;
+}
+
+/* The holds that hold a link, one bit each. */
+static inline unsigned md_link_live(const md_link *link) {
+    unsigned live = 0;
+    for (int index = 0; index < MD_HOLDS; index++) {
+        live |= (unsigned)(link->hold[index].places != 0) << index;
+    }
+    return live;
 }
 
 /* Whether a backtick run read may still open a code span: one the paragraph holds, or one before or in a link held. */
@@ -6689,19 +6715,20 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
     link->hold[MD_HOLD_CLEAN].opener = -1;
     Py_ssize_t origin = own;
     Py_ssize_t mark = 0;
-    Py_ssize_t given = 0; /* the next opener the second reading escapes */
+    Py_ssize_t given = 0; /* the next opener the second reading escapes, at next_given */
+    Py_ssize_t next_given = edits != NULL && !edits->find && edits->opener_count > 0 ? edits->openers[0] : -1;
     int escaped_next = 0;
     /* markdown-it reads a backslash in a destination or title together with the character after it, whatever that
        is, so a link a reader following CommonMark ends at that character may go on there: pair holds the links as
        that reading has them past the two, which join those held once the second is read */
-    md_hold pair[MD_HOLDS] = {{0}};
+    md_hold pair[MD_HOLDS];
     int paired = 0;
+    int pair_ready = 0;     /* pair is cleared, which only a reading that pairs needs */
     Py_ssize_t run_end = 0; /* past the backtick run read last */
-    /* where a `<` in a result ends the autolink or HTML it starts, read once per result as md_lt_open reads one */
-    md_lt_scan scan = {.data = data, .len = len};
-    for (int kind = 0; kind < MD_LT_KINDS; kind++) {
-        scan.from[kind] = len + 1;
-    }
+    /* where a `<` in a result ends the autolink or HTML it starts, read once per result as md_lt_open reads one, set up
+       at the first `<` that needs it */
+    md_lt_scan scan;
+    int scanning = 0;
     for (Py_ssize_t at = 0; at < len; at++) {
         TH_WORK_STEP();
         while (mark < mark_count && marks[mark].at <= at) {
@@ -6714,8 +6741,9 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
             link->previous = ch;
             continue;
         }
-        if (edits != NULL && !edits->find && given < edits->opener_count && edits->openers[given] == at) {
+        if (TH_UNLIKELY(at == next_given)) {
             given++;
+            next_given = given < edits->opener_count ? edits->openers[given] : -1;
             escaped = 1;
         }
         /* a backslash escapes a backtick, but one that a code span may be open around is that span's text */
@@ -6743,6 +6771,13 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
             /* only a `<` whose autolink or tag the result closes holds a `)`: one a reader takes as text holds none,
                and the writer escapes one that the result leaves open */
             Py_ssize_t after = 0;
+            if (ch == '<' && edits != NULL && !scanning) {
+                scan = (md_lt_scan){.data = data, .len = len};
+                for (int kind = 0; kind < MD_LT_KINDS; kind++) {
+                    scan.from[kind] = len + 1;
+                }
+                scanning = 1;
+            }
             int inert = ch == '<' && edits != NULL && md_lt_at(&scan, at, &after) != MD_LT_DONE;
             link->tag = ch == '<' ? link->tag || (!(starts & MD_LINK_START) && !inert) : 0;
         }
@@ -6811,14 +6846,19 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
         paired = 0;
         if (pairs || md_link_alive(link)) {
             paired = !escaped && ch == '\\' && at + 1 < len;
+            if (paired && !pair_ready) {
+                memset(pair, 0, sizeof(pair));
+                pair_ready = 1;
+            }
             for (int index = 0; index < MD_HOLDS; index++) {
                 if (link->hold[index].places == 0) {
                     continue; /* a hold that holds no link stays empty, and so does its pair */
                 }
                 if (paired) {
-                    pair[index] = md_link_step(link->hold[index], 'x', 0);
+                    pair[index] = link->hold[index];
+                    md_link_step(&pair[index], 'x', 0);
                 }
-                link->hold[index] = md_link_step(link->hold[index], in_cell && ch == '\n' ? ' ' : ch, escaped);
+                md_link_step(&link->hold[index], in_cell && ch == '\n' ? ' ' : ch, escaped);
             }
             for (int index = 0; pairs && index < MD_HOLDS; index++) {
                 md_hold_merge(&link->hold[index], &pair[index]);
@@ -6858,6 +6898,45 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
             link->between |= single; /* past a heading's line, or in a new block quote, no paragraph is open */
             md_link_line(link, data, start, len, in_cell);
             at = start - 1; /* the prefix and quote markers are no text of the link's */
+        } else if (md_link_class(ch) != MD_LC_OTHER && at + 1 < len &&
+                   (md_link_class(ch) == 0 ? md_link_class(data[at + 1]) == 0 && !escaped && !pairs
+                                           : md_link_class(data[at + 1]) >= MD_LC_OPEN)) {
+            /* up to where the text changes origin, the plain characters past a plain one leave every hold where it left
+               them; and where the one link held is a bare destination with parentheses open, parentheses only count
+               them, and no `(` opens a link where no `]` comes before it */
+            unsigned live = ch == '(' || ch == ')' ? md_link_live(link) : 0;
+            int index = live != 0 && (live & (live - 1)) == 0 ? sbuf_ctz(live) : 0;
+            int bare = live != 0 && (live & (live - 1)) == 0 && link->hold[index].places == MD_LINK_BARE &&
+                       (index >= MD_HOLD_OLD || origin > MD_ORIGIN_WRITER);
+            if (bare || (ch != '(' && ch != ')')) {
+                Py_ssize_t stop = mark < mark_count && marks[mark].at < len ? marks[mark].at : len;
+                Py_ssize_t run = at + 1;
+                if (bare) {
+                    md_hold *hold = &link->hold[index];
+                    Py_UCS4 previous = link->previous;
+                    for (; run < stop; run++) {
+                        unsigned kind = md_link_class(data[run]);
+                        if (kind == MD_LC_OPEN && run != next_given && previous != ']') {
+                            hold->least++;
+                            hold->most++;
+                        } else if (kind == MD_LC_CLOSE && hold->least > 0) {
+                            hold->least--;
+                            hold->most--;
+                        } else if (kind != 0) {
+                            break;
+                        }
+                        previous = data[run];
+                    }
+                    link->previous = previous;
+                } else {
+                    while (run < stop && md_link_class(data[run]) == 0) {
+                        run++;
+                    }
+                    link->previous = data[run - 1];
+                }
+                TH_WORK_STEPS_ADD(run - at - 1);
+                at = run - 1;
+            }
         }
     }
     if (settled) {
