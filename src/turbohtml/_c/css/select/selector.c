@@ -979,6 +979,7 @@ static int sel_complex_parse(sel_parser *parser, sel_complex *complex, int neste
         compounds[count].simples = simples;
         compounds[count].count = simple_count;
         compounds[count].combinator = combinator;
+        compounds[count].number = 0;
         count++;
         parser->compounds++;
         int saw_ws = parser->pos < parser->len && is_space(parser->src[parser->pos]);
@@ -1005,6 +1006,11 @@ static int sel_complex_parse(sel_parser *parser, sel_complex *complex, int neste
         free_compounds(compounds, count);
         PyMem_Free(compounds);
         return -1;
+    }
+    for (int index = 0; index < count; index++) {
+        if ((index + 1 < count && compounds[index + 1].combinator == '~') || compounds[index].combinator == '~') {
+            compounds[index].number = parser->sibling_keys++;
+        }
     }
     complex->compounds = compounds;
     complex->count = count;
@@ -1780,7 +1786,7 @@ sel_compiled *selector_compile(PyObject *selector_error, th_tree *tree, PyObject
     compiled->source_len = PyUnicode_GET_LENGTH(selector_str);
     compiled->quirks = th_tree_quirks(tree);
     compiled->tree = tree;
-    sel_parser parser = {compiled->source, 0, compiled->source_len, tree, 0, 0, 0, "unexpected token", 0, 0, 0};
+    sel_parser parser = {compiled->source, 0, compiled->source_len, tree, 0, 0, 0, "unexpected token", 0, 0, 0, 0};
     if (sel_parse_alts(&parser, &compiled->alts, &compiled->count, 0, 0, 0) < 0) {
         sel_raise(selector_error, selector_str, &parser);
         PyMem_Free(compiled->source);
@@ -1818,8 +1824,8 @@ static int sel_matches_alts(th_node *node, const sel_complex *alts, int count, c
 static int sel_has_match(th_node *anchor, const sel_complex *alts, int count, const sel_ctx *ctx);
 static int sel_memo_get(const sel_memo *memo, const void *key, const th_node *node, int *out);
 static void sel_memo_put(sel_memo *memo, const void *key, const th_node *node, int result);
-static sel_sibling_record sel_record_get(const sel_memo *memo, const void *key, const th_node *parent);
-static void sel_record_put(sel_memo *memo, const void *key, sel_sibling_record record);
+static sel_sibling_record sel_record_get(const sel_memo *memo, const sel_compound *key, const th_node *parent);
+static void sel_record_put(sel_memo *memo, const sel_compound *key, sel_sibling_record record);
 static void sel_memo_renew(sel_memo *memo, const void *key, const th_node *node, int result);
 
 int sel_eq(const Py_UCS4 *left, Py_ssize_t alen, const Py_UCS4 *right, Py_ssize_t blen, int ci) {
@@ -3734,25 +3740,16 @@ void sel_memo_free(sel_memo *memo) {
     memo->count = 0;
     PyMem_Free(memo->records);
     memo->records = NULL;
-    memo->record_mask = 0;
-    memo->record_count = 0;
+    memo->record_capacity = 0;
 }
 
-static size_t sel_record_slot(const sel_memo *memo, const void *key) {
-    size_t idx = (size_t)th_key_mix((uintptr_t)key) & memo->record_mask;
-    while (memo->records[idx].key != NULL && memo->records[idx].key != key) {
-        TH_WORK_STEP();
-        idx = (idx + 1) & memo->record_mask;
-    }
-    return idx;
-}
-
-/* The record of the last walk for key among the children of parent, or one with a NULL node when none is kept. */
-static sel_sibling_record sel_record_get(const sel_memo *memo, const void *key, const th_node *parent) {
-    if (memo->records == NULL) {
+/* The record of the last walk for key among the children of parent, or one with a NULL node when none is kept. A
+   compound of another selector can hold the same number, so the slot must also hold key. */
+static sel_sibling_record sel_record_get(const sel_memo *memo, const sel_compound *key, const th_node *parent) {
+    if (key->number >= memo->record_capacity || memo->records[key->number].key != key) {
         return (sel_sibling_record){0};
     }
-    const sel_sibling_records *slot = &memo->records[sel_record_slot(memo, key)];
+    const sel_sibling_records *slot = &memo->records[key->number];
     for (int index = 0; index < SEL_SIBLING_RECORDS && slot->walks[index].node != NULL; index++) {
         if (slot->walks[index].node->parent == parent) {
             return slot->walks[index];
@@ -3762,35 +3759,31 @@ static sel_sibling_record sel_record_get(const sel_memo *memo, const void *key, 
 }
 
 /* Keep record as the last walk for key among the children of its node's parent, in place of that parent's record or
-   else of the least recent one. The keys are the compounds of the selectors the table serves, so the records grow
-   with them, not with the tree; a table that cannot grow keeps the records it has. */
-static void sel_record_put(sel_memo *memo, const void *key, sel_sibling_record record) {
-    if ((memo->record_count + 1) * 2 > memo->record_mask + 1) {
-        const size_t capacity = memo->records == NULL ? 16 : (memo->record_mask + 1) * 2;
-        sel_sibling_records *records = PyMem_Calloc(capacity, sizeof(sel_sibling_records));
-        if (records == NULL) { /* GCOVR_EXCL_BR_LINE: a calloc failure cannot be forced from a test */
+   else of the least recent one. The slots follow the compounds of the selector the table serves, so they grow with
+   it, not with the tree; a table that cannot grow keeps the records it has. */
+static void sel_record_put(sel_memo *memo, const sel_compound *key, sel_sibling_record record) {
+    if (key->number >= memo->record_capacity) {
+        const size_t capacity = ((size_t)key->number + 1) * 2;
+        sel_sibling_records *records = PyMem_Realloc(memo->records, capacity * sizeof(sel_sibling_records));
+        if (records == NULL) { /* GCOVR_EXCL_BR_LINE: a realloc failure cannot be forced from a test */
             return;            /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        sel_sibling_records *old = memo->records;
-        const size_t old_capacity = old == NULL ? 0 : memo->record_mask + 1;
+        memset(records + memo->record_capacity, 0, (capacity - memo->record_capacity) * sizeof(sel_sibling_records));
         memo->records = records;
-        memo->record_mask = capacity - 1;
-        for (size_t idx = 0; idx < old_capacity; idx++) {
-            if (old[idx].key != NULL) {
-                memo->records[sel_record_slot(memo, old[idx].key)] = old[idx];
-            }
-        }
-        PyMem_Free(old);
+        memo->record_capacity = capacity;
     }
-    sel_sibling_records *slot = &memo->records[sel_record_slot(memo, key)];
-    memo->record_count += slot->key == NULL;
-    slot->key = key;
+    sel_sibling_records *slot = &memo->records[key->number];
+    if (slot->key != key) {
+        *slot = (sel_sibling_records){key, {{0}}};
+    }
     int index = 0;
     while (index < SEL_SIBLING_RECORDS - 1 && slot->walks[index].node != NULL &&
            slot->walks[index].node->parent != record.node->parent) {
         index++;
     }
-    memmove(&slot->walks[1], &slot->walks[0], (size_t)index * sizeof(sel_sibling_record));
+    if (index > 0) {
+        memmove(&slot->walks[1], &slot->walks[0], (size_t)index * sizeof(sel_sibling_record));
+    }
     slot->walks[0] = record;
 }
 
@@ -6195,7 +6188,7 @@ TH_NOINLINE sel_compiled *sel_deep_wrap(sel_compiled *compiled, sel_deep_query *
                                 .pseudo = compiled->climbs == SEL_CLIMBS_LISTS ? PSEUDO_DEEP_LISTS : PSEUDO_DEEP,
                                 .sub = compiled->alts,
                                 .sub_count = compiled->count};
-    deep->compound = (sel_compound){&deep->simple, 1, ' '};
+    deep->compound = (sel_compound){.simples = &deep->simple, .count = 1, .combinator = ' '};
     deep->complex = (sel_complex){&deep->compound, 1, 0, 0, 0};
     deep->compiled = *compiled;
     deep->compiled.alts = &deep->complex;
