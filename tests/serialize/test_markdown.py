@@ -2765,6 +2765,29 @@ def test_converter_html_block_a_container_may_end_gets_its_end(result: str, expe
     assert markdown == f"{expected}\n\n\\<b onclick=alert(1)>"
 
 
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("<div>|\n|-|\n<pre>", "<div>|\n|-|\n<pre>\n</pre>", id="block-after-the-table-head"),
+        pytest.param("<div>|\n|-|\n|a|\n<script>", "<div>|\n|-|\n|a|\n<script>\n</script>", id="block-after-a-row"),
+        pytest.param(
+            "<div>|\n|-|\n<!--\n-->\n<pre>", "<div>|\n|-|\n<!--\n-->\n<pre>\n</pre>", id="block-after-a-block"
+        ),
+        pytest.param("<!--|\n|-|\n<pre>", "<!--|\n|-|\n<pre>\n</pre>-->", id="raw-block-after-a-comment"),
+        pytest.param("<pre>|\n|-|\n<script>", "<pre>|\n|-|\n<script>\n</pre>", id="other-raw-element"),
+        pytest.param("<div>|\nx\n<pre>", "<div>|\nx\n<pre>", id="no-delimiter-row"),
+        pytest.param("<div>\n|-|\n<pre>", "<div>\n|-|\n<pre>", id="no-pipe-in-the-head"),
+        pytest.param("<pre></pre>|\n|-|\n<pre>", "<pre></pre>|\n|-|\n<pre>\n</pre>", id="block-ended-on-the-head"),
+    ],
+)
+def test_converter_html_block_markdown_it_reads_as_a_table_gets_its_end(result: str, expected: str) -> None:
+    # markdown-it tries a table before an HTML block, so a line the block holds for commonmark.js may open another
+    converters: dict[str, Converter] = {"u": lambda _element, _text: result}
+    markdown = parse("<p><u>a</u>&lt;b onclick=alert(1)&gt;</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{expected}\n\n\\<b onclick=alert(1)>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("[onclick]")
+
+
 def test_converter_result_line_ending_reads_the_writer_tag_before_it() -> None:
     # the writer reopens `<strong>` past the block the first result ends, and the second result's line ending leaves
     # it alone on its line, where it opens an HTML block of start condition 7
