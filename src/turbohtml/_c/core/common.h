@@ -439,6 +439,8 @@ PyObject *turbohtml_work_steps(PyObject *module, PyObject *ignored);
 /* Implemented in core/coverage_flush.c: write this process's gcov counters to the .gcda files now and zero them. */
 PyObject *turbohtml_coverage_flush(PyObject *module, PyObject *ignored);
 PyObject *turbohtml_coverage_schema_stack_guard(PyObject *module, PyObject *guard);
+/* Implemented in query/xslt.c: the result tree allowance of the calling thread's transforms, 0 for the default. */
+PyObject *turbohtml_coverage_xslt_result_tree_bytes(PyObject *module, PyObject *bytes);
 #endif
 
 /* Implemented in validate/conformance.c, the HTML5 authoring-conformance checker behind

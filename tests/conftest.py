@@ -42,6 +42,17 @@ def schema_stack_guard() -> Iterator[Callable[[int | str], None]]:  # pragma: no
         setter(0)
 
 
+@pytest.fixture
+def xslt_result_tree_bytes() -> Iterator[Callable[[int], None]]:  # pragma: no cover  # C coverage builds only
+    setter = getattr(_html, "_coverage_xslt_result_tree_bytes", None)
+    if setter is None:
+        pytest.skip("requires C coverage instrumentation")
+    try:
+        yield setter
+    finally:
+        setter(0)
+
+
 @pytest.hookimpl(trylast=True)  # after the session-scoped fixtures tear down, still before xdist's workerfinished
 def pytest_sessionfinish(session: pytest.Session) -> None:
     # Fail the run if a C extension silently re-enabled the GIL on a free-threaded build.

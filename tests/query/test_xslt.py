@@ -12519,6 +12519,185 @@ def test_xslt_operation_limit_resets_between_runs() -> None:
         Transform(sheet, operation_limit=-1)
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(
+            'a<xsl:value-of select="r/t"/>b<xsl:text>c</xsl:text>',
+            "<d><![CDATA[aTbc]]></d>",
+            id="value-of-and-literals",
+        ),
+        pytest.param(
+            '<xsl:value-of select="r/t"/><xsl:copy-of select="r/text()"/>', "<d><![CDATA[Txy]]></d>", id="copy-of"
+        ),
+        pytest.param('a<xsl:copy-of select="$v"/>', "<d><![CDATA[apq]]><e/><![CDATA[s]]></d>", id="fragment"),
+        pytest.param(
+            'z<xsl:for-each select="r/node()"><xsl:copy/></xsl:for-each>',
+            "<d><![CDATA[zx]]><i/><![CDATA[y]]><t/><g/><u/></d>",
+            id="copy",
+        ),
+        pytest.param(
+            '<xsl:value-of select="r/g"/><xsl:text>&gt;</xsl:text>]',
+            "<d><![CDATA[]]]]><![CDATA[>]]]></d>",
+            id="split-section-end",
+        ),
+        pytest.param(
+            'a<xsl:element name="1bad">b<e/>c</xsl:element>',
+            "<d><![CDATA[ab]]><e/><![CDATA[c]]></d>",
+            id="invalid-name",
+        ),
+        pytest.param('<xsl:apply-templates select="r/u/node()"/>', "<d><![CDATA[xy]]></d>", id="removed-comment"),
+        pytest.param(
+            '<xsl:text disable-output-escaping="yes">&lt;</xsl:text><xsl:text>&lt;</xsl:text>',
+            "<d><![CDATA[<<]]></d>",
+            id="disable-output-escaping",
+        ),
+    ],
+)
+def test_adjacent_result_text_is_one_node(content: str, expected: str) -> None:
+    # XPath 1.0 section 5.7: a text node never has a text sibling, so a CDATA section wraps the whole run
+    body = (
+        '<xsl:output cdata-section-elements="d"/><xsl:variable name="v">p<xsl:value-of select="\'q\'"/><e/>s'
+        f'</xsl:variable><xsl:template match="comment()"/><xsl:template match="/"><d>{content}</d></xsl:template>'
+    )
+    source = parse_xml("<r>x<i/>y<t>T</t><g>]]</g><u>x<!--c-->y</u></r>")
+    assert _canon(transform(_sheet(body, method=""), source)) == expected
+
+
+@pytest.mark.parametrize(
+    "select",
+    [
+        pytest.param("count($v/text())", id="child-text"),
+        pytest.param("$v/text()[2]", id="second-text"),
+        pytest.param("count($v/node()[1]/following-sibling::text())", id="following-sibling"),
+    ],
+)
+def test_fragment_text_nodes_are_out_of_xpath_reach(select: str) -> None:
+    # a result tree fragment is a string to XPath (XSLT 1.0 section 11.1), so no expression can count its text pieces
+    body = (
+        '<xsl:variable name="v"><xsl:value-of select="\'a\'"/><xsl:text>b</xsl:text></xsl:variable>'
+        f'<xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template>'
+    )
+    with pytest.raises(ValueError, match="a path step on a non-node-set"):
+        transform(_sheet(body), parse_xml("<r/>"))
+
+
+def test_cdata_section_spans_a_run_of_many_pieces() -> None:
+    source = parse_xml(f"<r><s>{'a' * 1000}</s>{'<i/>' * 200}</r>")
+    body = (
+        '<xsl:output cdata-section-elements="d"/><xsl:template match="/"><d><xsl:for-each select="r/i">'
+        '<xsl:value-of select="/r/s"/></xsl:for-each></d></xsl:template>'
+    )
+    assert transform(_sheet(body, method="xml"), source) == f"<d><![CDATA[{'a' * 200_000}]]></d>"
+
+
+@pytest.mark.parametrize(
+    ("body", "source", "allowance"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="r/i"><x><xsl:value-of select="/r/s"/></x></xsl:for-each>'
+            "</xsl:template>",
+            f"<r><s>{'a' * 10_000}</s>{'<i/>' * 300}</r>",
+            1 << 20,
+            id="text",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:copy-of select="//e"/></xsl:template>',
+            f"<r>{'<e>' * 300}{'</e>' * 300}</r>",
+            1 << 20,
+            id="copies",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:variable name="v"><xsl:for-each select="r/i"><xsl:for-each select="/r/i">'
+            '<x/></xsl:for-each></xsl:for-each></xsl:variable><xsl:copy-of select="$v"/></xsl:template>',
+            f"<r>{'<i/>' * 45}</r>",
+            300_000,
+            id="fragment-copy",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:call-template name="t"><xsl:with-param name="n" select="100"/>'
+            '</xsl:call-template></xsl:template><xsl:template name="t"><xsl:param name="n"/>'
+            f'<xsl:variable name="v"><xsl:text>{"a" * 10_000}</xsl:text></xsl:variable><xsl:value-of select="$n"/>'
+            '<xsl:if test="$n &gt; 0"><xsl:call-template name="t"><xsl:with-param name="n" select="$n - 1"/>'
+            "</xsl:call-template></xsl:if></xsl:template>",
+            "<r/>",
+            1 << 20,
+            id="held-fragment-strings",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:call-template name="t"><xsl:with-param name="p">'
+            f"<xsl:text>{'a' * 100_000}</xsl:text></xsl:with-param></xsl:call-template></xsl:template>"
+            '<xsl:template name="t"><xsl:param name="p"/><xsl:value-of select="string-length($p)"/></xsl:template>',
+            "<r/>",
+            600_000,
+            id="passed-fragment-string",
+        ),
+    ],
+)
+def test_result_tree_memory_limit(
+    xslt_result_tree_bytes: Callable[[int], None], body: str, source: str, allowance: int
+) -> None:  # pragma: no cover  # C coverage builds only
+    sheet = Transform(_sheet(body, method="xml"))
+    document = parse_xml(source)
+    assert sheet(document)
+    xslt_result_tree_bytes(allowance)
+    with pytest.raises(ValueError, match=r"^xslt: result tree exceeds the memory limit$"):
+        sheet(document)
+
+
+def test_result_tree_allowance_rejects_a_negative_size(
+    xslt_result_tree_bytes: Callable[[int], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    with pytest.raises(OverflowError):
+        xslt_result_tree_bytes(-1)
+
+
+@pytest.mark.xdist_group("result-tree-memory")
+@pytest.mark.skipif(sys.maxsize < 1 << 32, reason="a 32-bit process cannot address the full allowance")
+def test_result_tree_memory_limit_at_full_size() -> None:
+    # a 5,000-deep chain whose every element copy-of copies again: 12.5 million elements, 1.4 GB with their names
+    source = parse_xml(f"<r>{'<e>' * 5000}{'</e>' * 5000}</r>")
+    with pytest.raises(ValueError, match=r"^xslt: result tree exceeds the memory limit$"):
+        Transform(_sheet('<xsl:template match="/"><xsl:copy-of select="//e"/></xsl:template>'))(source)
+
+
+def test_result_tree_memory_limit_releases_fragments() -> None:
+    # a hundred 4 MB fragments, each freed before the next is built
+    source = parse_xml(f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 100}</r>")
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="r/i"><xsl:variable name="v"><xsl:value-of select="/r/s"/>'
+        '</xsl:variable><xsl:value-of select="string-length($v)"/>,</xsl:for-each></xsl:template>'
+    )
+    assert Transform(_sheet(body))(source) == "1000000," * 100
+
+
+def test_result_tree_growth_counts_toward_operation_limit() -> None:
+    # a few hundred instructions build 10 million characters, 40 MB that cost more than a million operations
+    source = parse_xml(f"<r><s>{'a' * 100_000}</s>{'<i/>' * 100}</r>")
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="r/i"><xsl:value-of select="/r/s"/></xsl:for-each></xsl:template>'
+    )
+    with pytest.raises(ValueError, match="exceeded the operation limit of 1000000"):
+        Transform(_sheet(body), operation_limit=1_000_000)(source)
+    assert len(Transform(_sheet(body))(source)) == 10_000_000
+
+
+def test_value_of_run_appends_in_linear_time(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><o><xsl:for-each select="r/i"><xsl:value-of select="."/></xsl:for-each></o>'
+            "</xsl:template>",
+            method="xml",
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(sheet, parse_xml(f"<r>{'<i>ab</i>' * size}</r>"))
+
+    assert build(3)() == "<o>ababab</o>"
+    work_steps.assert_linear(build, (2000, 8000))
+
+
 def test_transform_source_prefix_lookup_scales_with_prefixes_and_depth(work_steps: WorkSteps) -> None:
     sheet = Transform(
         _sheet(

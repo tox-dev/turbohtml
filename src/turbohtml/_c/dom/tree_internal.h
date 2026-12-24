@@ -146,6 +146,10 @@ typedef struct {
 struct th_tree {
     struct xp_ns_index *ns_index; /* the XPath namespace index of an XML tree, built on first namespaced query */
     arena_block *arena;
+    /* For th_tree_arena_used: what the blocks below counted_block handed out. A block below the newest is never
+       written again, so its count holds; arena_alloc keeps no tally, which would grow it past the inliner's limit. */
+    arena_block *counted_block;
+    size_t counted_bytes;
     th_node *document;
     th_node **open; /* stack of open elements */
     Py_ssize_t open_len;
