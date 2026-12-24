@@ -3355,12 +3355,20 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     Py_ssize_t name_len = prefix_len == 0 ? 5 : prefix_len + 6;
     (void)snprintf(name, name_size, "xmlns:%.*s", (int)prefix_len, prefix);
     Py_ssize_t declared_len;
+    int used = uses_prefix(eng, out_parent, prefix, prefix_len, wide, wide_len);
+    /* an xmlns="" on an element with a prefixed name places nothing and is no namespace node (XPath 1.0 5.4): it
+       only keeps an inherited default off, so before any child relies on it a copied default namespace node replaces
+       it */
+    if (!used && prefix_len == 0 && out_parent->first_child == NULL &&
+        attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL && declared_len == 0) {
+        (void)th_node_attr_del(eng->out_tree, out_parent, name, name_len);
+        output_ns_cache_invalidate(eng, out_parent, name, name_len);
+        eng->default_bound = 1;
+    }
     /* asked at the parent, since out_parent declaring the prefix is the case above: an answer kept for out_parent
        itself would go stale once it declares one, the cache dropping answers only below a node with children */
-    int rc = uses_prefix(eng, out_parent, prefix, prefix_len, wide, wide_len) ||
-                     attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL
-                 ? 1
-                 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
+    int declared = used || attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL;
+    int rc = declared ? 1 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
     if (rc == 0) {
         rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
         output_ns_cache_invalidate(eng, out_parent, name, name_len);

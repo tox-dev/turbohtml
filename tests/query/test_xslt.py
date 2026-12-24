@@ -1988,6 +1988,22 @@ _PREFIXED_IN_NO_DEFAULT: Final[str] = '<r xmlns:p="urn:p"><p:e><f/><p:g/></p:e><
             '<o><p:e xmlns:p="urn:p" xmlns="urn:g"><r xmlns=""/></p:e></o>',
             id="default-copied-before-child",
         ),
+        pytest.param(
+            '<r xmlns:p="urn:p"><p:e><f/></p:e><g xmlns="urn:g"/></r>',
+            '<o xmlns="urn:d"><xsl:for-each select="/r/*[1]"><xsl:copy>'
+            '<xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/><xsl:copy-of select="*"/><n/>'
+            "</xsl:copy></xsl:for-each></o>",
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns="urn:g"><f xmlns=""/><n xmlns="urn:d"/></p:e></o>',
+            id="default-copied-over-undeclaration",
+        ),
+        pytest.param(
+            '<r xmlns:p="urn:p"><p:e><f/></p:e><g xmlns="urn:d"/></r>',
+            '<o xmlns="urn:d"><xsl:for-each select="/r/*[1]"><xsl:copy>'
+            '<xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/><xsl:copy-of select="*"/><n/>'
+            "</xsl:copy></xsl:for-each></o>",
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p"><f xmlns=""/><n/></p:e></o>',
+            id="inherited-default-copied-over-undeclaration",
+        ),
     ],
 )
 def test_transform_prefixed_copy_keeps_source_default_namespace(source: str, result: str, expected: str) -> None:
