@@ -6216,6 +6216,109 @@ def _canon(text: str) -> str:
     return _collapse(_CANON_PATTERN.sub("", text))
 
 
+_SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
+
+
+@pytest.mark.parametrize(
+    ("output", "body", "expected"),
+    [
+        pytest.param('method="html" cdata-section-elements="p"', "<p>a&lt;b</p>", "<p>a&lt;b</p>", id="html-p"),
+        pytest.param(
+            'method="html" cdata-section-elements="o"',
+            "<o>a<xsl:text>&gt;</xsl:text></o>",
+            "<o>a&gt;</o>",
+            id="html-unknown-element",
+        ),
+        pytest.param(
+            'method="html" cdata-section-elements="script style"',
+            "<script>if (a &lt; b) x()</script><style>a</style>",
+            "<script>if (a < b) x()</script><style>a</style>",
+            id="html-raw-text",
+        ),
+        pytest.param(
+            f'method="html" cdata-section-elements="svg:text" xmlns:svg="{_SVG_NS}"',
+            f'<svg:svg xmlns:svg="{_SVG_NS}"><svg:text>a&lt;b</svg:text></svg:svg>',
+            "<svg:svg><svg:text><![CDATA[a<b]]></svg:text></svg:svg>",
+            id="html-prefixed-namespace",
+        ),
+        pytest.param(
+            f'method="html" cdata-section-elements="text" xmlns="{_SVG_NS}"',
+            f'<svg xmlns="{_SVG_NS}"><text>a&lt;b</text></svg>',
+            "<svg><text><![CDATA[a<b]]></text></svg>",
+            id="html-default-namespace",
+        ),
+        pytest.param(
+            'method="html" cdata-section-elements="h:p" xmlns:h="http://www.w3.org/1999/xhtml"',
+            '<h:p xmlns:h="http://www.w3.org/1999/xhtml">a&lt;b</h:p>',
+            "<h:p><![CDATA[a<b]]></h:p>",
+            id="html-xhtml-namespace",
+        ),
+        pytest.param(
+            'cdata-section-elements="x p" xmlns="urn:q"',
+            '<html xmlns=""><x xmlns="urn:q">a&lt;b<p xmlns="">c&lt;d</p></x></html>',
+            '<html xmlns=""><x xmlns="urn:q"><![CDATA[a<b]]><p xmlns="">c&lt;d</p></x></html>',
+            id="default-html-declared-namespace",
+        ),
+        pytest.param(
+            'cdata-section-elements="p"', "<html><p>a&lt;b</p></html>", "<html><p>a&lt;b</p></html>", id="default-html"
+        ),
+        pytest.param(
+            'cdata-section-elements="p"',
+            "<HTML><p>a&lt;b</p></HTML>",
+            "<HTML><p>a&lt;b</p></HTML>",
+            id="default-html-upper",
+        ),
+        pytest.param(
+            'omit-xml-declaration="yes" cdata-section-elements="p"',
+            "<root><p>a&lt;b</p></root>",
+            "<root><p><![CDATA[a<b]]></p></root>",
+            id="default-xml",
+        ),
+        pytest.param(
+            'method="xml" omit-xml-declaration="yes" cdata-section-elements="o"',
+            "<o>a&lt;b</o>",
+            "<o><![CDATA[a<b]]></o>",
+            id="xml",
+        ),
+        pytest.param('method="text" cdata-section-elements="o"', "<o>a&lt;b</o>z", "a<bz", id="text"),
+        pytest.param(
+            f'method="html" cdata-section-elements="svg:text p" xmlns:svg="{_SVG_NS}"',
+            f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
+            "<p>x]]&gt;y</p><svg:text>x]]&gt;y</svg:text>",
+            id="html-section-end",
+        ),
+        pytest.param(
+            'method="xml" omit-xml-declaration="yes" cdata-section-elements="p"',
+            "<p>x]]&gt;y</p>",
+            "<p><![CDATA[x]]]]><![CDATA[>y]]></p>",
+            id="xml-section-end",
+        ),
+        pytest.param(
+            'method="html" cdata-section-elements="p"',
+            '<p><xsl:text disable-output-escaping="yes">&lt;b</xsl:text></p>',
+            "<p>&lt;b</p>",
+            id="html-disable-output-escaping",
+        ),
+        pytest.param(
+            'method="xml" omit-xml-declaration="yes" cdata-section-elements="p"',
+            '<p><xsl:text disable-output-escaping="yes">&lt;b</xsl:text></p>',
+            "<p><![CDATA[<b]]></p>",
+            id="xml-disable-output-escaping",
+        ),
+        pytest.param(
+            'method="html" cdata-section-elements="p"',
+            "<p>a<xsl:value-of select=\"'b'\"/>c</p>",
+            "<p>abc</p>",
+            id="html-adjacent-text",
+        ),
+    ],
+)
+def test_cdata_section_elements_per_output_method(output: str, body: str, expected: str) -> None:
+    # XSLT 1.0 section 16 gives cdata-section-elements to the xml method; html applies it to namespaced elements only
+    sheet = _sheet(f'<xsl:output {output}/><xsl:template match="/">{body}</xsl:template>', method="")
+    assert transform(sheet, parse_xml("<r/>")) == expected
+
+
 @pytest.mark.parametrize(
     ("declare", "body", "expected"),
     [

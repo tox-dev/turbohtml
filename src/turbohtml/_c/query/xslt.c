@@ -9331,13 +9331,34 @@ static int rule_order(const void *left_ptr, const void *right_ptr) {
 
 /* ---- output serialization ------------------------------------------------- */
 
+/* XSLT 1.0 section 16 describes cdata-section-elements for the xml method alone, and an attribute a method does not
+   describe is not applicable to it. Section 16.2 has the html method write an element in a namespace as the xml method
+   would, so only that element's text becomes CDATA there. */
+static int cdata_section_applies(engine *eng, const th_node *element) {
+    if (eng->output_method != OUT_HTML) {
+        return eng->output_method == OUT_XML;
+    }
+    if (element->ns != TH_NS_HTML || name_is_prefixed(element->text, element->text_len)) {
+        return 1;
+    }
+    /* the result tree's root is a fragment, so the walk always ends on a declaration or there */
+    for (const th_node *scope = element; scope->type == TH_NODE_ELEMENT; scope = scope->parent) {
+        const th_node_attr *decl = xmlns_decl(eng->out_tree, scope);
+        if (decl != NULL) {
+            return decl->value_len > 0;
+        }
+    }
+    return 0;
+}
+
 /* Retype direct text children of cdata-section-elements so the serializer wraps them in CDATA. */
 static void apply_cdata_sections(engine *eng, th_node *node) {
     for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
         if (child->type != TH_NODE_ELEMENT) {
             continue;
         }
-        if (name_in_token_list(eng->cdata_elements, eng->cdata_elements_len, child->text, child->text_len)) {
+        if (name_in_token_list(eng->cdata_elements, eng->cdata_elements_len, child->text, child->text_len) &&
+            cdata_section_applies(eng, child)) {
             for (th_node *text = child->first_child; text != NULL; text = text->next_sibling) {
                 if (text->type == TH_NODE_TEXT) {
                     text->type = TH_NODE_CDATA;
