@@ -3440,8 +3440,8 @@ static const th_node_attr UNBOUND_PREFIX = {0};
 /* Whether prefixed declaration attr of a copy's element binds what is already in scope at its parent: the declaration
    the walk carries for its prefix, or else the one in scope at the copy's parent. That one is looked up once per prefix
    and copy, and carried from then on, the atom added to outside for the walk to forget at its end. The memo keeps it at
-   the copy's parent only: the template nesting cap bounds the climb, while an answer at every node passed, for every
-   prefix a copy declares, would grow with the copy times its depth. */
+   the copy's parent and the ancestors a power of two above it: an answer at every node passed, for every prefix a copy
+   declares, would grow with the copy times its depth, which the template nesting cap bounds only at 400. */
 static int prefix_declaration_in_scope(engine *eng, const th_node_attr *attr, th_node *copy, uint32_t **outside,
                                        size_t *outside_count, size_t *outside_capacity) {
     xslt_declarations *decls = &eng->out_declarations;
@@ -5969,10 +5969,11 @@ static int declarations_reserve(xslt_declarations *decls, uint32_t atom) {
 
 /* Resolves the declaration of a prefix in scope at node once the climb has given up. The memo records the answer at
    every node the climb passes, so a climb stops at the first node already answered and each node of a tree is passed
-   once per prefix, however many names test it. Without along, it records the answer at node alone: a caller asking
-   for many prefixes no other question shares would otherwise keep an answer per prefix at every ancestor. indexed is
-   the output tree, whose elements can take any number of attributes, and NULL for the source and stylesheet (see
-   own_attr). */
+   once per prefix, however many names test it. Without along, it records the answer only at node and at the ancestors
+   a power of two above it, so a question keeps at most one answer per doubling of the depth, while one from a node
+   whose nearest asked ancestor is k levels up still stops within about 2k steps. A caller asking for many prefixes no
+   other question shares would otherwise keep an answer per prefix at every ancestor. indexed is the output tree, whose
+   elements can take any number of attributes, and NULL for the source and stylesheet (see own_attr). */
 static int declarations_lookup(xslt_declarations *decls, th_tree *indexed, th_node *node, uint32_t atom,
                                const th_node_attr **declared, int along) {
     if (declarations_reserve(decls, atom) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -6019,14 +6020,19 @@ static int declarations_lookup(xslt_declarations *decls, th_tree *indexed, th_no
             found == NULL ? (xslt_declared_at){NULL, 0} : (xslt_declared_at){stop, found - stop->attrs};
         value = (Py_ssize_t)memo->declared_count;
     }
-    for (th_node *walk = node; walk != stop && (along || walk == node); walk = walk->parent) {
+    size_t distance = 0;
+    for (th_node *walk = node; walk != stop; walk = walk->parent, distance++) {
+        if (!along && (distance & (distance - 1)) != 0) {
+            continue;
+        }
         if (th_node_map_insert(&memo->resolved, walk, value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             return -1;                                              /* GCOVR_EXCL_LINE */
         }
     }
-    if (cached == 0 && stop != NULL && (along || stop == node) &&
-        th_node_map_insert(&memo->resolved, stop, value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;                                              /* GCOVR_EXCL_LINE */
+    if (cached == 0 && stop != NULL && (along || (distance & (distance - 1)) == 0)) {
+        if (th_node_map_insert(&memo->resolved, stop, value) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                              /* GCOVR_EXCL_LINE */
+        }
     }
     *declared = found;
     return 0;
