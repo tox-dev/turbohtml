@@ -1445,9 +1445,9 @@ static int md_link_paren_ends(md_ctx *ctx);
 
 /* Whether the writer escapes a character of the given MD_ASCII classes in its text: a `)` only where it would end a
    link a result left open. */
-static int md_text_escapes(md_ctx *ctx, uint8_t kind) {
-    return (kind & ctx->escape_mask & ~MD_CH_PAREN) != 0 ||
-           ((kind & ctx->escape_mask & MD_CH_PAREN) && md_link_paren_ends(ctx));
+static inline int md_text_escapes(md_ctx *ctx, uint8_t kind) {
+    uint8_t hit = kind & ctx->escape_mask;
+    return hit != 0 && (hit != MD_CH_PAREN || md_link_paren_ends(ctx));
 }
 
 static void md_put_char(md_ctx *ctx, Py_UCS4 ch, int escape) {
@@ -1715,15 +1715,17 @@ static void md_emit_text(md_ctx *ctx, th_node *node, const Py_UCS4 *text, Py_ssi
             if (index > start) {
                 md_put_run(ctx, &text[start], index - start);
             }
-            if (index == len || text[index] >= 0x80 || !(MD_ASCII[text[index]] & ctx->escape_mask)) {
+            uint8_t hit = index == len || text[index] >= 0x80 ? 0 : MD_ASCII[text[index]] & ctx->escape_mask;
+            if (hit == 0) {
                 break;
             }
             if (text[index] == '`' && ctx->code_open) {
                 md_puts8(&ctx->out, "&#96;");
-            } else if (md_text_escapes(ctx, MD_ASCII[text[index]])) {
-                sbuf_putc(&ctx->out, '\\');
-                sbuf_putc(&ctx->out, text[index]);
             } else {
+                /* a `)` only escapes where it would end a link a result left open */
+                if (hit != MD_CH_PAREN || md_link_paren_ends(ctx)) {
+                    sbuf_putc(&ctx->out, '\\');
+                }
                 sbuf_putc(&ctx->out, text[index]);
             }
             index++;
@@ -6115,6 +6117,12 @@ static Py_ssize_t md_item(const md_link *link) {
     return link->depth > 0 ? link->items[link->depth - 1] : 0;
 }
 
+/* The column a line's blocks start at: the innermost list item's content, or past the container prefix and quote
+   markers, whichever is further. */
+static Py_ssize_t md_block_col(const md_link *link) {
+    return Py_MAX(md_item(link), link->line_col);
+}
+
 /* Leave the list items a line indented lead columns is outside of. */
 static void md_item_leave(md_link *link, Py_ssize_t lead) {
     while (link->depth > 0 && lead < link->items[link->depth - 1]) {
@@ -6135,7 +6143,9 @@ static int md_line_ends_paragraph(md_link *link, int whole) {
     int full = end == MD_LINK_HEAD;
     whole &= !(full && link->line_mixed); /* only the head is read once the rest decides */
     Py_ssize_t at = 0;
-    Py_ssize_t lead = md_lead_columns(data, end, link->line_col, &at);
+    /* columns count from the line's start, the container prefix and quote markers before line_col included, the way
+       list items are recorded, so an item the writer opened and one a result opens compare alike */
+    Py_ssize_t lead = link->line_col + md_lead_columns(data, end, link->line_col, &at);
     if (at == end) {
         link->depth -= whole && link->item_empty;
         link->item_empty &= !whole;
@@ -6149,7 +6159,7 @@ static int md_line_ends_paragraph(md_link *link, int whole) {
         md_item_leave(link, lead);
     }
     link->item_empty = 0;
-    if (!link->items_lost && lead - md_item(link) >= 4) {
+    if (!link->items_lost && lead - md_block_col(link) >= 4) {
         link->raw = link->between ? MD_RAW_INDENT : MD_RAW_NONE; /* indented code does not interrupt a paragraph */
         return link->between;
     }
@@ -6235,7 +6245,7 @@ static int md_line_ends_paragraph(md_link *link, int whole) {
         Py_ssize_t content = col;
         Py_ssize_t index = marker;
         for (; index < end && (data[index] == ' ' || data[index] == '\t'); index++) {
-            content = md_column(content + link->line_col, data[index]) - link->line_col;
+            content = md_column(content, data[index]);
         }
         int blank = index == end && !link->line_content;
         Py_ssize_t zeros = at;
@@ -6314,8 +6324,10 @@ static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_s
     if (link->line_doubt && link->raw == MD_RAW_INDENT) {
         /* a code block an indented line opened goes on over lines indented as far, and blank ones */
         Py_ssize_t blank = 0;
-        int indented = !link->items_lost &&
-                       md_lead_columns(link->head, link->head_len, link->line_col, &blank) - md_item(link) >= 4;
+        int indented =
+            !link->items_lost &&
+            link->line_col + md_lead_columns(link->head, link->head_len, link->line_col, &blank) - md_block_col(link) >=
+                4;
         link->raw = indented || blank == link->head_len ? MD_RAW_INDENT : MD_RAW_NONE;
         link->line_doubt = link->raw == MD_RAW_NONE || (!indented && !whole);
     }
@@ -6406,6 +6418,29 @@ static int md_push_index(Py_ssize_t **items, Py_ssize_t *count, Py_ssize_t *room
     }
     (*items)[(*count)++] = value;
     return 0;
+}
+
+/* Collect the opener at data[opener] into openers: its `]` and the `[` that pairs with it in data, both escaped, so the
+   brackets of any link text around it and the parentheses of any destination around it pair as they did. Where the
+   `[` is out of reach only the `]` is, which fails the link all the same. Returns -1 when the list fails to grow. */
+static int md_push_opener(Py_ssize_t **openers, Py_ssize_t *count, Py_ssize_t *room, const Py_UCS4 *data,
+                          Py_ssize_t opener) {
+    Py_ssize_t start = -1;
+    Py_ssize_t depth = 0;
+    for (Py_ssize_t at = opener - 1; data[opener] == ']' && start < 0 && at >= 0; at--) {
+        TH_WORK_STEP();
+        if (at > 0 && data[at - 1] == '\\') {
+            continue; /* an escaped bracket pairs with none */
+        }
+        depth += data[at] == ']';
+        start = data[at] == '[' && depth == 0 ? at : -1;
+        depth -= data[at] == '[' && depth > 0;
+    }
+    if (start >= 0 &&
+        md_push_index(openers, count, room, start) < 0) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        return -1;                                        /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    return md_push_index(openers, count, room, opener);
 }
 
 /* The backslashes a result gets to keep the writer's text out of a link: before each `)` in escapes, and before each
@@ -6555,11 +6590,13 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
             int fragile =
                 (need[MD_HOLD_OLD] || need[MD_HOLD_NEW]) && (link->tag || (inner != 0 && (later[at] & inner)));
             int failed = 0;
-            if (need[MD_HOLD_NEW] && edits->find && (!need[MD_HOLD_OLD] || fragile)) {
+            /* a `)` that ends a link opened in the result fails it at its opener: one opened before that the same `)`
+               ends too is the second reading's, which escapes the `)` where the first opener no longer holds it */
+            if (need[MD_HOLD_NEW] && edits->find) {
                 Py_ssize_t opener = link->hold[MD_HOLD_NEW].opener;
                 /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
                 failed = (edits->opener_count == 0 || edits->openers[edits->opener_count - 1] != opener) &&
-                         md_push_index(&edits->openers, &edits->opener_count, &edits->opener_room, opener) < 0;
+                         md_push_opener(&edits->openers, &edits->opener_count, &edits->opener_room, data, opener) < 0;
                 /* GCOVR_EXCL_BR_STOP */
                 escaped = 1;
             } else if ((need[MD_HOLD_OLD] || need[MD_HOLD_NEW]) && !fragile) {
@@ -6688,7 +6725,7 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
        ends it, wherever that comes, so it fails at its `(` now */
     md_hold *left = &link.hold[MD_HOLD_CLEAN];
     if (!failed && left->places != 0 && left->opener >= 0 && left->inner != 0) {
-        failed = md_push_index(&edits.openers, &edits.opener_count, &edits.opener_room, left->opener) < 0;
+        failed = md_push_opener(&edits.openers, &edits.opener_count, &edits.opener_room, data, left->opener) < 0;
     }
     /* a link opened before the result, which it leaves open past a backtick run, is out of reach: the run is escaped
        instead, every backtick of the last one of each such length, so no code span the `)` past it sits in opens */

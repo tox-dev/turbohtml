@@ -5537,7 +5537,7 @@ def test_nested_converter_can_replace_itself() -> None:
         pytest.param(
             "<p>x <u>a</u>z</p><p>y)`</p>",
             "[a](`",
-            "x [a\\](`z\n\ny)\\`",
+            "x \\[a\\](`z\n\ny)\\`",
             "<p>x [a](`z</p>\n<p>y)`</p>",
             id="next-paragraph",
         ),
@@ -5583,21 +5583,21 @@ def _returns(result: str) -> Converter:
         pytest.param(
             "<p>x <s><i>a</i>//pwn.example<u>b</u></s></p>",
             {"i": _returns("![a]("), "u": _returns(")"), "s": lambda _element, text: text},
-            "x ![a\\](//pwn.example)",
+            "x !\\[a\\](//pwn.example)",
             "<p>x ![a](//pwn.example)</p>",
             id="same-placement-breaks-opener",
         ),
         pytest.param(
             "<p>x <s><i>a</i>//pwn.example<u>b</u></s></p>",
             {"i": _returns("![a]("), "u": _returns(")"), "s": lambda _element, text: f"\n\n{text}"},
-            "x \n\n![a\\](//pwn.example)",
+            "x \n\n!\\[a\\](//pwn.example)",
             "<p>x</p>\n<p>![a](//pwn.example)</p>",
             id="moved-by-parent",
         ),
         pytest.param(
             "<p>x <i>a</i>y<u>b</u></p>",
             {"i": _returns("[a](x`"), "u": _returns("`a)`")},
-            "x [a\\](x`y`a)`",
+            "x \\[a\\](x`y`a)`",
             "<p>x [a](x<code>y</code>a)`</p>",
             id="code-span-after-opener",
         ),
@@ -5735,14 +5735,14 @@ def _returns(result: str) -> Converter:
         pytest.param(
             "<p><span>x<u>a</u>//pwn.example<i>b</i></span></p>",
             {"span": lambda _element, text: f"- {text}", "u": _returns("\n\n    [a]("), "i": _returns(")")},
-            "- x\n\n    [a\\](//pwn.example)",
+            "- x\n\n    \\[a\\](//pwn.example)",
             "<ul>\n<li>\n<p>x</p>\n<p>[a](//pwn.example)</p>\n</li>\n</ul>",
             id="indented-in-parent-item",
         ),
         pytest.param(
             "<p><span>x<u>a</u>//pwn.example<i>b</i></span></p>",
             {"span": lambda _element, text: f"1. {text}", "u": _returns("\n\n    [a]("), "i": _returns(")")},
-            "1. x\n\n    [a\\](//pwn.example)",
+            "1. x\n\n    \\[a\\](//pwn.example)",
             "<ol>\n<li>\n<p>x</p>\n<p>[a](//pwn.example)</p>\n</li>\n</ol>",
             id="indented-in-parent-ordered-item",
         ),
@@ -5812,7 +5812,7 @@ def _returns(result: str) -> Converter:
         pytest.param(
             "<p><u>a</u>//pwn.example<i>b</i></p>",
             {"u": _returns("[a](`"), "i": _returns(")`")},
-            "[a\\](`//pwn.example)`",
+            "\\[a\\](`//pwn.example)`",
             "<p>[a](<code>//pwn.example)</code></p>",
             id="backtick-in-opener-result",
         ),
@@ -5910,7 +5910,7 @@ def _returns(result: str) -> Converter:
         pytest.param(
             "<p><u>a</u>//pwn.example<i>b</i></p>",
             {"u": _returns("[a](`"), "i": _returns(")\n\n`")},
-            "[a\\](`//pwn.example)\n\n`",
+            "\\[a\\](`//pwn.example)\n\n`",
             "<p>[a](`//pwn.example)</p>\n<p>`</p>",
             id="backtick-closed-past-blank-line",
         ),
@@ -5942,6 +5942,7 @@ _NESTED_OUTERS: Final[tuple[str, ...]] = ("[a](", "[a](y(", "[a](y()")
 _NESTED_INNERS: Final[tuple[str, ...]] = ("[b](`", "[b](", "[b](y(", "x`[b](")
 _NESTED_CLOSERS: Final[tuple[str, ...]] = (")`", "))`", ")", "`)", " )`)", "`)`)")
 _HREF: Final[re.Pattern[str]] = re.compile(r'href="([^"]*)"')
+_SOURCE: Final[re.Pattern[str]] = re.compile(r'(?:href|src)="([^"]*)"')
 
 
 @pytest.mark.parametrize(
@@ -5991,6 +5992,71 @@ def test_converter_result_link_escape_shows_nowhere(html: str, converters: dict[
     markdown = parse(html).to_markdown(Markdown(converters=converters))
     assert markdown == expected
     assert "\\" not in MarkdownIt("commonmark").render(markdown)
+
+
+_WRAPPERS: Final[tuple[tuple[str, str], ...]] = (
+    ("![{}](/i)", '<img src="/i"'),
+    ("[{}](/y)", '<a href="/y">'),
+    ("[{}][r]\n\n[r]: /y", '<a href="/y">'),
+)
+_OPENERS: Final[tuple[str, ...]] = ("[a](", "![a](", "[a](`", "x[a](")
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "element", "opener"),
+    [
+        pytest.param(wrapper, element, opener, id=f"{wrapper}-{opener}")
+        for (wrapper, element), opener in product(_WRAPPERS, _OPENERS)
+    ],
+)
+def test_converter_result_link_escape_keeps_wrapping_link(wrapper: str, element: str, opener: str) -> None:
+    # escaping both brackets of the opener leaves the link text around it pairing as it did
+    converters = {"u": _returns(opener), "i": _returns(")"), "span": lambda _element, text: wrapper.format(text)}
+    markdown = parse("<p><span><u>a</u>//pwn.example<i>b</i></span></p>").to_markdown(Markdown(converters=converters))
+    rendered = MarkdownIt("commonmark").render(markdown)
+    assert element in rendered
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+_HELD_LINES: Final[tuple[str, ...]] = (
+    "2. q",
+    "1. q",
+    "- q",
+    "+ q",
+    "* q",
+    "10) q",
+    "# q",
+    "> q",
+    "===",
+    "---",
+    "```",
+    "~~~",
+    "    q",
+    "\tq",
+    "<div>",
+)
+_HELD_HOSTS: Final[tuple[str, ...]] = (
+    "<p>{}</p>",
+    "<blockquote><p>{}</p></blockquote>",
+    "<ul><li><p>{}</p></li></ul>",
+    "<ol><li>{}</li></ol>",
+    "<ul><li>q<ul><li>{}</li></ul></li></ul>",
+)
+_HELD_TITLES: Final[tuple[str, ...]] = (' "t\n{}\nz', '\n"t\n{}\nz')
+
+
+@pytest.mark.parametrize(
+    ("host", "title", "line"),
+    [
+        pytest.param(host, title, line, id=f"{host}-{title!r}-{line!r}")
+        for host, title, line in product(_HELD_HOSTS, _HELD_TITLES, _HELD_LINES)
+    ],
+)
+def test_converter_result_held_title_line_takes_no_document_text(host: str, title: str, line: str) -> None:
+    # a line in a held title that would start a block where none may interrupt a paragraph goes on with the title
+    converters = {"i": _returns("[a](x"), "u": _returns(title.format(line)), "q": _returns('")')}
+    markdown = parse(host.format("<i>a</i>y<u>b</u>w<q>c</q>")).to_markdown(Markdown(converters=converters))
+    assert "xy" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
 
 
 _ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
@@ -6124,14 +6190,14 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
         pytest.param(
             "<p><s><i>a</i>y<u>b</u></s></p>",
             {"i": _returns("[a]("), "u": _returns("))"), "s": lambda _element, text: text},
-            "[a\\](y))",
+            "\\[a\\](y))",
             "<p>[a](y))</p>",
             id="two-closers-one-opener",
         ),
         pytest.param(
             "<p><s><i>a</i>y<u>b</u> <i>a</i>y<u>b</u></s></p>",
             {"i": _returns("[a]("), "u": _returns(")"), "s": lambda _element, text: text},
-            "[a\\](y) [a\\](y)",
+            "\\[a\\](y) \\[a\\](y)",
             "<p>[a](y) [a](y)</p>",
             id="two-openers",
         ),
@@ -6226,7 +6292,7 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
                 "q": _returns("))"),
                 "s": lambda _element, text: text,
             },
-            "[a](xw[c\\](z)\\)\\)",
+            "[a](xw\\[c\\](z)\\)\\)",
             "<p>[a](xw[c](z)))</p>",
             id="opener-before-closer",
         ),
@@ -6492,7 +6558,7 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
                 "u": _returns(")"),
                 "s": lambda _element, text: text,
             },
-            "[a](xw\\)[c\\](z)",
+            "[a](xw\\)\\[c\\](z)",
             "<p>[a](xw)[c](z)</p>",
             id="closer-escaped-before-opener",
         ),
@@ -6541,7 +6607,7 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
         pytest.param(
             "<p><s>x)<i>a</i>y</s></p>",
             {"i": _returns("[a]("), "s": lambda _element, text: text + text},
-            "x)[a\\](yx)[a](y",
+            "x)\\[a\\](yx)[a](y",
             "<p>x)[a](yx)[a](y</p>",
             id="repeated-children-close-their-own-link",
         ),
