@@ -3019,12 +3019,9 @@ static int source_namespaced(engine *eng, const th_node *node) {
     return namespaced;
 }
 
-/* Whether source element `node` is in no namespace: unprefixed, and neither it nor an ancestor declares a non-empty
-   default namespace. A source with no namespace declarations needs no walk. Returns -1 when the memo cannot grow. */
-static int source_in_no_namespace(engine *eng, const th_node *node) {
-    if (name_is_prefixed(node->text, node->text_len)) {
-        return 0;
-    }
+/* Whether source element `node` has no default namespace node: neither it nor an ancestor declares a non-empty default
+   namespace. A source with no namespace declarations needs no walk. Returns -1 when the memo cannot grow. */
+static int source_default_unbound(engine *eng, const th_node *node) {
     if (!number_has_namespaces(eng)) {
         return 1;
     }
@@ -3373,18 +3370,30 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     Py_ssize_t name_len = prefix_len == 0 ? 5 : prefix_len + 6;
     (void)snprintf(name, name_size, "xmlns:%.*s", (int)prefix_len, prefix);
     Py_ssize_t declared_len;
+    int used = uses_prefix(eng, out_parent, prefix, prefix_len, wide, wide_len);
+    /* an xmlns="" on an element with a prefixed name places nothing and is no namespace node (XPath 1.0 5.4): it
+       only keeps an inherited default off, so before any child relies on it a copied default namespace node replaces
+       it */
+    if (!used && prefix_len == 0 && out_parent->first_child == NULL &&
+        attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL && declared_len == 0) {
+        (void)th_node_attr_del(eng->out_tree, out_parent, name, name_len);
+        output_ns_cache_invalidate(eng, out_parent, name, name_len);
+        eng->default_bound = 1;
+    }
     /* asked at the parent, since out_parent declaring the prefix is the case above: an answer kept for out_parent
        itself would go stale once it declares one, the cache dropping answers only below a node with children */
-    int rc = uses_prefix(eng, out_parent, prefix, prefix_len, wide, wide_len) ||
-                     attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL
-                 ? 1
-                 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
+    int declared = used || attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL;
+    int rc = declared ? 1 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
     if (rc == 0) {
         rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
         output_ns_cache_invalidate(eng, out_parent, name, name_len);
         /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its children
            may no longer find its source parent's namespace nodes in scope */
         eng->out_src = NULL;
+        /* out_parent is the element whose content is being instantiated, so the children that follow inherit it */
+        if (prefix_len == 0) {
+            eng->default_bound = 1;
+        }
     }
     PyMem_Free(wide);
     PyMem_Free(name);
@@ -3524,13 +3533,14 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
             return -1;
         }
     }
+    /* a prefixed copy too: its namespace nodes are its source's, and the default the output parent binds is not one */
     if (eng->default_bound && item.node->type == TH_NODE_ELEMENT && xmlns_decl(eng->out_tree, copy) == NULL) {
-        int no_namespace = source_in_no_namespace(eng, item.node);
-        if (no_namespace < 0) {                /* GCOVR_EXCL_BR_LINE: alloc */
+        int unbound = source_default_unbound(eng, item.node);
+        if (unbound < 0) {                     /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
-        if (no_namespace && undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                          /* GCOVR_EXCL_LINE */
+        if (unbound && undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                     /* GCOVR_EXCL_LINE */
         }
     }
     /* after the copy's own undeclaration, which the declarations below it are weighed against */
@@ -3564,8 +3574,7 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
                 if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
                 }
-                if (eng->default_bound && child->type == TH_NODE_ELEMENT &&
-                    !name_is_prefixed(child->text, child->text_len) && xmlns_decl(eng->out_tree, copy) == NULL) {
+                if (eng->default_bound && child->type == TH_NODE_ELEMENT && xmlns_decl(eng->out_tree, copy) == NULL) {
                     if (undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                         return -1;                          /* GCOVR_EXCL_LINE */
                     }
@@ -4560,7 +4569,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
             if (th_tree_is_xml(eng->src_tree) && !name_is_prefixed(node->text, node->text_len)) {
                 element->ns = (enum th_ns)(namespaced - 1);
             }
-        } else if (!name_is_prefixed(node->text, node->text_len)) {
+        } else {
             if (bound && undeclare_default(eng, element) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 return -1;                                      /* GCOVR_EXCL_LINE */
             }
