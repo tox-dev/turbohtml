@@ -5698,22 +5698,24 @@ static PyObject *policy_str(PyObject *value, const char *field, const char *what
     return exact;
 }
 
-/* A mapping's items() as a list of (key, value) pairs. A Mapping's items() is user code, and a pair the walk indexes
-   must hold exactly two entries. PyMapping_Items hands back a list items() returned as is, which the mapping may keep
-   and edit while a later value is read, so that list is copied. */
+/* A mapping's items() as a new list of (key, value) pairs. A Mapping's items() is user code, and a pair the walk
+   indexes must hold exactly two entries. The pairs are read one by one into a list of the walk's own: PyMapping_Items
+   hands back a list items() returned as is, which the mapping may keep and edit while a later value is read, and
+   preallocates for whatever length any other result reports, so a claim of sys.maxsize raised MemoryError. */
 static PyObject *policy_items(PyObject *mapping, const char *field, const char *what) {
-    PyObject *items = PyMapping_Items(mapping);
+    PyObject *items;
+    if (PyDict_CheckExact(mapping)) {
+        items = PyDict_Items(mapping);
+    } else {
+        PyObject *listed = PyObject_CallMethod(mapping, "items", NULL);
+        items = listed == NULL ? NULL : th_list_of(listed);
+        Py_XDECREF(listed);
+    }
     if (items == NULL) {
         if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
             PyErr_Format(PyExc_TypeError, "Policy.%s %s a mapping, got %.100s", field, what, Py_TYPE(mapping)->tp_name);
         }
         return NULL;
-    }
-    if (!PyDict_CheckExact(mapping)) {
-        Py_SETREF(items, PyList_GetSlice(items, 0, PyList_GET_SIZE(items)));
-        if (items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return NULL;     /* GCOVR_EXCL_LINE */
-        }
     }
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(items); index++) {
         PyObject *pair = PyList_GET_ITEM(items, index);
@@ -5765,7 +5767,7 @@ static PyObject *policy_link_rel(PyObject *tokens) {
                      Py_TYPE(tokens)->tp_name);
         return NULL;
     }
-    PyObject *sorted_tokens = PySequence_List(tokens);
+    PyObject *sorted_tokens = th_list_of(tokens);
     if (sorted_tokens == NULL || PyList_Sort(sorted_tokens) < 0) {
         Py_XDECREF(sorted_tokens);
         return NULL;
@@ -5899,7 +5901,7 @@ static PyObject *policy_patterns_leaf(PyObject *value, module_state *state) {
     if (policy_collection(value, "allowed_styles", "pattern lists") < 0) {
         return NULL;
     }
-    PyObject *listed = PySequence_Tuple(value);
+    PyObject *listed = th_tuple_of(value);
     if (listed == NULL) {
         return NULL;
     }
