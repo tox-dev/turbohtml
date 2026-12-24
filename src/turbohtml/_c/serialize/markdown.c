@@ -28,6 +28,14 @@
 #include <limits.h>
 #include <string.h>
 
+#if defined(_MSC_VER)
+#define TH_FORCEINLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define TH_FORCEINLINE inline __attribute__((always_inline))
+#else
+#define TH_FORCEINLINE inline
+#endif
+
 /* Whether an element's own Markdown markup is dropped under the strip/convert
    filter, leaving its children to render transparently in the surrounding flow.
    A strip set names the tags to drop; a convert set names the only tags to keep,
@@ -4533,7 +4541,7 @@ static int md_container_marker(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t en
    container markers it writes there. A result that neither holds a line ending nor starts the line (starts) puts its
    backtick into whatever info string the line has, which ends that line's being an opener.
    Inlined into md_leave_converter, its one caller, which outgrew the compiler's own limit for it. */
-static Py_ALWAYS_INLINE int md_fence_tail(const Py_UCS4 *data, Py_ssize_t len, int starts) {
+static TH_FORCEINLINE int md_fence_tail(const Py_UCS4 *data, Py_ssize_t len, int starts) {
     Py_ssize_t at = len;
     while (at > 0 && data[at - 1] != '\n') {
         TH_WORK_STEP();
