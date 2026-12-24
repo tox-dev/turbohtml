@@ -6441,16 +6441,21 @@ static int md_tail_ends(const Py_UCS4 *tail, const char *key) {
 
 /* Read the line at data[at] into link's line up to its newline or len, and settle what the line does once that is
    known: one that opens a block ends the paragraph and every link open in it, and one in a code block or HTML block
-   may end that block. */
-static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len) {
+   may end that block. A newline in a table cell ends no line; outside one, the caller starts the next line there.
+   Returns 1 when the line is a paragraph's that is no block start outside a cell, whose end the caller finds, and
+   whose reading up to there it charges, leaving the line open until then. */
+static int md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, int in_cell) {
     if (!link->line_doubt && link->raw == MD_RAW_NONE) {
-        /* a paragraph's line that is no block start: nothing in it counts before its end */
+        /* nothing in a paragraph's line that is no block start counts before its end */
+        if (!in_cell) {
+            return 1;
+        }
         while (at < len && data[at] != '\n') {
             TH_WORK_STEP();
             at++;
         }
         link->line_open = at == len;
-        return;
+        return 0;
     }
     for (; at < len && data[at] != '\n'; at++) {
         TH_WORK_STEP();
@@ -6515,7 +6520,7 @@ static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_s
     link->line_doubt &= !whole && !decided && (link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT);
     link->line_open = !whole;
     if (!whole || link->raw == MD_RAW_NONE || link->raw == MD_RAW_INDENT) {
-        return;
+        return 0;
     }
     if (link->raw == MD_RAW_FENCE) {
         link->raw = link->line_closer >= MD_CLOSER_RUN && link->line_closer != MD_CLOSER_NOT &&
@@ -6531,6 +6536,7 @@ static void md_link_line(md_link *link, const Py_UCS4 *data, Py_ssize_t at, Py_s
     } else {
         link->raw = link->line_ends >> link->html & 1 ? MD_RAW_NONE : MD_RAW_HTML;
     }
+    return 0;
 }
 
 /* Start a line in link at data[at], past prefix: the container prefix the writer puts at the head of its lines, and
@@ -6675,9 +6681,9 @@ static uint32_t *md_later_runs(const Py_UCS4 *data, Py_ssize_t len) {
 static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, const sbuf *prefix, int in_cell,
                         const md_origin *marks, Py_ssize_t mark_count, Py_ssize_t own, md_link_edits *edits) {
     uint32_t *later = NULL; /* md_later_runs, read once a link that a code span may void meets a `)` */
-    if (link->line_open) {
-        md_link_line(link, data, 0, len);
-    }
+    /* md_link_line left the line the text starts on to this reading, which charges it once its end is found; every
+       line after a newline starts in doubt, which md_link_line reads */
+    int settled = link->line_open && md_link_line(link, data, 0, len, in_cell);
     /* the openers in the text read before are out of reach */
     md_hold_merge(&link->hold[MD_HOLD_OLD], &link->hold[MD_HOLD_NEW]);
     link->hold[MD_HOLD_CLEAN].opener = -1;
@@ -6833,6 +6839,10 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
         }
         link->previous = escaped ? 0 : ch;
         if (ch == '\n' && !in_cell) {
+            if (settled) {
+                TH_WORK_STEPS_ADD(at);
+                settled = 0;
+            }
             int single = link->line_single;
             if (single) {
                 md_link_drop(link);
@@ -6846,9 +6856,12 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
             }
             link->quotes = single ? link->line_quotes : link->quotes;
             link->between |= single; /* past a heading's line, or in a new block quote, no paragraph is open */
-            md_link_line(link, data, start, len);
+            md_link_line(link, data, start, len, in_cell);
             at = start - 1; /* the prefix and quote markers are no text of the link's */
         }
+    }
+    if (settled) {
+        TH_WORK_STEPS_ADD(len);
     }
     PyMem_Free(later);
     return 0;
