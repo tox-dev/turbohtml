@@ -2761,8 +2761,9 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
             PyErr_SetString(PyExc_TypeError, "microdata JSON fields must be strings");
             goto fail;
         }
-        /* str's own split, not the type's: a subclass override could return a non-list */
-        PyObject *split = PyUnicode_Split(kind, NULL, -1);
+        /* str's own split, not the type's: a subclass override could return a non-list, and PyPy's PyUnicode_Split
+           calls the override */
+        PyObject *split = PyObject_CallMethod((PyObject *)&PyUnicode_Type, "split", "O", kind);
         if (split == NULL) { /* GCOVR_EXCL_BR_LINE: str.split cannot fail here */
             goto fail;       /* GCOVR_EXCL_LINE */
         }
