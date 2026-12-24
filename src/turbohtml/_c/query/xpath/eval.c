@@ -1041,17 +1041,26 @@ static int ns_scope_push(struct xp_ns_index *index, ns_pair entry) {
     return 0;
 }
 
+static void charge_namespace_climb(size_t eighths);
+
+/* A declaration the climb of ns_scope reads, which looks up and binds its prefix: 2 to 3 ns, two eighths. */
+#define XP_DECLARATION_EIGHTHS 2
+
 /* The climb of ns_scope: every ancestor of a slot checked this epoch was checked too, so each one's declarations are
-   current. */
+   current. It costs the evaluation the nodes it climbs and the declarations it reads, which grow with depth, not with
+   the namespace nodes the scope gives. */
 static int ns_scope_climb(struct xp_ns_index *index, struct th_node *element) {
     uint32_t xml_atom = th_attr_lookup(index->tree, "xmlns:xml", 9);
+    size_t eighths = 0;
     for (struct th_node *node = element; node != NULL; node = node->parent) {
         TH_WORK_STEP();
+        eighths += XP_NODE_EIGHTHS;
         if (node->type != TH_NODE_ELEMENT) {
             continue;
         }
         const ns_slot *slot = &index->slots[node->seq];
         for (const ns_pair *decl = &index->pairs[slot->attrs + slot->attr_count]; decl->local != NS_UNSET; decl++) {
+            eighths += XP_DECLARATION_EIGHTHS;
             if (ns_latest(index, decl->local) != NS_UNSET) {
                 continue;
             }
@@ -1066,6 +1075,7 @@ static int ns_scope_climb(struct xp_ns_index *index, struct th_node *element) {
             }
         }
     }
+    charge_namespace_climb(eighths);
     return 0;
 }
 
@@ -1305,13 +1315,26 @@ static int apply_descendant_step(xp_nodeset *out, struct th_node *root, const xn
     return 0;
 }
 
+/* A namespace node a namespace step examines: reading its prefix, testing it and appending it took 18 to 30 ns, two
+   operations. */
+#define XP_NAMESPACE_EIGHTHS 16
+
+/* The namespace nodes one step's node-set may hold: 64 MiB, the allowance of the evaluation's kept values. Every
+   element has a namespace node per prefix in scope, so a document declaring a few thousand prefixes on its root gives a
+   step over its elements a node-set of elements times prefixes, which no other axis reaches: 150 million items and 2 GB
+   from 217 KB of input. */
+#define XP_NAMESPACE_HELD_ITEMS (((size_t)64 * 1024 * 1024) / sizeof(xp_item))
+
 /* The namespace nodes of element (xp_namespace_count) the node test passes: a name test passes the one whose prefix it
-   names, compared as UTF-8. */
-static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, struct th_tree *tree, struct th_node *element,
-                                            const xn *step) {
+   names, compared as UTF-8. -1 with MemoryError or ValueError set, -3 past the operation limit. */
+static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, xp_ctx *context, struct th_node *element, const xn *step) {
+    struct th_tree *tree = context->tree;
     Py_ssize_t count = xp_namespace_count(tree, element);
     if (count < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;   /* GCOVR_EXCL_LINE */
+    }
+    if (xp_charge_weighted(context, (size_t)count, XP_NAMESPACE_EIGHTHS) < 0) {
+        return -3;
     }
     char *wanted = NULL;
     Py_ssize_t wanted_len = 0;
@@ -1332,6 +1355,11 @@ static TH_NOINLINE int apply_namespace_step(xp_nodeset *out, struct th_tree *tre
                                  &uri_len);
         if (wanted != NULL && (prefix_len != wanted_len || memcmp(prefix, wanted, (size_t)prefix_len) != 0)) {
             continue;
+        }
+        if ((size_t)out->len >= XP_NAMESPACE_HELD_ITEMS) {
+            PyMem_Free(wanted);
+            PyErr_SetString(PyExc_ValueError, "XPath evaluation exceeds the namespace node memory limit");
+            return -1;
         }
         if (ns_append(out, element, xp_namespace_attr(ordinal)) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             PyMem_Free(wanted);                                        /* GCOVR_EXCL_LINE */
@@ -1468,7 +1496,7 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
         if (ctx->type != TH_NODE_ELEMENT || (step->test != NT_STAR && step->test != NT_NODE && step->test != NT_NAME)) {
             return 0;
         }
-        return apply_namespace_step(out, context->tree, ctx, step);
+        return apply_namespace_step(out, context, ctx, step);
     default: { /* AX_PRECEDING_SIBLING */
         Py_ssize_t from = out->len;
         for (struct th_node *node = ctx->prev_sibling; node != NULL; node = node->prev_sibling) {
@@ -3362,6 +3390,14 @@ int xp_charge_built(xp_ctx *ctx, Py_ssize_t chars) {
    budget of walks uncounted. */
 static void charge_order(size_t eighths) {
     charge_scope(string_scope, eighths);
+}
+
+/* The climb of ns_scope, which item_string and the name functions reach as well as the namespace axis. Outside an
+   evaluation, as when a result is marshaled, nothing is charged. */
+static void charge_namespace_climb(size_t eighths) {
+    if (string_scope != NULL) {
+        charge_scope(string_scope, eighths);
+    }
 }
 
 /* Keep the text of a string-value built the second time, unless the evaluation went stale or has no room for it. */
@@ -5908,8 +5944,8 @@ static int eval_path_step_inner(const xp_program *prog, const xn *step, const st
             stepped = item.attr == -1 ? apply_step(following, item.node, step->axis, step, match, ctx)
                                       : apply_owned_step(following, item, step, match);
         }
-        if (stepped < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;     /* GCOVR_EXCL_LINE */
+        if (stepped < 0) { /* a namespace step past its limits, or allocation failure */
+            return stepped;
         }
 #ifdef XP_OPERATION_LIMIT
         size_t tests = following->tested - tested;
