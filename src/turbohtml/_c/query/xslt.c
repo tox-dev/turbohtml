@@ -1211,6 +1211,9 @@ typedef struct engine {
     size_t out_bindings_len;
     th_node_map out_bindings_seen; /* large result element to the attributes recorded from it, plus one */
     th_node_map instructions;      /* stylesheet element to its enum xsl_instr, plus one, set once at compile time */
+    /* Stylesheet elements with xml:space="preserve" in scope, and the text nodes in them that are kept even when
+       whitespace-only (section 3.4), set once at compile time. */
+    th_node_map preserving;
     const th_node_attr **defaults;
     int precedence; /* import precedence being assigned as declarations are walked */
 
@@ -8333,7 +8336,9 @@ static int instantiate_non_element(engine *eng, th_node *node, th_node *out_pare
         if (text == NULL && text_len != 0) {   /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
-        return ucs4_blank(text, text_len) ? 0 : emit_literal_text(eng, out_parent, node);
+        return ucs4_blank(text, text_len) && th_node_map_find(&eng->preserving, node) == 0
+                   ? 0
+                   : emit_literal_text(eng, out_parent, node);
     }
     if (node->type == TH_NODE_CDATA) {
         /* A CDATA section in the stylesheet is significant character data (never stripped as
@@ -9473,6 +9478,7 @@ static void engine_clear(engine *eng) {
         }
         PyMem_Free(eng->modes);
         PyMem_Free(eng->instructions.entries);
+        PyMem_Free(eng->preserving.entries);
         PyMem_Free(eng->defaults);
         PyMem_Free(eng->attrset_index.entries);
         PyMem_Free(eng->attrset_previous);
@@ -9874,6 +9880,20 @@ static int element_strips_space(const engine *eng, const th_node *element) {
     return best_strip;
 }
 
+/* Whether whitespace-only text in element is preserved: xml:space="preserve" turns it on and xml:space="default" off,
+   while no xml:space or any other value inherits the state of the parent (section 3.4). */
+static int space_preserved(th_tree *tree, const th_node *element, int inherited) {
+    Py_ssize_t value_len = 0;
+    const Py_UCS4 *value = attr_lookup(tree, element, "xml:space", 9, &value_len);
+    if (value == NULL) {
+        return inherited;
+    }
+    if (ucs4_ascii_eq(value, value_len, "preserve")) {
+        return 1;
+    }
+    return ucs4_ascii_eq(value, value_len, "default") ? 0 : inherited;
+}
+
 static int strip_record(engine *eng, th_node *node, th_node *parent, th_node *next) {
     if (eng->nstripped == eng->stripped_cap) {
         Py_ssize_t cap = eng->stripped_cap == 0 ? TH_INITIAL_CAPACITY(16) : eng->stripped_cap * 2;
@@ -9916,12 +9936,7 @@ static int strip_push(engine *eng, strip_frame **frames, size_t *length, size_t 
         *frames = grown;
         *capacity = grown_capacity;
     }
-    int preserve = inherited_preserve;
-    Py_ssize_t xmlspace_len = 0;
-    const Py_UCS4 *xmlspace = attr_lookup(eng->src_tree, element, "xml:space", 9, &xmlspace_len);
-    if (xmlspace != NULL) {
-        preserve = ucs4_ascii_eq(xmlspace, xmlspace_len, "preserve");
-    }
+    int preserve = space_preserved(eng->src_tree, element, inherited_preserve);
     (*frames)[(*length)++] =
         (strip_frame){element, element->first_child, preserve, !preserve && element_strips_space(eng, element)};
     return 0;
@@ -10308,9 +10323,29 @@ static int node_is_xsl(const engine *eng, const th_node *node) {
     return eng->xsl_marked ? marks_element_is_xsl(&eng->marks, node) : is_any_xsl_fast(eng, node);
 }
 
+/* Keep the text nodes of the run of non-element siblings that ends at last, inside an element that preserves space. */
+static int keep_text_run(engine *eng, th_node *last) {
+    for (th_node *node = last; node != NULL && node->type != TH_NODE_ELEMENT; node = node->prev_sibling) {
+        if (node->type != TH_NODE_TEXT) {
+            continue;
+        }
+        if (th_node_map_insert(&eng->preserving, node, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                           /* GCOVR_EXCL_LINE */
+        }
+    }
+    return 0;
+}
+
 static int precompile_stylesheet(engine *eng, th_node *root) {
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
         if (node->type != TH_NODE_ELEMENT) {
+            /* A run of text is kept once, by the element that follows it or, here, by the end of its parent. */
+            if (node->next_sibling != NULL || th_node_map_find(&eng->preserving, node->parent) == 0) {
+                continue;
+            }
+            if (keep_text_run(eng, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                      /* GCOVR_EXCL_LINE */
+            }
             continue;
         }
         TH_WORK_STEP();
@@ -10327,6 +10362,19 @@ static int precompile_stylesheet(engine *eng, th_node *root) {
         eng->defaults[node->seq] = decl;
         if (th_node_map_insert(&eng->instructions, node, kind + 1) < 0) { /* GCOVR_EXCL_BR_LINE */
             return -1;                                                    /* GCOVR_EXCL_LINE */
+        }
+        int inherited = node != root && th_node_map_find(&eng->preserving, node->parent) != 0;
+        /* Whitespace before an xsl:param or xsl:sort is not content: they come first in their parent, as libxslt reads
+           them. */
+        if (inherited && kind != XSL_PARAM && kind != XSL_SORT) {
+            if (keep_text_run(eng, node->prev_sibling) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                    /* GCOVR_EXCL_LINE */
+            }
+        }
+        if (space_preserved(eng->sheet_tree, node, inherited)) {
+            if (th_node_map_insert(&eng->preserving, node, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                           /* GCOVR_EXCL_LINE */
+            }
         }
         if (node_is_xsl(eng, node)) {
             if (precompile_instruction(eng, node, kind) < 0) {

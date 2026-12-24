@@ -5458,6 +5458,58 @@ def test_transform_strip_space_honors_xml_space_preserve() -> None:
     assert _run('<r><p xml:space="preserve"> <b>x</b> </p></r>', body) == " x "
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param('<r xml:space="preserve"><p xml:space="default"> <b>x</b> </p></r>', "x", id="nearer-default"),
+        pytest.param('<r xml:space="preserve"><p xml:space="other"> <b>x</b> </p></r>', " x ", id="other-inherits"),
+    ],
+)
+def test_transform_strip_space_nearest_xml_space_decides(source: str, expected: str) -> None:
+    body = '<xsl:strip-space elements="p"/><xsl:template match="/"><xsl:apply-templates select="//p"/></xsl:template>'
+    assert _run(source, body) == expected
+
+
+@pytest.mark.parametrize(
+    ("declare", "template", "expected"),
+    [
+        pytest.param("", "<out> <b/> </out>", "<out><b/></out>", id="stripped"),
+        pytest.param(
+            "", '<out xml:space="preserve"> <b/> </out>', '<out xml:space="preserve"> <b/> </out>', id="literal"
+        ),
+        pytest.param('xml:space="preserve"', "<out> <b/> </out>", "<out> <b/> </out>", id="stylesheet"),
+        pytest.param(
+            'xml:space="preserve"',
+            '<out> <c xml:space="default"> <b/> </c> <d xml:space="other"> <b/> </d></out>',
+            '<out> <c xml:space="default"><b/></c> <d xml:space="other"> <b/> </d></out>',
+            id="nearer-default",
+        ),
+        pytest.param(
+            "",
+            '<out><xsl:if test="1" xml:space="preserve"> <b/> </xsl:if></out>',
+            "<out> <b/> </out>",
+            id="instruction",
+        ),
+        pytest.param('xml:space="preserve"', "<out> <!--c--> <b/></out>", "<out>  <b/></out>", id="around-comment"),
+        pytest.param(
+            'xml:space="preserve"',
+            '\t<xsl:param name="p"/><!--c-->\n<xsl:param name="q"/> <out/>',
+            " <out/>",
+            id="before-param",
+        ),
+        pytest.param(
+            'xml:space="preserve"',
+            '<out><xsl:for-each select="r/i">\t<xsl:sort select="."/>\n<xsl:value-of select="."/></xsl:for-each></out>',
+            "<out>\na\nb</out>",
+            id="before-sort",
+        ),
+    ],
+)
+def test_transform_xml_space_keeps_stylesheet_whitespace(declare: str, template: str, expected: str) -> None:
+    sheet = _sheet(f'<xsl:template match="/">{template}</xsl:template>', method="xml", declare=declare)
+    assert Transform(sheet)(turbohtml.parse_xml("<r><i>b</i><i>a</i></r>")) == expected
+
+
 def test_transform_strip_space_prefixed_wildcard() -> None:
     body = '<xsl:strip-space elements="n:*"/><xsl:template match="/"><xsl:apply-templates/></xsl:template>'
     result = _run('<doc><n:p xmlns:n="urn:n"> <b>x</b> </n:p></doc>', body)
