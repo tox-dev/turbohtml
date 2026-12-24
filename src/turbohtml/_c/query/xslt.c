@@ -1835,9 +1835,9 @@ static int scope_push(engine *eng, const Py_UCS4 *name, Py_ssize_t name_len, xp_
 }
 
 /* Free a result tree fragment of a variable or parameter. Nothing writes to a fragment once it is bound, so its arena
-   holds what compute_binding added to held_out_bytes. */
-static void fragment_free(engine *eng, th_tree *fragment_tree) {
-    eng->held_out_bytes -= th_tree_arena_used(fragment_tree);
+   holds what compute_binding added to held_out_bytes, with the text_len characters of its string value. */
+static void fragment_free(engine *eng, th_tree *fragment_tree, Py_ssize_t text_len) {
+    eng->held_out_bytes -= th_tree_arena_used(fragment_tree) + (size_t)text_len * sizeof(Py_UCS4);
     th_tree_free(fragment_tree);
 }
 
@@ -1846,10 +1846,13 @@ static void scope_drop(engine *eng, Py_ssize_t mark) {
         xp_binding *binding = &eng->scope[--eng->scope_len];
         size_t slot = str_slot_hash(binding->name, binding->name_len) & ((size_t)eng->scope_cap - 1);
         eng->scope_heads[slot] = binding->previous;
+        Py_ssize_t fragment_text_len = binding->rtf != NULL ? binding->value.string_len : 0;
         release_namespaces(eng, namespace_items(&binding->value));
         xp_result_free(&binding->value);
         if (binding->owned_tree != NULL) {
-            fragment_free(eng, binding->owned_tree);
+            fragment_free(eng, binding->owned_tree, fragment_text_len);
+        } else {
+            eng->held_out_bytes -= (size_t)fragment_text_len * sizeof(Py_UCS4); /* bind_params' copy */
         }
     }
 }
@@ -7240,17 +7243,29 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
         th_tree_free(fragment_tree);
         return -1;
     }
-    /* the output tree may not grow while fragments pile up, so their sum is checked as each is bound */
-    eng->held_out_bytes += th_tree_arena_used(fragment_tree);
+    /* The output tree may not grow while fragments pile up, so their sum is checked as each is bound. The string value
+       the variable also holds counts with its fragment, and is checked before it is built. */
+    Py_ssize_t text_len = 0;
+    for (th_node *node = fragment->first_child; node != NULL; node = preorder_next(node, fragment)) {
+        TH_WORK_STEP();
+        text_len += node->type == TH_NODE_TEXT ? node->text_len : 0;
+    }
+    eng->held_out_bytes += th_tree_arena_used(fragment_tree) + (size_t)text_len * sizeof(Py_UCS4);
     if (charge_result_tree(eng, th_tree_arena_used(eng->out_tree)) < 0) {
-        fragment_free(eng, fragment_tree);
+        fragment_free(eng, fragment_tree, text_len);
         return -1;
     }
-    Py_ssize_t text_len = 0;
-    Py_UCS4 *text = th_node_text(fragment_tree, fragment, &text_len);
-    if (text == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
-        fragment_free(eng, fragment_tree); /* GCOVR_EXCL_LINE */
-        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    Py_UCS4 *text = PyMem_Malloc((size_t)text_len * sizeof(Py_UCS4));
+    if (text == NULL) {                              /* GCOVR_EXCL_BR_LINE: alloc */
+        fragment_free(eng, fragment_tree, text_len); /* GCOVR_EXCL_LINE */
+        return fail(eng, "out of memory");           /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t at = 0;
+    for (th_node *node = fragment->first_child; node != NULL; node = preorder_next(node, fragment)) {
+        if (node->type == TH_NODE_TEXT) {
+            memcpy(text + at, node->text, (size_t)node->text_len * sizeof(Py_UCS4));
+            at += node->text_len;
+        }
     }
     result_string(out_value, text, text_len);
     *out_rtf = fragment;
@@ -7270,10 +7285,10 @@ typedef struct {
 
 static void param_passes_drop(engine *eng, param_pass *passes, int count) {
     for (int index = 0; index < count; index++) {
-        xp_result_free(&passes[index].value);
         if (passes[index].rtf_tree != NULL) {
-            fragment_free(eng, passes[index].rtf_tree);
+            fragment_free(eng, passes[index].rtf_tree, passes[index].value.string_len);
         }
+        xp_result_free(&passes[index].value);
     }
 }
 
@@ -7342,6 +7357,13 @@ static int bind_params(engine *eng, th_node *template_body, param_pass *passes, 
                 }
                 if (scope_push(eng, name, name_len, copy, passes[index].rtf, passes[index].rtf_tree, NULL) < 0) {
                     return -1;
+                }
+                /* the parameter holds a copy of a passed fragment's string value until scope_drop */
+                if (passes[index].rtf != NULL) {
+                    eng->held_out_bytes += (size_t)copy.string_len * sizeof(Py_UCS4);
+                    if (charge_result_tree(eng, th_tree_arena_used(eng->out_tree)) < 0) {
+                        return -1;
+                    }
                 }
                 matched = 1;
                 break;
