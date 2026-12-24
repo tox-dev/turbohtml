@@ -3570,11 +3570,11 @@ static int sel_matches_alts(th_node *node, const sel_complex *alts, int count, c
    not its address: some spacings of the nodes in memory put every home slot of an address hash in
    one probe run, so the cost of a query hung on where the allocator placed the tree. The key rotates
    the node's slot because a node collects one entry per key it is probed with; hashing the node
-   alone would put all of them in one probe run. */
+   alone would put all of them in one probe run. The rotation is mixed rather than multiplied: keys
+   the allocator spaces evenly would rotate by multiples of one step, and for some spacings those
+   steps and the sequence slots of evenly spaced nodes land on a lattice of a few long probe runs. */
 static size_t sel_memo_hash(const void *key, uint32_t seq, size_t mask) {
-    return (th_hash_slot(th_fibonacci_hash(seq), mask + 1) +
-            (size_t)(((uintptr_t)key >> 4) * 0x9E3779B97F4A7C15u >> 32)) &
-           mask;
+    return (th_hash_slot(th_fibonacci_hash(seq), mask + 1) + (size_t)th_key_mix((uintptr_t)key)) & mask;
 }
 
 /* The rest of a probe that walked TH_FAST_RUN_LIMIT taken slots one by one. A document picks

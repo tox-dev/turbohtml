@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator, Mapping
+from operator import length_hint
 from typing import TYPE_CHECKING, Generic, NoReturn, TypeVar
 
 import pytest
@@ -67,6 +68,8 @@ def _extended(element: Element, items: _Overclaiming[Text | Element]) -> Element
 
 
 def test_element_attrs_whose_keys_claim_a_huge_length_are_read() -> None:
+    assert len(_OverclaimingMapping({"id": "a"})) == sys.maxsize
+    assert next(iter(_OverclaimingMapping({"id": "a"}))) == "id"
     assert Element("div", _OverclaimingMapping({"id": "a"})).html == '<div id="a"></div>'
 
 
@@ -88,6 +91,8 @@ class _OverclaimingMapping(Mapping[str, str]):
 
 
 def test_iter_elements_reads_tags_claiming_a_huge_length() -> None:
+    assert (len(_Overclaiming("p")), length_hint(iter(_Overclaiming("p")))) == (sys.maxsize, sys.maxsize)
+    assert next(iter(iter(_Overclaiming("p")))) == "p"
     assert [element.tag for element in parse("<p>a</p><i>b</i>").iter_elements(_Overclaiming("p", "i"))] == ["p", "i"]
 
 
