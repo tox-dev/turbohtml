@@ -2115,14 +2115,19 @@ def test_refresh_content_is_checked_after_set_attributes_writes_refresh() -> Non
 
 
 def test_refresh_decision_propagates_a_failing_prefix_check() -> None:
-    # the disallowed http-equiv is checked against the prefixes while the content's refresh decision is made
-    policy = replace(
-        _refresh_policy(),
-        attributes={"meta": frozenset({"content"})},
-        attribute_prefixes=frozenset({"\ud800"}),
+    # the disallowed http-equiv is checked against the prefixes while the content's refresh decision is made; a
+    # surrogate prefix fails the build, so it joins the mutable set afterwards
+    prefixes: Final[set[str]] = set()
+    sanitizer: Final[Sanitizer] = Sanitizer(
+        replace(
+            _refresh_policy(),
+            attributes={"meta": frozenset({"content"})},
+            attribute_prefixes=cast("frozenset[str]", prefixes),
+        )
     )
+    prefixes.add("\ud800")
     with pytest.raises(UnicodeEncodeError, match="surrogates not allowed"):
-        sanitize_node(_refresh_root(f'<r><meta content="{_REFRESH_URL}" http-equiv="refresh"/></r>'), policy)
+        sanitizer.sanitize_node(_refresh_root(f'<r><meta content="{_REFRESH_URL}" http-equiv="refresh"/></r>'))
 
 
 def test_eleven_char_non_srcset_attribute_is_not_url_checked() -> None:
@@ -2761,6 +2766,47 @@ def test_mistyped_policy_mapping_raises_typeerror(
     # these shapes once crashed the interpreter, raised SystemError, or wrote bytes into an attribute value
     with pytest.raises(TypeError, match=message):
         Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # the wrong type is what the guard rejects
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        pytest.param(b"safe", r"^Policy\.attribute_values allowed values must be a collection, not bytes$", id="bytes"),
+        pytest.param(
+            bytearray(b"safe"),
+            r"^Policy\.attribute_values allowed values must be a collection, not bytearray$",
+            id="bytearray",
+        ),
+        pytest.param(5, r"^'int' object is not iterable$", id="int"),
+    ],
+)
+def test_attribute_values_that_are_no_collection_raise_typeerror(value: bytes | bytearray | int, message: str) -> None:
+    with pytest.raises(TypeError, match=message):
+        Sanitizer(Policy(attribute_values={"a": {"title": value}}))  # ty: ignore[invalid-argument-type]  # the guard
+
+
+class _UnreadableItems(_Items):
+    def items(self) -> list[tuple[str] | int]:  # ruff:ignore[unused-self]  # it raises instead of reading
+        msg = "unreadable"
+        raise LookupError(msg)
+
+
+class _UnreadableSet(set[str]):
+    def __iter__(self) -> Iterator[str]:
+        msg = "unreadable"
+        raise LookupError(msg)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"set_attributes": _UnreadableItems([])}, id="set-attributes-items"),
+        pytest.param({"add_link_rel": _UnreadableSet({"noopener"})}, id="add-link-rel-iteration"),
+    ],
+)
+def test_a_policy_read_error_propagates(fields: dict[str, _Items | set[str]]) -> None:
+    with pytest.raises(LookupError, match=r"^unreadable$"):
+        Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # one field per case, each well typed
 
 
 def test_transform_tags_read_while_a_transform_empties_its_items() -> None:

@@ -30,7 +30,8 @@ static PyObject *list_drain(PyObject *iterator) {
         Py_DECREF(item);
     }
     if (PyErr_Occurred()) {
-        Py_CLEAR(list);
+        Py_XDECREF(list);
+        return NULL;
     }
     return list;
 }
@@ -39,9 +40,10 @@ PyObject *th_list_of(PyObject *iterable) {
     if (PyList_CheckExact(iterable) || PyTuple_CheckExact(iterable) || PyAnySet_CheckExact(iterable)) {
         return PySequence_List(iterable);
     }
-    /* list() copies a keys view under the dict's lock, so a resize by another thread cannot interrupt it the way it
-       interrupts an iterator with "dictionary changed size during iteration" */
-    if (Py_IS_TYPE(iterable, &PyDictKeys_Type)) {
+    /* list() copies a keys or items view under the dict's lock, so a resize by another thread cannot interrupt it the
+       way it interrupts an iterator with "dictionary changed size during iteration". A mappingproxy or dict subclass
+       policy field hands its items() view to policy_items. */
+    if (Py_IS_TYPE(iterable, &PyDictKeys_Type) || Py_IS_TYPE(iterable, &PyDictItems_Type)) {
         return PySequence_List(iterable);
     }
     PyObject *iterator = PyObject_GetIter(iterable);
