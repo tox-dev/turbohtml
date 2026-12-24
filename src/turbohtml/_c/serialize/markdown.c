@@ -984,7 +984,10 @@ static void md_close_open_syntax(md_ctx *ctx);
 static void md_scan_close(md_ctx *ctx);
 static TH_NOINLINE int md_result_closed(md_ctx *ctx, PyObject *result, unsigned seen, int starts);
 static int md_result_heads(PyObject *result);
-static int md_head_blank(md_ctx *ctx);
+static int md_head_blank(md_ctx *ctx, Py_ssize_t at);
+static int md_head_run(md_ctx *ctx, PyObject *result);
+static Py_ssize_t md_head_digits(md_ctx *ctx);
+static int md_result_delimits(PyObject *result);
 
 /* A result's closing fence closes only if the line ends where the result left it (md_html_block_open). */
 static void md_settle_fence(md_ctx *ctx) {
@@ -7480,7 +7483,11 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     int heads =
         starts || (!ctx->in_cell &&
                    (seen & (MD_RESULT_TICK | MD_RESULT_TILDE) || ctx->opt->code_block_style == TH_MD_CODE_INDENTED) &&
-                   md_result_heads(result) && md_head_blank(ctx));
+                   md_result_heads(result) && md_head_blank(ctx, ctx->out.len));
+    /* or lengthen a backtick or tilde run before it into a fence that neither opens alone */
+    int extends = !ctx->in_cell && seen & (MD_RESULT_TICK | MD_RESULT_TILDE) && md_head_run(ctx, result);
+    /* or put the `.` or `)` of an ordered list item marker after the digits written before it */
+    int numbered = md_head_digits(ctx) >= 0 && md_result_delimits(result);
     /* placing the result may have rewritten the output before it: a pending `**` that turns into `<strong>` */
     Py_ssize_t spliced = ctx->out.len;
     int fence_tail = has_run || !(seen & MD_RESULT_NEWLINE) ? -1 : 0; /* -1 keeps the last one */
@@ -7602,15 +7609,23 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         if (ctx->interrupt_blank || table_ended || block_ended) {
             ctx->block_ended = 1;
         }
+        /* digits the result leaves at the head of a line make a `.` or `)` the writer puts next an ordered list item
+           marker, so the writer escapes it as it does after digits of its own (md_emit_text) */
+        Py_ssize_t digits = ctx->escape_prose && !isolated ? md_head_digits(ctx) : -1;
+        if (digits >= 0) {
+            ctx->line_number_start = digits + 1;
+            ctx->line_number_checked = digits;
+        }
         ctx->result_end = ctx->out.len;
     }
     /* a result may leave a code fence open, and where code blocks are indented a list item, from a line it starts
        or one past a line ending in it; a table cell holds one line of a row, written to a buffer of its own */
-    if ((seen & MD_RESULT_NEWLINE || heads) && !ctx->in_cell &&
+    if ((seen & MD_RESULT_NEWLINE || heads || extends || numbered) && !ctx->in_cell &&
         (seen & (MD_RESULT_TICK | MD_RESULT_TILDE) || ctx->opt->code_block_style == TH_MD_CODE_INDENTED)) {
         /* markers that may not open a container leave a reader its line either way, so a result after them is read
            both as continuing the line and as starting one */
-        int closed = (!(seen & MD_RESULT_NEWLINE) && !starts) || md_result_closed(ctx, result, seen, starts);
+        int closed = !extends && !numbered &&
+                     ((!(seen & MD_RESULT_NEWLINE) && !starts) || md_result_closed(ctx, result, seen, starts));
         closed &= heads == starts || md_result_closed(ctx, result, seen, 1);
         if (!closed) {
             md_scan_start(ctx);
@@ -9363,10 +9378,9 @@ static int md_result_heads(PyObject *result) {
    which another result or a hard break may have put there: a result written next starts the line to a reader. The
    look back stops after 64 characters, past the markers of any nesting a reader keeps apart, and takes the line for
    one. */
-static int md_head_blank(md_ctx *ctx) {
+static int md_head_blank(md_ctx *ctx, Py_ssize_t at) {
     static const char lead[] = " \t>-*+.)0123456789";
     const Py_UCS4 *data = ctx->out.data;
-    Py_ssize_t at = ctx->out.len;
     Py_ssize_t stop = at > 64 ? at - 64 : 0;
     while (at > stop && data[at - 1] != '\n') {
         TH_WORK_STEP();
@@ -9376,6 +9390,53 @@ static int md_head_blank(md_ctx *ctx) {
         at--;
     }
     return 1;
+}
+
+/* Whether the output ends in a run of the backtick or tilde the result starts with, after nothing on the line but what
+   md_head_blank allows, and the two runs together make three: a fence whose opening line the result reads alone as
+   text. A run of three before the result may already be a fence line, whose closing fence the result can turn into
+   text, so that run is taken as one without looking back past it. */
+static int md_head_run(md_ctx *ctx, PyObject *result) {
+    const Py_UCS4 *data = ctx->out.data;
+    Py_ssize_t at = ctx->out.len;
+    Py_UCS4 fence = at > 0 ? data[at - 1] : 0;
+    if ((fence != '`' && fence != '~') || PyUnicode_READ_CHAR(result, 0) != fence) {
+        return 0;
+    }
+    Py_ssize_t head = 1;
+    while (head < 3 && at > head && data[at - 1 - head] == fence) {
+        head++;
+    }
+    if (head == 3) {
+        return 1;
+    }
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_ssize_t run = head + 1;
+    for (Py_ssize_t index = 1; run < 3 && index < len && PyUnicode_READ_CHAR(result, index) == fence; index++) {
+        run++;
+    }
+    return run == 3 && md_head_blank(ctx, at - head);
+}
+
+/* Where the run of one to nine digits that the output ends in starts, when the line holds nothing before it but what
+   md_head_blank allows: a `.` or `)` written next makes it an ordered list item marker. -1 otherwise. */
+static Py_ssize_t md_head_digits(md_ctx *ctx) {
+    const Py_UCS4 *data = ctx->out.data;
+    Py_ssize_t at = ctx->out.len;
+    while (at > 0 && ctx->out.len - at < 10 && is_ascii_digit(data[at - 1])) {
+        at--;
+    }
+    Py_ssize_t digits = ctx->out.len - at;
+    return digits > 0 && digits < 10 && md_head_blank(ctx, at) ? at : -1;
+}
+
+/* Whether a result starts with the `.` or `)` that ends an ordered list item marker: followed by a space, a tab, a line
+   ending or nothing. */
+static int md_result_delimits(PyObject *result) {
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_UCS4 first = len > 0 ? PyUnicode_READ_CHAR(result, 0) : 0;
+    Py_UCS4 next = len > 1 ? PyUnicode_READ_CHAR(result, 1) : ' ';
+    return (first == '.' || first == ')') && (next == ' ' || next == '\t' || next == '\n');
 }
 
 /* Whether a result that starts a line or holds a line ending leaves no block open that the lines after it could fall
