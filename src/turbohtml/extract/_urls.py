@@ -78,7 +78,17 @@ class UrlCleaning:
     query_deny: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        """Reject a non-ISO-639-1 language and the contradiction of two query allowlists at once."""
+        """
+        Reject a str given for a list of parameter names, a non-ISO-639-1 language, and two query allowlists at once.
+
+        :raises TypeError: if ``query_allow`` or ``query_deny`` is a str or bytes rather than a collection of names.
+        :raises ValueError: if the language is not an ISO 639-1 code, or ``strict`` comes with ``query_allow``.
+        """
+        for field, names in (("query_allow", self.query_allow), ("query_deny", self.query_deny)):
+            # a str is iterable, so query_deny="id" would otherwise drop the parameters i and d
+            if isinstance(names, (str, bytes, bytearray)):
+                msg = f"{field} must be a collection of str, not {type(names).__name__}"
+                raise TypeError(msg)
         if self.language is not None and self.language not in _ISO_639_1:
             msg = f"language must be an ISO 639-1 code, got {self.language!r}"
             raise ValueError(msg)

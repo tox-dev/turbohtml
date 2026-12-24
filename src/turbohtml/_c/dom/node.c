@@ -3213,8 +3213,16 @@ static int parse_canonical_spec(PyObject *spec, th_c14n_opts *opts, const char *
     if (!parsed) { /* GCOVR_EXCL_BR_LINE: _unpack only ever emits the known keys */
         return -1; /* GCOVR_EXCL_LINE: argument-error path */
     }
-    /* _unpack emits version only when it differs from the "1.0" default, i.e. is "1.1",
-       so its mere presence selects c14n 1.1 */
+    /* _unpack emits version only when it differs from the "1.0" default, so a valid one is "1.1"; Canonical does not
+       check the label, so any other value would select 1.1 silently */
+    if (version_obj != NULL && !PyUnicode_Check(version_obj)) {
+        PyErr_Format(PyExc_TypeError, "version must be a str, not %.100s", Py_TYPE(version_obj)->tp_name);
+        return -1;
+    }
+    if (version_obj != NULL && PyUnicode_CompareWithASCIIString(version_obj, "1.1") != 0) {
+        PyErr_Format(PyExc_ValueError, "version must be \"1.0\" or \"1.1\", got %R", version_obj);
+        return -1;
+    }
     opts->version = version_obj != NULL;
     opts->inclusive = NULL;
     opts->inclusive_count = 0;
@@ -3267,9 +3275,8 @@ static Py_NO_INLINE PyObject *canonicalize_failed(void) {
 static PyObject *node_canonicalize_from_spec(PyObject *self, PyObject *spec) {
     th_c14n_opts opts = {0};
     const char **inclusive_utf8;
-    /* parse_canonical_spec fails only on the excluded allocation/encode paths */
-    if (parse_canonical_spec(spec, &opts, &inclusive_utf8) < 0) { /* GCOVR_EXCL_BR_LINE */
-        return NULL;                                              /* GCOVR_EXCL_LINE */
+    if (parse_canonical_spec(spec, &opts, &inclusive_utf8) < 0) {
+        return NULL;
     }
     Py_ssize_t out_len;
     Py_UCS4 *data;
