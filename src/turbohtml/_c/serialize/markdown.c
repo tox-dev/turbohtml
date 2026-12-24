@@ -693,6 +693,8 @@ enum { MD_HTML_LINE_NONE, MD_HTML_LINE_TAG, MD_HTML_LINE_BLOCK };
 
 static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end, int whole, Py_ssize_t *after);
 static int md_html_space(Py_UCS4 ch);
+static int md_scan_pipe(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end);
+static int md_scan_delimiter(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end);
 
 /* Whether the line being written is the first of a converter's buffer and continues the line around the element. The
    buffer is searched for a newline only past where the last call stopped, so the calls cost linear time in all. */
@@ -4847,6 +4849,9 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
     int maybe_loose = 0;    /* a reader may still have a block of start condition 6 or 7 open */
     Py_ssize_t raw_at = -1; /* the last opener of start condition 1 among them */
     int trusted = 0;        /* the block read here is open to a reader too, up to where it ends here */
+    Py_ssize_t header = -1; /* where that block opened on the line before, which markdown-it may read as a table head */
+    Py_ssize_t header_end = 0;
+    int tabled = 0; /* markdown-it reads a table where that block opens, and the lines after its head as blocks */
     md_tok maybe_tok = {.state = MD_TOK_DATA, .text = -1};
     int touched = 0; /* the line may be one of such a block, and so is what is written next on the last one */
     md_tok tok = {.state = MD_TOK_DATA, .text = -1};
@@ -4883,7 +4888,13 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
         Py_ssize_t read = head;
         Py_ssize_t line_head = head;
         Py_ssize_t body = fence > 0 ? md_fence_continues(data, fence_lead, fence_body, head, end) : -1;
-        int coded = body >= 0 || (kind != 0 && trusted);
+        /* markdown-it tries a table before an HTML block: a delimiter row under the opener's line, which holds a `|`,
+           makes one of it, and a line the block holds for commonmark.js may end that table and open a block */
+        tabled =
+            kind != 0 &&
+            (tabled || (header >= 0 && md_scan_delimiter(data, head, end) && md_scan_pipe(data, header, header_end)));
+        header = -1;
+        int coded = !tabled && (body >= 0 || (kind != 0 && trusted));
         Py_ssize_t own = line_head > from ? line_head : from; /* where the result's part of the line starts */
         if (whole && !(kind != 0 && trusted)) {
             ctx->html_nested |=
@@ -4955,6 +4966,8 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
                 }
                 trusted = kind < 7 && !ctx->html_nested && indent == opener;
                 coded = kind != 0 && trusted;
+                header = coded && stop < ctx->out.len ? opener : -1;
+                header_end = end;
             }
         }
         touched = maybe != 0 || maybe_loose;
