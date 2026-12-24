@@ -19,6 +19,64 @@
 #include "css/cssom/cssom.h"
 #include "tokenizer/binding.h"
 
+/* The rest of an iterator's items in a new list, grown as they arrive rather than sized from __length_hint__. */
+static PyObject *list_drain(PyObject *iterator) {
+    PyObject *list = PyList_New(0);
+    PyObject *item;
+    while (list != NULL && (item = PyIter_Next(iterator)) != NULL) { /* GCOVR_EXCL_BR_LINE: NULL list is OOM */
+        if (PyList_Append(list, item) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+            Py_CLEAR(list);                  /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        Py_DECREF(item);
+    }
+    if (PyErr_Occurred()) {
+        Py_CLEAR(list);
+    }
+    return list;
+}
+
+PyObject *th_list_of(PyObject *iterable) {
+    if (PyList_CheckExact(iterable) || PyTuple_CheckExact(iterable) || PyAnySet_CheckExact(iterable)) {
+        return PySequence_List(iterable);
+    }
+    PyObject *iterator = PyObject_GetIter(iterable);
+    if (iterator == NULL) {
+        return NULL;
+    }
+    PyObject *list = list_drain(iterator);
+    Py_DECREF(iterator);
+    return list;
+}
+
+PyObject *th_tuple_of(PyObject *iterable) {
+    if (PyTuple_CheckExact(iterable)) {
+        return Py_NewRef(iterable);
+    }
+    PyObject *list = th_list_of(iterable);
+    if (list == NULL) {
+        return NULL;
+    }
+    PyObject *tuple = PyList_AsTuple(list);
+    Py_DECREF(list);
+    return tuple;
+}
+
+PyObject *th_fast_of(PyObject *iterable, const char *message) {
+    if (PyList_CheckExact(iterable) || PyTuple_CheckExact(iterable)) {
+        return Py_NewRef(iterable);
+    }
+    PyObject *iterator = PyObject_GetIter(iterable);
+    if (iterator == NULL) {
+        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
+            PyErr_SetString(PyExc_TypeError, message);
+        }
+        return NULL;
+    }
+    PyObject *list = list_drain(iterator);
+    Py_DECREF(iterator);
+    return list;
+}
+
 /* Drive th_grow_cap directly so a test covers its size-overflow guards. Every reserve site shares
    those arms, but none can reach them through a real append, since they need a length no allocation
    could hold. Returns (grew, capacity, byte_size). */

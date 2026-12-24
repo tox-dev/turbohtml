@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import sys
 from functools import partial
-from typing import Final
+from operator import length_hint
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
 from turbohtml import annotation_surface, annotation_tags, parse
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
 
 
 def test_annotation_surface_limits_repeated_text() -> None:
@@ -78,9 +83,54 @@ def test_accepts_any_iterable_of_spans() -> None:
     assert annotation_surface("ab", iter([(0, 1, "x"), (1, 2, "x")])) == {"x": ["a", "b"]}
 
 
+@pytest.mark.parametrize(
+    ("render", "expected"),
+    [
+        pytest.param(annotation_surface, {"x": ["a", "b"]}, id="surface"),
+        pytest.param(annotation_tags, "<x>a</x><x>b</x>", id="tags"),
+    ],
+)
+def test_accepts_spans_whose_iterator_claims_a_huge_length(
+    render: Callable[[str, Iterable[tuple[int, int, str]]], dict[str, list[str]] | str],
+    expected: dict[str, list[str]] | str,
+) -> None:
+    assert length_hint(_Overclaiming((0, 1, "x"))) == sys.maxsize
+    assert render("ab", _Overclaiming((0, 1, "x"), (1, 2, "x"))) == expected
+
+
+class _Overclaiming:
+    def __init__(self, *spans: tuple[int, int, str]) -> None:
+        self._spans = iter(spans)
+
+    def __iter__(self) -> _Overclaiming:
+        return self
+
+    def __next__(self) -> tuple[int, int, str]:
+        return next(self._spans)
+
+    def __length_hint__(self) -> int:
+        return sys.maxsize
+
+
 def test_accepts_spans_as_a_tuple() -> None:
     # a tuple (not a list) exercises the non-list branch of the PySequence_Fast access macros
     assert annotation_surface("ab", ((0, 1, "x"), (1, 2, "x"))) == {"x": ["a", "b"]}
+
+
+def test_reads_spans_a_converting_offset_empties() -> None:
+    spans: list[tuple[int, int, str]] = []
+    spans.extend([(cast("int", _EmptyingOffset(spans)), 1, "x"), (1, 2, "y")])
+    assert annotation_surface("ab", spans) == {"x": ["a"], "y": ["b"]}
+    assert spans == []
+
+
+class _EmptyingOffset:
+    def __init__(self, spans: list[tuple[int, int, str]]) -> None:
+        self._spans = spans
+
+    def __index__(self) -> int:
+        self._spans.clear()
+        return 0
 
 
 def test_round_trips_to_annotated_text() -> None:

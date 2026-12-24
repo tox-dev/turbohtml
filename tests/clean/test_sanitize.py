@@ -2763,19 +2763,103 @@ def test_mistyped_policy_mapping_raises_typeerror(
         Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # the wrong type is what the guard rejects
 
 
+def test_transform_tags_read_while_a_transform_empties_its_items() -> None:
+    items: list[tuple[str, Transform | str]] = []
+
+    class EmptyingTransform(Transform):
+        def __getattribute__(self, name: str) -> str | Mapping[str, str]:
+            items.clear()
+            return super().__getattribute__(name)
+
+    assert (len(_Items([("b",)])), "b" in _Items([("b",)]), [*_Items([("b",)])]) == (1, False, [])
+    items.extend([("b", EmptyingTransform("strong")), ("i", "em")])
+    sanitizer = Sanitizer(Policy(transform_tags=_Items(cast("list[tuple[str] | int]", items))))
+    assert sanitizer.sanitize("<b>x</b><i>y</i>") == "<strong>x</strong><em>y</em>"
+    assert items == []
+
+
 @pytest.mark.parametrize(
     "fields",
     [
         pytest.param({"set_attributes": {"a": {"\ud800": "x"}}}, id="set-attributes-name"),
-        pytest.param({"transform_tags": {"b": "\ud800"}}, id="transform-target"),
+        pytest.param({"transform_tags": {"b": "i\ud800"}}, id="transform-target"),
         pytest.param({"transform_tags": {"b": Transform("i", {"\ud800": "x"})}}, id="transform-attribute-name"),
+        pytest.param({"attribute_prefixes": frozenset({"data-", "d\ud800"})}, id="attribute-prefix"),
+        pytest.param({"attribute_prefixes": {"d\ud800"}}, id="attribute-prefix-mutable"),
     ],
 )
 def test_a_policy_name_that_cannot_encode_is_rejected_up_front(
-    fields: dict[str, dict[str, dict[str, str]] | dict[str, str | Transform]],
+    fields: dict[str, dict[str, dict[str, str]] | dict[str, str | Transform] | frozenset[str] | set[str]],
 ) -> None:
     with pytest.raises(UnicodeEncodeError):
         Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # one field per case, each well typed
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        pytest.param(
+            {"set_attributes": {"a": {"x onclick": "d"}}},
+            r"^Policy\.set_attributes attribute name 'x onclick' contains an invalid character: ' '",
+            id="set-attributes-space",
+        ),
+        pytest.param(
+            {"set_attributes": {"a": {"": "d"}}},
+            r"^Policy\.set_attributes attribute name must not be empty$",
+            id="set-attributes-empty",
+        ),
+        pytest.param(
+            {"set_attributes": {"a": {"x=y": "d"}}},
+            r"^Policy\.set_attributes attribute name 'x=y' contains an invalid character: '='",
+            id="set-attributes-equals",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i", {"": "d"})}},
+            r"^Policy\.transform_tags attribute name must not be empty$",
+            id="transform-attribute-empty",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i", {"x>y": "d"})}},
+            r"^Policy\.transform_tags attribute name 'x>y' contains an invalid character: '>'",
+            id="transform-attribute-greater-than",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": "i onclick=alert(1)"}},
+            r"^Policy\.transform_tags tag name 'i onclick=alert\(1\)' contains an invalid character: ' '",
+            id="transform-target-space",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": Transform("i/b")}},
+            r"^Policy\.transform_tags tag name 'i/b' contains an invalid character: '/'",
+            id="transform-target-solidus",
+        ),
+        pytest.param(
+            {"transform_tags": {"b": "1a"}},
+            r"^Policy\.transform_tags tag '1a' must start with an ASCII letter$",
+            id="transform-target-digit",
+        ),
+    ],
+)
+def test_a_policy_name_the_output_would_not_reparse_is_rejected(
+    fields: dict[str, dict[str, dict[str, str]] | dict[str, str | Transform]], message: str
+) -> None:
+    # written verbatim, `x onclick` reparses as an onclick handler, and an empty name hung the walk
+    with pytest.raises(ValueError, match=message):
+        Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # one field per case, each well typed
+
+
+def test_names_the_output_reparses_unchanged_are_written() -> None:
+    policy = Policy(
+        tags=frozenset({"i", "svg"}),
+        attributes={"i": frozenset({"data-x", "aria-label", 'x"y', "é"}), "svg": frozenset({"xlink:href", "xml:lang"})},
+        set_attributes={"svg": {"xlink:href": "#a", "xml:lang": "en"}},
+        transform_tags={"b": Transform("I", {"data-x": "1", "aria-label": "l", 'x"y': "q", "é": "e"})},
+    )
+    once = sanitize("<b>t</b><svg></svg>", policy)
+    assert (once, parse_fragment(once).inner_html) == (
+        '<i data-x="1" aria-label="l" x"y="q" é="e">t</i><svg xlink:href="#a" xml:lang="en"></svg>',
+        '<i data-x="1" aria-label="l" x"y="q" é="e">t</i><svg xlink:href="#a" xml:lang="en"></svg>',
+    )
 
 
 def test_a_transform_target_isinstance_error_propagates() -> None:
@@ -2982,23 +3066,19 @@ def test_attribute_prefix_mutation_from_callback() -> None:
 
 
 @pytest.mark.parametrize(
-    "prefixes",
-    [pytest.param(frozenset({"\ud800"}), id="frozen"), pytest.param({"\ud800"}, id="mutable")],
-)
-@pytest.mark.parametrize(
     "attributes",
     [pytest.param({"a": frozenset({"href"})}, id="exact-rules"), pytest.param({}, id="no-exact-rules")],
 )
 @pytest.mark.parametrize("count", [pytest.param(1, id="single"), pytest.param(32, id="compacted")])
-def test_attribute_prefix_surrogate_raises(
-    prefixes: frozenset[str] | set[str], attributes: dict[str, frozenset[str]], count: int
-) -> None:
-    policy: Final[Policy] = Policy(
-        tags=frozenset({"a"}), attributes=attributes, attribute_prefixes=cast("frozenset[str]", prefixes)
+def test_attribute_prefix_surrogate_added_after_build_raises(attributes: dict[str, frozenset[str]], count: int) -> None:
+    prefixes: Final[set[str]] = set()
+    sanitizer: Final[Sanitizer] = Sanitizer(
+        Policy(tags=frozenset({"a"}), attributes=attributes, attribute_prefixes=cast("frozenset[str]", prefixes))
     )
+    prefixes.add("\ud800")
     html: Final[str] = f"""<a {" ".join(f'data-{index}="1"' for index in range(count))}>x</a>"""
     with pytest.raises(UnicodeEncodeError, match="surrogates not allowed"):
-        sanitize(html, policy)
+        sanitizer.sanitize(html)
 
 
 def test_attribute_prefix_empty_string_raises_valueerror() -> None:

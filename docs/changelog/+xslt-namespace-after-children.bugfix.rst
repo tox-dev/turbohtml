@@ -1,2 +1,2 @@
-An XSLT namespace node copied onto an element after its children no longer moves them to another namespace; one that
-could change their names raises ``ValueError``, as libxslt does.
+An XSLT namespace node copied onto an element after its children now raises ``ValueError``, as libxslt does, instead of
+moving those children to another namespace.

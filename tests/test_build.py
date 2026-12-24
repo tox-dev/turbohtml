@@ -551,6 +551,31 @@ def test_document_rejects_non_node_section_item(section: str) -> None:
         document(**{section: [42]})  # ty: ignore[invalid-argument-type]  # neither a node nor a string
 
 
+@pytest.mark.parametrize(
+    ("value", "markup"),
+    [
+        pytest.param("ab", "ab", id="ascii"),
+        pytest.param("", "", id="empty"),
+        pytest.param("a<&\U0001f600", "a&lt;&amp;\U0001f600", id="escaped-and-astral"),
+    ],
+)
+@pytest.mark.parametrize("section", ["head", "body"])
+def test_document_wraps_a_bare_str_section_in_one_text_node(section: str, value: str, markup: str) -> None:
+    page = document(charset=None, **{section: value})
+    expected = {"head": f"<head>{markup}</head><body></body>", "body": f"<head></head><body>{markup}</body>"}[section]
+    assert page.serialize() == f"<!DOCTYPE html><html>{expected}</html>"
+    holder = page.find(section)
+    assert holder is not None
+    assert [(type(child), child.text) for child in holder.children] == [(Text, value)]
+
+
+@pytest.mark.parametrize("value", [pytest.param(b"ab", id="bytes"), pytest.param(bytearray(b"ab"), id="bytearray")])
+@pytest.mark.parametrize("section", ["head", "body"])
+def test_document_rejects_a_bytes_section(section: str, value: bytes | bytearray) -> None:
+    with pytest.raises(TypeError, match="child must be a node"):
+        document(**{section: value})  # ty: ignore[invalid-argument-type]  # the check is the point
+
+
 def test_document_sections_take_any_iterable() -> None:
     page = document(body=(part for part in ("a", E.b("c"))))
     assert page.serialize().endswith("<body>a<b>c</b></body></html>")
