@@ -5531,9 +5531,7 @@ def test_nested_converter_can_replace_itself() -> None:
         pytest.param("<p>x <u>a</u>lt;y</p>", "&", "x \\&lt;y", "<p>x &amp;lt;y</p>", id="entity-name"),
         pytest.param("<p>x <u>a</u>60;y</p>", "&#", "x \\&#60;y", "<p>x &amp;#60;y</p>", id="entity-number"),
         pytest.param("<p>x <u>a</u>amp;</p>", "a&", "x a\\&amp;", "<p>x a&amp;amp;</p>", id="entity-after-text"),
-        pytest.param(
-            "<p>x <u>a</u>c)</p>", "[a](b)", "x [a](b)c)", '<p>x <a href="b">a</a>c)</p>', id="finished-link"
-        ),
+        pytest.param("<p>x <u>a</u>c)</p>", "[a](b)", "x [a](b)c)", '<p>x <a href="b">a</a>c)</p>', id="finished-link"),
         pytest.param("<p>x <u>a</u>`b</p>", "`a`", "x `a`&#96;b", "<p>x <code>a</code>`b</p>", id="finished-code-span"),
         pytest.param(
             "<p>x <u>a</u>z</p><p>y)`</p>",
@@ -6497,7 +6495,7 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
                 "u": _returns(")"),
                 "s": lambda _element, text: text,
             },
-            "[a](xw\\)[c]\\(z\\)",
+            "[a](xw\\)[c\\](z)",
             "<p>[a](xw)[c](z)</p>",
             id="closer-escaped-before-opener",
         ),
@@ -6546,7 +6544,7 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
         pytest.param(
             "<p><s>x)<i>a</i>y</s></p>",
             {"i": _returns("[a]("), "s": lambda _element, text: text + text},
-            "x)[a]\\(yx)[a](y",
+            "x)[a\\](yx)[a](y",
             "<p>x)[a](yx)[a](y</p>",
             id="repeated-children-close-their-own-link",
         ),
@@ -6651,7 +6649,7 @@ def test_converter_result_link_reads_destination_and_title(
         pytest.param(">q\nz", '[a](xy "t\n>q\nzw")', id="quote-without-space"),
         pytest.param(">", '[a](xy "t\n>w")', id="quote-unfinished"),
         pytest.param("```qqqqqqqqqqqqq`\nz", '[a](xy "t\n\\`\\`\\`qqqqqqqqqqqqq\\`\nzw"\\)', id="backtick-past-head"),
-        pytest.param("`q", '[a](xy "t\n`qw"\\)', id="backtick-unfinished"),
+        pytest.param("`q", '[a](xy "t\n\\`qw"\\)', id="backtick-unfinished"),
         pytest.param("_\t_\t_\nz", '[a](xy "t\n_\t_\t_\nzw")', id="tabbed-underscore-break"),
         pytest.param("<div>\nz\n\t\nz", '[a](xy "t\n<div>\nz\n\t\nzw")', id="html-block-tab-line"),
         pytest.param(
