@@ -144,3 +144,37 @@ def test_label_closing_converter_results_steps_grow_linearly(work_steps: WorkSte
 
 def _label_result(text: str, _element: Element, _content: str) -> str:
     return text
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        pytest.param("[a", id="label-open"),
+        pytest.param("x", id="no-label"),
+        pytest.param("-[a", id="label-after-dash"),
+    ],
+)
+@pytest.mark.parametrize(
+    "code",
+    [pytest.param("]: y", id="closer"), pytest.param("q", id="plain")],
+)
+def test_code_spans_after_result_label_steps_grow_linearly(work_steps: WorkSteps, lead: str, code: str) -> None:
+    # every span that could end the label looks back a bounded stretch for its `[`, however many spans came before
+    markdown = Markdown(converters={"v": lambda _element, _text: lead})
+    work_steps.assert_linear(
+        lambda count: partial(parse(f"<p><v>a</v>{f'<code>{code}</code> ' * count}</p>").to_markdown, markdown),
+        (500, 2000),
+    )
+
+
+@pytest.mark.parametrize("wrap", [pytest.param("{}", id="identity"), pytest.param("[b{}", id="label")])
+def test_converted_code_spans_after_result_label_steps_grow_linearly(work_steps: WorkSteps, wrap: str) -> None:
+    # a span in a converted element looks back only through that element's own text, however deep it sits
+    markdown = Markdown(converters={"v": lambda _element, _text: "[a", "w": lambda _element, text: wrap.format(text)})
+    work_steps.assert_linear(
+        lambda count: partial(
+            parse(f"<p><v>a</v>{'<w>' * count}{'<code>]: y</code> ' * count}{'</w>' * count}</p>").to_markdown,
+            markdown,
+        ),
+        (500, 2000),
+    )
