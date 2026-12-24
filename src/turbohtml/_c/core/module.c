@@ -36,7 +36,7 @@ static PyObject *list_drain(PyObject *iterator) {
 }
 
 PyObject *th_list_of(PyObject *iterable) {
-    if (PyList_CheckExact(iterable) || PyTuple_CheckExact(iterable)) {
+    if (PyList_CheckExact(iterable) || PyTuple_CheckExact(iterable) || PyAnySet_CheckExact(iterable)) {
         return PySequence_List(iterable);
     }
     PyObject *iterator = PyObject_GetIter(iterable);
