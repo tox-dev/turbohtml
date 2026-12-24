@@ -2769,10 +2769,12 @@ def test_mistyped_policy_mapping_raises_typeerror(
         pytest.param({"set_attributes": {"a": {"\ud800": "x"}}}, id="set-attributes-name"),
         pytest.param({"transform_tags": {"b": "i\ud800"}}, id="transform-target"),
         pytest.param({"transform_tags": {"b": Transform("i", {"\ud800": "x"})}}, id="transform-attribute-name"),
+        pytest.param({"attribute_prefixes": frozenset({"data-", "d\ud800"})}, id="attribute-prefix"),
+        pytest.param({"attribute_prefixes": {"d\ud800"}}, id="attribute-prefix-mutable"),
     ],
 )
 def test_a_policy_name_that_cannot_encode_is_rejected_up_front(
-    fields: dict[str, dict[str, dict[str, str]] | dict[str, str | Transform]],
+    fields: dict[str, dict[str, dict[str, str]] | dict[str, str | Transform] | frozenset[str] | set[str]],
 ) -> None:
     with pytest.raises(UnicodeEncodeError):
         Sanitizer(Policy(**fields))  # ty: ignore[invalid-argument-type]  # one field per case, each well typed
@@ -3049,23 +3051,19 @@ def test_attribute_prefix_mutation_from_callback() -> None:
 
 
 @pytest.mark.parametrize(
-    "prefixes",
-    [pytest.param(frozenset({"\ud800"}), id="frozen"), pytest.param({"\ud800"}, id="mutable")],
-)
-@pytest.mark.parametrize(
     "attributes",
     [pytest.param({"a": frozenset({"href"})}, id="exact-rules"), pytest.param({}, id="no-exact-rules")],
 )
 @pytest.mark.parametrize("count", [pytest.param(1, id="single"), pytest.param(32, id="compacted")])
-def test_attribute_prefix_surrogate_raises(
-    prefixes: frozenset[str] | set[str], attributes: dict[str, frozenset[str]], count: int
-) -> None:
-    policy: Final[Policy] = Policy(
-        tags=frozenset({"a"}), attributes=attributes, attribute_prefixes=cast("frozenset[str]", prefixes)
+def test_attribute_prefix_surrogate_added_after_build_raises(attributes: dict[str, frozenset[str]], count: int) -> None:
+    prefixes: Final[set[str]] = set()
+    sanitizer: Final[Sanitizer] = Sanitizer(
+        Policy(tags=frozenset({"a"}), attributes=attributes, attribute_prefixes=cast("frozenset[str]", prefixes))
     )
+    prefixes.add("\ud800")
     html: Final[str] = f"""<a {" ".join(f'data-{index}="1"' for index in range(count))}>x</a>"""
     with pytest.raises(UnicodeEncodeError, match="surrogates not allowed"):
-        sanitize(html, policy)
+        sanitizer.sanitize(html)
 
 
 def test_attribute_prefix_empty_string_raises_valueerror() -> None:

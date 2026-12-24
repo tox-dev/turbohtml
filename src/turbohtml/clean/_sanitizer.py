@@ -143,6 +143,8 @@ class Sanitizer:
     :raises ValueError: if a name the sanitizer writes into the output (a ``set_attributes`` or :class:`Transform`
         attribute name, a ``transform_tags`` target tag) is not one :class:`turbohtml.Element` accepts, or a target tag
         does not start with an ASCII letter, since the output would reparse it as other names or as text.
+    :raises UnicodeEncodeError: if a name the sanitizer writes, or an ``attribute_prefixes`` entry, holds a lone
+        surrogate.
     """
 
     def __init__(self, options: Policy | None = None) -> None:
@@ -152,6 +154,12 @@ class Sanitizer:
         if not isinstance(disposition, OnDisallowed):
             msg = f"Policy.on_disallowed_tag must be an OnDisallowed, got {type(disposition).__name__}"
             raise TypeError(msg)
+        prefixes = self.policy.attribute_prefixes
+        # the walk compares prefixes as UTF-8, so a lone surrogate fails here, not on the first unlisted attribute; a
+        # non-set or non-str prefix keeps the TypeError each sanitize call raises
+        for prefix in prefixes if isinstance(prefixes, (set, frozenset)) else ():
+            if isinstance(prefix, str):
+                str.encode(prefix)
         (
             self._attributes,
             self._link_rel,
