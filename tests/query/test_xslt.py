@@ -2272,7 +2272,7 @@ _LATE_NAMESPACE_SOURCE: Final[str] = (
         pytest.param(
             '<r xmlns:p="urn:p"/>',
             '<o><x/><xsl:copy-of select="/*/namespace::*"/></o>',
-            "namespace node for prefix 'p'",
+            "namespace node for prefix 'xml'",
             id="unbound-prefix",
         ),
         pytest.param(
@@ -2291,8 +2291,39 @@ _LATE_NAMESPACE_SOURCE: Final[str] = (
         pytest.param(
             '<r xmlns="urn:d"/>',
             '<q:o xmlns:q="urn:q"><x/><xsl:copy-of select="/*/namespace::*"/></q:o>',
-            "the default namespace node",
+            "namespace node for prefix 'xml'",
             id="default-after-unbound-child",
+        ),
+        pytest.param(
+            _LATE_NAMESPACE_SOURCE,
+            '<o xmlns:p="urn:B"><xsl:element name="n"><p:y/><xsl:copy-of select="/r/*[2]/namespace::p"/>'
+            "</xsl:element></o>",
+            "namespace node for prefix 'p'",
+            id="same-binding-in-scope",
+        ),
+        pytest.param(
+            _LATE_NAMESPACE_SOURCE,
+            "<n><y/><xsl:copy-of select=\"/r/namespace::*[name() = 'xml']\"/></n>",
+            "namespace node for prefix 'xml'",
+            id="xml-namespace",
+        ),
+        pytest.param(
+            _LATE_NAMESPACE_SOURCE,
+            '<p:n xmlns:p="urn:X"><y/><xsl:copy-of select="/r/namespace::p"/></p:n>',
+            "namespace node for prefix 'p'",
+            id="prefix-the-element-uses",
+        ),
+        pytest.param(
+            _LATE_NAMESPACE_SOURCE,
+            "<n><y/><xsl:copy-of select=\"/r/*[2]/namespace::*[name() = '']\"/></n>",
+            "the default namespace node",
+            id="default-on-element-in-no-namespace",
+        ),
+        pytest.param(
+            '<s><c0 xmlns:p="urn:A" p:b="2"/><c3><k xmlns:p="urn:C"/></c3></s>',
+            '<m><xsl:copy-of select="/s/c3/k/namespace::p | /s/c0"/></m>',
+            "namespace node for prefix 'p'",
+            id="after-earlier-element-of-the-same-set",
         ),
     ],
 )
@@ -2300,27 +2331,6 @@ def test_transform_namespace_node_after_children_raises(source: str, result: str
     body = f'<xsl:template match="/">{result}</xsl:template>'
     with pytest.raises(ValueError, match=f"{message} must be added before any child nodes"):
         _run(source, body, method="xml")
-
-
-@pytest.mark.parametrize(
-    ("result", "expected"),
-    [
-        pytest.param(
-            '<o xmlns:p="urn:B"><xsl:element name="n"><p:y/><xsl:copy-of select="/r/*[2]/namespace::p"/>'
-            "</xsl:element></o>",
-            '<o xmlns:p="urn:B"><n><p:y/></n></o>',
-            id="same-binding-in-scope",
-        ),
-        pytest.param(
-            "<n><y/><xsl:copy-of select=\"/r/namespace::*[name() = 'xml']\"/></n>",
-            "<n><y/></n>",
-            id="xml-namespace",
-        ),
-    ],
-)
-def test_transform_namespace_node_after_children_that_binds_nothing_new(result: str, expected: str) -> None:
-    body = f'<xsl:template match="/">{result}</xsl:template>'
-    assert _run(_LATE_NAMESPACE_SOURCE, body, method="xml") == expected
 
 
 def test_transform_default_namespace_node_keeps_the_declared_default() -> None:

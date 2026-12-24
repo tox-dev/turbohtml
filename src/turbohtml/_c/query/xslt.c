@@ -3351,18 +3351,31 @@ static int uses_prefix(engine *eng, const th_node *element, const char *prefix, 
    xmlns:prefix otherwise. As libxslt does, it declares nothing for the xml namespace, which every element has without
    a declaration, nor for a binding out_parent already has in scope, and the first binding of a prefix out_parent
    declares stays. Nor does it bind a prefix that out_parent's name or attributes use, which would move them to another
-   namespace. Once out_parent has children, any binding it would add raises the error libxslt raises, since a child
-   already placed may rely on the binding it replaces. */
+   namespace. Once out_parent has children, every namespace node raises, one that would declare nothing included:
+   XSLT 1.0 erratum E25 makes it an error and lets it be signalled or ignored, and ignoring a binding a child already
+   placed may need would leave that child unreadable. */
 static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
-    if (xp_namespace_ordinal(item.attr) == 0) {
-        return 0;
-    }
     const char *prefix;
     Py_ssize_t prefix_len;
     const char *uri;
     Py_ssize_t uri_len;
     if (xp_namespace_parts(eng->src_tree, item, &prefix, &prefix_len, &uri, &uri_len) < 0) { /* GCOVR_EXCL_BR_LINE */
         return fail(eng, "out of memory");                                                   /* GCOVR_EXCL_LINE */
+    }
+    if (out_parent->first_child != NULL) {
+        if (prefix_len == 0) {
+            PyErr_SetString(PyExc_ValueError, "xslt: the default namespace node must be added before any child nodes "
+                                              "are added to an element");
+        } else {
+            PyErr_Format(PyExc_ValueError,
+                         "xslt: namespace node for prefix '%.*s' must be added before any child nodes are added to an "
+                         "element",
+                         (int)prefix_len, prefix);
+        }
+        return fail_py(eng);
+    }
+    if (xp_namespace_ordinal(item.attr) == 0) {
+        return 0;
     }
     Py_ssize_t wide_len;
     Py_UCS4 *wide = ucs4_from_utf8(prefix, prefix_len, &wide_len);
@@ -3383,8 +3396,8 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     /* an xmlns="" on an element with a prefixed name places nothing and is no namespace node (XPath 1.0 5.4): it
        only keeps an inherited default off, so before any child relies on it a copied default namespace node replaces
        it */
-    if (!used && prefix_len == 0 && out_parent->first_child == NULL &&
-        attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL && declared_len == 0) {
+    if (!used && prefix_len == 0 && attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL &&
+        declared_len == 0) {
         (void)th_node_attr_del(eng->out_tree, out_parent, name, name_len);
         eng->default_bound = 1;
     }
@@ -3392,18 +3405,7 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
        itself would go stale once it declares one */
     int declared = used || attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL;
     int rc = declared ? 1 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
-    int late = rc == 0 && out_parent->first_child != NULL;
-    if (late) {
-        if (prefix_len == 0) {
-            PyErr_SetString(PyExc_ValueError, "xslt: the default namespace node must be added before any child nodes "
-                                              "are added to an element");
-        } else {
-            PyErr_Format(PyExc_ValueError,
-                         "xslt: namespace node for prefix '%s' must be added before any child nodes are added to an "
-                         "element",
-                         name + 6);
-        }
-    } else if (rc == 0) {
+    if (rc == 0) {
         rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
         /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its children
            may no longer find its source parent's namespace nodes in scope */
@@ -3416,9 +3418,6 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     PyMem_Free(wide);
     PyMem_Free(name);
     PyMem_Free(value);
-    if (late) {
-        return fail_py(eng);
-    }
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
