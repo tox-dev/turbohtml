@@ -24,9 +24,9 @@ if TYPE_CHECKING:
     from turbohtml import Document
 
 
-# a <b> holding four nested ones: their walks take over the records each sibling key keeps per parent, so the walks of
-# the outer run store a sibling answer for every key
-_NESTED_B: Final[str] = f"{'<b>' * 5}{'</b>' * 5}"
+# a <b> holding four nested ones and an <i>: their walks take over the records each sibling key keeps per parent, so
+# the walks of the outer run store a sibling answer for every key
+_NESTED_B: Final[str] = f"{'<b>' * 5}<i></i>{'</b>' * 5}"
 
 _DOC: Final[str] = (
     "<ul id=list><li class=item>a</li><li class='item on'>b</li><li class=item>c</li></ul><p id=p>after</p>"
@@ -1611,8 +1611,8 @@ def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
 def test_queries_stop_once_the_sibling_memo_fills(
     work_steps: WorkSteps, query: Callable[[Element, str], object], selector: str
 ) -> None:
-    # each <b> past the first 32 stores one sibling answer per alternative, so the memo fills near the 1,600th; past it
-    # every remaining <b> would walk all its siblings once per alternative
+    # each outer <b> past the first 32 stores one sibling answer per alternative, so the memo fills near the 1,600th;
+    # past it every remaining <b> would walk all its siblings once per alternative
     alternatives = ",".join(f"a{index} {selector}" for index in range(1000))
     work_steps.assert_within(
         partial(_query_over_memo, query, _sibling_run(4000), alternatives),
@@ -1627,7 +1627,7 @@ def _query_over_memo(query: Callable[[Element, str], object], main: Element, sel
 
 
 def _sibling_run(count: int) -> Element:
-    return cast("Element", parse(f"<main>{'<b><i></i></b>' * count}</main>").select_one("main"))
+    return cast("Element", parse(f"<main>{_NESTED_B * count}</main>").select_one("main"))
 
 
 def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:
