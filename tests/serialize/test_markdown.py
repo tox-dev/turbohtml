@@ -4533,12 +4533,21 @@ _CODE_AFTER_ONE_RESULT: Final[str] = "<p><u>a</u></p><pre>&lt;i&gt;</pre>"
             "```\n```\n\n> \\<i>",
             id="quote-after",
         ),
+        pytest.param(
+            "<div>t <span><u>a</u><pre>&lt;i&gt;</pre></span></div>",
+            {"u": "<x-a>"},
+            Markdown(code=Markdown.Code(block_style="indented"), document=Markdown.Document(block_spacing="single")),
+            "t <x-a>\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tag-heading-a-converted-inline",
+        ),
     ],
 )
 def test_converter_result_containers_keep_the_code_after_them_code(
     html: str, results: dict[str, str], options: Markdown, expected: str
 ) -> None:
-    converters = {"div": lambda _element, text: text} | {tag: _constant(result) for tag, result in results.items()}
+    converters = {"div": lambda _element, text: text, "span": lambda _element, text: text} | {
+        tag: _constant(result) for tag, result in results.items()
+    }
     markdown = parse(html).to_markdown(replace(options, converters=converters))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
