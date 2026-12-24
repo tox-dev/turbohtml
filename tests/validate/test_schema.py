@@ -9,7 +9,7 @@ import pytest
 
 from turbohtml import Document, DocumentFragment, Text, parse_xml
 from turbohtml.clean import Policy, sanitize_node
-from turbohtml.validate import RelaxNG, SchemaValidationError, ValidationResult, XMLSchema
+from turbohtml.validate import RelaxNG, SchemaValidationError, ValidationError, ValidationResult, XMLSchema
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -670,3 +670,71 @@ def test_xsd_attribute_is_not_matched_by_a_name_ending_inside_its_last_character
     assert xsd_ok(schema, '<doc ab中="1"/>')
     result: Final[ValidationResult] = XMLSchema(schema).validate(parse_xml('<doc abö="1"/>'))
     assert [error.message for error in result.errors] == ["attribute 'abö' is not declared"]
+
+
+@pytest.mark.parametrize("schema_type", [pytest.param(XMLSchema, id="xsd"), pytest.param(RelaxNG, id="relax-ng")])
+@pytest.mark.parametrize(
+    ("source", "type_name"),
+    [
+        pytest.param(5, "int", id="int"),
+        pytest.param(b"<r/>", "bytes", id="bytes"),
+        pytest.param(None, "NoneType", id="none"),
+    ],
+)
+def test_schema_source_of_another_type_names_the_argument(
+    schema_type: type[XMLSchema | RelaxNG], source: int | bytes | None, type_name: str
+) -> None:
+    with pytest.raises(TypeError, match=f"^source must be a str or a parsed Node, not {type_name}$"):
+        schema_type(source)  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(XMLSchema(f'<xs:schema {_XS}><xs:element name="r"/></xs:schema>'), id="xsd"),
+        pytest.param(RelaxNG(f'<element xmlns="{_RELAXNG_NS}"><anyName/><text/></element>'), id="relax-ng"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("node", "type_name"), [pytest.param(5, "int", id="int"), pytest.param("<r/>", "str", id="str")]
+)
+def test_validate_names_a_document_of_another_type(
+    schema: XMLSchema | RelaxNG, node: int | str, type_name: str
+) -> None:
+    with pytest.raises(TypeError, match=f"^schema validation requires a Document or an Element, not {type_name}$"):
+        schema.validate(node)  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        pytest.param({"base_url": 5}, "base_url must be a str, an os.PathLike or None, not int", id="base_url"),
+        pytest.param(
+            {"include_root": 5}, "include_root must be a str, an os.PathLike or None, not int", id="include_root"
+        ),
+    ],
+)
+def test_relaxng_resource_option_of_another_type_raises(options: dict[str, int], message: str) -> None:
+    with pytest.raises(TypeError, match=message):
+        RelaxNG(f'<element name="r" xmlns="{_RELAXNG_NS}"><empty/></element>', **options)  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+
+
+@pytest.mark.parametrize(
+    ("errors", "message"),
+    [
+        pytest.param("bad", "errors must be a tuple of ValidationError, not str", id="str"),
+        pytest.param([], "errors must be a tuple of ValidationError, not list", id="list"),
+        pytest.param(("bad",), "errors must hold only ValidationError, not str", id="str-member"),
+    ],
+)
+def test_schema_validation_error_rejects_errors_of_another_type(
+    errors: str | list[str] | tuple[str], message: str
+) -> None:
+    with pytest.raises(TypeError, match=f"^{message}$"):
+        SchemaValidationError(errors)  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+
+
+def test_schema_validation_error_reads_its_first_error() -> None:
+    error = ValidationError("first", "/r", 1, "structure")
+    assert str(SchemaValidationError((error, ValidationError("second", "/r", 2, "structure")))) == "first"
+    assert str(SchemaValidationError(())) == "document is invalid"

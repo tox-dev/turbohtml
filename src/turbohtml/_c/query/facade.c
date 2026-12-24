@@ -13,6 +13,32 @@
 
 #include <string.h>
 
+/* The member at `index` when it is a `type` instance, else NULL with a TypeError naming what it is. */
+static PyObject *facade_member(PyObject *nodes, Py_ssize_t index, PyObject *type, const char *expected) {
+    PyObject *member = PyList_GET_ITEM(nodes, index);
+    if (PyObject_TypeCheck(member, (PyTypeObject *)type)) {
+        return member;
+    }
+    PyObject *name = PyType_GetName(Py_TYPE(member));
+    if (name != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        PyErr_Format(PyExc_TypeError, "Query members must be %s, not %U", expected, name);
+        Py_DECREF(name);
+    }
+    return NULL;
+}
+
+/* Unpack the (nodes, text) arguments, naming the text argument in the TypeError when it is not a str. */
+static int facade_list_and_str(PyObject *args, PyObject **nodes, PyObject **text, const char *what) {
+    if (!PyArg_ParseTuple(args, "O!O", &PyList_Type, nodes, text)) {
+        return -1;
+    }
+    if (!PyUnicode_Check(*text)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a str", what);
+        return -1;
+    }
+    return 0;
+}
+
 /* Borrow the node behind one Element wrapper, rejecting anything else. */
 TH_NODE_API(static, th_node *, facade_node, (PyObject * module, PyObject *element), (module, element),
             (PyObject * module, PyObject *element),
@@ -438,7 +464,7 @@ PyObject *turbohtml_query_children(PyObject *module, PyObject *args) {
 PyObject *turbohtml_query_closest(PyObject *module, PyObject *args) {
     PyObject *nodes;
     PyObject *selector;
-    if (!PyArg_ParseTuple(args, "O!U", &PyList_Type, &nodes, &selector)) {
+    if (facade_list_and_str(args, &nodes, &selector, "selector") < 0) {
         return NULL;
     }
     PyObject *out = PyList_New(0);
@@ -528,6 +554,13 @@ PyObject *turbohtml_query_text(PyObject *module, PyObject *args) {
     /* A member's text is collected again for each member it is nested in. The HTML parser nests no deeper than
        TH_MAX_TREE_DEPTH, so only members past that depth, which only XML or built trees reach, draw on the allowance.
        Every member draws on it until it first runs out, so a small result never measures the depths. */
+    PyObject *node_type = ((module_state *)PyModule_GetState(module))->node_type;
+    for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
+        if (facade_member(nodes, index, node_type, "nodes") == NULL) {
+            Py_DECREF(parts);
+            return NULL;
+        }
+    }
     Py_ssize_t remaining = (Py_ssize_t)64 * 1024 * 1024;
     Py_ssize_t *depths = NULL;
     int status = 0;
@@ -586,16 +619,21 @@ static PyObject *facade_attrs(PyObject *element) {
 
 /* _query_attr(module, nodes, name) -> str | None: the first element's attribute, a tokenized one joined with a
    space, or None when the set is empty or the attribute is absent. */
-PyObject *turbohtml_query_attr(PyObject *Py_UNUSED(module), PyObject *args) {
+PyObject *turbohtml_query_attr(PyObject *module, PyObject *args) {
     PyObject *nodes;
     PyObject *name;
-    if (!PyArg_ParseTuple(args, "O!U", &PyList_Type, &nodes, &name)) {
+    if (facade_list_and_str(args, &nodes, &name, "attribute name") < 0) {
         return NULL;
     }
     if (PyList_GET_SIZE(nodes) == 0) {
         Py_RETURN_NONE;
     }
-    PyObject *attrs = facade_attrs(PyList_GET_ITEM(nodes, 0));
+    PyObject *element =
+        facade_member(nodes, 0, ((module_state *)PyModule_GetState(module))->element_type, "Element instances");
+    if (element == NULL) {
+        return NULL;
+    }
+    PyObject *attrs = facade_attrs(element);
     if (attrs == NULL) { /* GCOVR_EXCL_BR_LINE: the attrs property cannot fail for an element */
         return NULL;     /* GCOVR_EXCL_LINE */
     }
@@ -647,14 +685,19 @@ static int facade_set_classes(PyObject *element, PyObject *classes) {
 }
 
 /* _query_has_class(module, nodes, name) -> bool: does any wrapped element carry the class? */
-PyObject *turbohtml_query_has_class(PyObject *Py_UNUSED(module), PyObject *args) {
+PyObject *turbohtml_query_has_class(PyObject *module, PyObject *args) {
     PyObject *nodes;
     PyObject *name;
-    if (!PyArg_ParseTuple(args, "O!U", &PyList_Type, &nodes, &name)) {
+    if (facade_list_and_str(args, &nodes, &name, "class name") < 0) {
         return NULL;
     }
+    PyObject *element_type = ((module_state *)PyModule_GetState(module))->element_type;
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
-        PyObject *classes = facade_class_list(PyList_GET_ITEM(nodes, index));
+        PyObject *element = facade_member(nodes, index, element_type, "Element instances");
+        if (element == NULL) {
+            return NULL;
+        }
+        PyObject *classes = facade_class_list(element);
         if (classes == NULL) { /* GCOVR_EXCL_BR_LINE: the class read cannot fail for an element */
             return NULL;       /* GCOVR_EXCL_LINE */
         }
@@ -670,14 +713,18 @@ PyObject *turbohtml_query_has_class(PyObject *Py_UNUSED(module), PyObject *args)
 enum facade_class_edit { FACADE_CLASS_ADD, FACADE_CLASS_REMOVE, FACADE_CLASS_TOGGLE };
 
 /* Apply one class edit across the wrapped elements; the caller answers with its own query object. */
-static PyObject *facade_edit_classes(PyObject *args, enum facade_class_edit edit) {
+static PyObject *facade_edit_classes(PyObject *module, PyObject *args, enum facade_class_edit edit) {
     PyObject *nodes;
     PyObject *name;
-    if (!PyArg_ParseTuple(args, "O!U", &PyList_Type, &nodes, &name)) {
+    if (facade_list_and_str(args, &nodes, &name, "class name") < 0) {
         return NULL;
     }
+    PyObject *element_type = ((module_state *)PyModule_GetState(module))->element_type;
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(nodes); index++) {
-        PyObject *element = PyList_GET_ITEM(nodes, index);
+        PyObject *element = facade_member(nodes, index, element_type, "Element instances");
+        if (element == NULL) {
+            return NULL;
+        }
         PyObject *classes = facade_class_list(element);
         if (classes == NULL) { /* GCOVR_EXCL_BR_LINE: the class read cannot fail for an element */
             return NULL;       /* GCOVR_EXCL_LINE */
@@ -714,16 +761,16 @@ static PyObject *facade_edit_classes(PyObject *args, enum facade_class_edit edit
 }
 
 /* _query_add_class(module, nodes, name) -> None */
-PyObject *turbohtml_query_add_class(PyObject *Py_UNUSED(module), PyObject *args) {
-    return facade_edit_classes(args, FACADE_CLASS_ADD);
+PyObject *turbohtml_query_add_class(PyObject *module, PyObject *args) {
+    return facade_edit_classes(module, args, FACADE_CLASS_ADD);
 }
 
 /* _query_remove_class(module, nodes, name) -> None */
-PyObject *turbohtml_query_remove_class(PyObject *Py_UNUSED(module), PyObject *args) {
-    return facade_edit_classes(args, FACADE_CLASS_REMOVE);
+PyObject *turbohtml_query_remove_class(PyObject *module, PyObject *args) {
+    return facade_edit_classes(module, args, FACADE_CLASS_REMOVE);
 }
 
 /* _query_toggle_class(module, nodes, name) -> None */
-PyObject *turbohtml_query_toggle_class(PyObject *Py_UNUSED(module), PyObject *args) {
-    return facade_edit_classes(args, FACADE_CLASS_TOGGLE);
+PyObject *turbohtml_query_toggle_class(PyObject *module, PyObject *args) {
+    return facade_edit_classes(module, args, FACADE_CLASS_TOGGLE);
 }

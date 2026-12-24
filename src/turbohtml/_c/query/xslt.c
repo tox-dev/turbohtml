@@ -10291,6 +10291,19 @@ static th_node *stylesheet_root(th_node *node) {
     return NULL; /* GCOVR_EXCL_LINE: an XML document always has a root element */
 }
 
+/* Borrow the tree behind a node argument; anything else raises a TypeError that says which argument it was. */
+static int xslt_borrow(PyObject *module, PyObject *value, const char *expected, th_tree **tree, th_node **node) {
+    if (is_node(value, PyModule_GetState(module))) {
+        return turbohtml_node_borrow(module, value, tree, node);
+    }
+    PyObject *type_name = PyType_GetName(Py_TYPE(value));
+    if (type_name != NULL) { /* GCOVR_EXCL_BR_LINE: only allocation fails */
+        PyErr_Format(PyExc_TypeError, "xslt: %s, not %U", expected, type_name);
+        Py_DECREF(type_name);
+    }
+    return -1;
+}
+
 TH_NODE_API(static, PyObject *, stylesheet_import_hrefs,
             (PyObject * module, PyObject *stylesheet, PyObject *base, int allow_imports),
             (module, stylesheet, base, allow_imports),
@@ -10302,7 +10315,7 @@ TH_NODE_API(static, PyObject *, stylesheet_import_hrefs,
     }
     th_tree *tree;
     th_node *node;
-    if (turbohtml_node_borrow(module, stylesheet, &tree, &node) < 0) {
+    if (xslt_borrow(module, stylesheet, "stylesheet must be a parsed Node", &tree, &node) < 0) {
         Py_DECREF(hrefs);
         return NULL;
     }
@@ -10560,6 +10573,10 @@ PyObject *turbohtml_xslt_resolve_imports(PyObject *module, PyObject *args) {
         return NULL; /* GCOVR_EXCL_LINE: private typed boundary */
     }
     /* GCOVR_EXCL_BR_STOP */
+    if (th_resource_check_argument(base, "base_url") < 0 ||
+        th_resource_check_argument(import_root, "import_root") < 0) {
+        return NULL;
+    }
     PyObject *hrefs = stylesheet_import_hrefs(module, stylesheet, base, allow_imports);
     if (hrefs == NULL) {
         return NULL;
@@ -10648,13 +10665,10 @@ static int copy_imports(PyObject *module, xslt_compiled *compiled, PyObject *imp
         PyObject *item = PyList_GET_ITEM(imports_obj, index);
         th_tree *import_tree;
         th_node *import_node;
-        /* The resolver returns only parse_xml results. */
-        /* GCOVR_EXCL_BR_START */
-        if (turbohtml_node_borrow(module, item, &import_tree, &import_node) < 0) {
-            PyMem_Free(imports); /* GCOVR_EXCL_LINE */
-            return -1;           /* GCOVR_EXCL_LINE */
+        if (xslt_borrow(module, item, "imports must hold parsed Nodes", &import_tree, &import_node) < 0) {
+            PyMem_Free(imports);
+            return -1;
         }
-        /* GCOVR_EXCL_BR_STOP */
         int has_root = 0;
         Py_BEGIN_CRITICAL_SECTION(turbohtml_node_handle(item));
         th_node *import_root = stylesheet_root(import_node);
@@ -10689,18 +10703,23 @@ TH_NODE_API(, PyObject *, turbohtml_xslt_compile, (PyObject * module, PyObject *
         return NULL; /* GCOVR_EXCL_LINE: private typed boundary */
     }
     /* GCOVR_EXCL_BR_STOP */
+    if (imports_obj != Py_None && !PyList_Check(imports_obj)) {
+        PyObject *name = PyType_GetName(Py_TYPE(imports_obj));
+        if (name != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            PyErr_Format(PyExc_TypeError, "xslt: imports must be a list of parsed stylesheets or None, not %U", name);
+            Py_DECREF(name);
+        }
+        return NULL;
+    }
     if (operation_limit < 0) {
         PyErr_SetString(PyExc_ValueError, "operation_limit must be non-negative");
         return NULL;
     }
     th_tree *sheet_tree;
     th_node *sheet_node;
-    /* _xslt_resolve_imports validates this facade argument first. */
-    /* GCOVR_EXCL_BR_START */
-    if (turbohtml_node_borrow(module, stylesheet_obj, &sheet_tree, &sheet_node) < 0) {
-        return NULL; /* GCOVR_EXCL_LINE */
+    if (xslt_borrow(module, stylesheet_obj, "stylesheet must be a parsed Node", &sheet_tree, &sheet_node) < 0) {
+        return NULL;
     }
-    /* GCOVR_EXCL_BR_STOP */
     xslt_compiled *compiled = PyMem_Calloc(1, sizeof(xslt_compiled));
     if (compiled == NULL) {      /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
@@ -10727,7 +10746,7 @@ TH_NODE_API(, PyObject *, turbohtml_xslt_compile, (PyObject * module, PyObject *
     th_node **imports = NULL;
     Py_ssize_t nimports = 0;
     int status = copy_imports(module, compiled, imports_obj, &imports, &nimports);
-    if (status == 0) { /* GCOVR_EXCL_BR_LINE: copy_imports fails only on allocation or an invalid parser result */
+    if (status == 0) {
         status = analyze(&compiled->model, compiled->sheet_root, imports, nimports);
     }
     if (status == 0) {
@@ -10816,17 +10835,14 @@ TH_NODE_API(, PyObject *, turbohtml_xslt_transform, (PyObject * module, PyObject
             return NULL;
         }
     }
-    if (/* GCOVR_EXCL_BR_LINE: Transform stores only the compile capsule */ !PyCapsule_CheckExact(compiled_obj)) {
-        PyErr_SetString(PyExc_TypeError, "xslt: expected a compiled Transform"); /* GCOVR_EXCL_LINE */
-        return NULL;                                                             /* GCOVR_EXCL_LINE */
+    if (!PyCapsule_IsValid(compiled_obj, XSLT_CAPSULE)) {
+        PyErr_SetString(PyExc_TypeError, "xslt: expected a compiled Transform");
+        return NULL;
     }
     xslt_compiled *compiled = PyCapsule_GetPointer(compiled_obj, XSLT_CAPSULE);
-    if (compiled == NULL) { /* GCOVR_EXCL_BR_LINE: Transform stores only this capsule name */
-        return NULL;        /* GCOVR_EXCL_LINE */
-    }
     th_tree *src_tree;
     th_node *src_node;
-    if (turbohtml_node_borrow(module, source_obj, &src_tree, &src_node) < 0) {
+    if (xslt_borrow(module, source_obj, "source must be a parsed Node", &src_tree, &src_node) < 0) {
         return NULL;
     }
     engine eng = {0};
