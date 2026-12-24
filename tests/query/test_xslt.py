@@ -1002,54 +1002,56 @@ def test_transform_literal_namespace_declarations_follow_output_scope(body: str,
         pytest.param(
             'xmlns:p="urn:mine"',
             'xmlns:p="urn:theirs"',
-            '<xsl:copy-of select="@*"/><entry/>',
-            '<doc xmlns:p="urn:mine"><set{attributes}><entry xmlns:p="urn:mine"/></set></doc>',
+            "<entry/>",
+            '<doc xmlns:p="urn:mine"><set xmlns:p="urn:theirs"{attributes}><entry xmlns:p="urn:mine"/></set></doc>',
             id="prefix-shadowed",
         ),
         pytest.param(
             'xmlns="urn:mine"',
             'xmlns="urn:theirs"',
-            '<xsl:copy-of select="@*"/><entry/>',
-            '<doc xmlns="urn:mine"><set{attributes}><entry xmlns="urn:mine"/></set></doc>',
-            id="default-shadowed",
+            "<entry/>",
+            '<doc xmlns="urn:mine"><set{attributes}><entry/></set></doc>',
+            id="default-kept-by-its-element",
         ),
         pytest.param(
             'xmlns:p="urn:mine"',
             'xmlns:p="urn:mine"',
-            '<xsl:copy-of select="@*"/><entry/>',
+            "<entry/>",
             '<doc xmlns:p="urn:mine"><set{attributes}><entry/></set></doc>',
             id="prefix-repeated",
         ),
         pytest.param(
             'xmlns:p="urn:mine"',
             'xmlns:p="urn:mine"',
-            '<xsl:copy-of select="@*"/><entry xmlns:q="urn:fresh"/>',
+            '<entry xmlns:q="urn:fresh"/>',
             '<doc xmlns:p="urn:mine"><set{attributes}><entry xmlns:q="urn:fresh"/></set></doc>',
             id="prefix-never-declared",
         ),
     ],
 )
-def test_transform_literal_child_redeclares_namespace_shadowed_by_copied_attribute(
+def test_transform_literal_child_redeclares_namespace_shadowed_by_copied_namespace(
     declare: str, copied: str, content: str, expected: str, fillers: int
 ) -> None:
-    attributes: Final[str] = "".join([*(f' f{index}="{index}"' for index in range(fillers)), f" {copied}"])
+    attributes: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
     body: Final[str] = (
-        f'<xsl:template match="/"><doc><xsl:for-each select="*"><set>{content}</set></xsl:for-each></doc>'
-        "</xsl:template>"
+        '<xsl:template match="/"><doc><xsl:for-each select="*"><set><xsl:copy-of select="@*|namespace::*"/>'
+        f"{content}</set></xsl:for-each></doc></xsl:template>"
     )
-    result: Final[str] = Transform(_sheet(body, method="xml", declare=declare))(parse_xml(f"<bag{attributes}/>"))
+    source: Final[turbohtml.Document] = parse_xml(f"<bag{attributes} {copied}/>")
+    result: Final[str] = Transform(_sheet(body, method="xml", declare=declare))(source)
     assert result == expected.format(attributes=attributes)
 
 
 @pytest.mark.parametrize(
-    "attribute",
+    ("attribute", "parser"),
     [
-        pytest.param('k{index}="{index}"', id="copied-attributes"),
-        pytest.param('xmlns:n{index}="urn:n{index}"', id="copied-declarations"),
+        pytest.param('k{index}="{index}"', parse_xml, id="copied-attributes"),
+        # an HTML element keeps xmlns:n as an ordinary attribute, which the copy carries over as a declaration
+        pytest.param('xmlns:n{index}="urn:n{index}"', turbohtml.parse, id="copied-declarations"),
     ],
 )
 def test_transform_literal_children_under_many_copied_attributes_scale_linearly(
-    attribute: str, work_steps: WorkSteps
+    attribute: str, parser: Callable[[str], turbohtml.Document], work_steps: WorkSteps
 ) -> None:
     body: Final[str] = (
         '<xsl:template match="/"><doc><xsl:apply-templates/></doc></xsl:template>'
@@ -1060,7 +1062,7 @@ def test_transform_literal_children_under_many_copied_attributes_scale_linearly(
 
     def build(size: int) -> Callable[[], object]:
         attributes = " ".join(attribute.format(index=index) for index in range(size))
-        return partial(stylesheet, parse_xml(f"<bag {attributes}>{'<leaf/>' * size}</bag>"))
+        return partial(stylesheet, parser(f"<bag {attributes}>{'<leaf></leaf>' * size}</bag>"))
 
     work_steps.assert_linear(build, (150, 600))
 
@@ -1074,28 +1076,28 @@ def test_transform_literal_children_under_many_copied_attributes_scale_linearly(
         pytest.param(
             'xmlns:a="urn:x"',
             '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute>',
-            '<set{attributes} a:k="1"/>',
+            '<set {copied}{padding} a:k="1"/>',
             id="reuses-copied-prefix",
         ),
         pytest.param(
             'xmlns:a="urn:x" xmlns:b="urn:x"',
             '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute>',
-            '<set{attributes} a:k="1"/>',
+            '<set {copied}{padding} a:k="1"/>',
             id="first-of-two-prefixes",
         ),
         pytest.param(
             'xmlns:a="urn:y"',
             '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute>'
             '<xsl:attribute name="m" namespace="urn:x">2</xsl:attribute>',
-            '<set{attributes} xmlns:ns_1="urn:x" ns_1:k="1" ns_1:m="2"/>',
+            '<set {copied}{padding} xmlns:ns_1="urn:x" ns_1:k="1" ns_1:m="2"/>',
             id="mints-prefix-once",
         ),
         pytest.param(
             'xmlns:a="urn:x"',
-            '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="../over/@*"/>'
+            '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="../over/namespace::*"/>'
             '<xsl:attribute name="m" namespace="urn:x">2</xsl:attribute>'
             '<xsl:attribute name="n" namespace="urn:x">3</xsl:attribute>',
-            '<set{attributes} a:k="1" a:m="2" a:n="3"/>',
+            '<set {copied}{padding} a:k="1" a:m="2" a:n="3"/>',
             id="prefix-kept-after-conflicting-copy",
         ),
     ],
@@ -1106,11 +1108,11 @@ def test_transform_namespaced_attribute_reuses_prefix_bound_on_parent(
     padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
     body: Final[str] = (
         '<xsl:template match="/"><xsl:for-each select="r/bag">'
-        f'<set><xsl:copy-of select="@*"/>{content}</set></xsl:for-each></xsl:template>'
+        f'<set><xsl:copy-of select="@*|namespace::*"/>{content}</set></xsl:for-each></xsl:template>'
     )
     source: Final[turbohtml.Document] = parse_xml(f'<r><bag{padding} {copied}/><over xmlns:a="urn:y"/></r>')
     result: Final[str] = Transform(_sheet(body, method="xml"))(source)
-    assert result == expected.format(attributes=f"{padding} {copied}")
+    assert result == expected.format(copied=copied, padding=padding)
 
 
 @pytest.mark.parametrize(
@@ -1126,13 +1128,48 @@ def test_transform_namespaced_attribute_reuses_prefix_bound_on_parent(
 def test_transform_copied_declaration_keeps_prefix_the_element_declares(fillers: int, declared: str) -> None:
     padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
     body: Final[str] = (
-        '<xsl:template match="/"><xsl:for-each select="r/bag"><set><xsl:copy-of select="@*"/>'
-        '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="../one/@*"/>'
+        '<xsl:template match="/"><xsl:for-each select="r/bag"><set><xsl:copy-of select="@*|namespace::*"/>'
+        '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="../one/namespace::*"/>'
         '<xsl:attribute name="m" namespace="urn:x">2</xsl:attribute></set></xsl:for-each></xsl:template>'
     )
     source: Final[turbohtml.Document] = parse_xml(f'<r><bag{padding} xmlns:a="urn:x"/><one xmlns:a="{declared}"/></r>')
     result: Final[str] = Transform(_sheet(body, method="xml"))(source)
-    assert result == f'<set{padding} xmlns:a="urn:x" a:k="1" a:m="2"/>'
+    assert result == f'<set xmlns:a="urn:x"{padding} a:k="1" a:m="2"/>'
+
+
+@pytest.mark.parametrize(
+    "fillers", [pytest.param(0, id="few"), pytest.param(31, id="at-index-threshold"), pytest.param(40, id="indexed")]
+)
+@pytest.mark.parametrize(
+    ("declare", "source", "content", "expected"),
+    [
+        pytest.param(
+            'xmlns="urn:mine"',
+            '<bag{padding} xmlns="urn:theirs">',
+            '<doc><xsl:for-each select="//bag"><set><xsl:copy-of select="@*"/><entry/></set></xsl:for-each></doc>',
+            '<doc xmlns="urn:mine"><set{padding} xmlns="urn:theirs"><entry xmlns="urn:mine"/></set></doc>',
+            id="literal-child-redeclares-shadowed-default",
+        ),
+        pytest.param(
+            "",
+            '<bag{padding} xmlns:a="urn:x"></bag><one xmlns:a="urn:z"></one>',
+            '<xsl:for-each select="//bag"><set><xsl:copy-of select="@*"/>'
+            '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="../one/@*"/>'
+            '<xsl:attribute name="m" namespace="urn:x">2</xsl:attribute></set></xsl:for-each>',
+            '<set{padding} xmlns:a="urn:x" a:k="1" a:m="2"/>',
+            id="copy-keeps-prefix-the-element-declares",
+        ),
+    ],
+)
+def test_transform_copies_declaring_attributes_of_an_html_element(
+    declare: str, source: str, content: str, expected: str, fillers: int
+) -> None:
+    # an HTML element keeps xmlns and xmlns:a as ordinary attributes, so copying them declares the namespace
+    padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
+    stylesheet: Final[Transform] = Transform(
+        _sheet(f'<xsl:template match="/">{content}</xsl:template>', method="xml", declare=declare)
+    )
+    assert stylesheet(turbohtml.parse(source.format(padding=padding))) == expected.format(padding=padding)
 
 
 def test_transform_copied_attribute_namespaces_under_a_large_parent_scale_linearly(work_steps: WorkSteps) -> None:
@@ -1344,7 +1381,7 @@ def test_transform_generated_prefix_below_many_inherited_names_stays_linear(work
         ),
         pytest.param(
             '<r xmlns:q="urn:1"><a q:a="1"/><b xmlns:p="urn:2" xmlns:q="urn:2" q:b="2"/></r>',
-            '<xsl:copy-of select="//b/@*[name() = \'xmlns:p\']"/><xsl:copy-of select="//a/@*"/>'
+            '<xsl:copy-of select="//b/namespace::p"/><xsl:copy-of select="//a/@*"/>'
             "<xsl:copy-of select=\"//b/@*[name() = 'q:b']\"/>",
             '<e xmlns:p="urn:2" xmlns:q="urn:1" q:a="1" p:b="2"/>',
             id="reuses-prefix-bound-to-the-uri",
@@ -1362,16 +1399,81 @@ def test_transform_copied_attribute_keeps_its_namespace(source: str, body: str, 
     assert _run(source, template, method="xml") == expected
 
 
+@pytest.mark.parametrize(
+    ("body", "method", "expected"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><o><xsl:copy-of select="//@*"/></o></xsl:template>',
+            "xml",
+            '<o z="1"/>',
+            id="copy-of",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="//@*"><xsl:value-of select="name()"/>,</xsl:for-each>'
+            "</xsl:template>",
+            "text",
+            "z,",
+            id="for-each",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+            '<xsl:template match="@*">[<xsl:value-of select="name()"/>]</xsl:template>',
+            "text",
+            "[z]",
+            id="apply-templates",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//b/@*|//b/namespace::*"/></xsl:template>'
+            '<xsl:template match="@*">a</xsl:template><xsl:template match="node()">n</xsl:template>',
+            "text",
+            "a",
+            id="namespace-nodes-match-no-attribute-pattern",
+        ),
+        pytest.param(
+            '<xsl:key name="k" match="*" use="@xmlns"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', ''))\"/></xsl:template>",
+            "text",
+            "0",
+            id="key-use",
+        ),
+        pytest.param(
+            '<xsl:key name="k" match="@*" use="."/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'urn:C') | key('k', '1'))\"/>"
+            "</xsl:template>",
+            "text",
+            "1",
+            id="key-match",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="//b"><xsl:copy><xsl:copy-of select="@*"/></xsl:copy>'
+            "</xsl:for-each></xsl:template>",
+            "xml",
+            '<b xmlns:q="urn:C" xmlns:p="urn:p" z="1"/>',
+            id="copy-keeps-namespace-nodes",
+        ),
+    ],
+)
+def test_transform_attribute_axis_leaves_out_declarations(body: str, method: str, expected: str) -> None:
+    source: Final[str] = '<a xmlns:p="urn:p"><b xmlns="" xmlns:q="urn:C" z="1"/></a>'
+    assert _run(source, body, method=method) == expected
+
+
+def test_transform_copies_no_declaration_after_a_child() -> None:
+    body: Final[str] = '<xsl:template match="/"><o><y/><xsl:copy-of select="/a/b/@*"/></o></xsl:template>'
+    assert _run('<a><b xmlns="" xmlns:q="urn:C"/></a>', body, method="xml") == "<o><y/></o>"
+
+
 @pytest.mark.parametrize("fillers", [pytest.param(0, id="few"), pytest.param(40, id="indexed")])
 @pytest.mark.parametrize("empty", [pytest.param("", id="empty"), pytest.param(None, id="valueless")])
 def test_transform_namespaced_attribute_skips_empty_declaration_on_parent(fillers: int, empty: str | None) -> None:
+    # an HTML element keeps xmlns:e as an ordinary attribute, so the copy carries the declaration that XML cannot spell
     padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
-    source: Final[turbohtml.Document] = parse_xml(f"<bag{padding}/>")
+    source: Final[turbohtml.Document] = turbohtml.parse(f"<bag{padding}>")
     bag: Final[Element] = source.select("bag")[0]
     bag.attrs["xmlns:e"] = empty
     bag.attrs["xmlns:a"] = "urn:x"
     body: Final[str] = (
-        '<xsl:template match="/"><set><xsl:copy-of select="bag/@*"/>'
+        '<xsl:template match="/"><set><xsl:copy-of select="//bag/@*"/>'
         '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute></set></xsl:template>'
     )
     result: Final[str] = Transform(_sheet(body, method="xml"))(source)
