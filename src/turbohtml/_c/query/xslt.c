@@ -3388,11 +3388,40 @@ static int uses_prefix(engine *eng, const th_node *element, const char *prefix, 
     return 0;
 }
 
+/* Whether binding prefix, empty for the default namespace, on out_parent, which already has children and does not bind
+   it to the new URI, would move a node placed below it to another namespace: a prefix bound to another URI may be in
+   use there, an unbound one cannot be. The default namespace moves only an unprefixed descendant that inherits it; a
+   descendant declaring its own is skipped with its subtree. A walk that finds none lets the caller declare it, so a
+   later walk from an ancestor skips this subtree and each element is walked once. Returns -1 on allocation failure. */
+static int late_declaration_renames(engine *eng, th_node *out_parent, const char *prefix, Py_ssize_t prefix_len) {
+    if (prefix_len > 0) {
+        const th_node_attr *declared;
+        if (output_prefix_binding(eng, out_parent, prefix, prefix_len, &declared) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return -1;                                                                   /* GCOVR_EXCL_LINE */
+        }
+        return declared != NULL;
+    }
+    th_node *node = out_parent->first_child;
+    while (node != NULL) {
+        TH_WORK_STEP();
+        if (node->type == TH_NODE_ELEMENT && xmlns_decl(eng->out_tree, node) != NULL) {
+            node = subtree_after(node, out_parent);
+            continue;
+        }
+        if (node->type == TH_NODE_ELEMENT && !name_is_prefixed(node->text, node->text_len)) {
+            return 1;
+        }
+        node = preorder_next(node, out_parent);
+    }
+    return 0;
+}
+
 /* Copies namespace node item onto out_parent as the declaration that binds it: xmlns for the default namespace,
    xmlns:prefix otherwise. As libxslt does, it declares nothing for the xml namespace, which every element has without
    a declaration, nor for a binding out_parent already has in scope, and the first binding of a prefix out_parent
    declares stays. Nor does it bind a prefix that out_parent's name or attributes use, which would move them to another
-   namespace. */
+   namespace. Once out_parent has children, a binding that could move one of them raises the error libxslt raises for
+   every namespace node added after children. */
 static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     if (xp_namespace_ordinal(item.attr) == 0) {
         return 0;
@@ -3425,7 +3454,19 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
                      attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL
                  ? 1
                  : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
-    if (rc == 0) {
+    int late =
+        rc == 0 && out_parent->first_child != NULL ? late_declaration_renames(eng, out_parent, prefix, prefix_len) : 0;
+    if (late > 0) {
+        if (prefix_len == 0) {
+            PyErr_SetString(PyExc_ValueError, "xslt: the default namespace node must be added before any child nodes "
+                                              "are added to an element");
+        } else {
+            PyErr_Format(PyExc_ValueError,
+                         "xslt: namespace node for prefix '%s' must be added before any child nodes are added to an "
+                         "element",
+                         name + 6);
+        }
+    } else if (rc == 0 && late == 0) {
         rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
         output_ns_cache_invalidate(eng, out_parent, name, name_len);
         /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its children
@@ -3435,7 +3476,10 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     PyMem_Free(wide);
     PyMem_Free(name);
     PyMem_Free(value);
-    if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
+    if (late > 0) {
+        return fail_py(eng);
+    }
+    if (rc < 0 || late < 0) {              /* GCOVR_EXCL_BR_LINE: allocation failure */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     return 0;

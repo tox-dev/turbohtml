@@ -2008,6 +2008,90 @@ def _namespace_copying_identity(paragraphs: int) -> Callable[[], object]:
     return partial(Transform(_sheet(_COPY_NAMESPACES_IDENTITY, method="xml")), source)
 
 
+_LATE_NAMESPACE_SOURCE: Final[str] = (
+    '<r xmlns:p="urn:A"><p:x p:a="1"/><g xmlns:p="urn:B" xmlns="urn:B"/><p:z xmlns:p="urn:A"/></r>'
+)
+
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        pytest.param(
+            '<o xmlns:p="urn:A"><xsl:element name="n"><xsl:copy-of select="/r/*[1]"/>'
+            '<xsl:copy-of select="/r/*[2]/namespace::p"/></xsl:element></o>',
+            "namespace node for prefix 'p'",
+            id="after-copied-child-inheriting-binding",
+        ),
+        pytest.param(
+            '<o xmlns:p="urn:A"><xsl:element name="n"><xsl:copy-of select="/r/*[3]"/>'
+            '<xsl:copy-of select="/r/*[2]/namespace::p"/></xsl:element></o>',
+            "namespace node for prefix 'p'",
+            id="after-copied-child-declaring-binding",
+        ),
+        pytest.param(
+            '<o xmlns:p="urn:A"><xsl:for-each select="r"><xsl:copy><xsl:copy-of select="*[1]"/>'
+            '<xsl:for-each select="*[2]/namespace::p"><xsl:copy/></xsl:for-each></xsl:copy></xsl:for-each></o>',
+            "namespace node for prefix 'p'",
+            id="copied-by-xsl-copy",
+        ),
+        pytest.param(
+            '<o xmlns:p="urn:A"><xsl:element name="n"><p:y/><xsl:copy-of select="/r/*[2]/namespace::p"/>'
+            "</xsl:element></o>",
+            "namespace node for prefix 'p'",
+            id="after-literal-child",
+        ),
+        pytest.param(
+            '<o xmlns:p="urn:A"><xsl:element name="n">t<xsl:copy-of select="/r/*[2]/namespace::p"/></xsl:element></o>',
+            "namespace node for prefix 'p'",
+            id="prefix-bound-elsewhere-after-text",
+        ),
+        pytest.param(
+            '<o xmlns="urn:A"><xsl:element name="c:n" namespace="urn:C"><x/>'
+            "<xsl:copy-of select=\"/r/*[2]/namespace::*[name() = '']\"/></xsl:element></o>",
+            "the default namespace node",
+            id="default-after-unprefixed-child",
+        ),
+        pytest.param(
+            '<o xmlns="urn:A"><xsl:element name="c:n" namespace="urn:C"><xsl:element name="c:m" namespace="urn:C">'
+            "<x/></xsl:element><xsl:copy-of select=\"/r/*[2]/namespace::*[name() = '']\"/></xsl:element></o>",
+            "the default namespace node",
+            id="default-after-unprefixed-grandchild",
+        ),
+    ],
+)
+def test_transform_namespace_node_after_children_that_would_move_them_raises(result: str, message: str) -> None:
+    body = f'<xsl:template match="/">{result}</xsl:template>'
+    with pytest.raises(ValueError, match=f"{message} must be added before any child nodes"):
+        _run(_LATE_NAMESPACE_SOURCE, body, method="xml")
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param(
+            '<o xmlns:p="urn:B"><xsl:element name="n"><p:y/><xsl:copy-of select="/r/*[2]/namespace::p"/>'
+            "</xsl:element></o>",
+            '<o xmlns:p="urn:B"><n><p:y/></n></o>',
+            id="same-binding-in-scope",
+        ),
+        pytest.param(
+            '<xsl:element name="n"><y/><xsl:copy-of select="/r/*[2]/namespace::p"/></xsl:element>',
+            '<n xmlns:p="urn:B"><y/></n>',
+            id="unbound-prefix",
+        ),
+        pytest.param(
+            '<o xmlns="urn:A"><xsl:element name="c:n" namespace="urn:C">t<xsl:element name="c:m" namespace="urn:C"/>'
+            '<m xmlns="urn:C"/><xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/></xsl:element></o>',
+            '<o xmlns="urn:A"><c:n xmlns:c="urn:C" xmlns="urn:B">t<c:m/><m xmlns="urn:C"/></c:n></o>',
+            id="default-no-child-inherits",
+        ),
+    ],
+)
+def test_transform_namespace_node_after_children_that_keeps_them(result: str, expected: str) -> None:
+    body = f'<xsl:template match="/">{result}</xsl:template>'
+    assert _run(_LATE_NAMESPACE_SOURCE, body, method="xml") == expected
+
+
 def test_transform_namespace_nodes_have_distinct_ids() -> None:
     body = (
         '<xsl:template match="/"><xsl:for-each select="/*/*/namespace::*">'
