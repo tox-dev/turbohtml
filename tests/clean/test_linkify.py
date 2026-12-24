@@ -2103,6 +2103,7 @@ def test_linker_attribute_holding_a_non_str_raises(attribute: str) -> None:
 
 
 def test_linkify_folds_names_with_str_methods() -> None:
+    assert _FoldOverride("CODE").lower() == "CODE-overridden"
     folded = Linkify(skip_tags=(_FoldOverride("CODE"),), extra_tlds=(_FoldOverride("ZZ"),))
     html = "<code>a.example</code> b.zz <pre>c.example</pre>"
     assert linkify(html, folded) == linkify(html, Linkify(skip_tags=("code",), extra_tlds=("zz",)))
@@ -2122,5 +2123,6 @@ class _FoldOverride(str):  # ruff:ignore[subclass-builtin]  # the native fold mu
 
 
 def test_phone_settings_fold_with_str_methods() -> None:
+    assert (_FoldOverride(" us ").strip(), _FoldOverride(" us ").upper()) == (" us None-overridden", " us -overridden")
     phones = PhoneNumbers(regions=[_FoldOverride(" us ")], ignore_numbers_after=[_FoldOverride(" Order ")])
     assert (phones.regions, phones.ignore_numbers_after) == (("US",), ("order",))

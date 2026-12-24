@@ -225,17 +225,22 @@ def test_reconstruct_rejects_children_under_a_leaf() -> None:
         pytest.param(["x"], "a pickled record must be a tuple, not str", id="record-not-a-triple"),
         # a list record could drop the data it lends out while its child count converts
         pytest.param([[0, "x", 0]], "a pickled record must be a tuple, not list", id="record-a-list"),
+        pytest.param([(0, "x")], "of length 3, not 2", id="record-a-pair"),
     ],
 )
 def test_reconstruct_tree_rejects_a_malformed_payload_shape(
-    records: str | list[str] | list[list[int | str]], message: str
+    records: str | list[str] | list[list[int | str]] | list[tuple[int, str]], message: str
 ) -> None:
     with pytest.raises(TypeError, match=message):
         _reconstruct_tree(records, 0)  # ty: ignore[invalid-argument-type]  # crafted payloads on purpose
 
 
-def test_reconstruct_accepts_a_legacy_markup_document() -> None:
-    node = _reconstruct(_kind(parse("")), "<p>x</p>", [])
+@pytest.mark.parametrize(
+    "pickled", [pytest.param(parse(""), id="document"), pytest.param(DocumentFragment(), id="fragment")]
+)
+def test_reconstruct_accepts_legacy_markup(pickled: Node) -> None:
+    # a pickle made before structural pickling holds markup, which loads as a Document whatever node was pickled
+    node = _reconstruct(_kind(pickled), "<p>x</p>", [])
     assert isinstance(node, Document)
     assert node.html == "<html><head></head><body><p>x</p></body></html>"
 

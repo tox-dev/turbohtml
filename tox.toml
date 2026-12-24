@@ -135,6 +135,10 @@ print('gcda files:', len(gcda), 'bytes:', size, 'runs per file:', sorted(set(map
     "src/turbohtml/.*\\.(c|h)",
     "--gcov-executable",
     "{env:COV_GCOV:gcov}",
+    # the suite calls the selector matcher more than 2**32 times, gcovr's default limit; a negative counter that gcov
+    # prints unsigned (gcc bug 68080) is still far above 2**40
+    "--gcov-suspicious-hits-threshold",
+    "1099511627776",
     "--fail-under-line",
     "100",
     "--fail-under-branch",
