@@ -6536,6 +6536,20 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
             '<p><a href="h" title="t(x)">t</a></p>',
             id="writer-link-title-parentheses-closed",
         ),
+        pytest.param(
+            "<p><s><i>c</i>z<b>c</b></s>w<u>m</u></p>",
+            {"i": _returns("[a](<"), "b": _returns("[b]("), "s": lambda _element, text: text, "u": _returns(")")},
+            "[a](\\<z[b](w\\)",
+            "<p>[a](&lt;z[b](w)</p>",
+            id="clean-link-joins-held-link",
+        ),
+        pytest.param(
+            "<p><s>x)<i>a</i>y</s></p>",
+            {"i": _returns("[a]("), "s": lambda _element, text: text + text},
+            "x)[a]\\(yx)[a](y",
+            "<p>x)[a](yx)[a](y</p>",
+            id="repeated-children-close-their-own-link",
+        ),
     ],
 )
 def test_converter_result_link_reads_destination_and_title(
@@ -6657,6 +6671,7 @@ def test_converter_result_link_reads_destination_and_title(
         pytest.param("\n\tq\n  \n\tr\nz", '[a](xy "t\n\n\tq\n  \n\tr\nzw")', id="indented-code-tab-lines"),
         pytest.param("\n    q\n  r\nz", '[a](xy "t\n\n    q\n  r\nzw")', id="indented-code-outdented"),
         pytest.param("# h\n    q\nz", '[a](xy "t\n# h\n    q\nzw")', id="indented-code-after-heading"),
+        pytest.param("```\n\nc\n```\nz", '[a](xy "t\n```\n\nc\n```\nzw")', id="fence-blank-line"),
     ],
 )
 def test_converter_result_link_title_ends_with_its_paragraph(line: str, expected: str) -> None:
