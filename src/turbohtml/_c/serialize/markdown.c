@@ -256,7 +256,6 @@ typedef struct {
    Where readers may part ways, or past MD_SCAN_DEPTH containers, it gives up (lost). */
 typedef struct {
     Py_ssize_t at; /* where the next line to read starts in out, or -1 while no result asked for the reading */
-    int cr;        /* the last line read ended at a carriage return, so a newline right after it ends none */
     int depth;     /* the containers open */
     md_scan_box box[MD_SCAN_DEPTH];
     Py_UCS4 fence;        /* the character of the code fence the innermost container holds open, or 0 */
@@ -469,7 +468,6 @@ typedef struct {
     Py_ssize_t break_end;   /* ...and where it ended, -1 when there is none */
     md_scan scan;
     Py_ssize_t top_line; /* where the last top-level block after a blank line starts in out */
-    int scan_closed;     /* the writer closed a block a result left open, which a reader could take as opening one */
 } md_ctx;
 
 static int md_is_emphasis_node(const th_node *node) {
@@ -5809,6 +5807,27 @@ static void md_scan_start(md_ctx *ctx) {
     }
 }
 
+static PyObject *md_unify_line_endings(PyObject *text) {
+    PyObject *crlf = PyUnicode_FromString("\r\n");
+    PyObject *cr = PyUnicode_FromString("\r");
+    PyObject *lf = PyUnicode_FromString("\n");
+    PyObject *joined = NULL;
+    PyObject *unified = NULL;
+    /* GCOVR_EXCL_BR_START: a string that fails to allocate cannot be forced from a test */
+    if (crlf != NULL && cr != NULL && lf != NULL) {
+        joined = PyUnicode_Replace(text, crlf, lf, -1);
+    }
+    if (joined != NULL) {
+        unified = PyUnicode_Replace(joined, cr, lf, -1);
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    Py_XDECREF(crlf);
+    Py_XDECREF(cr);
+    Py_XDECREF(lf);
+    Py_XDECREF(joined);
+    return unified;
+}
+
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -5921,6 +5940,17 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         return;
     }
     Py_DECREF(tag);
+    /* a reader ends a line at a carriage return, alone or before a newline, as at a newline (CommonMark 2.1), and
+       the writer reads the lines it writes at newlines alone, so a result's line endings become newlines */
+    if (PyUnicode_FindChar(result, '\r', 0, PyUnicode_GET_LENGTH(result), 1) >= 0) {
+        PyObject *unified = md_unify_line_endings(result);
+        Py_DECREF(result);
+        result = unified;
+        if (result == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            ctx->failed = 1;  /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;           /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+    }
     if (ctx->line_has_content && block_start) {
         ctx->block_ended = 1;
     }
@@ -7719,18 +7749,12 @@ static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, P
    first: a reader ends lines at a carriage return too, and at one followed by a newline once. */
 static void md_scan_lines(md_scan *scan, const Py_UCS4 *data, Py_ssize_t stop) {
     while (!scan->lost && scan->at < stop) {
-        if (scan->cr && data[scan->at] == '\n') {
-            scan->at++;
-            scan->cr = 0;
-            continue;
-        }
         Py_ssize_t end = scan->at;
-        while (end < stop && data[end] != '\n' && data[end] != '\r') {
+        while (end < stop && data[end] != '\n') {
             TH_WORK_STEP();
             end++;
         }
         md_scan_line(scan, data, scan->at, end);
-        scan->cr = end < stop && data[end] == '\r';
         scan->at = end + 1;
     }
 }
@@ -7753,18 +7777,18 @@ static int md_result_closed(md_ctx *ctx, PyObject *result, unsigned seen, int st
     }
     /* the first line of a result that does not start its line continues the writer's paragraph */
     md_scan scan = {.para = !starts, .lazy = -1};
-    while (!starts && scan.at < len && text[scan.at] != '\n' && text[scan.at] != '\r') {
+    while (!starts && scan.at < len && text[scan.at] != '\n') {
         TH_WORK_STEP();
         scan.at++;
     }
     /* text the writer puts after the result joins its last line, where it may turn a closing fence into none */
     Py_ssize_t last = len;
-    while (last > scan.at && text[last - 1] != '\n' && text[last - 1] != '\r') {
+    while (last > scan.at && text[last - 1] != '\n') {
         TH_WORK_STEP();
         last--;
     }
     md_scan_lines(&scan, text, last);
-    int closed = !scan.lost && scan.depth == 0 && scan.fence == 0 && scan.html == 0 && scan.lazy < 0;
+    int closed = !scan.lost && scan.depth == 0 && scan.fence == 0 && scan.html == 0;
     md_scan_lines(&scan, text, len);
     /* and may make a list item, a rule or a blank line of anything but paragraph text into another block, a marker
        with nothing after it, which cannot interrupt a paragraph, into an item that can, and space at the start of a
@@ -7778,8 +7802,8 @@ static int md_result_closed(md_ctx *ctx, PyObject *result, unsigned seen, int st
         md_scan_lead lead = md_scan_read(&scan, text, first, len);
         closed &= !lead.listed || lead.interrupts;
     }
-    closed &= !scan.lost && scan.depth == 0 && scan.fence == 0 && scan.html == 0 && scan.lazy < 0 &&
-              (last == len || scan.para) && !(starts && text[0] == ' ');
+    closed &= !scan.lost && scan.depth == 0 && scan.fence == 0 && scan.html == 0 && (last == len || scan.para) &&
+              !(starts && text[0] == ' ');
     /* a tab in a line's indentation stops at a column that depends on where the line lands */
     for (Py_ssize_t index = 0; index < len && closed; index++) {
         TH_WORK_STEP();
@@ -7806,13 +7830,18 @@ static void md_scan_close(md_ctx *ctx) {
         for (Py_ssize_t index = 0; index < scan->fence_len; index++) {
             sbuf_putc(&ctx->out, scan->fence);
         }
-        ctx->scan_closed = 1;
     }
-    /* a reading that is exact and has nothing open past the fence closed here knows no fence a result wrote is open,
-       and the writer's own lines after it need no reading until a result leaves a block open again */
-    if (scan->html == 0) {
-        ctx->fence_doubt = 0;
-        scan->at = scan->lazy >= 0 ? scan->at : -1;
+    /* an HTML block of start conditions 1 to 5 runs past blank lines to its end marker, which the writer, reading the
+       lines a result left without knowing which fences are open, may have put where a reader takes it as code */
+    static const char *const ends[] = {"", "</pre>", "-->", "?>", ">", "]]>"};
+    if (scan->html >= 1 && scan->html <= 5) {
+        sbuf_putc(&ctx->out, '\n');
+        md_puts8(&ctx->out, ends[scan->html]);
+    }
+    /* a reading that is exact and leaves nothing open past the blocks closed here needs no more of the writer's own
+       lines until a result leaves a block open again */
+    if (scan->html <= 5) {
+        scan->at = -1;
     }
 }
 
@@ -7870,7 +7899,7 @@ static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_le
        the block goes in it is closed first, the block fenced while a container is open, and where the reading cannot
        tell, the block written so that no reader state changes it; in a converter's output, which the converter may
        move or repeat, a fence open there is not closed but the block written that way too */
-    int raw = ctx->scan_closed;
+    int raw = 0;
     md_scan *scan = &ctx->scan;
     if (scan->at >= 0) {
         /* the code block's line starts past the last line ending, or where the reading started without one before it */
@@ -7889,19 +7918,17 @@ static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_le
            in every reading */
         int doubt = (scan->lost && (scan->risky || line < ctx->out.len)) || (scan->lazy >= 0 && matched > scan->lazy) ||
                     (inside && scan->html != 0);
-        /* indented code goes four columns past the content of the innermost container, where the writer's prefix ends
-         */
+        /* indented code goes four columns past the content of the innermost container, where the prefix ends */
         indented &= !scan->lost && (matched == 0 || scan->box[matched - 1].width < 0 ||
                                     scan->box[matched - 1].width == ctx->out.len - line);
-        raw |= doubt || (inside && scan->fence != 0);
-        indented &= !raw && inside;
-        if (!doubt && inside && scan->fence != 0 && !ctx->converting) {
+        raw = doubt || (inside && scan->fence != 0 && ctx->converting);
+        indented &= !raw && inside && scan->fence == 0;
+        if (!raw && inside && scan->fence != 0) {
             for (Py_ssize_t index = 0; index < scan->fence_len; index++) {
                 sbuf_putc(&ctx->out, scan->fence);
             }
             ctx->line_has_content = 1;
             md_newline(ctx);
-            ctx->scan_closed = 1;
         }
     }
     if (opt->code_mark_open != NULL) {

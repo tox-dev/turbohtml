@@ -2385,7 +2385,7 @@ def test_converter_html_block_left_open_gets_its_end(html: str, result: str, exp
         ),
         pytest.param("<div ={a title='", "<div ={a title=''>\n\nx' onclick=alert(1) y='", id="equals-first"),
         pytest.param('<div a= "x', "<div a= \"x\">\n\nx' onclick=alert(1) y='", id="space-before-value"),
-        pytest.param("<div\f\rtitle='", "<div\f\rtitle=''>\n\nx' onclick=alert(1) y='", id="form-feed-and-return"),
+        pytest.param("<div\f\rtitle='", "<div\f\ntitle=''>\n\nx' onclick=alert(1) y='", id="form-feed-and-return"),
         pytest.param(
             "<div><!-- a --!x <a b=' -->", "<div><!-- a --!x <a b=' -->\n\nx' onclick=alert(1) y='", id="bang"
         ),
@@ -2862,12 +2862,12 @@ def test_converter_line_that_opens_no_backtick_fence_keeps_raw_code_bare(result:
 @pytest.mark.parametrize(
     ("html", "first", "expected"),
     [
-        pytest.param("<p><u>u</u></p>", "```", "```\n```\n\n```\n<?x\n```\n\\<i>", id="left-open"),
+        pytest.param("<p><u>u</u></p>", "```", "```\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="left-open"),
         pytest.param(
             "<ul><li><u>u</u></li></ul>", "```", "- ```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="left-open-in-an-item"
         ),
         pytest.param(
-            "<p><u>u</u>a</p>", "```\nb\n```", "```\nb\n```a\n```\n\n```\n<?x\n```\n\\<i>", id="closer-joined"
+            "<p><u>u</u>a</p>", "```\nb\n```", "```\nb\n```a\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="closer-joined"
         ),
         pytest.param(
             "<section><u>u</u></section>", "```\nb\n```", "```\nb\n```\n\n```\n<?x\n```\n\\<i>", id="closer-kept"
@@ -2875,7 +2875,9 @@ def test_converter_line_that_opens_no_backtick_fence_keeps_raw_code_bare(result:
         pytest.param(
             "<p><u>u</u>a</p>", "x\n2. ```\nb", "x\n2. ```\nba\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="unread-fence"
         ),
-        pytest.param("<h1><u>u</u></h1>", "```\nb\n```", "# ```\nb\n```\n```\n\n```\n<?x\n```\n\\<i>", id="heading"),
+        pytest.param(
+            "<h1><u>u</u></h1>", "```\nb\n```", "# ```\nb\n```\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="heading"
+        ),
     ],
 )
 def test_converter_fence_a_result_may_leave_open_turns_fence_reading_off(html: str, first: str, expected: str) -> None:
@@ -3329,34 +3331,28 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
 @pytest.mark.parametrize(
     ("html", "result", "options", "expected"),
     [
-        pytest.param(
-            _CODE_AFTER_RESULT, "```", Markdown(), "```\n```\n\n<pre><code>&#60;i&#62;</code></pre>", id="fence"
-        ),
+        pytest.param(_CODE_AFTER_RESULT, "```", Markdown(), "```\n```\n\n```\n<i>\n```", id="fence"),
         pytest.param(
             _CODE_AFTER_RESULT,
             "x\n```",
             Markdown(),
-            "x\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n```\n```\n\n```\n<i>\n```",
             id="fence-after-text",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n```",
             Markdown(),
-            "```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "```\n```\n\n```\n<i>\n```",
             id="fence-on-a-line",
         ),
-        pytest.param(
-            _CODE_AFTER_RESULT, "```a", Markdown(), "```a\n```\n\n<pre><code>&#60;i&#62;</code></pre>", id="fence-info"
-        ),
-        pytest.param(
-            _CODE_AFTER_RESULT, "~~~", Markdown(), "~~~\n~~~\n\n<pre><code>&#60;i&#62;</code></pre>", id="tilde-fence"
-        ),
+        pytest.param(_CODE_AFTER_RESULT, "```a", Markdown(), "```a\n```\n\n```\n<i>\n```", id="fence-info"),
+        pytest.param(_CODE_AFTER_RESULT, "~~~", Markdown(), "~~~\n~~~\n\n```\n<i>\n```", id="tilde-fence"),
         pytest.param(
             _CODE_AFTER_RESULT,
             "`````",
             Markdown(),
-            "`````\n`````\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "`````\n`````\n\n```\n<i>\n```",
             id="long-fence",
         ),
         pytest.param(_CODE_AFTER_RESULT, "```\nx\n```", Markdown(), "```\nx\n```\n\n```\n<i>\n```", id="fence-closed"),
@@ -3364,49 +3360,49 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "```\n    ```",
             Markdown(),
-            "```\n    ```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "```\n    ```\n```\n\n```\n<i>\n```",
             id="indented-closer",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "```\n ```` x",
             Markdown(),
-            "```\n ```` x\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "```\n ```` x\n```\n\n```\n<i>\n```",
             id="closer-with-text",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "```",
             Markdown(code=Markdown.Code(mark=True)),
-            "```\n```\n\n[code]\n<pre><code>&#60;i&#62;</code></pre>\n[/code]",
+            "```\n```\n\n[code]\n```\n<i>\n```\n[/code]",
             id="fence-with-marks",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "```",
             Markdown(code=Markdown.Code(language="py")),
-            '```\n```\n\n<pre><code class="language-py">&#60;i&#62;</code></pre>',
+            "```\n```\n\n```py\n<i>\n```",
             id="fence-with-language",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "```",
             Markdown(document=Markdown.Document(block_spacing="single")),
-            "```\n```\n<pre><code>&#60;i&#62;</code></pre>",
+            "```\n```\n```\n<i>\n```",
             id="fence-single-spacing",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "```",
             Markdown(code=Markdown.Code(block_style="indented")),
-            "```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "```\n```\n\n    <i>",
             id="fence-indented-style",
         ),
         pytest.param(
             _CODE_TWICE_AFTER_RESULT,
             "```",
             Markdown(),
-            "```\n```\n\n<pre><code>a</code></pre>\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "```\n```\n\n```\na\n```\n\n```\n<i>\n```",
             id="fence-before-two-blocks",
         ),
         pytest.param(_CODE_AFTER_RESULT, "\n<div>\nx`", Markdown(), "<div>\nx`\n\n```\n<i>\n```", id="html-block"),
@@ -3437,7 +3433,7 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\n- \n\n```",
             Markdown(),
-            "- \n\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "- \n\n```\n```\n\n```\n<i>\n```",
             id="empty-item",
         ),
         pytest.param(
@@ -3447,7 +3443,7 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\n- x\ny\n```",
             Markdown(),
-            "- x\ny\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "- x\ny\n```\n```\n\n```\n<i>\n```",
             id="lazy-line",
         ),
         pytest.param(
@@ -3471,14 +3467,14 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\n- x\n# h\n```",
             Markdown(),
-            "- x\n# h\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "- x\n# h\n```\n```\n\n```\n<i>\n```",
             id="heading-after-item",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n- x\ny\nz\n```",
             Markdown(),
-            "- x\ny\nz\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "- x\ny\nz\n```\n```\n\n```\n<i>\n```",
             id="lazy-lines",
         ),
         pytest.param(
@@ -3506,63 +3502,63 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\na\n---\n```",
             Markdown(),
-            "a\n---\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "a\n---\n```\n```\n\n```\n<i>\n```",
             id="setext-heading",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\na\n- - -\n```",
             Markdown(),
-            "a\n- - -\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "a\n- - -\n```\n```\n\n```\n<i>\n```",
             id="thematic-break",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n***\n```",
             Markdown(),
-            "***\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "***\n```\n```\n\n```\n<i>\n```",
             id="rule",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n## h\n```",
             Markdown(),
-            "## h\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "## h\n```\n```\n\n```\n<i>\n```",
             id="heading",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n####### h\n```",
             Markdown(),
-            "####### h\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "####### h\n```\n```\n\n```\n<i>\n```",
             id="seven-hashes",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "x\n2. y\n```",
             Markdown(),
-            "x\n2. y\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n2. y\n```\n```\n\n```\n<i>\n```",
             id="item-from-two",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "x\n01. y\n```",
             Markdown(),
-            "x\n01. y\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n01. y\n```\n```\n\n```\n<i>\n```",
             id="item-from-zero-one",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "x\n1. y\n```",
             Markdown(),
-            "x\n1. y\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n1. y\n```\n```\n\n```\n<i>\n```",
             id="item-from-one",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "x\n-\n```",
             Markdown(),
-            "x\n-\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n-\n```\n```\n\n```\n<i>\n```",
             id="empty-item-after-text",
         ),
         pytest.param(
@@ -3584,7 +3580,7 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\n1234567890. x\n```",
             Markdown(),
-            "1234567890. x\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "1234567890. x\n```\n```\n\n```\n<i>\n```",
             id="ten-digits",
         ),
         pytest.param(_CODE_AFTER_RESULT, "\n    ```", Markdown(), "    ```\n\n```\n<i>\n```", id="indented-line"),
@@ -3593,7 +3589,7 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\né\n```",
             Markdown(),
-            "é\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "é\n```\n```\n\n```\n<i>\n```",
             id="non-ascii-line",
         ),
         pytest.param(
@@ -3628,14 +3624,14 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT_IN_ITEM,
             "```",
             Markdown(),
-            "- ```\n  ```\n  <pre><code>&#60;i&#62;</code></pre>",
+            "- ```\n  ```\n  ```\n  <i>\n  ```",
             id="fence-in-a-list",
         ),
         pytest.param(
             _CODE_AFTER_RESULT_IN_ITEM,
             "\n```",
             Markdown(),
-            "- \n  ```\n  ```\n  <pre><code>&#60;i&#62;</code></pre>",
+            "- \n  ```\n  ```\n  ```\n  <i>\n  ```",
             id="fence-on-a-line-in-a-list",
         ),
         pytest.param(
@@ -3663,14 +3659,14 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT_IN_QUOTE,
             "```",
             Markdown(),
-            "> ```\n>\n> ```\n> <pre><code>&#60;i&#62;</code></pre>",
+            "> ```\n>\n> ```\n> ```\n> <i>\n> ```",
             id="fence-in-a-quote",
         ),
         pytest.param(
             _CODE_AFTER_RESULT_IN_QUOTE,
             "\n```",
             Markdown(),
-            "> \n> ```\n>\n> ```\n> <pre><code>&#60;i&#62;</code></pre>",
+            "> \n> ```\n>\n> ```\n> ```\n> <i>\n> ```",
             id="fence-on-a-line-in-a-quote",
         ),
         pytest.param(
@@ -3712,7 +3708,7 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\n- x\ny\né\n```",
             Markdown(),
-            "- x\ny\né\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "- x\ny\né\n```\n```\n\n```\n<i>\n```",
             id="non-ascii-lazy-line",
         ),
         pytest.param(
@@ -3726,7 +3722,7 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT_IN_ITEM,
             "```\n    ```",
             Markdown(),
-            "- ```\n      ```\n  ```\n  <pre><code>&#60;i&#62;</code></pre>",
+            "- ```\n      ```\n  ```\n  ```\n  <i>\n  ```",
             id="indented-closer-in-a-list",
         ),
         pytest.param(
@@ -3741,7 +3737,7 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\n|a|\n|:-|\n```",
             Markdown(),
-            "|a|\n|:-|\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "|a|\n|:-|\n```\n```\n\n```\n<i>\n```",
             id="table-delimiter-row",
         ),
         pytest.param(
@@ -3755,112 +3751,112 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\n|a|\n|-|\nb|c\n```",
             Markdown(),
-            "|a|\n|-|\nb|c\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "|a|\n|-|\nb|c\n```\n```\n\n```\n<i>\n```",
             id="table-row",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n___\n```",
             Markdown(),
-            "___\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "___\n```\n```\n\n```\n<i>\n```",
             id="underscore-rule",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n-\t-\t-\n```",
             Markdown(),
-            "-\t-\t-\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "-\t-\t-\n```\n```\n\n```\n<i>\n```",
             id="tab-rule",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n--x\n```",
             Markdown(),
-            "--x\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "--x\n```\n```\n\n```\n<i>\n```",
             id="dashes-then-text",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\na\n==\n```",
             Markdown(),
-            "a\n==\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "a\n==\n```\n```\n\n```\n<i>\n```",
             id="equals-underline",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n==\n```",
             Markdown(),
-            "==\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "==\n```\n```\n\n```\n<i>\n```",
             id="equals-alone",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\na\n--\n```",
             Markdown(),
-            "a\n--\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "a\n--\n```\n```\n\n```\n<i>\n```",
             id="two-dashes",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n##\n```",
             Markdown(),
-            "##\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "##\n```\n```\n\n```\n<i>\n```",
             id="empty-heading",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n#\th\n```",
             Markdown(),
-            "#\th\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "#\th\n```\n```\n\n```\n<i>\n```",
             id="heading-after-a-tab",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n#x\n```",
             Markdown(),
-            "#x\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "#x\n```\n```\n\n```\n<i>\n```",
             id="hash-then-text",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n12\n```",
             Markdown(),
-            "12\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "12\n```\n```\n\n```\n<i>\n```",
             id="digits",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n1x\n```",
             Markdown(),
-            "1x\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "1x\n```\n```\n\n```\n<i>\n```",
             id="digit-then-text",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "x\n10. y\n```",
             Markdown(),
-            "x\n10. y\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n10. y\n```\n```\n\n```\n<i>\n```",
             id="item-from-ten",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n+ x\n```",
             Markdown(),
-            "+ x\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "+ x\n```\n```\n\n```\n<i>\n```",
             id="plus-item",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n-x\n```",
             Markdown(),
-            "-x\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "-x\n```\n```\n\n```\n<i>\n```",
             id="dash-then-text",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n1.\n```",
             Markdown(),
-            "1.\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "1.\n```\n```\n\n```\n<i>\n```",
             id="empty-ordered-item",
         ),
         pytest.param(
@@ -3878,21 +3874,21 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "\n- x\n\ny\n```",
             Markdown(),
-            "- x\n\ny\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "- x\n\ny\n```\n```\n\n```\n<i>\n```",
             id="text-after-blank",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\n- ```\ny\n```",
             Markdown(),
-            "- ```\ny\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "- ```\ny\n```\n```\n\n```\n<i>\n```",
             id="line-after-fence-in-item",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "x\n- y\n```",
             Markdown(),
-            "x\n- y\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n- y\n```\n```\n\n```\n<i>\n```",
             id="bullet-after-text",
         ),
         pytest.param(
@@ -3913,7 +3909,7 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT_IN_NESTED_ITEM,
             "```",
             Markdown(),
-            "- \n  - ```\n    ```\n    <pre><code>&#60;i&#62;</code></pre>",
+            "- \n  - ```\n    ```\n    ```\n    <i>\n    ```",
             id="fence-in-a-nested-list",
         ),
         pytest.param(
@@ -3927,35 +3923,35 @@ _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
             _CODE_AFTER_RESULT,
             "x\r```",
             Markdown(),
-            "x\r```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n```\n```\n\n```\n<i>\n```",
             id="fence-after-a-carriage-return",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "\r```",
             Markdown(),
-            "\r```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "```\n```\n\n```\n<i>\n```",
             id="fence-after-a-leading-carriage-return",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "x\r\n```",
             Markdown(),
-            "x\r\n```\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "x\n```\n```\n\n```\n<i>\n```",
             id="fence-after-a-crlf",
         ),
         pytest.param(
             _CODE_AFTER_RESULT,
             "```\r",
             Markdown(),
-            "```\r\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            "```\n\n```\n\n```\n<i>\n```",
             id="fence-before-a-carriage-return",
         ),
         pytest.param(
             _CODE_AFTER_RESULT_IN_ITEM,
             "\r```",
             Markdown(),
-            "- \r```\n```\n  <pre><code>&#60;i&#62;</code></pre>",
+            "- \n  ```\n  ```\n  ```\n  <i>\n  ```",
             id="fence-after-a-carriage-return-in-a-list",
         ),
         pytest.param(
@@ -4024,6 +4020,44 @@ def test_converter_result_left_open_keeps_the_code_after_it_code(
     rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
     assert not rendered.select("i")
     assert "<i>" in [code.text.strip() for code in rendered.select("pre code")]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param("\n```", id="fence"),
+        pytest.param("\nx\n===", id="setext-heading"),
+        pytest.param("\n# h\nx", id="heading"),
+        pytest.param("\n- a\nb", id="list-item"),
+        pytest.param("\n> a\n```", id="quote"),
+        pytest.param("\n<div>\nx", id="html-block"),
+        pytest.param("\n[a]: /u\n2. x\n   ```", id="reference-definition"),
+        pytest.param("\n| a |\n| - |\n- x", id="table"),
+        pytest.param("\n    x\n```", id="indented-code"),
+        pytest.param("\n***\n```", id="thematic-break"),
+        pytest.param("x\n", id="trailing-line-ending"),
+    ],
+)
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param(Markdown(), id="fenced"),
+        pytest.param(Markdown(code=Markdown.Code(block_style="indented")), id="indented"),
+    ],
+)
+@pytest.mark.parametrize("ending", [pytest.param("\r", id="cr"), pytest.param("\r\n", id="crlf")])
+def test_converter_result_line_endings_read_as_newlines(result: str, options: Markdown, ending: str) -> None:
+    def render(text: str) -> str:
+        return parse(_CODE_AFTER_RESULT).to_markdown(replace(options, converters={"u": lambda _element, _text: text}))
+
+    assert render(result.replace("\n", ending)) == render(result)
+
+
+def test_converter_html_block_past_a_fence_a_result_closed_is_ended_before_the_text_after_it() -> None:
+    converters = {"kbd": lambda _element, _text: " ```", "u": lambda _element, _text: "\n<!--\n  ```\n<pre>x"}
+    markdown = parse("<p><kbd>k</kbd> <u>u</u></p><p>&lt;i&gt;</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == " ``` \n<!--\n  ```\n<pre>x\n-->\n</pre>\n\n\\<i>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
 
 
 def test_converter_result_with_a_label_past_its_line_keeps_the_code_after_it_inert() -> None:
