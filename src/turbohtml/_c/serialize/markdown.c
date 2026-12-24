@@ -6930,7 +6930,7 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
                reads the converter's own text, where parentheses only count */
             int bare = live != 0 && (live & (live - 1)) == 0 && link->hold[index].places == MD_LINK_BARE;
             if (bare || (ch != '(' && ch != ')')) {
-                Py_ssize_t stop = mark < mark_count && marks[mark].at < len ? marks[mark].at : len;
+                Py_ssize_t stop = mark < mark_count ? marks[mark].at : len; /* every origin starts in the result */
                 Py_ssize_t run = at + 1;
                 if (bare) {
                     md_hold *hold = &link->hold[index];
