@@ -221,13 +221,34 @@ typedef struct {
     Py_ssize_t saved_fence_end;
 } md_table;
 
+/* The part of an sbuf the writer uses. It fills its buffers through sbuf_reserve and the append helpers, which
+   touch these fields alone, and calls none of the HTML serializers' clone, raw text or text-only helpers that keep the
+   rest, so on every buffer here the rest stays as {0} set it, and saving this part saves the buffer. */
+typedef struct {
+    Py_UCS4 *data;
+    Py_ssize_t len;
+    Py_ssize_t cap;
+    int failed;
+} md_buffer;
+
+static md_buffer md_buffer_of(const sbuf *buffer) {
+    return (md_buffer){.data = buffer->data, .len = buffer->len, .cap = buffer->cap, .failed = buffer->failed};
+}
+
+static void md_buffer_set(sbuf *buffer, md_buffer held) {
+    buffer->data = held.data;
+    buffer->len = held.len;
+    buffer->cap = held.cap;
+    buffer->failed = held.failed;
+}
+
 /* The output state a converted element's children render without, restored before
    the converter runs. */
 typedef struct {
     PyObject *tag;
     PyObject *converter; /* A nested converter can replace its entry before the outer call. */
-    sbuf out;
-    sbuf prefix;
+    md_buffer out;
+    md_buffer prefix;
     Py_ssize_t marker_base;
     Py_ssize_t line_start;
     Py_ssize_t line_checked;
@@ -2158,7 +2179,7 @@ static const char *md_pop_marker(md_ctx *ctx, Py_ssize_t marker) {
     return popped->emitted && !md_folded(popped) ? popped->close : NULL;
 }
 
-static int md_enter_converter(md_ctx *ctx, th_node *node);
+static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node);
 
 static inline int md_apply_converter(md_ctx *ctx, th_node *node) {
     return ctx->opt->converters != NULL && node->type == TH_NODE_ELEMENT && md_enter_converter(ctx, node);
@@ -3974,7 +3995,7 @@ static Py_UCS4 md_previous_list_marker(md_ctx *ctx);
    built-in rendering replaced, or the walk aborted by an error that leaves
    ctx->failed and a Python exception set), 0 when no converter applies and the
    caller should render the element normally. */
-static int md_enter_converter(md_ctx *ctx, th_node *node) {
+static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     PyObject *tag = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, node->text, node->text_len);
     if (tag == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         ctx->failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -4007,8 +4028,8 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     *saved = (md_converting){
         .tag = tag,
         .converter = Py_NewRef(converter),
-        .out = ctx->out,
-        .prefix = ctx->prefix,
+        .out = md_buffer_of(&ctx->out),
+        .prefix = md_buffer_of(&ctx->prefix),
         .marker_base = ctx->marker_base,
         .line_start = ctx->line_start,
         .line_checked = ctx->line_checked,
@@ -4058,8 +4079,8 @@ static int md_enter_converter(md_ctx *ctx, th_node *node) {
     int lead_bracket = md_after_bracket(ctx);
     ctx->list_end_marker = md_previous_list_marker(ctx);
     ctx->code_span_base = ctx->code_span_count;
-    ctx->out = (sbuf){0};
-    ctx->prefix = (sbuf){0};
+    md_buffer_set(&ctx->out, (md_buffer){0});
+    md_buffer_set(&ctx->prefix, (md_buffer){0});
     ctx->marker_base = ctx->marker_count;
     ctx->pending = NULL;
     ctx->started = 0;
@@ -5754,8 +5775,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     }
     PyMem_Free(data);
     PyMem_Free(ctx->prefix.data);
-    ctx->out = saved->out;
-    ctx->prefix = saved->prefix;
+    md_buffer_set(&ctx->out, saved->out);
+    md_buffer_set(&ctx->prefix, saved->prefix);
     ctx->marker_base = saved->marker_base;
     md_settle_pending(ctx);
     ctx->started = saved->started;

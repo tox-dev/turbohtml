@@ -3809,8 +3809,17 @@ def test_transform_processing_instruction_literal_pattern_priority() -> None:
         '<xsl:template match="node()"/>'
         "<xsl:template match=\"processing-instruction('go')\">P</xsl:template>"
     )
-    # The reused XPath engine matches processing-instruction() regardless of the literal target.
-    assert _run("<r><?go x?><?stop y?></r>", body) == "PP"
+    assert _run("<r><?go x?><?stop y?></r>", body) == "P"
+
+
+def test_transform_processing_instruction_string_value() -> None:
+    body = (
+        '<xsl:key name="k" match="i" use="processing-instruction()"/>'
+        "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'b'))\"/>,"
+        "<xsl:value-of select=\"count(key('k', //processing-instruction()))\"/>,"
+        '<xsl:value-of select="//processing-instruction()"/></xsl:template>'
+    )
+    assert _run("<r><i><?t a?></i><i><?t b?></i><i/></r>", body) == "1,2,a"
 
 
 def test_transform_unknown_function_raises() -> None:

@@ -1348,6 +1348,22 @@ def test_document_fragment_takes_no_arguments() -> None:
         DocumentFragment("x")  # ty: ignore[too-many-positional-arguments]  # passes an extra positional argument on purpose to check the rejection
 
 
+class _Fragment(DocumentFragment):
+    __slots__ = ()
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(_Fragment, id="subclass"),
+        pytest.param(lambda: DocumentFragment.__new__(_Fragment), id="base-new"),
+    ],
+)
+def test_document_fragment_subclass_cannot_be_created(make: Callable[[], DocumentFragment]) -> None:
+    with pytest.raises(TypeError, match="cannot create '_Fragment' instances"):
+        make()
+
+
 def test_document_fragment_adoption_preserves_descendants() -> None:
     fragment = _fragment("section", "aside")
     section = fragment.children[0]

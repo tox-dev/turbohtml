@@ -5792,6 +5792,42 @@ def test_converter_exception_propagates() -> None:
         parse("<p><b>x</b></p>").to_markdown(Markdown(converters={"b": boom}))
 
 
+def test_converter_reentering_to_markdown_keeps_both_writers_intact() -> None:
+    inner = Markdown(converters={"u": lambda _element, text: f"={text}="})
+    other = parse("<ul><li>a <u>b</u> [c]</li></ul>")
+    page = parse("<blockquote><p>x <u>y</u> z <i>w</i></p><p>q <u>r</u></p></blockquote>")
+    written: list[tuple[str, str]] = []
+
+    def convert(_element: Element, content: str) -> str:
+        written.append((page.to_markdown(), other.to_markdown(inner)))
+        return f"[{content}]({len(written)})"
+
+    assert page.to_markdown(Markdown(converters={"u": convert})) == "> x [y](1) z *w*\n>\n> q [r](2)"
+    assert written == [("> x y z *w*\n>\n> q r", "- a =b= \\[c\\]")] * 2
+
+
+def _raise(_element: Element, _content: str) -> str:
+    msg = "boom"
+    raise ValueError(msg)
+
+
+@pytest.mark.parametrize(
+    ("failing", "error", "match"),
+    [
+        pytest.param(_raise, ValueError, r"boom", id="raises"),
+        pytest.param(lambda _element, _content: 123, TypeError, r"must return a str, not int", id="wrong-type"),
+    ],
+)
+def test_converter_failing_inside_a_reentered_call_leaves_the_document_writable(
+    failing: Converter, error: type[Exception], match: str
+) -> None:
+    page = parse("<blockquote><p>x <u>y</u> z</p><table><tr><td>a <u>b</u></td></tr></table></blockquote>")
+    nested = Markdown(converters={"u": failing})
+    with pytest.raises(error, match=match):
+        page.to_markdown(Markdown(converters={"u": lambda _element, text: f"({text}){page.to_markdown(nested)}"}))
+    assert page.to_markdown(Markdown(converters={"u": wrap("=")})) == "> x =y= z\n>\n> | a =b= |\n> | --- |"
+
+
 def test_non_callable_value_raises() -> None:
     with pytest.raises(TypeError):
         # a non-callable value on purpose, to exercise the runtime call failure

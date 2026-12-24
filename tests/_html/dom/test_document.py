@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Final, NoReturn
 
 import pytest
 
-from turbohtml import Document, DocumentFragment, Element, Text, parse
+from turbohtml import CData, Comment, Document, DocumentFragment, Element, Text, parse
 from turbohtml._html import _reconstruct, _reconstruct_tree
 
 if TYPE_CHECKING:
@@ -48,6 +48,54 @@ def test_reconstruct_propagates_a_construction_failure() -> None:
     # and reconstruction surfaces that TypeError instead of returning a half-built node
     with pytest.raises(TypeError):
         _reconstruct(kind, ("div", 123), [])
+
+
+_DOCTYPE: Final[Node] = parse("<!DOCTYPE html>").children[0]
+
+
+@pytest.mark.parametrize(
+    ("node", "data", "message"),
+    [
+        pytest.param(Text("x"), None, "pickled node data must be a str, not NoneType", id="text-none"),
+        pytest.param(Comment("x"), 5, "pickled node data must be a str, not int", id="comment-int"),
+        pytest.param(CData("x"), ("x",), "pickled node data must be a str, not tuple", id="cdata-tuple"),
+        pytest.param(
+            Element("div"),
+            None,
+            r"a pickled element must be a \(tag, attrs\[, ns\]\) tuple, not NoneType",
+            id="element-none",
+        ),
+        pytest.param(
+            Element("div"),
+            ["div", {}],
+            r"a pickled element must be a \(tag, attrs\[, ns\]\) tuple, not list",
+            id="element-list",
+        ),
+        pytest.param(Element("div"), (5, {}), "argument 1 must be str, not int", id="element-int-tag"),
+        pytest.param(
+            _DOCTYPE, "html", r"a pickled doctype must be a \(name, public_id, system_id\) tuple", id="doctype-str"
+        ),
+        pytest.param(
+            _DOCTYPE,
+            (5, None, None),
+            r"a pickled doctype must be a \(name, public_id, system_id\) tuple",
+            id="doctype-int-name",
+        ),
+        pytest.param(
+            _DOCTYPE, ("html", {}, None), "a pickled doctype identifier must be a str or None", id="doctype-dict-public"
+        ),
+        pytest.param(
+            _DOCTYPE, ("html", None, 99), "a pickled doctype identifier must be a str or None", id="doctype-int-system"
+        ),
+    ],
+)
+def test_reconstruct_rejects_node_data_of_another_type(
+    node: Node,
+    data: str | int | list[str | dict[str, str]] | tuple[str | int | dict[str, str] | None, ...] | None,
+    message: str,
+) -> None:
+    with pytest.raises(TypeError, match=message):
+        _reconstruct(_kind(node), data, [])
 
 
 @pytest.mark.parametrize(
