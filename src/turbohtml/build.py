@@ -85,8 +85,8 @@ def document(
     title: str | None = None,
     lang: str | None = None,
     charset: str | None = "utf-8",
-    head: Iterable[Node | str] = (),
-    body: Iterable[Node | str] = (),
+    head: str | Iterable[Node | str] = (),
+    body: str | Iterable[Node | str] = (),
 ) -> Document:
     """
     Build a complete HTML5 document around the given head and body content.
@@ -107,9 +107,9 @@ def document(
     :param lang: the ``lang`` attribute for ``<html>``; ``None`` omits it.
     :param charset: the ``<meta charset>`` value; ``None`` omits the meta element (e.g. when the charset is set by an
         HTTP header instead).
-    :param head: extra ``<head>`` content, appended after the meta and title; a string becomes a
-        :class:`turbohtml.Text` node.
-    :param body: the ``<body>`` content; a string becomes a :class:`turbohtml.Text` node.
+    :param head: extra ``<head>`` content, appended after the meta and title; a string, given bare or as an item,
+        becomes one :class:`turbohtml.Text` node.
+    :param body: the ``<body>`` content; a string, given bare or as an item, becomes one :class:`turbohtml.Text` node.
     :returns: the assembled :class:`turbohtml.Document`.
     :raises TypeError: if ``title``, ``lang``, or ``charset`` is neither a str nor ``None``, or a head or body item is
         not a node or string.

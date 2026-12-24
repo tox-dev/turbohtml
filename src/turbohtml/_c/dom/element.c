@@ -4091,9 +4091,10 @@ static int is_builder_mapping(module_state *state, PyObject *item, PyObject *map
    fresh shell), through the same adoption path as extend(). Returns 0, or -1 with
    an exception set when children is not iterable or holds a non-node. */
 /* The node list a document section's items become: a str becomes a Text node, anything else passes through for the
-   tree to accept or reject. */
+   tree to accept or reject. A bare str section is one item, not one Text node per character. */
 static PyObject *build_children(module_state *state, PyObject *items) {
-    PyObject *sequence = th_fast_of(items, "children must be an iterable");
+    PyObject *sequence =
+        PyUnicode_Check(items) ? PyTuple_Pack(1, items) : th_fast_of(items, "children must be an iterable");
     if (sequence == NULL) {
         return NULL;
     }
