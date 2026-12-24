@@ -2074,14 +2074,14 @@ static int detect_name_listed(PyObject *names, PyObject *name) {
 }
 
 /* The case-folded members of `names` as a set, or NULL when there are none to match against. NULL with a TypeError set
-   when `names` is a str, whose characters would filter, or holds a non-str: Detection checks neither, and an instance
-   rebuilt by pickle skips its __post_init__ besides. */
+   when `names` is a str or bytes, whose characters would filter, or holds a non-str: an instance rebuilt by pickle
+   skips the checks in Detection's __post_init__. */
 static PyObject *detect_folded_set(PyObject *names, const char *field) {
     if (names == Py_None) {
         return NULL;
     }
-    if (PyUnicode_Check(names)) {
-        PyErr_Format(PyExc_TypeError, "%s must be a frozenset of str, not str", field);
+    if (PyUnicode_Check(names) || PyBytes_Check(names) || PyByteArray_Check(names)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a collection of str, not %.100s", field, Py_TYPE(names)->tp_name);
         return NULL;
     }
     PyObject *iterator = PyObject_GetIter(names);

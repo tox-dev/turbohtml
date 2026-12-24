@@ -37,12 +37,13 @@ typedef struct {
 
 /* A new set holding the lowercased spelling of every name in `names`, or None when `names` is None: the query filter
    compares decoded, lowercased parameter names, so the caller's allow and deny lists fold once per call. */
-static PyObject *lowered_names(PyObject *names, const char *expected) {
+static PyObject *lowered_names(PyObject *names, const char *field) {
     if (names == Py_None) {
         return Py_NewRef(Py_None);
     }
-    if (PyUnicode_Check(names)) { /* iterating it would filter on its characters */
-        PyErr_Format(PyExc_TypeError, "%s, not str", expected);
+    /* a str is iterable, so query_deny="id" would otherwise drop the parameters i and d */
+    if (PyUnicode_Check(names) || PyBytes_Check(names) || PyByteArray_Check(names)) {
+        PyErr_Format(PyExc_TypeError, "%s must be a collection of str, not %.100s", field, Py_TYPE(names)->tp_name);
         return NULL;
     }
     PyObject *iterator = PyObject_GetIter(names);
@@ -61,7 +62,7 @@ static PyObject *lowered_names(PyObject *names, const char *expected) {
             Py_DECREF(name);
             break;
         }
-        PyObject *folded = PyObject_CallMethod(name, "lower", NULL);
+        PyObject *folded = th_str_method(name, "lower");
         Py_DECREF(name);
         if (folded == NULL) { /* GCOVR_EXCL_BR_LINE: str.lower only fails on allocation failure */
             break;            /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -87,11 +88,11 @@ static int clean_options_take(clean_options *options, PyObject *allow, PyObject 
         PyErr_SetString(PyExc_TypeError, "query_deny must be a frozenset of str, not None");
         return -1;
     }
-    options->allow = lowered_names(allow, "query_allow must be a frozenset of str or None");
+    options->allow = lowered_names(allow, "query_allow");
     if (options->allow == NULL) {
         return -1;
     }
-    options->deny = lowered_names(deny, "query_deny must be a frozenset of str");
+    options->deny = lowered_names(deny, "query_deny");
     return options->deny == NULL ? -1 : 0;
 }
 

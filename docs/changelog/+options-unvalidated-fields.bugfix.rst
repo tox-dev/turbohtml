@@ -1,3 +1,3 @@
-Option fields of the wrong type that skipped validation through pickle or ``object.__setattr__``, ``Linker`` attributes
-and ``MicrodataItem`` properties now raise ``TypeError`` instead of crashing, and ``Canonical`` rejects an unknown
-``version``.
+Wrong-typed option fields, even ones set through pickle or ``object.__setattr__``, and a str given for ``Detection`` or
+``UrlCleaning`` name lists now raise ``TypeError`` instead of crashing or filtering by character; ``Canonical`` rejects
+an unknown ``version``.

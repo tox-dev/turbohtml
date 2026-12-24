@@ -1071,12 +1071,15 @@ def _unchecked(options: Detection, **fields: object) -> Detection:
     ("options", "message"),
     [
         pytest.param(
-            Detection(allowed=cast("frozenset[str]", "koi8-r")), "allowed must be a frozenset of str, not str", id="str"
+            _unchecked(Detection(), allowed="koi8-r"), "allowed must be a collection of str, not str", id="str"
         ),
         pytest.param(
-            Detection(excluded=cast("frozenset[str]", "koi8-r")),
-            "excluded must be a frozenset of str, not str",
-            id="excluded-str",
+            _unchecked(Detection(), excluded=b"koi8-r"), "excluded must be a collection of str, not bytes", id="bytes"
+        ),
+        pytest.param(
+            _unchecked(Detection(), excluded=bytearray(b"koi8-r")),
+            "excluded must be a collection of str, not bytearray",
+            id="bytearray",
         ),
         pytest.param(
             Detection(allowed=cast("frozenset[str]", frozenset({5}))),
@@ -1102,6 +1105,13 @@ def test_detection_option_of_another_type_raises(
 ) -> None:
     with pytest.raises(TypeError, match=message):
         call(_OPTIONS_RUSSIAN, options)
+
+
+@pytest.mark.parametrize("value", [pytest.param("koi8-r", id="str"), pytest.param(b"koi8-r", id="bytes")])
+@pytest.mark.parametrize("field", ["allowed", "excluded"])
+def test_detection_rejects_a_str_where_encodings_are_due(field: str, value: str | bytes) -> None:
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        Detection(**{field: value})  # ty: ignore[invalid-argument-type]  # the check is the point
 
 
 @pytest.mark.parametrize(

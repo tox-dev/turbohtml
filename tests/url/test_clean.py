@@ -333,16 +333,32 @@ def test_unpickled_language_that_is_not_a_str_raises(
         call(pickle.loads(pickle.dumps(options)))  # ruff:ignore[suspicious-pickle-usage]  # this test's own bytes
 
 
-@pytest.mark.parametrize(
-    ("field", "message"),
-    [
-        pytest.param("query_allow", "query_allow must be a frozenset of str or None, not str", id="query_allow"),
-        pytest.param("query_deny", "query_deny must be a frozenset of str, not str", id="query_deny"),
-    ],
-)
-def test_query_names_as_a_bare_str_raise(field: str, message: str) -> None:
-    with pytest.raises(TypeError, match=message):
-        clean_url("https://a.com/?id=1&i=2", UrlCleaning(**{field: "id"}))  # ty: ignore[invalid-argument-type]  # passes a wrong type on purpose to check the runtime rejection
+@pytest.mark.parametrize("value", [pytest.param("id", id="str"), pytest.param(b"id", id="bytes")])
+@pytest.mark.parametrize("field", ["query_allow", "query_deny"])
+def test_query_names_as_a_bare_str_raise(field: str, value: str | bytes) -> None:
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        UrlCleaning(**{field: value})  # ty: ignore[invalid-argument-type]  # the check is the point
+
+
+@pytest.mark.parametrize("value", [pytest.param("id", id="str"), pytest.param(bytearray(b"id"), id="bytearray")])
+@pytest.mark.parametrize("field", ["query_allow", "query_deny"])
+def test_unpickled_query_names_as_a_bare_str_raise(field: str, value: str | bytearray) -> None:
+    options = UrlCleaning()
+    object.__setattr__(options, field, value)  # ruff:ignore[unnecessary-dunder-call]  # skips __post_init__
+    with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
+        clean_url("https://a.com/?id=1&i=2", options)
+
+
+def test_query_names_fold_with_str_lower() -> None:
+    url = "https://a.com/?id=1&b=2"
+    assert clean_url(url, UrlCleaning(query_deny=frozenset({_LowerOverride("ID")}))) == "https://a.com/?b=2"
+
+
+class _LowerOverride(str):  # ruff:ignore[subclass-builtin]  # the native fold must not dispatch to the subclass
+    __slots__ = ()
+
+    def lower(self) -> str:
+        return self.upper()
 
 
 @pytest.mark.parametrize(
