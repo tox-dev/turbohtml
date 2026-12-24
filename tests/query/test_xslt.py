@@ -2020,6 +2020,84 @@ def test_transform_copy_of_drops_declarations_in_scope(source: str, result: str,
     assert _run(source, body, method="xml") == expected
 
 
+_PREFIXED_IN_NO_DEFAULT: Final[str] = '<r xmlns:p="urn:p"><p:e><f/><p:g/></p:e></r>'
+
+
+@pytest.mark.parametrize(
+    ("source", "result", "expected"),
+    [
+        pytest.param(
+            _PREFIXED_IN_NO_DEFAULT,
+            '<o xmlns="urn:d"><xsl:copy-of select="/r/*"/></o>',
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns=""><f/><p:g/></p:e></o>',
+            id="copy-of",
+        ),
+        pytest.param(
+            _PREFIXED_IN_NO_DEFAULT,
+            '<xsl:variable name="v"><xsl:copy-of select="/r/*"/></xsl:variable>'
+            '<o xmlns="urn:d"><xsl:copy-of select="$v"/></o>',
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns=""><f/><p:g/></p:e></o>',
+            id="fragment",
+        ),
+        pytest.param(
+            _PREFIXED_IN_NO_DEFAULT,
+            '<o xmlns="urn:d"><xsl:for-each select="/r/*"><xsl:copy><n/></xsl:copy></xsl:for-each></o>',
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns=""><n xmlns="urn:d"/></p:e></o>',
+            id="copy",
+        ),
+        pytest.param(
+            _PREFIXED_IN_NO_DEFAULT,
+            '<o><xsl:copy-of select="/r/*"/></o>',
+            '<o><p:e xmlns:p="urn:p"><f/><p:g/></p:e></o>',
+            id="no-default-on-parent",
+        ),
+        pytest.param(
+            '<r xmlns="urn:s" xmlns:p="urn:p"><p:e><f/></p:e></r>',
+            '<o xmlns="urn:d"><xsl:copy-of select="/*/*"/></o>',
+            '<o xmlns="urn:d"><p:e xmlns="urn:s" xmlns:p="urn:p"><f/></p:e></o>',
+            id="source-default",
+        ),
+        pytest.param(
+            '<r xmlns:p="urn:p"><p:e/><g xmlns="urn:g"/></r>',
+            '<o><xsl:for-each select="/r/*[1]"><xsl:copy><xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/>'
+            '<xsl:for-each select="/r"><xsl:copy/></xsl:for-each></xsl:copy></xsl:for-each></o>',
+            '<o><p:e xmlns:p="urn:p" xmlns="urn:g"><r xmlns=""/></p:e></o>',
+            id="default-copied-before-child",
+        ),
+        pytest.param(
+            '<r xmlns:p="urn:p"><p:e><f/></p:e><g xmlns="urn:g"/></r>',
+            '<o xmlns="urn:d"><xsl:for-each select="/r/*[1]"><xsl:copy>'
+            '<xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/><xsl:copy-of select="*"/><n/>'
+            "</xsl:copy></xsl:for-each></o>",
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p" xmlns="urn:g"><f xmlns=""/><n xmlns="urn:d"/></p:e></o>',
+            id="default-copied-over-undeclaration",
+        ),
+        pytest.param(
+            '<r xmlns:p="urn:p"><p:e><f/></p:e><g xmlns="urn:d"/></r>',
+            '<o xmlns="urn:d"><xsl:for-each select="/r/*[1]"><xsl:copy>'
+            '<xsl:copy-of select="/r/*[2]/namespace::*[name() = \'\']"/><xsl:copy-of select="*"/><n/>'
+            "</xsl:copy></xsl:for-each></o>",
+            '<o xmlns="urn:d"><p:e xmlns:p="urn:p"><f xmlns=""/><n/></p:e></o>',
+            id="inherited-default-copied-over-undeclaration",
+        ),
+    ],
+)
+def test_transform_prefixed_copy_keeps_source_default_namespace(source: str, result: str, expected: str) -> None:
+    body = f'<xsl:template match="/">{result}</xsl:template>'
+    assert _run(source, body, method="xml") == expected
+
+
+def test_transform_prefixed_copy_keeps_expanded_names() -> None:
+    body = '<xsl:template match="/"><o xmlns="urn:d"><xsl:copy-of select="/r/*"/></o></xsl:template>'
+    output = turbohtml.parse_xml(_run(_PREFIXED_IN_NO_DEFAULT, body, method="xml"))
+    names = [
+        output.xpath(f"concat('{{', namespace-uri((//*)[{index}]), '}}', local-name((//*)[{index}]))")
+        for index in (2, 3, 4)
+    ]
+    assert names == ["{urn:p}e", "{}f", "{urn:p}g"]
+    assert output.xpath("count(/*/*/namespace::*)") == 2
+
+
 def test_transform_copy_of_dropping_declarations_stays_linear(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(_redundant_declarations_copy, (500, 2000))
 
@@ -4793,7 +4871,7 @@ def test_transform_aliased_default_namespace_literal_is_not_undeclared() -> None
     assert 'xmlns=""' not in transform(sheet, turbohtml.parse_xml("<r><n/></r>"))
 
 
-def test_transform_copy_of_result_tree_fragment_undeclares_only_no_namespace_roots() -> None:
+def test_transform_copy_of_result_tree_fragment_undeclares_roots_without_default() -> None:
     body = (
         '<xsl:variable name="v">t<n/><p:q xmlns:p="urn:p"/><k xmlns="urn:k"/></xsl:variable>'
         '<xsl:template match="/"><html xmlns="http://www.w3.org/1999/xhtml"><xsl:copy-of select="$v"/></html>'
@@ -4801,7 +4879,8 @@ def test_transform_copy_of_result_tree_fragment_undeclares_only_no_namespace_roo
     )
     result = transform(_sheet(body, method="xml"), turbohtml.parse_xml("<r/>"))
     assert result == (
-        '<html xmlns="http://www.w3.org/1999/xhtml">t<n xmlns=""/><p:q xmlns:p="urn:p"/><k xmlns="urn:k"/></html>'
+        '<html xmlns="http://www.w3.org/1999/xhtml">t<n xmlns=""/><p:q xmlns:p="urn:p" xmlns=""/>'
+        '<k xmlns="urn:k"/></html>'
     )
 
 
@@ -4817,11 +4896,6 @@ def test_transform_copy_of_result_tree_fragment_undeclares_only_no_namespace_roo
             '<r xmlns="urn:s"><n/></r>',
             '<xsl:template match="*"><xsl:copy-of select="."/></xsl:template>',
             id="namespaced-copy-of",
-        ),
-        pytest.param(
-            '<r xmlns:p="urn:p"><p:n/></r>',
-            '<xsl:template match="*"><xsl:copy/></xsl:template>',
-            id="prefixed-copy",
         ),
         pytest.param(
             "<r><n>t</n></r>",
@@ -5231,7 +5305,7 @@ def test_transform_copy_default_namespace_under_literal_default(source: str, exp
     [
         pytest.param(
             '<r xmlns:p="urn:p"><p:n/></r>',
-            '<html xmlns="http://www.w3.org/1999/xhtml"><p:n xmlns:p="urn:p"/></html>',
+            '<html xmlns="http://www.w3.org/1999/xhtml"><p:n xmlns:p="urn:p" xmlns=""/></html>',
             id="prefixed-element",
         ),
         pytest.param(
