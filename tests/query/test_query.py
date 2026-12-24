@@ -1664,6 +1664,35 @@ def _sibling_run(count: int) -> Element:
     return cast("Element", parse(f"<main>{_NESTED_B * count}</main>").select_one("main"))
 
 
+@pytest.mark.parametrize(
+    ("query", "selector"),
+    [
+        pytest.param(lambda runs, selector: Query(runs.find_all("b")).filter(selector), "~ b", id="filter"),
+        pytest.param(lambda runs, selector: Query(runs.find_all("b")).closest(selector), "~ b", id="closest"),
+        pytest.param(
+            lambda runs, selector: Query(runs.find_all("i")).closest(selector), "~ b:not(:scope)", id="closest-scoped"
+        ),
+        pytest.param(lambda runs, selector: Query(runs.find_all("main")).find(selector), "~ b", id="find"),
+        pytest.param(Element.select_one, "~ b", id="select_one"),
+        pytest.param(Element.prune, "~ b", id="prune"),
+        pytest.param(Element.remove, "~ b", id="remove"),
+        pytest.param(Element.strip_tags, "~ b", id="strip_tags"),
+    ],
+)
+def test_queries_answer_many_sibling_alternatives(
+    work_steps: WorkSteps, query: Callable[[Element, str], object], selector: str
+) -> None:
+    # the records of each alternative serve the walks of a flat run in document order, where an answer per sibling
+    # and alternative would fill the memo near the 3,200th <b>; the last <b> of each run matches
+    alternatives = ",".join(f"a{index} {selector}" for index in range(500))
+
+    def build(count: int) -> Callable[[], object]:
+        run = f"<main>{'<b><i></i></b>' * count}<a499></a499><b><i></i></b></main>"
+        return partial(query, cast("Element", parse(f"<div>{run * 2}</div>").select_one("div")), alternatives)
+
+    work_steps.assert_linear(build, (2000, 8000))
+
+
 def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], None]:
         paragraphs = parse(f'<section id="main">{"<p>" * size}</section>').select("p")
