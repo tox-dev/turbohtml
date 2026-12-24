@@ -267,14 +267,15 @@ Inline Markdown that a result leaves unfinished cannot take in the text after it
 that contains ``](``, the writer escapes each ``)`` that would end that link in the rest of the paragraph, so ``"[a]("``
 followed by ``b)`` stays text instead of linking to ``b``. That covers the parentheses in the URLs and titles of its own
 links, and a link it would write as an autolink holding a ``)`` it writes as ``[url](url)`` instead, since an autolink
-shows a backslash. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. After a result that contains
-a backtick, the paragraph's backticks are written as ``&#96;``, because a backslash is literal inside a code span and
-would not stop it closing. An ``&`` that ends a result is escaped when the text after it would complete a character
-reference. Each replacement renders the same as the plain character. The writer's own code spans would end such a
-construct too, with their backtick fence or a ``)`` they hold, so after a result whose backtick run has no closer, or
-whose link destination is still open, a code element is written as raw ``<code>`` HTML instead, its backticks as
-``&#96;``. A result that starts with a backtick right after a code span the writer fenced gets an empty ``<!---->``
-comment before it, which keeps the two runs apart.
+shows a backslash. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. A result that leaves a link
+reference definition open at its end, as ``[r]: `` does, gets the ``:`` of the definition escaped, so the text after it
+stays text. After a result that contains a backtick, the paragraph's backticks are written as ``&#96;``, because a
+backslash is literal inside a code span and would not stop it closing. An ``&`` that ends a result is escaped when the
+text after it would complete a character reference. Each replacement renders the same as the plain character. The
+writer's own code spans would end such a construct too, with their backtick fence or a ``)`` they hold, so after a
+result whose backtick run has no closer, or whose link destination is still open, a code element is written as raw
+``<code>`` HTML instead, its backticks as ``&#96;``. A result that starts with a backtick right after a code span the
+writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level

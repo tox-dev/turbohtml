@@ -7267,6 +7267,53 @@ def test_converter_result_link_after_indented_lines_takes_no_document_text(lines
     assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
 
 
+_DEFINITION_SPLITS: Final[tuple[tuple[str, str], ...]] = (
+    ("[r]: ", "//pwn.example"),
+    ("[r]:", " //pwn.example"),
+    ("[r]:\n", "//pwn.example"),
+    ("[r]: \n  ", "//pwn.example"),
+    ("[r]: //", "pwn.example"),
+    ("[r]: <//", "pwn.example>"),
+    ("[r]:<", "//pwn.example>"),
+    ('[r]: /x "', '//pwn.example"'),
+    ("[a\\]b]: ", "//pwn.example"),
+)
+_DEFINITION_LEADS: Final[tuple[str, ...]] = ("", "x\n\n", "# h\n", "   ")
+_DEFINITION_HOSTS: Final[tuple[str, ...]] = ("<p>{}</p>", "<ul><li>{}</li></ul>", "<blockquote><p>{}</p></blockquote>")
+
+
+@pytest.mark.parametrize(
+    ("split", "lead", "host"),
+    [
+        pytest.param(split, lead, host, id=f"{split[0]!r}-{split[1]!r}-{lead!r}-{host}")
+        for split, lead, host in product(_DEFINITION_SPLITS, _DEFINITION_LEADS, _DEFINITION_HOSTS)
+    ],
+)
+def test_converter_result_definition_takes_no_document_text(split: tuple[str, str], lead: str, host: str) -> None:
+    # a definition a result leaves open at its end would take the document text after it as its destination
+    opener, text = split
+    label = opener[: opener.index("]:") + 1]
+    converters = {"v": _returns(f"{lead}{opener}"), "w": _returns(label)}
+    html = host.format(f"<v>a</v>{text}") + "<p><w>a</w></p>"
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+@pytest.mark.parametrize(
+    ("result", "html"),
+    [
+        pytest.param("[r]: /x", "<p><v>a</v></p><p><w>a</w></p>", id="ends-its-block"),
+        pytest.param("[r]: /x\n", "<p><v>a</v>y</p><p><w>a</w></p>", id="ends-its-line"),
+        pytest.param("[r]: /x ", '<p><v>a</v>"t"</p><p><w>a</w></p>', id="ends-its-destination"),
+    ],
+)
+def test_converter_result_whole_definition_stays(result: str, html: str) -> None:
+    # a definition the result finishes is the converter's, whatever text follows it
+    converters = {"v": _returns(result), "w": _returns("[r]")}
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert _SOURCE.findall(rendered) == ["/x"]
+
+
 _ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
 _ITEM_GAPS: Final[tuple[str, ...]] = (" ", "  ", "    ", "     ", "      ", "\t", " \t", "\n  ", "\n    ", "\n\n  ")
 _ITEM_INDENTS: Final[tuple[str, ...]] = ("  ", "   ", "    ", "      ", "        ", "\t", "  \t")
