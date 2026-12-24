@@ -492,8 +492,9 @@ int th_node_delete_data(th_tree *tree, th_node *node, Py_ssize_t from, Py_ssize_
    so it is for nodes no caller holds an iterator on (a parse, sanitize, schema or
    XSLT result tree, or a fragment built in the same call) and for XSLT's whitespace
    strip, which puts the nodes back before it returns; remove_silent runs the steps
-   without queuing a mutation record. A link that can nest a node deeper than before
-   needs th_tree_note_deepened. */
+   without queuing a mutation record, for a node moving between nodes the caller made
+   in the same call, which no observer can watch. A link that can nest a node deeper
+   than before needs th_tree_note_deepened. */
 void th_node_remove(th_node *child);
 void th_node_remove_silent(th_tree *tree, th_node *child);
 void th_node_append_child(th_node *parent, th_node *child);
@@ -504,9 +505,10 @@ static inline th_node *th_unwrap_child(th_node *node) {
     return child->type == TH_NODE_CONTENT && child->first_child != NULL ? child->first_child : child;
 }
 
-/* The same three edits, but each queues a childList mutation record for the tree's
-   MutationObservers (dom/observe.c). The binding layer routes user-driven structural
-   edits through these so observation covers the public Node/Element mutation API. */
+/* The same three edits for a node a caller can reach: each runs the DOM NodeIterator
+   pre-removing steps and the live Range updates and queues a childList mutation record
+   for the tree's MutationObservers (dom/observe.c), so every change to a tree a caller
+   holds reaches its observers. */
 void th_node_remove_observed(th_tree *tree, th_node *child);
 void th_node_append_child_observed(th_tree *tree, th_node *parent, th_node *child);
 void th_node_insert_before_observed(th_tree *tree, th_node *parent, th_node *child, th_node *ref);
@@ -519,6 +521,8 @@ void th_node_insert_before_observed(th_tree *tree, th_node *parent, th_node *chi
 struct th_live_range;
 int th_tree_has_live_ranges(const th_tree *tree);
 struct th_live_range **th_tree_live_ranges_ptr(th_tree *tree);
+/* th_node_insert_before_observed without the nest-bound upkeep, for a link that cannot nest a node deeper than before
+   or one the caller follows with th_tree_note_deepened. */
 void th_node_insert_before_live(th_tree *tree, th_node *parent, th_node *child, th_node *ref);
 void th_live_replace_data(th_tree *tree, th_node *node, Py_ssize_t offset, Py_ssize_t count, Py_ssize_t data_len);
 int th_removal_holds_pointer(const th_node *root, th_node *removed, const th_node *node);
@@ -556,11 +560,11 @@ int th_tree_add_node_iterator(th_tree *tree, th_node_iterator *iterator);
 void th_tree_remove_node_iterator(th_tree *tree, th_node_iterator *iterator);
 
 /* Unwrap count elements, strict descendants of origin listed in document order, one after another: each one's children
-   (a template's contents in place of its content node) move before it, then it leaves the tree, queuing mutation
-   records when observed is set. Live iterators end where those single unwraps would leave them, worked out from one
+   (a template's contents in place of its content node) move before it, then it leaves the tree, queuing a mutation
+   record for each move. Live iterators end where those single unwraps would leave them, worked out from one
    pre-order pass over origin's subtree rather than by running the pre-removing steps for every move. Returns 0, or -1
    on allocation failure before any edit. */
-int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py_ssize_t count, int observed);
+int th_node_unwrap_all(th_tree *tree, th_node *origin, th_node *const *nodes, Py_ssize_t count);
 /* The DOM "ensure pre-insertion validity" hierarchy rules (steps 4-6, and the replace variant): may nodes (count of
    them, gathered into one fragment when there are several) go into parent before child (NULL appends), or in place of
    the sibling run [run_first, run_last] when run_first is not NULL? A doctype belongs only under a Document, which
