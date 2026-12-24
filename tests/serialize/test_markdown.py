@@ -8262,8 +8262,8 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
         pytest.param(
             "<p><i>a</i>y<u>b</u></p>",
             {"i": _returns("`[a](x"), "u": _returns("``)")},
-            "`[a](xy\\`\\`\\)",
-            "<p><code>[a](xy\\</code>`)</p>",
+            "`[a](xy&#96;&#96;\\)",
+            "<p>`[a](xy``)</p>",
             id="backtick-at-result-start",
         ),
         pytest.param(
@@ -8674,7 +8674,7 @@ def test_converter_result_link_reads_destination_and_title(
         pytest.param("<script>\nz", '[a](xy "t\n<script>\nz\n</script>\n\nw")', id="html-raw"),
         pytest.param("<pre\nz", '[a](xy "t\n<pre\nz>\n</pre>\n\nw")', id="html-raw-open"),
         pytest.param("```\nz", '[a](xy "t\n```\nzw")', id="backtick-fence"),
-        pytest.param("```q`\nz", '[a](xy "t\n\\`\\`\\`q\\`\nzw"\\)', id="backtick-in-info"),
+        pytest.param("```q`\nz", '[a](xy "t\n&#96;&#96;&#96;q&#96;\nzw"\\)', id="backtick-in-info"),
         pytest.param("~~~\nz", '[a](xy "t\n~~~\nzw")', id="tilde-fence"),
         pytest.param("# h\nz", '[a](xy "t\n# h\nzw")', id="heading"),
         pytest.param("# h", '[a](xy "t\n# hw")', id="heading-unfinished"),
@@ -8747,8 +8747,10 @@ def test_converter_result_link_reads_destination_and_title(
         pytest.param("<div>\nz\n  \nz", '[a](xy "t\n<div>\nz\n  \nzw")', id="html-block-spaces-line"),
         pytest.param(">q\nz", '[a](xy "t\n>q\nzw")', id="quote-without-space"),
         pytest.param(">", '[a](xy "t\n>w")', id="quote-unfinished"),
-        pytest.param("```qqqqqqqqqqqqq`\nz", '[a](xy "t\n\\`\\`\\`qqqqqqqqqqqqq\\`\nzw"\\)', id="backtick-past-head"),
-        pytest.param("`q", '[a](xy "t\n\\`qw"\\)', id="backtick-unfinished"),
+        pytest.param(
+            "```qqqqqqqqqqqqq`\nz", '[a](xy "t\n&#96;&#96;&#96;qqqqqqqqqqqqq&#96;\nzw"\\)', id="backtick-past-head"
+        ),
+        pytest.param("`q", '[a](xy "t\n&#96;qw"\\)', id="backtick-unfinished"),
         pytest.param("_\t_\t_\nz", '[a](xy "t\n_\t_\t_\nzw")', id="tabbed-underscore-break"),
         pytest.param("<div>\nz\n\t\nz", '[a](xy "t\n<div>\nz\n\t\nzw")', id="html-block-tab-line"),
         pytest.param(

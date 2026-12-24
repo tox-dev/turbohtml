@@ -295,7 +295,9 @@ top-level result, the writer leaves both alone and the link takes in the text:
 
 A result that opens a code span inside its own open link, as ``[a](`` followed by a backtick does, gets its ``[`` and
 ``]`` escaped right away instead. Return such a link whole from one converter, or keep the code span and its ``)`` out
-of results that close a link.
+of results that close a link. A backtick run that a link opened in an earlier top-level result runs past is written as
+``&#96;``, so no code span the closing ``)`` sits in opens there: a backslash would be literal inside a code span opened
+before the run, and would show and close that span.
 
 The writer reads the output the way CommonMark does, so where markdown-it disagrees, the escape can show there: after a
 table row or a link reference definition, markdown-it reads a line indented four columns as code, where commonmark.js
