@@ -3500,20 +3500,34 @@ def test_paths_name_deeply_nested_standard_tags() -> None:
     assert paragraph.xpath_path() == f"/html/body/{'section/' * 200}p"
 
 
-def test_select_sibling_has_past_probe_run_limit() -> None:
-    document: Final[Document] = _siblings_sequence_clustered(300)
-    assert len(document.select("g:has(~ h)")) == 300
-    assert document.select("g:has(~ x)") == []
+@pytest.mark.parametrize(
+    ("kinds", "matching", "missing", "count"),
+    [
+        pytest.param(("<g/>",), "g:has(~ h)", "g:has(~ x)", 300, id="every-sibling-an-anchor"),
+        # a nested argument memoizes every sibling; with every other sibling an anchor, each later anchor starts by
+        # looking up its next sibling, whose answer the stride past the run placed
+        pytest.param(("<k/>", "<g/>"), "g:has(~ :is(h))", "g:has(~ :is(x))", 150, id="lookups-past-the-run"),
+    ],
+)
+def test_select_sibling_has_past_probe_run_limit(
+    kinds: tuple[str, ...], matching: str, missing: str, count: int
+) -> None:
+    document: Final[Document] = _siblings_sequence_clustered(300, kinds)
+    assert len(document.select(matching)) == count
+    assert document.select(missing) == []
 
 
-def _siblings_sequence_clustered(siblings: int) -> Document:
+def _siblings_sequence_clustered(siblings: int, kinds: tuple[str, ...]) -> Document:
     # each sibling's :has() answer is memoized under its sequence, and these sequences hash into the lowest eighth of
     # the memo's home slots, so the entries form one probe run past the fast run limit
     parts: list[str] = []
+    placed = 0
     sequence = 1
-    while parts.count("<g/>") < siblings:
+    while placed < siblings:
         sequence += 1
-        parts.append("<g/>" if sequence * 0x61C88647 % 2**32 < 2**29 else "<!---->")
+        clustered = sequence * 0x61C88647 % 2**32 < 2**29
+        parts.append(kinds[placed % len(kinds)] if clustered else "<!---->")
+        placed += clustered
     return parse_xml(f"<r>{''.join(parts)}<h/></r>")
 
 

@@ -55,8 +55,19 @@ An ``xs:any`` particle matches one child element for each occurrence its ``minOc
 element declaration for the matched element, ``lax`` validates it only when one exists, and ``skip`` does not validate
 it. An ``xs:anyAttribute`` admits an attribute whose namespace its ``namespace`` attribute allows, with the same
 ``processContents`` rules. Prefixed attributes match a declaration or wildcard by the namespace their prefix binds. A
-prefix with no declaration in scope leaves the whole name as an attribute in no namespace. The ``xsi:type``,
-``xsi:nil``, ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are not checked.
+prefix with no declaration in scope leaves the whole name as an attribute in no namespace.
+
+``xsi:type`` names the type an element is validated against: a QName resolved in the element's namespace scope that
+names a built-in type or a type of the schema's target namespace. On a declared element the named type must derive from
+the declared type by methods that neither the declaration's ``block`` (else the schema's ``blockDefault``) nor the
+declared type's ``block`` excludes; an element assessed laxly takes the named type as it is. ``xsi:nil`` is allowed only
+on a ``nillable`` declaration. A nil element has no element or character children and its declaration no ``fixed``
+value; its attributes are still checked. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are ignored: the
+validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and so is an
+element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A global
+element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
+substitution or a method its type derives by; a member without a type of its own takes its head's. A complex type whose
+content is empty and not mixed accepts no character data, whitespace included.
 
 Compiling a RELAX NG schema raises :class:`ValueError` for a grammar the RELAX NG specification forbids: a ``<ref>``
 with no ``name`` attribute (section 4.10), a reference cycle whose expansion never passes through an ``element``
@@ -89,16 +100,19 @@ or declared component -- and the message names the unresolved QName. The same er
 ``xs:group`` refs, ``xs:attributeGroup`` refs, or complex-type derivations, and any such chain longer than 100 hops. It
 also covers ``xs:group`` refs that, with each referenced group put in place of its ref, nest the schema 400 levels or
 deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``, and base-type references expand to more than
-20,000 particles and attribute declarations. A schema that declares an ``xs:unique``, ``xs:key``, or ``xs:keyref``
-identity constraint raises it too, because the validator does not enforce the constraint and would accept documents that
-break it. An ``xs:group`` particle without a ``ref`` compiles and matches no content. A value of an ``xs:list`` type is
-checked item by item against the item type, and the length facets of a restricted list count its items. A value of an
-``xs:union`` type is checked against each member type until one accepts it. The compiler also raises :class:`ValueError`
-for an ``xs:list`` without exactly one item type, an ``xs:union`` without a member type, a list or union that leads back
-to itself through its item or member types, one that nests such types more than 100 deep, and one that lets a value try
-more than 1,000 member checks. Each atomic member costs at least one check. Each pattern costs one check. Each
-restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions count too. A nested list or
-single-member union adds one check.
+20,000 particles and attribute declarations. The same error covers a ``substitutionGroup`` that names no global element,
+sits on a local declaration, closes a cycle or chains more than 100 heads, a member whose type does not derive from its
+head's type within the head's ``final``, and a type derived from a base, or used in an ``xs:list`` or ``xs:union``, by a
+method the base's ``final`` (else the schema's ``finalDefault``) names. A schema that declares an ``xs:unique``,
+``xs:key``, or ``xs:keyref`` identity constraint raises it too, because the validator does not enforce the constraint
+and would accept documents that break it. An ``xs:group`` particle without a ``ref`` compiles and matches no content. A
+value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a restricted list
+count its items. A value of an ``xs:union`` type is checked against each member type until one accepts it. The compiler
+also raises :class:`ValueError` for an ``xs:list`` without exactly one item type, an ``xs:union`` without a member type,
+a list or union that leads back to itself through its item or member types, one that nests such types more than 100
+deep, and one that lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each
+pattern costs one check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions
+count too. A nested list or single-member union adds one check.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,
