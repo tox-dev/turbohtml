@@ -1235,7 +1235,7 @@ _MISDECODED_XFAIL: Final[pytest.MarkDecorator] = pytest.mark.xfail(
     strict=True, reason="Detector misdecodes the CP1252 fixture instead of preserving its accented text"
 )
 # UnicodeDammit guesses with the first detector it finds, cchardet before chardet and charset_normalizer, so it
-# misdecodes the legacy fixture exactly when it hands it to one of those two
+# misdecodes the legacy fixture exactly when it hands it to charset_normalizer
 _BS4_DETECTOR: Final[str | None] = (
     getattr(importlib.import_module("bs4.dammit").chardet_module, "__name__", None) if find_spec("bs4") else None
 )
@@ -1278,7 +1278,6 @@ def test_encoding_result_turbohtml_stream_preserves_decoded_text(case: int, expe
             case,
             expected,
             id=f"{module}-detect-{label}",
-            marks=_MISDECODED_XFAIL if module == "chardet" and case == 0 else (),
         )
         for module in ("chardet", "cchardet")
         for case, expected, label in _ENCODING_RESULTS
@@ -1299,7 +1298,6 @@ def test_encoding_result_chardet_detect_preserves_decoded_text(module: str, case
             case,
             expected,
             id=f"{module}-stream-{label}",
-            marks=_MISDECODED_XFAIL if module == "chardet" and case == 0 else (),
         )
         for module in ("chardet", "cchardet")
         for case, expected, label in _ENCODING_RESULTS
@@ -1338,7 +1336,7 @@ def test_encoding_result_charset_normalizer_preserves_decoded_text(case: int, ex
             case,
             expected,
             id=f"bs4-{label}",
-            marks=_MISDECODED_XFAIL if case == 0 and _BS4_DETECTOR in {"chardet", "charset_normalizer"} else (),
+            marks=_MISDECODED_XFAIL if case == 0 and _BS4_DETECTOR == "charset_normalizer" else (),
         )
         for case, expected, label in _ENCODING_RESULTS
     ],
