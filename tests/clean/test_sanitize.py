@@ -2711,7 +2711,7 @@ class _Items(Mapping[str, str]):
         ),
         pytest.param(
             {"allowed_styles": {"p": {"color": [re.compile(rb"red")]}}},
-            r"Policy\.allowed_styles patterns must be str or re\.Pattern\[str\], got re\.Pattern",
+            r"Policy\.allowed_styles patterns must be str or re\.Pattern\[str\], got re\.Pattern\[bytes\]",
             id="allowed-styles-bytes-pattern",
         ),
         pytest.param(
