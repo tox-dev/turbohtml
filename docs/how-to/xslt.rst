@@ -134,6 +134,10 @@ declarations by name. The transform then declares a fresh prefix for each copied
 
 In the first result ``q:e`` has moved to ``urn:2``. The filtered copy keeps it in ``urn:1``.
 
+A copied ``xmlns`` attribute moves an unprefixed literal result element the same way, along with the elements inside it
+that inherit the default namespace. This holds below an SVG or MathML element too, under both the ``xml`` and the
+default output method.
+
 *********************
  Import a stylesheet
 *********************

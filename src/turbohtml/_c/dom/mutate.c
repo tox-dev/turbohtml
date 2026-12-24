@@ -60,6 +60,14 @@ int th_tree_has_xml_ns(const th_tree *tree) {
     return tree->has_xml_ns;
 }
 
+int th_tree_has_foreign(const th_tree *tree) {
+    return tree->has_foreign;
+}
+
+void th_tree_note_foreign(th_tree *tree) {
+    tree->has_foreign = 1;
+}
+
 void th_tree_set_xml(th_tree *tree, int xml) {
     tree->xml = xml;
     tree->has_xml_ns = 0;
@@ -2351,6 +2359,7 @@ static th_node *copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node
 }
 
 th_node *th_tree_copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node) {
+    dest->has_foreign |= src->has_foreign;
     th_copy_memo memo = {0};
     th_node *copy = copy_node_shallow(dest, src, src_node, &memo);
     th_copy_memo_free(&memo);
@@ -2415,6 +2424,7 @@ static th_node *copy_node_at(th_tree *dest, th_tree *src, th_node *src_node, int
 }
 
 th_node *th_tree_copy_node_sharing(th_tree *dest, th_tree *src, th_node *src_node, th_copy_memo *memo) {
+    dest->has_foreign |= src->has_foreign;
     if (dest->xml) {
         dest->has_xml_ns |= src->has_xml_ns;
     }
