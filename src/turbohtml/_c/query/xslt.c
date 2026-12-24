@@ -1592,8 +1592,7 @@ PyObject *turbohtml_coverage_xslt_result_tree_bytes(PyObject *Py_UNUSED(module),
 }
 
 /* A smaller allowance reaches each exit of the limit without building hundreds of megabytes; zero restores it. */
-#define RESULT_TREE_ALLOWANCE                                                                                          \
-    (coverage_result_tree_bytes != 0 ? coverage_result_tree_bytes : XSLT_RESULT_TREE_BYTES)
+#define RESULT_TREE_ALLOWANCE (coverage_result_tree_bytes != 0 ? coverage_result_tree_bytes : XSLT_RESULT_TREE_BYTES)
 #else
 #define RESULT_TREE_ALLOWANCE XSLT_RESULT_TREE_BYTES
 #endif

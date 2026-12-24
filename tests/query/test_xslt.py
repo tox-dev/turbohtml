@@ -12443,15 +12443,15 @@ def test_cdata_section_spans_a_run_of_many_pieces() -> None:
             '<xsl:template match="/"><xsl:call-template name="t"><xsl:with-param name="n" select="100"/>'
             '</xsl:call-template></xsl:template><xsl:template name="t"><xsl:param name="n"/>'
             f'<xsl:variable name="v"><xsl:text>{"a" * 10_000}</xsl:text></xsl:variable><xsl:value-of select="$n"/>'
-            '<xsl:if test="$n &gt; 0"><xsl:call-template name="t"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:if>'
-            "</xsl:template>",
+            '<xsl:if test="$n &gt; 0"><xsl:call-template name="t"><xsl:with-param name="n" select="$n - 1"/>'
+            "</xsl:call-template></xsl:if></xsl:template>",
             "<r/>",
             1 << 20,
             id="held-fragment-strings",
         ),
         pytest.param(
             '<xsl:template match="/"><xsl:call-template name="t"><xsl:with-param name="p">'
-            f'<xsl:text>{"a" * 100_000}</xsl:text></xsl:with-param></xsl:call-template></xsl:template>'
+            f"<xsl:text>{'a' * 100_000}</xsl:text></xsl:with-param></xsl:call-template></xsl:template>"
             '<xsl:template name="t"><xsl:param name="p"/><xsl:value-of select="string-length($p)"/></xsl:template>',
             "<r/>",
             600_000,
