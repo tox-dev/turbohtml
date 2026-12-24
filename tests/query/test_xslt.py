@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Barrier
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
+import html5lib
 import pytest
 from bench import core
 from bench.ci import benchmarks
@@ -12179,7 +12180,7 @@ def test_html_output_without_output_method_respects_result_namespace() -> None:
             "<r/>",
             '<p:br xmlns:p="urn:a"/><br xmlns="urn:a">x</br>',
             "html",
-            '<p:br xmlns:p="urn:a"/><br xmlns="urn:a">x</br>',
+            '<p:br xmlns:p="urn:a"></p:br><br xmlns="urn:a">x</br>',
             id="literal-void",
         ),
         pytest.param("<r/>", '<p:br xmlns:p="urn:a">t</p:br>', "text", "t", id="literal-void-text-method"),
@@ -12230,7 +12231,7 @@ def test_html_output_without_output_method_respects_result_namespace() -> None:
             '<r xmlns="urn:b" xmlns:p="urn:a"><p:br/><br/></r>',
             '<xsl:for-each select="/*/*"><xsl:copy/></xsl:for-each>',
             "html",
-            '<p:br xmlns="urn:b" xmlns:p="urn:a"/><br xmlns="urn:b" xmlns:p="urn:a"/>',
+            '<p:br xmlns="urn:b" xmlns:p="urn:a"></p:br><br xmlns="urn:b" xmlns:p="urn:a"/>',
             id="copied-prefixed",
         ),
         pytest.param(
@@ -12282,6 +12283,41 @@ _XHTML: Final[str] = "http://www.w3.org/1999/xhtml"
 )
 def test_html_output_keeps_html_rules_for_xhtml(source: str, body: str, expected: str) -> None:
     assert _run(source, f'<xsl:template match="/">{body}</xsl:template>', method="html") == expected
+
+
+_INJECTED_SCRIPT: Final[str] = "<script>&lt;img src=x onerror=alert(1)&gt;</script>"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param('<div><p:br xmlns:p="urn:a"/></div>', '<div><p:br xmlns:p="urn:a"></p:br></div>', id="html"),
+        pytest.param('<svg><p:br xmlns:p="urn:a"/></svg>', '<svg><p:br xmlns:p="urn:a"></p:br></svg>', id="svg"),
+        pytest.param('<math><p:br xmlns:p="urn:a"/></math>', '<math><p:br xmlns:p="urn:a"></p:br></math>', id="math"),
+        pytest.param(
+            '<math><mi><p:br xmlns:p="urn:a"/></mi></math>',
+            '<math><mi><p:br xmlns:p="urn:a"></p:br></mi></math>',
+            id="mi",
+        ),
+        pytest.param(
+            '<svg><foreignObject><p:br xmlns:p="urn:a"/></foreignObject>'
+            f"<math><desc>{_INJECTED_SCRIPT}</desc></math></svg>",
+            '<svg><foreignObject><p:br xmlns:p="urn:a"></p:br></foreignObject>'
+            "<math><desc><script><img src=x onerror=alert(1)></script></desc></math></svg>",
+            id="foreign-object",
+        ),
+        pytest.param(
+            '<svg><br xmlns="urn:a"/><wbr xmlns="urn:a"/></svg><wbr xmlns="urn:a"/>',
+            '<svg><br xmlns="urn:a"/><wbr xmlns="urn:a"/></svg><wbr xmlns="urn:a"/>',
+            id="unprefixed",
+        ),
+    ],
+)
+def test_html_output_writes_empty_prefixed_void_name_with_end_tag(body: str, expected: str) -> None:
+    out = _run("<r/>", f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    assert out == expected
+    assert not turbohtml.parse(out).select("[onerror]")
+    assert not [node for node in html5lib.parse(out, namespaceHTMLElements=False).iter() if "onerror" in node.attrib]
 
 
 @pytest.mark.parametrize(

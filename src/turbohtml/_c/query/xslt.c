@@ -3969,38 +3969,13 @@ static int declare_element_ns(engine *eng, th_node *element, th_node *out_parent
     return 0;
 }
 
-/* Marks result element `element` when the html method writes it as XML under a name void in HTML, so that a childless
-   one ends with "/>" as the xml method writes it, not with an end tag. A prefixed name is in the namespace the output
-   binds its prefix to; as_xml tells for an unprefixed one. Returns -1 on allocation failure. */
-static int mark_xml_empty(engine *eng, th_node *element, int as_xml) {
-    Py_ssize_t colon = 0;
-    while (colon < element->text_len && element->text[colon] != ':') {
-        colon++;
-    }
-    int prefixed = colon < element->text_len;
-    if (!prefixed && !as_xml) {
-        return 0;
-    }
-    Py_ssize_t start = prefixed ? colon + 1 : 0;
-    if (!th_tag_is_void(atom_for_name(element->text + start, element->text_len - start))) {
-        return 0;
-    }
-    if (prefixed) {
-        Py_ssize_t prefix_len = 0;
-        char *prefix = ucs4_to_utf8(element->text, colon, &prefix_len);
-        if (prefix == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;        /* GCOVR_EXCL_LINE */
-        }
-        const th_node_attr *declared = NULL;
-        int status = output_prefix_binding(eng, element, prefix, prefix_len, &declared);
-        PyMem_Free(prefix);
-        if (status < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;    /* GCOVR_EXCL_LINE */
-        }
-        as_xml = declared != NULL && written_as_xml(declared->value, declared->value_len);
-    }
-    element->xml_empty = (uint8_t)as_xml;
-    return 0;
+/* Marks result element `element` when the html method writes it as XML under an unprefixed name void in HTML, so a
+   childless one ends with "/>": an HTML parser reads that name as void in any context, where an end tag such as </br>
+   would read back as one more element. A prefixed name keeps its end tag, as an HTML parser ignores "/>" outside
+   foreign content and would leave the element open around its later siblings. */
+static void mark_xml_empty(th_node *element, int as_xml) {
+    element->xml_empty = (uint8_t)(as_xml && !name_is_prefixed(element->text, element->text_len) &&
+                                   th_tag_is_void(atom_for_name(element->text, element->text_len)));
 }
 
 /* Creates the element xsl:element names, in namespace uri (section 7.1.2), and declares what that needs: the default
@@ -4067,9 +4042,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
     if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: alloc */
         return -1; /* GCOVR_EXCL_LINE */
     }
-    if (mark_xml_empty(eng, element, written_as_xml(uri, uri_len)) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return fail(eng, "out of memory");                                /* GCOVR_EXCL_LINE */
-    }
+    mark_xml_empty(element, written_as_xml(uri, uri_len));
     Py_ssize_t use_len = 0;
     const Py_UCS4 *use = attr_lookup(eng->sheet_tree, instruction, "use-attribute-sets", 18, &use_len);
     if (use != NULL && apply_attribute_sets(eng, use, use_len, element) < 0) {
@@ -4617,9 +4590,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
                 return -1;
             }
         }
-        if (mark_xml_empty(eng, element, xml_namespaced) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return fail(eng, "out of memory");                  /* GCOVR_EXCL_LINE */
-        }
+        mark_xml_empty(element, xml_namespaced);
         int bound = eng->default_bound;
         if (namespaced) {
             bound = 1;
@@ -8251,9 +8222,7 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         }
     }
     th_node_append_child(out_parent, copy);
-    if (mark_xml_empty(eng, copy, written_as_xml(uri, length)) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return fail(eng, "out of memory");                            /* GCOVR_EXCL_LINE */
-    }
+    mark_xml_empty(copy, written_as_xml(uri, length));
     return instantiate_under(eng, element, copy, bound, NULL);
 }
 
