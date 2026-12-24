@@ -6071,11 +6071,12 @@ enum {
     MD_RESULT_PAREN = 32,
     MD_RESULT_LINK = MD_RESULT_BRACKET | MD_RESULT_PAREN, /* a `](` may open a link destination */
     MD_RESULT_RETURN = 64,
+    MD_RESULT_COLON = 128,
 };
 
 static const uint8_t MD_RESULT_CHARS[128] = {
     ['<'] = MD_RESULT_LT,      ['`'] = MD_RESULT_TICK,  ['~'] = MD_RESULT_TILDE,   ['\n'] = MD_RESULT_NEWLINE,
-    [']'] = MD_RESULT_BRACKET, ['('] = MD_RESULT_PAREN, ['\r'] = MD_RESULT_RETURN,
+    [']'] = MD_RESULT_BRACKET, ['('] = MD_RESULT_PAREN, ['\r'] = MD_RESULT_RETURN, [':'] = MD_RESULT_COLON,
 };
 
 static unsigned md_result_chars(PyObject *result) {
@@ -6663,8 +6664,18 @@ typedef struct {
 /* The characters of text, in room when they fit there (MD_STACK_TEXT of them) or else in a new buffer; NULL when that
    allocation fails. */
 static Py_UCS4 *md_ucs4(PyObject *text, Py_UCS4 *room) {
-    return PyUnicode_GET_LENGTH(text) < MD_STACK_TEXT ? PyUnicode_AsUCS4(text, room, MD_STACK_TEXT, 0)
-                                                      : PyUnicode_AsUCS4Copy(text);
+    Py_ssize_t len = PyUnicode_GET_LENGTH(text);
+    if (len >= MD_STACK_TEXT) {
+        return PyUnicode_AsUCS4Copy(text);
+    }
+    if (PyUnicode_KIND(text) != PyUnicode_1BYTE_KIND) {
+        return PyUnicode_AsUCS4(text, room, MD_STACK_TEXT, 0);
+    }
+    const Py_UCS1 *data = PyUnicode_1BYTE_DATA(text); /* most results, which the general copy is slow to start on */
+    for (Py_ssize_t index = 0; index < len; index++) {
+        room[index] = data[index];
+    }
+    return room;
 }
 
 /* The lengths of the backtick runs from each index of text on up to a blank line, which ends the paragraph, one bit
@@ -7016,15 +7027,19 @@ static md_link md_link_at_line(md_ctx *ctx) {
 
 static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket, const md_origin *marks,
                                 Py_ssize_t mark_count, Py_ssize_t own) {
-    md_link link = ctx->open_link.end >= 0 ? ctx->open_link : md_link_at_line(ctx);
-    link.margin = 0;
+    /* the link read from, which stays as it is for a second reading until the last one takes its place */
+    md_link *start = &ctx->open_link;
+    if (start->end < 0) {
+        *start = md_link_at_line(ctx);
+    }
+    start->margin = 0;
     for (Py_ssize_t index = 0; !ctx->in_cell && index < ctx->prefix.len; index++) {
         TH_WORK_STEP();
-        link.margin = md_column(link.margin, ctx->prefix.data[index]);
+        start->margin = md_column(start->margin, ctx->prefix.data[index]);
     }
-    link.previous = after_bracket ? ']' : link.previous;
-    link.line_single |= ctx->in_heading == 1 && !ctx->heading_broken; /* the heading's line, which a newline ends */
-    md_link start = link;
+    start->previous = after_bracket ? ']' : start->previous;
+    start->line_single |= ctx->in_heading == 1 && !ctx->heading_broken; /* the heading's line, which a newline ends */
+    md_link link = *start;
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     Py_UCS4 room[MD_STACK_TEXT];
     Py_UCS4 *data = md_ucs4(result, room);
@@ -7073,7 +7088,7 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
         edits.opener_count = unique;
         edits.find = 0;
         edits.count = 0;
-        link = start;
+        link = *start;
         failed = md_link_read(&link, data, len, NULL, ctx->in_cell, marks, mark_count, own, &edits) < 0;
     }
     if (data != room) {
@@ -7477,8 +7492,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_origin room[MD_MARKS_ROOM];
     md_origin *marks = room;
     Py_ssize_t mark_count = 0;
-    ctx->tracing |= result != NULL && PyUnicode_Check(result) &&
-                    PyUnicode_FindChar(result, '(', 0, PyUnicode_GET_LENGTH(result), 1) >= 0;
+    unsigned seen = result != NULL && PyUnicode_Check(result) ? md_result_chars(result) : 0;
+    ctx->tracing |= (seen & MD_RESULT_PAREN) != 0;
     if (ctx->tracing && result != NULL && PyUnicode_Check(result)) {
         /* no origin was recorded yet when the children hold only the writer's text */
         const md_origin *children = child_origin_count > 0 ? &ctx->origins[child_origins] : NULL;
@@ -7513,7 +7528,6 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         return;
     }
     Py_DECREF(tag);
-    unsigned seen = md_result_chars(result);
     /* a reader ends a line at a carriage return, alone or before a newline, as at a newline (CommonMark 2.1), and
        the writer reads the lines it writes at newlines alone, so a result's line endings become newlines */
     if (seen & MD_RESULT_RETURN) {
@@ -7542,8 +7556,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     }
     /* a result lands in the final output outside every converted element, where its links are read: one that holds
        no `(` opens none, so only one that does, or a link held open, needs the reading */
-    if (!ctx->converting && ctx->escape_prose && len > 0 &&
-        (ctx->open_link.end >= 0 || PyUnicode_FindChar(result, '(', 0, len, 1) >= 0)) {
+    if (!ctx->converting && ctx->escape_prose && len > 0 && (ctx->open_link.end >= 0 || (seen & MD_RESULT_PAREN))) {
         md_link_cross(&ctx->open_link, &ctx->out, &ctx->prefix, ctx->in_cell);
         PyObject *followed = md_follow_link(ctx, result, after_bracket, marks, mark_count, own);
         Py_DECREF(result);
@@ -7556,8 +7569,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         len = PyUnicode_GET_LENGTH(result);
     }
     /* a definition takes the text after it into its destination wherever the writer puts it */
-    if (!ctx->converting && !ctx->in_cell && ctx->escape_prose && len > 0 &&
-        PyUnicode_FindChar(result, ':', 0, len, 1) >= 0) {
+    if (!ctx->converting && !ctx->in_cell && ctx->escape_prose && len > 0 && (seen & MD_RESULT_COLON)) {
         PyObject *closed = md_close_definition(ctx, node, result);
         Py_DECREF(result);
         result = closed;
