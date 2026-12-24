@@ -71,6 +71,7 @@ _DOCTYPE: Final[Node] = parse("<!DOCTYPE html>").children[0]
             r"a pickled element must be a \(tag, attrs\[, ns\]\) tuple, not list",
             id="element-list",
         ),
+        pytest.param(Element("div"), (5, {}), "argument 1 must be str, not int", id="element-int-tag"),
         pytest.param(
             _DOCTYPE, "html", r"a pickled doctype must be a \(name, public_id, system_id\) tuple", id="doctype-str"
         ),

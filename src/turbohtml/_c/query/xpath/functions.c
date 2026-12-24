@@ -173,6 +173,11 @@ static Py_UCS4 *node_name_string(xp_ctx *ctx, xp_result *args, int argc, Py_ssiz
         *len = node->text_len;
         return ucs4_dup(node->text, node->text_len);
     }
+    if (node->type == TH_NODE_PI) {
+        /* a processing instruction is named by its target, the text up to the split point */
+        *len = node->attr_count;
+        return ucs4_dup(node->text, node->attr_count);
+    }
     *len = 0;
     return ucs4_dup(NULL, 0);
 }
@@ -1082,7 +1087,7 @@ static int gather_repeats(xp_gather *seen, Py_ssize_t index) {
     }
     if (seen->at != NULL) {
         seen->last = index;
-        return item.node->type != TH_NODE_COMMENT; /* nor a comment */
+        return item.node->type != TH_NODE_COMMENT && item.node->type != TH_NODE_PI; /* nor a comment or PI */
     }
     int follows = end == NULL ? 1 : gather_follows(seen, end, index);
     if (follows < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
