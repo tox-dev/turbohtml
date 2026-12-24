@@ -77,6 +77,16 @@ PyObject *th_fast_of(PyObject *iterable, const char *message) {
     return list;
 }
 
+PyObject *th_items_of(PyObject *mapping) {
+    if (PyDict_CheckExact(mapping)) {
+        return PyDict_Items(mapping);
+    }
+    PyObject *items = PyObject_CallMethod(mapping, "items", NULL);
+    PyObject *list = items == NULL ? NULL : th_list_of(items);
+    Py_XDECREF(items);
+    return list;
+}
+
 /* Drive th_grow_cap directly so a test covers its size-overflow guards. Every reserve site shares
    those arms, but none can reach them through a real append, since they need a length no allocation
    could hold. Returns (grew, capacity, byte_size). */

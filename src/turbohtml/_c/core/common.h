@@ -28,10 +28,12 @@
    PySequence_Fast_GET_* macros) itself when it is an exact list or tuple. CPython's list(), tuple() and
    PySequence_Fast allocate up front for the length __len__ or __length_hint__ reports, so an object reporting
    sys.maxsize raised MemoryError before its first item was read. th_fast_of raises TypeError with message when the
-   object is not iterable, as PySequence_Fast does. */
+   object is not iterable, as PySequence_Fast does. th_items_of is PyMapping_Items with the items() result read the
+   same way. */
 PyObject *th_list_of(PyObject *iterable);
 PyObject *th_tuple_of(PyObject *iterable);
 PyObject *th_fast_of(PyObject *iterable, const char *message);
+PyObject *th_items_of(PyObject *mapping);
 
 /* Implemented in escape.c. Signature matches METH_VARARGS | METH_KEYWORDS. */
 PyObject *turbohtml_escape(PyObject *module, PyObject *args, PyObject *kwds);
