@@ -8530,6 +8530,137 @@ def test_converter_result_link_keeps_a_transliterated_parenthesis() -> None:
     assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
 
 
+_NESTED_PARENTS: Final[tuple[str, ...]] = (
+    "{}",
+    "> {}",
+    "- {}",
+    "1. {}",
+    "{}\n",
+    "\n{}",
+    "x\n\n{}\n\ny",
+    "{}> x",
+    "{}\tx",
+    "{}\\>>",
+    "{}<a\\>b>x",
+)
+_NESTED_CHILDREN: Final[tuple[str, ...]] = (
+    "[x]: ",
+    "[x]:",
+    "\n[x]: ",
+    "[x]:\n",
+    "[x]:\t",
+    "[x]:\n> ",
+    "[x]:\n\n",
+    "[x]: <",
+    "  [x]: ",
+    "[x]",
+)
+_NESTED_HOSTS: Final[tuple[str, ...]] = (
+    "<p><span><v>a</v>//pwn.example</span></p>",
+    "<div><span><v>a</v>//pwn.example</span></div>",
+    "<p><span><v>a</v><b>//pwn.example</b></span></p>",
+    "<p><span><v>a</v>: //pwn.example</span></p>",
+    "<p><span><v>a</v>//pwn.example*x</span></p>",
+    f"<p><span>{'<v>a</v>//pwn.example' * 9}</span></p>",
+    "<p><span><v>a</v></span></p>",
+)
+
+
+@pytest.mark.parametrize(
+    ("parent", "child", "host"),
+    [
+        pytest.param(parent, child, host, id=f"{parent!r}-{child!r}-{host}")
+        for parent, child, host in product(_NESTED_PARENTS, _NESTED_CHILDREN, _NESTED_HOSTS)
+    ],
+)
+def test_converter_result_nested_definition_takes_no_document_text(parent: str, child: str, host: str) -> None:
+    # a definition a nested converter's result opens takes the document text in its parent's result as its destination
+    converters = {
+        "span": lambda _element, text: parent.format(text),
+        "v": _returns(child),
+        "w": _returns("[x]"),
+    }
+    rendered = MarkdownIt("commonmark").render(
+        parse(f"{host}<p><w>b</w></p>").to_markdown(Markdown(converters=converters))
+    )
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+@pytest.mark.parametrize(
+    ("converters", "html"),
+    [
+        pytest.param(
+            {"span": lambda _element, text: text, "v": _returns("[x]: /ok")},
+            "<p><span><v>q</v></span></p>",
+            id="child-writes-it-whole",
+        ),
+        pytest.param(
+            {"v": lambda _element, text: f"[x]: {text}"},
+            "<p><v>/ok</v></p>",
+            id="result-around-its-text",
+        ),
+        pytest.param(
+            {"span": lambda _element, text: f"{text}/ok", "v": _returns("[x]: ")},
+            "<p><span><v>q</v></span></p>",
+            id="parent-writes-the-destination",
+        ),
+    ],
+)
+def test_converter_result_nested_definition_of_converters_stays(converters: dict[str, Converter], html: str) -> None:
+    # a definition whose destination a converter wrote is the converters' own
+    rendered = MarkdownIt("commonmark").render(
+        parse(f"{html}<p><w>b</w></p>").to_markdown(Markdown(converters={**converters, "w": _returns("[x]")}))
+    )
+    assert _SOURCE.findall(rendered) == ["/ok"]
+
+
+@pytest.mark.parametrize(
+    ("parent", "child", "label", "html", "expected"),
+    [
+        pytest.param(
+            "{}",
+            "[a\nb]: ",
+            "[a\nb]",
+            "<p><span><v>a</v>//pwn.example</span></p><p><w>a</w></p>",
+            "[a\nb]\\: //pwn.example\n\n[a\nb]",
+            id="label-over-lines",
+        ),
+        pytest.param(
+            "[a]:\n{}",
+            "[x]:",
+            "[x]",
+            "<p><span><v>a</v>//pwn.example</span><b>z</b></p><p><w>a</w></p>",
+            "[a]\\:\n[x]\\://pwn.example**z**\n\n[x]",
+            id="unfinished-before-nested",
+        ),
+        pytest.param(
+            "{}\n\n[o]: ",
+            "[x]: ",
+            "[x]",
+            "<p><span><v>a</v>//pwn.example</span>//pwn.example</p><p><w>a</w></p>",
+            "[x]\\: //pwn.example\n\n[o]\\: //pwn.example\n\n[x]",
+            id="nested-before-unfinished",
+        ),
+        pytest.param(
+            "{}",
+            "[x]: ",
+            "[x]",
+            "<p><span><v>a</v>//pwn.example</span><b>z</b></p><p><w>a</w></p>",
+            "[x]\\: //pwn.example**z**\n\n[x]",
+            id="nested-and-unfinished",
+        ),
+    ],
+)
+def test_converter_result_nested_and_unfinished_definitions_escape_once_each(
+    parent: str, child: str, label: str, html: str, expected: str
+) -> None:
+    # the `:` of a nested definition and of one the result leaves unfinished each get one backslash, in order
+    converters = {"span": lambda _element, text: parent.format(text), "v": _returns(child), "w": _returns(label)}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
 _ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
 _ITEM_GAPS: Final[tuple[str, ...]] = (" ", "  ", "    ", "     ", "      ", "\t", " \t", "\n  ", "\n    ", "\n\n  ")
 _ITEM_INDENTS: Final[tuple[str, ...]] = ("  ", "   ", "    ", "      ", "        ", "\t", "  \t")
