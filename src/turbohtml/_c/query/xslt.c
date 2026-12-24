@@ -1283,7 +1283,9 @@ typedef struct engine {
     /* what the run's XPath evaluations and result tree growth were charged and charge_operation has not yet taken */
     size_t xpath_eighths;
     size_t operation_limit;
-    size_t out_limit;      /* what the result trees may hold: XSLT_RESULT_TREE_BYTES and four copies of the source */
+    /* what the result trees may hold: XSLT_RESULT_TREE_BYTES and four copies of the source, which overflows a 32-bit
+       size_t for a source of a few hundred million characters */
+    uint64_t out_limit;
     size_t out_charged;    /* the arena bytes of out_tree that charge_run has charged */
     size_t held_out_bytes; /* the arenas of the other live result trees: fragments and the trees they are built for */
 } engine;
@@ -1556,7 +1558,7 @@ static int charge_operation(engine *eng, const char *phase) {
 static TH_NOINLINE int charge_result_tree(engine *eng, size_t arena) {
     eng->xpath_eighths += arena - eng->out_charged;
     eng->out_charged = arena;
-    if (arena + eng->held_out_bytes > eng->out_limit) {
+    if ((uint64_t)arena + eng->held_out_bytes > eng->out_limit) {
         PyErr_SetString(PyExc_ValueError, "xslt: result tree exceeds the memory limit");
         return fail_py(eng);
     }
@@ -9638,8 +9640,8 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->stack_floor = 0; /* the model may have been compiled on another thread */
 #endif
     eng->operations_left = operation_allowance(eng->operation_limit);
-    eng->out_limit =
-        XSLT_RESULT_TREE_BYTES + 4 * (th_tree_arena_used(src_tree) + (size_t)eng->source_length * sizeof(Py_UCS4));
+    eng->out_limit = XSLT_RESULT_TREE_BYTES +
+                     4 * ((uint64_t)th_tree_arena_used(src_tree) + (uint64_t)eng->source_length * sizeof(Py_UCS4));
     eng->held_out_bytes = 0;
     eng->number_sites = (xslt_number_sites){0};
     eng->number_namespaces = -1;
