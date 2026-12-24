@@ -7361,9 +7361,8 @@ _DEFINITION_HOSTS: Final[tuple[str, ...]] = ("<p>{}</p>", "<ul><li>{}</li></ul>"
 def test_converter_result_definition_takes_no_document_text(split: tuple[str, str], lead: str, host: str) -> None:
     # a definition a result leaves open at its end would take the document text after it as its destination
     opener, text = split
-    label = opener[: opener.index("]:") + 1]
-    converters = {"v": _returns(f"{lead}{opener}"), "w": _returns(label)}
-    html = host.format(f"<v>a</v>{text}") + "<p><w>a</w></p>"
+    converters = {"v": _returns(f"{lead}{opener}"), "w": _returns(opener[: opener.index("]:") + 1])}
+    html = f"{host.format(f'<v>a</v>{text}')}<p><w>a</w></p>"
     rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
     assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
 

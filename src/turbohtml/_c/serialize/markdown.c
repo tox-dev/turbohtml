@@ -7210,14 +7210,14 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
        block quote and list item markers yet; past a line head's worth of them it may */
     const Py_UCS4 *out = ctx->out.data;
     Py_ssize_t line = ctx->out.len;
-    while (line > 0 && ctx->out.len - line < 4 * MD_LINK_HEAD &&
+    while (line > 0 && ctx->out.len - line < (Py_ssize_t)4 * MD_LINK_HEAD &&
            (out[line - 1] == ' ' || out[line - 1] == '\t' || out[line - 1] == '>' || out[line - 1] == '-' ||
             out[line - 1] == '+' || out[line - 1] == '*' || out[line - 1] == '.' || out[line - 1] == ')' ||
             is_ascii_digit(out[line - 1]))) {
         TH_WORK_STEP();
         line--;
     }
-    int fresh = line == 0 || out[line - 1] == '\n' || ctx->out.len - line == 4 * MD_LINK_HEAD;
+    int fresh = line == 0 || out[line - 1] == '\n' || ctx->out.len - line == (Py_ssize_t)4 * MD_LINK_HEAD;
     int followed = md_followed_in_block(node);
     Py_ssize_t colon = -1;
     for (int pass = 0; pass < 2 && colon < 0; pass++) {
