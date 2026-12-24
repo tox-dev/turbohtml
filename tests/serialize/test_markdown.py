@@ -4068,6 +4068,83 @@ def test_converter_result_with_a_label_past_its_line_keeps_the_code_after_it_ine
 
 
 @pytest.mark.parametrize(
+    ("html", "results", "expected"),
+    [
+        pytest.param(
+            _CODE_AFTER_RESULT, ["\n```x|\n---"], "```x|\n---\n\n<pre><code>&#60;i&#62;</code></pre>", id="fence"
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n~~~ a|b\n:-|-:"],
+            "~~~ a|b\n:-|-:\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tilde",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n```x|\n| --- | :-- |"],
+            "```x|\n| --- | :-- |\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="spaced-delimiter",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n1. a|b\n   -|-\n   ```"],
+            "1. a|b\n   -|-\n   ```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="ordered-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n- a\\|\n  |--\n  ```"],
+            "- a\\|\n  |--\n  ```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="item-escaped-pipe",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n> a|b\n-|-\n```"],
+            "> a|b\n-|-\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="quote-lazy-delimiter",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n```x|\ny"],
+            "```x|\ny\n```\n\n```\n<i>\n```",
+            id="no-delimiter",
+        ),
+        pytest.param(
+            "<p><u>a</u><u>b</u></p><pre>&lt;i&gt;</pre>",
+            ["\n```x", "|\n---"],
+            "```x|\n---\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="split-header",
+        ),
+        pytest.param(
+            "<p><u>a</u><u>b</u></p><pre>&lt;i&gt;</pre>",
+            ["\n```x|\n-", "|-"],
+            "```x|\n-|-\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="split-delimiter",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_ITEM,
+            ["```x|\n---"],
+            "- ```x|\n  ---\n  <pre><code>&#60;i&#62;</code></pre>",
+            id="item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_QUOTE,
+            ["```x\\|y|\n---"],
+            "> ```x\\|y|\n> ---\n>\n> <pre><code>&#60;i&#62;</code></pre>",
+            id="quote-escaped-pipe",
+        ),
+    ],
+)
+def test_converter_result_read_as_a_table_keeps_the_code_after_it_code(
+    html: str, results: list[str], expected: str
+) -> None:
+    pending = iter(results)
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: next(pending)}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("i")
+
+
+@pytest.mark.parametrize(
     ("template", "expected"),
     [
         pytest.param("{text}", "```\n\n<pre><code>&#60;i&#62;</code></pre>", id="kept"),

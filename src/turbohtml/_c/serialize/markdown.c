@@ -268,6 +268,7 @@ typedef struct {
                              the lines after it in the containers past those or after them */
     int lost;             /* the readers may part ways from here on */
     int risky;            /* a result read holds a backtick, tilde or `<`, which may open a block past a blank line */
+    int bar;              /* the last line read opened a container or a block other than a paragraph, and holds a `|` */
 } md_scan;
 
 /* The output state a converted element's children render without, restored before
@@ -7639,6 +7640,31 @@ static void md_scan_text(md_scan *scan, const Py_UCS4 *data, Py_ssize_t first, P
     scan->para = 1;
 }
 
+/* Whether data[first] to end holds a `|`. */
+static int md_scan_pipe(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end) {
+    for (Py_ssize_t index = first; index < end; index++) {
+        TH_WORK_STEP();
+        if (data[index] == '|') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether data[first] to end is a table delimiter row to markdown-it: `|`, `:`, `-` and spaces, a `-` among them. */
+static int md_scan_delimiter(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end) {
+    int dash = 0;
+    for (Py_ssize_t index = first; index < end; index++) {
+        TH_WORK_STEP();
+        if (data[index] == '-') {
+            dash = 1;
+        } else if (data[index] != '|' && data[index] != ':' && !is_space(data[index])) {
+            return 0;
+        }
+    }
+    return dash;
+}
+
 /* Read one line of the output, from data[start] to end, as md_scan describes. */
 static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end) {
     Py_ssize_t last = end;
@@ -7655,6 +7681,11 @@ static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, P
         TH_WORK_STEP();
         indent = data[first++] == '\t' ? indent + 4 - indent % 4 : indent + 1;
     }
+    /* markdown-it reads a line with a `|` and a delimiter row after it as a table before any other block the first
+       line opens, a code fence, block quote or list item included, which commonmark.js does not have */
+    scan->lost |= scan->bar && md_scan_delimiter(data, first, end);
+    scan->bar = 0;
+    Py_ssize_t content = first;
     int blank = first >= last;
     if (matched == scan->depth && scan->fence != 0) {
         scan->fence =
@@ -7693,7 +7724,9 @@ static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, P
         scan->para = scan->table = 0;
         return;
     }
+    int opened = 0;
     while (lead.quoted || (lead.listed && (!scan->para || lead.interrupts))) {
+        opened = 1;
         if (scan->table || scan->depth == MD_SCAN_DEPTH) {
             /* markdown-it may end a table at a list marker commonmark.js takes into the paragraph */
             scan->lost = 1;
@@ -7756,8 +7789,10 @@ static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, P
             scan->lost |= index >= end || (index + 1 < end && data[index + 1] == ':');
         }
         md_scan_text(scan, data, first, end);
+        scan->bar = opened && md_scan_pipe(data, content, end);
         return;
     }
+    scan->bar = md_scan_pipe(data, content, end);
     scan->para = scan->table = scan->pipe = 0;
 }
 
