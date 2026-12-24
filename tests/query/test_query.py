@@ -24,6 +24,10 @@ if TYPE_CHECKING:
     from turbohtml import Document
 
 
+# a <b> holding four nested ones: their walks take over the records each sibling key keeps per parent, so the walks of
+# the outer run store a sibling answer for every key
+_NESTED_B: Final[str] = f"{'<b>' * 5}{'</b>' * 5}"
+
 _DOC: Final[str] = (
     "<ul id=list><li class=item>a</li><li class='item on'>b</li><li class=item>c</li></ul><p id=p>after</p>"
 )
@@ -1174,7 +1178,7 @@ def test_find_many_roots_shares_sibling_walks(work_steps: WorkSteps) -> None:
         # 1,000 sibling walks from each of 1,700 siblings keep more answers than one root's memo holds, which a memo
         # shared without a limit would hide
         pytest.param(
-            f"<main>{'<b></b>' * 1700}</main><main></main>",
+            f"<main>{_NESTED_B * 1700}</main><main></main>",
             ",".join(f".t{index} ~ b" for index in range(1000)),
             id="sibling-walks",
         ),
@@ -1190,8 +1194,8 @@ def test_find_many_roots_limits_sibling_memo(markup: str, selector: str) -> None
 @pytest.mark.parametrize(
     "markup",
     [
-        pytest.param(f"<main>{'<b></b>' * 1000}</main>" * 2, id="no-match"),
-        pytest.param(f"<main>{'<b></b>' * 1000}<i class=t7></i><b></b></main>" * 2, id="match"),
+        pytest.param(f"<main>{_NESTED_B * 1000}</main>" * 2, id="no-match"),
+        pytest.param(f"<main>{_NESTED_B * 1000}<i class=t7></i><b></b></main>" * 2, id="match"),
     ],
 )
 def test_find_many_roots_falls_back_to_a_memo_per_root(markup: str) -> None:
@@ -1203,7 +1207,7 @@ def test_find_many_roots_falls_back_to_a_memo_per_root(markup: str) -> None:
 
 def test_find_many_roots_stops_at_the_first_root_over_its_memo(work_steps: WorkSteps) -> None:
     selector = ",".join(f".t{index} ~ b" for index in range(1000))
-    full = f"<main>{'<b></b>' * 1700}</main>"
+    full = f"<main>{_NESTED_B * 1700}</main>"
     work_steps.assert_within(
         partial(_find_over_memo, Query(parse(full * 4))("main"), selector),
         partial(_find_over_memo, Query(parse(f"{full}<main></main>"))("main"), selector),
@@ -1587,7 +1591,7 @@ def test_query_scoped_closest_limits_many_has_alternatives() -> None:
 def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
     first = parse("<p>x" * 2000).find_all("p")[0].children[0]
     with pytest.raises(ValueError, match="memo allowance"):
-        Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")  # ty: ignore[invalid-argument-type]  # the C walk takes text
+        Query([first]).closest(f":scope,:has(~x i{',~x i' * 1000})")  # ty: ignore[invalid-argument-type]  # the C walk takes text
 
 
 def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:
