@@ -107,10 +107,11 @@ the output; the prefix of its name is only a hint. Without a ``namespace`` attri
 the stylesheet binds to the name's prefix, or to the default namespace when the name has no prefix, and a prefix the
 stylesheet does not declare raises :exc:`ValueError`.
 
-The attribute axis of a :func:`~turbohtml.parse_xml` source also lists its namespace declarations (see :doc:`xpath`).
-``xsl:copy-of select="@*"`` therefore copies them too. A copied ``xmlns:q`` can rebind a prefix that the result element
-inherits from its parent, which moves the element into the copied namespace. To copy only the attributes, filter out the
-declarations by name. The transform then declares a fresh prefix for each copied attribute's namespace:
+The attribute axis of a :func:`~turbohtml.parse_xml` source leaves out its namespace declarations (see :doc:`xpath`), so
+``xsl:copy-of select="@*"`` copies only the attributes. A copied attribute keeps its namespace: the transform declares
+its prefix on the result element, or a fresh prefix when the element already binds that one to another URI. To copy the
+declarations themselves, select the namespace nodes with ``namespace::*``. ``xsl:copy`` and ``xsl:copy-of`` of an
+element copy its namespace nodes along with it:
 
 .. testcode::
 
@@ -119,20 +120,16 @@ declarations by name. The transform then declares a fresh prefix for each copied
         '<xsl:output omit-xml-declaration="yes"/>'
         '<xsl:template match="/"><q:out><xsl:apply-templates select="*"/></q:out></xsl:template>'
         '<xsl:template match="e"><q:e><xsl:copy-of select="@*"/></q:e></xsl:template>'
-        '<xsl:template match="f"><q:e>'
-        "<xsl:copy-of select=\"@*[name() != 'xmlns' and not(starts-with(name(), 'xmlns:'))]\"/>"
-        "</q:e></xsl:template>"
+        '<xsl:template match="f"><f><xsl:copy-of select="namespace::*"/></f></xsl:template>'
         "</xsl:stylesheet>"
     )
     print(Transform(style)(parse_xml('<e xmlns:q="urn:2" q:a="1"/>')))
-    print(Transform(style)(parse_xml('<f xmlns:q="urn:2" q:a="1"/>')))
+    print(Transform(style)(parse_xml('<f xmlns:p="urn:2"/>')))
 
 .. testoutput::
 
-    <q:out xmlns:q="urn:1"><q:e xmlns:q="urn:2" q:a="1"/></q:out>
     <q:out xmlns:q="urn:1"><q:e xmlns:ns_1="urn:2" ns_1:a="1"/></q:out>
-
-In the first result ``q:e`` has moved to ``urn:2``. The filtered copy keeps it in ``urn:1``.
+    <q:out xmlns:q="urn:1"><f xmlns:p="urn:2"/></q:out>
 
 *********************
  Import a stylesheet
