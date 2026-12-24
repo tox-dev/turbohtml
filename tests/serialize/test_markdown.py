@@ -2813,6 +2813,24 @@ def test_converter_fence_opener_comment_stays_on_the_opener_line() -> None:
 
 
 @pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<p><u></u><u></u><s></s>x</p>", "  <div>\n\nx", id="tag"),
+        pytest.param("<ul><li><u></u><u></u><s></s>x</li></ul>", "-   <div>\n\n  x", id="tag-in-item"),
+        pytest.param("<p><u></u><u></u><i></i><u></u>x</p>", "  - x", id="marker"),
+    ],
+)
+def test_converter_whitespace_results_leave_the_line_to_a_later_one(html: str, expected: str) -> None:
+    # the line is read on from its unsettled head, past the whitespace an earlier result's reading already trimmed
+    converters: dict[str, Converter] = {
+        "u": lambda _element, _text: " ",
+        "s": lambda _element, _text: "<div>",
+        "i": lambda _element, _text: "-",
+    }
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
     "result",
     [
         pytest.param("> a\n  <div>\n\n~~~\nx <a", id="indented-block"),
