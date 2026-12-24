@@ -58,10 +58,16 @@ def clean(  # ruff:ignore[too-many-parameters, too-many-positional-parameters]  
     :param strip_comments: drop HTML comments from the output.
     :param css_sanitizer: accepted for signature compatibility; passing one raises ``NotImplementedError``.
     :returns: the sanitized, safe HTML.
+    :raises TypeError: if ``tags`` or ``protocols`` is a str or bytes rather than a collection of names.
     """
     if css_sanitizer is not None:  # CSS sanitizing is a separate sub-problem, not yet ported
         msg = "css_sanitizer is not implemented yet; drop the style attribute and <style> instead"
         raise NotImplementedError(msg)
+    for field, allowed in (("tags", tags), ("protocols", protocols)):
+        # a str is iterable, so tags="pre" would otherwise allow the tags p, r and e
+        if isinstance(allowed, (str, bytes, bytearray)):
+            msg = f"{field} must be a collection of str, not {type(allowed).__name__}"
+            raise TypeError(msg)
     names, attribute_predicate = attribute_policy(ALLOWED_ATTRIBUTES if attributes is None else attributes)
     if protocols is None:
         policy = Policy(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Final, NoReturn, cast
 
 import pytest
 
@@ -179,10 +179,32 @@ def test_reconstruct_tree_rejects_malformed_records(
         _reconstruct_tree([(kinds[name], data, count) for name, data, count in records], 0)
 
 
+def test_reconstruct_tree_reads_records_a_converting_kind_empties() -> None:
+    # the stub types record data as object, and a list of a narrower type would not match it
+    records: list[tuple[int, object, int]] = [  # simplint: ignore[imprecise-annotation]
+        (_kind(Element("div")), ("div", {}), 2)
+    ]
+    records.extend([(cast("int", _EmptyingKind(records, _kind(Text("x")))), "x", 0), (_kind(Text("y")), "y", 0)])
+    rebuilt = _reconstruct_tree(records, 0)
+    assert isinstance(rebuilt, Element)
+    assert rebuilt.text == "xy"
+    assert records == []
+
+
+class _EmptyingKind:
+    def __init__(self, records: list[tuple[int, object, int]], kind: int) -> None:
+        self._records = records
+        self._kind = kind
+
+    def __index__(self) -> int:
+        self._records.clear()
+        return self._kind
+
+
 def test_reconstruct_tree_rejects_a_shared_node_as_the_root() -> None:
     # a pickle always records the pickled node itself, so a live node first would hand back a foreign tree
     with pytest.raises(ValueError, match="one tree"):
-        _reconstruct_tree([parse("<p>x</p>")], 0)  # ty: ignore[invalid-argument-type]  # crafted on purpose
+        _reconstruct_tree([parse("<p>x</p>")], 0)  # ty: ignore[invalid-argument-type]  # a list
 
 
 @pytest.mark.parametrize("kind", [pytest.param(-1, id="negative"), pytest.param(8, id="past-the-last")])
@@ -200,10 +222,14 @@ def test_reconstruct_rejects_children_under_a_leaf() -> None:
     ("records", "message"),
     [
         pytest.param("x", "list", id="records-not-a-list"),
-        pytest.param(["x"], "argument must be", id="record-not-a-triple"),
+        pytest.param(["x"], "a pickled record must be a tuple, not str", id="record-not-a-triple"),
+        # a list record could drop the data it lends out while its child count converts
+        pytest.param([[0, "x", 0]], "a pickled record must be a tuple, not list", id="record-a-list"),
     ],
 )
-def test_reconstruct_tree_rejects_a_malformed_payload_shape(records: str | list[str], message: str) -> None:
+def test_reconstruct_tree_rejects_a_malformed_payload_shape(
+    records: str | list[str] | list[list[int | str]], message: str
+) -> None:
     with pytest.raises(TypeError, match=message):
         _reconstruct_tree(records, 0)  # ty: ignore[invalid-argument-type]  # crafted payloads on purpose
 

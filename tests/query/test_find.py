@@ -322,6 +322,33 @@ def test_callable_error_propagates(id_filter: Filter) -> None:
         parse("<p>").find(id=id_filter)
 
 
+def test_list_filter_emptied_by_its_own_callable() -> None:
+    id_filter: list[Filter] = []
+
+    def empty(_: str | None) -> bool:
+        id_filter.clear()
+        return False
+
+    id_filter.extend([empty, "t", "x"])
+    assert parse(_DOC).find_all(id=id_filter) == []
+    assert id_filter == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param(lambda doc, cycle: doc.find_all(cycle), id="tag"),
+        pytest.param(lambda doc, cycle: doc.find_all(id=cycle), id="attribute"),
+        pytest.param(lambda doc, cycle: doc.find_all(class_=cycle), id="class"),
+    ],
+)
+def test_list_filter_holding_itself_raises_recursion_error(query: Callable[[Document, list[Filter]], object]) -> None:
+    cycle: list[Filter] = []
+    cycle.append(cycle)
+    with pytest.raises(RecursionError, match="while matching a find filter list"):
+        query(parse(_DOC), cycle)
+
+
 @pytest.mark.parametrize(
     "query",
     [

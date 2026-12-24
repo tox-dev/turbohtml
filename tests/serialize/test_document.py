@@ -509,16 +509,16 @@ for edit_name, edit in EDITS.items():
     assert (result.returncode, result.stdout) == (0, expected), result.stderr
 
 
-def test_serialize_iter_raises_when_a_versionless_edit_detaches_the_cursor() -> None:
-    # normalize unlinks the resume node without bumping the version, so serialize_iter must notice the broken parent
-    # chain rather than the version counter; a regression serializes a detached node and kills the interpreter.
+def test_serialize_iter_raises_when_normalize_detaches_the_cursor() -> None:
+    # normalize unlinks the resume node through its own fast path, which must still count as an edit; a regression
+    # serializes a detached node and kills the interpreter.
     script: Final[str] = textwrap.dedent("""
         from turbohtml import Element, Text
 
         root = Element("div", children=[Text("x" * 200000), Text("y"), Element("p", children=[Text("z" * 200000)])])
         walk = root.serialize_iter()
         next(walk)  # the huge first text ends the chunk; the cursor resumes on Text("y")
-        root.normalize()  # merges Text("y") into the first text and unlinks it, without bumping the version
+        root.normalize()  # merges Text("y") into the first text and unlinks it
         try:
             next(walk)
         except RuntimeError as exc:
