@@ -1683,3 +1683,41 @@ def test_moving_large_subtree_after_css_path_scales_linearly(work_steps: WorkSte
         return move
 
     work_steps.assert_linear(build, (500, 2000))
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        pytest.param(lambda query: query.find(1), "selector", id="find"),
+        pytest.param(lambda query: query.filter(1), "selector", id="filter"),
+        pytest.param(lambda query: query.children(1), "selector", id="children"),
+        pytest.param(lambda query: query.siblings(1), "selector", id="siblings"),
+        pytest.param(lambda query: query.closest(1), "selector", id="closest"),
+        pytest.param(lambda query: query.attr(1), "attribute name", id="attr"),
+        pytest.param(lambda query: query.has_class(1), "class name", id="has_class"),
+        pytest.param(lambda query: query.add_class(1), "class name", id="add_class"),
+        pytest.param(lambda query: query.remove_class(1), "class name", id="remove_class"),
+        pytest.param(lambda query: query.toggle_class(1), "class name", id="toggle_class"),
+    ],
+)
+def test_query_names_an_argument_of_another_type(call: Callable[[Query], object], message: str) -> None:
+    with pytest.raises(TypeError, match=f"^{message} must be a str$"):
+        call(Query(_DOC)("li"))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda query: query.attr("id"), id="attr"),
+        pytest.param(lambda query: query.has_class("x"), id="has_class"),
+        pytest.param(lambda query: query.add_class("x"), id="add_class"),
+        pytest.param(lambda query: query.remove_class("x"), id="remove_class"),
+        pytest.param(lambda query: query.toggle_class("x"), id="toggle_class"),
+    ],
+)
+def test_query_attribute_methods_reject_a_text_member(call: Callable[[Query], object]) -> None:
+    paragraph = parse("<p>a</p>").find("p")
+    assert paragraph is not None
+    query = Query(cast("list[Element]", list(paragraph.children)))
+    with pytest.raises(TypeError, match=r"^Query members must be Element instances, not Text$"):
+        call(query)

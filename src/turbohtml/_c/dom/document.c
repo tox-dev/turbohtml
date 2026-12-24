@@ -3652,18 +3652,47 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
         node = reconstruct_doctype(state, data);
         break;
     case TH_NODE_CONTENT:
-        node = PyTuple_Check(data) ? reconstruct_shadow_root(state, data)
-                                   : reconstruct_root(module, state, kind, data, xml);
+        if (PyTuple_Check(data)) {
+            node = reconstruct_shadow_root(state, data);
+        } else if (data == Py_None || PyUnicode_Check(data)) {
+            node = reconstruct_root(module, state, kind, data, xml);
+        } else {
+            PyErr_Format(PyExc_TypeError, "pickled fragment data must be None, a str or a tuple, not %.100s",
+                         Py_TYPE(data)->tp_name);
+            return NULL;
+        }
         break;
-    default: /* TH_NODE_DOCUMENT */
+    case TH_NODE_DOCUMENT:
         node = reconstruct_root(module, state, kind, data, xml);
         break;
+    default:
+        PyErr_Format(PyExc_ValueError, "unknown pickled node kind %d", kind);
+        return NULL;
     }
     return node;
 }
 
+/* Why child cannot go last under parent in a rebuilt tree (the DOM hierarchy rules: a doctype only in a Document,
+   which holds no text, one element, and its doctype first), or NULL when it can or is not a node, which adopt_child
+   rejects. A pickle of a real tree keeps these rules, so a crafted one that breaks them is refused rather than
+   rebuilt into a tree no edit could make. */
+static const char *reconstruct_misplaced(module_state *state, th_node *parent, PyObject *child) {
+    if (!PyObject_TypeCheck(child, (PyTypeObject *)state->node_type)) {
+        return NULL;
+    }
+    th_node *node = ((NodeObject *)child)->node;
+    return th_pre_insert_error(parent, &node, 1, NULL, NULL, NULL);
+}
+
 /* Link the rebuilt children into node, stealing the reference to node. Returns node, or NULL with an exception. */
 static PyObject *reconstruct_attach(module_state *state, PyObject *node, PyObject *children) {
+    th_node *raw = ((NodeObject *)node)->node;
+    int container = raw->type == TH_NODE_ELEMENT || raw->type == TH_NODE_DOCUMENT || raw->type == TH_NODE_CONTENT;
+    if (!container && PyList_GET_SIZE(children) > 0) {
+        PyErr_SetString(PyExc_ValueError, "only a pickled element, document or fragment can have children");
+        Py_DECREF(node);
+        return NULL;
+    }
     if (join_largest_child(state, children, &node) < 0) { /* GCOVR_EXCL_BR_LINE: OOM only */
         Py_DECREF(node);                                  /* GCOVR_EXCL_LINE: allocation-failure path */
         return NULL;                                      /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -3673,8 +3702,13 @@ static PyObject *reconstruct_attach(module_state *state, PyObject *node, PyObjec
     th_node *parent = ((NodeObject *)node)->node;
     th_tree_note_deepened(tree_of(node));
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(children); index++) {
-        th_node *child = adopt_child((NodeObject *)node, parent, PyList_GET_ITEM(children, index));
+        PyObject *item = PyList_GET_ITEM(children, index);
+        const char *misplaced = reconstruct_misplaced(state, parent, item);
+        th_node *child = misplaced == NULL ? adopt_child((NodeObject *)node, parent, item) : NULL;
         if (child == NULL) {
+            if (misplaced != NULL) {
+                PyErr_SetString(PyExc_ValueError, misplaced);
+            }
             Py_DECREF(node);
             return NULL;
         }
@@ -3731,6 +3765,9 @@ PyObject *turbohtml_reconstruct_tree(PyObject *module, PyObject *args) {
         PyObject *record = PyList_GET_ITEM(records, index);
         PyObject *node = NULL;
         if (PyObject_TypeCheck(record, (PyTypeObject *)state->node_type)) {
+            if (index == 0) { /* the pickled node itself is always a record, never a shared wrapper */
+                break;
+            }
             node =
                 Py_NewRef(record); /* a node the pickle shares with another object, already rebuilt with its subtree */
         } else if (!PyArg_Parse(record, "(iOn)", &kind, &data, &count)) {

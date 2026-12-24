@@ -10,6 +10,7 @@ __lazy_modules__ = [
 from turbohtml._html import (  # simplint: ignore[private-import-path]  # native extension lives in the root package
     Document,
     Element,
+    Node,
     css_escape_identifier,
     matches_many,
     parse,
@@ -34,6 +35,7 @@ from turbohtml._internal import SelectorSyntaxError  # simplint: ignore[private-
 __all__ = [
     "Document",
     "Element",
+    "Node",
     "SelectorSyntaxError",
     "css_escape_identifier",
     "matches_many",

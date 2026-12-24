@@ -21,12 +21,12 @@ __lazy_modules__ = [
 from itertools import starmap
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from ._html import schema_compile, schema_validate
+from ._html import Node, schema_compile, schema_validate
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from ._html import Document, Node
+    from ._html import Document
 
 
 class _Schema:
@@ -79,7 +79,14 @@ class SchemaValidationError(Exception):
         Carry the ``errors`` the failed validation produced, the first of which becomes the message.
 
         :param errors: the errors the failed validation produced.
+        :raises TypeError: if ``errors`` is not a tuple of :class:`ValidationError`.
         """
+        if not isinstance(errors, tuple):
+            msg = f"errors must be a tuple of ValidationError, not {type(errors).__name__}"
+            raise TypeError(msg)
+        if strays := [type(error).__name__ for error in errors if not isinstance(error, ValidationError)]:
+            msg = f"errors must hold only ValidationError, not {strays[0]}"
+            raise TypeError(msg)
         self.errors = errors
         super().__init__(errors[0].message if errors else "document is invalid")
 
@@ -133,6 +140,7 @@ class XMLSchema(_Schema):
         hops, group references nest the schema 400 levels or deeper once each group stands in place of its ``ref``,
         the references of one complex type expand to more than 20,000 particles and attribute declarations, or an
         ``xs:unique``/``xs:key``/``xs:keyref`` identity constraint is declared.
+    :raises TypeError: when the source is neither a str nor a parsed node.
     """
 
     def __init__(self, source: str | Node) -> None:
@@ -145,7 +153,12 @@ class XMLSchema(_Schema):
 
 
 def _text(source: str | Node) -> str:
-    return source if isinstance(source, str) else source.serialize()
+    if isinstance(source, str):
+        return source
+    if isinstance(source, Node):
+        return source.serialize()
+    msg = f"source must be a str or a parsed Node, not {type(source).__name__}"
+    raise TypeError(msg)
 
 
 class RelaxNG(_Schema):
@@ -158,6 +171,8 @@ class RelaxNG(_Schema):
         than 8 MiB through them, or a reference escapes ``include_root``, carries a fragment, loops, loads the wrong
         kind of pattern, or overrides a component the included grammar lacks.
     :raises OSError: when a referenced file cannot be read.
+    :raises TypeError: when the source is neither a str nor a parsed node, or ``base_url`` or ``include_root`` is not a
+        str, an os.PathLike or None.
     """
 
     def __init__(
