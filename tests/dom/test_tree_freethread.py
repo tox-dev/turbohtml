@@ -3,12 +3,13 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
 import turbohtml
-from turbohtml.clean import sanitize_node
+from turbohtml.clean import Policy, Sanitizer, sanitize_node
 from turbohtml.conformance import check
 from turbohtml.etree import fromstring, strip_elements
 from turbohtml.mutations import MutationObserver
@@ -92,6 +93,30 @@ class _YieldingList(list):  # ruff:ignore[subclass-builtin]  # a value whose ite
     def __iter__(self) -> Iterator[str]:
         time.sleep(0)  # yields the GIL, so the mutator runs while the value is being read
         return super().__iter__()
+
+
+def test_concurrent_sanitizer_build_from_a_mutated_mappingproxy_policy() -> None:
+    # a mappingproxy hands Sanitizer its dict's items() view; a worker thread that raises fails the test
+    table: dict[str, dict[str, str]] = {"a": {"rel": "nofollow"}}
+    policy: Final[Policy] = Policy(set_attributes=MappingProxyType(table))
+    start = threading.Barrier(4)
+    outputs: list[str] = []
+
+    def builder() -> None:
+        start.wait()
+        outputs.extend(Sanitizer(policy).sanitize('<a href="/x">t</a>') for _ in range(300))
+
+    def mutator() -> None:
+        start.wait()
+        for _ in range(300):
+            for index in range(32):
+                table[f"t{index}"] = {"title": "x"}
+            for index in range(32):
+                del table[f"t{index}"]
+
+    _run(builder, builder, builder, mutator)
+    assert set(outputs) == {'<a href="/x" rel="nofollow">t</a>'}
+    assert len(outputs) == 900
 
 
 def test_concurrent_find_all_and_extract_is_memory_safe() -> None:

@@ -27,7 +27,7 @@ enum th_mo_kind { TH_MO_CHILD_LIST = 0, TH_MO_ATTRIBUTES = 1, TH_MO_CHARACTER_DA
 void th_mo_child_inserted(th_tree *tree, th_node *parent, th_node *child);
 
 /* Record a child about to be unlinked from parent (call before the unlink, passing
-   the siblings captured while child is still linked). */
+   the siblings captured while child is still linked). The tree must have observers. */
 void th_mo_child_removed(th_tree *tree, th_node *parent, th_node *child, th_node *prev, th_node *next);
 
 /* Record an attribute change on target. old_value is the value the attribute held
