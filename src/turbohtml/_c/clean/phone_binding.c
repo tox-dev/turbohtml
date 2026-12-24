@@ -555,7 +555,7 @@ PyObject *turbohtml_phone_regions(PyObject *Py_UNUSED(module), PyObject *codes) 
         }
         PyObject *folded = code;
         if (PyUnicode_IS_ASCII(code)) {
-            Py_SETREF(folded, PyObject_CallMethod(folded, "strip", NULL));
+            Py_SETREF(folded, th_str_method(folded, "strip"));
             if (folded != NULL) { /* GCOVR_EXCL_BR_LINE: str.strip only fails on allocation failure */
                 Py_SETREF(folded, PyObject_CallMethod(folded, "upper", NULL));
             }

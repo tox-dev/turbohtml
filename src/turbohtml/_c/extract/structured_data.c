@@ -2751,12 +2751,18 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
         goto fail; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
+    /* MicrodataItem checks nothing on construction, so a nested item can hold any properties */
+    if (!PyDict_Check(properties)) {
+        PyErr_Format(PyExc_TypeError, "microdata properties must be a dict, not %.100s", Py_TYPE(properties)->tp_name);
+        goto fail;
+    }
     if (kind != Py_None) { /* itemtype is a space-separated list of types, the way microdata.Item.json writes it */
         if (!PyUnicode_Check(kind)) {
             PyErr_SetString(PyExc_TypeError, "microdata JSON fields must be strings");
             goto fail;
         }
-        PyObject *split = PyObject_CallMethod(kind, "split", NULL);
+        /* str's own split, not the type's: a subclass override could return a non-list */
+        PyObject *split = PyUnicode_Split(kind, NULL, -1);
         if (split == NULL) { /* GCOVR_EXCL_BR_LINE: str.split cannot fail here */
             goto fail;       /* GCOVR_EXCL_LINE */
         }
@@ -2809,6 +2815,11 @@ static PyObject *microdata_as_dict(PyObject *item, PyObject *item_type, Py_ssize
             goto fail;
         }
         *allowance -= name_length + 16 + depth * 16;
+        if (!PyList_Check(values)) {
+            PyErr_Format(PyExc_TypeError, "microdata property values must be a list, not %.100s",
+                         Py_TYPE(values)->tp_name);
+            goto fail;
+        }
         rendered = PyList_New(0);
         if (rendered == NULL) { /* GCOVR_EXCL_BR_LINE: list allocation cannot be forced */
             goto fail;          /* GCOVR_EXCL_LINE */
