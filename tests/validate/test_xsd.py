@@ -1824,7 +1824,7 @@ def test_wide_type_matches_prefixed_declaration(attribute: str, *, valid: bool) 
 @pytest.mark.parametrize(
     ("attribute", "valid"),
     [
-        pytest.param("xsi:type='xs:int'", True, id="type"),
+        pytest.param("xsi:type='t'", True, id="type"),
         pytest.param("xsi:nil='true'", True, id="nil"),
         pytest.param("xsi:schemaLocation='urn:x a.xsd'", True, id="schema-location"),
         pytest.param("xsi:noNamespaceSchemaLocation='a.xsd'", True, id="no-namespace-schema-location"),
@@ -1836,8 +1836,8 @@ def test_wide_type_matches_prefixed_declaration(attribute: str, *, valid: bool) 
 )
 def test_exempt_and_checked_namespace_attributes(attribute: str, *, valid: bool) -> None:
     schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence/></xs:complexType>'
-        "</xs:element></xs:schema>"
+        f'<xs:schema {_XS}><xs:complexType name="t"><xs:sequence/></xs:complexType>'
+        '<xs:element name="r" type="t" nillable="true"/></xs:schema>'
     )
     assert check(schema, f"<r xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' {attribute}/>").valid is valid
 
@@ -2656,7 +2656,7 @@ _REPEATED_CHILD: Final[list[pytest.ParameterSet]] = [
         id="repeat-does-not-stand-in-for-missing-member",
     ),
     pytest.param(
-        _type_schema('<xs:all><xs:element name="a" maxOccurs="0"/><xs:element name="b"/></xs:all>'),
+        _type_schema('<xs:all><xs:element name="a" minOccurs="0" maxOccurs="0"/><xs:element name="b"/></xs:all>'),
         "<r><a/><b/></r>",
         [_A_REPEATED],
         id="member-with-max-occurs-zero",
@@ -2921,11 +2921,17 @@ def test_lax_assessment_matches_lxml(root: str, document: str, *, valid: bool) -
     assert validator.validate(etree.fromstring(document.encode())) is valid
 
 
+@pytest.mark.parametrize(
+    ("content", "valid"),
+    [
+        pytest.param("5", True, id="value-of-the-type"),
+        pytest.param("x", False, id="value-outside-the-type"),
+    ],
+)
 @pytest.mark.parametrize("root", _LAX_ROOTS)
-def test_xsi_type_on_a_laxly_assessed_child_is_not_applied(root: str) -> None:
-    # xsi:type is not read, so the undeclared child is accepted whatever type it names; lxml applies the type
-    document = f'<r {_XSI}><u xsi:type="xs:int" {_XS}>x</u></r>'
-    assert check(f"<xs:schema {_XS}>{root}{_LAX_GLOBALS}</xs:schema>", document).valid
+def test_xsi_type_on_a_laxly_assessed_child_is_applied(root: str, content: str, *, valid: bool) -> None:
+    document = f'<r {_XSI}><u xsi:type="xs:int" {_XS}>{content}</u></r>'
+    assert check(f"<xs:schema {_XS}>{root}{_LAX_GLOBALS}</xs:schema>", document).valid is valid
 
 
 @pytest.mark.parametrize(
@@ -2957,6 +2963,1250 @@ def test_untyped_substitution_group_member_is_not_assessed_as_any_type() -> None
         f"{_LAX_GLOBALS}</xs:schema>"
     )
     assert check(schema, "<r><n>x</n></r>").valid
+
+
+def _xsd(body: str, attributes: str = "") -> str:
+    return f"<xs:schema {_XS}{attributes}>{body}</xs:schema>"
+
+
+_XSI_XS: Final[str] = f"{_XSI} {_XS}"
+_DERIVED_TYPES: Final[str] = (
+    '<xs:complexType name="ht"><xs:sequence><xs:element name="a" type="xs:int" minOccurs="0"/></xs:sequence>'
+    '</xs:complexType><xs:complexType name="hx"><xs:complexContent><xs:extension base="ht">'
+    '<xs:attribute name="e" type="xs:int"/></xs:extension></xs:complexContent></xs:complexType>'
+    '<xs:complexType name="hr"><xs:complexContent><xs:restriction base="ht"><xs:sequence/></xs:restriction>'
+    "</xs:complexContent></xs:complexType>"
+)
+_REF_H: Final[str] = (
+    '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="h" maxOccurs="unbounded"/></xs:sequence>'
+    "</xs:complexType></xs:element>"
+)
+# u blocks extension, so §3.3.6 stops a member typed w from standing in for a head typed t; xsi:type ignores it
+_BLOCKING_CHAIN: Final[str] = (
+    '<xs:complexType name="t"/><xs:complexType name="u" block="extension"><xs:complexContent><xs:extension base="t"/>'
+    '</xs:complexContent></xs:complexType><xs:complexType name="w"><xs:complexContent><xs:extension base="u"/>'
+    "</xs:complexContent></xs:complexType>"
+)
+_UNION: Final[str] = '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+_RESTRICTED_UNION: Final[str] = f'{_UNION}<xs:simpleType name="v"><xs:restriction base="u"/></xs:simpleType>'
+_INT_WITH_ATTRIBUTE: Final[str] = (
+    '<xs:complexType name="c"><xs:simpleContent><xs:extension base="xs:int"><xs:attribute name="a"/></xs:extension>'
+    "</xs:simpleContent></xs:complexType>"
+)
+_OPTIONAL_HEAD: Final[str] = (
+    '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="h" minOccurs="0"/><xs:choice>'
+    '<xs:element name="a"/><xs:element name="z"/></xs:choice></xs:sequence></xs:complexType></xs:element>'
+    '<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>'
+)
+_STRING_HEAD: Final[str] = '<xs:element name="h" type="xs:string"/>'
+# lxml agrees with every case
+_DERIVATION_CASES: Final[list[pytest.ParameterSet]] = [
+    pytest.param(_xsd('<xs:element name="r"/>'), f'<r {_XSI_XS} xsi:type="xs:int">5</r>', True, id="xsi-type-int"),
+    pytest.param(_xsd('<xs:element name="r"/>'), f'<r {_XSI_XS} xsi:type="xs:int">x</r>', False, id="xsi-type-applied"),
+    pytest.param(_xsd('<xs:element name="r"/>'), f'<r {_XSI} xsi:type="zz">x</r>', False, id="xsi-type-unresolved"),
+    pytest.param(_xsd('<xs:element name="r"/>'), f'<r {_XSI} xsi:type="p:t"/>', False, id="xsi-type-unbound-prefix"),
+    pytest.param(_xsd('<xs:element name="r"/>'), f'<r {_XSI} xsi:type="1a"/>', False, id="xsi-type-not-a-qname"),
+    pytest.param(
+        _xsd('<xs:element name="r"/><xs:complexType name="t"/>'),
+        f'<r {_XSI} xmlns:o="urn:o" xsi:type="o:t"/>',
+        False,
+        id="xsi-type-other-namespace",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"/><xs:complexType name="t"/>', ' targetNamespace="urn:t"'),
+        f'<r xmlns="urn:t" {_XSI} xsi:type="t"/>',
+        True,
+        id="xsi-type-default-namespace",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"/><xs:complexType name="t"/>', ' targetNamespace="urn:t"'),
+        f'<p:r xmlns:p="urn:t" {_XSI} xsi:type="t"/>',
+        False,
+        id="xsi-type-unprefixed-outside-the-target-namespace",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:string"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
+        False,
+        id="xsi-type-not-derived",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:decimal"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:byte">5</r>',
+        True,
+        id="xsi-type-builtin-restriction-chain",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:string"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:ID">a</r>',
+        True,
+        id="xsi-type-id-from-string",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:token"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:NMTOKENS">a b</r>',
+        False,
+        id="xsi-type-builtin-list-not-from-token",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:string"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:anyType">x</r>',
+        False,
+        id="xsi-type-any-type-from-string",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:anySimpleType">a</r>',
+        True,
+        id="xsi-type-any-simple-type-on-any-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+            '<xs:element name="r" type="u"/>'
+        ),
+        f'<r {_XSI_XS} xsi:type="xs:short">5</r>',
+        True,
+        id="xsi-type-union-member",
+    ),
+    pytest.param(
+        _xsd('<xs:simpleType name="s"><xs:restriction base="xs:int"/></xs:simpleType><xs:element name="r" type="s"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:string">5</r>',
+        False,
+        id="xsi-type-outside-a-named-atomic-type",
+    ),
+    pytest.param(
+        _xsd('<xs:simpleType name="l"><xs:list itemType="xs:int"/></xs:simpleType><xs:element name="r" type="l"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
+        False,
+        id="xsi-type-item-type-of-a-list",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+            '<xs:element name="r" type="u" block="restriction"/>'
+        ),
+        f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
+        False,
+        id="xsi-type-union-member-blocked",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+            '<xs:element name="r" type="u"/>'
+        ),
+        f'<r {_XSI_XS} xsi:type="xs:string">5</r>',
+        False,
+        id="xsi-type-outside-every-union-member",
+    ),
+    pytest.param(
+        _xsd(f'{_UNION}<xs:element name="r" type="u"/>{_INT_WITH_ATTRIBUTE}'),
+        f'<r {_XSI} xsi:type="c" a="1">5</r>',
+        True,
+        id="xsi-type-simple-content-over-a-union-member",
+    ),
+    pytest.param(
+        _xsd(f'{_UNION}<xs:element name="r" type="u" block="extension"/>{_INT_WITH_ATTRIBUTE}'),
+        f'<r {_XSI} xsi:type="c">5</r>',
+        False,
+        id="xsi-type-simple-content-over-a-union-member-blocked",
+    ),
+    pytest.param(
+        _xsd('<xs:complexType name="t"/><xs:element name="r" type="t"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
+        False,
+        id="xsi-type-simple-for-a-complex-declared-type",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_UNION}{_INT_WITH_ATTRIBUTE}{_REF_H}<xs:element name="h" type="u"/>'
+            '<xs:element name="m" substitutionGroup="h" type="c"/>'
+        ),
+        '<r><m a="1">5</m></r>',
+        True,
+        id="member-simple-content-over-a-union-head",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_UNION}{_INT_WITH_ATTRIBUTE}{_REF_H}<xs:element name="h" type="u" block="extension"/>'
+            '<xs:element name="m" substitutionGroup="h" type="c"/>'
+        ),
+        "<r><m>5</m></r>",
+        False,
+        id="member-simple-content-over-a-union-head-blocked",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:simpleType name="small"><xs:restriction base="xs:int"/></xs:simpleType><xs:simpleType name="tiny">'
+            '<xs:restriction base="small"/></xs:simpleType><xs:simpleType name="u">'
+            '<xs:union memberTypes="small xs:date"/></xs:simpleType><xs:element name="r" type="u"/>'
+        ),
+        f'<r {_XSI} xsi:type="tiny">5</r>',
+        True,
+        id="xsi-type-below-a-named-union-member",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"/>'), f'<r {_XSI_XS} xsi:type="xs:bogus"/>', False, id="xsi-type-unknown-builtin"
+    ),
+    pytest.param(
+        _xsd(f'{_BLOCKING_CHAIN}<xs:element name="r" type="t"/>'),
+        f'<r {_XSI} xsi:type="w"/>',
+        True,
+        id="xsi-type-past-an-intermediate-block",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}{_BLOCKING_CHAIN}<xs:element name="h" type="t"/>'
+            '<xs:element name="m" substitutionGroup="h" type="w"/>'
+        ),
+        "<r><m/></r>",
+        False,
+        id="member-past-an-intermediate-block",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}{_BLOCKING_CHAIN}<xs:element name="h" type="t"/>'
+            '<xs:element name="m" substitutionGroup="h" type="u"/>'
+        ),
+        "<r><m/></r>",
+        True,
+        id="member-typed-by-the-blocking-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:simpleType name="l"><xs:list itemType="xs:int"/></xs:simpleType>'
+            '<xs:element name="r" type="xs:anySimpleType"/>'
+        ),
+        f'<r {_XSI} xsi:type="l">1 2</r>',
+        True,
+        id="xsi-type-list",
+    ),
+    pytest.param(
+        _xsd(f'<xs:element name="r" type="ht"/>{_DERIVED_TYPES}'),
+        f'<r {_XSI} xsi:type="hx" e="1"><a>1</a></r>',
+        True,
+        id="xsi-type-extension-attribute",
+    ),
+    pytest.param(
+        _xsd(f'<xs:element name="r" type="ht"/>{_DERIVED_TYPES}'),
+        f'<r {_XSI} xsi:type="hx" e="x"/>',
+        False,
+        id="xsi-type-extension-attribute-invalid",
+    ),
+    pytest.param(
+        _xsd(f'<xs:element name="r" type="ht"/>{_DERIVED_TYPES}'),
+        f'<r {_XSI} xsi:type="hr"><a>1</a></r>',
+        False,
+        id="xsi-type-restriction-content",
+    ),
+    pytest.param(
+        _xsd(f'<xs:element name="r" type="ht" block="extension"/>{_DERIVED_TYPES}'),
+        f'<r {_XSI} xsi:type="hx"/>',
+        False,
+        id="element-block-extension",
+    ),
+    pytest.param(
+        _xsd(f'<xs:element name="r" type="ht" block="extension"/>{_DERIVED_TYPES}'),
+        f'<r {_XSI} xsi:type="hr"/>',
+        True,
+        id="element-block-extension-allows-restriction",
+    ),
+    pytest.param(
+        _xsd(f'<xs:element name="r" type="ht" block=" restriction  extension "/>{_DERIVED_TYPES}'),
+        f'<r {_XSI} xsi:type="hx"/>',
+        False,
+        id="element-block-list",
+    ),
+    pytest.param(
+        _xsd(f'<xs:element name="r" type="ht"/>{_DERIVED_TYPES}', ' blockDefault="extension"'),
+        f'<r {_XSI} xsi:type="hx"/>',
+        False,
+        id="block-default",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:complexType name="t" block="extension"/><xs:complexType name="u"><xs:complexContent>'
+            '<xs:extension base="t"/></xs:complexContent></xs:complexType><xs:element name="r" type="t"/>'
+        ),
+        f'<r {_XSI} xsi:type="u"/>',
+        False,
+        id="type-block-extension",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:decimal" block="#all"/>'),
+        f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
+        False,
+        id="element-block-all",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:complexType name="u"><xs:complexContent><xs:extension base="xs:anyType"/></xs:complexContent>'
+            '</xs:complexType><xs:element name="r" block="restriction"/>'
+        ),
+        f'<r {_XSI} xsi:type="u"/>',
+        True,
+        id="any-type-extension-past-a-restriction-block",
+    ),
+    pytest.param(
+        _xsd('<xs:complexType name="u"/><xs:element name="r" block="restriction"/>'),
+        f'<r {_XSI} xsi:type="u"/>',
+        False,
+        id="implicit-any-type-restriction-blocked",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:complexType name="u"><xs:simpleContent><xs:extension base="xs:string">'
+            '<xs:attribute name="e"/></xs:extension></xs:simpleContent></xs:complexType>'
+            '<xs:element name="r" type="xs:string"/>'
+        ),
+        f'<r {_XSI} xsi:type="u" e="1">x</r>',
+        True,
+        id="simple-content-extension-of-the-declared-simple-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:simpleType name="b"><xs:restriction base="xs:int"/></xs:simpleType>'
+            '<xs:simpleType name="a"><xs:restriction base="b"/></xs:simpleType>'
+            '<xs:simpleType name="c"><xs:restriction><xs:simpleType><xs:restriction base="a"/></xs:simpleType>'
+            '</xs:restriction></xs:simpleType><xs:element name="r" type="b"/>'
+        ),
+        f'<r {_XSI} xsi:type="c">1</r>',
+        True,
+        id="xsi-type-through-an-anonymous-base",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:any processContents="skip"/>'
+            "</xs:sequence></xs:complexType></xs:element>"
+        ),
+        f'<r {_XSI_XS}><u xsi:type="xs:int">x</u></r>',
+        True,
+        id="xsi-type-under-a-skip-wildcard",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:any processContents="lax"/></xs:sequence>'
+            "</xs:complexType></xs:element>",
+            ' blockDefault="#all"',
+        ),
+        f'<r {_XSI_XS}><u xsi:type="xs:anyType"/></r>',
+        True,
+        id="block-default-leaves-a-lax-child-unblocked",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"/>'),
+        f'<r {_XSI} xsi:schemaLocation="urn:a b.xsd" xsi:noNamespaceSchemaLocation="c.xsd"/>',
+        True,
+        id="schema-location-hints-ignored",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:string"/>'), f'<r {_XSI} xsi:nil="true"/>', False, id="nil-not-nillable"
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:string"/>'),
+        f'<r {_XSI} xsi:nil="false">x</r>',
+        False,
+        id="nil-false-not-nillable",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'), f'<r {_XSI} xsi:nil="true"/>', True, id="nil-true"
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'), f'<r {_XSI} xsi:nil=" 1 "/>', True, id="nil-one"
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'),
+        f'<r {_XSI} xsi:nil="0">5</r>',
+        True,
+        id="nil-zero",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'),
+        f'<r {_XSI} xsi:nil="false"/>',
+        False,
+        id="nil-false-empty-int",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'),
+        f'<r {_XSI} xsi:nil="yes"/>',
+        False,
+        id="nil-not-boolean",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'),
+        f'<r {_XSI} xsi:nil="true">5</r>',
+        False,
+        id="nil-with-text",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'),
+        f'<r {_XSI} xsi:nil="true"> </r>',
+        False,
+        id="nil-with-space",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'),
+        f'<r {_XSI} xsi:nil="true" b="1"/>',
+        False,
+        id="nil-simple-type-attribute",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:int" nillable="true" fixed="5"/>'),
+        f'<r {_XSI} xsi:nil="true"/>',
+        False,
+        id="nil-with-fixed-value",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r" nillable="true"><xs:complexType><xs:sequence><xs:element name="a"/>'
+            '</xs:sequence><xs:attribute name="b" type="xs:int"/></xs:complexType></xs:element>'
+        ),
+        f'<r {_XSI} xsi:nil="true"><!--c--></r>',
+        True,
+        id="nil-skips-the-content-model",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r" nillable="true"><xs:complexType><xs:sequence><xs:element name="a"/>'
+            '</xs:sequence><xs:attribute name="b" type="xs:int"/></xs:complexType></xs:element>'
+        ),
+        f'<r {_XSI} xsi:nil="true" b="x"/>',
+        False,
+        id="nil-keeps-attributes",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r" nillable="true"><xs:complexType><xs:sequence><xs:element name="a"/>'
+            "</xs:sequence></xs:complexType></xs:element>"
+        ),
+        f'<r {_XSI} xsi:nil="true"><a/></r>',
+        False,
+        id="nil-with-child",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" nillable="true"/><xs:attribute name="b" type="xs:int"/>'),
+        f'<r {_XSI} xsi:nil="true" b="x"/>',
+        False,
+        id="nil-any-type-attribute",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" type="xs:decimal" nillable="true"/>'),
+        f'<r {_XSI_XS} xsi:nil="true" xsi:type="xs:string"/>',
+        False,
+        id="nil-with-underived-xsi-type",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"/>'), f'<r {_XSI}><u xsi:nil="true">x</u></r>', True, id="nil-on-a-lax-child"
+    ),
+    pytest.param(
+        _xsd('<xs:element name="h" type="xs:string" abstract="true"/>'), "<h>x</h>", False, id="abstract-root"
+    ),
+    pytest.param(_xsd('<xs:element name="h" type="xs:string" abstract="1"/>'), "<h>x</h>", False, id="abstract-one"),
+    pytest.param(
+        _xsd('<xs:element name="r"/><xs:element name="h" type="xs:string" abstract="true"/>'),
+        "<r><h>x</h></r>",
+        False,
+        id="abstract-under-lax",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:any/></xs:sequence></xs:complexType>'
+            '</xs:element><xs:element name="h" type="xs:string" abstract="true"/>'
+        ),
+        "<r><h>x</h></r>",
+        False,
+        id="abstract-under-strict-wildcard",
+    ),
+    pytest.param(
+        _xsd('<xs:complexType name="t" abstract="true"/><xs:element name="r" type="t"/>'),
+        "<r/>",
+        False,
+        id="abstract-type-without-xsi-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:complexType name="t" abstract="true"/><xs:complexType name="u"><xs:complexContent>'
+            '<xs:extension base="t"/></xs:complexContent></xs:complexType><xs:element name="r" type="t"/>'
+        ),
+        f'<r {_XSI} xsi:type="u"/>',
+        True,
+        id="abstract-type-with-derived-xsi-type",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"/><xs:complexType name="t" abstract="true"/>'),
+        f'<r {_XSI}><u xsi:type="t"/></r>',
+        False,
+        id="abstract-xsi-type-on-a-lax-child",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="xs:string" abstract="true"/>'
+            '<xs:element name="m" substitutionGroup="h" type="xs:string"/>'
+        ),
+        "<r><h>x</h></r>",
+        False,
+        id="abstract-head-in-a-content-model",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="xs:string" abstract="true"/>'
+            '<xs:element name="m" substitutionGroup="h" type="xs:string"/>'
+        ),
+        "<r><m>x</m></r>",
+        True,
+        id="member-of-an-abstract-head",
+    ),
+    pytest.param(
+        _xsd(f'{_REF_H}{_STRING_HEAD}<xs:element name="m" abstract="true" substitutionGroup="h" type="xs:string"/>'),
+        "<r><m>x</m></r>",
+        False,
+        id="abstract-member",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}{_STRING_HEAD}<xs:element name="m" abstract="true" substitutionGroup="h" type="xs:string"/>'
+            '<xs:element name="n" substitutionGroup="m" type="xs:string"/>'
+        ),
+        "<r><n>x</n></r>",
+        True,
+        id="member-of-an-abstract-member",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="xs:string" block="substitution"/>'
+            '<xs:element name="m" substitutionGroup="h" type="xs:string"/>'
+        ),
+        "<r><m>x</m></r>",
+        False,
+        id="head-blocks-substitution",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}{_STRING_HEAD}<xs:element name="m" substitutionGroup="h" type="xs:string"/>',
+            ' blockDefault="substitution"',
+        ),
+        "<r><m>x</m></r>",
+        False,
+        id="block-default-substitution",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="ht" block="extension"/>'
+            f'<xs:element name="m" substitutionGroup="h" type="hx"/>{_DERIVED_TYPES}'
+        ),
+        "<r><m/></r>",
+        False,
+        id="head-blocks-an-extended-member",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="ht" block="restriction"/>'
+            f'<xs:element name="m" substitutionGroup="h" type="hx"/>{_DERIVED_TYPES}'
+        ),
+        "<r><m/></r>",
+        True,
+        id="head-blocks-restriction-only",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="t"/><xs:complexType name="t" block="extension"/>'
+            '<xs:complexType name="u"><xs:complexContent><xs:extension base="t"/></xs:complexContent>'
+            '</xs:complexType><xs:element name="m" substitutionGroup="h" type="u"/>'
+        ),
+        "<r><m/></r>",
+        False,
+        id="head-type-blocks-an-extended-member",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="ht" block="extension"/>'
+            f'<xs:element name="m" substitutionGroup="h"/>{_DERIVED_TYPES}'
+        ),
+        f'<r {_XSI}><m xsi:type="hx" e="1"/></r>',
+        True,
+        id="head-block-leaves-a-member-xsi-type-alone",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="xs:int" nillable="true"/>'
+            '<xs:element name="m" substitutionGroup="h" type="xs:int"/>'
+        ),
+        f'<r {_XSI}><m xsi:nil="true"/></r>',
+        False,
+        id="member-does-not-inherit-nillable",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}{_STRING_HEAD}<xs:element name="m" substitutionGroup="h" type="xs:string"/>'
+            '<xs:element name="n" substitutionGroup="m" type="xs:string"/>'
+        ),
+        "<r><n>x</n><h>y</h><m>z</m></r>",
+        True,
+        id="transitive-member",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="xs:int"/><xs:simpleType name="small"><xs:restriction base="xs:int">'
+            '<xs:maxInclusive value="5"/></xs:restriction></xs:simpleType>'
+            '<xs:element name="m" substitutionGroup="h" type="small"/>'
+        ),
+        "<r><m>7</m></r>",
+        False,
+        id="member-assessed-with-its-own-type",
+    ),
+    pytest.param(
+        _xsd(
+            f'{_REF_H}<xs:element name="h" type="xs:int"/><xs:element name="m" substitutionGroup="h"/>'
+            '<xs:element name="n" substitutionGroup="m"/>'
+        ),
+        "<r><n>x</n></r>",
+        False,
+        id="untyped-member-takes-the-head-type-through-a-chain",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="h" type="xs:anyType"/><xs:element name="m1" substitutionGroup="h"/>'
+            '<xs:element name="n" type="xs:int"/>'
+        ),
+        "<m1><n>a</n></m1>",
+        False,
+        id="untyped-member-of-an-any-type-head",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>'),
+        "<m><z/></m>",
+        True,
+        id="untyped-member-of-an-untyped-head",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="t:h"/>'
+            '</xs:sequence></xs:complexType></xs:element><xs:element name="h" type="xs:string"/>'
+            '<xs:element name="m" substitutionGroup="t:h" type="xs:string"/>',
+            ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified"',
+        ),
+        '<r xmlns="urn:t"><m>x</m></r>',
+        True,
+        id="member-in-a-target-namespace",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:all><xs:element ref="h"/></xs:all></xs:complexType>'
+            f'</xs:element>{_STRING_HEAD}<xs:element name="m" substitutionGroup="h" type="xs:string"/>'
+        ),
+        "<r><h>y</h><m>x</m></r>",
+        False,
+        id="all-member-and-head-both-present",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:all><xs:element ref="h"/></xs:all></xs:complexType>'
+            '</xs:element><xs:element name="h" type="xs:decimal"/><xs:element name="m" substitutionGroup="h"'
+            ' type="xs:int"/>'
+        ),
+        "<r><m>1.5</m></r>",
+        False,
+        id="all-member-assessed-with-its-own-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:all><xs:element ref="h"/><xs:element name="z"/></xs:all>'
+            f'</xs:complexType></xs:element>{_STRING_HEAD}<xs:element name="m" substitutionGroup="h" type="xs:string"/>'
+            '<xs:element name="o" type="xs:string"/>'
+        ),
+        "<r><z/><o>x</o></r>",
+        False,
+        id="all-global-element-outside-the-group",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:all><xs:element name="h"/></xs:all></xs:complexType></xs:element>'
+            '<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>'
+        ),
+        "<r><m/></r>",
+        False,
+        id="all-local-element-named-like-a-head",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:all><xs:element ref="h"/></xs:all></xs:complexType></xs:element>'
+            '<xs:element name="h" block="substitution"/><xs:element name="m" substitutionGroup="h"/>'
+        ),
+        "<r><m/></r>",
+        False,
+        id="all-head-blocks-substitution",
+    ),
+    pytest.param(_xsd(_OPTIONAL_HEAD), "<r><a/></r>", True, id="non-member-before-the-members"),
+    pytest.param(_xsd(_OPTIONAL_HEAD), "<r><z/></r>", True, id="non-member-after-the-members"),
+    pytest.param(
+        _xsd(
+            '<xs:simpleType name="n"><xs:restriction base="xs:int"/></xs:simpleType>'
+            '<xs:element name="r" type="n" nillable="true"/>'
+        ),
+        f'<r {_XSI} xsi:nil="true"/>',
+        True,
+        id="nil-named-simple-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:simpleType name="n"><xs:restriction base="xs:int"/></xs:simpleType>'
+            '<xs:element name="r" type="n" nillable="true"/>'
+        ),
+        f'<r {_XSI} xsi:nil="true" b="1"/>',
+        False,
+        id="nil-named-simple-type-attribute",
+    ),
+    pytest.param(_xsd('<xs:element name="r"><xs:complexType/></xs:element>'), "<r> </r>", False, id="empty-space"),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence minOccurs="0" maxOccurs="0"><xs:element name="a"/>'
+            "</xs:sequence></xs:complexType></xs:element>"
+        ),
+        "<r> </r>",
+        False,
+        id="empty-forbidden-sequence",
+    ),
+    pytest.param(_xsd('<xs:element name="r"><xs:complexType/></xs:element>'), "<r>\n</r>", False, id="empty-newline"),
+    pytest.param(
+        _xsd('<xs:element name="r"><xs:complexType/></xs:element>'), "<r><!--c--></r>", True, id="empty-comment"
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"><xs:complexType/></xs:element>'), "<r><![CDATA[ ]]></r>", False, id="empty-cdata"
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"><xs:complexType><xs:attribute name="b"/></xs:complexType></xs:element>'),
+        "<r> </r>",
+        False,
+        id="empty-with-attributes",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"><xs:complexType><xs:sequence/></xs:complexType></xs:element>'),
+        "<r> </r>",
+        False,
+        id="empty-sequence",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"><xs:complexType><xs:all/></xs:complexType></xs:element>'),
+        "<r> </r>",
+        False,
+        id="empty-all",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"><xs:complexType><xs:choice minOccurs="0"/></xs:complexType></xs:element>'),
+        "<r> </r>",
+        False,
+        id="empty-optional-choice",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"><xs:complexType><xs:choice/></xs:complexType></xs:element>'),
+        "<r> </r>",
+        False,
+        id="required-empty-choice",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="a" minOccurs="0" maxOccurs="0"/>'
+            "</xs:sequence></xs:complexType></xs:element>"
+        ),
+        "<r> </r>",
+        True,
+        id="sequence-of-a-forbidden-element-is-element-only",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:restriction base="xs:anyType"/>'
+            "</xs:complexContent></xs:complexType></xs:element>"
+        ),
+        "<r> </r>",
+        False,
+        id="empty-restriction-of-any-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:complexType name="e"/><xs:element name="r"><xs:complexType><xs:complexContent>'
+            '<xs:extension base="e"><xs:attribute name="x"/></xs:extension></xs:complexContent></xs:complexType>'
+            "</xs:element>"
+        ),
+        "<r> </r>",
+        False,
+        id="empty-extension-of-an-empty-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:complexType name="e"><xs:sequence/></xs:complexType><xs:element name="r"><xs:complexType>'
+            '<xs:complexContent><xs:extension base="e"><xs:sequence><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence></xs:extension></xs:complexContent></xs:complexType></xs:element>"
+        ),
+        "<r> </r>",
+        True,
+        id="element-only-extension-of-an-empty-type",
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:complexType name="b"><xs:sequence><xs:element name="a" minOccurs="0"/></xs:sequence>'
+            '</xs:complexType><xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="b"/>'
+            "</xs:complexContent></xs:complexType></xs:element>"
+        ),
+        "<r> </r>",
+        True,
+        id="extension-of-an-element-only-type",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r"><xs:complexType mixed="true"/></xs:element>'), "<r> x </r>", True, id="empty-mixed"
+    ),
+    pytest.param(
+        _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence></xs:complexType></xs:element>"
+        ),
+        "<r> </r>",
+        True,
+        id="element-only-space",
+    ),
+    pytest.param(
+        _xsd('<xs:element name="r" fixed="a"/><xs:attribute name="b" type="xs:int"/>'),
+        '<r b="x">a</r>',
+        False,
+        id="fixed-any-type-attributes-assessed",
+    ),
+    pytest.param(_xsd('<xs:element name="r" type="xs:anyType" fixed="a"/>'), "<r>b</r>", False, id="fixed-any-type"),
+]
+
+
+@pytest.mark.parametrize(("schema", "document", "valid"), _DERIVATION_CASES)
+def test_xsi_type_nil_abstract_substitution_and_empty_content(schema: str, document: str, *, valid: bool) -> None:
+    assert check(schema, document).valid is valid
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize(("schema", "document", "valid"), _DERIVATION_CASES)
+def test_xsi_type_nil_abstract_substitution_and_empty_content_match_lxml(
+    schema: str, document: str, *, valid: bool
+) -> None:
+    etree: Final[ModuleType] = pytest.importorskip("lxml.etree", exc_type=ImportError)
+    validator: Final[lxml.etree.XMLSchema] = etree.XMLSchema(etree.fromstring(schema.encode()))
+    assert validator.validate(etree.fromstring(document.encode())) is valid
+
+
+@pytest.mark.parametrize(
+    ("schema", "document", "valid"),
+    [
+        # XSD 1.0 §3.3.6 counts the head's block against a member derived from the head's simple type; lxml does not
+        pytest.param(
+            _xsd(
+                f'{_REF_H}<xs:element name="h" type="xs:decimal" block="restriction"/>'
+                '<xs:element name="m" substitutionGroup="h" type="xs:int"/>'
+            ),
+            "<r><m>7</m></r>",
+            False,
+            id="head-block-on-a-simple-type",
+        ),
+        # an xsi:type value is an xs:QName, whose whitespace collapses; lxml rejects the padding
+        pytest.param(
+            _xsd('<xs:element name="r" type="xs:decimal"/>'),
+            f'<r {_XSI_XS} xsi:type=" xs:int ">5</r>',
+            True,
+            id="xsi-type-padded",
+        ),
+        # §3.4.2 makes content empty only for a sequence, all or choice written in the type, not one a group names;
+        # lxml looks through the group
+        pytest.param(
+            _xsd(
+                '<xs:group name="g"><xs:sequence/></xs:group><xs:element name="r"><xs:complexType>'
+                '<xs:group ref="g"/></xs:complexType></xs:element>'
+            ),
+            "<r> </r>",
+            True,
+            id="group-reference-to-an-empty-sequence",
+        ),
+        # §3.14.2 gives a restriction of a union the union's variety, so §3.14.6 clause 2.2.4 reaches its member types;
+        # lxml looks through a union only where xs:union is written
+        pytest.param(
+            _xsd(f'{_RESTRICTED_UNION}<xs:element name="r" type="v"/>'),
+            f'<r {_XSI_XS} xsi:type="xs:int">5</r>',
+            True,
+            id="xsi-type-member-of-a-restricted-union",
+        ),
+        pytest.param(
+            _xsd(
+                f'{_RESTRICTED_UNION}<xs:simpleType name="w"><xs:restriction base="v"/></xs:simpleType>'
+                '<xs:element name="r" type="w"/>'
+            ),
+            f'<r {_XSI_XS} xsi:type="xs:date">2020-01-01</r>',
+            True,
+            id="xsi-type-member-of-a-twice-restricted-union",
+        ),
+        pytest.param(
+            _xsd(f'{_RESTRICTED_UNION}{_INT_WITH_ATTRIBUTE}<xs:element name="r" type="v"/>'),
+            f'<r {_XSI} xsi:type="c" a="1">5</r>',
+            True,
+            id="xsi-type-simple-content-over-a-restricted-union-member",
+        ),
+        pytest.param(
+            _xsd(
+                f'{_RESTRICTED_UNION}{_REF_H}<xs:element name="h" type="v"/>'
+                '<xs:element name="m" substitutionGroup="h" type="xs:int"/>'
+            ),
+            "<r><m>5</m></r>",
+            True,
+            id="member-typed-by-a-restricted-union-member",
+        ),
+        # an empty CDATA section adds no character information item (cvc-complex-type clause 2.1, cvc-elt clause 3.2.1)
+        pytest.param(
+            _xsd('<xs:element name="r"><xs:complexType/></xs:element>'),
+            "<r><![CDATA[]]><!--c--><![CDATA[]]></r>",
+            True,
+            id="empty-content-with-empty-cdata",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r" type="xs:int" nillable="true"/>'),
+            f'<r {_XSI} xsi:nil="true"><![CDATA[]]></r>',
+            True,
+            id="nil-with-empty-cdata",
+        ),
+    ],
+)
+def test_derivation_cases_where_lxml_departs_from_the_specification(schema: str, document: str, *, valid: bool) -> None:
+    assert check(schema, document).valid is valid
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        pytest.param('<xs:sequence><xs:element ref="h"/></xs:sequence>', id="sequence"),
+        pytest.param('<xs:sequence><xs:element ref="h" minOccurs="0"/></xs:sequence>', id="optional"),
+        pytest.param('<xs:sequence><xs:element ref="h" maxOccurs="unbounded"/></xs:sequence>', id="unbounded"),
+        pytest.param('<xs:choice><xs:element name="z"/><xs:element ref="h"/></xs:choice>', id="choice"),
+        pytest.param('<xs:all><xs:element name="z" minOccurs="0"/><xs:element ref="h"/></xs:all>', id="all"),
+        pytest.param('<xs:group ref="g"/>', id="group"),
+    ],
+)
+@pytest.mark.parametrize(
+    "member",
+    [
+        pytest.param('<xs:element name="m" substitutionGroup="h" type="ht"/>', id="same-type"),
+        pytest.param('<xs:element name="m" substitutionGroup="h" type="hx"/>', id="extension"),
+        pytest.param('<xs:element name="m" substitutionGroup="h" type="hr"/>', id="restriction"),
+        pytest.param('<xs:element name="m" substitutionGroup="h"/>', id="untyped"),
+        pytest.param(
+            '<xs:element name="k" substitutionGroup="h" type="ht"/><xs:element name="m" substitutionGroup="k"/>',
+            id="transitive",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [pytest.param("<r><m/></r>", True, id="member"), pytest.param("<r><m><a>x</a></m></r>", False, id="bad-member")],
+)
+def test_substitution_group_member_stands_in_for_its_head(
+    model: str, member: str, document: str, *, valid: bool
+) -> None:
+    schema = _xsd(
+        f'<xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element>'
+        '<xs:group name="g"><xs:sequence><xs:element ref="h"/></xs:sequence></xs:group>'
+        f'<xs:element name="h" type="ht"/>{member}{_DERIVED_TYPES}'
+    )
+    assert check(schema, document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("schema", "document", "messages"),
+    [
+        pytest.param(
+            _xsd('<xs:element name="h" type="xs:string" abstract="true"/>'),
+            "<h>x</h>",
+            ["element 'h' is abstract"],
+            id="abstract",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r" type="xs:string"/>'),
+            f'<r {_XSI} xsi:nil="true"/>',
+            ["xsi:nil is not allowed on an element that is not nillable"],
+            id="not-nillable",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r" type="xs:int" nillable="true" fixed="1"/>'),
+            f'<r {_XSI} xsi:nil="maybe">1</r>',
+            ["xsi:nil must be a boolean"],
+            id="nil-not-boolean",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r" type="xs:int" nillable="true" fixed="1"/>'),
+            f'<r {_XSI} xsi:nil="true">1</r>',
+            ["an element with xsi:nil must be empty", "an element with a fixed value cannot be nil"],
+            id="nil-not-empty",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r"/>'),
+            f'<r {_XSI} xsi:type="zz"/>',
+            ["xsi:type 'zz' does not name a type definition"],
+            id="unresolved",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r" type="xs:string"/>'),
+            f'<r {_XSI_XS} xsi:type="xs:int">1</r>',
+            ["xsi:type 'xs:int' does not derive from the declared type"],
+            id="not-derived",
+        ),
+        pytest.param(
+            _xsd('<xs:complexType name="t" abstract="true"/><xs:element name="r" type="t"/>'),
+            "<r/>",
+            ["the type of the element is abstract; name a derived type with xsi:type"],
+            id="abstract-type",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r"><xs:complexType/></xs:element>'),
+            "<r> </r>",
+            ["element must not contain character data"],
+            id="empty-content",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="r"><xs:complexType><xs:complexContent/></xs:complexType></xs:element>'),
+            "<r> </r>",
+            ["element must not contain character data"],
+            id="complex-content-without-a-derivation",
+        ),
+    ],
+)
+def test_derivation_errors_are_reported(schema: str, document: str, messages: list[str]) -> None:
+    assert [error.message for error in check(schema, document).errors] == messages
+
+
+def _head_chain(count: int) -> str:
+    links = "".join(f'<xs:element name="e{index}" substitutionGroup="e{index - 1}"/>' for index in range(1, count + 1))
+    return _xsd(f'<xs:element name="e0" type="xs:string"/>{links}')
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [
+        pytest.param(
+            _xsd(
+                '<xs:element name="h" type="xs:string" substitutionGroup="m"/>'
+                '<xs:element name="m" substitutionGroup="h" type="xs:string"/>'
+            ),
+            "circular substitution group reference to 'h'",
+            id="cycle",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="h" type="xs:string" substitutionGroup="h"/>'),
+            "circular substitution group reference to 'h'",
+            id="self",
+        ),
+        pytest.param(_head_chain(101), "substitution group chain exceeds 100 hops", id="chain-past-the-cap"),
+        pytest.param(
+            _xsd('<xs:element name="m" substitutionGroup="zz" type="xs:string"/>'),
+            "substitution group head 'zz' does not resolve to a declared element",
+            id="unresolved-head",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:element name="h" type="xs:string"/><xs:element name="r"><xs:complexType><xs:sequence>'
+                '<xs:element name="m" substitutionGroup="h"/></xs:sequence></xs:complexType></xs:element>'
+            ),
+            "substitutionGroup is allowed only on a global element declaration",
+            id="local-member",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="h" type="xs:int"/><xs:element name="m" substitutionGroup="h" type="xs:string"/>'),
+            "element 'm' cannot join its substitution group",
+            id="member-type-unrelated",
+        ),
+        pytest.param(
+            _xsd(
+                f'<xs:element name="h" type="ht" final="extension"/><xs:element name="m" substitutionGroup="h"'
+                f' type="hx"/>{_DERIVED_TYPES}'
+            ),
+            "element 'm' cannot join its substitution group",
+            id="head-final",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:element name="h" type="xs:decimal" final="#all"/>'
+                '<xs:element name="m" substitutionGroup="h" type="xs:int"/>'
+            ),
+            "element 'm' cannot join its substitution group",
+            id="head-final-all",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:complexType name="t" final="extension"/><xs:complexType name="u"><xs:complexContent>'
+                '<xs:extension base="t"/></xs:complexContent></xs:complexType>'
+            ),
+            "the final attribute of type 't' forbids deriving a type from it by extension",
+            id="complex-type-final",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a" final="restriction"><xs:restriction base="xs:int"/></xs:simpleType>'
+                '<xs:simpleType name="b"><xs:restriction base="a"/></xs:simpleType>'
+            ),
+            "the final attribute of type 'a' forbids deriving a type from it by restriction",
+            id="simple-type-final",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction base="xs:int"/></xs:simpleType>'
+                '<xs:simpleType name="b"><xs:restriction base="a"/></xs:simpleType>',
+                ' finalDefault="restriction"',
+            ),
+            "the final attribute of type 'a' forbids deriving a type from it by restriction",
+            id="final-default",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a" final="list"><xs:restriction base="xs:int"/></xs:simpleType>'
+                '<xs:simpleType name="b"><xs:list itemType="a"/></xs:simpleType>'
+            ),
+            "the final attribute of type 'a' forbids using it in an xs:list",
+            id="list-final",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a" final="union"><xs:restriction base="xs:int"/></xs:simpleType>'
+                '<xs:simpleType name="b"><xs:union memberTypes="a xs:date"/></xs:simpleType>'
+            ),
+            "the final attribute of type 'a' forbids using it in an xs:union",
+            id="union-final",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="b"><xs:restriction><xs:simpleType final="restriction">'
+                '<xs:restriction base="xs:int"/></xs:simpleType></xs:restriction></xs:simpleType>'
+            ),
+            "the final attribute of type '(anonymous)' forbids deriving a type from it by restriction",
+            id="anonymous-type-final",
+        ),
+    ],
+)
+def test_substitution_and_final_schema_errors(schema: str, message: str) -> None:
+    with pytest.raises(ValueError, match=re.escape(message)):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("schema", "document"),
+    [
+        pytest.param(_head_chain(100), "<e100>x</e100>", id="chain-at-the-cap"),
+        pytest.param(
+            _xsd(
+                '<xs:element name="h" type="ht" final="#all"/><xs:element name="m" substitutionGroup="h"'
+                f' type="ht"/>{_DERIVED_TYPES}'
+            ),
+            "<m/>",
+            id="head-final-with-a-same-typed-member",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="loop"><xs:restriction base="loop"/></xs:simpleType>'
+                '<xs:simpleType name="l"><xs:list itemType="loop"/></xs:simpleType><xs:element name="r" type="l"/>'
+            ),
+            "<r>a b</r>",
+            id="self-restricting-simple-type",
+        ),
+    ],
+)
+def test_substitution_and_final_schemas_that_compile(schema: str, document: str) -> None:
+    assert check(schema, document).valid
+
+
+@pytest.mark.parametrize(
+    ("depth", "outcome"),
+    [pytest.param(397, "True\n", id="below-the-depth-limit"), pytest.param(20_000, "RecursionError\n", id="past-it")],
+)
+def test_nested_substitution_group_members_on_a_small_stack(depth: int, outcome: str) -> None:
+    schema = _xsd(
+        '<xs:complexType name="t"><xs:sequence><xs:element ref="h" minOccurs="0"/></xs:sequence></xs:complexType>'
+        '<xs:element name="h" type="t"/><xs:element name="m" substitutionGroup="h"/>'
+    )
+    _check_small_stack(schema, f"{'<m>' * depth}{'</m>' * depth}", (outcome,))
+
+
+def test_substitution_group_members_match_in_linear_steps(work_steps: WorkSteps) -> None:
+    # a content model finds a member by one search of its head's table, not by a walk over the group
+    def build(count: int) -> Callable[[], ValidationResult]:
+        members = "".join(f'<xs:element name="m{index}" substitutionGroup="h"/>' for index in range(count))
+        schema: Final[XMLSchema] = XMLSchema(_xsd(f'{_REF_H}<xs:element name="h"/>{members}'))
+        return partial(schema.validate, parse_xml(f"<r>{''.join(f'<m{index}/>' for index in range(count))}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_children_no_particle_names_cost_linear_steps(work_steps: WorkSteps) -> None:
+    # a child in another namespace cannot belong to a substitution group, so it costs no search of the declarations
+    def build(count: int) -> Callable[[], ValidationResult]:
+        choice = "".join(f'<xs:element name="e{index}"/>' for index in range(count))
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                '<xs:element name="r"><xs:complexType><xs:sequence><xs:choice minOccurs="0" maxOccurs="unbounded">'
+                f'{choice}</xs:choice><xs:any namespace="##other" processContents="skip" minOccurs="0"'
+                ' maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>'
+            )
+        )
+        return partial(schema.validate, parse_xml(f'<r xmlns:o="urn:o">{"<o:x/>" * count}</r>'))
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_children_beside_many_heads_cost_linear_steps(work_steps: WorkSteps) -> None:
+    # a child no particle names looks up its own declaration, not every head of the content model
+    def build(count: int) -> Callable[[], ValidationResult]:
+        refs = "".join(f'<xs:element ref="h{index}"/>' for index in range(count))
+        heads = "".join(
+            f'<xs:element name="h{index}"/><xs:element name="m{index}" substitutionGroup="h{index}"/>'
+            for index in range(count)
+        )
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                '<xs:element name="r"><xs:complexType><xs:sequence><xs:choice minOccurs="0" maxOccurs="unbounded">'
+                f'{refs}</xs:choice><xs:any namespace="##other" processContents="skip" minOccurs="0"'
+                ' maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>'
+                f"{heads}"
+            )
+        )
+        return partial(schema.validate, parse_xml(f'<r xmlns:o="urn:o">{"<o:x/>" * count}<z/><z/></r>'))
+
+    work_steps.assert_linear(build, (250, 1000))
+
+
+def test_member_lookup_memory_does_not_grow_with_model_and_elements(peak_bytes: PeakBytes) -> None:
+    # each element sorts its model's declarations into one buffer of the validate() call, not a copy of its own
+    def schema(count: int) -> str:
+        choice = "".join(f'<xs:element name="e{index}"/>' for index in range(count))
+        return _xsd(
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="w" maxOccurs="unbounded">'
+            f'<xs:complexType><xs:choice minOccurs="0">{choice}</xs:choice></xs:complexType></xs:element>'
+            '</xs:sequence></xs:complexType></xs:element><xs:element name="h"/>'
+            '<xs:element name="m" substitutionGroup="h"/>'
+        )
+
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import XMLSchema\n"
+        "schema = XMLSchema(sys.argv[1])\ndocument = parse_xml(sys.argv[2])\n"
+        "tracemalloc.start()\nschema.validate(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    document: Final[str] = f"<r>{'<w><m/></w>' * 2000}</r>"
+    assert peak_bytes(script, (schema(1000), document)) < 2 * peak_bytes(script, (schema(10), document))
+
+
+def test_xsi_type_down_a_long_simple_type_chain_in_linear_steps(work_steps: WorkSteps) -> None:
+    # every element names the deepest type of the chain, which the derivation spans relate to xs:string without a walk
+    def build(count: int) -> Callable[[], ValidationResult]:
+        chain = "".join(
+            f'<xs:simpleType name="s{index}"><xs:restriction base="s{index - 1}"/></xs:simpleType>'
+            for index in range(1, count)
+        )
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="v" type="xs:string"'
+                ' maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>'
+                f'<xs:simpleType name="s0"><xs:restriction base="xs:string"/></xs:simpleType>{chain}'
+            )
+        )
+        items = f'<v xsi:type="s{count - 1}">x</v>' * count
+        return partial(schema.validate, parse_xml(f"<r {_XSI}>{items}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
 
 
 @pytest.mark.parametrize(
@@ -3982,7 +5232,7 @@ def test_simple_content_restriction() -> None:
 
 def test_instance_with_foreign_prefixed_attribute() -> None:
     schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>'
+        f'<xs:schema {_XS}><xs:element name="r" nillable="true"><xs:complexType>'
         '<xs:attribute name="a" type="xs:string"/></xs:complexType></xs:element></xs:schema>'
     )
     xml = '<r xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" a="v" xsi:nil="true"/>'
@@ -3991,27 +5241,31 @@ def test_instance_with_foreign_prefixed_attribute() -> None:
 
 _XSI: Final[str] = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
 _SIMPLE_ROUTES: Final[list[pytest.ParameterSet]] = [
-    pytest.param(f'<xs:schema {_XS}><xs:element name="v" type="xs:int"/></xs:schema>', "<v{attrs}>5</v>", id="builtin"),
+    pytest.param(
+        f'<xs:schema {_XS}><xs:element name="v" type="xs:int" nillable="true"/></xs:schema>',
+        "<v{attrs}>5</v>",
+        id="builtin",
+    ),
     pytest.param(
         f'<xs:schema {_XS}><xs:simpleType name="n"><xs:restriction base="xs:int"/></xs:simpleType>'
-        '<xs:element name="v" type="n"/></xs:schema>',
+        '<xs:element name="v" type="n" nillable="true"/></xs:schema>',
         "<v{attrs}>5</v>",
         id="named",
     ),
     pytest.param(
-        f'<xs:schema {_XS}><xs:element name="v"><xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
-        "</xs:element></xs:schema>",
+        f'<xs:schema {_XS}><xs:element name="v" nillable="true"><xs:simpleType><xs:restriction base="xs:int"/>'
+        "</xs:simpleType></xs:element></xs:schema>",
         "<v{attrs}>5</v>",
         id="inline",
     ),
     pytest.param(
         f'<xs:schema {_XS}><xs:element name="w"><xs:complexType><xs:sequence>'
-        '<xs:element name="g" type="xs:int"/></xs:sequence></xs:complexType></xs:element></xs:schema>',
+        '<xs:element name="g" type="xs:int" nillable="true"/></xs:sequence></xs:complexType></xs:element></xs:schema>',
         "<w><g{attrs}>5</g></w>",
         id="local",
     ),
     pytest.param(
-        f'<xs:schema {_XS}><xs:element name="g" type="xs:int"/><xs:element name="w"><xs:complexType>'
+        f'<xs:schema {_XS}><xs:element name="g" type="xs:int" nillable="true"/><xs:element name="w"><xs:complexType>'
         '<xs:sequence><xs:element ref="g"/></xs:sequence></xs:complexType></xs:element></xs:schema>',
         "<w><g{attrs}>5</g></w>",
         id="ref",
@@ -4026,7 +5280,6 @@ _SIMPLE_REJECTED_ATTRS: Final[list[pytest.ParameterSet]] = [
 _SIMPLE_ALLOWED_ATTRS: Final[list[pytest.ParameterSet]] = [
     pytest.param(' xmlns:x="urn:x"', id="namespace-declaration"),
     pytest.param(' xmlns=""', id="default-namespace-declaration"),
-    pytest.param(f' {_XSI} xsi:type="xs:int"', id="xsi-type"),
     pytest.param(f' {_XSI} xsi:nil="false"', id="xsi-nil"),
     pytest.param(f' {_XSI} xsi:schemaLocation="urn:x a.xsd"', id="xsi-schemaLocation"),
     pytest.param(f' {_XSI} xsi:noNamespaceSchemaLocation="a.xsd"', id="xsi-noNamespaceSchemaLocation"),
