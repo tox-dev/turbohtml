@@ -3528,6 +3528,53 @@ oom: /* GCOVR_EXCL_START: allocation-failure path */
     /* GCOVR_EXCL_STOP */
 }
 
+/* Marks result element `element` when the html method writes it as XML under an unprefixed name void in HTML, so a
+   childless one ends with "/>": an HTML parser reads that name as void in any context, where an end tag such as </br>
+   would read back as one more element. A prefixed name keeps its end tag, as an HTML parser ignores "/>" outside
+   foreign content and would leave the element open around its later siblings. */
+static void mark_xml_empty(th_node *element, int as_xml) {
+    element->xml_empty = (uint8_t)(as_xml && !name_is_prefixed(element->text, element->text_len) &&
+                                   th_tag_is_void(atom_for_name(element->text, element->text_len)));
+}
+
+/* Applies mark_xml_empty to the childless elements of copy, a subtree copied from an XML source, by the default
+   namespace each is in: its own declaration's, else its parent's, carried down in document order from the one in scope
+   at the copy's parent. Returns -1 on allocation failure. */
+static int mark_copied_void_names(engine *eng, th_node *copy) {
+    /* element with children -> one plus whether its unprefixed children are written as XML */
+    th_node_map as_xml_below = {0};
+    int outside = -1;
+    for (th_node *node = copy; node != NULL; node = preorder_next(node, copy)) {
+        if (node->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        const th_node_attr *declared = xmlns_decl(eng->out_tree, node);
+        int as_xml;
+        if (declared != NULL) {
+            as_xml = written_as_xml(declared->value, declared->value_len);
+        } else if (node != copy && th_node_map_find(&as_xml_below, node->parent) != 0) {
+            as_xml = (int)th_node_map_find(&as_xml_below, node->parent) - 1;
+        } else {
+            if (outside < 0) {
+                if (default_in_scope(eng, copy->parent, &declared) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                    PyMem_Free(as_xml_below.entries);                     /* GCOVR_EXCL_LINE */
+                    return fail(eng, "out of memory");                    /* GCOVR_EXCL_LINE */
+                }
+                outside = written_as_xml(declared->value, declared->value_len);
+            }
+            as_xml = outside;
+        }
+        if (node->first_child == NULL) {
+            mark_xml_empty(node, as_xml);
+        } else if (th_node_map_insert(&as_xml_below, node, as_xml + 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            PyMem_Free(as_xml_below.entries);                                 /* GCOVR_EXCL_LINE */
+            return fail(eng, "out of memory");                                /* GCOVR_EXCL_LINE */
+        }
+    }
+    PyMem_Free(as_xml_below.entries);
+    return 0;
+}
+
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (xp_is_namespace(item.attr)) {
@@ -3559,10 +3606,11 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
         }
     }
     /* after the copy's own undeclaration, which the declarations below it are weighed against */
-    if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
-        return drop_redundant_declarations(eng, copy);
+    if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng) &&
+        drop_redundant_declarations(eng, copy) < 0) {
+        return -1;
     }
-    return 0;
+    return th_tree_is_xml(eng->src_tree) ? mark_copied_void_names(eng, copy) : 0;
 }
 
 static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
@@ -3967,15 +4015,6 @@ static int declare_element_ns(engine *eng, th_node *element, th_node *out_parent
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     return 0;
-}
-
-/* Marks result element `element` when the html method writes it as XML under an unprefixed name void in HTML, so a
-   childless one ends with "/>": an HTML parser reads that name as void in any context, where an end tag such as </br>
-   would read back as one more element. A prefixed name keeps its end tag, as an HTML parser ignores "/>" outside
-   foreign content and would leave the element open around its later siblings. */
-static void mark_xml_empty(th_node *element, int as_xml) {
-    element->xml_empty = (uint8_t)(as_xml && !name_is_prefixed(element->text, element->text_len) &&
-                                   th_tag_is_void(atom_for_name(element->text, element->text_len)));
 }
 
 /* Creates the element xsl:element names, in namespace uri (section 7.1.2), and declares what that needs: the default

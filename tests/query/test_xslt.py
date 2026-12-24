@@ -12241,6 +12241,27 @@ def test_html_output_without_output_method_respects_result_namespace() -> None:
             '<br xmlns:p="urn:a">',
             id="copied-no-namespace",
         ),
+        pytest.param(
+            '<r xmlns="urn:a"><BR/><s><wbr/></s><br>t</br><p:br xmlns:p="urn:b"/><s xmlns=""><wbr/></s></r>',
+            '<xsl:copy-of select="/"/>',
+            "html",
+            '<r xmlns="urn:a"><BR/><s><wbr/></s><br>t</br><p:br xmlns:p="urn:b"></p:br><s xmlns=""><wbr></wbr></s></r>',
+            id="copy-of-document",
+        ),
+        pytest.param(
+            '<r xmlns="urn:a"><br/></r>',
+            '<x><xsl:copy-of select="/*/*"/></x>',
+            "html",
+            '<x><br xmlns="urn:a"/></x>',
+            id="copy-of-element",
+        ),
+        pytest.param(
+            "<r/>",
+            '<xsl:variable name="v"><br xmlns="urn:a"/></xsl:variable><xsl:copy-of select="$v"/>',
+            "html",
+            '<br xmlns="urn:a"/>',
+            id="copy-of-fragment",
+        ),
     ],
 )
 def test_html_output_writes_namespaced_element_as_xml(source: str, body: str, method: str, expected: str) -> None:
