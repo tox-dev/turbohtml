@@ -5642,7 +5642,7 @@ static Py_ssize_t nth_preceding(const Py_ssize_t *ahead, const xp_marks *path, P
 static int preceding_views(xp_overlap *state, const xp_nodeset *contexts, xp_nodeset *found) {
     const xn *step = state->step;
     Py_ssize_t count = contexts->len;
-    uint64_t version = th_tree_id_version(state->ctx->tree);
+    uint64_t version = th_tree_edit_version(state->ctx->tree);
     Py_ssize_t *at = PyMem_Malloc((size_t)count * sizeof(Py_ssize_t)); /* each context's place in seq */
     xp_nodeset seq = {0};
     xp_marks ended = {0}; /* per seq index: how many contexts came before its subtree ended */
@@ -5733,7 +5733,7 @@ static int preceding_views(xp_overlap *state, const xp_nodeset *contexts, xp_nod
                     }
                     if (rc == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                         rc = each_filter(state, before);
-                        if (rc == 0 && version != th_tree_id_version(state->ctx->tree)) {
+                        if (rc == 0 && version != th_tree_edit_version(state->ctx->tree)) {
                             PyErr_SetString(PyExc_RuntimeError, "tree changed during XPath preceding walk");
                             rc = -1;
                         }
