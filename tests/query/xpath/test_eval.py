@@ -2295,10 +2295,17 @@ def test_namespace_nodes_read_but_not_held(expression: str, expected: float | st
     assert _declaring_root(200, 21_000).xpath(expression) == expected
 
 
-def test_namespace_nodes_count_toward_operation_limit() -> None:
-    # each child lists its 5,001 namespace nodes in a node-set of its own, 55 million of them
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//e[count(namespace::*) = 0])", id="node-set-per-child"),
+        pytest.param("count(//e/namespace::*)", id="counted-unheld"),
+    ],
+)
+def test_namespace_nodes_count_toward_operation_limit(expression: str) -> None:
+    # each child has 5,001 namespace nodes, 55 million of them
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
-        _declaring_root(5_000, 11_000).xpath("count(//e[count(namespace::*) = 0])")
+        _declaring_root(5_000, 11_000).xpath(expression)
 
 
 def test_namespace_scope_climbs_count_toward_operation_limit() -> None:

@@ -415,9 +415,6 @@ static void add_transients(th_mo_registry *registry, th_node *parent, th_node *c
 }
 
 void th_mo_child_removed(th_tree *tree, th_node *parent, th_node *child, th_node *prev, th_node *next) {
-    if (!th_tree_has_observers(tree)) {
-        return;
-    }
     queue_record(tree, TH_MO_CHILD_LIST, parent, 0, NULL, 0, 0, NULL, child, prev, next);
     th_mo_registry *registry = *th_tree_observers_ptr(tree);
     if (registry->subtree_regs > 0) {
@@ -427,8 +424,8 @@ void th_mo_child_removed(th_tree *tree, th_node *parent, th_node *child, th_node
 
 /* The attribute and character-data hooks run unconditionally; queue_record returns at
    once for an observer-free tree, which has no registry, so the fast path stays a single
-   test. The childList hooks above gate on th_tree_has_observers because they run from the
-   binding layer for every structural edit, including on observer-free trees. */
+   test. th_mo_child_inserted gates on th_tree_has_observers because a nest-bound update reaches it on observer-free
+   trees too; th_mo_child_removed reads the registry, so its callers test for one first. */
 void th_mo_attr_changed(th_tree *tree, th_node *target, uint32_t name_atom, const Py_UCS4 *old_value,
                         Py_ssize_t old_len, int had_value) {
     queue_record(tree, TH_MO_ATTRIBUTES, target, name_atom, old_value, old_len, had_value, NULL, NULL, NULL, NULL);

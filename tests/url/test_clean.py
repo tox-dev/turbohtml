@@ -340,9 +340,12 @@ def test_query_names_as_a_bare_str_raise(field: str, value: str | bytes) -> None
         UrlCleaning(**{field: value})  # ty: ignore[invalid-argument-type]  # the check is the point
 
 
-@pytest.mark.parametrize("value", [pytest.param("id", id="str"), pytest.param(bytearray(b"id"), id="bytearray")])
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param("id", id="str"), pytest.param(b"id", id="bytes"), pytest.param(bytearray(b"id"), id="bytearray")],
+)
 @pytest.mark.parametrize("field", ["query_allow", "query_deny"])
-def test_unpickled_query_names_as_a_bare_str_raise(field: str, value: str | bytearray) -> None:
+def test_unpickled_query_names_as_a_bare_str_raise(field: str, value: str | bytes | bytearray) -> None:
     options = UrlCleaning()
     object.__setattr__(options, field, value)  # ruff:ignore[unnecessary-dunder-call]  # skips __post_init__
     with pytest.raises(TypeError, match=rf"^{field} must be a collection of str, not {type(value).__name__}$"):
