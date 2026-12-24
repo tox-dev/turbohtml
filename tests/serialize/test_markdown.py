@@ -4254,6 +4254,92 @@ def _constant(result: str) -> Converter:
     return lambda _element, _text: result
 
 
+_CODE_AFTER_THREE_RESULTS: Final[str] = "<p><s>a</s><b>a</b><i>a</i></p><pre>&lt;i&gt;</pre>"
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected"),
+    [
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "``", "b": "`", "i": ""}, "```\n```\n\n```\n<i>\n```", id="two-then-one"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "`", "b": "``", "i": ""}, "```\n```\n\n```\n<i>\n```", id="one-then-two"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "`", "b": "`", "i": "`"}, "```\n```\n\n```\n<i>\n```", id="three-ones"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "~~", "b": "~", "i": ""}, "~~~\n~~~\n\n```\n<i>\n```", id="tilde"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "\n``", "b": "`", "i": ""},
+            "```\n```\n\n```\n<i>\n```",
+            id="after-line-ending",
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "\n  ``", "b": "`", "i": ""},
+            "  ```\n```\n\n```\n<i>\n```",
+            id="indented",
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "``", "b": "`py", "i": ""}, "```py\n```\n\n```\n<i>\n```", id="info-string"
+        ),
+        pytest.param(
+            "<blockquote><p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre></blockquote>",
+            {"s": "``", "b": "`"},
+            "> ```\n>\n> ```\n> ```\n> <i>\n> ```",
+            id="quote",
+        ),
+        pytest.param(
+            "<ul><li><s>a</s><b>a</b><pre>&lt;i&gt;</pre></li></ul>",
+            {"s": "``", "b": "`"},
+            "- ```\n  ```\n  ```\n  <i>\n  ```",
+            id="item",
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "`", "b": "```", "i": ""},
+            "````\n````\n\n```\n<i>\n```",
+            id="one-then-three",
+        ),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "`", "b": "`", "i": ""}, "``\n\n```\n<i>\n```", id="two-only"),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "`", "b": "`x", "i": ""}, "``x\n\n```\n<i>\n```", id="two-then-text"
+        ),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "~~", "b": "`", "i": ""}, "~~`\n\n```\n<i>\n```", id="mixed"),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "`` ", "b": "`", "i": ""}, "`` `\n\n```\n<i>\n```", id="space-between"
+        ),
+        pytest.param(
+            "<p>x<s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>", {"s": "``", "b": "`"}, "x```\n\n```\n<i>\n```", id="text"
+        ),
+        pytest.param("<p>``<b>a</b></p><pre>&lt;i&gt;</pre>", {"b": "`"}, "\\`\\``\n\n```\n<i>\n```", id="writer-run"),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "\n" + "- " * 40 + "``", "b": "`", "i": ""},
+            f"{'- ' * 40}```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="long-head",
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "\n" + "`" * 70, "b": "`", "i": ""},
+            f"{'`' * 71}\n{'`' * 71}\n\n```\n<i>\n```",
+            id="long-run",
+        ),
+    ],
+)
+def test_converter_fence_run_split_across_results_keeps_the_code_after_it_code(
+    html: str, results: dict[str, str], expected: str
+) -> None:
+    converters = {tag: _constant(result) for tag, result in results.items()}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
