@@ -160,7 +160,9 @@ static char *ucs4_to_utf8(const Py_UCS4 *src, Py_ssize_t len, Py_ssize_t *out_le
 
 /* The interned tag atom for a result element name, so an HTML-method serialization
    treats a known void element (br, img, ...) correctly. TH_TAG_UNKNOWN for a name
-   that is not a known HTML tag; the name is matched ASCII-case-insensitively. */
+   that is not a known HTML tag; the name is matched ASCII-case-insensitively. Callers
+   give an element in a namespace TH_TAG_UNKNOWN instead: section 16.2 writes it as XML,
+   with no void, raw-text or head rules. */
 static uint16_t atom_for_name(const Py_UCS4 *name, Py_ssize_t len) {
     if (len > 64) {
         return TH_TAG_UNKNOWN;
@@ -3943,7 +3945,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
     Py_ssize_t text_colon = colon;
     int bound = eng->default_bound;
     int declare = 0;
-    int xml = eng->output_method == OUT_XML;
+    int markup = eng->output_method != OUT_TEXT;
     if (uri_len == 0) {
         text = local;
         text_len = local_len;
@@ -3958,10 +3960,10 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
         text_len = qname.len;
         text_colon = 3;
     } else if (colon < 0) {
-        bound = xml;
-        declare = xml;
+        bound = markup;
+        declare = markup;
     } else {
-        declare = xml;
+        declare = markup;
         if (ucs4_ascii_eq(name, colon, "xml")) {
             char generated[32];
             int made = snprintf(generated, sizeof(generated), "ns_%d", ++eng->ns_counter);
@@ -3974,7 +3976,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
             text_colon = made;
         }
     }
-    uint16_t atom = atom_for_name(text, text_len);
+    uint16_t atom = uri_len == 0 ? atom_for_name(text, text_len) : TH_TAG_UNKNOWN;
     th_node *element = th_tree_make_element(eng->out_tree, text, text_len, atom, 0);
     if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
         xb_free(&qname);                   /* GCOVR_EXCL_LINE */
@@ -4439,12 +4441,19 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
     }
     th_node *node = eng->cur_node;
     if (node->type == TH_NODE_ELEMENT) {
-        uint16_t atom = atom_for_name(node->text, node->text_len);
+        int namespaced = number_has_namespaces(eng) ? source_namespaced(eng, node) : 0;
+        if (namespaced < 0) {                  /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+        /* An XML parse marks no element foreign, so its default namespace declaration decides. */
+        int xml_namespaced =
+            namespaced && th_tree_is_xml(eng->src_tree) && !name_is_prefixed(node->text, node->text_len);
+        uint16_t atom = xml_namespaced ? TH_TAG_UNKNOWN : atom_for_name(node->text, node->text_len);
         th_node *element = th_tree_make_element(eng->out_tree, node->text, node->text_len, atom, 0);
         if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
-        element->ns = node->ns;
+        element->ns = xml_namespaced ? (enum th_ns)(namespaced - 1) : node->ns;
         th_node_append_child(out_parent, element);
         if (number_has_namespaces(eng)) {
             if (copy_namespaces(eng, out_parent, element, node, 0) < 0) {
@@ -4452,16 +4461,8 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
             }
         }
         int bound = eng->default_bound;
-        int namespaced = number_has_namespaces(eng) ? source_namespaced(eng, node) : 0;
-        if (namespaced < 0) {                  /* GCOVR_EXCL_BR_LINE: alloc */
-            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-        }
         if (namespaced) {
             bound = 1;
-            /* An XML parse marks no element foreign, so its default namespace declaration decides. */
-            if (th_tree_is_xml(eng->src_tree) && !name_is_prefixed(node->text, node->text_len)) {
-                element->ns = (enum th_ns)(namespaced - 1);
-            }
         } else if (!name_is_prefixed(node->text, node->text_len)) {
             if (bound && undeclare_default(eng, element) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 return -1;                                      /* GCOVR_EXCL_LINE */
@@ -7838,7 +7839,7 @@ static int cache_namespace_decls(engine *eng, th_node *lre) {
 
 /* The compiled stylesheet owns these spans; output bindings still depend on each result parent. */
 static int copy_namespace_decls(engine *eng, th_node *lre, th_node *copy, th_node *out_parent) {
-    if (eng->output_method != OUT_XML) {
+    if (eng->output_method == OUT_TEXT) {
         return 0;
     }
     if (eng->ns_cached_element != lre) {
@@ -7954,15 +7955,11 @@ static TH_NOINLINE int literal_children_bound(engine *eng, th_node *element, th_
 /* Copy a literal result element into the output, resolving attribute value
    templates, then instantiate its children inside it. */
 static int instantiate_literal(engine *eng, th_node *element, th_node *out_parent) {
-    uint16_t atom = atom_for_name(element->text, element->text_len);
-    th_node *copy = th_tree_make_element(eng->out_tree, element->text, element->text_len, atom, 0);
-    if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
-        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-    }
-    /* Without a method from xsl:output, the html method can still be picked once the result's root element is known. */
-    if ((eng->output_method == OUT_HTML || !eng->method_seen) && !name_is_prefixed(element->text, element->text_len)) {
-        Py_ssize_t length = 0;
-        const Py_UCS4 *uri = alias_result_uri(eng, "#default", 8, &length);
+    int prefixed = name_is_prefixed(element->text, element->text_len);
+    Py_ssize_t length = 0;
+    const Py_UCS4 *uri = NULL;
+    if (!prefixed) {
+        uri = alias_result_uri(eng, "#default", 8, &length);
         if (uri == NULL) {
             const th_node_attr *decl = sheet_default_decl(eng, element);
             if (decl != NULL) {
@@ -7970,6 +7967,14 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
                 length = decl->value_len;
             }
         }
+    }
+    uint16_t atom = length == 0 ? atom_for_name(element->text, element->text_len) : TH_TAG_UNKNOWN;
+    th_node *copy = th_tree_make_element(eng->out_tree, element->text, element->text_len, atom, 0);
+    if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    /* Without a method from xsl:output, the html method can still be picked once the result's root element is known. */
+    if ((eng->output_method == OUT_HTML || !eng->method_seen) && !prefixed) {
         copy->ns = result_namespace(uri, length);
     }
     if (copy_namespace_decls(eng, element, copy, out_parent) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
