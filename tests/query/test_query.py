@@ -1590,6 +1590,42 @@ def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
         Query([first]).closest(f":scope,:has(~x{',~x' * 1000})")  # ty: ignore[invalid-argument-type]  # the C walk takes text
 
 
+@pytest.mark.parametrize(
+    ("query", "selector"),
+    [
+        pytest.param(lambda main, selector: Query(main.find_all("b")).filter(selector), "~ b", id="filter"),
+        pytest.param(lambda main, selector: Query(main.find_all("b")).closest(selector), "~ b", id="closest"),
+        # the climbs from each <i> test its <b> under the stand-in scope, through the sibling memo
+        pytest.param(
+            lambda main, selector: Query(main.find_all("i")).closest(selector), "~ b:not(:scope)", id="closest-scoped"
+        ),
+        pytest.param(Element.prune, "~ b", id="prune"),
+        pytest.param(Element.remove, "~ b", id="remove"),
+        pytest.param(Element.strip_tags, "~ b", id="strip_tags"),
+    ],
+)
+def test_queries_stop_once_the_sibling_memo_fills(
+    work_steps: WorkSteps, query: Callable[[Element, str], object], selector: str
+) -> None:
+    # each <b> past the first 32 stores one sibling answer per alternative, so the memo fills near the 1,600th; past it
+    # every remaining <b> would walk all its siblings once per alternative
+    alternatives = ",".join(f"a{index} {selector}" for index in range(1000))
+    work_steps.assert_within(
+        partial(_query_over_memo, query, _sibling_run(4000), alternatives),
+        partial(_query_over_memo, query, _sibling_run(2000), alternatives),
+        factor=1.5,
+    )
+
+
+def _query_over_memo(query: Callable[[Element, str], object], main: Element, selector: str) -> None:
+    with pytest.raises(ValueError, match="selector query exceeds memo allowance"):
+        query(main, selector)
+
+
+def _sibling_run(count: int) -> Element:
+    return cast("Element", parse(f"<main>{'<b><i></i></b>' * count}</main>").select_one("main"))
+
+
 def test_css_paths_interleaved_with_appends_scale_linearly(work_steps: WorkSteps) -> None:
     def build(size: int) -> Callable[[], None]:
         paragraphs = parse(f'<section id="main">{"<p>" * size}</section>').select("p")
