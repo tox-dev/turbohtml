@@ -263,27 +263,27 @@ which the writer puts on one line, is read with its line endings as the spaces t
 is read as the U+FFFD a reader replaces it with, so an attribute value that holds one still leaves the tag open.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
-that contains ``](``, the writer escapes every ``)`` for the rest of the paragraph, so ``"[a]("`` followed by ``b)``
-stays text instead of linking to ``b``. That covers the parentheses in the URLs and titles of its own links, and a link
-it would write as an autolink holding a ``)`` it writes as ``[url](url)`` instead, since an autolink shows a backslash.
-A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. After a result that contains a backtick, the
-paragraph's backticks are written as ``&#96;``, because a backslash is literal inside a code span and would not stop it
-closing. An ``&`` that ends a result is escaped when the text after it would complete a character reference. Each
-replacement renders the same as the plain character. The writer's own code spans would end such a construct too, with
-their backtick fence or a ``)`` they hold, so after a result whose backtick run has no closer, or whose link destination
-is still open, a code element is written as raw ``<code>`` HTML instead, its backticks as ``&#96;``. A result that
-starts with a backtick right after a code span the writer fenced gets an empty ``<!---->`` comment before it, which
-keeps the two runs apart.
+that contains ``](``, the writer escapes each ``)`` that would end that link in the rest of the paragraph, so ``"[a]("``
+followed by ``b)`` stays text instead of linking to ``b``. That covers the parentheses in the URLs and titles of its own
+links, and a link it would write as an autolink holding a ``)`` it writes as ``[url](url)`` instead, since an autolink
+shows a backslash. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. After a result that contains
+a backtick, the paragraph's backticks are written as ``&#96;``, because a backslash is literal inside a code span and
+would not stop it closing. An ``&`` that ends a result is escaped when the text after it would complete a character
+reference. Each replacement renders the same as the plain character. The writer's own code spans would end such a
+construct too, with their backtick fence or a ``)`` they hold, so after a result whose backtick run has no closer, or
+whose link destination is still open, a code element is written as raw ``<code>`` HTML instead, its backticks as
+``&#96;``. A result that starts with a backtick right after a code span the writer fenced gets an empty ``<!---->``
+comment before it, which keeps the two runs apart.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
-the URL. The writer escapes the ``(`` that opened it when both results end up inside one top-level converter result, and
-the ``)`` otherwise: results ``![a](`` and ``)`` around the text ``//pwn.example`` come out as ``![a](//pwn.example\)``.
-A link that one result returns whole stays a link, even around the text the converter was handed, and so does one that
-two results build with no document text between them. Such a link is the converter's own: a result of ``](//y.example)``
-inside an ``<a>`` closes the writer's link text and gives the link that URL. Document text in a title leaves the URL the
-converter's own, so ``[a](x "`` and ``")`` around it stay a link. Where a backslash before the ``)`` would show, because
-it sits in a code span or an autolink once the link fails, and the ``(`` is in an earlier top-level result, the writer
-leaves both alone and the link takes in the text:
+the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level
+converter result, and the ``)`` otherwise: results ``![a](`` and ``)`` around the text ``//pwn.example`` come out as
+``![a](//pwn.example\)``. A link that one result returns whole stays a link, even around the text the converter was
+handed, and so does one that two results build with no document text between them. Such a link is the converter's own: a
+result of ``](//y.example)`` inside an ``<a>`` closes the writer's link text and gives the link that URL. Document text
+in a title leaves the URL the converter's own, so ``[a](x "`` and ``")`` around it stay a link. Where a backslash before
+the ``)`` would show, because it sits in a code span or an autolink once the link fails, and its opener is in an earlier
+top-level result, the writer leaves both alone and the link takes in the text:
 
 .. doctest::
 
@@ -291,9 +291,9 @@ leaves both alone and the link takes in the text:
     >>> print(turbohtml.parse("<p><i>a</i>y<u>b</u></p>").to_markdown(Markdown(converters=converters)))
     [a](y`)`
 
-A result that opens a code span inside its own open link, as ``[a](`` followed by a backtick does, gets its ``]``
-escaped right away instead. Return such a link whole from one converter, or keep the code span and its ``)`` out of
-results that close a link.
+A result that opens a code span inside its own open link, as ``[a](`` followed by a backtick does, gets its ``[`` and
+``]`` escaped right away instead. Return such a link whole from one converter, or keep the code span and its ``)`` out
+of results that close a link.
 
 The writer reads the output the way CommonMark does, so where markdown-it disagrees, the escape can show there: after a
 table row or a link reference definition, markdown-it reads a line indented four columns as code, where commonmark.js
