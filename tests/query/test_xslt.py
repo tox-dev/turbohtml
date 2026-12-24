@@ -11493,6 +11493,139 @@ def test_xslt_operation_limit_resets_between_runs() -> None:
         Transform(sheet, operation_limit=-1)
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(
+            'a<xsl:value-of select="r/t"/>b<xsl:text>c</xsl:text>',
+            "<d><![CDATA[aTbc]]></d>",
+            id="value-of-and-literals",
+        ),
+        pytest.param(
+            '<xsl:value-of select="r/t"/><xsl:copy-of select="r/text()"/>', "<d><![CDATA[Txy]]></d>", id="copy-of"
+        ),
+        pytest.param('a<xsl:copy-of select="$v"/>', "<d><![CDATA[apq]]><e/><![CDATA[s]]></d>", id="fragment"),
+        pytest.param(
+            'z<xsl:for-each select="r/node()"><xsl:copy/></xsl:for-each>',
+            "<d><![CDATA[zx]]><i/><![CDATA[y]]><t/></d>",
+            id="copy",
+        ),
+        pytest.param(
+            "<xsl:value-of select=\"'123456789'\"/>x<xsl:text>y</xsl:text>",
+            "<d><![CDATA[123456789xy]]></d>",
+            id="regrown",
+        ),
+        pytest.param(
+            'a<xsl:element name="1bad">b<e/>c</xsl:element>',
+            "<d><![CDATA[ab]]><e/><![CDATA[c]]></d>",
+            id="invalid-name",
+        ),
+    ],
+)
+def test_adjacent_result_text_is_one_node(content: str, expected: str) -> None:
+    # libxslt joins adjacent text as it builds the result tree, so a CDATA section wraps the whole run
+    body = (
+        '<xsl:output cdata-section-elements="d"/><xsl:variable name="v">p<xsl:value-of select="\'q\'"/><e/>s'
+        f'</xsl:variable><xsl:template match="/"><d>{content}</d></xsl:template>'
+    )
+    source = parse_xml("<r>x<i/>y<t>T</t></r>")
+    assert _canon(transform(_sheet(body, method=""), source)) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "source"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="r/i"><x><xsl:value-of select="/r/s"/></x></xsl:for-each>'
+            "</xsl:template>",
+            f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 100}</r>",
+            id="text",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:copy-of select="//e"/></xsl:template>',
+            f"<r>{'<e>' * 3000}{'</e>' * 3000}</r>",
+            id="copies",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:variable name="v"><xsl:for-each select="r/i"><x><xsl:value-of select="/r/s"/>'
+            '</x></xsl:for-each></xsl:variable><xsl:value-of select="string-length($v)"/></xsl:template>',
+            f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 100}</r>",
+            id="fragment",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:call-template name="t"><xsl:with-param name="n" select="100"/>'
+            '</xsl:call-template></xsl:template><xsl:template name="t"><xsl:param name="n"/>'
+            '<xsl:variable name="v"><xsl:value-of select="/r/s"/></xsl:variable><xsl:if test="$n &gt; 0">'
+            '<xsl:call-template name="t"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:if>'
+            "</xsl:template>",
+            f"<r><s>{'a' * 1_000_000}</s></r>",
+            id="held-fragments",
+        ),
+    ],
+)
+def test_result_tree_memory_limit(body: str, source: str) -> None:
+    with pytest.raises(ValueError, match=r"^xslt: result tree exceeds the memory limit$"):
+        Transform(_sheet(body))(parse_xml(source))
+
+
+def test_result_tree_memory_limit_releases_fragments() -> None:
+    # a hundred 4 MB fragments, each freed before the next is built
+    source = parse_xml(f"<r><s>{'a' * 1_000_000}</s>{'<i/>' * 100}</r>")
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="r/i"><xsl:variable name="v"><xsl:value-of select="/r/s"/>'
+        '</xsl:variable><xsl:value-of select="string-length($v)"/>,</xsl:for-each></xsl:template>'
+    )
+    assert Transform(_sheet(body))(source) == "1000000," * 100
+
+
+def test_result_tree_growth_counts_toward_operation_limit() -> None:
+    # a few hundred instructions build 10 million characters, 40 MB that cost more than a million operations
+    source = parse_xml(f"<r><s>{'a' * 100_000}</s>{'<i/>' * 100}</r>")
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="r/i"><xsl:value-of select="/r/s"/></xsl:for-each></xsl:template>'
+    )
+    with pytest.raises(ValueError, match="exceeded the operation limit of 1000000"):
+        Transform(_sheet(body), operation_limit=1_000_000)(source)
+    assert len(Transform(_sheet(body))(source)) == 10_000_000
+
+
+def test_value_of_run_appends_in_linear_time(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="/"><o><xsl:for-each select="r/i"><xsl:value-of select="."/></xsl:for-each></o>'
+            "</xsl:template>",
+            method="xml",
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(sheet, parse_xml(f"<r>{'<i>ab</i>' * size}</r>"))
+
+    assert build(3)() == "<o>ababab</o>"
+    work_steps.assert_linear(build, (2000, 8000))
+
+
+def test_value_of_run_holds_no_node_per_piece(peak_bytes: PeakBytes) -> None:
+    script = """
+import tracemalloc
+from turbohtml import parse_xml
+from turbohtml.transform import Transform
+
+source = parse_xml("<r>" + "<i>a</i>" * 300 + "</r>")
+convert = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    '<xsl:output method="text"/><xsl:template match="/"><xsl:for-each select="r/i">'
+    '<xsl:for-each select="/r/i"><xsl:value-of select="."/></xsl:for-each></xsl:for-each></xsl:template>'
+    '</xsl:stylesheet>'
+))
+tracemalloc.start()
+assert convert(source) == "a" * 90000
+print(tracemalloc.get_traced_memory()[1])
+"""
+    # 90,000 text nodes would take 8.6 MB of nodes alone
+    assert peak_bytes(script, ()) < 3_000_000
+
+
 def test_transform_source_prefix_lookup_scales_with_prefixes_and_depth(work_steps: WorkSteps) -> None:
     sheet = Transform(
         _sheet(

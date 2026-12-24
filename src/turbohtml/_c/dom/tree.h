@@ -478,6 +478,11 @@ void th_node_attr_del_at(th_tree *tree, th_node *node, Py_ssize_t index);
    with MemoryError set on allocation failure. */
 int th_node_set_data(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize_t len);
 
+/* Append len code points to a Text node's character data, for a tree under construction that no Range, observer or
+   iterator follows yet. The buffer grows geometrically, so a run of appends copies each code point a bounded number
+   of times. Returns 0, or -1 on allocation failure (no Python error is set). */
+int th_node_append_text(th_tree *tree, th_node *node, const Py_UCS4 *data, Py_ssize_t len);
+
 /* Remove the [from, to) code-point run from a node's character data, storing none of the text
    that stays once the node has a buffer of its own. Returns 0, or -1 with MemoryError set on
    allocation failure. */
@@ -590,6 +595,9 @@ th_node *th_node_next_including_shadow(th_tree *tree, th_node *node, th_node *ro
 th_node *th_tree_adopt_copy_sharing(th_tree *dest, th_tree *src, th_node *src_node, th_copy_memo *memo);
 /* How many nodes the tree's arena has ever held, linked or not: an upper bound on what adopting all of it copies. */
 uint32_t th_tree_node_count(const th_tree *tree);
+/* The bytes the arena of a tree that holds a node has handed out, the unused tails of its full blocks included: what
+   the tree keeps until it is freed, short of the newest block's free room. */
+size_t th_tree_arena_used(const th_tree *tree);
 Py_ssize_t th_tree_input_length(const th_tree *tree);
 /* Whether node_seq has wrapped, after which two nodes of the tree may share a seq. */
 int th_tree_seq_wrapped(const th_tree *tree);

@@ -183,6 +183,13 @@ evaluates, where walking about 32 nodes costs one operation. Set ``operation_lim
 for an untrusted stylesheet or raise it for a large document. Zero disables the limit. If the stylesheet declares a
 parameter named ``operation_limit``, pass its value when calling the compiled ``Transform``.
 
+Building the result counts toward the same limit: about eight characters of text cost one operation, and an element or
+other node three. The result tree, together with the result tree fragments that variables and parameters hold, may also
+take 256 MiB of memory plus four times what the source document takes. A call that builds more raises ``ValueError``,
+whatever ``operation_limit`` is. Adjacent text in the result is one text node, as in libxslt, so a
+``cdata-section-elements`` element gets one CDATA section for each run of text; the html method writes a run that holds
+``>`` as escaped text.
+
 An untrusted stylesheet can name local files. The resolver rejects an ``href`` that maps to a UNC path
 (``\\host\share\...`` or ``file:////host/share/...``), which on Windows reaches a remote host over SMB. Local paths
 still resolve, so disable imports before accepting a stylesheet from outside the application, even if the caller passes
