@@ -3109,22 +3109,6 @@ static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
     return (name_len == 5 && memcmp(name, "xmlns", 5) == 0) || (name_len > 6 && memcmp(name, "xmlns:", 6) == 0);
 }
 
-/* A declaration added below an answered climb changes only the answers for its own prefix; clearing every prefix
-   would let one late namespace node per element repeat the full climbs. */
-static void output_ns_cache_invalidate(engine *eng, const th_node *node, const char *name, Py_ssize_t name_len) {
-    if (node->first_child == NULL || name_len <= 6 || memcmp(name, "xmlns:", 6) != 0) {
-        return;
-    }
-    uint32_t atom = th_attr_lookup(eng->out_tree, name, name_len);
-    if (atom >= eng->out_declarations.capacity) {
-        return;
-    }
-    xslt_prefix_memo *memo = &eng->out_declarations.prefixes[atom];
-    PyMem_Free(memo->resolved.entries);
-    memo->resolved = (th_node_map){0};
-    memo->declared_count = 0;
-}
-
 static int declares_namespace(th_tree *tree, const th_node *node) {
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len = 0;
@@ -3367,17 +3351,31 @@ static int uses_prefix(engine *eng, const th_node *element, const char *prefix, 
    xmlns:prefix otherwise. As libxslt does, it declares nothing for the xml namespace, which every element has without
    a declaration, nor for a binding out_parent already has in scope, and the first binding of a prefix out_parent
    declares stays. Nor does it bind a prefix that out_parent's name or attributes use, which would move them to another
-   namespace. */
+   namespace. Once out_parent has children, every namespace node raises, one that would declare nothing included:
+   XSLT 1.0 erratum E25 makes it an error and lets it be signalled or ignored, and ignoring a binding a child already
+   placed may need would leave that child unreadable. */
 static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
-    if (xp_namespace_ordinal(item.attr) == 0) {
-        return 0;
-    }
     const char *prefix;
     Py_ssize_t prefix_len;
     const char *uri;
     Py_ssize_t uri_len;
     if (xp_namespace_parts(eng->src_tree, item, &prefix, &prefix_len, &uri, &uri_len) < 0) { /* GCOVR_EXCL_BR_LINE */
         return fail(eng, "out of memory");                                                   /* GCOVR_EXCL_LINE */
+    }
+    if (out_parent->first_child != NULL) {
+        if (prefix_len == 0) {
+            PyErr_SetString(PyExc_ValueError, "xslt: the default namespace node must be added before any child nodes "
+                                              "are added to an element");
+        } else {
+            PyErr_Format(PyExc_ValueError,
+                         "xslt: namespace node for prefix '%.*s' must be added before any child nodes are added to an "
+                         "element",
+                         (int)prefix_len, prefix);
+        }
+        return fail_py(eng);
+    }
+    if (xp_namespace_ordinal(item.attr) == 0) {
+        return 0;
     }
     Py_ssize_t wide_len;
     Py_UCS4 *wide = ucs4_from_utf8(prefix, prefix_len, &wide_len);
@@ -3398,19 +3396,17 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     /* an xmlns="" on an element with a prefixed name places nothing and is no namespace node (XPath 1.0 5.4): it
        only keeps an inherited default off, so before any child relies on it a copied default namespace node replaces
        it */
-    if (!used && prefix_len == 0 && out_parent->first_child == NULL &&
-        attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL && declared_len == 0) {
+    if (!used && prefix_len == 0 && attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL &&
+        declared_len == 0) {
         (void)th_node_attr_del(eng->out_tree, out_parent, name, name_len);
-        output_ns_cache_invalidate(eng, out_parent, name, name_len);
         eng->default_bound = 1;
     }
     /* asked at the parent, since out_parent declaring the prefix is the case above: an answer kept for out_parent
-       itself would go stale once it declares one, the cache dropping answers only below a node with children */
+       itself would go stale once it declares one */
     int declared = used || attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL;
     int rc = declared ? 1 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
     if (rc == 0) {
         rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
-        output_ns_cache_invalidate(eng, out_parent, name, name_len);
         /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its children
            may no longer find its source parent's namespace nodes in scope */
         eng->out_src = NULL;
@@ -4426,7 +4422,6 @@ static int attribute_ns_prefix(engine *eng, th_node *out_parent, const Py_UCS4 *
     if (th_node_attr_set(eng->out_tree, out_parent, decl, decl_len, nsuri, nsuri_len, 1) < 0) { /* GCOVR_EXCL_BR_LINE */
         return fail(eng, "out of memory");                                                      /* GCOVR_EXCL_LINE */
     }
-    output_ns_cache_invalidate(eng, out_parent, decl, decl_len);
     *prefix = generated;
     *prefix_len = made;
     return 0;
@@ -4449,9 +4444,6 @@ static int keep_attribute_prefix(engine *eng, th_node *out_parent, const char *p
     }
     int decl_len = snprintf(decl, (size_t)prefix_len + 7, "xmlns:%.*s", (int)prefix_len, prefix);
     int rc = th_node_attr_set(eng->out_tree, out_parent, decl, decl_len, uri, uri_len, 1);
-    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        output_ns_cache_invalidate(eng, out_parent, decl, decl_len);
-    }
     PyMem_Free(decl);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -4520,9 +4512,6 @@ static int do_attribute_ns(engine *eng, th_node *out_parent, const Py_UCS4 *name
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, utf8, utf8_len, value, value_len, 1);
-    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        output_ns_cache_invalidate(eng, out_parent, utf8, utf8_len);
-    }
     PyMem_Free(utf8);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -4631,9 +4620,6 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, utf8, utf8_len, value, value_len, 1);
-    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        output_ns_cache_invalidate(eng, out_parent, utf8, utf8_len);
-    }
     PyMem_Free(utf8);
     PyMem_Free(value);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
@@ -7867,7 +7853,6 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
                 if (add_copied_declaration(eng, out_parent, decl, decl_len, source_decl) < 0) {
                     return -1;
                 }
-                output_ns_cache_invalidate(eng, out_parent, decl, decl_len);
             } else if (!ns_binding_matches(output_decl, source_decl->value, source_decl->value_len)) {
                 const char *prefix;
                 Py_ssize_t prefix_len = 0;
@@ -7890,9 +7875,6 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
         }
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, attr->value, attr->value_len, 1);
-    if (rc >= 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        output_ns_cache_invalidate(eng, out_parent, name, name_len);
-    }
     PyMem_Free(renamed);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
