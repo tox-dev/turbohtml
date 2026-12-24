@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Final, cast
 from ._native import (
     Document,
     Element,
+    Node,
     SelectorSyntaxError,
     css_escape_identifier,
     matches_many,
@@ -118,11 +119,15 @@ class Matcher:
     :param selector: the CSS selector; validated immediately, raising :class:`turbohtml.SelectorSyntaxError` when
         malformed.
     :param options: the :class:`Matching` config, or ``None`` for soupsieve's defaults.
+    :raises TypeError: if ``options`` is neither a :class:`Matching` nor ``None``.
     """
 
     def __init__(self, selector: str, options: Matching | None = None, /) -> None:
         """Validate the selector (a bad one raises :class:`turbohtml.SelectorSyntaxError`) and store it."""
         _PROBE.matches(selector)
+        if options is not None and not isinstance(options, Matching):
+            msg = f"options must be a Matching or None, not {type(options).__name__}"
+            raise TypeError(msg)
         self._selector = selector
         self._options = options if options is not None else _DEFAULT
 
@@ -147,7 +152,9 @@ class Matcher:
 
         :param node: the element to test.
         :returns: whether it matches.
+        :raises TypeError: if ``node`` is not a turbohtml node.
         """
+        _require_node(node)
         return node.matches(self._selector)
 
     def select_one(self, node: Element | Document) -> Element | None:
@@ -156,7 +163,9 @@ class Matcher:
 
         :param node: the element or document whose descendants are searched.
         :returns: the first match in document order, or ``None``.
+        :raises TypeError: if ``node`` is not a turbohtml node.
         """
+        _require_node(node)
         return node.select_one(self._selector)
 
     def iselect(self, node: Element | Document, limit: int = 0) -> Iterator[Element]:
@@ -176,7 +185,9 @@ class Matcher:
         :param node: the element or document whose descendants are searched.
         :param limit: the most matches to return, or ``0`` for all.
         :returns: the matching descendants.
+        :raises TypeError: if ``node`` is not a turbohtml node.
         """
+        _require_node(node)
         return select_limited(node, self._selector, limit)
 
     def filter(self, iterable: Element | Document | Iterable[Element]) -> list[Element]:
@@ -197,8 +208,16 @@ class Matcher:
 
         :param node: the element to walk up from.
         :returns: the nearest self-or-ancestor that matches, or ``None``.
+        :raises TypeError: if ``node`` is not a turbohtml node.
         """
+        _require_node(node)
         return node.closest(self._selector)
+
+
+def _require_node(node: Node) -> None:
+    if not isinstance(node, Node):
+        msg = f"node must be a turbohtml Node, not {type(node).__name__}"
+        raise TypeError(msg)
 
 
 def css(selector: str, options: Matching | None = None, /) -> Matcher:

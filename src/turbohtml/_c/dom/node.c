@@ -473,7 +473,7 @@ static PyObject *node_iter_elements(PyObject *self, PyObject *args, PyObject *kw
         if (PyUnicode_Check(tags_arg)) {
             tags = PyTuple_Pack(1, tags_arg);
         } else {
-            tags = PySequence_Tuple(tags_arg);
+            tags = th_tuple_of(tags_arg);
         }
         if (tags == NULL) {
             return NULL;
@@ -1418,7 +1418,7 @@ static int text_parse_rule(PyObject *key, PyObject *value, text_rule *rule, PyOb
             rule->value = vbuf;
         }
     }
-    PyObject *labels = PySequence_Tuple(value);
+    PyObject *labels = th_tuple_of(value);
     if (labels == NULL) {
         return -1;
     }
