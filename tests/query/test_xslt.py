@@ -5779,6 +5779,111 @@ def _canon(text: str) -> str:
     return _collapse(_CANON_PATTERN.sub("", text))
 
 
+@pytest.mark.parametrize(
+    ("declare", "body", "expected"),
+    [
+        pytest.param(
+            'xmlns:axsl="urn:X"',
+            '<xsl:namespace-alias stylesheet-prefix="axsl" result-prefix="xsl"/>'
+            '<xsl:template match="/"><o><axsl:a/><axsl:b xmlns:axsl="urn:Y"/><z:c xmlns:z="urn:X" z:d="1"/></o>'
+            "</xsl:template>",
+            '<o xmlns:axsl="http://www.w3.org/1999/XSL/Transform"><axsl:a/><axsl:b xmlns:axsl="urn:Y"/>'
+            '<z:c xmlns:z="http://www.w3.org/1999/XSL/Transform" z:d="1"/></o>',
+            id="namespace-uri-not-prefix",
+        ),
+        pytest.param(
+            'xmlns:b="urn:B"',
+            '<xsl:namespace-alias xmlns:a="urn:A" stylesheet-prefix="a" result-prefix="b"/>'
+            '<xsl:template match="/"><a:o xmlns:a="urn:A"/></xsl:template>',
+            '<a:o xmlns:a="urn:B" xmlns:b="urn:B"/>',
+            id="prefix-declared-on-alias",
+        ),
+        pytest.param(
+            'xmlns:b="urn:B"',
+            '<xsl:namespace-alias stylesheet-prefix="zz" result-prefix="b"/>'
+            '<xsl:template match="/"><o/></xsl:template>',
+            '<o xmlns:b="urn:B"/>',
+            id="undeclared-stylesheet-prefix",
+        ),
+        pytest.param(
+            'xmlns:a="urn:A" xmlns:b="urn:B" xmlns:c="urn:C"',
+            '<xsl:namespace-alias stylesheet-prefix="a" result-prefix="b"/>'
+            '<xsl:namespace-alias stylesheet-prefix="a" result-prefix="c"/>'
+            '<xsl:template match="/"><a:o/></xsl:template>',
+            '<a:o xmlns:a="urn:C" xmlns:b="urn:B" xmlns:c="urn:C"/>',
+            id="last-of-same-precedence",
+        ),
+        pytest.param(
+            'xmlns:q="urn:Q" xmlns:p="urn:P" xmlns:r="urn:R" xmlns:s="urn:S"',
+            '<xsl:namespace-alias stylesheet-prefix="q" result-prefix="#default"/>'
+            '<xsl:namespace-alias stylesheet-prefix="r" result-prefix="s"/><xsl:template match="/">'
+            '<q:o q:a="1" p:b="2" r:c="3" xml:lang="en" d="4"><q:i/><p:k/><r:m/></q:o></xsl:template>',
+            '<o xmlns:p="urn:P" xmlns:r="urn:S" xmlns:s="urn:S" a="1" p:b="2" r:c="3" xml:lang="en" d="4">'
+            "<i/><p:k/><r:m/></o>",
+            id="result-default-without-default",
+        ),
+        pytest.param(
+            'xmlns:q="urn:Q"',
+            '<xsl:namespace-alias stylesheet-prefix="q" result-prefix="#default"/><xsl:template match="/">'
+            '<w xmlns="urn:W"><q:o><q:i/></q:o><i xmlns="urn:Q"/></w></xsl:template>',
+            '<w xmlns="urn:W"><o xmlns=""><i/></o><i xmlns=""/></w>',
+            id="result-default-without-default-under-default",
+        ),
+        pytest.param(
+            'xmlns:s="urn:S"',
+            '<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="s"/>'
+            '<xsl:template match="/"><o a="1"><i/><e xmlns="urn:E"/></o></xsl:template>',
+            '<o xmlns:s="urn:S" xmlns="urn:S" a="1"><i/><e xmlns="urn:E"/></o>',
+            id="stylesheet-default-without-default",
+        ),
+        pytest.param(
+            'xmlns:s="urn:S" xmlns="urn:D"',
+            '<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="s"/>'
+            '<xsl:template match="/"><o><i xmlns="urn:E"/><j xmlns:p="urn:D"><p:k/></j></o></xsl:template>',
+            '<o xmlns:s="urn:S" xmlns="urn:S"><i xmlns="urn:E"/><j xmlns:p="urn:S"><p:k/></j></o>',
+            id="stylesheet-default",
+        ),
+        pytest.param(
+            "",
+            '<xsl:namespace-alias stylesheet-prefix="#default" result-prefix="#default"/>'
+            '<xsl:template match="/"><w xmlns="urn:W"><xsl:apply-templates select="r"/></w></xsl:template>'
+            '<xsl:template match="r"><i/></xsl:template>',
+            '<w xmlns="urn:W"><i xmlns=""/></w>',
+            id="no-namespace-to-no-namespace",
+        ),
+        pytest.param(
+            'xmlns:a="urn:A" xmlns:b="urn:B" exclude-result-prefixes="a b"',
+            '<xsl:namespace-alias stylesheet-prefix="a" result-prefix="b"/>'
+            '<xsl:template match="/"><o><a:i/></o></xsl:template>',
+            '<o><a:i xmlns:a="urn:B"/></o>',
+            id="excluded",
+        ),
+    ],
+)
+def test_transform_namespace_alias_maps_namespace_uris(declare: str, body: str, expected: str) -> None:
+    assert _canon(transform(_sheet(body, method="xml", declare=declare), parse_xml("<r/>"))) == expected
+
+
+def test_transform_namespace_alias_import_precedence(tmp_path: Path) -> None:
+    (tmp_path / "base.xsl").write_text(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:a="urn:A" '
+        'xmlns:c="urn:C" xmlns:d="urn:D" xmlns:e="urn:E"><xsl:namespace-alias stylesheet-prefix="a" '
+        'result-prefix="c"/><xsl:namespace-alias stylesheet-prefix="d" result-prefix="e"/></xsl:stylesheet>',
+        encoding="utf-8",
+    )
+    main = tmp_path / "main.xsl"
+    main.write_text(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:z="urn:A" '
+        'xmlns:b="urn:B" xmlns:d="urn:D"><xsl:import href="base.xsl"/>'
+        '<xsl:output method="xml" omit-xml-declaration="yes"/>'
+        '<xsl:namespace-alias stylesheet-prefix="z" result-prefix="b"/>'
+        '<xsl:template match="/"><z:o><d:i/></z:o></xsl:template></xsl:stylesheet>',
+        encoding="utf-8",
+    )
+    result = transform(parse_xml(main.read_text(encoding="utf-8")), parse_xml("<r/>"), base_url=str(main))
+    assert _canon(result) == '<z:o xmlns:z="urn:B" xmlns:b="urn:B" xmlns:d="urn:E"><d:i/></z:o>'
+
+
 def test_transform_html_method_auto_selected_for_html_root() -> None:
     body = '<xsl:template match="/"><html><head><title>t</title></head><body>x</body></html></xsl:template>'
     result = _collapse(transform(_sheet(body, method=""), turbohtml.parse_xml("<r/>")))
