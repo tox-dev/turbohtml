@@ -1202,3 +1202,17 @@ def test_raw_text_under_raw_text_that_may_read_as_svg(write: Callable[[Document]
     inner = Element(raw, children=[Text("</xmp><img src=x onerror=1>")])
     document.select("svg")[0].append(Element("xmp", children=[Element(wrapper, children=[inner])]))
     assert not parse(write(document)).select("img")
+
+
+@pytest.mark.parametrize("name", ["g", "option", "optgroup"])
+def test_end_tag_inside_select_closes_html_namesake(name: str) -> None:
+    # the p breaks out to the HTML element, whose namesake's end tag then closes it: an open select reads end tags
+    # by the rules around it, so the style stays HTML raw text
+    document = parse("<svg><foreignObject><select></select></foreignObject></svg>")
+    outer = Element(name)
+    document.select("select")[0].append(outer)
+    outer.append(Element("svg", children=[Element(name, children=[Element("p")])]))
+    outer.append(_style("a<b"))
+    output = document.serialize()
+    assert "<style>a<b</style>" in output
+    assert [style.text for style in parse(output).select("style")] == ["a<b"]

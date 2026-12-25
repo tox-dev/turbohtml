@@ -730,11 +730,12 @@ static int ser_closes_cell(uint16_t atom) {
    modes put it, under the element open above it: a section, caption or column group under a table, a column under a
    table or column group, a row under a table or section, a cell under a row, section or table, a table under a cell.
    A reparse then opens it there, inside the section or row it implies, with its children in the same context;
-   elsewhere its start tag may close the cell or table it stands in. Not under a select, whose rules may ignore table
-   tags. The walk passes an element below its root, whose parent is an element. */
-static int ser_table_part_placed(const th_node *element, uint16_t atom, const th_node *open, Py_ssize_t top) {
+   elsewhere its start tag may close the cell or table it stands in. An open select changes nothing: the parser reads
+   its content by the rules of the mode around it. The walk passes an element below its root, whose parent is an
+   element. */
+static int ser_table_part_placed(const th_node *element, uint16_t atom, const th_node *open) {
     const th_node *parent = element->parent;
-    if (open != parent || (top & SER_IN_SELECT) || parent->ns != TH_NS_HTML) {
+    if (open != parent || parent->ns != TH_NS_HTML) {
         return 0;
     }
     uint16_t above = ser_reparsed_atom(parent);
@@ -989,8 +990,8 @@ static void ser_note_popped(struct th_text_only_seen *walked, const th_node *nod
 #define SER_END_OWN_IN_TABLE 2
 
 /* The end tags an insertion mode reads by rules of their own rather than those for any other end tag: "in body"
-   has rules for these and the formatting names, which run the adoption agency; the table and select modes add
-   rules for their parts. */
+   has rules for these, select among them, and the formatting names, which run the adoption agency; the table modes
+   add rules for their parts. No mode reads option or optgroup end tags by rules of their own. */
 static const uint8_t ser_end_tag_rules[TH_TAG_XMP + 1] = {
     [TH_TAG_ADDRESS] = SER_END_OWN_IN_BODY,    [TH_TAG_APPLET] = SER_END_OWN_IN_BODY,
     [TH_TAG_ARTICLE] = SER_END_OWN_IN_BODY,    [TH_TAG_ASIDE] = SER_END_OWN_IN_BODY,
@@ -1013,21 +1014,20 @@ static const uint8_t ser_end_tag_rules[TH_TAG_XMP + 1] = {
     [TH_TAG_OBJECT] = SER_END_OWN_IN_BODY,     [TH_TAG_OL] = SER_END_OWN_IN_BODY,
     [TH_TAG_P] = SER_END_OWN_IN_BODY,          [TH_TAG_PRE] = SER_END_OWN_IN_BODY,
     [TH_TAG_SEARCH] = SER_END_OWN_IN_BODY,     [TH_TAG_SECTION] = SER_END_OWN_IN_BODY,
-    [TH_TAG_SUMMARY] = SER_END_OWN_IN_BODY,    [TH_TAG_TEMPLATE] = SER_END_OWN_IN_BODY,
-    [TH_TAG_UL] = SER_END_OWN_IN_BODY,         [TH_TAG_CAPTION] = SER_END_OWN_IN_TABLE,
-    [TH_TAG_COL] = SER_END_OWN_IN_TABLE,       [TH_TAG_COLGROUP] = SER_END_OWN_IN_TABLE,
-    [TH_TAG_OPTGROUP] = SER_END_OWN_IN_TABLE,  [TH_TAG_OPTION] = SER_END_OWN_IN_TABLE,
-    [TH_TAG_SELECT] = SER_END_OWN_IN_TABLE,    [TH_TAG_TABLE] = SER_END_OWN_IN_TABLE,
+    [TH_TAG_SELECT] = SER_END_OWN_IN_BODY,     [TH_TAG_SUMMARY] = SER_END_OWN_IN_BODY,
+    [TH_TAG_TEMPLATE] = SER_END_OWN_IN_BODY,   [TH_TAG_UL] = SER_END_OWN_IN_BODY,
+    [TH_TAG_CAPTION] = SER_END_OWN_IN_TABLE,   [TH_TAG_COL] = SER_END_OWN_IN_TABLE,
+    [TH_TAG_COLGROUP] = SER_END_OWN_IN_TABLE,  [TH_TAG_TABLE] = SER_END_OWN_IN_TABLE,
     [TH_TAG_TBODY] = SER_END_OWN_IN_TABLE,     [TH_TAG_TD] = SER_END_OWN_IN_TABLE,
     [TH_TAG_TFOOT] = SER_END_OWN_IN_TABLE,     [TH_TAG_TH] = SER_END_OWN_IN_TABLE,
     [TH_TAG_THEAD] = SER_END_OWN_IN_TABLE,     [TH_TAG_TR] = SER_END_OWN_IN_TABLE,
 };
 
 /* Whether the insertion mode top's carried state allows reads an end tag of atom by the rules for any other end tag:
-   "in body" with no table, template or select open, a table or select mode inside one. */
+   "in body" with no table or template open, a table mode inside one. An open select keeps the mode around it. */
 static int ser_end_tag_plain(uint16_t atom, Py_ssize_t top) {
     int own = ser_end_tag_rules[atom] | ((th_tag_flags(atom) & TH_TAG_FORMATTING) ? SER_END_OWN_IN_BODY : 0);
-    if (top & (SER_IN_TABLE | SER_IN_SELECT)) {
+    if (top & SER_IN_TABLE) {
         return own == 0;
     }
     return !(own & SER_END_OWN_IN_BODY);
@@ -1081,8 +1081,8 @@ static int ser_same_name(const th_node *open, const th_node *element, uint16_t a
    tag then try each element from the top: an HTML element of the name closes, a special element (an integration point
    is one) ends the look. A name with rules of its own, a column group on top (which any other end tag pops), and a
    look past SER_END_SCAN frames give -1; so do br and p, which break out of foreign content, as their start tags do,
-   so no foreign element on the stack has their name. With a table, template or select open their insertion modes may
-   ignore the tag where "in body" would close an element, so a close gives -1 there. */
+   so no foreign element on the stack has their name. With a table or template open their insertion modes may ignore
+   the tag where "in body" would close an element, so a close gives -1 there. */
 static Py_ssize_t ser_end_tag_target(const ser_reparse_frame *frames, Py_ssize_t depth, const th_node *element,
                                      uint16_t atom) {
     Py_ssize_t at = depth;
@@ -1111,7 +1111,7 @@ static Py_ssize_t ser_end_tag_target(const ser_reparse_frame *frames, Py_ssize_t
             return -1;
         }
         if (html && ser_same_name(frames[at].node, element, atom)) {
-            return (top & (SER_IN_TABLE | SER_IN_SELECT)) ? -1 : at;
+            return (top & SER_IN_TABLE) ? -1 : at;
         }
         if (ser_frame_special(frames, at, html)) {
             return 0;
@@ -1257,7 +1257,7 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
             int dropped = exact && ser_context_html(context) && ser_start_tag_dropped(atom, top);
             if (exact && !dropped && ser_context_html(context) &&
                 (((ser_closes_cell(atom) || atom == TH_TAG_TABLE) && (top & SER_IN_TABLE) &&
-                  !ser_table_part_placed(node, atom, walked->frames[depth].node, top)) ||
+                  !ser_table_part_placed(node, atom, walked->frames[depth].node)) ||
                  ((atom == TH_TAG_A || atom == TH_TAG_NOBR) && (top & SER_FORMATTING_OPEN)) ||
                  ((atom == TH_TAG_SELECT || atom == TH_TAG_INPUT) && (top & SER_IN_SELECT)) ||
                  ((top & SER_CLOSABLE_OPEN) && ((th_tag_flags(atom) & TH_TAG_SPECIAL) || ser_closable(atom))))) {
