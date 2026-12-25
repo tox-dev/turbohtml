@@ -993,6 +993,9 @@ typedef struct th_schema {
        member may stand in for; see xsd_substitute_decl */
     th_node **sorted_decls;
     Py_ssize_t sorted_cap;
+    /* the same declarations sorted by name, for a content model too large to scan once per child; see xsd_named_decl */
+    const struct edecl **named_decls;
+    Py_ssize_t named_cap;
     named_vec attr_names;
     named_vec identities;
     struct xfacet_entry *facet_entries;
@@ -1008,6 +1011,9 @@ typedef struct th_schema {
     int decls_resolved; /* xsd_resolve_decls has filled each element and attribute xnode's want */
     /* every type definition an XSD validation can meet, built-in ones first; see xsd_build_types */
     struct xtype *types;
+    /* one bit per global element and head on its substitutionGroup chain: whether it may stand in for that head; see
+       xsd_build_members */
+    unsigned char *stand_ins;
     /* the xmlns declarations in scope on the instance walk of one validate() call */
     nsscope ns;
     int complex_extension; /* a complexContent extension exists, so the compile-time xs:all extension check has work to
@@ -1059,7 +1065,7 @@ PyObject *turbohtml_coverage_schema_stack_guard(PyObject *Py_UNUSED(module), PyO
     "use a shallower schema"
 
 enum { SCHEMA_STACK_RELAXNG_TEXT = 1, SCHEMA_STACK_XSD_SIMPLE_TYPE = 2, SCHEMA_STACK_ENTRY = 3 };
-enum { SCHEMA_STACK_RELAXNG_ADOPT = 4, SCHEMA_STACK_RELAXNG_PLACE = 5 };
+enum { SCHEMA_STACK_RELAXNG_ADOPT = 4, SCHEMA_STACK_RELAXNG_PLACE = 5, SCHEMA_STACK_COMPILE_ENTRY = 7 };
 
 /* Look up a schema element node's precomputed qname. schema_build_qname_cache enters every
    element node of the schema tree before any classification runs, and is_schema_el only ever
@@ -1631,7 +1637,7 @@ static th_node *document_root(th_tree *tree) {
     return NULL; /* GCOVR_EXCL_LINE: a parsed XML document always has a root element */
 }
 
-PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
+static TH_NOINLINE PyObject *schema_compile(PyObject *module, PyObject *args) {
     (void)module;
     int kind;
     PyObject *source;
@@ -1694,6 +1700,21 @@ PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
     return capsule;
 }
 
+/* Compiling walks the schema on explicit stacks, so the C stack it takes does not grow with the schema, but frames
+   such as rng_build_from's and rng_scan's make it several KiB in a gcc release build, none of it checked against the
+   floor. CPython 3.13 and older bound no C stack, so a caller deep in C recursion on a small thread stack can arrive
+   with less than that left; the entry asks on a small frame first, as validation's does. */
+PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
+#ifdef TH_STACK_FLOOR
+    if (TH_FRAME_ADDRESS() < SCHEMA_ENTRY_FLOOR(SCHEMA_STACK_COMPILE_ENTRY)) {
+        PyErr_SetString(PyExc_RecursionError, "schema compilation needs more C stack than this thread has left; run it "
+                                              "on a thread with a larger stack");
+        return NULL;
+    }
+#endif
+    return schema_compile(module, args);
+}
+
 static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, PyObject *kwargs) {
     PyObject *capsule, *node_obj;
     int collect_errors = 1;
@@ -1742,6 +1763,8 @@ static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, P
     local.wild_cap = 0;
     local.sorted_decls = NULL;
     local.sorted_cap = 0;
+    local.named_decls = NULL;
+    local.named_cap = 0;
     local.attr_names = (named_vec){0};
     attr_scope tree_ns = {.tree = local.tree, .mem = &local.mem};
     local.tree_ns = &tree_ns;
