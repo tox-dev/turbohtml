@@ -946,6 +946,13 @@ static Py_ssize_t ser_children_contexts(th_tree *tree, const th_node *element, P
                         ser_carried(parent & SER_CARRIED, atom, context);
         }
     }
+    /* Children read as raw text while the start tag may read where text does not stay text only below a raw-text
+       element, which the writers then write escaped, its children as markup. Where a reparse does open raw text there,
+       a nested raw-text element's literal text could spell its end tag, so those children read as in RCDATA, which a
+       written end tag ends. */
+    if ((children & SER_CONTEXT(SER_IN_RAWTEXT)) && (start & ~SER_RAW_TEXT_CONTEXTS)) {
+        children = (children & ~SER_CONTEXT(SER_IN_RAWTEXT)) | SER_CONTEXT(SER_IN_RCDATA);
+    }
     return children | (parent & SER_SIMULATED);
 }
 

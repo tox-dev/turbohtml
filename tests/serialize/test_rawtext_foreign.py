@@ -1190,3 +1190,15 @@ def test_end_tag_of_ignored_start_tag(page: str, ignored: str, write: Callable[[
     parent.append(Element(ignored))
     parent.append(_style("a<b"))
     assert f"<style>{expected}</style>" in write(document)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize("raw", ["style", "plaintext"])
+@pytest.mark.parametrize("wrapper", ["b", "div"])
+def test_raw_text_under_raw_text_that_may_read_as_svg(write: Callable[[Document], str], raw: str, wrapper: str) -> None:
+    # the colgroup closes the caption on reparse, so the xmp after it reads as HTML raw text rather than in svg
+    document = parse("<table><caption><svg><desc><div></div></desc></svg></caption></table>")
+    document.select("div")[0].append(Element("colgroup"))
+    inner = Element(raw, children=[Text("</xmp><img src=x onerror=1>")])
+    document.select("svg")[0].append(Element("xmp", children=[Element(wrapper, children=[inner])]))
+    assert not parse(write(document)).select("img")
