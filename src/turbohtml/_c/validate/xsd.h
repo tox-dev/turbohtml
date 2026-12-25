@@ -3356,10 +3356,11 @@ static int xsd_named_order(const void *left, const void *right) {
     return order != 0 ? order : (first > second) - (first < second);
 }
 
-/* A content model of at most this many declarations is scanned for each child's name. */
-#define XSD_SCANNED_DECLS 8
+/* A content model is scanned for each child's name unless both its declarations and the element's children number more
+   than this: sorting the declarations of a large model costs more than the scans of a few children. */
+#define XSD_SCAN_LIMIT 16
 
-/* The first of a larger content model's declarations that names `name`, or NULL. They are sorted by name into
+/* The first of a large content model's declarations that names `name`, or NULL. They are sorted by name into
    schema->named_decls the first time a child asks (*indexed then turns 1), so n children cost n log n rather than the
    n * n of a scan. The buffer is the validate() call's, reused like xsd_substitute_decl's. */
 static th_node *xsd_named_decl(th_schema *schema, const qname *name, const edecl_vec *decls, int *indexed) {
@@ -3938,9 +3939,10 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
         xsd_collect_edecls(schema, models[index], &decls);
     }
     int sorted = 0, indexed = 0;
+    const int by_name = decls.count > XSD_SCAN_LIMIT && nchildren > XSD_SCAN_LIMIT;
     for (Py_ssize_t index = 0; index < nchildren; index++) {
         child_decls[index] = NULL;
-        if (decls.count > XSD_SCANNED_DECLS) {
+        if (by_name) {
             child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
         } else {
             for (Py_ssize_t decl = 0; decl < decls.count; decl++) {
