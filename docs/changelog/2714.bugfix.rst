@@ -1,1 +1,0 @@
-Markdown now uses ordinary links for malformed schemes and URLs containing pipes or backticks.

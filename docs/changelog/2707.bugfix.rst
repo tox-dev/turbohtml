@@ -1,1 +1,0 @@
-When an edit turns text in the head into whitespace, ``rewrite()`` now drops framesets the parser ignored.

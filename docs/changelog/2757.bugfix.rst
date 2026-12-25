@@ -1,2 +1,0 @@
-The sanitizer checks the URL in a prefixed ``href`` such as ``y:href``, which XML parsers read as an XLink link when
-``y`` is bound to the XLink namespace.

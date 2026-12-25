@@ -48,8 +48,9 @@ in Clark notation (``{urn:h}a``) and exposes an ``nsmap``; turbohtml keeps the q
 XPath name tests resolve against those declarations, as XPath 1.0 defines them. An unprefixed name test matches only an
 element or attribute in no namespace, so ``//entry`` does not select the entries of an Atom feed declared as its default
 namespace. A prefixed name test matches a name whose own prefix is declared to the URI bound in the ``namespaces=``
-mapping, so ``//a:entry`` with ``namespaces={"a": ATOM}`` finds them. CSS selectors are not affected: a type selector
-matches the qualified name whatever the default namespace is.
+mapping, so ``//a:entry`` with ``namespaces={"a": ATOM}`` finds them. XPath also does not count the declarations as
+attributes: the attribute axis leaves them out and the namespace axis lists the namespaces they put in scope. CSS
+selectors are not affected: a type selector matches the qualified name whatever the default namespace is.
 
 This is a deliberate fit to turbohtml's node model, whose element namespace is the fixed HTML/SVG/MathML enumeration the
 HTML parser needs, not an open set of URIs. Keeping qualified names verbatim means an XML document round-trips through

@@ -1,1 +1,0 @@
-Avoid repeated depth-cap scans while parsing deeply nested HTML.

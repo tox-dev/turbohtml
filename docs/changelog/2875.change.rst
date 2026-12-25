@@ -1,2 +1,0 @@
-HTML parsing caps ``selectedcontent`` node copies per document; once the allowance is spent, later ``selectedcontent``
-targets, including those in a later select, can be empty.

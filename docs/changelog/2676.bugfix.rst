@@ -1,1 +1,0 @@
-``rewrite()`` now keeps ``<math>`` in the SVG namespace under SVG ``<annotation-xml>``.

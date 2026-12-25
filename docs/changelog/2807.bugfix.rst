@@ -1,1 +1,0 @@
-Matching ``:default`` on deeply nested forms imported from XML no longer overflows the C stack.

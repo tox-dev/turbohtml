@@ -1,2 +1,0 @@
-The sanitizer applies the URL scheme policy to image candidates written as strings in ``image-set()`` and
-``-webkit-image-set()``.

@@ -1,2 +1,0 @@
-``rdfa()`` raises ``MemoryError`` once expanded type records exceed a memory allowance, and reuses expanded attribute
-values for parser copies of an unclosed element.

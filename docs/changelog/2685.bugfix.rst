@@ -1,1 +1,0 @@
-CSS minification preserves brackets in malformed box shorthands so later declarations stay in their original rule.

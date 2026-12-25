@@ -1,1 +1,0 @@
-JavaScript minification now rejects invalid numeric separators instead of changing the value of the number.

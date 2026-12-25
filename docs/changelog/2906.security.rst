@@ -1,1 +1,0 @@
-Link resolution no longer rescans a long percent-encoded path for each candidate segment.

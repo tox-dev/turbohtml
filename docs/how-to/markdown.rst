@@ -264,23 +264,78 @@ which the writer puts on one line, is read with its line endings as the spaces t
 is read as the U+FFFD a reader replaces it with, so an attribute value that holds one still leaves the tag open.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
-that contains ``](``, the writer escapes every ``)`` for the rest of the paragraph, so ``"[a]("`` followed by ``b)``
-stays text instead of linking to ``b``. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. After a
-result that contains a backtick, the paragraph's backticks are written as ``&#96;``, because a backslash is literal
-inside a code span and would not stop it closing. An ``&`` that ends a result is escaped when the text after it would
-complete a character reference. Each replacement renders the same as the plain character. The writer's own code spans
-would end such a construct too, with their backtick fence or a ``)`` they hold, so after a result whose backtick run has
-no closer, or whose link destination is still open, a code element is written as raw ``<code>`` HTML instead, its
-backticks as ``&#96;``. A result that starts with a backtick right after a code span the writer fenced gets an empty
-``<!---->`` comment before it, which keeps the two runs apart. A ``)`` that a later result returns still ends the
-destination, taking the text between the two results into the URL: a converter that opens a link must close it in the
-same result.
+that contains ``](``, the writer escapes each ``)`` that would end that link in the rest of the paragraph, so ``"[a]("``
+followed by ``b)`` stays text instead of linking to ``b``. That covers the parentheses in the URLs and titles of its own
+links, and a link it would write as an autolink holding a ``)`` it writes as ``[url](url)`` instead, since an autolink
+shows a backslash. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. A result that leaves a link
+reference definition open at its end, as ``[r]:`` does, gets the ``:`` of the definition escaped, so the text after it
+stays text. So does a definition that a nested converter's result opens inside its parent's result, where the document
+text the parent puts after it would be the destination: ``[r]:`` from a ``<v>`` inside a ``<span>`` whose converter
+returns its text as is. After a result that contains a backtick, the paragraph's backticks are written as ``&#96;``,
+because a backslash is literal inside a code span and would not stop it closing. An ``&`` that ends a result is escaped
+when the text after it would complete a character reference. Each replacement renders the same as the plain character.
+The writer's own code spans would end such a construct too, with their backtick fence or a ``)`` they hold, so after a
+result whose backtick run has no closer, or whose link destination is still open, a code element is written as raw
+``<code>`` HTML instead, its backticks as ``&#96;``. A result that starts with a backtick right after a code span the
+writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart.
+
+A ``)`` that a later result returns would end such a destination and take the document text between the two results into
+the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level
+converter result, and the ``)`` otherwise: results ``![a](`` and ``)`` around the text ``//pwn.example`` come out as
+``![a](//pwn.example\)``. A link that one result returns whole stays a link, even around the text the converter was
+handed, and so does one that two results build with no document text between them. Such a link is the converter's own: a
+result of ``](//y.example)`` inside an ``<a>`` closes the writer's link text and gives the link that URL. Document text
+in a title leaves the URL the converter's own, so ``[a](x "`` and ``")`` around it stay a link. Where a backslash before
+the ``)`` would show, because it sits in a code span or an autolink once the link fails, and its opener is in an earlier
+top-level result, the writer leaves both alone and the link takes in the text:
+
+.. doctest::
+
+    >>> converters = {"i": lambda element, text: "[a](", "u": lambda element, text: "`)`"}
+    >>> print(turbohtml.parse("<p><i>a</i>y<u>b</u></p>").to_markdown(Markdown(converters=converters)))
+    [a](y`)`
+
+A result that opens a code span inside its own open link, as ``[a](`` followed by a backtick does, gets its ``[`` and
+``]`` escaped right away instead. Return such a link whole from one converter, or keep the code span and its ``)`` out
+of results that close a link. A backtick run that a link opened in an earlier top-level result runs past is written as
+``&#96;``, so no code span the closing ``)`` sits in opens there: a backslash would be literal inside a code span opened
+before the run, and would show and close that span.
+
+The writer reads the output the way CommonMark does, so where markdown-it disagrees, the escape can show there: after a
+table row or a link reference definition, markdown-it reads a line indented four columns as code, where commonmark.js
+reads it as more of the paragraph, and markdown-it then shows the backslash before a ``)`` on that line.
+
+To tell document text from a converter's own, the writer looks for the text it handed the converter in the result, first
+as is, then with the whitespace at its ends stripped. Text found in more than one place counts as document text in every
+place. A result that holds the text in neither form rewrote it, for example with ``text.upper()``: the writer treats all
+of that result as the converter's own, so a link it leaves open can still take in text, and the converter is responsible
+for it. The same holds for text a converter puts inside markup of its own: the writer escapes that text for Markdown,
+not for the converter's markup, so with ``lambda element, text: f"<span title='{text}'>"`` a ``'`` in the text ends the
+attribute. Escape the text for the place it goes, for example with :func:`html.escape`.
 
 Block syntax that a result starts at the beginning of a line is left to the converter, because only a parse of the whole
 line would tell which block it opened. Such a result takes in the text that follows: a code fence opener makes that text
 its info string, a list, heading or quote marker makes it the item's content, ``--`` becomes a thematic break with a
 following ``-``, and ``[label]:`` turns the following URL into the target of the converter's own ``[label]`` links. End
 such a result with a newline, or return the whole construct.
+
+A code fence that a result leaves open would take in the blocks after it, and the next fence the writer writes would
+close it and leave the code inside that block as Markdown. From the first result that holds a backtick or tilde, or
+under ``Markdown.Code(block_style="indented")`` one that holds a line ending, the writer reads its output line by line
+as a reader does, through the quotes and list items the lines open. It closes a fence left open at the top level where
+the block holding the result ends, so a result of three backticks in a paragraph comes out as that line with a second
+one below it, and closes one left open in a quote or list item right before its own code block in that container. An
+indented code block that a quote or list item the result left open would take in is fenced instead.
+
+Where the writer cannot close what a result left open, it writes its code block as raw HTML on one line: ``<pre><code>``
+with every space and ASCII punctuation character as a character reference, which no open block or fence can change. That
+happens where readers may take the lines apart in different ways (for example after a lazy line, a paragraph that starts
+with a link reference definition, a line that opens a fence, heading, quote or list item and holds a ``|`` above a table
+delimiter row, which markdown-it reads as a table, or a tab in the indentation of a quote or list item) and a result
+could have opened a fence or HTML block there, with an HTML block still open, and in a converted element whose children
+hold a result that left a fence open, as the converter may move or repeat that text. A renderer that escapes raw HTML
+shows that block as its markup, and one that drops it shows nothing; a document without converters, or whose results
+close the blocks they open, never leads to it.
 
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).

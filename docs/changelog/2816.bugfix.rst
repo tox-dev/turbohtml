@@ -1,1 +1,0 @@
-XPath existence tests on a single element no longer index the entire document for descendant or positional searches.

@@ -229,6 +229,7 @@ static th_node *insert_foreign(th_tree *tree, th_token *token, uint8_t ns) {
         return node;    /* GCOVR_EXCL_LINE */
     }
     node->ns = ns;
+    tree->has_foreign = 1;
     /* HTML category flags do not transfer (an svg <tr> is not special); only
        the integration-point elements are in the spec's special category */
     int special = (ns == TH_NS_MATHML &&

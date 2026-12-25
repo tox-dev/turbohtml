@@ -1,1 +1,0 @@
-Markdown rules after text now keep a blank line in tight lists and under single spacing.

@@ -1,1 +1,0 @@
-``serialize()`` and other HTML writers leave an over-budget ``selectedcontent`` copy empty so scripts keep their type.

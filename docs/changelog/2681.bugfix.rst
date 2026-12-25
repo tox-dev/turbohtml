@@ -1,1 +1,0 @@
-CSS minification treats NUL as part of an identifier, preserving token boundaries around URLs and at-rules.

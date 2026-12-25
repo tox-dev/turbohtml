@@ -1,1 +1,0 @@
-``minify()`` preserves whitespace in SVG scripts and styles, including newlines after JavaScript line comments.

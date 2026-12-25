@@ -1,1 +1,0 @@
-Markdown now escapes link punctuation and preserves destinations with more than 32 nested pairs of parentheses.

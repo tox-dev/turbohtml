@@ -1,1 +1,0 @@
-JavaScript minification joins nested string additions without encoding each intermediate string.

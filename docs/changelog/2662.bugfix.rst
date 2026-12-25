@@ -1,1 +1,0 @@
-ISO-2022-JP output with ``meta_charset=True`` now returns to ASCII at the end of the document.

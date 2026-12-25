@@ -1,1 +1,0 @@
-Keep CSS path id counts across edits to subtrees without ids and refresh only the affected sibling positions.

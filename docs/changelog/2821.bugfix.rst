@@ -1,1 +1,0 @@
-Markdown export now reuses break scans across parser-created link copies.

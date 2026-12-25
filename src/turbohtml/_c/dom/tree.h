@@ -135,7 +135,7 @@ struct th_node {
        tree builder writes; this keeps the node at 96 bytes. */
     uint8_t text_exclusive : 1;
     /* Text only: this text, written alone as a script's content, leaves a re-parse outside the script data double
-       escaped state, so the serializer skips that scan (ser_end_script_double_escape). The tree builder sets it on
+       escaped state, so the serializer skips that scan (ser_end_rawtext). The tree builder sets it on
        the text of a script its end tag closed, the serializer after a scan under the tree's lock, and th_node_set_data,
        th_node_delete_data and normalize clear it. A whitespace collapse (clean/transforms.c) keeps it: it leaves one
        space of each run, and the scan's answer depends on whitespace only as a tag-name end and a break in a "-" run,
@@ -354,6 +354,10 @@ int th_tree_is_xml(const th_tree *tree);
 /* Whether an XML tree ever held an xmlns declaration. Without one every element is in no namespace, so a name test
    needs no namespace resolution. */
 int th_tree_has_xml_ns(const th_tree *tree);
+/* Whether tree may hold an SVG or MathML element: the parser made one, a copy came from a tree that may, or
+   th_tree_note_foreign said so. A tree without one never held such an element. */
+int th_tree_has_foreign(const th_tree *tree);
+void th_tree_note_foreign(th_tree *tree);
 /* Whether the HTML parser leaves SVG or MathML content at a start tag for element, whose reparsed tag atom is atom: a
    breakout tag name, or a font with color, face or size. */
 int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom);
@@ -599,6 +603,11 @@ th_node *th_node_next_including_shadow(th_tree *tree, th_node *node, th_node *ro
 th_node *th_tree_adopt_copy_sharing(th_tree *dest, th_tree *src, th_node *src_node, th_copy_memo *memo);
 /* How many nodes the tree's arena has ever held, linked or not: an upper bound on what adopting all of it copies. */
 uint32_t th_tree_node_count(const th_tree *tree);
+/* The bytes the arena of a tree that holds a node has handed out. The unused tail a large allocation leaves in the
+   block before it is left out: the pages past what was written are never touched. */
+size_t th_tree_arena_used(th_tree *tree);
+/* The block the tree's arena allocates from, which changes each time it takes a new one. */
+const void *th_tree_newest_block(const th_tree *tree);
 Py_ssize_t th_tree_input_length(const th_tree *tree);
 /* Whether node_seq has wrapped, after which two nodes of the tree may share a seq. */
 int th_tree_seq_wrapped(const th_tree *tree);
@@ -1124,11 +1133,15 @@ typedef struct {
     th_xml_xlink_walk *xml_xlink;  /* the xlink walk of an XML tree written as XML; NULL for an HTML tree */
     th_xml_ns_spend *xml_ns_spend; /* set when every xml_scope boundary child carries its own copy */
     th_xml_unwrap *xml_unwrap;     /* set by the serializer whenever xml is */
-    int in_rawtext;                /* set while writing the text of a raw-text element: a script nested there ends
-                                      with text, so the element that holds it decides its end tag */
+    int in_rawtext;                /* the tag atom of the outermost raw-text element while writing its text, else 0:
+                                      a script nested there ends with text, so the element that holds it decides its
+                                      end tag, and a descendant of that element's name would end its text */
     int *charset_written;          /* non-NULL when charset is windows-1252: a writer sets *charset_written when it
                                       declares the label, so the caller refuses C1 controls that label misreads */
     int xml_prefixes;              /* TH_XML_PREFIXES_*, set with xml_unwrap */
+    int xml_declared_ns;           /* the xmlns attributes alone place each element: its ns enum declares none */
+    int cdata_runs;                /* XML: adjacent CDATA siblings are one section, the text node of an XSLT result
+                                      that its builder left in pieces */
 } th_serialize_opts;
 
 typedef struct {

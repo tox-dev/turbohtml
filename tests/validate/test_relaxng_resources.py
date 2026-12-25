@@ -569,6 +569,21 @@ def test_relaxng_resources_reject_missing_include_root(tmp_path: Path) -> None:
         )
 
 
+def test_relaxng_resources_propagate_an_include_root_fspath_error(tmp_path: Path) -> None:
+    with pytest.raises(LookupError, match=r"^no path$"):
+        RelaxNG(
+            f'<externalRef {_NS} href="x"/>',
+            base_url=str(tmp_path / "main.rng"),
+            include_root=_NoPath(),  # ty: ignore[invalid-argument-type]  # any os.PathLike is accepted
+        )
+
+
+class _NoPath:
+    def __fspath__(self) -> str:
+        msg = "no path"
+        raise LookupError(msg)
+
+
 @pytest.mark.parametrize(
     "files",
     [

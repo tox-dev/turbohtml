@@ -1,1 +1,0 @@
-Class selectors now run in linear time after editing classes on copies of an unclosed formatting element.

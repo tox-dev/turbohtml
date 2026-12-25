@@ -1,1 +1,0 @@
-Checking a series of radio buttons now indexes their groups once instead of scanning the form on every assignment.

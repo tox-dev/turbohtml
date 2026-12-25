@@ -1,1 +1,0 @@
-``to_source()`` escapes markup in attributes moved under ``noscript`` and other text-only elements.

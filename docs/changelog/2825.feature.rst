@@ -1,2 +1,0 @@
-Set ``operation_limit`` on ``transform()`` or ``Transform`` to bound the work per call, its XPath evaluation included.
-XSLT raises ``ValueError`` after 100 million operations by default. Zero disables the limit.

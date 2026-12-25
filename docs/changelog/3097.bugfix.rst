@@ -1,2 +1,0 @@
-``minify_css()`` no longer overflows a 128 KiB thread stack at the deepest supported nesting on s390x, whose call frames
-are larger than on x86-64.

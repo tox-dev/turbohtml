@@ -1,1 +1,0 @@
-Markdown converters that move, add or remove nodes now raise :exc:`RuntimeError`. Edit the tree before conversion.

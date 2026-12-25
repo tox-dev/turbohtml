@@ -1,1 +1,0 @@
-Keep child counts and reuse sibling positions for indexing and reversing nodes.

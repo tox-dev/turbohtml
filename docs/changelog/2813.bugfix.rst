@@ -1,1 +1,0 @@
-Deeply nested ``:has()`` selectors now raise ``RecursionError`` on small thread stacks instead of crashing.

@@ -1,1 +1,0 @@
-The sanitizer now checks whether renamed tags would change the nesting when parsed again.

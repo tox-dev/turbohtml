@@ -1,2 +1,0 @@
-Rewriting a meta refresh URL now percent-encodes its surrounding quote and whitespace, and the leading quote or ``url=``
-of an unquoted URL, so a browser reads the new URL whole.

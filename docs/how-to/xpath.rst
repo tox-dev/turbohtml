@@ -59,12 +59,12 @@ MathML element it overrides ``lang``, and an XML tree reads only ``xml:lang``, a
 :func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and ``namespace-uri()`` returns the URI the
 declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``.
 
-A :func:`~turbohtml.parse_xml` tree keeps each ``xmlns`` and ``xmlns:prefix`` declaration as an attribute (see
-:doc:`/explanation/xml`), so the attribute axis lists them too. XPath 1.0 does not treat namespace declarations as
-attribute nodes, so here ``@*``, ``attribute::*`` and ``count(@*)`` return more than the spec gives. For a declaration,
-``name()`` returns the name as written, ``local-name()`` the part after ``xmlns:`` (or ``xmlns`` itself) and
-``namespace-uri()`` an empty string. To skip declarations, test the name exactly. ``starts-with(name(), 'xmlns')`` would
-also drop an ordinary attribute such as ``xmlnsx``:
+A :func:`~turbohtml.parse_xml` tree keeps each ``xmlns`` and ``xmlns:prefix`` declaration in
+:attr:`~turbohtml.Element.attrs` (see :doc:`/explanation/xml`), but the attribute axis leaves them out, as XPath 1.0
+section 5.3 requires: ``@*``, ``attribute::*``, ``@xmlns`` and ``count(@*)`` see only the other attributes. An HTML tree
+follows DOM Level 3 XPath instead, which leaves out only the attributes in the XMLNS namespace. The HTML parser puts
+``xmlns`` and ``xmlns:xlink`` on an SVG or MathML element there, so the axis skips those two. An ``xmlns`` attribute on
+an HTML element, or any other ``xmlns:prefix`` spelling, is an ordinary attribute and stays on the axis:
 
 .. testcode::
 
@@ -72,14 +72,14 @@ also drop an ordinary attribute such as ``xmlnsx``:
 
     doc = parse_xml('<r xmlns="urn:d" xmlns:p="urn:p" p:x="1" y="2"/>')
     print(doc.xpath("count(/*/@*)"))
-    print([doc.xpath(f"local-name(/*/@*[{i}])") for i in range(1, 5)])
-    print(doc.xpath("count(/*/@*[name() != 'xmlns' and not(starts-with(name(), 'xmlns:'))])"))
+    print(doc.xpath("/*/@*"))
+    print(sorted(doc.xpath_one("/*").attrs))
 
 .. testoutput::
 
-    4.0
-    ['xmlns', 'p', 'x', 'y']
     2.0
+    ['1', '2']
+    ['p:x', 'xmlns', 'xmlns:p', 'y']
 
 The namespace axis holds the namespaces in scope instead, as XPath 1.0 defines them: on a :func:`~turbohtml.parse_xml`
 tree, one node per prefix the element and its ancestors declare, the nearest declaration winning and ``xmlns=""``

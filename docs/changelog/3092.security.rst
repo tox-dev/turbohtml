@@ -1,1 +1,0 @@
-XPath predicates reuse later path-step answers within an evaluation.

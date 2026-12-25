@@ -1,1 +1,0 @@
-Resolve namespace declarations for XML fragment prefixes without copying unused declarations.

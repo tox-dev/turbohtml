@@ -97,8 +97,9 @@ class Transform:
         the stylesheet imports.
     :param allow_imports: set to :data:`False` when a stylesheet must not read other files.
     :param import_root: when set, imported files must resolve inside this directory, including through nested imports.
-    :param operation_limit: maximum operations per call, counting instructions, template calls, selected nodes and
-        the work of the stylesheet's XPath expressions. Set to zero to disable the limit for trusted stylesheets.
+    :param operation_limit: maximum operations per call, counting instructions, template calls, selected nodes, the
+        work of the stylesheet's XPath expressions and the result tree they build. Set to zero to disable the limit for
+        trusted stylesheets.
     :raises TypeError: if ``stylesheet`` is not a parsed node, or ``base_url`` or ``import_root`` is not a str, an
         os.PathLike or None.
     """
@@ -129,9 +130,9 @@ class Transform:
         :param params: top-level ``xsl:param`` values, each an XPath expression string; wrap a plain string in
             :func:`strparam` (``convert(doc, title=strparam(title))``) so its quotes cannot end the literal.
         :raises TypeError: if ``source`` is not a parsed node or a parameter value is not a str.
-        :raises ValueError: if the transform exceeds the operation limit, the stylesheet or an expression is malformed,
-            a referenced key or named template is undeclared, or the html output method would write a processing
-            instruction that holds ``>``.
+        :raises ValueError: if the transform exceeds the operation limit or the result tree memory limit, the stylesheet
+            or an expression is malformed, a referenced key or named template is undeclared, or the html output method
+            would write a processing instruction that holds ``>``.
         :raises RuntimeError: on an ``xsl:message`` with ``terminate="yes"``.
         :returns: the transformed document serialized under the stylesheet's ``xsl:output`` method.
         """

@@ -1,1 +1,0 @@
-``Indent()`` preserves character data in XML elements whose only children are CDATA sections.

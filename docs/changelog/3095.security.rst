@@ -1,1 +1,0 @@
-XPath positional value reads stop after the last position they need.

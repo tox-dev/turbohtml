@@ -134,7 +134,7 @@ def _undo_one(record: MutationRecord) -> None:
     match record.type:
         case "childList":
             for added in record.added_nodes:
-                assert added.parent is target
+                assert added.parent == target
                 added.extract()
             for removed in record.removed_nodes:
                 _relink_removed(record, removed)
@@ -153,10 +153,10 @@ def _undo_one(record: MutationRecord) -> None:
 
 def _relink_removed(record: MutationRecord, removed: Node) -> None:
     if record.next_sibling is not None:
-        assert record.next_sibling.parent is record.target
+        assert record.next_sibling.parent == record.target
         record.next_sibling.insert_before(removed)
     elif record.previous_sibling is not None:
-        assert record.previous_sibling.parent is record.target
+        assert record.previous_sibling.parent == record.target
         record.previous_sibling.insert_after(removed)
     else:
         assert isinstance(record.target, Element)
@@ -316,6 +316,109 @@ def test_selector_remove_records_a_match_inside_an_earlier_one() -> None:
     assert [(record.target, record.removed_nodes) for record in observer.take_records()] == [
         (_one(document, "div"), (outer,)),
         (outer, (inner,)),
+    ]
+
+
+def test_normalize_records_nested_runs_in_tree_order() -> None:
+    paragraph, outer, inner = Element("p"), Element("e"), Element("f")
+    one, two, three, four, five, six, seven, eight = (Text(f"{digit}") for digit in range(1, 9))
+    paragraph.extend([one, two, outer, five, six])
+    outer.extend([three, four, inner])
+    inner.extend([seven, eight])
+    observer = _watch(paragraph)
+    paragraph.normalize()
+    assert [_change(record) for record in observer.take_records()] == [
+        ("characterData", one, (), (), "1"),
+        ("childList", paragraph, (), (two,), None),
+        ("characterData", three, (), (), "3"),
+        ("childList", outer, (), (four,), None),
+        ("characterData", seven, (), (), "7"),
+        ("childList", inner, (), (eight,), None),
+        ("characterData", five, (), (), "5"),
+        ("childList", paragraph, (), (six,), None),
+    ]
+
+
+def _change(record: MutationRecord) -> _Change:
+    return _Change(record.type, record.target, record.added_nodes, record.removed_nodes, record.old_value)
+
+
+class _Change(NamedTuple):
+    type: str
+    target: Node
+    added: tuple[Node, ...]
+    removed: tuple[Node, ...]
+    old_value: str | None
+
+
+def test_strip_tags_records_each_unwrap_in_document_order() -> None:
+    root, nodes = _nested()
+    observer = _watch(root)
+    root.strip_tags("b")
+    assert [_change(record) for record in observer.take_records()] == [
+        ("childList", nodes["b1"], (), (nodes["x"],), None),
+        ("childList", root, (nodes["x"],), (), None),
+        ("childList", nodes["b1"], (), (nodes["i1"],), None),
+        ("childList", root, (nodes["i1"],), (), None),
+        ("childList", root, (), (nodes["b1"],), None),
+        ("childList", nodes["b2"], (), (nodes["b3"],), None),
+        ("childList", root, (nodes["b3"],), (), None),
+        ("childList", root, (), (nodes["b2"],), None),
+        ("childList", nodes["b3"], (), (nodes["q"],), None),
+        ("childList", root, (nodes["q"],), (), None),
+        ("childList", root, (), (nodes["b3"],), None),
+    ]
+
+
+def _nested() -> tuple[Element, dict[str, Node]]:
+    document = parse(
+        "<div id=r><b id=b1>x<i id=i1>y</i></b><s id=s1>z</s><b id=b2><b id=b3>q</b></b><u id=u1>w</u></div>"
+    )
+    nodes: dict[str, Node] = {
+        node_id: _one(document, f"#{node_id}") for node_id in ("r", "b1", "i1", "s1", "b2", "b3", "u1")
+    }
+    nodes |= {"x": nodes["b1"].children[0], "z": nodes["s1"].children[0], "q": nodes["b3"].children[0]}
+    return _one(document, "#r"), nodes
+
+
+def test_selector_remove_records_matches_in_document_order() -> None:
+    root, nodes = _nested()
+    observer = _watch(root)
+    root.remove("b, i")
+    assert [_change(record) for record in observer.take_records()] == [
+        ("childList", root, (), (nodes["b1"],), None),
+        ("childList", nodes["b1"], (), (nodes["i1"],), None),
+        ("childList", root, (), (nodes["b2"],), None),
+        ("childList", nodes["b2"], (), (nodes["b3"],), None),
+    ]
+
+
+def test_prune_records_removals_in_document_order() -> None:
+    root, nodes = _nested()
+    observer = _watch(root)
+    root.prune("i, u")
+    assert [_change(record) for record in observer.take_records()] == [
+        ("childList", nodes["b1"], (), (nodes["x"],), None),
+        ("childList", root, (), (nodes["s1"],), None),
+        ("childList", root, (), (nodes["b2"],), None),
+    ]
+
+
+def test_range_extract_records_in_dom_order() -> None:
+    document = parse("<p id=p>ab<b id=b>cd<i id=i>gh</i>kl</b>ef<s id=s>mn</s>ij</p>")
+    paragraph, bold, italic, strike = (_one(document, f"#{node_id}") for node_id in ("p", "b", "i", "s"))
+    start, tail, middle, end = bold.children[0], bold.children[2], paragraph.children[2], paragraph.children[-1]
+    selection = Range(start, 1)
+    selection.set_end(end, 1)
+    observer = _watch(paragraph)
+    selection.extract_contents()
+    assert [_change(record) for record in observer.take_records()] == [
+        ("characterData", start, (), (), "cd"),
+        ("childList", bold, (), (italic,), None),
+        ("childList", bold, (), (tail,), None),
+        ("childList", paragraph, (), (middle,), None),
+        ("childList", paragraph, (), (strike,), None),
+        ("characterData", end, (), (), "ij"),
     ]
 
 

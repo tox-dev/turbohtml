@@ -1,2 +1,0 @@
-XPath evaluations now reuse position-independent predicate results and limit remaining predicate work in release builds,
-raising ``ValueError`` at the operation limit.

@@ -2221,14 +2221,118 @@ def test_xml_namespace_axis_lists_in_scope_namespaces(path: str, expected: list[
         pytest.param("count(/*/*/namespace::text())", 0.0, id="text-test"),
         pytest.param("namespace-uri(/*/*/namespace::b)", "", id="no-namespace-uri"),
         pytest.param("name((/*/*/@* | /*/*/namespace::*)[1])", "xml", id="namespace-nodes-before-attributes"),
-        pytest.param("name((/*/*/@* | /*/*/namespace::*)[last()])", "xmlns:a", id="attributes-last"),
-        pytest.param("count(/*/*/@*)", 2.0, id="attribute-axis-keeps-declarations"),
+        pytest.param("count(/*/*/@* | /*/*/namespace::*)", 4.0, id="declarations-only-on-namespace-axis"),
         pytest.param("count(//namespace::*[name() = 'b']/..)", 2.0, id="parent-of-namespace-node"),
         pytest.param("count(//namespace::*)", 10.0, id="every-element"),
     ],
 )
 def test_xml_namespace_axis_node_tests(expression: str, expected: str | float) -> None:
     assert parse_xml(_IN_SCOPE_MARKUP).xpath(expression) == expected
+
+
+_DECLARING_MARKUP: Final[str] = (
+    '<r xmlns="urn:d" xmlns:p="urn:p" a="1" class="k"><s xmlns="" xmlns:p="urn:q" p:b="2" c="3"/><t xmlns:p="urn:p"/>'
+    "</r>"
+)
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("count(/*/@*)", 2.0, id="wildcard"),
+        pytest.param("count(/*/attribute::*)", 2.0, id="axis-name"),
+        pytest.param("count(/*/@node())", 2.0, id="node-test"),
+        pytest.param("count(//@*)", 4.0, id="descendants"),
+        pytest.param("count(//t/@*)", 0.0, id="only-declarations"),
+        pytest.param("count(//@xmlns)", 0.0, id="default-declaration-by-name"),
+        pytest.param("count(//*[@*])", 2.0, id="predicate"),
+        pytest.param("count(//@*[name() = 'xmlns' or starts-with(name(), 'xmlns:')])", 0.0, id="no-declaration-names"),
+        pytest.param("name(/*/*[1]/@*[1])", "p:b", id="first-position"),
+        pytest.param("name(/*/*[1]/@*[last()])", "c", id="last-position"),
+        pytest.param("count(/*/*[1]/@*[position() = 2])", 1.0, id="position"),
+        pytest.param("concat(local-name((//@*)[3]), '|', namespace-uri((//@*)[3]))", "b|urn:q", id="name-functions"),
+        pytest.param("name((/*/*[1]/@* | /*/*[1]/namespace::*)[2])", "p", id="union-order"),
+        pytest.param("count(/*/*[1]/@* | /*/*[1]/namespace::*)", 4.0, id="union-count"),
+        pytest.param("count(//namespace::*)", 8.0, id="namespace-axis-unchanged"),
+        pytest.param("string(//t/@*)", "", id="string-value"),
+        pytest.param("count(/*/@x:*)", 0.0, id="xmlns-namespace-wildcard"),
+        pytest.param("count(//@x:p)", 0.0, id="xmlns-namespace-name"),
+    ],
+)
+def test_xml_attribute_axis_leaves_out_declarations(expression: str, expected: str | float) -> None:
+    namespaces: Final[dict[str, str]] = {"x": "http://www.w3.org/2000/xmlns/"}
+    assert parse_xml(_DECLARING_MARKUP).xpath(expression, namespaces=namespaces) == expected
+
+
+def test_xml_attribute_axis_of_an_element_with_only_declarations() -> None:
+    assert parse_xml('<a><b xmlns="" xmlns:q="urn:C"/></a>').xpath("count(/a/b/@*)") == 0
+
+
+def test_xml_attribute_axis_keeps_names_that_only_start_like_a_declaration() -> None:
+    markup: Final[str] = '<r xmlns:p="urn:p" xmlnsxy="1" xmlnsx="2" xmlnz="3" other="4" xm="5"/>'
+    assert parse_xml(markup).xpath("//@*") == ["1", "2", "3", "4", "5"]
+
+
+def test_xml_attribute_axis_results_keep_their_values() -> None:
+    document = parse_xml(_DECLARING_MARKUP)
+    assert document.xpath("//@*") == ["1", "k", "2", "3"]
+    assert one(document, "/*/*[1]").attrs == {"xmlns": "", "xmlns:p": "urn:q", "p:b": "2", "c": "3"}
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param('<r xmlns:p="urn:p"/>', id="prefixed"),
+        pytest.param('<r xmlns="urn:d"/>', id="default"),
+        pytest.param('<r xmlns=""/>', id="undeclared-default"),
+    ],
+)
+def test_xml_attribute_axis_after_adding_a_declaration(markup: str) -> None:
+    root = one(parse_xml(markup), "/*")
+    assert root.xpath("count(@*)") == 0
+    root.attrs["xmlns:q"] = "urn:q"
+    root.attrs["k"] = "1"
+    assert root.xpath("count(@*)") == 1
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param('<html xmlns="http://www.w3.org/1999/xhtml" xmlns:q="urn:q">', 2.0, id="html-element-keeps"),
+        pytest.param('<p xmlns:xlink="urn:x" a="1">', 2.0, id="html-element-keeps-xlink"),
+        pytest.param(
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" a="1"/>',
+            1.0,
+            id="svg-leaves-out-adjusted",
+        ),
+        pytest.param('<svg xmlns:q="urn:q" a="1"/>', 2.0, id="svg-keeps-unadjusted-prefix"),
+        pytest.param(
+            '<svg xmlns:xlinq="urn:q" xmlnsx="1" xmlnz="2" other="3" xm="4"/>', 5.0, id="svg-keeps-near-miss-names"
+        ),
+        pytest.param('<svg xmlns="http://www.w3.org/2000/svg"/>', 0.0, id="svg-default-only"),
+        pytest.param('<math xmlns:xlink="http://www.w3.org/1999/xlink" a="1"/>', 1.0, id="mathml-leaves-out-xlink"),
+        pytest.param('<svg a="1"/>', 1.0, id="no-declaration-interned"),
+    ],
+)
+def test_html_attribute_axis_leaves_out_xmlns_namespace(markup: str, expected: float) -> None:
+    assert parse(markup).xpath("count(//body//@* | /html/@*)") == expected
+
+
+_XML_DECLARING: Final[str] = '<e xmlns:p="urn:p" xmlns="urn:d" p:a="1" b="2"/>'
+_SVG_DECLARING: Final[str] = '<svg xmlns:xlink="urn:x" xmlns="urn:s" a="1"/>'
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda size: parse_xml(f"<r>{_XML_DECLARING * size}</r>"), id="xml"),
+        pytest.param(lambda size: parse(_SVG_DECLARING * size), id="html"),
+    ],
+)
+def test_attribute_axis_leaving_out_declarations_stays_linear(
+    build: Callable[[int], Document], work_steps: WorkSteps
+) -> None:
+    work_steps.assert_linear(lambda size: partial(build(size).xpath, "count(//*[@*]/@*)"), (500, 2000))
 
 
 def test_xml_namespace_axis_many_declarations() -> None:
@@ -2295,10 +2399,17 @@ def test_namespace_nodes_read_but_not_held(expression: str, expected: float | st
     assert _declaring_root(200, 21_000).xpath(expression) == expected
 
 
-def test_namespace_nodes_count_toward_operation_limit() -> None:
-    # each child lists its 5,001 namespace nodes in a node-set of its own, 55 million of them
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(//e[count(namespace::*) = 0])", id="node-set-per-child"),
+        pytest.param("count(//e/namespace::*)", id="counted-unheld"),
+    ],
+)
+def test_namespace_nodes_count_toward_operation_limit(expression: str) -> None:
+    # each child has 5,001 namespace nodes, 55 million of them
     with pytest.raises(ValueError, match="evaluation exceeded the operation limit"):
-        _declaring_root(5_000, 11_000).xpath("count(//e[count(namespace::*) = 0])")
+        _declaring_root(5_000, 11_000).xpath(expression)
 
 
 def test_namespace_scope_climbs_count_toward_operation_limit() -> None:

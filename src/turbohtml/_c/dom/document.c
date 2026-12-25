@@ -3677,6 +3677,9 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
         node = make_element((PyTypeObject *)state->element_type, tag, element_attrs, xml, ns != TH_NS_HTML);
         if (node != NULL) {
             ((NodeObject *)node)->node->ns = (uint8_t)ns;
+            if (ns != TH_NS_HTML) {
+                th_tree_note_foreign(tree_of(node));
+            }
         }
         break;
     }
@@ -4027,6 +4030,18 @@ static int cache_mapping_abc(module_state *state) {
     return 0;
 }
 
+static int cache_dict_items_type(module_state *state) {
+    PyObject *empty = PyDict_New();
+    PyObject *view = empty == NULL ? NULL : PyObject_CallMethod(empty, "items", NULL); /* GCOVR_EXCL_BR_LINE: alloc */
+    Py_XDECREF(empty);
+    if (view == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    state->dict_items_type = Py_NewRef((PyObject *)Py_TYPE(view));
+    Py_DECREF(view);
+    return 0;
+}
+
 /* Register type as a collections.abc.MutableMapping: the attrs view implements the whole interface, so
    isinstance(element.attrs, MutableMapping) holds. collections.abc always imports and provides the class, so the
    failure paths are unreachable. */
@@ -4065,6 +4080,9 @@ int tree_register(PyObject *module, module_state *state) {
     }
     if (cache_mapping_abc(state) < 0) { /* GCOVR_EXCL_BR_LINE: collections.abc always imports */
         return -1;                      /* GCOVR_EXCL_LINE: import-failure path */
+    }
+    if (cache_dict_items_type(state) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        return -1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     state->minify_type = PyType_FromModuleAndSpec(module, &minify_spec, NULL);
     /* allocation failure cannot be forced from a test */

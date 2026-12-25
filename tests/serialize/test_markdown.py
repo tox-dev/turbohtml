@@ -4,6 +4,8 @@ import re
 import sys
 from dataclasses import replace
 from functools import partial
+from html import escape
+from itertools import product
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 from urllib.parse import unquote
@@ -969,6 +971,7 @@ def test_code(html: str, expected: str) -> None:
         pytest.param("<p><del>a</del><em>_</em></p>", "~~a~~<em>\\_</em>", id="strike-before-emphasis-punct"),
         pytest.param("<p><em>_</em><del>a</del></p>", "*\\_*<del>a</del>", id="emphasis-punct-before-strike"),
         pytest.param("<p><strong>_</strong><del>a</del></p>", "**\\_**<del>a</del>", id="strong-punct-before-strike"),
+        pytest.param("<p><em><del>a</del></em></p>", "*~~a~~*", id="strike-in-emphasis-at-line-start"),
         pytest.param("<p>a<b>  </b>b</p>", "a b", id="whitespace-only-emphasis-dropped"),
         pytest.param("<p><strong><b>x</b>e</strong></p>", "**<strong>x</strong>e**", id="nested-strong-before-text"),
         pytest.param("<p><strong><em>x</em></strong></p>", "**_x_**", id="emphasis-inside-strong"),
@@ -1330,6 +1333,7 @@ _LOOSE_NAV_HTML: Final[str] = (
             id="ordered-and-menu-nested-directly-in-list",
         ),
         pytest.param("<ul><li><em>a</em> b <strong>c</strong></li></ul>", "- *a* b **c**", id="item-inline-run"),
+        pytest.param('<ul><li>a<img src="i"></li></ul>', "- a![](i)", id="item-text-then-image"),
         pytest.param("<ul><li><h2>x</h2><p>y</p></li></ul>", "- ## x\n  y", id="heading-on-item-marker"),
         pytest.param(
             _LOOSE_NAV_HTML,
@@ -2385,7 +2389,7 @@ def test_converter_html_block_left_open_gets_its_end(html: str, result: str, exp
         ),
         pytest.param("<div ={a title='", "<div ={a title=''>\n\nx' onclick=alert(1) y='", id="equals-first"),
         pytest.param('<div a= "x', "<div a= \"x\">\n\nx' onclick=alert(1) y='", id="space-before-value"),
-        pytest.param("<div\f\rtitle='", "<div\f\rtitle=''>\n\nx' onclick=alert(1) y='", id="form-feed-and-return"),
+        pytest.param("<div\f\rtitle='", "<div\f\ntitle=''>\n\nx' onclick=alert(1) y='", id="form-feed-and-return"),
         pytest.param(
             "<div><!-- a --!x <a b=' -->", "<div><!-- a --!x <a b=' -->\n\nx' onclick=alert(1) y='", id="bang"
         ),
@@ -2438,7 +2442,7 @@ def test_converter_html_block_ending_inside_a_tag_closes_it(result: str, expecte
     [
         pytest.param("a <b\n<div title='", "a <b\n<div title=''>", id="open-tag-before"),
         pytest.param("<div title='\n\n```\nx\n```", "<div title=''>\n\n```\nx\n```", id="fence-after"),
-        pytest.param("<div title='\n\n```\nx", "<div title=''>\n\n```\nx", id="fence-left-open-after"),
+        pytest.param("<div title='\n\n```\nx", "<div title=''>\n\n```\nx\n```", id="fence-left-open-after"),
         pytest.param(
             "<div title='\n\n```\nx\n```\n<p title='", "<div title=''>\n\n```\nx\n```\n<p title=''>", id="two-blocks"
         ),
@@ -2602,17 +2606,18 @@ def test_converter_code_fence_holds_no_html_block(result: str, expected: str) ->
 
 
 @pytest.mark.parametrize(
-    "result",
+    ("result", "closer"),
     [
-        pytest.param("~~~\n> ~~~\nx <a", id="quote-line"),
-        pytest.param("- ~~~\n  > ~~~\n  x <a", id="quote-line-in-an-item"),
+        pytest.param("~~~\n> ~~~\nx <a", "\n~~~", id="quote-line"),
+        pytest.param("- ~~~\n  > ~~~\n  x <a", "", id="quote-line-in-an-item"),
     ],
 )
-def test_converter_fence_line_shaped_like_a_closer_in_a_quote_stays_code(result: str) -> None:
-    # the `> ~~~` line is code to a reader, as no quote opens in a fence, so the `<a` after it is code too
+def test_converter_fence_line_shaped_like_a_closer_in_a_quote_stays_code(result: str, closer: str) -> None:
+    # the `> ~~~` line is code to a reader, as no quote opens in a fence, so the `<a` after it is code too; the writer
+    # closes the fence where the result's block ends, and the item's fence ends with the item
     converters: dict[str, Converter] = {"section": lambda _element, _text: result}
     markdown = parse("<section>s</section><p>y</p>").to_markdown(Markdown(converters=converters))
-    assert markdown == f"{result}\n\ny"
+    assert markdown == f"{result}{closer}\n\ny"
     assert "x &lt;a\n" in MarkdownIt("commonmark", {"html": True}).render(markdown)
 
 
@@ -2763,6 +2768,29 @@ def test_converter_html_block_a_container_may_end_gets_its_end(result: str, expe
     assert markdown == f"{expected}\n\n\\<b onclick=alert(1)>"
 
 
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("<div>|\n|-|\n<pre>", "<div>|\n|-|\n<pre>\n</pre>", id="block-after-the-table-head"),
+        pytest.param("<div>|\n|-|\n|a|\n<script>", "<div>|\n|-|\n|a|\n<script>\n</script>", id="block-after-a-row"),
+        pytest.param(
+            "<div>|\n|-|\n<!--\n-->\n<pre>", "<div>|\n|-|\n<!--\n-->\n<pre>\n</pre>", id="block-after-a-block"
+        ),
+        pytest.param("<!--|\n|-|\n<pre>", "<!--|\n|-|\n<pre>\n</pre>-->", id="raw-block-after-a-comment"),
+        pytest.param("<pre>|\n|-|\n<script>", "<pre>|\n|-|\n<script>\n</pre>", id="other-raw-element"),
+        pytest.param("<div>|\nx\n<pre>", "<div>|\nx\n<pre>", id="no-delimiter-row"),
+        pytest.param("<div>\n|-|\n<pre>", "<div>\n|-|\n<pre>", id="no-pipe-in-the-head"),
+        pytest.param("<pre></pre>|\n|-|\n<pre>", "<pre></pre>|\n|-|\n<pre>\n</pre>", id="block-ended-on-the-head"),
+    ],
+)
+def test_converter_html_block_markdown_it_reads_as_a_table_gets_its_end(result: str, expected: str) -> None:
+    # markdown-it tries a table before an HTML block, so a line the block holds for commonmark.js may open another
+    converters: dict[str, Converter] = {"u": lambda _element, _text: result}
+    markdown = parse("<p><u>a</u>&lt;b onclick=alert(1)&gt;</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{expected}\n\n\\<b onclick=alert(1)>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("[onclick]")
+
+
 def test_converter_result_line_ending_reads_the_writer_tag_before_it() -> None:
     # the writer reopens `<strong>` past the block the first result ends, and the second result's line ending leaves
     # it alone on its line, where it opens an HTML block of start condition 7
@@ -2812,6 +2840,24 @@ def test_converter_fence_opener_comment_stays_on_the_opener_line() -> None:
 
 
 @pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<p><u></u><u></u><s></s>x</p>", "  <div>\n\nx", id="tag"),
+        pytest.param("<ul><li><u></u><u></u><s></s>x</li></ul>", "-   <div>\n\n  x", id="tag-in-item"),
+        pytest.param("<p><u></u><u></u><i></i><u></u>x</p>", "  - x", id="marker"),
+    ],
+)
+def test_converter_whitespace_results_leave_the_line_to_a_later_one(html: str, expected: str) -> None:
+    # the line is read on from its unsettled head, past the whitespace an earlier result's reading already trimmed
+    converters: dict[str, Converter] = {
+        "u": lambda _element, _text: " ",
+        "s": lambda _element, _text: "<div>",
+        "i": lambda _element, _text: "-",
+    }
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
     "result",
     [
         pytest.param("> a\n  <div>\n\n~~~\nx <a", id="indented-block"),
@@ -2819,10 +2865,11 @@ def test_converter_fence_opener_comment_stays_on_the_opener_line() -> None:
     ],
 )
 def test_converter_fence_after_an_html_block_past_a_quote_is_code(result: str) -> None:
-    # the fence line closes the quote, as neither a block nor a fence may be a lazy line, so the fence is top-level
+    # the fence line closes the quote, as neither a block nor a fence may be a lazy line, so the fence is top-level and
+    # the writer closes it where the result's block ends
     converters: dict[str, Converter] = {"section": lambda _element, _text: result}
     markdown = parse("<section>s</section><p>y</p>").to_markdown(Markdown(converters=converters))
-    assert markdown == f"{result}\n\ny"
+    assert markdown == f"{result}\n~~~\n\ny"
     assert "x &lt;a\n" in MarkdownIt("commonmark", {"html": True}).render(markdown)
 
 
@@ -2860,9 +2907,12 @@ def test_converter_line_that_opens_no_backtick_fence_keeps_raw_code_bare(result:
 @pytest.mark.parametrize(
     ("html", "first", "expected"),
     [
-        pytest.param("<p><u>u</u></p>", "```", "```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="left-open"),
+        pytest.param("<p><u>u</u></p>", "```", "```\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="left-open"),
         pytest.param(
-            "<p><u>u</u>a</p>", "```\nb\n```", "```\nb\n```a\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="closer-joined"
+            "<ul><li><u>u</u></li></ul>", "```", "- ```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="left-open-in-an-item"
+        ),
+        pytest.param(
+            "<p><u>u</u>a</p>", "```\nb\n```", "```\nb\n```a\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="closer-joined"
         ),
         pytest.param(
             "<section><u>u</u></section>", "```\nb\n```", "```\nb\n```\n\n```\n<?x\n```\n\\<i>", id="closer-kept"
@@ -2870,7 +2920,9 @@ def test_converter_line_that_opens_no_backtick_fence_keeps_raw_code_bare(result:
         pytest.param(
             "<p><u>u</u>a</p>", "x\n2. ```\nb", "x\n2. ```\nba\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="unread-fence"
         ),
-        pytest.param("<h1><u>u</u></h1>", "```\nb\n```", "# ```\nb\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="heading"),
+        pytest.param(
+            "<h1><u>u</u></h1>", "```\nb\n```", "# ```\nb\n```\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="heading"
+        ),
     ],
 )
 def test_converter_fence_a_result_may_leave_open_turns_fence_reading_off(html: str, first: str, expected: str) -> None:
@@ -3304,6 +3356,1481 @@ def test_converter_result_lines_are_read_in_linear_steps(piece: str, work_steps:
     options = Markdown(converters={"u": lambda _element, text: piece * text.count("a")})
     work_steps.assert_linear(
         lambda n: partial(parse(f"<p><u>{'a' * n}</u>&lt;i&gt;</p>").to_markdown, options), (500, 2000)
+    )
+
+
+_CODE_AFTER_RESULT: Final[str] = "<p><u>a</u></p><pre>&lt;i&gt;</pre>"
+_CODE_AFTER_RESULT_IN_ITEM: Final[str] = "<ul><li><p><u>a</u></p><pre>&lt;i&gt;</pre></li></ul>"
+_CODE_TWICE_AFTER_RESULT: Final[str] = "<p><u>a</u></p><pre>a</pre><pre>&lt;i&gt;</pre>"
+_CODE_WITH_LANGUAGE_AFTER_RESULT: Final[str] = '<p><u>a</u></p><pre><code class="language-py">&lt;i&gt;</code></pre>'
+_CODE_AFTER_RESULT_IN_QUOTE: Final[str] = "<blockquote><p><u>a</u></p><pre>&lt;i&gt;</pre></blockquote>"
+_CODE_AFTER_RESULT_IN_NESTED_ITEM: Final[str] = (
+    "<ul><li><ul><li><p><u>a</u></p><pre>&lt;i&gt;</pre></li></ul></li></ul>"
+)
+_CODE_AFTER_ITEM_IN_QUOTE: Final[str] = "<blockquote><ul><li><u>a</u></li></ul><pre>&lt;i&gt;</pre></blockquote>"
+_CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM: Final[str] = (
+    "<ul><li><blockquote><p><u>a</u></p></blockquote><pre>&lt;i&gt;</pre></li></ul>"
+)
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "options", "expected"),
+    [
+        pytest.param(_CODE_AFTER_RESULT, "```", Markdown(), "```\n```\n\n```\n<i>\n```", id="fence"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\n```",
+            Markdown(),
+            "x\n```\n```\n\n```\n<i>\n```",
+            id="fence-after-text",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n```",
+            Markdown(),
+            "```\n```\n\n```\n<i>\n```",
+            id="fence-on-a-line",
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "```a", Markdown(), "```a\n```\n\n```\n<i>\n```", id="fence-info"),
+        pytest.param(_CODE_AFTER_RESULT, "~~~", Markdown(), "~~~\n~~~\n\n```\n<i>\n```", id="tilde-fence"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "`````",
+            Markdown(),
+            "`````\n`````\n\n```\n<i>\n```",
+            id="long-fence",
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "```\nx\n```", Markdown(), "```\nx\n```\n\n```\n<i>\n```", id="fence-closed"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "```\n    ```",
+            Markdown(),
+            "```\n    ```\n```\n\n```\n<i>\n```",
+            id="indented-closer",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "```\n ```` x",
+            Markdown(),
+            "```\n ```` x\n```\n\n```\n<i>\n```",
+            id="closer-with-text",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "```",
+            Markdown(code=Markdown.Code(mark=True)),
+            "```\n```\n\n[code]\n```\n<i>\n```\n[/code]",
+            id="fence-with-marks",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "```",
+            Markdown(code=Markdown.Code(language="py")),
+            "```\n```\n\n```py\n<i>\n```",
+            id="fence-with-language",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "```",
+            Markdown(document=Markdown.Document(block_spacing="single")),
+            "```\n```\n```\n<i>\n```",
+            id="fence-single-spacing",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "```",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "```\n```\n\n    <i>",
+            id="fence-indented-style",
+        ),
+        pytest.param(
+            _CODE_TWICE_AFTER_RESULT,
+            "```",
+            Markdown(),
+            "```\n```\n\n```\na\n```\n\n```\n<i>\n```",
+            id="fence-before-two-blocks",
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "\n<div>\nx`", Markdown(), "<div>\nx`\n\n```\n<i>\n```", id="html-block"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n<div>`",
+            Markdown(document=Markdown.Document(block_spacing="single")),
+            "<div>`\n\n```\n<i>\n```",
+            id="html-block-single-spacing",
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "\n<!--\nx -->`", Markdown(), "<!--\nx -->`\n\n```\n<i>\n```", id="comment"),
+        pytest.param(
+            _CODE_AFTER_RESULT, "\n<!-- x -->`", Markdown(), "<!-- x -->`\n\n```\n<i>\n```", id="comment-on-a-line"
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "\n<x-a>\n`", Markdown(), "<x-a>\n`\n\n```\n<i>\n```", id="lone-tag"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n<x-a>\u000b\n`",
+            Markdown(),
+            "<x-a>\u000b\n`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="lone-tag-vertical-tab",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT, "x\n<x-a>\n`", Markdown(), "x\n<x-a>\n`\n\n```\n<i>\n```", id="tag-in-paragraph"
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "\n> ```", Markdown(), "> ```\n\n```\n<i>\n```", id="quote"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- \n\n```",
+            Markdown(),
+            "- \n\n```\n```\n\n```\n<i>\n```",
+            id="empty-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT, "\n- x\n\n  ```", Markdown(), "- x\n\n  ```\n\n```\n<i>\n```", id="fence-in-item"
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\ny\n```",
+            Markdown(),
+            "- x\ny\n```\n```\n\n```\n<i>\n```",
+            id="lazy-line",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\ny\n<x-a>`",
+            Markdown(),
+            "- x\ny\n<x-a>`\n\n```\n<i>\n```",
+            id="tag-after-lazy-line",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\n<x-a>\n`",
+            Markdown(),
+            "- x\n<x-a>\n`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tag-after-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT, "\n- x\n---\n`", Markdown(), "- x\n---\n`\n\n```\n<i>\n```", id="underline-after-item"
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\n# h\n```",
+            Markdown(),
+            "- x\n# h\n```\n```\n\n```\n<i>\n```",
+            id="heading-after-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\ny\nz\n```",
+            Markdown(),
+            "- x\ny\nz\n```\n```\n\n```\n<i>\n```",
+            id="lazy-lines",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n|a|\n|-|\n    x`",
+            Markdown(),
+            "|a|\n|-|\n    x`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="table-indented-row",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n|a|\n|-|\n- x`",
+            Markdown(),
+            "|a|\n|-|\n- x`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="table-item-row",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n|a|\n---\n`",
+            Markdown(),
+            "|a|\n---\n`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="table-or-heading",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\na\n---\n```",
+            Markdown(),
+            "a\n---\n```\n```\n\n```\n<i>\n```",
+            id="setext-heading",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\na\n- - -\n```",
+            Markdown(),
+            "a\n- - -\n```\n```\n\n```\n<i>\n```",
+            id="thematic-break",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n***\n```",
+            Markdown(),
+            "***\n```\n```\n\n```\n<i>\n```",
+            id="rule",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n## h\n```",
+            Markdown(),
+            "## h\n```\n```\n\n```\n<i>\n```",
+            id="heading",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n####### h\n```",
+            Markdown(),
+            "####### h\n```\n```\n\n```\n<i>\n```",
+            id="seven-hashes",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\n2. y\n```",
+            Markdown(),
+            "x\n2. y\n```\n```\n\n```\n<i>\n```",
+            id="item-from-two",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\n01. y\n```",
+            Markdown(),
+            "x\n01. y\n```\n```\n\n```\n<i>\n```",
+            id="item-from-zero-one",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\n1. y\n```",
+            Markdown(),
+            "x\n1. y\n```\n```\n\n```\n<i>\n```",
+            id="item-from-one",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\n-\n```",
+            Markdown(),
+            "x\n-\n```\n```\n\n```\n<i>\n```",
+            id="empty-item-after-text",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n-\tx`",
+            Markdown(),
+            "-\tx`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tab-after-marker",
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "\n-      x`", Markdown(), "-      x`\n\n```\n<i>\n```", id="wide-marker"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n1)  x\n    ```",
+            Markdown(),
+            "1)  x\n    ```\n\n```\n<i>\n```",
+            id="fence-in-ordered-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n1234567890. x\n```",
+            Markdown(),
+            "1234567890. x\n```\n```\n\n```\n<i>\n```",
+            id="ten-digits",
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "\n    ```", Markdown(), "    ```\n\n```\n<i>\n```", id="indented-line"),
+        pytest.param(_CODE_AFTER_RESULT, "\n\t```", Markdown(), "\t```\n\n```\n<i>\n```", id="tab-line"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\né\n```",
+            Markdown(),
+            "é\n```\n```\n\n```\n<i>\n```",
+            id="non-ascii-line",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- ![a](",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "- ![a](\n\n```\n<i>\n```",
+            id="item-before-indented-code",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "- x\n\n```\n<i>\n```",
+            id="item-text-before-indented-code",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n> x",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> x\n\n    <i>",
+            id="quote-before-indented-code",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n1. ",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "1. \n\n    <i>",
+            id="empty-item-before-indented-code",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_ITEM,
+            "```",
+            Markdown(),
+            "- ```\n  ```\n  ```\n  <i>\n  ```",
+            id="fence-in-a-list",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_ITEM,
+            "\n```",
+            Markdown(),
+            "- \n  ```\n  ```\n  ```\n  <i>\n  ```",
+            id="fence-on-a-line-in-a-list",
+        ),
+        pytest.param(
+            _CODE_WITH_LANGUAGE_AFTER_RESULT,
+            "\n- x\ny\n  ```",
+            Markdown(),
+            '- x\ny\n  ```\n\n<pre><code class="language-py">&#60;i&#62;</code></pre>',
+            id="raw-with-language",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\ny\n  ```",
+            Markdown(code=Markdown.Code(language="py")),
+            '- x\ny\n  ```\n\n<pre><code class="language-py">&#60;i&#62;</code></pre>',
+            id="raw-with-default-language",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\ny\n  ```",
+            Markdown(code=Markdown.Code(mark=True)),
+            "- x\ny\n  ```\n\n[code]\n<pre><code>&#60;i&#62;</code></pre>\n[/code]",
+            id="raw-with-marks",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_QUOTE,
+            "```",
+            Markdown(),
+            "> ```\n>\n> ```\n> ```\n> <i>\n> ```",
+            id="fence-in-a-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_QUOTE,
+            "\n```",
+            Markdown(),
+            "> \n> ```\n>\n> ```\n> ```\n> <i>\n> ```",
+            id="fence-on-a-line-in-a-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_QUOTE_IN_ITEM,
+            "```",
+            Markdown(),
+            "- \n  > ```\n  ```\n  <i>\n  ```",
+            id="fence-in-a-quote-in-a-list",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n<div>\nx`",
+            Markdown(document=Markdown.Document(block_spacing="single")),
+            "<div>\nx`\n\n```\n<i>\n```",
+            id="html-block-open",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n<div>\nx`",
+            Markdown(code=Markdown.Code(block_style="indented"), document=Markdown.Document(block_spacing="single")),
+            "<div>\nx`\n\n    <i>",
+            id="html-block-open-indented",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n-\tx`",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "-\tx`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="lost-indented",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "- ![a](",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "- ![a](\n\n```\n<i>\n```",
+            id="item-starting-the-result",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\ny\né\n```",
+            Markdown(),
+            "- x\ny\né\n```\n```\n\n```\n<i>\n```",
+            id="non-ascii-lazy-line",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_ITEM,
+            "```\n```",
+            Markdown(),
+            "- ```\n  ```\n  ```\n  <i>\n  ```",
+            id="fence-closed-in-a-list",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_ITEM,
+            "```\n    ```",
+            Markdown(),
+            "- ```\n      ```\n  ```\n  ```\n  <i>\n  ```",
+            id="indented-closer-in-a-list",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n>\t```",
+            Markdown(),
+            ">\t```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tab-after-quote-marker",
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "\n>```", Markdown(), ">```\n\n```\n<i>\n```", id="quote-without-space"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n|a|\n|:-|\n```",
+            Markdown(),
+            "|a|\n|:-|\n```\n```\n\n```\n<i>\n```",
+            id="table-delimiter-row",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n|a|\n|-|\n===\n`",
+            Markdown(),
+            "|a|\n|-|\n===\n`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="table-underline",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n|a|\n|-|\nb|c\n```",
+            Markdown(),
+            "|a|\n|-|\nb|c\n```\n```\n\n```\n<i>\n```",
+            id="table-row",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n___\n```",
+            Markdown(),
+            "___\n```\n```\n\n```\n<i>\n```",
+            id="underscore-rule",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n-\t-\t-\n```",
+            Markdown(),
+            "-\t-\t-\n```\n```\n\n```\n<i>\n```",
+            id="tab-rule",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n--x\n```",
+            Markdown(),
+            "--x\n```\n```\n\n```\n<i>\n```",
+            id="dashes-then-text",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\na\n==\n```",
+            Markdown(),
+            "a\n==\n```\n```\n\n```\n<i>\n```",
+            id="equals-underline",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n==\n```",
+            Markdown(),
+            "==\n```\n```\n\n```\n<i>\n```",
+            id="equals-alone",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\na\n--\n```",
+            Markdown(),
+            "a\n--\n```\n```\n\n```\n<i>\n```",
+            id="two-dashes",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n##\n```",
+            Markdown(),
+            "##\n```\n```\n\n```\n<i>\n```",
+            id="empty-heading",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n#\th\n```",
+            Markdown(),
+            "#\th\n```\n```\n\n```\n<i>\n```",
+            id="heading-after-a-tab",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n#x\n```",
+            Markdown(),
+            "#x\n```\n```\n\n```\n<i>\n```",
+            id="hash-then-text",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n12\n```",
+            Markdown(),
+            "12\n```\n```\n\n```\n<i>\n```",
+            id="digits",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n1x\n```",
+            Markdown(),
+            "1x\n```\n```\n\n```\n<i>\n```",
+            id="digit-then-text",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\n10. y\n```",
+            Markdown(),
+            "x\n10. y\n```\n```\n\n```\n<i>\n```",
+            id="item-from-ten",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n+ x\n```",
+            Markdown(),
+            "+ x\n```\n```\n\n```\n<i>\n```",
+            id="plus-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n-x\n```",
+            Markdown(),
+            "-x\n```\n```\n\n```\n<i>\n```",
+            id="dash-then-text",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n1.\n```",
+            Markdown(),
+            "1.\n```\n```\n\n```\n<i>\n```",
+            id="empty-ordered-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT, "\n<x-a> \t\n`", Markdown(), "<x-a> \t\n`\n\n```\n<i>\n```", id="lone-tag-spaces"
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\n<div>\n`",
+            Markdown(),
+            "- x\n<div>\n`\n\n```\n<i>\n```",
+            id="html-block-after-item",
+        ),
+        pytest.param(_CODE_AFTER_RESULT, "\n- x\n- ```", Markdown(), "- x\n- ```\n\n```\n<i>\n```", id="next-item"),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\n\ny\n```",
+            Markdown(),
+            "- x\n\ny\n```\n```\n\n```\n<i>\n```",
+            id="text-after-blank",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- ```\ny\n```",
+            Markdown(),
+            "- ```\ny\n```\n```\n\n```\n<i>\n```",
+            id="line-after-fence-in-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\n- y\n```",
+            Markdown(),
+            "x\n- y\n```\n```\n\n```\n<i>\n```",
+            id="bullet-after-text",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- \tx`",
+            Markdown(),
+            "- \tx`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tab-after-marker-space",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\n--\n`",
+            Markdown(),
+            "- x\n--\n`\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="underline-in-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_NESTED_ITEM,
+            "```",
+            Markdown(),
+            "- \n  - ```\n    ```\n    ```\n    <i>\n    ```",
+            id="fence-in-a-nested-list",
+        ),
+        pytest.param(
+            _CODE_AFTER_ITEM_IN_QUOTE,
+            "\n  ```x",
+            Markdown(),
+            "> - \n>     ```x\n>\n> ```\n> <i>\n> ```",
+            id="fence-in-a-list-in-a-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\r```",
+            Markdown(),
+            "x\n```\n```\n\n```\n<i>\n```",
+            id="fence-after-a-carriage-return",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\r```",
+            Markdown(),
+            "```\n```\n\n```\n<i>\n```",
+            id="fence-after-a-leading-carriage-return",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "x\r\n```",
+            Markdown(),
+            "x\n```\n```\n\n```\n<i>\n```",
+            id="fence-after-a-crlf",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "```\r",
+            Markdown(),
+            "```\n\n```\n\n```\n<i>\n```",
+            id="fence-before-a-carriage-return",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_ITEM,
+            "\r```",
+            Markdown(),
+            "- \n  ```\n  ```\n  ```\n  <i>\n  ```",
+            id="fence-after-a-carriage-return-in-a-list",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\ny\n\n  z\n",
+            Markdown(),
+            "- x\ny\n\n  z\n\n\n```\n<i>\n```",
+            id="item-text-past-a-lazy-line",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n- x\ny\n  ```",
+            Markdown(),
+            "- x\ny\n  ```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="fence-in-an-item-past-a-lazy-line",
+        ),
+        pytest.param(
+            "<ul><li><ul><li><u>a</u></li></ul><pre>&lt;i&gt;</pre></li></ul>",
+            "```",
+            Markdown(),
+            "- \n  - ```\n  ```\n  <i>\n  ```",
+            id="fence-ending-with-its-nested-list",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "[a]: /u\n2. x\n   ```",
+            Markdown(),
+            "[a]: /u\n2. x\n   ```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="reference-definition-before-an-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n[a]: /u\n- \n  ```",
+            Markdown(),
+            "[a]: /u\n- \n  ```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="reference-definition-before-an-empty-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n[a]:\n/u\n2. x\n   ```",
+            Markdown(),
+            "[a]:\n/u\n2. x\n   ```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="reference-definition-over-two-lines",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n[`a`](/u)\n- ```",
+            Markdown(),
+            "[`a`](/u)\n- ```\n\n```\n<i>\n```",
+            id="link-before-an-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            "\n[a]\n- ```",
+            Markdown(),
+            "[a]\n- ```\n\n```\n<i>\n```",
+            id="shortcut-link-before-an-item",
+        ),
+    ],
+)
+def test_converter_result_left_open_keeps_the_code_after_it_code(
+    html: str, result: str, options: Markdown, expected: str
+) -> None:
+    markdown = parse(html).to_markdown(replace(options, converters={"u": lambda _element, _text: result}))
+    assert markdown == expected
+    rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
+    assert not rendered.select("i")
+    assert "<i>" in [code.text.strip() for code in rendered.select("pre code")]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param("\n```", id="fence"),
+        pytest.param("\nx\n===", id="setext-heading"),
+        pytest.param("\n# h\nx", id="heading"),
+        pytest.param("\n- a\nb", id="list-item"),
+        pytest.param("\n> a\n```", id="quote"),
+        pytest.param("\n<div>\nx", id="html-block"),
+        pytest.param("\n[a]: /u\n2. x\n   ```", id="reference-definition"),
+        pytest.param("\n| a |\n| - |\n- x", id="table"),
+        pytest.param("\n    x\n```", id="indented-code"),
+        pytest.param("\n***\n```", id="thematic-break"),
+        pytest.param("x\n", id="trailing-line-ending"),
+    ],
+)
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param(Markdown(), id="fenced"),
+        pytest.param(Markdown(code=Markdown.Code(block_style="indented")), id="indented"),
+    ],
+)
+@pytest.mark.parametrize("ending", [pytest.param("\r", id="cr"), pytest.param("\r\n", id="crlf")])
+def test_converter_result_line_endings_read_as_newlines(result: str, options: Markdown, ending: str) -> None:
+    def render(text: str) -> str:
+        return parse(_CODE_AFTER_RESULT).to_markdown(replace(options, converters={"u": lambda _element, _text: text}))
+
+    assert render(result.replace("\n", ending)) == render(result)
+
+
+def test_converter_html_block_past_a_fence_a_result_closed_is_ended_before_the_text_after_it() -> None:
+    converters = {"kbd": lambda _element, _text: " ```", "u": lambda _element, _text: "\n<!--\n  ```\n<pre>x"}
+    markdown = parse("<p><kbd>k</kbd> <u>u</u></p><p>&lt;i&gt;</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == " ``` \n<!--\n  ```\n<pre>x\n-->\n</pre>\n\n\\<i>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+def test_converter_result_with_a_label_past_its_line_keeps_the_code_after_it_inert() -> None:
+    converters = {"u": lambda _element, _text: "\n[a\\]b\n2. x\n   ```"}
+    markdown = parse(_CODE_AFTER_RESULT).to_markdown(Markdown(converters=converters))
+    assert markdown == "[a\\]b\n2. x\n   ```\n\n<pre><code>&#60;i&#62;</code></pre>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected"),
+    [
+        pytest.param(
+            _CODE_AFTER_RESULT, ["\n```x|\n---"], "```x|\n---\n\n<pre><code>&#60;i&#62;</code></pre>", id="fence"
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n~~~ a|b\n:-|-:"],
+            "~~~ a|b\n:-|-:\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tilde",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n```x|\n| --- | :-- |"],
+            "```x|\n| --- | :-- |\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="spaced-delimiter",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n1. a|b\n   -|-\n   ```"],
+            "1. a|b\n   -|-\n   ```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="ordered-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n- a\\|\n  |--\n  ```"],
+            "- a\\|\n  |--\n  ```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="item-escaped-pipe",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n> a|b\n-|-\n```"],
+            "> a|b\n-|-\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="quote-lazy-delimiter",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT,
+            ["\n```x|\ny"],
+            "```x|\ny\n```\n\n```\n<i>\n```",
+            id="no-delimiter",
+        ),
+        pytest.param(
+            "<p><u>a</u><u>b</u></p><pre>&lt;i&gt;</pre>",
+            ["\n```x", "|\n---"],
+            "```x|\n---\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="split-header",
+        ),
+        pytest.param(
+            "<p><u>a</u><u>b</u></p><pre>&lt;i&gt;</pre>",
+            ["\n```x|\n-", "|-"],
+            "```x|\n-|-\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="split-delimiter",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_ITEM,
+            ["```x|\n---"],
+            "- ```x|\n  ---\n  <pre><code>&#60;i&#62;</code></pre>",
+            id="item",
+        ),
+        pytest.param(
+            _CODE_AFTER_RESULT_IN_QUOTE,
+            ["```x\\|y|\n---"],
+            "> ```x\\|y|\n> ---\n>\n> <pre><code>&#60;i&#62;</code></pre>",
+            id="quote-escaped-pipe",
+        ),
+    ],
+)
+def test_converter_result_read_as_a_table_keeps_the_code_after_it_code(
+    html: str, results: list[str], expected: str
+) -> None:
+    pending = iter(results)
+    markdown = parse(html).to_markdown(Markdown(converters={"u": lambda _element, _text: next(pending)}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("i")
+
+
+_CODE_AFTER_TWO_RESULTS: Final[str] = "<p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>"
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected"),
+    [
+        pytest.param(_CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "```"}, "  ```\n```\n\n```\n<i>\n```", id="spaces"),
+        pytest.param(_CODE_AFTER_TWO_RESULTS, {"s": "\n ", "b": "```"}, " ```\n```\n\n```\n<i>\n```", id="space"),
+        pytest.param(_CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "~~~"}, "  ~~~\n~~~\n\n```\n<i>\n```", id="tilde"),
+        pytest.param(
+            _CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "```\n"}, "  ```\n\n```\n\n```\n<i>\n```", id="line-ending"
+        ),
+        pytest.param(
+            "<p><s>a</s><i>a</i><b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": "\n  ", "i": "", "b": "```"},
+            "  ```\n```\n\n```\n<i>\n```",
+            id="empty-between",
+        ),
+        pytest.param(
+            "<blockquote><p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre></blockquote>",
+            {"s": "\n  ", "b": "```"},
+            "> \n>   ```\n>\n> ```\n> ```\n> <i>\n> ```",
+            id="quote",
+        ),
+        pytest.param(
+            "<ul><li>y<s>a</s><b>a</b><pre>&lt;i&gt;</pre></li></ul>",
+            {"s": "  \n  ", "b": "```"},
+            "- y  \n    ```\n  ```\n  ```\n  <i>\n  ```",
+            id="item-hard-break",
+        ),
+        pytest.param(
+            "<p>x<s>a</s> <b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": "  \n  ", "b": "```"},
+            "x  \n   ```\n```\n\n```\n<i>\n```",
+            id="text-hard-break",
+        ),
+        pytest.param(
+            "<p>x<br><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": "  ", "b": "```"},
+            "x  \n  ```\n```\n\n```\n<i>\n```",
+            id="writer-hard-break",
+        ),
+        pytest.param(
+            "<p>x<s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>", {"s": " ", "b": "```"}, "x ```\n\n```\n<i>\n```", id="text"
+        ),
+        pytest.param(
+            _CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "```a```"}, "  ```a```\n\n```\n<i>\n```", id="code-span"
+        ),
+        pytest.param(_CODE_AFTER_TWO_RESULTS, {"s": "\n  ", "b": "é```"}, "  é```\n\n```\n<i>\n```", id="letter"),
+        pytest.param(
+            _CODE_AFTER_TWO_RESULTS, {"s": "\n\u00a0", "b": "```"}, "\u00a0```\n\n```\n<i>\n```", id="no-break-space"
+        ),
+        pytest.param(
+            _CODE_AFTER_TWO_RESULTS,
+            {"s": f"\n{'- ' * 40}", "b": "```"},
+            f"{'- ' * 40}```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="long-head",
+        ),
+    ],
+)
+def test_converter_fence_after_whitespace_results_keeps_the_code_after_it_code(
+    html: str, results: dict[str, str], expected: str
+) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters={tag: _constant(result) for tag, result in results.items()}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+def _constant(result: str) -> Converter:
+    return lambda _element, _text: result
+
+
+_CODE_AFTER_THREE_RESULTS: Final[str] = "<p><s>a</s><b>a</b><i>a</i></p><pre>&lt;i&gt;</pre>"
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected"),
+    [
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "``", "b": "`", "i": ""}, "```\n```\n\n```\n<i>\n```", id="two-then-one"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "`", "b": "``", "i": ""}, "```\n```\n\n```\n<i>\n```", id="one-then-two"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "`", "b": "`", "i": "`"}, "```\n```\n\n```\n<i>\n```", id="three-ones"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "~~", "b": "~", "i": ""}, "~~~\n~~~\n\n```\n<i>\n```", id="tilde"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "\n``", "b": "`", "i": ""},
+            "```\n```\n\n```\n<i>\n```",
+            id="after-line-ending",
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "\n  ``", "b": "`", "i": ""},
+            "  ```\n```\n\n```\n<i>\n```",
+            id="indented",
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "``", "b": "`py", "i": ""}, "```py\n```\n\n```\n<i>\n```", id="info-string"
+        ),
+        pytest.param(
+            "<blockquote><p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre></blockquote>",
+            {"s": "``", "b": "`"},
+            "> ```\n>\n> ```\n> ```\n> <i>\n> ```",
+            id="quote",
+        ),
+        pytest.param(
+            "<ul><li><s>a</s><b>a</b><pre>&lt;i&gt;</pre></li></ul>",
+            {"s": "``", "b": "`"},
+            "- ```\n  ```\n  ```\n  <i>\n  ```",
+            id="item",
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "`", "b": "```", "i": ""},
+            "````\n````\n\n```\n<i>\n```",
+            id="one-then-three",
+        ),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "`", "b": "`", "i": ""}, "``\n\n```\n<i>\n```", id="two-only"),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "`", "b": "`x", "i": ""}, "``x\n\n```\n<i>\n```", id="two-then-text"
+        ),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "~~", "b": "`", "i": ""}, "~~`\n\n```\n<i>\n```", id="mixed"),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "`` ", "b": "`", "i": ""}, "`` `\n\n```\n<i>\n```", id="space-between"
+        ),
+        pytest.param(
+            "<p>x<s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>", {"s": "``", "b": "`"}, "x```\n\n```\n<i>\n```", id="text"
+        ),
+        pytest.param("<p>``<b>a</b></p><pre>&lt;i&gt;</pre>", {"b": "`"}, "\\`\\``\n\n```\n<i>\n```", id="writer-run"),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": f"\n{'- ' * 40}``", "b": "`", "i": ""},
+            f"{'- ' * 40}```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="long-head",
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": f"\n{'`' * 70}", "b": "`", "i": ""},
+            f"{'`' * 71}\n{'`' * 71}\n\n```\n<i>\n```",
+            id="long-run",
+        ),
+    ],
+)
+def test_converter_fence_run_split_across_results_keeps_the_code_after_it_code(
+    html: str, results: dict[str, str], expected: str
+) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters={tag: _constant(result) for tag, result in results.items()}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected"),
+    [
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "\n1", "b": ". x", "i": ""}, "1. x\n\n```\n<i>\n```", id="dot"),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "\n1", "b": ") x", "i": ""}, "1) x\n\n```\n<i>\n```", id="paren"),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "\n12", "b": ". x", "i": ""}, "12. x\n\n```\n<i>\n```", id="two-digits"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "\n", "b": "1", "i": ". x"}, "1. x\n\n```\n<i>\n```", id="digit-alone"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "\n1", "b": "", "i": ". x"}, "1. x\n\n```\n<i>\n```", id="empty-between"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "1", "b": ". x", "i": ""}, "1. x\n\n```\n<i>\n```", id="paragraph-start"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "z\n1", "b": ". x", "i": ""}, "z\n1. x\n\n```\n<i>\n```", id="interrupts"
+        ),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS, {"s": "\n1", "b": ".     x", "i": ""}, "1.     x\n\n```\n<i>\n```", id="wide"
+        ),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "\n1", "b": ".\tx", "i": ""}, "1.\tx\n\n```\n<i>\n```", id="tab"),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "\n1", "b": ".", "i": "\n"}, "1.\n\n\n    <i>", id="dot-alone"),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "\n1", "b": ".\n", "i": ""}, "1.\n\n\n    <i>", id="line-ending"),
+        pytest.param(_CODE_AFTER_THREE_RESULTS, {"s": "\n1", "b": ".5", "i": ""}, "1.5\n\n    <i>", id="no-space"),
+        pytest.param(
+            _CODE_AFTER_THREE_RESULTS,
+            {"s": "\n1234567890", "b": ". x", "i": ""},
+            "1234567890. x\n\n    <i>",
+            id="ten-digits",
+        ),
+        pytest.param(
+            "<blockquote><p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre></blockquote>",
+            {"s": "\n1", "b": ". x"},
+            "> \n> 1. x\n>\n> ```\n> <i>\n> ```",
+            id="quote",
+        ),
+        pytest.param(
+            "<ul><li><s>a</s><b>a</b><pre>&lt;i&gt;</pre></li></ul>",
+            {"s": "\n1", "b": ". x"},
+            "- \n  1. x\n\n  ```\n  <i>\n  ```",
+            id="item",
+        ),
+        pytest.param("<p>1<b>a</b></p><pre>&lt;i&gt;</pre>", {"b": ". x"}, "1. x\n\n```\n<i>\n```", id="writer-digit"),
+        pytest.param("<p><s>a</s>. x</p><pre>&lt;i&gt;</pre>", {"s": "\n1"}, "1\\. x\n\n    <i>", id="writer-dot"),
+        pytest.param("<p><s>a</s>) x</p><pre>&lt;i&gt;</pre>", {"s": "\n1"}, "1\\) x\n\n    <i>", id="writer-paren"),
+        pytest.param(
+            "<p>x <s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": "1", "b": ". x"},
+            "x 1. x\n\n    <i>",
+            id="text-before",
+        ),
+    ],
+)
+def test_converter_ordered_marker_split_across_results_keeps_the_code_after_it_code(
+    html: str, results: dict[str, str], expected: str
+) -> None:
+    converters = {tag: _constant(result) for tag, result in results.items()}
+    markdown = parse(html).to_markdown(Markdown(converters=converters, code=Markdown.Code(block_style="indented")))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+_CODE_AFTER_ONE_RESULT: Final[str] = "<p><u>a</u></p><pre>&lt;i&gt;</pre>"
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "options", "expected"),
+    [
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "<div\fid=x>"},
+            Markdown(),
+            "<div\fid=x>\n\n```\n<i>\n```",
+            id="form-feed-in-tag",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> ```\n\t> a"},
+            Markdown(),
+            "> ```\n\t> a\n\n```\n<i>\n```",
+            id="tab-before-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> ```\n    > a"},
+            Markdown(),
+            "> ```\n    > a\n\n```\n<i>\n```",
+            id="indented-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> ```\n> \ta"},
+            Markdown(),
+            "> ```\n> \ta\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tab-after-quote",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> a\nb\n> c"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> a\nb\n> c\n\n    <i>",
+            id="lazy-then-quoted",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> a\n2. b"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> a\n2. b\n\n```\n<i>\n```",
+            id="lazy-item",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "> > a\nb\n> c"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> > a\nb\n> c\n\n    <i>",
+            id="lazy-twice",
+        ),
+        pytest.param(
+            _CODE_AFTER_ONE_RESULT,
+            {"u": "a|b\n-|-\n2. x"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "a|b\n-|-\n2. x\n\n```\n<i>\n```",
+            id="item-after-table",
+        ),
+        pytest.param(
+            "<p><s>a</s><b>a</b></p><pre>&lt;i&gt;</pre>",
+            {"s": f"\n{'- ' * 40}", "b": "```"},
+            Markdown(code=Markdown.Code(language="a b")),
+            f"{'- ' * 40}```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="raw-invalid-default-language",
+        ),
+        pytest.param(
+            "<p><s>a</s><b>a</b></p><pre>a b</pre>",
+            {"s": f"\n{'- ' * 40}", "b": "```"},
+            Markdown(),
+            f"{'- ' * 40}```\n\n<pre><code>a&#32;b</code></pre>",
+            id="raw-space",
+        ),
+        pytest.param(
+            "<p><u>a</u></p><ul><li><pre>&lt;i&gt;</pre></li></ul>",
+            {"u": "```"},
+            Markdown(),
+            "```\n```\n\n- \n  ```\n  <i>\n  ```",
+            id="item-opened-by-code",
+        ),
+        pytest.param(
+            "<p><u>a</u></p><ul><li><pre>&lt;i&gt;</pre></li></ul>",
+            {"u": "> a\n2. b"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "> a\n2. b\n\n- \n  <pre><code>&#60;i&#62;</code></pre>",
+            id="item-opened-by-code-after-lazy",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><pre>&lt;i&gt;</pre></li></ul>",
+            {"u": "\n1.   x"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "- \n  1.   x\n\n  ```\n  <i>\n  ```",
+            id="wide-item-before-code",
+        ),
+        pytest.param(
+            "<ul><li><ul><li><u></u><pre>&lt;i&gt;</pre></li></ul></li></ul>",
+            {"u": "\n  ```\n\t```"},
+            Markdown(),
+            "- \n  - \n    \n      ```\n    \t```\n    ```\n    <i>\n    ```",
+            id="tab-in-nested-item",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><blockquote><pre>&lt;i&gt;</pre></blockquote></li></ul>",
+            {"u": "> a\nb"},
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "- > a\n  b\n  > <pre><code>&#60;i&#62;</code></pre>",
+            id="lazy-before-quote",
+        ),
+        pytest.param(
+            "<div><p><u>a</u></p><blockquote><pre>&lt;i&gt;</pre></blockquote></div>",
+            {"u": "```"},
+            Markdown(),
+            "```\n\n> ```\n> <i>\n> ```",
+            id="quote-in-converted-block",
+        ),
+        pytest.param(
+            "<p><u>a</u></p><blockquote><p>&lt;i&gt;</p></blockquote>",
+            {"u": "```"},
+            Markdown(),
+            "```\n```\n\n> \\<i>",
+            id="quote-after",
+        ),
+        pytest.param(
+            "<div>t <span><u>a</u><pre>&lt;i&gt;</pre></span></div>",
+            {"u": "<x-a>"},
+            Markdown(code=Markdown.Code(block_style="indented"), document=Markdown.Document(block_spacing="single")),
+            "t <x-a>\n<pre><code>&#60;i&#62;</code></pre>",
+            id="tag-heading-a-converted-inline",
+        ),
+    ],
+)
+def test_converter_result_containers_keep_the_code_after_them_code(
+    html: str, results: dict[str, str], options: Markdown, expected: str
+) -> None:
+    converters = {"div": lambda _element, text: text, "span": lambda _element, text: text} | {
+        tag: _constant(result) for tag, result in results.items()
+    }
+    markdown = parse(html).to_markdown(replace(options, converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        pytest.param("{text}", "```\n\n<pre><code>&#60;i&#62;</code></pre>", id="kept"),
+        pytest.param("{text}\n```", "```\n\n<pre><code>&#60;i&#62;</code></pre>\n```", id="fence-closed-after"),
+        pytest.param(
+            "{text}\n\n{text}",
+            "```\n\n<pre><code>&#60;i&#62;</code></pre>\n\n```\n\n<pre><code>&#60;i&#62;</code></pre>",
+            id="repeated",
+        ),
+    ],
+)
+def test_converter_result_left_open_in_a_converted_block_keeps_the_code_after_it_code(
+    template: str, expected: str
+) -> None:
+    converters = {"u": lambda _element, _text: "```", "div": lambda _element, text: template.format(text=text)}
+    markdown = parse("<div><p><u>a</u></p><pre>&lt;i&gt;</pre></div>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("i")
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "options", "expected"),
+    [
+        pytest.param(
+            "<u>a</u><pre>x</pre>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "    x",
+            id="empty-at-the-start-indented",
+        ),
+        pytest.param("<u>a</u><pre>x</pre>", "", Markdown(), "```\nx\n```", id="empty-at-the-start-fenced"),
+        pytest.param(
+            "<u>a</u><pre>x</pre>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            "    x",
+            id="empty-at-the-start-wrapped",
+        ),
+        pytest.param(
+            "<u>a</u><pre>x</pre>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            " \n\n    x",
+            id="space-at-the-start-indented",
+        ),
+        pytest.param("<u>a</u><pre>x</pre>", " ", Markdown(), " \n\n```\nx\n```", id="space-at-the-start-fenced"),
+        pytest.param(
+            "<u>a</u><pre>x</pre>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            " \n\n    x",
+            id="space-at-the-start-wrapped",
+        ),
+        pytest.param(
+            "<p>t</p><u>a</u><pre>x</pre>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "t\n\n\n\n    x",
+            id="empty-after-a-block-indented",
+        ),
+        pytest.param(
+            "<p>t</p><u>a</u><pre>x</pre>", "", Markdown(), "t\n\n\n\n```\nx\n```", id="empty-after-a-block-fenced"
+        ),
+        pytest.param(
+            "<p>t</p><u>a</u><pre>x</pre>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            "t\n\n\n\n    x",
+            id="empty-after-a-block-wrapped",
+        ),
+        pytest.param(
+            "<p>t</p><u>a</u><pre>x</pre>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "t\n\n \n\n    x",
+            id="space-after-a-block-indented",
+        ),
+        pytest.param(
+            "<p>t</p><u>a</u><pre>x</pre>", " ", Markdown(), "t\n\n \n\n```\nx\n```", id="space-after-a-block-fenced"
+        ),
+        pytest.param(
+            "<p>t</p><u>a</u><pre>x</pre>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            "t\n\n \n\n    x",
+            id="space-after-a-block-wrapped",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><pre>x</pre></li></ul>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "- \n  ```\n  x\n  ```",
+            id="empty-in-an-item-indented",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><pre>x</pre></li></ul>",
+            "",
+            Markdown(),
+            "- \n  ```\n  x\n  ```",
+            id="empty-in-an-item-fenced",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><pre>x</pre></li></ul>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            "- \n  ```\n  x\n  ```",
+            id="empty-in-an-item-wrapped",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><pre>x</pre></li></ul>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "-  \n\n      x",
+            id="space-in-an-item-indented",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><pre>x</pre></li></ul>",
+            " ",
+            Markdown(),
+            "-  \n  ```\n  x\n  ```",
+            id="space-in-an-item-fenced",
+        ),
+        pytest.param(
+            "<ul><li><u>a</u><pre>x</pre></li></ul>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            "-  \n\n      x",
+            id="space-in-an-item-wrapped",
+        ),
+        pytest.param(
+            "<blockquote><u>a</u><pre>x</pre></blockquote>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            ">\n>\n>     x",
+            id="empty-in-a-quote-indented",
+        ),
+        pytest.param(
+            "<blockquote><u>a</u><pre>x</pre></blockquote>",
+            "",
+            Markdown(),
+            ">\n>\n> ```\n> x\n> ```",
+            id="empty-in-a-quote-fenced",
+        ),
+        pytest.param(
+            "<blockquote><u>a</u><pre>x</pre></blockquote>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            ">\n>\n>     x",
+            id="empty-in-a-quote-wrapped",
+        ),
+        pytest.param(
+            "<blockquote><u>a</u><pre>x</pre></blockquote>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            ">  \n>\n>     x",
+            id="space-in-a-quote-indented",
+        ),
+        pytest.param(
+            "<blockquote><u>a</u><pre>x</pre></blockquote>",
+            " ",
+            Markdown(),
+            ">  \n>\n> ```\n> x\n> ```",
+            id="space-in-a-quote-fenced",
+        ),
+        pytest.param(
+            "<blockquote><u>a</u><pre>x</pre></blockquote>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            ">  \n>\n>     x",
+            id="space-in-a-quote-wrapped",
+        ),
+        pytest.param(
+            "<u>a</u><u>a</u><u>a</u><pre>x</pre>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "    x",
+            id="empty-in-a-row-indented",
+        ),
+        pytest.param("<u>a</u><u>a</u><u>a</u><pre>x</pre>", "", Markdown(), "```\nx\n```", id="empty-in-a-row-fenced"),
+        pytest.param(
+            "<u>a</u><u>a</u><u>a</u><pre>x</pre>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            "    x",
+            id="empty-in-a-row-wrapped",
+        ),
+        pytest.param(
+            "<u>a</u><u>a</u><u>a</u><pre>x</pre>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "   \n\n    x",
+            id="space-in-a-row-indented",
+        ),
+        pytest.param(
+            "<u>a</u><u>a</u><u>a</u><pre>x</pre>", " ", Markdown(), "   \n\n```\nx\n```", id="space-in-a-row-fenced"
+        ),
+        pytest.param(
+            "<u>a</u><u>a</u><u>a</u><pre>x</pre>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            "   \n\n    x",
+            id="space-in-a-row-wrapped",
+        ),
+        pytest.param(
+            "<div><u>a</u><pre>x</pre></div>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "```\nx\n```",
+            id="empty-in-a-converted-block-indented",
+        ),
+        pytest.param(
+            "<div><u>a</u><pre>x</pre></div>", "", Markdown(), "```\nx\n```", id="empty-in-a-converted-block-fenced"
+        ),
+        pytest.param(
+            "<div><u>a</u><pre>x</pre></div>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            "```\nx\n```",
+            id="empty-in-a-converted-block-wrapped",
+        ),
+        pytest.param(
+            "<div><u>a</u><pre>x</pre></div>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            " \n\n```\nx\n```",
+            id="space-in-a-converted-block-indented",
+        ),
+        pytest.param(
+            "<div><u>a</u><pre>x</pre></div>",
+            " ",
+            Markdown(),
+            " \n\n```\nx\n```",
+            id="space-in-a-converted-block-fenced",
+        ),
+        pytest.param(
+            "<div><u>a</u><pre>x</pre></div>",
+            " ",
+            Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
+            " \n\n```\nx\n```",
+            id="space-in-a-converted-block-wrapped",
+        ),
+        pytest.param(
+            "<u>a</u><div>b</div><pre>x</pre>",
+            "",
+            Markdown(code=Markdown.Code(block_style="indented")),
+            "b\n\n    x",
+            id="empty-then-text",
+        ),
+    ],
+)
+def test_converter_result_without_text_before_a_code_block(
+    html: str, result: str, options: Markdown, expected: str
+) -> None:
+    converters = {"u": lambda _element, _text: result, "div": lambda _element, text: text}
+    markdown = parse(html).to_markdown(replace(options, converters=converters))
+    assert markdown == expected
+    assert "x" in [code.text.strip() for code in parse(MarkdownIt("commonmark").render(markdown)).select("pre code")]
+
+
+@pytest.mark.parametrize(
+    ("html", "piece"),
+    [
+        pytest.param("<p><u>{a}</u></p><pre>x</pre>", "\n```", id="fences-before-one-block"),
+        pytest.param("<p><u>{a}</u></p><pre>x</pre>", "\n- x\n  ```", id="items-before-one-block"),
+        pytest.param("{blocks}", "```", id="fence-before-each-block"),
+    ],
+)
+def test_converter_result_left_open_before_code_is_read_in_linear_steps(
+    html: str, piece: str, work_steps: WorkSteps
+) -> None:
+    options = Markdown(converters={"u": lambda _element, text: piece * text.count("a")})
+    work_steps.assert_linear(
+        lambda n: partial(parse(html.format(a="a" * n, blocks="<p><u>a</u></p><pre>x</pre>" * n)).to_markdown, options),
+        (500, 2000),
     )
 
 
@@ -5531,14 +7058,12 @@ def test_nested_converter_can_replace_itself() -> None:
         pytest.param("<p>x <u>a</u>lt;y</p>", "&", "x \\&lt;y", "<p>x &amp;lt;y</p>", id="entity-name"),
         pytest.param("<p>x <u>a</u>60;y</p>", "&#", "x \\&#60;y", "<p>x &amp;#60;y</p>", id="entity-number"),
         pytest.param("<p>x <u>a</u>amp;</p>", "a&", "x a\\&amp;", "<p>x a&amp;amp;</p>", id="entity-after-text"),
-        pytest.param(
-            "<p>x <u>a</u>c)</p>", "[a](b)", "x [a](b)c\\)", '<p>x <a href="b">a</a>c)</p>', id="finished-link"
-        ),
+        pytest.param("<p>x <u>a</u>c)</p>", "[a](b)", "x [a](b)c)", '<p>x <a href="b">a</a>c)</p>', id="finished-link"),
         pytest.param("<p>x <u>a</u>`b</p>", "`a`", "x `a`&#96;b", "<p>x <code>a</code>`b</p>", id="finished-code-span"),
         pytest.param(
             "<p>x <u>a</u>z</p><p>y)`</p>",
             "[a](`",
-            "x [a](`z\n\ny)\\`",
+            "x \\[a\\](`z\n\ny)\\`",
             "<p>x [a](`z</p>\n<p>y)`</p>",
             id="next-paragraph",
         ),
@@ -5565,6 +7090,2627 @@ def test_converter_result_left_unfinished_keeps_following_text(
 def test_converter_result_left_unfinished_is_kept_without_escaping(html: str, result: str, expected: str) -> None:
     options = Markdown(converters={"u": lambda _element, _text: result}, escaping=Markdown.Escaping(mode="none"))
     assert parse(html).to_markdown(options) == expected
+
+
+def _returns(result: str) -> Converter:
+    return lambda _element, _text: result
+
+
+def _passes(_element: Element, text: str) -> str:
+    return text
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected", "rendered"),
+    [
+        pytest.param(
+            "<p>x <i>a</i>//pwn.example<u>b</u></p>",
+            {"i": _returns("![a]("), "u": _returns(")")},
+            "x ![a](//pwn.example\\)",
+            "<p>x ![a](//pwn.example)</p>",
+            id="later-result",
+        ),
+        pytest.param(
+            "<p>x <s><i>a</i>//pwn.example<u>b</u></s></p>",
+            {"i": _returns("![a]("), "u": _returns(")"), "s": lambda _element, text: text},
+            "x !\\[a\\](//pwn.example)",
+            "<p>x ![a](//pwn.example)</p>",
+            id="same-placement-breaks-opener",
+        ),
+        pytest.param(
+            "<p>x <s><i>a</i>//pwn.example<u>b</u></s></p>",
+            {"i": _returns("![a]("), "u": _returns(")"), "s": lambda _element, text: f"\n\n{text}"},
+            "x \n\n!\\[a\\](//pwn.example)",
+            "<p>x</p>\n<p>![a](//pwn.example)</p>",
+            id="moved-by-parent",
+        ),
+        pytest.param(
+            "<p>x <i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x`"), "u": _returns("`a)`")},
+            "x \\[a\\](x`y`a)`",
+            "<p>x [a](x<code>y</code>a)`</p>",
+            id="code-span-after-opener",
+        ),
+        pytest.param(
+            "<p>x</p><div><u>a</u>doc<i>b</i></div>",
+            {"u": _returns("\n\n    [a]("), "i": _returns(")\n\n")},
+            "x\n\n\n\n    [a](doc)",
+            "<p>x</p>\n<pre><code>[a](doc)\n</code></pre>",
+            id="indented-code",
+        ),
+        pytest.param(
+            "<p>x <s><u>a</u>//pwn.example<i>b</i></s></p>",
+            {"u": _returns("[a]("), "i": _returns(")"), "s": lambda _element, text: f"\n\n    {text}\n\n"},
+            "x \n\n    [a](//pwn.example)",
+            "<p>x</p>\n<pre><code>[a](//pwn.example)\n</code></pre>",
+            id="indented-code-by-parent",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns('[a](x "'), "i": _returns('")')},
+            '[a](x "//pwn.example")',
+            '<p><a href="x" title="//pwn.example">a</a></p>',
+            id="title-double",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a](/ok '"), "i": _returns("')")},
+            "[a](/ok '//pwn.example')",
+            '<p><a href="/ok" title="//pwn.example">a</a></p>',
+            id="title-single",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a](x ("), "i": _returns("))")},
+            "[a](x (//pwn.example))",
+            '<p><a href="x" title="//pwn.example">a</a></p>',
+            id="title-paren",
+        ),
+        pytest.param(
+            "<p>x <s><u>a</u>//pwn.example<i>b</i></s></p>",
+            {"u": _returns("[a]("), "i": _returns(")"), "s": lambda _element, text: f'[x](/y "{text}")'},
+            'x [x](/y "[a](//pwn.example\\)")',
+            '<p>x <a href="/y" title="[a](//pwn.example)">x</a></p>',
+            id="title-by-parent",
+        ),
+        pytest.param(
+            "<p><kbd>(</kbd>//pwn.example<i>a</i></p>",
+            {"kbd": _returns("[a](x"), "i": _returns(")")},
+            "[a](x//pwn.example\\)",
+            "<p>[a](x//pwn.example)</p>",
+            id="opener-matches-child-text",
+        ),
+        pytest.param(
+            "<p><i>a</i>//pwn.example<u>b</u></p>",
+            {"i": _returns("[a](x\\\ny"), "u": _returns(")")},
+            "[a](x\\\ny//pwn.example\\)",
+            "<p>[a](x<br />\ny//pwn.example)</p>",
+            id="backslash-before-line-end",
+        ),
+        pytest.param(
+            "<p><i>a</i>//pwn.example<u>b</u></p>",
+            {"i": _returns("[a](<x\\\ny"), "u": _returns(">)")},
+            "[a](<x\\\ny//pwn.example>\\)",
+            "<p>[a](&lt;x<br />\ny//pwn.example&gt;)</p>",
+            id="backslash-before-line-end-angle",
+        ),
+        pytest.param(
+            "<p>x <i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x `"), "u": _returns(")`")},
+            "x [a](x `y)`",
+            "<p>x [a](x <code>y)</code></p>",
+            id="code-span-before-opener",
+        ),
+        pytest.param(
+            "<p><s><i>a</i>y</s><u>b</u></p>",
+            {"i": _returns("[a]("), "s": lambda _element, text: text * 2, "u": _returns(")")},
+            "[a](y[a](y\\)",
+            "<p>[a](y[a](y)</p>",
+            id="child-text-twice",
+        ),
+        pytest.param(
+            "<p><s><i>a</i>y</s><u>b</u></p>",
+            {"i": _returns("[a]("), "s": lambda _element, text: f"{text} {text}", "u": _returns(")")},
+            "[a](y [a](y\\)",
+            "<p>[a](y [a](y)</p>",
+            id="child-text-twice-apart",
+        ),
+        pytest.param(
+            "<p><s>y</s><u>b</u></p>",
+            {"s": lambda _element, text: f"[a](y{text}", "u": _returns(")")},
+            "[a](yy\\)",
+            "<p>[a](yy)</p>",
+            id="child-text-in-wrapper-text",
+        ),
+        pytest.param(
+            "<p><s>y</s><u>b</u></p>",
+            {"s": lambda _element, text: f"[a]({text}", "u": _returns(")")},
+            "[a](y\\)",
+            "<p>[a](y)</p>",
+            id="single-character-child-text",
+        ),
+        pytest.param(
+            f"<p><s>{'y' * 300}</s><u>b</u></p>",
+            {"s": lambda _element, text: f"[a]({text}", "u": _returns(")")},
+            f"[a]({'y' * 300}\\)",
+            f"<p>[a]({'y' * 300})</p>",
+            id="long-child-text",
+        ),
+        pytest.param(
+            "<p><s><i>a</i>y<b>c</b></s><u>d</u></p>",
+            {
+                "i": _returns(" \t"),
+                "b": _returns("\n "),
+                "s": lambda _element, text: f"[a]({text.strip()}",
+                "u": _returns(")"),
+            },
+            "[a](y\\)",
+            "<p>[a](y)</p>",
+            id="stripped-child-text",
+        ),
+        pytest.param(
+            "<p><s></s><u>b</u></p>",
+            {"s": lambda _element, text: f"[a](y{text}", "u": _returns(")")},
+            "[a](y)",
+            '<p><a href="y">a</a></p>',
+            id="empty-child-text",
+        ),
+        pytest.param(
+            "<p><s><i>a</i>yz</s><u>b</u></p>",
+            {"i": _returns("[a]("), "s": lambda _element, text: text.upper(), "u": _returns(")")},
+            "[A](YZ)",
+            '<p><a href="YZ">A</a></p>',
+            id="rewritten-child-text",
+        ),
+        pytest.param(
+            "<p><span>x<u>a</u>//pwn.example<i>b</i></span></p>",
+            {"span": lambda _element, text: f"- {text}", "u": _returns("\n\n    [a]("), "i": _returns(")")},
+            "- x\n\n    \\[a\\](//pwn.example)",
+            "<ul>\n<li>\n<p>x</p>\n<p>[a](//pwn.example)</p>\n</li>\n</ul>",
+            id="indented-in-parent-item",
+        ),
+        pytest.param(
+            "<p><span>x<u>a</u>//pwn.example<i>b</i></span></p>",
+            {"span": lambda _element, text: f"1. {text}", "u": _returns("\n\n    [a]("), "i": _returns(")")},
+            "1. x\n\n    \\[a\\](//pwn.example)",
+            "<ol>\n<li>\n<p>x</p>\n<p>[a](//pwn.example)</p>\n</li>\n</ol>",
+            id="indented-in-parent-ordered-item",
+        ),
+        pytest.param(
+            "<div><u>a</u>//pwn.example<i>b</i></div>",
+            {"u": _returns("\n\n\t[a]("), "i": _returns(")")},
+            "\t[a](//pwn.example)",
+            "<pre><code>[a](//pwn.example)\n</code></pre>",
+            id="tab-indented-code",
+        ),
+        pytest.param(
+            "<div><u>a</u>//pwn.example<i>b</i></div>",
+            {"u": _returns("\n\n \t[a]("), "i": _returns(")")},
+            " \t[a](//pwn.example)",
+            "<pre><code>[a](//pwn.example)\n</code></pre>",
+            id="space-tab-indented-code",
+        ),
+        pytest.param(
+            "<blockquote><u>a</u>//pwn.example<i>b</i></blockquote>",
+            {"u": _returns("\n\n\t[a]("), "i": _returns(")")},
+            "> \n> \n> \t[a](//pwn.example\\)",
+            "<blockquote>\n<p>[a](//pwn.example)</p>\n</blockquote>",
+            id="tab-in-quote",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("# h\n    [a]("), "i": _returns(")")},
+            "# h\n    [a](//pwn.example)",
+            "<h1>h</h1>\n<pre><code>[a](//pwn.example)\n</code></pre>",
+            id="indented-after-heading",
+        ),
+        pytest.param(
+            "<p><span><u>a</u>//pwn.example<i>b</i></span></p>",
+            {"span": lambda _element, text: f"# {text}", "u": _returns("\n    [a]("), "i": _returns(")")},
+            "# \n    [a](//pwn.example)",
+            "<h1></h1>\n<pre><code>[a](//pwn.example)\n</code></pre>",
+            id="indented-after-parent-heading",
+        ),
+        pytest.param(
+            "<u>a</u>//pwn.example<i>b</i>",
+            {"u": _returns("\n    [a]("), "i": _returns(")")},
+            "    [a](//pwn.example)",
+            "<pre><code>[a](//pwn.example)\n</code></pre>",
+            id="indented-at-document-start",
+        ),
+        pytest.param(
+            "<p>x</p><s>s</s><u>a</u>//pwn.example<i>b</i>",
+            {"s": _returns("\n\n  "), "u": _returns("  [a]("), "i": _returns(")")},
+            "x\n\n\n\n    [a](//pwn.example)",
+            "<p>x</p>\n<pre><code>[a](//pwn.example)\n</code></pre>",
+            id="indent-split-across-results",
+        ),
+        pytest.param(
+            "<ul><li><p>x</p><p><u>a</u>//pwn.example<i>b</i></p></li></ul>",
+            {"u": _returns("\n      [a]("), "i": _returns(")")},
+            "- x\n\n  \n        [a](//pwn.example)",
+            "<ul>\n<li>\n<p>x</p>\n<pre><code>  [a](//pwn.example)\n</code></pre>\n</li>\n</ul>",
+            id="indented-in-writer-item",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("\n    [a]("), "i": _returns(")")},
+            "x \n    [a](//pwn.example\\)",
+            "<p>x\n[a](//pwn.example)</p>",
+            id="indented-paragraph-line",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a](`"), "i": _returns(")`")},
+            "\\[a\\](`//pwn.example)`",
+            "<p>[a](<code>//pwn.example)</code></p>",
+            id="backtick-in-opener-result",
+        ),
+        pytest.param(
+            '<p><i>a</i>y<a href="http://e.test/)">http://e.test/)</a><u>b</u></p>',
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "[a](xy[http://e.test/\\)](http://e.test/\\))\\)",
+            '<p>[a](xy<a href="http://e.test/)">http://e.test/)</a>)</p>',
+            id="writer-autolink",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("`[a](x"), "u": _returns(")\\`")},
+            "`[a](xy)\\`",
+            "<p><code>[a](xy)\\</code></p>",
+            id="escaped-backtick-closes-span",
+        ),
+        pytest.param(
+            "<p>x <s>//y.example</s></p>",
+            {"s": lambda _element, text: f"[a]({text})"},
+            "x [a](//y.example)",
+            '<p>x <a href="//y.example">a</a></p>',
+            id="result-link-around-its-text",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a]("), "i": _returns("<)")},
+            "[a](//pwn.example<\\)",
+            "<p>[a](//pwn.example&lt;)</p>",
+            id="lt-in-closer",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("![a]("), "i": _returns("<)")},
+            "![a](//pwn.example<\\)",
+            "<p>![a](//pwn.example&lt;)</p>",
+            id="lt-in-image-closer",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a]("), "i": _returns("<)>")},
+            "[a](//pwn.example<\\)>",
+            "<p>[a](//pwn.example&lt;)&gt;</p>",
+            id="lt-gt-in-closer",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a]("), "i": _returns("< )")},
+            "[a](//pwn.example< \\)",
+            "<p>[a](//pwn.example&lt; )</p>",
+            id="lt-space-in-closer",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a]("), "i": _returns("<1)")},
+            "[a](//pwn.example<1\\)",
+            "<p>[a](//pwn.example&lt;1)</p>",
+            id="lt-digit-in-closer",
+        ),
+        pytest.param(
+            "<p><u>a</u><s>s</s>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a]("), "s": _returns("<"), "i": _returns(")")},
+            "[a](\\<//pwn.example\\)",
+            "<p>[a](&lt;//pwn.example)</p>",
+            id="lt-in-sibling",
+        ),
+        pytest.param(
+            "<p><u>a</u><s>s</s>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a]("), "s": _returns("<b"), "i": _returns(")")},
+            "[a](\\<b//pwn.example\\)",
+            "<p>[a](&lt;b//pwn.example)</p>",
+            id="unclosed-tag-in-sibling",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("<[a]("), "i": _returns(")")},
+            "<[a](//pwn.example\\)",
+            "<p>&lt;[a](//pwn.example)</p>",
+            id="lt-before-opener",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("<b [a]("), "i": _returns(")")},
+            "<b [a](//pwn.example\\)",
+            "<p>&lt;b [a](//pwn.example)</p>",
+            id="unclosed-tag-before-opener",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a]("), "i": _returns('<b c=")">')},
+            '[a](//pwn.example<b c=")">',
+            '<p>[a](//pwn.example<b c=")"></p>',
+            id="closed-tag-in-closer",
+        ),
+        pytest.param(
+            "<p><u>a</u>//pwn.example<i>b</i></p>",
+            {"u": _returns("[a](`"), "i": _returns(")\n\n`")},
+            "\\[a\\](`//pwn.example)\n\n`",
+            "<p>[a](`//pwn.example)</p>\n<p>`</p>",
+            id="backtick-closed-past-blank-line",
+        ),
+        pytest.param(
+            '<p><u>a</u><a href="http://e.test/(y)">http://e.test/(y)</a><i>b</i></p>',
+            {"u": _returns("[a](/ok)"), "i": _returns("x")},
+            "[a](/ok)<http://e.test/(y)>x",
+            '<p><a href="/ok">a</a><a href="http://e.test/(y)">http://e.test/(y)</a>x</p>',
+            id="writer-autolink-after-closed-link",
+        ),
+        pytest.param(
+            '<p><u>a</u><a href="http://e.test/(y)">http://e.test/(y)</a><i>b</i></p>',
+            {"u": _returns('[a](/ok "'), "i": _returns('")')},
+            '[a](/ok "<http://e.test/(y)>")',
+            '<p><a href="/ok" title="&lt;http://e.test/(y)&gt;">a</a></p>',
+            id="writer-autolink-in-title",
+        ),
+        pytest.param(
+            "<p>x <u>a</u><i>b</i>y)</p>",
+            {"u": _returns("[a]("), "i": _returns("((a(b)))")},
+            "x [a](((a(b)))y\\)",
+            "<p>x [a](((a(b)))y)</p>",
+            id="parenthesis-run-in-destination",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>c)</p>",
+            {"u": _returns("[a](<(b)")},
+            "x [a](<(b)c\\)",
+            "<p>x [a](&lt;(b)c)</p>",
+            id="parenthesis-after-angle-bracket",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>y)</p>",
+            {"u": _returns("[a](\u2192")},
+            "x [a](\u2192y\\)",
+            "<p>x [a](\u2192y)</p>",
+            id="wide-result",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>p<i>b</i></p>",
+            {"u": _returns("[a]("), "i": _returns("\u2192)")},
+            "x [a](p\u2192\\)",
+            "<p>x [a](p\u2192)</p>",
+            id="wide-result-escaped",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>p<i>b</i></p>",
+            {"u": _returns("[a]("), "i": _returns("\U0001f600)")},
+            "x [a](p\U0001f600\\)",
+            "<p>x [a](p\U0001f600)</p>",
+            id="astral-result-escaped",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>y)</p>",
+            {"u": _returns("[a](\\x\\yz")},
+            "x [a](\\x\\yzy\\)",
+            "<p>x [a](\\x\\yzy)</p>",
+            id="backslash-pairs-in-destination",
+        ),
+        pytest.param(
+            "<table><tr><td><u>a</u>abcdefghijklmnopqrstuvwxyz <i>b</i>z)</td></tr></table>",
+            {"u": _returns("[a]("), "i": _returns("x")},
+            "| [a](abcdefghijklmnopqrstuvwxyz xz) |\n| --- |",
+            "<p>| [a](abcdefghijklmnopqrstuvwxyz xz) |\n| --- |</p>",
+            id="cell-line-past-its-head",
+        ),
+        pytest.param(
+            "<p>x <u>a</u>c)</p>",
+            {"u": _returns("[a](((b))")},
+            "x [a](((b))c\\)",
+            "<p>x [a](((b))c)</p>",
+            id="parenthesis-run-in-one-result",
+        ),
+        pytest.param(
+            "<p>x <s>q</s>y)</p>",
+            {"s": lambda _element, text: f"[a](((\r\n\r\n{text}z"},
+            "x [a](((\n\nqzy)",
+            "<p>x [a](((</p>\n<p>qzy)</p>",
+            id="carriage-returns-before-content",
+        ),
+        pytest.param(
+            "<p>x <u>a</u><br>1<span>) y</span></p>",
+            {"u": _returns("[a](b(")},
+            "x [a](b(  \n1\\) y",
+            "<p>x [a](b(<br />\n1) y</p>",
+            id="list-marker-in-open-destination",
+        ),
+        pytest.param(
+            "<p>x <s>((b))</s>c)</p>",
+            {"s": lambda _element, text: f"[a]({text}"},
+            "x [a](((b))c\\)",
+            "<p>x [a](((b))c)</p>",
+            id="parenthesis-run-in-content",
+        ),
+    ],
+)
+def test_converter_result_link_takes_no_document_text(
+    html: str, converters: dict[str, Converter], expected: str, rendered: str
+) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert MarkdownIt("commonmark").render(markdown).strip() == rendered
+
+
+_NESTED_OUTERS: Final[tuple[str, ...]] = ("[a](", "[a](y(", "[a](y()")
+_NESTED_INNERS: Final[tuple[str, ...]] = ("[b](`", "[b](", "[b](y(", "x`[b](")
+_NESTED_CLOSERS: Final[tuple[str, ...]] = (")`", "))`", ")", "`)", " )`)", "`)`)")
+_SOURCE: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?:href|src)  # the attribute a link or an image keeps its URL in
+    ="            # its quoted value opens
+    ([^"]*)       # the URL
+    "             # and closes
+    """,
+    re.VERBOSE,
+)
+
+
+@pytest.mark.parametrize(
+    ("outer", "inner", "closer"),
+    [
+        pytest.param(outer, inner, closer, id=f"{outer}-{inner}-{closer}")
+        for outer, inner, closer in product(_NESTED_OUTERS, _NESTED_INNERS, _NESTED_CLOSERS)
+    ],
+)
+def test_converter_result_nested_links_take_no_document_text(outer: str, inner: str, closer: str) -> None:
+    # an escape that fails one link leaves the parentheses every link around it counts as they were
+    converters = {"i": _returns(outer), "u": _returns(inner), "q": _returns(closer)}
+    markdown = parse("<p><i>a</i>//pwn.example<u>b</u>z<q>c</q></p>").to_markdown(Markdown(converters=converters))
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            '<section><abbr>x</abbr><a href="http://x.example/a(b)">t</a></section>',
+            {"abbr": lambda _element, text: f"[{text}](/x)", "section": lambda _element, text: f"<div>{text}</div>"},
+            "<div>[x](/x)[t](http://x.example/a(b))</div>",
+            id="link-after-closed-result-link-in-html",
+        ),
+        pytest.param(
+            '<section><abbr>x</abbr><img src="/i(1).png" alt="a"></section>',
+            {"abbr": lambda _element, text: f"[{text}](/x)", "section": lambda _element, text: f"```\n{text}\n```"},
+            "```\n[x](/x)![a](/i(1).png)\n```",
+            id="image-after-closed-result-link-in-code",
+        ),
+        pytest.param(
+            "<ol><li><u>a</u>y)z</li></ol>",
+            {"u": _returns("```\n![a](")},
+            "1. ```\n   ![a](y)z",
+            id="opener-in-fence-in-item",
+        ),
+        pytest.param(
+            "<h1>x<u>a</u>y</h1>",
+            {"u": lambda _element, text: f"\n    [a]({text}x){text}"},
+            "# x\n    [a](ax)ay",
+            id="opener-in-code-after-heading",
+        ),
+    ],
+)
+def test_converter_result_link_escape_shows_nowhere(html: str, converters: dict[str, Converter], expected: str) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "\\" not in MarkdownIt("commonmark").render(markdown)
+
+
+_WRAPPERS: Final[tuple[tuple[str, str], ...]] = (
+    ("![{}](/i)", '<img src="/i"'),
+    ("[{}](/y)", '<a href="/y">'),
+    ("[{}][r]\n\n[r]: /y", '<a href="/y">'),
+)
+_OPENERS: Final[tuple[str, ...]] = ("[a](", "![a](", "[a](`", "x[a](")
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "element", "opener"),
+    [
+        pytest.param(wrapper, element, opener, id=f"{wrapper}-{opener}")
+        for (wrapper, element), opener in product(_WRAPPERS, _OPENERS)
+    ],
+)
+def test_converter_result_link_escape_keeps_wrapping_link(wrapper: str, element: str, opener: str) -> None:
+    # escaping both brackets of the opener leaves the link text around it pairing as it did
+    converters = {"u": _returns(opener), "i": _returns(")"), "span": lambda _element, text: wrapper.format(text)}
+    markdown = parse("<p><span><u>a</u>//pwn.example<i>b</i></span></p>").to_markdown(Markdown(converters=converters))
+    rendered = MarkdownIt("commonmark").render(markdown)
+    assert element in rendered
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+_HELD_LINES: Final[tuple[str, ...]] = (
+    "2. q",
+    "1. q",
+    "- q",
+    "+ q",
+    "* q",
+    "10) q",
+    "# q",
+    "> q",
+    "===",
+    "---",
+    "```",
+    "~~~",
+    "    q",
+    "\tq",
+    "<div>",
+)
+_HELD_HOSTS: Final[tuple[str, ...]] = (
+    "<p>{}</p>",
+    "<blockquote><p>{}</p></blockquote>",
+    "<ul><li><p>{}</p></li></ul>",
+    "<ol><li>{}</li></ol>",
+    "<ul><li>q<ul><li>{}</li></ul></li></ul>",
+)
+_HELD_TITLES: Final[tuple[str, ...]] = (' "t\n{}\nz', '\n"t\n{}\nz')
+
+
+@pytest.mark.parametrize(
+    ("host", "title", "line"),
+    [
+        pytest.param(host, title, line, id=f"{host}-{title!r}-{line!r}")
+        for host, title, line in product(_HELD_HOSTS, _HELD_TITLES, _HELD_LINES)
+    ],
+)
+def test_converter_result_held_title_line_takes_no_document_text(host: str, title: str, line: str) -> None:
+    # a line in a held title that would start a block where none may interrupt a paragraph goes on with the title
+    converters = {"i": _returns("[a](x"), "u": _returns(title.format(line)), "q": _returns('")')}
+    markdown = parse(host.format("<i>a</i>y<u>b</u>w<q>c</q>")).to_markdown(Markdown(converters=converters))
+    assert "xy" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+_UNCLOSED_FIRSTS: Final[tuple[str, ...]] = ("[a](x '", '[a](x "', "[a](x (", "[a](x 't\n", "[a](<x")
+_UNCLOSED_MIDDLES: Final[tuple[str, ...]] = ("y", "y\n", "")
+_UNCLOSED_SECONDS: Final[tuple[str, ...]] = ("[a]( ", "[a](", "![a](")
+_UNCLOSED_TAILS: Final[tuple[str, ...]] = (")", "<em>)</em>", ")'", ') "')
+
+
+@pytest.mark.parametrize(
+    ("first", "middle", "second", "tail"),
+    [
+        pytest.param(first, middle, second, tail, id=f"{first!r}-{middle!r}-{second!r}-{tail!r}")
+        for first, middle, second, tail in product(
+            _UNCLOSED_FIRSTS, _UNCLOSED_MIDDLES, _UNCLOSED_SECONDS, _UNCLOSED_TAILS
+        )
+    ],
+)
+def test_converter_result_link_in_unclosed_title_takes_no_document_text(
+    first: str, middle: str, second: str, tail: str
+) -> None:
+    # a title or angle destination that never closes fails its link, and a link opened inside it is one then
+    converters = {"u": _returns(first), "v": _returns(second)}
+    html = f"<p><u>a</u>{middle}<v>b</v>//pwn.example{tail}</p>"
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+_INDENTED_LINES: Final[tuple[str, ...]] = ("    y\n", "\ty\n", "     y\n", "    y\n    z\n", "  \ty\n")
+_INDENTED_STARTS: Final[tuple[str, ...]] = ("\t", "    ", "")
+_INDENTED_HOSTS: Final[tuple[str, ...]] = ("<p>{}</p>", "<ul><li>{}</li></ul>", "<blockquote><p>{}</p></blockquote>")
+
+
+@pytest.mark.parametrize(
+    ("lines", "start", "host"),
+    [
+        pytest.param(lines, start, host, id=f"{lines!r}-{start!r}-{host}")
+        for lines, start, host in product(_INDENTED_LINES, _INDENTED_STARTS, _INDENTED_HOSTS)
+    ],
+)
+def test_converter_result_link_after_indented_lines_takes_no_document_text(lines: str, start: str, host: str) -> None:
+    # an indented line after a paragraph's goes on with it, so a link that opens on the next line is one
+    converters = {"u": _returns(f"[x\n{lines}{start}"), "v": _returns("]("), "w": _returns(")")}
+    html = host.format("<u>a</u><v>b</v>//pwn.example<w>c</w>")
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+_RETURN_LEADS: Final[tuple[str, ...]] = ("\r\n" * 32, "a\r\n" * 32, "\r\n\r" * 16)
+_RETURN_TEXTS: Final[tuple[str, ...]] = ("//pwn.example)", "a(b)//pwn.example)", "[b]//pwn.example)")
+_RETURN_HOSTS: Final[tuple[str, ...]] = ("<p>x<i>{}</i>y)</p>", "<p>x<i>{}</i></p>", "<ul><li>x<i>{}</i></li></ul>")
+
+
+@pytest.mark.parametrize(
+    ("lead", "text", "host"),
+    [
+        pytest.param(lead, text, host, id=f"{lead[:3]!r}-{text!r}-{host}")
+        for lead, text, host in product(_RETURN_LEADS, _RETURN_TEXTS, _RETURN_HOSTS)
+    ],
+)
+def test_converter_result_link_after_carriage_returns_takes_no_document_text(lead: str, text: str, host: str) -> None:
+    # the writer finds the text it handed the converter in the result after the result's line endings become newlines
+    converters = {"i": lambda _element, content: f"{lead}[a]({content}"}
+    rendered = MarkdownIt("commonmark").render(parse(host.format(text)).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+_MANY_LINES: Final[str] = "\n".join(f"l{index}" for index in range(50))
+_LINES_OF_ONE: Final[str] = "x\n" * 499  # with the last x, a label of 999 characters
+_DEFINITION_SPLITS: Final[tuple[tuple[str, str], ...]] = (
+    ("[r]: ", "//pwn.example"),
+    ("[r]:", " //pwn.example"),
+    ("[r]:\n", "//pwn.example"),
+    ("[r]: \n  ", "//pwn.example"),
+    ("[r]: //", "pwn.example"),
+    ("[r]: <//", "pwn.example>"),
+    ("[r]:<", "//pwn.example>"),
+    ('[r]: /x "', '//pwn.example"'),
+    ("[a\\]b]: ", "//pwn.example"),
+    ("[a\nb]: ", "//pwn.example"),
+    ("[a\nb\nc]: ", "//pwn.example"),
+    (f"[{_MANY_LINES}]: ", "//pwn.example"),
+    ("  [a\n  b\n   c]: ", "//pwn.example"),
+    ("[a\\]\nb\\\\\n\\[c]: ", "//pwn.example"),
+    ("[a\nb]:\n", "//pwn.example"),
+    ("[a\nb]: <", "//pwn.example>"),
+    (f"[{'x' * 999}]: ", "//pwn.example"),
+    (f"[{'x' * 1000}]: ", "//pwn.example"),
+    (f"[{_LINES_OF_ONE}x]: ", "//pwn.example"),
+    ("[a\\\nb]: ", "//pwn.example"),
+    ("[r]:\t", "//pwn.example"),
+    ("[r]: <a\\>", "//pwn.example>"),
+    ("[r]: <a\\", "//pwn.example>"),
+)
+_DEFINITION_LEADS: Final[tuple[str, ...]] = ("", "x\n\n", "# h\n", "   ")
+_DEFINITION_HOSTS: Final[tuple[str, ...]] = (
+    "<p>{}</p>",
+    "<ul><li>{}</li></ul>",
+    "<ol><li>{}</li></ol>",
+    "<blockquote><p>{}</p></blockquote>",
+    f"<p>{'.' * 70}{{}}</p>",
+)
+
+
+@pytest.mark.parametrize(
+    ("split", "lead", "host"),
+    [
+        pytest.param(split, lead, host, id=f"{split[0]!r}-{split[1]!r}-{lead!r}-{host}")
+        for split, lead, host in product(_DEFINITION_SPLITS, _DEFINITION_LEADS, _DEFINITION_HOSTS)
+    ],
+)
+def test_converter_result_definition_takes_no_document_text(split: tuple[str, str], lead: str, host: str) -> None:
+    # a definition a result leaves open at its end would take the document text after it as its destination
+    opener, text = split
+    converters = {"v": _returns(f"{lead}{opener}"), "w": _returns(opener[: opener.index("]:") + 1])}
+    html = f"{host.format(f'<v>a</v>{text}')}<p><w>a</w></p>"
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+_CONTAINER_LEADS: Final[tuple[str, ...]] = (
+    "> ",
+    ">",
+    "> > ",
+    "   > ",
+    ">\t",
+    ">  \t",
+    "- ",
+    "* ",
+    "+ ",
+    "-\t",
+    "1. ",
+    "1) ",
+    "123456789. ",
+    "> - ",
+    "- > ",
+    "x\n> ",
+    "# h\n> ",
+    " \t",
+    "\t",
+)
+_CONTAINER_SPLITS: Final[tuple[tuple[str, str], ...]] = (
+    ("[r]: ", "//pwn.example"),
+    ("[a\nb]: ", "//pwn.example"),
+    ("[r]:\n", "//pwn.example"),
+    ("[r]: <", "//pwn.example>"),
+)
+
+
+@pytest.mark.parametrize(
+    ("lead", "split", "host"),
+    [
+        pytest.param(lead, split, host, id=f"{lead!r}-{split[0]!r}-{host}")
+        for lead, split, host in product(_CONTAINER_LEADS, _CONTAINER_SPLITS, _DEFINITION_HOSTS)
+    ],
+)
+def test_converter_result_definition_in_its_own_container_takes_no_document_text(
+    lead: str, split: tuple[str, str], host: str
+) -> None:
+    # past the block quote and list item markers it opens, and the tab after a marker, the result's line starts the
+    # container's content, where a definition may open
+    opener, text = split
+    converters = {"v": _returns(f"{lead}{opener}"), "w": _returns(opener[: opener.index("]:") + 1])}
+    html = f"{host.format(f'<v>a</v>{text}')}<p><w>a</w></p>"
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+_LABEL_PIECES: Final[tuple[tuple[str, ...], ...]] = (
+    ("[a\nb", "]: "),
+    ("[a", "\nb]: "),
+    ("[a", "]: "),
+    ("[a\nb", "c]:\n"),
+    ("[a\nb]", ": "),
+    ("[a\n", "b\n", "c]: <"),
+    ("[a\\", "]: "),
+    ("[a\\\\", "]: "),
+    ("[a\\]", "b]: "),
+    (f"[{_MANY_LINES}", "]: "),
+    ("[a\n    >\nb", "]: "),
+    ("[a\n    >", "\nb]: "),
+    ("-\t", "[r]: "),
+    ("[a\n\t>\nb", "]: "),
+    ("[a\n    > >\nb", "]: "),
+    ("[a\n>     >\nb", "]: "),
+    ("- [a", "]: "),
+    ("1. [a", "]: "),
+)
+
+
+@pytest.mark.parametrize(
+    ("pieces", "between", "host"),
+    [
+        pytest.param(pieces, between, host, id=f"{pieces!r}-{between!r}-{host}")
+        for pieces, between, host in product(_LABEL_PIECES, ("", "x"), _DEFINITION_HOSTS)
+    ],
+)
+def test_converter_result_closing_a_label_takes_no_document_text(
+    pieces: tuple[str, ...], between: str, host: str
+) -> None:
+    # a result that closes a label an earlier result opened leaves the definition open as one result holding it would
+    tags = between.join(f"<c{index}>a</c{index}>" for index in range(len(pieces)))
+    converters = {f"c{index}": _returns(piece) for index, piece in enumerate(pieces)}
+    references: dict[str, dict[str, dict[str, str]]] = {}
+    MarkdownIt("commonmark").parse(
+        parse(host.format(f"{tags}//pwn.example")).to_markdown(Markdown(converters=converters)), references
+    )
+    assert [entry["href"] for entry in references.get("references", {}).values() if "pwn" in entry["href"]] == []
+
+
+@pytest.mark.parametrize(
+    ("pieces", "html", "expected"),
+    [
+        pytest.param(("[a\n\nb]: ",), "<p><c0>a</c0>//pwn.example</p>", "[a\n\nb]: //pwn.example", id="blank-line"),
+        pytest.param(
+            ("[a\n \t\nb]: ",), "<p><c0>a</c0>//pwn.example</p>", "[a\n \t\nb]: //pwn.example", id="space-line"
+        ),
+        pytest.param(
+            ("[note]: see below",), "<p><c0>a</c0>//pwn.example</p>", "[note]: see below//pwn.example", id="whole"
+        ),
+        pytest.param(
+            ("[a\n\nb", "]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "[a\n\nb]: //pwn.example", id="blank-before"
+        ),
+        pytest.param(
+            ("[a\n\nb", "]: "),
+            "<blockquote><p><c0>a</c0><c1>a</c1>//pwn.example</p></blockquote>",
+            "> [a\n> \n> b]: //pwn.example",
+            id="quote-blank-before",
+        ),
+        pytest.param(
+            ("[a", ": "), "<p><c0>a</c0>]<c1>a</c1>//pwn.example</p>", "[a\\]: //pwn.example", id="escaped-bracket"
+        ),
+        pytest.param(
+            ("x [a", "]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "x [a]: //pwn.example", id="mid-line"
+        ),
+        pytest.param(
+            ("[a]b", "]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "[a]b]: //pwn.example", id="closed-before"
+        ),
+        pytest.param(
+            ("[a\n\t\nb", "]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "[a\n\t\nb]: //pwn.example",
+            id="tab-line-before",
+        ),
+        pytest.param(("[ ]: ",), "<p><c0>a</c0>//pwn.example</p>", "[ ]: //pwn.example", id="blank-label"),
+        pytest.param(("[r]:\n\n",), "<p><c0>a</c0>//pwn.example</p>", "[r]:\n\n//pwn.example", id="blank-after"),
+        pytest.param(("[r]: <x>",), "<p><c0>a</c0>y</p>", "[r]: <x>y", id="angle-closed"),
+        pytest.param(("[r]: <x\n",), "<p><c0>a</c0>//pwn.example</p>", "[r]: \\<x\n//pwn.example", id="angle-line"),
+        pytest.param(("    [r]: ",), "<p><c0>a</c0>//pwn.example</p>", "    [r]: //pwn.example", id="code"),
+        pytest.param(("\t[r]: ",), "<p><c0>a</c0>//pwn.example</p>", "\t[r]: //pwn.example", id="tab-code"),
+        pytest.param(("-     [r]: ",), "<p><c0>a</c0>//pwn.example</p>", "-     [r]: //pwn.example", id="item-code"),
+        pytest.param(
+            ("- \t  [r]: ",), "<p><c0>a</c0>//pwn.example</p>", "- \t  [r]: //pwn.example", id="item-tab-code"
+        ),
+        pytest.param((">     [r]: ",), "<p><c0>a</c0>//pwn.example</p>", ">     [r]: //pwn.example", id="quote-code"),
+        pytest.param(
+            ("1234567890. [r]: ",), "<p><c0>a</c0>//pwn.example</p>", "1234567890. [r]: //pwn.example", id="ten-digits"
+        ),
+        pytest.param(
+            ("[a\n", "\nb]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "[a\n\nb]: //pwn.example", id="blank-across"
+        ),
+        pytest.param(
+            ("[a\n  ", "\nb]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "[a\n  \nb]: //pwn.example",
+            id="spaces-across",
+        ),
+        pytest.param(
+            ("[a\n>", "\nb]: "),
+            "<blockquote><p><c0>a</c0><c1>a</c1>//pwn.example</p></blockquote>",
+            "> [a\n> >\n> b]: //pwn.example",
+            id="quote-marker-across",
+        ),
+        pytest.param(("x\n[r]: ",), "<p><c0>a</c0>//pwn.example</p>", "x\n[r]: //pwn.example", id="paragraph-line"),
+        pytest.param(
+            ("x\n[r]: ",),
+            "<p>w</p><p><c0>a</c0>//pwn.example</p>",
+            "w\n\nx\n[r]: //pwn.example",
+            id="paragraph-line-after-blank",
+        ),
+        pytest.param(
+            ("`x\n[a\nb]: `",), "<p><c0>a</c0>//pwn.example</p>", "`x\n[a\nb]: `//pwn.example", id="code-span-lines"
+        ),
+        pytest.param(("> x\n[r]: ",), "<p><c0>a</c0>//pwn.example</p>", "> x\n[r]: //pwn.example", id="lazy-line"),
+        pytest.param(("x\n2. [r]: ",), "<p><c0>a</c0>//pwn.example</p>", "x\n2. [r]: //pwn.example", id="item-of-two"),
+        pytest.param(
+            ("<div>\n[a\nb]: ",), "<p><c0>a</c0>//pwn.example</p>", "<div>\n[a\nb]: \n\n//pwn.example", id="html-block"
+        ),
+        pytest.param(
+            ("<!--\n[a\nb]: ",),
+            "<p><c0>a</c0>//pwn.example</p>",
+            "<!--\n[a\nb]: \n-->\n\n//pwn.example",
+            id="html-comment",
+        ),
+        pytest.param(("```\n[a\nb]: ",), "<p><c0>a</c0>//pwn.example</p>", "```\n[a\nb]: //pwn.example", id="fence"),
+        pytest.param(("# h\n\t[r]: ",), "<p><c0>a</c0>//pwn.example</p>", "# h\n\t[r]: //pwn.example", id="code-line"),
+        pytest.param(
+            ("x\n[r]: ",),
+            "<blockquote><p><c0>a</c0>//pwn.example</p></blockquote>",
+            "> x\n> [r]: //pwn.example",
+            id="quoted-paragraph-line",
+        ),
+        pytest.param(
+            ("x\n[r]: ",), "<p>w<br><c0>a</c0>//pwn.example</p>", "w  \nx\n[r]: //pwn.example", id="writer-paragraph"
+        ),
+        pytest.param(
+            ("x\n[r]: ",), "<p>w <c0>a</c0>//pwn.example</p>", "w x\n[r]: //pwn.example", id="writer-paragraph-line"
+        ),
+        pytest.param(
+            ("[a", "]x: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "[a]x: //pwn.example", id="no-colon-after"
+        ),
+        pytest.param(("x\n-[r]: ",), "<p><c0>a</c0>//pwn.example</p>", "x\n-[r]: //pwn.example", id="dash-on-line"),
+        pytest.param(("-[r]: ",), "<p><c0>a</c0>//pwn.example</p>", "-[r]: //pwn.example", id="dash"),
+        pytest.param(
+            ("[r", "]:\n\n"),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "[r]:\n\n//pwn.example",
+            id="blank-after-across",
+        ),
+        pytest.param(
+            ("a <b>x</b>", "x\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "a <b>x</b>x\n[r]: //pwn.example",
+            id="tag-in-paragraph",
+        ),
+        pytest.param(
+            ("<b>a</b>\n", "<i>b</i>\nx\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "<b>a</b>\n<i>b</i>\nx\n[r]: //pwn.example",
+            id="tag-lines-before",
+        ),
+        pytest.param(
+            ("<b>a</b>\n", "x\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "<b>a</b>\nx\n[r]: //pwn.example",
+            id="tag-line-before",
+        ),
+        pytest.param(
+            ("a\tb\nw ", "x\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "a\tb\nw x\n[r]: //pwn.example",
+            id="tab-in-paragraph",
+        ),
+        pytest.param(
+            ("x\n[r]: ",),
+            "<p>a</p><p>w <c0>a</c0>//pwn.example</p>",
+            "a\n\nw x\n[r]: //pwn.example",
+            id="paragraph-after-blank",
+        ),
+        pytest.param(
+            ("x\n[r]: ",),
+            "<blockquote><p>w <c0>a</c0>//pwn.example</p></blockquote>",
+            "> w x\n> [r]: //pwn.example",
+            id="quoted-writer-paragraph",
+        ),
+        pytest.param(
+            ("x\n[r]: ",),
+            "<ul><li>w <c0>a</c0>//pwn.example</li></ul>",
+            "- w x\n  [r]: //pwn.example",
+            id="item-paragraph",
+        ),
+        pytest.param(("[r]: ",), "<p>w <c0>a</c0>//pwn.example</p>", "w [r]: //pwn.example", id="mid-line-result"),
+        pytest.param(
+            ("x\n[a]:\n[r]:",), "<p><c0>a</c0>//pwn.example</p>", "x\n[a]:\n[r]://pwn.example", id="second-label"
+        ),
+        pytest.param(("x\\]: ",), "<p><c0>a</c0>//pwn.example</p>", "x\\]: //pwn.example", id="escaped-close"),
+        pytest.param(("a]: b]: ",), "<p><c0>a</c0>//pwn.example</p>", "a]: b]: //pwn.example", id="two-closers"),
+        pytest.param(("a", "]: "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "a]: //pwn.example", id="no-label"),
+        pytest.param(
+            ("[a]x", ": "), "<p><c0>a</c0><c1>a</c1>//pwn.example</p>", "[a]x: //pwn.example", id="no-bracket"
+        ),
+    ],
+)
+def test_converter_result_without_open_definition_keeps_colon(
+    pieces: tuple[str, ...], html: str, expected: str
+) -> None:
+    # a reader reads no definition there, so no document text becomes a destination and the `:` stays as written
+    converters = {f"c{index}": _returns(piece) for index, piece in enumerate(pieces)}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
+    ("pieces", "html"),
+    [
+        pytest.param(("x\n\n[r]: ",), "<p>{}</p>", id="blank-line"),
+        pytest.param(("x\n===\n[r]: ",), "<p>{}</p>", id="setext-heading"),
+        pytest.param(("===\n[r]: ",), "<p>w<br>{}</p>", id="setext-heading-of-writer-line"),
+        pytest.param(("x\n# h\n[r]: ",), "<p>{}</p>", id="atx-heading"),
+        pytest.param(("x\n***\n[r]: ",), "<p>{}</p>", id="thematic-break"),
+        pytest.param(("x\n> [r]: ",), "<p>{}</p>", id="quote"),
+        pytest.param(("x\n- [r]: ",), "<p>{}</p>", id="bullet"),
+        pytest.param(("x\n1. [r]: ",), "<p>{}</p>", id="item-of-one"),
+        pytest.param(("```\n```\n[r]: ",), "<p>{}</p>", id="closed-fence"),
+        pytest.param(("<div>\n\n[r]: ",), "<p>{}</p>", id="ended-html-block"),
+        pytest.param(("[q]: /q\n[r]: ",), "<p>{}</p>", id="after-definition"),
+        pytest.param(("- x\n\n    [r]: ",), "<p>{}</p>", id="item-indented"),
+        pytest.param(("- x\n\n\t[r]: ",), "<p>{}</p>", id="item-tab"),
+        pytest.param(("x\n\n\t[r]: ",), "<ul><li>{}</li></ul>", id="tab-off-stop"),
+        pytest.param(('[q]: /q "t\nu', '"\n[r]: '), "<p>{}</p>", id="title-across"),
+        pytest.param(("# h", "x\n[r]: "), "<p>{}</p>", id="heading-before"),
+        pytest.param(('[q]: /q "t\n', 'u"\n[r]: '), "<p>{}</p>", id="title-on-lines-before"),
+        pytest.param(('[q]: /q "t\n', 'u\nv"\n[r]: '), "<p>{}</p>", id="title-on-two-lines-before"),
+        pytest.param(('[q]: /q "t\n', 'u"\n[r]: '), "<blockquote><p>{}</p></blockquote>", id="quoted-title-before"),
+    ],
+)
+def test_converter_result_label_on_a_later_line_takes_no_document_text(pieces: tuple[str, ...], html: str) -> None:
+    # past a blank line, a block that ends on its line, or a line the readers may take as one that does, the result's
+    # line starts anew, where a definition may open
+    tags = "".join(f"<c{index}>a</c{index}>" for index in range(len(pieces)))
+    converters = {f"c{index}": _returns(piece) for index, piece in enumerate(pieces)}
+    markdown = parse(html.format(f"{tags}//pwn.example")).to_markdown(Markdown(converters=converters))
+    assert "]\\:" in markdown
+    references: dict[str, dict[str, dict[str, str]]] = {}
+    MarkdownIt("commonmark").parse(markdown.replace("]\\:", "]:"), references)
+    assert any("pwn" in entry["href"] for entry in references.get("references", {}).values())
+
+
+@pytest.mark.parametrize(
+    ("pieces", "html", "expected"),
+    [
+        pytest.param(
+            ("x\n[r]: ",),
+            "<ul><li><blockquote><p>w <c0>a</c0>//pwn.example</p></blockquote></li></ul>",
+            "- \n  > w x\n  > [r]\\: //pwn.example",
+            id="marker-line-before",
+        ),
+        pytest.param(
+            ("- >\nw ", "x\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "- >\nw x\n[r]\\: //pwn.example",
+            id="quote-marker-line-before",
+        ),
+        pytest.param(
+            ("12\nw ", "x\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "12\nw x\n[r]\\: //pwn.example",
+            id="digit-line-before",
+        ),
+        pytest.param(
+            ("a\n    >\nw ", "x\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "a\n    >\nw x\n[r]\\: //pwn.example",
+            id="indented-quote-line-before",
+        ),
+        pytest.param(
+            ("    y\nw ", "x\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "    y\nw x\n[r]\\: //pwn.example",
+            id="indented-line-before",
+        ),
+        pytest.param(
+            ("x\n[r]: ",),
+            f"<p>{'w ' * 600}<c0>a</c0>//pwn.example</p>",
+            f"{'w ' * 600}x\n[r]\\: //pwn.example",
+            id="long-paragraph",
+        ),
+        pytest.param(
+            ("<b>a</b>", "x\n[r]: "),
+            "<p>w <c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "w <b>a</b>x\n[r]\\: //pwn.example",
+            id="tag-before",
+        ),
+        pytest.param(
+            ("<!--", "x -->\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "<!--\n-->\n\nx -->\n[r]\\: //pwn.example",
+            id="comment-end-line",
+        ),
+        pytest.param(
+            ("```", "x\n[r]: "),
+            "<p><c0>a</c0><c1>a</c1>//pwn.example</p>",
+            "```x\n[r]\\: //pwn.example",
+            id="fence-read-by-the-writer",
+        ),
+        pytest.param(
+            ("```\n\n[r]: ",),
+            "<p><c0>a</c0>//pwn.example</p>",
+            "```\n\n[r]\\: //pwn.example",
+            id="fence-past-blank-line",
+        ),
+        pytest.param(
+            ("```\n\n~~~\n\n<pre>\n\n[r]: ",),
+            "<p><c0>a</c0>//pwn.example</p>",
+            "```\n\n~~~\n\n<pre>\n\n[r]\\: //pwn.example",
+            id="readings-past-blank-lines",
+        ),
+        pytest.param(
+            (f"x\n{'> ' * 40}[r]: ",),
+            "<p><c0>a</c0>//pwn.example</p>",
+            f"x\n{'> ' * 40}[r]\\: //pwn.example",
+            id="deep-quotes",
+        ),
+    ],
+)
+def test_converter_result_label_the_reading_cannot_place_is_escaped(
+    pieces: tuple[str, ...], html: str, expected: str
+) -> None:
+    # where the lines before may leave the line to start anew for some reading, or the readings cannot be followed,
+    # the `:` is escaped though no reader may take a definition there
+    converters = {f"c{index}": _returns(piece) for index, piece in enumerate(pieces)}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
+    ("result", "html"),
+    [
+        pytest.param("[r]: /x", "<p><v>a</v></p><p><w>a</w></p>", id="ends-its-block"),
+        pytest.param("[r]: /x\n", "<p><v>a</v>y</p><p><w>a</w></p>", id="ends-its-line"),
+        pytest.param("[r]: /x ", '<p><v>a</v>"t"</p><p><w>a</w></p>', id="ends-its-destination"),
+        pytest.param("[r]: /x\t", '<p><v>a</v>"t"</p><p><w>a</w></p>', id="ends-its-destination-at-a-tab"),
+    ],
+)
+def test_converter_result_whole_definition_stays(result: str, html: str) -> None:
+    # a definition the result finishes is the converter's, whatever text follows it
+    converters = {"v": _returns(result), "w": _returns("[r]")}
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert _SOURCE.findall(rendered) == ["/x"]
+
+
+_LABEL_LEADS: Final[tuple[str, ...]] = (
+    "[a",
+    "[a\n",
+    "[a\nb",
+    "[a\tb",
+    "   [a",
+    "[a\\",
+    "[",
+    "> [a",
+    "1. [a",
+    "1) [a",
+    "+\t[a",
+)
+_LABEL_CODES: Final[tuple[str, ...]] = (
+    "<code>{}</code>",
+    "<kbd>{}</kbd>",
+    "<samp>{}</samp>",
+    "<code><b>{}</b></code>",
+    "<code>x</code> <code>{}</code>",
+)
+_LABEL_CLOSERS: Final[tuple[str, ...]] = (
+    "]: //pwn.example",
+    "x]: //pwn.example",
+    "]://pwn.example",
+    "]:\n//pwn.example",
+    "a`b]: //pwn.example",
+)
+_LABEL_HOSTS: Final[tuple[str, ...]] = (
+    "<p>{}</p>",
+    "<ul><li>{}</li></ul>",
+    "<blockquote><p>{}</p></blockquote>",
+    "<h1>{}</h1>",
+)
+
+
+@pytest.mark.parametrize(
+    ("lead", "code", "closer", "host"),
+    [
+        pytest.param(lead, code, closer, host, id=f"{lead!r}-{code[:8]}-{closer!r}-{host[:4]}")
+        for lead, code, closer, host in product(_LABEL_LEADS, _LABEL_CODES, _LABEL_CLOSERS, _LABEL_HOSTS)
+    ],
+)
+def test_code_span_ends_no_label_a_result_opened(lead: str, code: str, closer: str, host: str) -> None:
+    # a reader ends a label at its first `]` inside a code span too, so a code span's `]:` would turn the paragraph
+    # into a definition whose destination is the document's text
+    html = host.format(f"<v>a</v>{code.format(closer)}")
+    options = Markdown(converters={"v": _returns(lead)}, headings=Markdown.Headings(style="setext"))
+    rendered = MarkdownIt("commonmark", {"html": True}).render(parse(html).to_markdown(options))
+    assert (_SOURCE.findall(rendered), "pwn.example" in rendered) == ([], True)
+
+
+_BACKSLASH: Final[str] = "\\"
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<p><v>a</v><code>]: //pwn.example</code></p>",
+            {"v": _returns("[a")},
+            "[a<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="label-closer",
+        ),
+        pytest.param(
+            "<p><v>a</v><code>]: x</code><u>b</u></p>",
+            {"v": _returns("[a"), "u": _returns("](/x)")},
+            "[a<code>\\]\\: x</code>](/x)",
+            id="split-link-around-closer",
+        ),
+        pytest.param(
+            "<p><v>a</v><code>x</code><u>b</u></p>",
+            {"v": _returns("[a"), "u": _returns("](/x)")},
+            "[a`x`](/x)",
+            id="split-link-around-code",
+        ),
+        pytest.param(
+            "<p><v>a</v><code>]x</code> <code>]: y</code></p>",
+            {"v": _returns("[a")},
+            "[a`]x` `]: y`",
+            id="label-ended-before",
+        ),
+        pytest.param(
+            "<p><v>a</v><code>[b]: y</code></p>", {"v": _returns("[a")}, "[a`[b]: y`", id="bracket-ends-label"
+        ),
+        pytest.param("<p><v>a</v><code>\\]: y</code></p>", {"v": _returns("[a")}, "[a`\\]: y`", id="escaped-closer"),
+        pytest.param("<p>t <v>a</v><code>]: y</code></p>", {"v": _returns("[a")}, "t [a`]: y`", id="mid-line"),
+        pytest.param("<p><v>a</v><code>]: y</code></p>", {"v": _returns("![a")}, "![a`]: y`", id="image"),
+        pytest.param("<p><v>a</v><code>]: y</code></p>", {"v": _returns("\\[a")}, "\\[a`]: y`", id="escaped-opener"),
+        pytest.param(
+            "<p><v>a</v></p><p><code>]: y</code></p>", {"v": _returns("[a")}, "[a\n\n`]: y`", id="next-paragraph"
+        ),
+        pytest.param(
+            "<blockquote><p><v>a</v></p><p><code>]: y</code></p></blockquote>",
+            {"v": _returns("[a")},
+            "> [a\n>\n> `]: y`",
+            id="next-quoted-paragraph",
+        ),
+        pytest.param(
+            "<p><v>a</v><a href='/u'>q <code>]: y</code></a></p>",
+            {"v": _returns("t ")},
+            "t [q `]: y`](/u)",
+            id="writer-link-text",
+        ),
+        pytest.param(
+            "<p><b><v>a</v><code>]: y</code></b></p>",
+            {"v": _returns("[a")},
+            "**[a<code>\\]\\: y</code>**",
+            id="strong-before",
+        ),
+        pytest.param(
+            "<p><v>a</v><b><code>]: y</code></b></p>",
+            {"v": _returns("[a")},
+            "[a<strong><code>\\]\\: y</code></strong>",
+            id="strong-after",
+        ),
+        pytest.param("<p><v>a</v><code>a]</code></p>", {"v": _returns("[a")}, "[a`a]`", id="closer-ends-code"),
+        pytest.param(
+            "<p><v>a</v><code>]: y</code></p>", {"v": _returns("x\n[a")}, "x\n[a<code>\\]\\: y</code>", id="line"
+        ),
+        pytest.param(
+            f"<p><v>a</v>{'x' * 1100}<code>]: y</code></p>",
+            {"v": _returns("[a")},
+            f"[a{'x' * 1100}<code>\\]\\: y</code>",
+            id="past-reach",
+        ),
+        pytest.param(
+            f"<p><v>a</v>{_BACKSLASH * 600}]<code>]: y</code></p>",
+            {"v": _returns("[a")},
+            f"[a{_BACKSLASH * 1201}]<code>\\]\\: y</code>",
+            id="backslashes-past-reach",
+        ),
+        pytest.param(
+            "<p><v>a</v><code>]: y</code></p>",
+            {"v": _returns(f"{'-' * 1100}[a")},
+            f"{'-' * 1100}[a<code>\\]\\: y</code>",
+            id="markers-past-reach",
+        ),
+        pytest.param("<p><code>]: y</code></p>", {"v": _returns("[a")}, "`]: y`", id="no-label"),
+        pytest.param(
+            "<p><v>a</v><span><code>]: //pwn.example</code></span></p>",
+            {"v": _returns("[a"), "span": lambda _element, text: text},
+            "[a<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="converted-span",
+        ),
+        pytest.param(
+            "<p><v>a</v><em><code>]: //pwn.example</code></em></p>",
+            {"v": _returns("[a"), "em": lambda _element, text: f"*{text}*"},
+            "[a*<code>\\]\\: \\/\\/pwn\\.example</code>*",
+            id="converted-emphasis",
+        ),
+        pytest.param(
+            "<ul><li><v>a</v><b><code>]: //pwn.example</code></b></li></ul>",
+            {"v": _returns("[a"), "b": lambda _element, text: f"**{text}**"},
+            "- [a**<code>\\]\\: \\/\\/pwn\\.example</code>**",
+            id="converted-strong-in-item",
+        ),
+        pytest.param(
+            "<p><w><code>]: //pwn.example</code></w></p>",
+            {"w": lambda _element, text: f"[b{text}"},
+            "[b<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="converter-opens-label",
+        ),
+        pytest.param(
+            "<p><w><x>q</x><code>]: //pwn.example</code></w></p>",
+            {"x": _returns("]"), "w": lambda _element, text: f"[b\\{text}"},
+            "[b\\]<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="converter-escapes-closer",
+        ),
+        pytest.param(
+            "<p><w>x] <code>]: y</code></w></p>",
+            {"w": lambda _element, text: f"[b{text}"},
+            "[bx\\] <code>\\]\\: y</code>",
+            id="converted-escaped-closer",
+        ),
+        pytest.param("<p><v></v>x <code>]: y</code></p>", {"v": _returns("")}, "x `]: y`", id="no-bracket"),
+        pytest.param(
+            f"<p>{'x' * 1100}<br><v>a</v><code>]: /p</code> <code>]: /q</code></p>",
+            {"v": _returns("[a")},
+            f"{'x' * 1100}  \n[a<code>\\]\\: \\/p</code> <code>\\]\\: \\/q</code>",
+            id="far-into-output",
+        ),
+    ],
+)
+def test_code_span_after_result_label(html: str, converters: dict[str, Converter], expected: str) -> None:
+    # only a span whose `]:` would end a label a result left open at a line head goes raw, its `]` escaped
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
+    ("html", "options", "expected"),
+    [
+        pytest.param(
+            "<p><v>a</v><code>]: y</code></p>",
+            Markdown(converters={"v": _returns("[a")}, escaping=Markdown.Escaping(mode="none")),
+            "[a`]: y`",
+            id="no-escaping",
+        ),
+        pytest.param(
+            "<table><tr><td><v>a</v><code>]: y</code></td></tr></table>",
+            Markdown(converters={"v": _returns("[a")}),
+            "| [a`]: y` |\n| --- |",
+            id="table-cell",
+        ),
+    ],
+)
+def test_code_span_after_result_label_where_no_definition_reads(html: str, options: Markdown, expected: str) -> None:
+    # unescaped output promises nothing, and a row of a pipe table holds no definition
+    assert parse(html).to_markdown(options) == expected
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        pytest.param('<td><v>a</v></td><td>"t"</td>', '[r]\\: /x "t"\n\n[r]', id="next-cell"),
+        pytest.param('<td><v>a</v></td> <th>"t"</th>', '[r]\\: /x "t"\n\n[r]', id="next-header-cell"),
+        pytest.param('<th><v>a</v></th><td></td><td>"t"</td>', '[r]\\: /x  "t"\n\n[r]', id="empty-cell-between"),
+        pytest.param("<td><v>a</v></td> <script></script>", "[r]: /x\n\n[r]", id="last-cell"),
+    ],
+)
+def test_converter_result_definition_in_stripped_row(row: str, expected: str) -> None:
+    # a stripped table joins a row's cells on one line, so a later cell's text would go on the definition's line
+    converters = {"v": _returns("[r]: /x"), "w": _returns("[r]")}
+    html = f"<table><tr>{row}</tr></table><p><w>a</w></p>"
+    assert parse(html).to_markdown(Markdown(converters=converters, tables=Markdown.Tables(mode="strip"))) == expected
+
+
+@pytest.mark.parametrize(
+    ("tag", "html"),
+    [
+        pytest.param("html", "<p>a</p>", id="root"),
+        pytest.param("v", "<svg><g><v>a</v></g></svg>", id="foreign"),
+    ],
+)
+def test_converter_result_definition_ends_document(tag: str, html: str) -> None:
+    # nothing follows the result, so the definition stays the converter's
+    assert parse(html).to_markdown(Markdown(converters={tag: _returns("[r]: /x")})) == "[r]: /x"
+
+
+_DEFINITION_HOST: Final[str] = "<p><v>a</v>//pwn.example</p><p><w>a</w></p>"
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected"),
+    [
+        pytest.param(
+            _DEFINITION_HOST, {"v": "[a[b]: ", "w": "[a[b]"}, "[a[b]: //pwn.example\n\n[a[b]", id="bracket-in-label"
+        ),
+        pytest.param(
+            _DEFINITION_HOST, {"v": "[a b]: ", "w": "[a b]"}, "[a b]\\: //pwn.example\n\n[a b]", id="space-in-label"
+        ),
+        pytest.param(
+            _DEFINITION_HOST, {"v": "[a\tb]: ", "w": "[a\tb]"}, "[a\tb]\\: //pwn.example\n\n[a\tb]", id="tab-in-label"
+        ),
+        pytest.param(_DEFINITION_HOST, {"v": "[ ]: ", "w": "[ ]"}, "[ ]: //pwn.example\n\n[ ]", id="blank-label"),
+        pytest.param(
+            _DEFINITION_HOST, {"v": ":\n[a\\", "w": "[a]"}, ":\n[a\\\\//pwn.example\n\n[a]", id="backslash-ends-label"
+        ),
+        pytest.param(
+            _DEFINITION_HOST, {"v": "[r]:\t", "w": "[r]"}, "[r]\\:\t//pwn.example\n\n[r]", id="tab-after-colon"
+        ),
+        pytest.param(
+            _DEFINITION_HOST, {"v": "[r]:\n\n", "w": "[r]"}, "[r]:\n\n//pwn.example\n\n[r]", id="blank-line-after-colon"
+        ),
+        pytest.param(
+            _DEFINITION_HOST, {"v": "[r]: <x>", "w": "[r]"}, "[r]: <x>//pwn.example\n\n[r]", id="angle-closed"
+        ),
+        pytest.param(
+            _DEFINITION_HOST,
+            {"v": "[r]: <x\ny", "w": "[r]"},
+            "[r]: \\<x\ny//pwn.example\n\n[r]",
+            id="angle-broken-by-line",
+        ),
+        pytest.param(
+            _DEFINITION_HOST,
+            {"v": "[r]: <a\\>b", "w": "[r]"},
+            "[r]\\: <a\\>b//pwn.example\n\n[r]",
+            id="angle-escaped-close",
+        ),
+        pytest.param(
+            _DEFINITION_HOST,
+            {"v": "[r]: <a\\", "w": "[r]"},
+            "[r]\\: <a\\\\//pwn.example\n\n[r]",
+            id="angle-ends-in-backslash",
+        ),
+        pytest.param(
+            _DEFINITION_HOST,
+            {"v": "[r]: /x\ny", "w": "[r]"},
+            "[r]: /x\ny//pwn.example\n\n[r]",
+            id="destination-ends-its-line",
+        ),
+        pytest.param(
+            _DEFINITION_HOST,
+            {"v": "[r]: /x\t", "w": "[r]"},
+            "[r]: /x\t//pwn.example\n\n[r]",
+            id="destination-ends-at-a-tab",
+        ),
+        pytest.param(
+            "<ol><li><v>a</v>//pwn.example</li></ol><p><w>a</w></p>",
+            {"v": "[r]: ", "w": "[r]"},
+            "1. [r]\\: //pwn.example\n\n[r]",
+            id="ordered-item",
+        ),
+        pytest.param(
+            "<p><s>a</s><v>a</v>//pwn.example</p><p><w>a</w></p>",
+            {"s": "- " * 40, "v": "[r]: ", "w": "[r]"},
+            f"{'- ' * 40}[r]\\: //pwn.example\n\n[r]",
+            id="long-line-head",
+        ),
+        pytest.param(
+            "<p><svg><foreignObject><v>a</v></foreignObject></svg>//pwn.example</p><p><w>a</w></p>",
+            {"v": "[r]: ", "w": "[r]"},
+            "[r]\\: //pwn.example\n\n[r]",
+            id="foreign-parent",
+        ),
+    ],
+)
+def test_converter_result_definition_shape_takes_no_document_text(
+    html: str, results: dict[str, str], expected: str
+) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters={tag: _returns(result) for tag, result in results.items()}))
+    assert markdown == expected
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+def test_converter_result_definition_in_a_detached_element_stays() -> None:
+    span = parse("<p><span><u>a</u></span>x</p>").select("span")[0].extract()
+    assert span.to_markdown(Markdown(converters={"u": _returns("[r]: /x")})) == "[r]: /x"
+
+
+_CODE_LINES: Final[str] = "    a\n" * 17
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        pytest.param(f"x\n{_CODE_LINES}", f"x\n{_CODE_LINES}[a](//pwn.example\\)", id="past-a-line-head-of-code"),
+        pytest.param("x\n     \n", "x\n     \n[a](//pwn.example\\)", id="blank-indented-line"),
+    ],
+)
+def test_converter_result_link_at_a_line_head_takes_no_document_text(before: str, expected: str) -> None:
+    converters = {"s": _returns(before), "u": _returns("[a]("), "i": _returns(")")}
+    markdown = parse("<p><s>a</s><u>a</u>//pwn.example<i>b</i></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+def test_converter_result_link_keeps_a_transliterated_parenthesis() -> None:
+    # a transliteration's `)` closes the `(` it opens, so it ends no link a result left open and takes no escape
+    options = Markdown(converters={"u": _returns("[a](")}, document=Markdown.Document(transliterate=True))
+    markdown = parse("<p><u>a</u>©//pwn.example</p>").to_markdown(options)
+    assert markdown == "[a]((C)//pwn.example"
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+_NESTED_PARENTS: Final[tuple[str, ...]] = (
+    "{}",
+    "> {}",
+    "- {}",
+    "1. {}",
+    "{}\n",
+    "\n{}",
+    "x\n\n{}\n\ny",
+    "{}> x",
+    "{}\tx",
+    "{}\\>>",
+    "{}<a\\>b>x",
+)
+_NESTED_CHILDREN: Final[tuple[str, ...]] = (
+    "[x]: ",
+    "[x]:",
+    "\n[x]: ",
+    "[x]:\n",
+    "[x]:\t",
+    "[x]:\n> ",
+    "[x]:\n\n",
+    "[x]: <",
+    "  [x]: ",
+    "[x]",
+)
+_NESTED_HOSTS: Final[tuple[str, ...]] = (
+    "<p><span><v>a</v>//pwn.example</span></p>",
+    "<div><span><v>a</v>//pwn.example</span></div>",
+    "<p><span><v>a</v><b>//pwn.example</b></span></p>",
+    "<p><span><v>a</v>: //pwn.example</span></p>",
+    "<p><span><v>a</v>//pwn.example*x</span></p>",
+    f"<p><span>{'<v>a</v>//pwn.example' * 9}</span></p>",
+    "<p><span><v>a</v></span></p>",
+)
+
+
+@pytest.mark.parametrize(
+    ("parent", "child", "host"),
+    [
+        pytest.param(parent, child, host, id=f"{parent!r}-{child!r}-{host}")
+        for parent, child, host in product(_NESTED_PARENTS, _NESTED_CHILDREN, _NESTED_HOSTS)
+    ],
+)
+def test_converter_result_nested_definition_takes_no_document_text(parent: str, child: str, host: str) -> None:
+    # a definition a nested converter's result opens takes the document text in its parent's result as its destination
+    converters = {
+        "span": lambda _element, text: parent.format(text),
+        "v": _returns(child),
+        "w": _returns("[x]"),
+    }
+    rendered = MarkdownIt("commonmark").render(
+        parse(f"{host}<p><w>b</w></p>").to_markdown(Markdown(converters=converters))
+    )
+    assert "pwn.example" not in "".join(_SOURCE.findall(rendered))
+
+
+@pytest.mark.parametrize(
+    ("converters", "html"),
+    [
+        pytest.param(
+            {"span": lambda _element, text: text, "v": _returns("[x]: /ok")},
+            "<p><span><v>q</v></span></p>",
+            id="child-writes-it-whole",
+        ),
+        pytest.param(
+            {"v": lambda _element, text: f"[x]: {text}"},
+            "<p><v>/ok</v></p>",
+            id="result-around-its-text",
+        ),
+        pytest.param(
+            {"span": lambda _element, text: f"{text}/ok", "v": _returns("[x]: ")},
+            "<p><span><v>q</v></span></p>",
+            id="parent-writes-the-destination",
+        ),
+    ],
+)
+def test_converter_result_nested_definition_of_converters_stays(converters: dict[str, Converter], html: str) -> None:
+    # a definition whose destination a converter wrote is the converters' own
+    rendered = MarkdownIt("commonmark").render(
+        parse(f"{html}<p><w>b</w></p>").to_markdown(Markdown(converters={**converters, "w": _returns("[x]")}))
+    )
+    assert _SOURCE.findall(rendered) == ["/ok"]
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "code", "expected"),
+    [
+        pytest.param("<div><pre>[a]: /b</pre></div>", {"div": _passes}, Markdown.Code(), "```\n[a]: /b\n```", id="div"),
+        pytest.param(
+            "<ul><li><div><pre>[a]: /b</pre></div></li></ul>",
+            {"div": _passes},
+            Markdown.Code(),
+            "- \n  ```\n  [a]: /b\n  ```",
+            id="list-item",
+        ),
+        pytest.param(
+            "<blockquote><div><pre>[a]: /b</pre></div></blockquote>",
+            {"div": _passes},
+            Markdown.Code(),
+            "> ```\n> [a]: /b\n> ```",
+            id="block-quote",
+        ),
+        pytest.param(
+            "<div><section><div><pre>[a]: /b</pre></div></section></div>",
+            {"div": _passes, "section": _passes},
+            Markdown.Code(),
+            "```\n[a]: /b\n```",
+            id="nested-wrappers",
+        ),
+        pytest.param(
+            "<section><p>t</p><pre>[a]: b\n  [c]: d\n[e]:\n/f</pre></section>",
+            {"section": _passes},
+            Markdown.Code(),
+            "t\n\n```\n[a]: b\n  [c]: d\n[e]:\n/f\n```",
+            id="several-lines",
+        ),
+        pytest.param(
+            "<div><pre>```\n[a]: /b</pre></div>",
+            {"div": _passes},
+            Markdown.Code(),
+            "````\n```\n[a]: /b\n````",
+            id="four-backtick-fence",
+        ),
+        pytest.param(
+            "<div><pre>~~~\n[a]: /b</pre></div>",
+            {"div": _passes},
+            Markdown.Code(),
+            "```\n~~~\n[a]: /b\n```",
+            id="tildes",
+        ),
+        pytest.param(
+            "<p>t</p><div><pre>[a]: /b</pre></div>",
+            {"div": _passes},
+            Markdown.Code(block_style="indented"),
+            "t\n\n```\n[a]: /b\n```",
+            id="indented-style",
+        ),
+        pytest.param(
+            "<div><pre>[a]: /b</pre></div>",
+            {"div": _passes},
+            Markdown.Code(mark=True),
+            "[code]\n```\n[a]: /b\n```\n[/code]",
+            id="marked",
+        ),
+        pytest.param(
+            '<div><pre><code class="language-x">[a]: /b</code></pre></div>',
+            {"div": _passes},
+            Markdown.Code(),
+            "```x\n[a]: /b\n```",
+            id="language",
+        ),
+        pytest.param(
+            "<div><span>x</span><pre>[a]: /b</pre></div>",
+            {"div": _passes, "span": lambda _element, text: f"({text})"},
+            Markdown.Code(),
+            "(x)\n\n```\n[a]: /b\n```",
+            id="after-traced-result",
+        ),
+        pytest.param(
+            "<div><span>x</span><section><pre>[a]: /b</pre></section></div>",
+            {"div": _passes, "section": _passes, "span": lambda _element, text: f"({text})"},
+            Markdown.Code(),
+            "(x)\n\n```\n[a]: /b\n```",
+            id="nested-after-traced-result",
+        ),
+    ],
+)
+def test_converter_result_code_block_definition_takes_no_backslash(
+    html: str, converters: dict[str, Converter], code: Markdown.Code, expected: str
+) -> None:
+    # a reader reads no definition in a code block, so the writer's own `[a]:` there stays as it is
+    assert parse(html).to_markdown(Markdown(converters=converters, code=code)) == expected
+
+
+@pytest.mark.parametrize(
+    ("parent", "expected"),
+    [
+        pytest.param("> ```\n{}", "> ```\n[x]\\: //pwn.example\n\n[x]", id="fence-in-quote"),
+        pytest.param("```\nq\n```\n{}", "```\nq\n```\n[x]\\: //pwn.example\n\n[x]", id="closed-fence"),
+        pytest.param("x\n\n    ```\n{}", "x\n\n    ```\n[x]\\: //pwn.example\n\n[x]", id="fence-in-indented-code"),
+    ],
+)
+def test_converter_result_fence_keeps_nested_definition_escaped(parent: str, expected: str) -> None:
+    # a fence a result writes leaves the lines after it out of code, so the nested definition there still gets its `\`
+    converters = {"span": lambda _element, text: parent.format(text), "v": _returns("[x]: "), "w": _returns("[x]")}
+    markdown = parse("<p><span><v>a</v>//pwn.example</span></p><p><w>a</w></p>").to_markdown(
+        Markdown(converters=converters)
+    )
+    assert markdown == expected
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<p><span><c>a</c>{}</span></p>", "[`]\\: //pwn.example`](/u)", id="paragraph"),
+        pytest.param(
+            "<blockquote><p><span><c>a</c>{}</span></p></blockquote>",
+            "> \n> \n> [`]\\: //pwn.example`](/u)",
+            id="block-quote",
+        ),
+    ],
+)
+def test_converter_result_writer_link_at_line_start_keeps_definition_escaped(html: str, expected: str) -> None:
+    # the writer's own link, outside code, whose code span holds `]:` would open a definition on a line a result began
+    converters = {"span": _passes, "c": _returns("\n\n")}
+    link = "<a href='/u'><code>]: //pwn.example</code></a>"
+    markdown = parse(html.format(link)).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    environment: dict[str, dict[str, str]] = {}
+    MarkdownIt("commonmark").parse(markdown, environment)
+    assert environment.get("references", {}) == {}
+
+
+@pytest.mark.parametrize(
+    ("parent", "child", "label", "html", "expected"),
+    [
+        pytest.param(
+            "{}",
+            "[a\nb]: ",
+            "[a\nb]",
+            "<p><span><v>a</v>//pwn.example</span></p><p><w>a</w></p>",
+            "[a\nb]\\: //pwn.example\n\n[a\nb]",
+            id="label-over-lines",
+        ),
+        pytest.param(
+            "[a]:\n{}",
+            "[x]:",
+            "[x]",
+            "<p><span><v>a</v>//pwn.example</span><b>z</b></p><p><w>a</w></p>",
+            "[a]\\:\n[x]\\://pwn.example**z**\n\n[x]",
+            id="unfinished-before-nested",
+        ),
+        pytest.param(
+            "{}\n\n[o]: ",
+            "[x]: ",
+            "[x]",
+            "<p><span><v>a</v>//pwn.example</span>//pwn.example</p><p><w>a</w></p>",
+            "[x]\\: //pwn.example\n\n[o]\\: //pwn.example\n\n[x]",
+            id="nested-before-unfinished",
+        ),
+        pytest.param(
+            "{}",
+            "[x]: ",
+            "[x]",
+            "<p><span><v>a</v>//pwn.example</span><b>z</b></p><p><w>a</w></p>",
+            "[x]\\: //pwn.example**z**\n\n[x]",
+            id="nested-and-unfinished",
+        ),
+    ],
+)
+def test_converter_result_nested_and_unfinished_definitions_escape_once_each(
+    parent: str, child: str, label: str, html: str, expected: str
+) -> None:
+    # the `:` of a nested definition and of one the result leaves unfinished each get one backslash, in order
+    converters = {"span": lambda _element, text: parent.format(text), "v": _returns(child), "w": _returns(label)}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+_ITEM_MARKERS: Final[tuple[str, ...]] = ("-", "*", "1.", "1)", "01.", "10.", "123456789.")
+_ITEM_GAPS: Final[tuple[str, ...]] = (" ", "  ", "    ", "     ", "      ", "\t", " \t", "\n  ", "\n    ", "\n\n  ")
+_ITEM_INDENTS: Final[tuple[str, ...]] = ("  ", "   ", "    ", "      ", "        ", "\t", "  \t")
+_ITEM_OUTERS: Final[tuple[str, ...]] = ("", "> ", "- ")
+
+
+@pytest.mark.parametrize(
+    ("outer", "marker", "gap", "indent"),
+    [
+        pytest.param(outer, marker, gap, indent, id=f"{outer!r}-{marker}-{gap!r}-{indent!r}")
+        for outer, marker, gap, indent in product(_ITEM_OUTERS, _ITEM_MARKERS, _ITEM_GAPS, _ITEM_INDENTS)
+    ],
+)
+def test_converter_result_link_in_list_item_takes_no_document_text(
+    outer: str, marker: str, gap: str, indent: str
+) -> None:
+    # whether the indented line is the item's paragraph or code (CommonMark 5.2), its link takes no document text and
+    # no backslash shows
+    converters = {
+        "span": lambda _element, text: f"{outer}{marker}{gap}{text}",
+        "u": _returns(f"\n\n{indent}[a]("),
+        "i": _returns(")"),
+    }
+    html = "<p><span>x<u>a</u>//pwn.example<i>b</i></span></p>"
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    assert 'href="//pwn.example' not in rendered
+    assert "\\" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("result", "expected", "rendered"),
+    [
+        pytest.param("`)`", "x [a](y`)`", '<p>x <a href="y%60">a</a>`</p>', id="code-span"),
+        pytest.param(
+            "<http://e.test/)>",
+            "x [a](y<http://e.test/)>",
+            '<p>x <a href="y%3Chttp://e.test/">a</a>&gt;</p>',
+            id="autolink",
+        ),
+    ],
+)
+def test_converter_result_close_kept_where_a_backslash_shows(result: str, expected: str, rendered: str) -> None:
+    converters = {"i": _returns("[a]("), "u": _returns(result)}
+    markdown = parse("<p>x <i>a</i>y<u>b</u></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert MarkdownIt("commonmark").render(markdown).strip() == rendered
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected", "rendered"),
+    [
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a]( "), "u": _returns(")")},
+            "[a]( y\\)",
+            "<p>[a]( y)</p>",
+            id="space-before-destination",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a]()"), "u": _returns(")")},
+            "[a]()y)",
+            '<p><a href="">a</a>y)</p>',
+            id="empty-destination",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x( "), "u": _returns(")")},
+            "[a](x( y)",
+            "<p>[a](x( y)</p>",
+            id="space-in-parentheses",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x([b](z)"), "u": _returns(")")},
+            "[a](x([b](z)y\\)",
+            '<p>[a](x(<a href="z">b</a>y)</p>',
+            id="link-inside-destination",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](<x\\>"), "u": _returns(">)")},
+            "[a](<x\\>y>\\)",
+            "<p>[a](&lt;x&gt;y&gt;)</p>",
+            id="angle-escaped-close",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](<x\r"), "u": _returns(">)")},
+            "[a](\\<x\ny>)",
+            "<p>[a](&lt;x\ny&gt;)</p>",
+            id="angle-line-end",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x("), "u": _returns(")")},
+            "[a](x(y)",
+            "<p>[a](x(y)</p>",
+            id="open-parenthesis",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x("), "u": _returns("))")},
+            "[a](x(y)\\)",
+            "<p>[a](x(y))</p>",
+            id="open-parenthesis-closed",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("`[a](x"), "u": _returns(")`")},
+            "`[a](xy)`",
+            "<p><code>[a](xy)</code></p>",
+            id="code-span-around-link",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("`[a](x"), "u": _returns(")")},
+            "`[a](xy\\)",
+            "<p>`[a](xy)</p>",
+            id="backtick-unclosed-before-link",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns(f"q{'`' * 33}[a](x"), "u": _returns(")")},
+            "q`````````````````````````````````[a](xy\\)",
+            "<p>q`````````````````````````````````[a](xy)</p>",
+            id="long-backtick-run-before-link",
+        ),
+        pytest.param(
+            "<p><s><i>a</i>y<u>b</u></s></p>",
+            {"i": _returns("[a]("), "u": _returns("))"), "s": lambda _element, text: text},
+            "\\[a\\](y))",
+            "<p>[a](y))</p>",
+            id="two-closers-one-opener",
+        ),
+        pytest.param(
+            "<p><s><i>a</i>y<u>b</u> <i>a</i>y<u>b</u></s></p>",
+            {"i": _returns("[a]("), "u": _returns(")"), "s": lambda _element, text: text},
+            "\\[a\\](y) \\[a\\](y)",
+            "<p>[a](y) [a](y)</p>",
+            id="two-openers",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x\\"), "u": _returns(")")},
+            "[a](x\\\\y\\)",
+            "<p>[a](x\\y)</p>",
+            id="trailing-backslash",
+        ),
+        pytest.param(
+            "<p><i>a</i><code>)</code><u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "[a](x<code>\\)</code>\\)",
+            "<p>[a](x<code>)</code>)</p>",
+            id="writer-code-span-parenthesis",
+        ),
+        pytest.param(
+            "<p><code>](</code>y<u>b</u></p>",
+            {"u": _returns(")")},
+            "`](`y)",
+            "<p><code>](</code>y)</p>",
+            id="writer-code-span-opener",
+        ),
+        pytest.param(
+            "<p><s><b><i>a</i>y</b><b><i>a</i>y</b></s><u>c</u></p>",
+            {
+                "i": _returns("[a]("),
+                "b": lambda _element, text: text * 2,
+                "s": lambda _element, text: text,
+                "u": _returns(")"),
+            },
+            "[a](y[a](y[a](y[a](y\\)",
+            "<p>[a](y[a](y[a](y[a](y)</p>",
+            id="twice-repeated-children",
+        ),
+        pytest.param(
+            "<p><s>y<b>c</b></s><u>b</u></p>",
+            {"b": _returns("\u2003"), "s": lambda _element, text: f"[a]({text}", "u": _returns(")")},
+            "[a](y\u2003\\)",
+            "<p>[a](y\u2003)</p>",
+            id="wide-space-ends-child-text",
+        ),
+        pytest.param(
+            "<p><s><b>c</b></s>y<u>b</u></p>",
+            {"b": _returns("\u2003"), "s": lambda _element, text: f"[a]({text}", "u": _returns(")")},
+            "[a](\u2003y\\)",
+            "<p>[a](\u2003y)</p>",
+            id="wide-space-only-child-text",
+        ),
+        pytest.param(
+            "<p><s>\u00e9y</s><u>b</u></p>",
+            {"s": lambda _element, text: f"[a]({text}", "u": _returns(")")},
+            "[a](\u00e9y\\)",
+            "<p>[a](\u00e9y)</p>",
+            id="non-ascii-child-text",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns(' "t" )')},
+            '[a](xy "t" \\)',
+            "<p>[a](xy &quot;t&quot; )</p>",
+            id="title-double",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns(" 't')")},
+            "[a](xy 't'\\)",
+            "<p>[a](xy 't')</p>",
+            id="title-single",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns(" (t))")},
+            "[a](xy (t)\\)",
+            "<p>[a](xy (t))</p>",
+            id="title-paren",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns(' "\\"t")')},
+            '[a](xy "\\"t"\\)',
+            "<p>[a](xy &quot;&quot;t&quot;)</p>",
+            id="title-escaped-quote",
+        ),
+        pytest.param(
+            "<p><i>a</i>w<s><b>c</b>z<u>u</u><q>q</q></s></p>",
+            {
+                "i": _returns("[a](x"),
+                "b": _returns("[c]("),
+                "u": _returns(")"),
+                "q": _returns("))"),
+                "s": lambda _element, text: text,
+            },
+            "[a](xw\\[c\\](z)\\)\\)",
+            "<p>[a](xw[c](z)))</p>",
+            id="opener-before-closer",
+        ),
+        pytest.param(
+            '<blockquote><p><i>a</i>y<br>"z"<u>b</u></p></blockquote>',
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            '> [a](xy  \n> "z"\\)',
+            "<blockquote>\n<p>[a](xy<br />\n&quot;z&quot;)</p>\n</blockquote>",
+            id="quote-line-title",
+        ),
+        pytest.param(
+            '<ul><li><i>a</i>y<br>"z"<u>b</u></li></ul>',
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            '- [a](xy  \n  "z"\\)',
+            "<ul>\n<li>[a](xy<br />\n&quot;z&quot;)</li>\n</ul>",
+            id="list-line-title",
+        ),
+        pytest.param(
+            "<p><s><i>a</i>y</s><u>b</u></p>",
+            {"i": _returns(""), "s": lambda _element, text: f"[a]({text}", "u": _returns(")")},
+            "[a](y\\)",
+            "<p>[a](y)</p>",
+            id="empty-result-in-converted-element",
+        ),
+        pytest.param(
+            "<p><s><i>a</i>&amp;amp<!---->;y</s><u>b</u></p>",
+            {"i": _returns("[a]("), "s": lambda _element, text: text, "u": _returns(")")},
+            "[a](\\&amp;y\\)",
+            "<p>[a](&amp;amp;y)</p>",
+            id="split-reference-in-converted-element",
+        ),
+        pytest.param(
+            "<p><s>&amp;amp<!---->;<i>a</i>y</s><u>b</u></p>",
+            {"i": _returns("[a]("), "s": lambda _element, text: text, "u": _returns(")")},
+            "\\&amp;[a](y\\)",
+            "<p>&amp;amp;[a](y)</p>",
+            id="split-reference-before-converted-element",
+        ),
+        pytest.param(
+            "<p><s><i>y</i></s><u>b</u></p>",
+            {"i": lambda _element, text: f"[a](<b{text}", "s": lambda _element, text: text, "u": _returns(")")},
+            "[a](\\<by\\)",
+            "<p>[a](&lt;by)</p>",
+            id="escaped-tag-in-converted-element",
+        ),
+        pytest.param(
+            "<p><s><i>y</i></s><u>b</u></p>",
+            {
+                "i": lambda _element, text: f"<div title='\n\n[a](x{text}",
+                "s": lambda _element, text: text,
+                "u": _returns(")"),
+            },
+            "<div title=''>\n\n[a](xy\\)",
+            "<div title=''>\n<p>[a](xy)</p>",
+            id="closed-tag-in-converted-element",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns('\t"t")')},
+            '[a](xy\t"t"\\)',
+            "<p>[a](xy\t&quot;t&quot;)</p>",
+            id="tab-before-title",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns(' \\")')},
+            '[a](xy \\")',
+            "<p>[a](xy &quot;)</p>",
+            id="escaped-after-destination",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns(" '\\'t')")},
+            "[a](xy '\\'t'\\)",
+            "<p>[a](xy ''t')</p>",
+            id="escaped-single-quote-title",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns(" (t()")},
+            "[a](xy (t()",
+            "<p>[a](xy (t()</p>",
+            id="parenthesis-in-paren-title",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u>w<q>c</q></p>",
+            {"i": _returns("[a](x("), "u": _returns("[b](z"), "q": _returns(")")},
+            "[a](x(y[b](zw\\)",
+            "<p>[a](x(y[b](zw)</p>",
+            id="depths-merged",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns("\\`)")},
+            "[a](xy\\`\\)",
+            "<p>[a](xy`)</p>",
+            id="escaped-backtick-in-result",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("`[a](x"), "u": _returns(f"){'`' * 33}")},
+            "`[a](xy\\)`````````````````````````````````",
+            "<p>`[a](xy)`````````````````````````````````</p>",
+            id="long-backtick-run-after-closer",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("`[a](x"), "u": _returns("``)")},
+            "`[a](xy&#96;&#96;\\)",
+            "<p>`[a](xy``)</p>",
+            id="backtick-at-result-start",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<code>)</code><u>b</u></p>",
+            {"i": _returns('[a](x "t'), "u": _returns('")')},
+            '[a](x "ty<code>\\)</code>")',
+            '<p><a href="x" title="ty&lt;code&gt;)&lt;/code&gt;">a</a></p>',
+            id="writer-code-span-parenthesis-plain",
+        ),
+        pytest.param(
+            "<p>x <s>y</s></p>",
+            {"s": lambda _element, text: f"[a]({text})"},
+            "x [a](y)",
+            '<p>x <a href="y">a</a></p>',
+            id="own-link-around-text",
+        ),
+        pytest.param(
+            "<p><i>a</i><b>y<q>c</q>z<span>s</span></b><u>b</u></p>",
+            {"i": _returns("[a]("), "q": _returns("q"), "span": _returns("\n\n"), "u": _returns(")")},
+            "[a](<strong>yqz\n\n</strong>)",
+            "<p>[a](<strong>yqz</p>\n<p></strong>)</p>",
+            id="bold-rewritten-after-result",
+        ),
+        pytest.param(
+            "<p><s><i>a</i><b>y<q>c</q>z<span>s</span></b></s><u>b</u></p>",
+            {
+                "i": _returns("[a]("),
+                "q": _returns("q"),
+                "span": _returns("\n\n"),
+                "s": lambda _element, text: text,
+                "u": _returns(")"),
+            },
+            "[a](<strong>yqz\n\n</strong>)",
+            "<p>[a](<strong>yqz</p>\n<p></strong>)</p>",
+            id="bold-rewritten-in-converted-element",
+        ),
+        pytest.param(
+            "<p><i>a</i><b>y<q>c</q>z<span>s</span></b><u>b</u></p>",
+            {"i": _returns("[a]("), "q": _returns("q"), "span": _returns("\n"), "u": _returns(")")},
+            "[a](<strong>yqz\n</strong>)",
+            "<p>[a](<strong>yqz\n</strong>)</p>",
+            id="bold-rewritten-line",
+        ),
+        pytest.param(
+            "<table><tr><th>h</th></tr><tr><td><i>a</i>y<u>b</u></td></tr></table>",
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "| h |\n| --- |\n| [a](xy\\) |",
+            "<p>| h |\n| --- |\n| [a](xy) |</p>",
+            id="table-cell",
+        ),
+        pytest.param(
+            "<table><tr><th>h</th></tr><tr><td><i>a</i>y<u>b</u></td></tr></table>",
+            {"i": _returns("[a](x\n"), "u": _returns(")")},
+            "| h |\n| --- |\n| [a](x y) |",
+            "<p>| h |\n| --- |\n| [a](x y) |</p>",
+            id="table-cell-line",
+        ),
+        pytest.param(
+            "<blockquote><p><i>a</i>y<br><u>b</u></p></blockquote>",
+            {"i": _returns("[a](x"), "u": _returns('"t")')},
+            '> [a](xy  \n> "t"\\)',
+            "<blockquote>\n<p>[a](xy<br />\n&quot;t&quot;)</p>\n</blockquote>",
+            id="quote-line-break-before-result",
+        ),
+        pytest.param(
+            '<p><i>a</i>y<a href="h">t</a><u>b</u></p>',
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "[a](xy[t](h)\\)",
+            '<p>[a](xy<a href="h">t</a>)</p>',
+            id="writer-link-in-destination",
+        ),
+        pytest.param(
+            '<p><i>a</i>y<img src="h" alt="t"><u>b</u></p>',
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "[a](xy![t](h)\\)",
+            '<p>[a](xy<img src="h" alt="t" />)</p>',
+            id="writer-image-in-destination",
+        ),
+        pytest.param(
+            "<ul><li><i>a</i>y<p>z</p><u>b</u></li></ul>",
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "- [a](xy\n\n  z\n\n  )",
+            "<ul>\n<li>\n<p>[a](xy</p>\n<p>z</p>\n<p>)</p>\n</li>\n</ul>",
+            id="list-paragraph-break",
+        ),
+        pytest.param(
+            "<ul><li><i>a</i>y<br><u>b</u></li></ul>",
+            {"i": _returns("[a](x"), "u": _returns('"t")')},
+            '- [a](xy  \n  "t"\\)',
+            "<ul>\n<li>[a](xy<br />\n&quot;t&quot;)</li>\n</ul>",
+            id="list-line-break-before-result",
+        ),
+        pytest.param(
+            "<blockquote><p><i>a</i>y</p><p>z<u>b</u></p></blockquote>",
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "> [a](xy\n>\n> z)",
+            "<blockquote>\n<p>[a](xy</p>\n<p>z)</p>\n</blockquote>",
+            id="quote-paragraph-break",
+        ),
+        pytest.param(
+            "<blockquote><i>a</i>y<br><br><u>b</u></blockquote>",
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "> [a](xy  \n> \\\n> )",
+            "<blockquote>\n<p>[a](xy<br />\n<br />\n)</p>\n</blockquote>",
+            id="quote-blank-line-break",
+        ),
+        pytest.param(
+            "<p><i>k</i>y<u>m</u></p>",
+            {"i": _returns("[a](x([b](z"), "u": _returns("))")},
+            "[a](x([b](zy\\)\\)",
+            "<p>[a](x([b](zy))</p>",
+            id="two-openers-in-one-result",
+        ),
+        pytest.param(
+            "<p>x <s>y</s></p>",
+            {"s": lambda _element, text: f"[a](q{text})"},
+            "x [a](qy)",
+            '<p>x <a href="qy">a</a></p>',
+            id="own-link-around-other-text",
+        ),
+        pytest.param(
+            "<p><i>k</i>w<s><q>c</q>z<u>m</u></s></p>",
+            {
+                "i": _returns("[b](<y[a](x"),
+                "q": _returns(' "[c]('),
+                "u": _returns('")'),
+                "s": lambda _element, text: text,
+            },
+            '[b](<y[a](xw "\\[c\\](z"\\)',
+            "<p>[b](&lt;y[a](xw &quot;[c](z&quot;)</p>",
+            id="closer-ends-held-and-new-link",
+        ),
+        pytest.param(
+            "<p><s><b>c</b><i>a</i>y</s><u>b</u></p>",
+            {"b": _returns("[a]("), "i": _returns(""), "s": lambda _element, text: text, "u": _returns(")")},
+            "[a](y\\)",
+            "<p>[a](y)</p>",
+            id="empty-result-after-link-result",
+        ),
+        pytest.param(
+            "<p><q>c</q><code>](</code>y<u>b</u></p>",
+            {"q": _returns("(q)"), "u": _returns(")")},
+            "(q)`](`y)",
+            "<p>(q)<code>](</code>y)</p>",
+            id="writer-opener-after-result",
+        ),
+        pytest.param(
+            "<p><i>a</i>w<s><q>c</q><b>c</b>z<u>u</u></s></p>",
+            {
+                "i": _returns("[a](x"),
+                "q": _returns(")"),
+                "b": _returns("[c]("),
+                "u": _returns(")"),
+                "s": lambda _element, text: text,
+            },
+            "[a](xw\\)\\[c\\](z)",
+            "<p>[a](xw)[c](z)</p>",
+            id="closer-escaped-before-opener",
+        ),
+        pytest.param(
+            "<p><s>y<b>c</b></s><u>b</u></p>",
+            {"b": _returns("\u2003"), "s": lambda _element, text: f"[a]({text.strip()}", "u": _returns(")")},
+            "[a](y\\)",
+            "<p>[a](y)</p>",
+            id="stripped-trailing-child-text",
+        ),
+        pytest.param(
+            "<p><s>y<b>c</b></s><u>b</u></p>",
+            {"b": _returns("\x0b"), "s": lambda _element, text: f"[a]({text}", "u": _returns(")")},
+            "[a](y\x0b\\)",
+            "<p>[a](y\x0b)</p>",
+            id="control-space-ends-child-text",
+        ),
+        pytest.param(
+            "<p><s>yé</s><u>b</u></p>",
+            {"s": lambda _element, text: f"[a]({text}", "u": _returns(")")},
+            "[a](yé\\)",
+            "<p>[a](yé)</p>",
+            id="non-ascii-ends-child-text",
+        ),
+        pytest.param(
+            '<p><i>a</i>y<a href="h" title="t(x)">t</a><u>b</u></p>',
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            '[a](xy[t](h "t\\(x\\)"))',
+            '<p>[a](xy<a href="h" title="t(x)">t</a>)</p>',
+            id="writer-link-title-parentheses",
+        ),
+        pytest.param(
+            '<p><a href="h" title="t(x)">t</a></p>',
+            {},
+            '[t](h "t(x)")',
+            '<p><a href="h" title="t(x)">t</a></p>',
+            id="writer-link-title-parentheses-closed",
+        ),
+        pytest.param(
+            "<p><s><i>c</i>z<b>c</b></s>w<u>m</u></p>",
+            {"i": _returns("[a](<"), "b": _returns("[b]("), "s": lambda _element, text: text, "u": _returns(")")},
+            "[a](\\<z[b](w\\)",
+            "<p>[a](&lt;z[b](w)</p>",
+            id="clean-link-joins-held-link",
+        ),
+        pytest.param(
+            "<p><s>x)<i>a</i>y</s></p>",
+            {"i": _returns("[a]("), "s": lambda _element, text: text + text},
+            "x)\\[a\\](yx)[a](y",
+            "<p>x)[a](yx)[a](y</p>",
+            id="repeated-children-close-their-own-link",
+        ),
+        pytest.param(
+            '<p>q <u>b</u> <a href="h(x)">t</a></p>',
+            {"u": _returns("[a](x)")},
+            "q [a](x) [t](h(x))",
+            '<p>q <a href="x">a</a> <a href="h(x)">t</a></p>',
+            id="writer-link-after-closed-result-link",
+        ),
+        pytest.param(
+            "<p><i>a</i> w)</p>",
+            {"i": _returns('[a](x "t')},
+            '[a](x "t w)',
+            "<p>[a](x &quot;t w)</p>",
+            id="writer-closer-in-title",
+        ),
+        pytest.param(
+            '<p><i>a</i>y<a href="h(x)">t</a>z<u>b</u></p>',
+            {"i": _returns("[a](x"), "u": _returns(")")},
+            "[a](xy[t](h\\(x\\))z\\)",
+            '<p>[a](xy<a href="h(x)">t</a>z)</p>',
+            id="writer-balanced-link-in-destination",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns("<b>)")},
+            "[a](xy<b>\\)",
+            "<p>[a](xy<b>)</p>",
+            id="closed-tag-before-closer",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns("[b](z<b>)")},
+            "[a](xy[b](z<b>)",
+            '<p>[a](xy<a href="z%3Cb%3E">b</a></p>',
+            id="closed-tag-in-own-link",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns("[b](`z`)")},
+            "[a](xy[b](`z`)",
+            '<p>[a](xy<a href="%60z%60">b</a></p>',
+            id="code-span-in-own-link",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns("`)\n\nq`")},
+            "[a](xy`\\)\n\nq`",
+            "<p>[a](xy`)</p>\n<p>q`</p>",
+            id="backtick-run-past-blank-line",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](`x"), "u": _returns(")\n\nq`")},
+            "\\[a\\](`xy)\n\nq`",
+            "<p>[a](`xy)</p>\n<p>q`</p>",
+            id="destination-backtick-past-blank-line",
+        ),
+        pytest.param(
+            "<p><u>b</u>z)</p>",
+            {"u": _returns("[a](x)<http://e.test/\\>")},
+            "[a](x)<http://e.test/\\>z)",
+            '<p><a href="x">a</a><a href="http://e.test/%5C">http://e.test/\\</a>z)</p>',
+            id="autolink-ends-in-backslash",
+        ),
+        pytest.param(
+            '<table><tr><td><u>b</u></td></tr><tr><td><a href="h(x)">t</a></td></tr></table>',
+            {"u": _returns("[a](x")},
+            "| [a](x |\n| --- |\n| [t](h(x)) |",
+            '<p>| [a](x |\n| --- |\n| <a href="h(x)">t</a> |</p>',
+            id="writer-link-in-row-after-open-cell",
+        ),
+        pytest.param(
+            '<table><tr><td><u>b</u></td><td><a href="h(x)">t</a></td></tr></table>',
+            {"u": _returns("[a](x")},
+            "| [a](x | [t](h(x)) |\n| --- | --- |",
+            '<p>| [a](x | <a href="h(x)">t</a> |\n| --- | --- |</p>',
+            id="writer-link-in-cell-after-open-cell",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u>z)</p>",
+            {"i": _returns("[a](x"), "u": _returns("[b](<b>)")},
+            "[a](xy[b](<b>)z\\)",
+            '<p>[a](xy<a href="b">b</a>z)</p>',
+            id="angle-destination-tag-in-own-link",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<s><b>c</b>w<q>c</q></s></p>",
+            {"i": _returns("[a](x"), "b": _returns("[b](z<b>"), "q": _returns(")"), "s": lambda _element, text: text},
+            "[a](xy\\[b\\](z<b>w)",
+            "<p>[a](xy[b](z<b>w)</p>",
+            id="closed-tag-in-converted-element-link",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<s><b>c</b>w<q>c</q></s></p>",
+            {"i": _returns("[a](x"), "b": _returns("[b](`z"), "q": _returns("`)"), "s": lambda _element, text: text},
+            "[a](xy\\[b\\](`zw`)",
+            "<p>[a](xy[b](<code>zw</code>)</p>",
+            id="code-span-in-converted-element-link",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u></p>",
+            {"i": _returns("[a](x"), "u": _returns('<b title="<">)')},
+            '[a](xy<b title="<">)',
+            '<p>[a](xy<b title="<">)</p>',
+            id="tag-holding-a-less-than",
+        ),
+        pytest.param(
+            "<p><i>a</i>)</p>",
+            {"i": _returns("[a](x")},
+            "[a](x\\)",
+            "<p>[a](x)</p>",
+            id="writer-closer-starts-text",
+        ),
+        pytest.param(
+            "<p><i>a</i> )</p>",
+            {"i": _returns('[a](x "t')},
+            '[a](x "t )',
+            "<p>[a](x &quot;t )</p>",
+            id="writer-closer-starts-word-in-title",
+        ),
+        pytest.param(
+            "<p><s><b>c</b>w<q>c</q></s></p>",
+            {"b": _returns("[c[a]b](z"), "q": _returns(")"), "s": lambda _element, text: text},
+            "\\[c[a]b\\](zw)",
+            "<p>[c[a]b](zw)</p>",
+            id="failed-opener-around-nested-brackets",
+        ),
+        pytest.param(
+            "<p><s><b>c</b>w<q>c</q></s></p>",
+            {"b": _returns("[c\\]b](z"), "q": _returns(")"), "s": lambda _element, text: text},
+            "\\[c\\]b\\](zw)",
+            "<p>[c]b](zw)</p>",
+            id="failed-opener-around-escaped-close-bracket",
+        ),
+        pytest.param(
+            "<p><s><b>c</b>w<q>c</q></s></p>",
+            {"b": _returns("[c\\[b](z"), "q": _returns(")"), "s": lambda _element, text: text},
+            "\\[c\\[b\\](zw)",
+            "<p>[c[b](zw)</p>",
+            id="failed-opener-around-escaped-open-bracket",
+        ),
+        pytest.param(
+            "<p><i>c</i><s><b>c</b>w<q>c</q></s></p>",
+            {"i": _returns("[a"), "b": _returns("](z"), "q": _returns(")"), "s": lambda _element, text: text},
+            "[a\\](zw)",
+            "<p>[a](zw)</p>",
+            id="failed-opener-bracket-out-of-reach",
+        ),
+        pytest.param(
+            "<p><s><b>c</b>w<q>c</q></s></p>",
+            {"b": _returns("[c](<z"), "q": _returns(">)"), "s": lambda _element, text: text},
+            "\\[c\\](\\<zw>)",
+            "<p>[c](&lt;zw&gt;)</p>",
+            id="failed-angle-opener",
+        ),
+        pytest.param(
+            "<p><i>a</i><u>b</u>y)`</p>",
+            {"i": _returns("[a]"), "u": _returns("(`x")},
+            "[a]\\(`xy)&#96;",
+            "<p>[a](`xy)`</p>",
+            id="failed-opener-after-result-bracket",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u>w<q>c</q></p>",
+            {"i": _returns("- [a](x"), "u": _returns(' "t\n2. q\nz'), "q": _returns('")')},
+            '- [a](xy "t\n2. q\nzw")',
+            '<ul>\n<li>[a](xy &quot;t</li>\n</ul>\n<ol start="2">\n<li>q\nzw&quot;)</li>\n</ol>',
+            id="result-item-ended-by-sibling-list",
+        ),
+        pytest.param(
+            "<p><i>a</i>y<u>b</u>w<q>c</q></p>",
+            {"i": _returns("- [a](x"), "u": _returns(' "t\n2.\nz'), "q": _returns('")')},
+            '- [a](xy "t\n2.\nzw")',
+            '<ul>\n<li>[a](xy &quot;t</li>\n</ul>\n<ol start="2">\n<li></li>\n</ol>\n<p>zw&quot;)</p>',
+            id="result-item-ended-by-empty-sibling-list",
+        ),
+    ],
+)
+def test_converter_result_link_reads_destination_and_title(
+    html: str, converters: dict[str, Converter], expected: str, rendered: str
+) -> None:
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert MarkdownIt("commonmark").render(markdown).strip() == rendered
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        pytest.param("\nz", '[a](xy "t\n\nzw")', id="blank"),
+        pytest.param("  \nz", '[a](xy "t\n  \nzw")', id="spaces"),
+        pytest.param("  ", '[a](xy "t\n  w"\\)', id="spaces-unfinished"),
+        pytest.param("<div>\nz", '[a](xy "t\n<div>\nz\n\nw")', id="html-block-tag"),
+        pytest.param("<div\nz", '[a](xy "t\n<div\nz>\n\nw")', id="html-block-tag-open"),
+        pytest.param("<div", '[a](xy "t\n<div>\n\nw")', id="html-block-tag-open-unfinished"),
+        pytest.param("<!-- c\nz", '[a](xy "t\n<!-- c\nz\n-->\n\nw")', id="html-comment-open"),
+        pytest.param("<!-- c -->\nz", '[a](xy "t\n<!-- c -->\nzw")', id="html-comment"),
+        pytest.param("<?p\nz", '[a](xy "t\n<?p\nz\n?>\n\nw")', id="html-instruction"),
+        pytest.param("<!X\nz", '[a](xy "t\n<!X\nz\n>\n\nw")', id="html-declaration"),
+        pytest.param("<![CDATA[\nz", '[a](xy "t\n<![CDATA[\nz\n]]>\n\nw")', id="html-cdata"),
+        pytest.param("<script>\nz", '[a](xy "t\n<script>\nz\n</script>\n\nw")', id="html-raw"),
+        pytest.param("<pre\nz", '[a](xy "t\n<pre\nz>\n</pre>\n\nw")', id="html-raw-open"),
+        pytest.param("```\nz", '[a](xy "t\n```\nzw")', id="backtick-fence"),
+        pytest.param("```q`\nz", '[a](xy "t\n&#96;&#96;&#96;q&#96;\nzw"\\)', id="backtick-in-info"),
+        pytest.param("~~~\nz", '[a](xy "t\n~~~\nzw")', id="tilde-fence"),
+        pytest.param("# h\nz", '[a](xy "t\n# h\nzw")', id="heading"),
+        pytest.param("# h", '[a](xy "t\n# hw")', id="heading-unfinished"),
+        pytest.param("#h\nz", '[a](xy "t\n#h\nzw"\\)', id="hash-text"),
+        pytest.param("####### h\nz", '[a](xy "t\n####### h\nzw"\\)', id="seven-hashes"),
+        pytest.param("#\nz", '[a](xy "t\n#\nzw")', id="empty-heading"),
+        pytest.param("#", '[a](xy "t\n#w"\\)', id="empty-heading-unfinished"),
+        pytest.param("1. q\nz", '[a](xy "t\n1. q\nzw")', id="ordered-item"),
+        pytest.param("1) q\nz", '[a](xy "t\n1) q\nzw")', id="ordered-item-paren"),
+        pytest.param("2. q\nz", '[a](xy "t\n2. q\nzw"\\)', id="ordered-item-two"),
+        pytest.param("1.\nz", '[a](xy "t\n1.\nzw"\\)', id="empty-ordered-item"),
+        pytest.param("1.", '[a](xy "t\n1.w"\\)', id="empty-ordered-item-unfinished"),
+        pytest.param("- q\nz", '[a](xy "t\n- q\nzw")', id="bullet-item"),
+        pytest.param("- q", '[a](xy "t\n- qw")', id="bullet-item-unfinished"),
+        pytest.param("+ q\nz", '[a](xy "t\n+ q\nzw")', id="plus-item"),
+        pytest.param("* q\nz", '[a](xy "t\n* q\nzw")', id="star-item"),
+        pytest.param("-\nz", '[a](xy "t\n-\nzw")', id="dash"),
+        pytest.param("-", '[a](xy "t\n-w"\\)', id="dash-unfinished"),
+        pytest.param("- \nz", '[a](xy "t\n- \nzw")', id="dash-space"),
+        pytest.param("- ", '[a](xy "t\n- w")', id="dash-space-unfinished"),
+        pytest.param("***\nz", '[a](xy "t\n***\nzw")', id="thematic-break"),
+        pytest.param("* * *\nz", '[a](xy "t\n* * *\nzw")', id="spaced-thematic-break"),
+        pytest.param("* * *", '[a](xy "t\n* * *w")', id="spaced-thematic-break-unfinished"),
+        pytest.param("___\nz", '[a](xy "t\n___\nzw")', id="underscore-break"),
+        pytest.param("**\nz", '[a](xy "t\n**\nzw"\\)', id="two-stars"),
+        pytest.param("===\nz", '[a](xy "t\n===\nzw")', id="setext-underline"),
+        pytest.param("===", '[a](xy "t\n===w"\\)', id="setext-underline-unfinished"),
+        pytest.param("=a\nz", '[a](xy "t\n=a\nzw"\\)', id="equals-text"),
+        pytest.param("--------------------\nz", '[a](xy "t\n--------------------\nzw")', id="long-dash-run"),
+        pytest.param("--------------------", '[a](xy "t\n--------------------w"\\)', id="long-dash-run-unfinished"),
+        pytest.param("---------------- x\nz", '[a](xy "t\n---------------- x\nzw"\\)', id="long-dash-run-text"),
+        pytest.param("==================\nz", '[a](xy "t\n==================\nzw")', id="long-setext-underline"),
+        pytest.param("qqqqqqqqqqqqqqqqqqqq\nz", '[a](xy "t\nqqqqqqqqqqqqqqqqqqqq\nzw"\\)', id="long-line"),
+        pytest.param("  qqqqqqqqqqqqqqqqqqqq\nz", '[a](xy "t\n  qqqqqqqqqqqqqqqqqqqq\nzw"\\)', id="long-indented-line"),
+        pytest.param("   xxxxxxxxxxxxxéééé\nz", '[a](xy "t\n   xxxxxxxxxxxxxéééé\nzw"\\)', id="long-non-ascii-line"),
+        pytest.param("> q\nz", '[a](xy "t\n> q\nzw")', id="quote"),
+        pytest.param("> > q\nz", '[a](xy "t\n> > q\nzw")', id="nested-quote"),
+        pytest.param("é\nz", '[a](xy "t\né\nzw"\\)', id="non-ascii"),
+        pytest.param("é", '[a](xy "t\néw"\\)', id="non-ascii-unfinished"),
+        pytest.param("= =\nz", '[a](xy "t\n= =\nzw"\\)', id="equals-with-inner-space"),
+        pytest.param("=\t=\nz", '[a](xy "t\n=\t=\nzw"\\)', id="equals-with-inner-tab"),
+        pytest.param("== \nz", '[a](xy "t\n== \nzw")', id="setext-underline-trailing-space"),
+        pytest.param("- -\nz", '[a](xy "t\n- -\nzw")', id="dash-with-inner-space"),
+        pytest.param("- - -\nz", '[a](xy "t\n- - -\nzw")', id="spaced-dash-break"),
+        pytest.param("_ _\nz", '[a](xy "t\n_ _\nzw"\\)', id="two-spaced-underscores"),
+        pytest.param("   ===\nz", '[a](xy "t\n   ===\nzw")', id="indented-setext-underline"),
+        pytest.param("<span>\nz", '[a](xy "t\n<span>\nz\n\nw")', id="html-tag-line"),
+        pytest.param("    q\nz", '[a](xy "t\n    q\nzw"\\)', id="indented-line"),
+        pytest.param("1234567890. q\nz", '[a](xy "t\n1234567890. q\nzw"\\)', id="ten-digit-marker"),
+        pytest.param("01. q\nz", '[a](xy "t\n01. q\nzw")', id="ordered-item-zero-one"),
+        pytest.param("2) q\nz", '[a](xy "t\n2) q\nzw"\\)', id="ordered-item-two-paren"),
+        pytest.param("1. \nz", '[a](xy "t\n1. \nzw"\\)', id="empty-ordered-item-space"),
+        pytest.param("1)\tq\nz", '[a](xy "t\n1)\tq\nzw")', id="ordered-item-tab"),
+        pytest.param("#\th\nz", '[a](xy "t\n#\th\nzw")', id="heading-tab"),
+        pytest.param("11. q\nz", '[a](xy "t\n11. q\nzw"\\)', id="ordered-item-eleven"),
+        pytest.param("1x\nz", '[a](xy "t\n1x\nzw"\\)', id="digit-text"),
+        pytest.param("1", '[a](xy "t\n1w"\\)', id="digit-unfinished"),
+        pytest.param("--x\nz", '[a](xy "t\n--x\nzw"\\)', id="dashes-text"),
+        pytest.param("-\tq\nz", '[a](xy "t\n-\tq\nzw")', id="bullet-item-tab"),
+        pytest.param("- \tq\nz", '[a](xy "t\n- \tq\nzw")', id="bullet-item-space-tab"),
+        pytest.param("----------------x\nz", '[a](xy "t\n----------------x\nzw"\\)', id="long-dash-run-joined-text"),
+        pytest.param("-\t-\t-\nz", '[a](xy "t\n-\t-\t-\nzw")', id="tabbed-thematic-break"),
+        pytest.param("_               __\nz", '[a](xy "t\n_               __\nzw")', id="long-spaced-thematic-break"),
+        pytest.param("q\tq\nz", '[a](xy "t\nq\tq\nzw"\\)', id="tab-in-text"),
+        pytest.param("```\nc\n```  \nz", '[a](xy "t\n```\nc\n```  \nzw")', id="fence-closed-with-spaces"),
+        pytest.param("```\nc\n``\nz", '[a](xy "t\n```\nc\n``\nzw")', id="fence-short-closer"),
+        pytest.param("````\nc\n```\nz", '[a](xy "t\n````\nc\n```\nzw")', id="fence-shorter-closer"),
+        pytest.param("```\nc\n```x\nz", '[a](xy "t\n```\nc\n```x\nzw")', id="fence-closer-with-text"),
+        pytest.param("~~~\nc\n~~~\nz", '[a](xy "t\n~~~\nc\n~~~\nzw")', id="tilde-fence-closed"),
+        pytest.param("<div>\nz\n  \nz", '[a](xy "t\n<div>\nz\n  \nzw")', id="html-block-spaces-line"),
+        pytest.param(">q\nz", '[a](xy "t\n>q\nzw")', id="quote-without-space"),
+        pytest.param(">", '[a](xy "t\n>w")', id="quote-unfinished"),
+        pytest.param(
+            "```qqqqqqqqqqqqq`\nz", '[a](xy "t\n&#96;&#96;&#96;qqqqqqqqqqqqq&#96;\nzw"\\)', id="backtick-past-head"
+        ),
+        pytest.param("`q", '[a](xy "t\n&#96;qw"\\)', id="backtick-unfinished"),
+        pytest.param("_\t_\t_\nz", '[a](xy "t\n_\t_\t_\nzw")', id="tabbed-underscore-break"),
+        pytest.param("<div>\nz\n\t\nz", '[a](xy "t\n<div>\nz\n\t\nzw")', id="html-block-tab-line"),
+        pytest.param(
+            "<div>\nz\n                x\n\nz",
+            '[a](xy "t\n<div>\nz\n                x\n\nzw")',
+            id="html-block-long-spaced-line",
+        ),
+        pytest.param("```\n> q\n```\nz", '[a](xy "t\n```\n> q\n```\nzw")', id="fence-with-quote-line"),
+        pytest.param("\tq\nz", '[a](xy "t\n\tq\nzw"\\)', id="tab-indent"),
+        pytest.param("    q\nz", '[a](xy "t\n    q\nzw"\\)', id="space-indent"),
+        pytest.param("-               q\nz", '[a](xy "t\n-               q\nzw")', id="bullet-item-far-content"),
+        pytest.param("                q\nz", '[a](xy "t\n                q\nzw"\\)', id="long-space-indent"),
+        pytest.param("\tqqqqqqqqqqqqqqqqqqqq\nz", '[a](xy "t\n\tqqqqqqqqqqqqqqqqqqqq\nzw"\\)', id="long-tab-indent"),
+        pytest.param("\n    q\nz", '[a](xy "t\n\n    q\nzw")', id="indented-code-after-blank"),
+        pytest.param("\n    q", '[a](xy "t\n\n    qw")', id="indented-code-after-blank-unfinished"),
+        pytest.param("\n    q\n      r\n\nz", '[a](xy "t\n\n    q\n      r\n\nzw")', id="indented-code-lines"),
+        pytest.param("\n\tq\n  \n\tr\nz", '[a](xy "t\n\n\tq\n  \n\tr\nzw")', id="indented-code-tab-lines"),
+        pytest.param("\n    q\n  r\nz", '[a](xy "t\n\n    q\n  r\nzw")', id="indented-code-outdented"),
+        pytest.param("# h\n    q\nz", '[a](xy "t\n# h\n    q\nzw")', id="indented-code-after-heading"),
+        pytest.param("```\n\nc\n```\nz", '[a](xy "t\n```\n\nc\n```\nzw")', id="fence-blank-line"),
+        pytest.param(
+            "- - - - - - - - q\n\t\t\t\t- - - - - - q\n\t\t\t\t\t\t\t- - - q\n\t\t\t\t\t\t\t\t\t\t\tr\nz",
+            '[a](xy "t\n- - - - - - - - q\n\t\t\t\t- - - - - - q\n\t\t\t\t\t\t\t- - - q\n\t\t\t\t\t\t\t\t\t\t\tr\nzw")',
+            id="items-past-the-tracked-depth",
+        ),
+        pytest.param(
+            "- - - - - - - - q\n\t\t\t\t- - - - - - q\n\t\t\t\t\t\t\t- - q\n\t\t\t\t\t\t\t\t-      q\n"
+            "\t\t\t\t\t\t\t\t\t\t\tr\nz",
+            '[a](xy "t\n- - - - - - - - q\n\t\t\t\t- - - - - - q\n\t\t\t\t\t\t\t- - q\n\t\t\t\t\t\t\t\t-      q\n'
+            '\t\t\t\t\t\t\t\t\t\t\tr\nzw")',
+            id="code-item-past-the-tracked-depth",
+        ),
+        pytest.param("- - - - - ######-\nz", '[a](xy "t\n- - - - - ######-\nzw")', id="item-hashes-filling-head"),
+        pytest.param("- - - - - ######x\nz", '[a](xy "t\n- - - - - ######x\nzw")', id="item-hashes-past-head"),
+        pytest.param("- #x\nz", '[a](xy "t\n- #x\nzw")', id="item-hash-text"),
+        pytest.param("- #\nz", '[a](xy "t\n- #\nzw")', id="item-empty-heading"),
+    ],
+)
+def test_converter_result_link_title_ends_with_its_paragraph(line: str, expected: str) -> None:
+    # the document text sits in the destination, and a title may span lines until one opens a block, which ends the
+    # paragraph and the link with it
+    converters = {"i": _returns("[a](x"), "u": _returns(f' "t\n{line}'), "q": _returns('")')}
+    markdown = parse("<p><i>a</i>y<u>b</u>w<q>c</q></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "<a " not in MarkdownIt("commonmark").render(markdown)
+
+
+def _fails(_element: Element, _content: str) -> str:
+    msg = "converter failed"
+    raise ValueError(msg)
+
+
+def _not_text(_element: Element, _content: str) -> str:
+    return 1  # ty: ignore[invalid-explicit-return]  # a non-str on purpose, to exercise the runtime check
+
+
+def _appends_child(element: Element, content: str) -> str:
+    element.append(Element("b"))
+    return content
+
+
+@pytest.mark.parametrize(
+    ("converter", "error", "match"),
+    [
+        pytest.param(_fails, ValueError, "converter failed", id="raises"),
+        pytest.param(_not_text, TypeError, "must return a str", id="not-text"),
+        pytest.param(_appends_child, RuntimeError, "modified the tree", id="modifies-tree"),
+    ],
+)
+def test_converter_failure_after_a_result_opened_a_link(
+    converter: Converter, error: type[Exception], match: str
+) -> None:
+    # the earlier results open links, so the failing converter's children carry more origins than fit in place
+    html = f"<p>{'<i>a</i>y' * 10}<s>{'<i>a</i>y' * 10}</s></p>"
+    with pytest.raises(error, match=match):
+        parse(html).to_markdown(Markdown(converters={"i": _returns("[a]("), "s": converter}))
 
 
 def test_nested_converter_failure_stops_outer_converter() -> None:
@@ -8206,3 +12352,353 @@ def test_code_language_fallback_with_backtick_names_no_language() -> None:
 def test_code_language_backtick_keeps_fence(source: str) -> None:
     rendered: Final[Document] = parse(MarkdownIt("commonmark").render(parse(source).to_markdown()))
     assert [(node.tag, node.text) for node in rendered.select("b, code")] == [("code", "<b>one</b>\n")]
+
+
+_LINK_CODE_HOSTS: Final[tuple[str, ...]] = (
+    "<p>{}</p>",
+    "<ul><li>{}</li></ul>",
+    "<ol start='7'><li>{}</li></ol>",
+    "<blockquote><p>{}</p></blockquote>",
+    "<ul><li><p>a</p><p>{}</p></li></ul>",
+    "<h2>h</h2><p>{}</p>",
+    "<h1>{}</h1>",
+    "<p>{}</p><ul><li>y</li></ul>",
+)
+_LINK_CODE_LINKS: Final[tuple[str, ...]] = (
+    "<a href='/u'>{}</a>",
+    "<a href='/u' title='t'>{}</a>",
+    "<b><a href='/u'>{}</a></b>",
+    "<a href='/u'>{}</a><br>'",
+    "<a href='/u'>{}</a>'",
+)
+_LINK_CODE_TEXTS: Final[tuple[str, ...]] = (
+    "]: //pwn.example",
+    "]:\n//pwn.example",
+    " ]: //pwn.example ",
+    "]: //pwn.example 't",
+    "]: <//pwn.example>",
+    "x]: //pwn.example",
+    "`]: //pwn.example",
+    "]:",
+)
+_LINK_CODE_OPTIONS: Final[tuple[Markdown, ...]] = (
+    Markdown(),
+    Markdown(wrapping=Markdown.Wrapping(width=12)),
+    Markdown(headings=Markdown.Headings(style="setext")),
+    Markdown(document=Markdown.Document(block_spacing="single")),
+)
+
+
+@pytest.mark.parametrize(
+    ("host", "link", "text", "options"),
+    [
+        pytest.param(host, link, text, options, id=f"{host}-{link}-{text!r}-{index}")
+        for host, link, text, (index, options) in product(
+            _LINK_CODE_HOSTS, _LINK_CODE_LINKS, _LINK_CODE_TEXTS, enumerate(_LINK_CODE_OPTIONS)
+        )
+    ],
+)
+def test_link_code_ends_no_label(host: str, link: str, text: str, options: Markdown) -> None:
+    # a reader reads a label to its first `]`, code span or not, so a `]:` in the link's code would make a definition
+    markdown = parse(host.format(link.format(f"<code>{escape(text)}</code>"))).to_markdown(options)
+    rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
+    assert [(anchor.attr("href"), anchor.text) for anchor in rendered.select("a")] == [("/u", text.replace("\n", " "))]
+
+
+_RAW_PWN: Final[str] = "<code>\\]\\: \\/p</code>"
+_OPEN_TITLE_CODE: Final[str] = "<code>]: /p 't</code><br>"
+
+
+@pytest.mark.parametrize(
+    ("html", "options", "expected"),
+    [
+        pytest.param("<p><a href='/u'><code>]: /p</code></a></p>", Markdown(), f"[{_RAW_PWN}](/u)", id="paragraph"),
+        pytest.param(
+            "<ul><li><a href='/u'><code>]: /p</code></a></li></ul><ul><li>y</li></ul>",
+            Markdown(),
+            f"- [{_RAW_PWN}](/u)\n* y",
+            id="list-before-list",
+        ),
+        pytest.param(
+            "<h1><a href='/u'><code>]: /p</code></a></h1>",
+            Markdown(headings=Markdown.Headings(style="setext")),
+            f"[{_RAW_PWN}](/u)\n=============",
+            id="setext-heading",
+        ),
+        pytest.param("<p><a href='/u'><code>]:</code></a></p>", Markdown(), "[<code>\\]\\:</code>](/u)", id="bare"),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code></a>'</p>",
+            Markdown(),
+            "[<code>\\]\\: \\/p \\'t</code>](/u)'",
+            id="title-closed-after",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code></a><br>u'</p>",
+            Markdown(),
+            "[<code>\\]\\: \\/p \\'t</code>](/u)  \nu'",
+            id="title-closed-next-line",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p</code><br><code>]: /q</code></a></p>",
+            Markdown(),
+            f"[{_RAW_PWN}  \n<code>\\]\\: \\/q</code>](/u)",
+            id="label-past-raw-code",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code><code>]: /q</code>'<br><code>]: /r</code></a></p>",
+            Markdown(),
+            "[<code>\\]\\: \\/p \\'t</code><code>\\]\\: \\/q</code>'  \n<code>\\]\\: \\/r</code>](/u)",
+            id="label-past-code-settled-after-it",
+        ),
+        pytest.param(
+            "<p><v>a</v></p><p><a href='/u'><code>]: /p 't</code><code>]: /q</code>'<br><code>]: /r</code></a></p>",
+            Markdown(converters={"v": _returns("r")}),
+            "r\n\n[<code>\\]\\: \\/p \\'t</code><code>\\]\\: \\/q</code>'  \n<code>\\]\\: \\/r</code>](/u)",
+            id="label-past-code-settled-after-it-result-before",
+        ),
+        pytest.param(
+            "<p><v>a</v></p><p><a href='/u'><code>]: /p 't</code> <code>]: /q</code>'<br><code>]: /r</code></a></p>",
+            Markdown(converters={"v": _returns("r")}),
+            "r\n\n[<code>\\]\\: \\/p \\'t</code> `]: /q`'  \n`]: /r`](/u)",
+            id="label-ended-by-code-settled-before-it",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p</code> <code>]: /q</code> <code>]: /r</code></a></p>",
+            Markdown(),
+            "[`]: /p` `]: /q` `]: /r`](/u)",
+            id="label-ended-by-code-before-the-last",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]</code><code>]: /q</code> <code>]: /r</code></a></p>",
+            Markdown(),
+            "[`]`<code>\\]\\: \\/q</code> `]: /r`](/u)",
+            id="label-ended-before-raw-code",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code><v>a</v></a></p>",
+            Markdown(converters={"v": _returns("'")}),
+            "[<code>\\]\\: \\/p \\'t</code>'](/u)",
+            id="result-after",
+        ),
+        pytest.param(
+            "<p><v>a</v></p><p><a href='/u'><code>]: /p</code> z</a></p>",
+            Markdown(converters={"v": _returns("r")}),
+            "r\n\n[`]: /p` z](/u)",
+            id="result-before",
+        ),
+        pytest.param(
+            "<p><v>a</v></p><p><a href='/u'><code>]: /p</code></a></p>",
+            Markdown(converters={"v": _returns("r")}),
+            f"r\n\n[{_RAW_PWN}](/u)",
+            id="result-before-definition",
+        ),
+        pytest.param("<p>x <a href='/u'><code>]: /p</code></a></p>", Markdown(), "x [`]: /p`](/u)", id="mid-line"),
+        pytest.param(
+            "<p>x<br><a href='/u'><code>]: /p</code></a></p>", Markdown(), "x  \n[`]: /p`](/u)", id="after-break"
+        ),
+        pytest.param("<h1><a href='/u'><code>]: /p</code></a></h1>", Markdown(), "# [`]: /p`](/u)", id="atx-heading"),
+        pytest.param(
+            "<p>a</p><p><a href='/u'><code>]: /p</code></a></p>",
+            Markdown(document=Markdown.Document(block_spacing="single")),
+            "a\n[`]: /p`](/u)",
+            id="paragraph-goes-on",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't'</code> z</a></p>", Markdown(), "[`]: /p 't'` z](/u)", id="title-closed"
+        ),
+        pytest.param("<p><a href='/u'><code>]: /p 't</code></a></p>", Markdown(), "[`]: /p 't`](/u)", id="title-open"),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code></a><br>u</p>",
+            Markdown(),
+            "[`]: /p 't`](/u)  \nu",
+            id="title-open-past-line",
+        ),
+        pytest.param("<p><a href='/u'><code>]: /p</code> z</a></p>", Markdown(), "[`]: /p` z](/u)", id="text-after"),
+        pytest.param(
+            "<p><a href='/u'><img src='/i' alt='i'><code>]: /p</code></a></p>",
+            Markdown(),
+            "[![i](/i)`]: /p`](/u)",
+            id="bracket-before",
+        ),
+        pytest.param("<p><a href='/u'><code>\\]: /p</code></a></p>", Markdown(), "[`\\]: /p`](/u)", id="escaped"),
+        pytest.param("<p><a href='/u'><code>[b]: /p</code></a></p>", Markdown(), "[`[b]: /p`](/u)", id="opener"),
+        pytest.param(
+            "<p><a href='/u'><code>]: &lt;/p</code></a></p>", Markdown(), "[`]: </p`](/u)", id="angle-unclosed"
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: &lt;/p&gt;</code></a></p>", Markdown(), "[`]: </p>`](/u)", id="angle-joined"
+        ),
+    ],
+)
+def test_link_code_label_output(html: str, options: Markdown, expected: str) -> None:
+    assert parse(html).to_markdown(options) == expected
+
+
+_SINGLE: Final[Markdown] = Markdown(document=Markdown.Document(block_spacing="single"))
+_LINK_CODE: Final[str] = "<a href='/u'><code>{}</code></a>"
+_BACKSLASHES: Final[str] = "\\" * 1100
+
+
+def _single_after(result: str) -> Markdown:
+    return Markdown(converters={"v": _returns(result)}, document=Markdown.Document(block_spacing="single"))
+
+
+@pytest.mark.parametrize(
+    ("html", "code", "options"),
+    [
+        pytest.param(f"<p>{_LINK_CODE}</p>", " ]: /p", Markdown(), id="space-before"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p ", Markdown(), id="space-after"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p`", Markdown(), id="backtick-after"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]:\t/p", Markdown(), id="tab"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]:  ", Markdown(), id="spaces-only"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a\\>b>", Markdown(), id="angle-escape"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a>b", Markdown(), id="angle-then-text"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a> 't", Markdown(), id="angle-title-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a> 't'", Markdown(), id="angle-title-closed"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a", Markdown(), id="angle-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a <b", Markdown(), id="angle-in-angle"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p x", Markdown(), id="word-after"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p (t", Markdown(), id="paren-title-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p (t(", Markdown(), id="paren-in-paren-title"),
+        pytest.param(f"<p>{_LINK_CODE})</p>", "]: /p (t", Markdown(), id="paren-title-closed-after"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", ']: /p "t\\"', Markdown(), id="title-escape"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p 't\\", Markdown(), id="title-backslash"),
+        pytest.param(f"<p>{_LINK_CODE}' x</p>", "]: /p 't", Markdown(), id="title-then-word"),
+        pytest.param(f"<p>{_LINK_CODE}'  </p>", "]: /p 't", Markdown(), id="title-then-space"),
+        pytest.param(f"<p>{_LINK_CODE}<br>u<br>v'</p>", "]: /p 't", Markdown(), id="title-over-lines"),
+        pytest.param(
+            f"<p>{_LINK_CODE}<br>{'u ' * 600}'</p>",
+            "]: /p 't",
+            Markdown(wrapping=Markdown.Wrapping(width=40)),
+            id="title-past-reach",
+        ),
+        pytest.param(f"<p>{_LINK_CODE}<br>u</p>", "]: /p", Markdown(), id="line-ends"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a\\ b", Markdown(), id="destination-escape"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a(b", Markdown(), id="destination-paren-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a(b)", Markdown(), id="destination-parens"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a)", Markdown(), id="destination-paren-close"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: \x7f", Markdown(), id="destination-delete"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "a\\]: /p", Markdown(), id="escaped-in-code"),
+        pytest.param(f"<p>{_LINK_CODE}<code>x</code></p>", "]: /p", Markdown(), id="code-after"),
+        pytest.param(f"<p>{_LINK_CODE}<br><code>x</code></p>", "]: /p", Markdown(), id="code-next-line"),
+        pytest.param(f"<ul><li>{_LINK_CODE}</li></ul><pre>x</pre>", "]: /p", Markdown(), id="fence-after-item"),
+        pytest.param(
+            f"<ul><li>{_LINK_CODE}</li></ul><table><tr><td>c</td></tr></table>", "]: /p", Markdown(), id="table-after"
+        ),
+        pytest.param(
+            f"<p>{_LINK_CODE}</p>", "]: /p", Markdown(links=Markdown.Links(style="reference")), id="reference-style"
+        ),
+        pytest.param(
+            f"<p><v>{_LINK_CODE}</v></p>",
+            "]: /p",
+            Markdown(converters={"v": lambda _element, text: text}),
+            id="converted",
+        ),
+        pytest.param("<p><a href='/u'>a [b <code>{}</code></a></p>", "]: /p", Markdown(), id="bracket-text"),
+        pytest.param("<p><a href='/u'>a\\[ <code>{}</code></a></p>", "]: /p", Markdown(), id="escaped-bracket-text"),
+        pytest.param(f"<p><a href='/u'>{'x' * 1100}<code>{{}}</code></a></p>", "]: /p", Markdown(), id="past-reach"),
+        pytest.param(
+            f"<p><a href='/u'>a]{'x' * 1100}<code>{{}}</code></a></p>", "]: /p", Markdown(), id="bracket-past-reach"
+        ),
+        pytest.param(
+            f"<p><a href='/u'>{_BACKSLASHES}[<code>{{}}</code></a></p>",
+            "]: /p",
+            Markdown(),
+            id="backslashes-past-reach",
+        ),
+        pytest.param(f"<blockquote><p>a</p><p>{_LINK_CODE}</p></blockquote>", "]: /p", _SINGLE, id="quoted-goes-on"),
+        pytest.param(f"<p>a</p><blockquote><p>{_LINK_CODE}</p></blockquote>", "]: /p", _SINGLE, id="quote-opens"),
+        pytest.param(
+            f"<pre>code</pre><p>{_LINK_CODE}</p>",
+            "]: /p",
+            Markdown(document=Markdown.Document(block_spacing="single"), code=Markdown.Code(block_style="indented")),
+            id="after-indented-code",
+        ),
+        pytest.param(f"<ol><li>a</li></ol><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-ordered-item"),
+        pytest.param(f"<ol><li></li></ol><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-empty-item"),
+        pytest.param(f"<h2>h</h2><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-heading"),
+        pytest.param(f"<hr><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-rule"),
+        pytest.param(f"<pre>x</pre><p>{_LINK_CODE}</p>", "]: /p", _SINGLE, id="after-fence"),
+        pytest.param(
+            f"<h1>h</h1><p>{_LINK_CODE}</p>",
+            "]: /p",
+            Markdown(document=Markdown.Document(block_spacing="single"), headings=Markdown.Headings(style="setext")),
+            id="after-setext",
+        ),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("***"), id="after-stars"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("___"), id="after-underscores"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("~~~"), id="after-tildes"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("``"), id="after-backticks"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("-x"), id="after-dash-text"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("1."), id="after-bare-marker"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("12x"), id="after-digits"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("12"), id="after-number"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("* a"), id="after-star-item"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("1) a"), id="after-paren-item"),
+        pytest.param(f"<p><v>a</v></p><p>{_LINK_CODE}</p>", "]: /p", _single_after("+"), id="after-plus-item"),
+        pytest.param(f"<p>{_LINK_CODE}<em>x<br>y</em></p>", "]: /p", Markdown(), id="emphasis-across-break"),
+        pytest.param(f"<p><em>{_LINK_CODE}</em></p>", "]: /p", Markdown(), id="in-emphasis"),
+        pytest.param(f"<p>{_LINK_CODE}</p><blockquote><p>q</p></blockquote>", "]: /p", Markdown(), id="quote-after"),
+        pytest.param(
+            f"<p>{_LINK_CODE}'</p><blockquote><p>q</p></blockquote>", "]: /p 't", Markdown(), id="title-before-quote"
+        ),
+        pytest.param(
+            f"<p>{_LINK_CODE}</p><blockquote><p>q&gt;</p></blockquote>", "]: <a", Markdown(), id="angle-before-quote"
+        ),
+        pytest.param(
+            f"<p><v>a</v>{_LINK_CODE}</p>", "]: /p", Markdown(converters={"v": _returns("x")}), id="after-result"
+        ),
+        pytest.param(
+            "<p><a href='/u'><v><code>{}</code></v> z</a></p>",
+            "]: /p",
+            Markdown(converters={"v": lambda _element, text: text}),
+            id="converted-in-link",
+        ),
+        pytest.param(
+            f"<blockquote><blockquote><p>a</p></blockquote><p>{_LINK_CODE}</p></blockquote>",
+            "]: /p",
+            _SINGLE,
+            id="after-deeper-quote",
+        ),
+        pytest.param(f"<table><tr><td>{_LINK_CODE}</td></tr></table>", "]: /p", Markdown(), id="cell"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]x", Markdown(), id="bracket-no-colon"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]:)", Markdown(), id="paren-destination"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a\\>", Markdown(), id="angle-escape-open"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: <a>\t't", Markdown(), id="angle-tab"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /p\t't", Markdown(), id="destination-tab"),
+        pytest.param(f"<p>{_LINK_CODE}</p>", "]: /a\\b", Markdown(), id="destination-escaped-letter"),
+        pytest.param(f"<p>{_LINK_CODE} <code>'\tx</code></p>", "]: /p 't", Markdown(), id="title-then-tab"),
+        pytest.param("<p><a href='/u'><em>e <code>{}</code></em></a></p>", "]: /p", Markdown(), id="emphasis"),
+        pytest.param("<p><a href='/u'>\\[ <code>{}</code></a></p>", "]: /p", Markdown(), id="escaped-bracket-first"),
+    ],
+)
+def test_link_code_keeps_link(html: str, code: str, options: Markdown) -> None:
+    rendered = parse(
+        MarkdownIt("commonmark", {"html": True}).render(parse(html.format(escape(code))).to_markdown(options))
+    )
+    assert [(anchor.attr("href"), anchor.select("code")[0].text) for anchor in rendered.select("a")] == [("/u", code)]
+
+
+@pytest.mark.parametrize(
+    ("markup", "options"),
+    [
+        pytest.param(lambda n: f"<p><a href='/u'>{'<code>]: /p</code> ' * n}</a></p>", Markdown(), id="spaced"),
+        pytest.param(
+            lambda n: f"<p><a href='/u'>{'<code>]: /p</code> ' * n}</a></p>",
+            Markdown(wrapping=Markdown.Wrapping(width=20)),
+            id="wrapped",
+        ),
+        pytest.param(lambda n: f"<p><a href='/u'>{'<code>]: /p</code><br>' * n}</a></p>", Markdown(), id="broken"),
+        pytest.param(lambda n: f"<p><a href='/u'>{_OPEN_TITLE_CODE * n}</a></p>", Markdown(), id="titles-open"),
+        pytest.param(
+            lambda n: f"<p>{'x ' * n}</p><p><a href='/u'>{'<code>]: /p</code><br>' * n}</a></p>",
+            Markdown(document=Markdown.Document(block_spacing="single")),
+            id="after-long-line",
+        ),
+        pytest.param(lambda n: "<p><a href='/u'><code>]: /p</code></a></p>" * n, Markdown(), id="paragraphs"),
+    ],
+)
+def test_link_code_label_steps_grow_linearly(
+    markup: Callable[[int], str], options: Markdown, work_steps: WorkSteps
+) -> None:
+    work_steps.assert_linear(lambda n: partial(parse(markup(n)).to_markdown, options), (500, 2000))

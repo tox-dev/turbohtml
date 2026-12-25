@@ -1,1 +1,0 @@
-Microdata and RDFa extraction now raise :exc:`RecursionError` before exhausting a small thread stack.

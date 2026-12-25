@@ -1,2 +1,0 @@
-``xsl:number`` with a ``from`` pattern that begins after the current node no longer reads outside its name index and
-returns the right count.

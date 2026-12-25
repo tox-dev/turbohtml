@@ -1,1 +1,0 @@
-RELAX NG raises :exc:`ValueError` during expansion when shared choices exceed the validation work limit.

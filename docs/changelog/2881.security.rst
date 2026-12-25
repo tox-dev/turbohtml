@@ -1,1 +1,0 @@
-JavaScript minification no longer repeats declaration scans when many variables redeclare parameters.

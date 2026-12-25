@@ -1,1 +1,0 @@
-``rewrite()`` no longer closes a template’s ``<textarea>`` early after an edit on pages with an implied body.

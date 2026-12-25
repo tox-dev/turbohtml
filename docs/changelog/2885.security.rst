@@ -1,1 +1,0 @@
-CSS minification no longer copies memory beyond the stylesheet into its output.

@@ -1,1 +1,0 @@
-XPath unions with callbacks run faster when many small operands follow a large one.

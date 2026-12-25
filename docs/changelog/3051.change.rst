@@ -1,2 +1,0 @@
-Selector queries now limit the memory and work used by ``:has()`` sibling matching and raise ``ValueError`` past the
-memo allowance.
