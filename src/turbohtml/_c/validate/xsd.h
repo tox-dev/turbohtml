@@ -258,8 +258,10 @@ typedef struct {
 typedef struct xchoice {
     edecl *branches; /* each branch's expected name and declaration, sorted by name, then by declaration */
     Py_ssize_t count;
-    int optional;    /* a branch has minOccurs="0", so the choice may match nothing */
-    int substitutes; /* a branch declares a substitution group head that has members */
+    int optional;               /* a branch has minOccurs="0", so the choice may match nothing */
+    int search_steps;           /* the probes a search of the branches takes, one more than log2 of their count */
+    const struct xnode **heads; /* the branches that declare a substitution group head with members */
+    Py_ssize_t head_count;
 } xchoice;
 
 typedef struct xchild_entry {
@@ -554,6 +556,7 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
                            posset *out);
 static th_node *xsd_member_find(const th_schema *schema, const xnode *head, const qname *name);
 static int xsd_stands_in(const th_schema *schema, const xnode *own, int up);
+static int xsd_member_of(const th_schema *schema, const xnode *own, const xnode *head);
 static void xsd_match_choice(th_schema *schema, const xchild_entry *members, const posset *in, posset *out);
 
 enum { WILD_STRICT, WILD_LAX, WILD_SKIP };
@@ -974,7 +977,7 @@ static int xsd_choice_takes(th_schema *schema, const xchoice *choice, const qnam
     if (xsd_choice_has(choice, &key, 0)) {
         return 1;
     }
-    if (!choice->substitutes || !u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
+    if (choice->head_count == 0 || !u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
         return 0;
     }
     th_node *global = named_find(&schema->elements, name->local, name->local_len);
@@ -982,6 +985,17 @@ static int xsd_choice_takes(th_schema *schema, const xchoice *choice, const qnam
         return 0;
     }
     const xnode *child = xsd_xnode(schema, schema_node_qname(schema, global));
+    /* Walk the child's chain, a search of the branches per head, or test each head a branch declares: whichever costs
+       less, so a long chain costs no more than trying each branch did. */
+    if ((Py_ssize_t)child->heads * choice->search_steps >= choice->head_count) {
+        for (Py_ssize_t index = 0; index < choice->head_count; index++) {
+            TH_WORK_STEP();
+            if (xsd_member_of(schema, child, choice->heads[index])) {
+                return 1;
+            }
+        }
+        return 0;
+    }
     int up = 1;
     for (th_node *head = child->head; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
         TH_WORK_STEP();
@@ -1030,7 +1044,7 @@ static int xsd_index_choices(th_schema *schema) {
             continue;
         }
         xchild_entry *entry = &schema->child_entries[own->children];
-        int optional = 0, substitutes = 0;
+        int optional = 0;
         size_t at = 0;
         for (; at < entry->particle_count; at++) {
             const xnode *branch = entry->particles[at].own;
@@ -1038,22 +1052,31 @@ static int xsd_index_choices(th_schema *schema) {
                 break;
             }
             optional |= branch->minimum == 0;
-            substitutes |= xsd_xnode(schema, schema_node_qname(schema, branch->want.decl))->member_count > 0;
         }
         if (at < entry->particle_count) {
             continue;
         }
         xchoice *choice = arena_alloc(&schema->mem, sizeof(xchoice));
         edecl *branches = arena_alloc(&schema->mem, entry->particle_count * sizeof(edecl));
-        if (choice == NULL || branches == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-            PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
-            return -1;                            /* GCOVR_EXCL_LINE */
+        const xnode **heads = arena_alloc(&schema->mem, entry->particle_count * sizeof(xnode *));
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (choice == NULL || branches == NULL || heads == NULL) {
+            /* GCOVR_EXCL_BR_STOP */
+            PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+            return -1;        /* GCOVR_EXCL_LINE */
         }
+        *choice = (xchoice){branches, (Py_ssize_t)entry->particle_count, optional, 1, heads, 0};
         for (at = 0; at < entry->particle_count; at++) {
             branches[at] = entry->particles[at].own->want;
+            const xnode *head = xsd_xnode(schema, schema_node_qname(schema, branches[at].decl));
+            if (head->member_count > 0) {
+                heads[choice->head_count++] = head;
+            }
+        }
+        for (size_t probes = entry->particle_count; probes > 1; probes >>= 1) {
+            choice->search_steps++;
         }
         qsort(branches, entry->particle_count, sizeof(edecl), xsd_branch_sort);
-        *choice = (xchoice){branches, (Py_ssize_t)entry->particle_count, optional, substitutes};
         entry->choice = choice;
     }
     return 0;
@@ -3348,11 +3371,16 @@ static th_node *xsd_member_find(const th_schema *schema, const xnode *head, cons
     if (global == NULL) {
         return NULL;
     }
-    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, global));
+    return xsd_member_of(schema, xsd_xnode(schema, schema_node_qname(schema, global)), head) ? global : NULL;
+}
+
+/* Whether the global element `own` records may stand in for `head`: head's span holds exactly the elements whose chain
+   reaches it. */
+static int xsd_member_of(const th_schema *schema, const xnode *own, const xnode *head) {
     if (own->enter <= head->enter || own->leave >= head->leave) {
-        return NULL;
+        return 0;
     }
-    return xsd_stands_in(schema, own, own->heads - head->heads) ? global : NULL;
+    return xsd_stands_in(schema, own, own->heads - head->heads);
 }
 
 /* Ties keep the order of the list, so the first declaration of a name leads its run. */

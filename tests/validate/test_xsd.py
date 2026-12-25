@@ -2148,6 +2148,27 @@ def test_choice_of_elements_scales_linearly(work_steps: WorkSteps, branch: str, 
     assert build(1000)()
 
 
+def test_choice_of_elements_cost_does_not_grow_with_the_member_chain(work_steps: WorkSteps) -> None:
+    # every child sits 100 heads below the head a branch names; testing that head costs the same as one head down
+    def validate(depth: int) -> Callable[[], bool]:
+        chain = "".join(
+            f'<xs:element name="h{index}" substitutionGroup="h{index - 1}"/>' for index in range(1, depth + 1)
+        )
+        choice = (
+            '<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element ref="h0"/><xs:element ref="b"/></xs:choice>'
+        )
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                f'<xs:element name="h0"/>{chain}<xs:element name="b"/><xs:element name="r"><xs:complexType>'
+                f"<xs:sequence>{choice * 20}</xs:sequence></xs:complexType></xs:element>"
+            )
+        )
+        return partial(schema.is_valid, parse_xml(f"<r>{f'<h{depth}/>' * 500}</r>"))
+
+    work_steps.assert_within(validate(100), validate(1), factor=2)
+    assert validate(100)()
+
+
 @pytest.mark.parametrize(
     ("document", "valid"),
     [
