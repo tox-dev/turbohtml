@@ -1173,6 +1173,16 @@ def test_transform_copies_declaring_attributes_of_an_html_element(
     assert stylesheet(turbohtml.parse(source.format(padding=padding))) == expected.format(padding=padding)
 
 
+@pytest.mark.parametrize("fillers", [pytest.param(0, id="few"), pytest.param(40, id="indexed")])
+def test_transform_element_in_default_namespace_of_parent_adds_no_declaration(fillers: int) -> None:
+    padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
+    body: Final[str] = (
+        f'<xsl:template match="/"><f{padding}><xsl:element name="g" namespace="urn:q"/></f></xsl:template>'
+    )
+    result: Final[str] = Transform(_sheet(body, method="xml", declare='xmlns="urn:q"'))(turbohtml.parse_xml("<r/>"))
+    assert result == f'<f xmlns="urn:q"{padding}><g/></f>'
+
+
 def test_transform_copied_attribute_namespaces_under_a_large_parent_scale_linearly(work_steps: WorkSteps) -> None:
     sheet: Final[Transform] = Transform(
         _sheet(
