@@ -8246,6 +8246,12 @@ static void md_reading_fresh(md_label_reading *reading) {
     reading->scan[reading->count++] = (md_scan){.lazy = -1, .start = -1};
 }
 
+/* Whether ch may come among the indentation and container markers a line opens with. */
+static int md_line_lead(Py_UCS4 ch) {
+    static const char lead[] = " \t>-+*.)0123456789";
+    return ch < 0x80 && memchr(lead, (int)ch, sizeof(lead) - 1) != NULL;
+}
+
 /* Whether the columns the tabs in the line of data from start to end stop at leave every reading as md_scan reads
    it, for a reading for md_label_fenced: none is among the indentation and container markers the line opens with, or
    every reading holds a code fence open outside every container, which the line, past its indentation, cannot close. */
@@ -8253,7 +8259,7 @@ static int md_reading_tabs_moot(const md_label_reading *reading, const Py_UCS4 *
                                 Py_ssize_t end) {
     Py_ssize_t at = start;
     int tab = 0;
-    while (at < end && data[at] < 0x80 && memchr(" \t>-+*.)0123456789", (int)data[at], 18) != NULL) {
+    while (at < end && md_line_lead(data[at])) {
         TH_WORK_STEP();
         tab |= data[at] == '\t';
         at++;
@@ -8399,7 +8405,7 @@ static int md_writer_unblocked(const md_ctx *ctx) {
             return 1;
         }
         Py_ssize_t at = line;
-        while (at < end && out[at] < 0x80 && memchr(" \t>-+*.)0123456789", (int)out[at], 18) != NULL) {
+        while (at < end && md_line_lead(out[at])) {
             TH_WORK_STEP();
             at++;
         }
