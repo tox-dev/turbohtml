@@ -70,8 +70,12 @@ commands_pre = [
 commands = [
   [
     "pytest",
+    # auto counts physical cores, two on the four-vCPU hosted runners; the run-time spread (one test takes minutes)
+    # leaves workers idle at the end under the default chunked load scheduler, so idle workers steal queued tests
     "-n",
-    "auto",
+    "logical",
+    "--dist",
+    "worksteal",
     "--durations",
     "10",
     "--no-cov-on-fail",
@@ -81,8 +85,6 @@ commands = [
     "{tox_root}{/}tests",
     "--cov-config",
     "{tox_root}{/}pyproject.toml",
-    "--cov-context",
-    "test",
     "--cov-report",
     "term-missing:skip-covered",
     "--cov-report",
@@ -313,6 +315,10 @@ commands_pre = [
 commands = [
   [
     "pytest",
+    "-n",
+    "logical",
+    "--dist",
+    "worksteal",
     "--durations",
     "10",
     "--no-cov",
@@ -854,6 +860,10 @@ commands_pre = [
 commands = [
   [
     "pytest",
+    "-n",
+    "logical",
+    "--dist",
+    "worksteal",
     "--no-cov",
     "--ignore={tox_root}{/}tests{/}conformance",
     "--ignore={tox_root}{/}tests{/}_html{/}fuzz{/}test_self_test.py",
@@ -938,6 +948,8 @@ commands = [
     "--durations=10",
     "--ignore=tests/conformance",
     "--ignore=tests/_html/fuzz/test_self_test.py",
+    # the job lasts as long as its slowest factor; on s390x a split by top-level directory ran 13 to 48 minutes, the
+    # XPath tests alone about 26, so XPath gets a factor of its own and the schema validators fill the others
     { replace = "if", condition = "factor.core", then = [
       "tests/_html",
       "tests/core",
@@ -945,15 +957,18 @@ commands = [
       "tests/build",
       "tests/serialize",
       "tests/migration",
+      "tests/validate/test_relaxng.py",
+      "tests/validate/test_relaxng_resources.py",
     ], else = [], extend = true },
     { replace = "if", condition = "factor.css", then = [
       "tests/css",
       "tests/dom",
       "tests/js",
+      "tests/validate/test_xsd.py",
+      "tests/validate/test_schema.py",
     ], else = [], extend = true },
     { replace = "if", condition = "factor.query", then = [
-      "tests/query",
-      "tests/validate",
+      "tests/query/xpath",
       "tests/extract",
     ], else = [], extend = true },
     { replace = "if", condition = "factor.rest", then = [
@@ -964,11 +979,14 @@ commands = [
       "--ignore=tests/build",
       "--ignore=tests/serialize",
       "--ignore=tests/migration",
+      "--ignore=tests/validate/test_relaxng.py",
+      "--ignore=tests/validate/test_relaxng_resources.py",
       "--ignore=tests/css",
       "--ignore=tests/dom",
       "--ignore=tests/js",
-      "--ignore=tests/query",
-      "--ignore=tests/validate",
+      "--ignore=tests/validate/test_xsd.py",
+      "--ignore=tests/validate/test_schema.py",
+      "--ignore=tests/query/xpath",
       "--ignore=tests/extract",
     ], else = [], extend = true },
     { replace = "posargs", extend = true },
