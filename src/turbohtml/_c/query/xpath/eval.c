@@ -274,8 +274,10 @@ int xp_single_attribute_atom(const xp_program *prog, struct th_tree *tree, uint3
         return 0;
     }
     const xn *step = &prog->nodes[path->first];
+    static const Py_UCS4 xmlns[] = {'x', 'm', 'l', 'n', 's'};
+    /* the axis can leave an xmlns attribute out as a declaration (attribute_declares), which an atom compare cannot */
     if (step->axis != AX_ATTRIBUTE || step->test != NT_NAME || step->prefix_len != 0 || step->first >= 0 ||
-        step->next >= 0) {
+        step->next >= 0 || (step->str_len == 5 && memcmp(step->str, xmlns, sizeof(xmlns)) == 0)) {
         return 0;
     }
     *atom = resolve_attr_atom(tree, step->str, step->str_len);
@@ -295,6 +297,8 @@ typedef struct {
     int xml_ns;         /* the prefix binds the XML namespace (xml:lang, xml:space) */
     int foreign_only;   /* an attribute test that only a foreign element of an HTML tree can satisfy */
     uint8_t want_ns;    /* enum th_ns an element must carry when has_ns and not unmatchable */
+    /* XP_DECLS_*: which attributes the attribute axis leaves out (attribute_declares) */
+    uint8_t declarations;
     xp_name_test_fn name_test;
     void *name_test_ctx;
     const Py_UCS4 *qualified;
@@ -1230,6 +1234,51 @@ static int attribute_ns_matches(struct th_tree *tree, struct th_node *node, Py_s
     return name_len > 4 && memcmp(name, "xml:", 4) == 0;
 }
 
+/* XPath 1.0 section 5.3 makes no attribute node of an attribute that declares a namespace. In an XML tree that is every
+   xmlns and xmlns:prefix attribute. An HTML tree follows DOM Level 3 XPath, which leaves out the attributes in the
+   XMLNS namespace: the HTML parser puts only xmlns and xmlns:xlink on an SVG or MathML element there, and keeps every
+   other spelling, and any spelling on an HTML element, an ordinary attribute. */
+#define XP_DECLS_NONE 0
+#define XP_DECLS_XML 1
+#define XP_DECLS_FOREIGN 2
+
+/* Read the flags in place: a predicate's attribute step resolves once per context node. */
+static uint8_t tree_declarations(const struct th_tree *tree) {
+    if (!tree->xml) {
+        return XP_DECLS_FOREIGN;
+    }
+    return tree->has_xml_ns ? XP_DECLS_XML : XP_DECLS_NONE;
+}
+
+/* Whether a name test spells xmlns as its name or prefix. Any other name test compares an atom or an expanded name no
+   declaration has, so its step, the usual one inside a predicate, skips the name checks below. */
+static int names_xmlns(const xn *step) {
+    static const Py_UCS4 xmlns[] = {'x', 'm', 'l', 'n', 's'};
+    Py_ssize_t prefix_len = step->prefix_len > 0 ? step->prefix_len : step->str_len;
+    return prefix_len == 5 && memcmp(step->str, xmlns, sizeof(xmlns)) == 0;
+}
+
+/* Which declarations an element's attribute axis leaves out: an HTML element of an HTML tree has none. */
+static XP_STEP_INLINE int element_declarations(const step_match *match, const struct th_node *element) {
+    return match->declarations == XP_DECLS_FOREIGN && element->ns == TH_NS_HTML ? XP_DECLS_NONE : match->declarations;
+}
+
+/* No static atom spells a declaration, so only a dynamic atom's name needs reading. */
+static XP_STEP_INLINE int attribute_declares(const struct th_tree *tree, int declarations, uint32_t atom) {
+    if (atom < TH_ATTR__DYNAMIC_BASE) {
+        return 0;
+    }
+    const th_attr_record *record = &tree->attr_recs[atom - TH_ATTR__DYNAMIC_BASE];
+    Py_ssize_t len = record->name_len;
+    if (len < 5 || record->name[0] != 'x' || memcmp(record->name, "xmlns", 5) != 0) {
+        return 0;
+    }
+    if (declarations == XP_DECLS_FOREIGN) {
+        return len == 5 || (len == 11 && memcmp(record->name + 5, ":xlink", 6) == 0);
+    }
+    return len == 5 || (len > 6 && record->name[5] == ':');
+}
+
 /* Whether a node satisfies a step's node test on an element-principal axis. */
 static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step, const step_match *match) {
     switch (step->test) {
@@ -1390,7 +1439,8 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
                                      const step_match *match, xp_ctx *context) {
     switch (axis) {
     case AX_ATTRIBUTE: {
-        /* node() and * both match every attribute; a name test matches by atom; a
+        /* A namespace declaration is no attribute node (attribute_declares). node() and * both match every other
+           attribute; a name test matches by atom; a
            prefixed name test matches only an xml:-prefixed attribute in the XML
            namespace, which an XML tree or a foreign element carries (the HTML parser
            leaves xml:lang on an HTML element in no namespace); text()/comment()/
@@ -1398,7 +1448,11 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
            carries no attribute storage, so the axis yields nothing. */
         th_node_attr *attrs;
         Py_ssize_t attr_count = th_node_attributes(ctx, &attrs);
+        if (attr_count == 0) {
+            return 0;
+        }
         int eligible = !match->foreign_only || ctx->ns != TH_NS_HTML;
+        int declarations = element_declarations(match, ctx);
         for (Py_ssize_t index = 0; index < attr_count; index++) {
             int hit = step->test == NT_STAR || step->test == NT_NODE ||
                       (step->test == NT_NAME && eligible && attrs[index].name_atom == match->attr_atom);
@@ -1420,7 +1474,8 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
                     return -1; /* GCOVR_EXCL_LINE */
                 }
             }
-            if (hit) {
+            if (hit && (declarations == XP_DECLS_NONE ||
+                        !attribute_declares(context->tree, declarations, attrs[index].name_atom))) {
                 if (push_attribute(out, context, ctx, index) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     return -1;                                      /* GCOVR_EXCL_LINE */
                 }
@@ -4497,6 +4552,9 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     match->name_test_ctx = ctx->name_test_ctx;
     match->strict_no_ns = ctx->strict_no_ns;
     if (step->test != NT_NAME && step->test != NT_NS_STAR) {
+        if (step->axis == AX_ATTRIBUTE) {
+            match->declarations = tree_declarations(ctx->tree);
+        }
         return 0;
     }
     if (step->prefix_len > 0) {
@@ -4538,6 +4596,9 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
         /* a prefix that binds any other namespace names no attribute a tree carries */
         if (!match->has_ns) {
             match->attr_atom = resolve_attr_atom(ctx->tree, match->local, match->local_len);
+        }
+        if (step->test == NT_NS_STAR || ctx->name_test != NULL || names_xmlns(step)) {
+            match->declarations = tree_declarations(ctx->tree);
         }
     } else {
         match->atom = resolve_tag_atom(match->local, match->local_len);

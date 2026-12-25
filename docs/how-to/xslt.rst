@@ -107,10 +107,11 @@ the output; the prefix of its name is only a hint. Without a ``namespace`` attri
 the stylesheet binds to the name's prefix, or to the default namespace when the name has no prefix, and a prefix the
 stylesheet does not declare raises :exc:`ValueError`.
 
-The attribute axis of a :func:`~turbohtml.parse_xml` source also lists its namespace declarations (see :doc:`xpath`).
-``xsl:copy-of select="@*"`` therefore copies them too. A copied ``xmlns:q`` can rebind a prefix that the result element
-inherits from its parent, which moves the element into the copied namespace. To copy only the attributes, filter out the
-declarations by name. The transform then declares a fresh prefix for each copied attribute's namespace:
+The attribute axis of a :func:`~turbohtml.parse_xml` source leaves out its namespace declarations (see :doc:`xpath`), so
+``xsl:copy-of select="@*"`` copies only the attributes. A copied attribute keeps its namespace: the transform declares
+its prefix on the result element, or a fresh prefix when the element already binds that one to another URI. To copy the
+declarations themselves, select the namespace nodes with ``namespace::*``. ``xsl:copy`` and ``xsl:copy-of`` of an
+element copy its namespace nodes along with it:
 
 .. testcode::
 
@@ -119,20 +120,21 @@ declarations by name. The transform then declares a fresh prefix for each copied
         '<xsl:output omit-xml-declaration="yes"/>'
         '<xsl:template match="/"><q:out><xsl:apply-templates select="*"/></q:out></xsl:template>'
         '<xsl:template match="e"><q:e><xsl:copy-of select="@*"/></q:e></xsl:template>'
-        '<xsl:template match="f"><q:e>'
-        "<xsl:copy-of select=\"@*[name() != 'xmlns' and not(starts-with(name(), 'xmlns:'))]\"/>"
-        "</q:e></xsl:template>"
+        '<xsl:template match="f"><f><xsl:copy-of select="namespace::*"/></f></xsl:template>'
         "</xsl:stylesheet>"
     )
     print(Transform(style)(parse_xml('<e xmlns:q="urn:2" q:a="1"/>')))
-    print(Transform(style)(parse_xml('<f xmlns:q="urn:2" q:a="1"/>')))
+    print(Transform(style)(parse_xml('<f xmlns:p="urn:2"/>')))
 
 .. testoutput::
 
-    <q:out xmlns:q="urn:1"><q:e xmlns:q="urn:2" q:a="1"/></q:out>
     <q:out xmlns:q="urn:1"><q:e xmlns:ns_1="urn:2" ns_1:a="1"/></q:out>
+    <q:out xmlns:q="urn:1"><f xmlns:p="urn:2"/></q:out>
 
-In the first result ``q:e`` has moved to ``urn:2``. The filtered copy keeps it in ``urn:1``.
+On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. It declares nothing, so the
+result element it is copied onto keeps its namespace. XML output cannot hold an attribute by that name without declaring
+a namespace, so the ``xml`` method leaves it out, and so does the default method when it writes XML. The ``html`` method
+writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element.
 
 *********************
  Import a stylesheet
@@ -182,6 +184,12 @@ count includes instructions, template calls, selected nodes and the work of the 
 evaluates, where walking about 32 nodes costs one operation. Set ``operation_limit`` on either API to lower the limit
 for an untrusted stylesheet or raise it for a large document. Zero disables the limit. If the stylesheet declares a
 parameter named ``operation_limit``, pass its value when calling the compiled ``Transform``.
+
+Building the result counts toward the same limit: about eight characters of text cost one operation, and an element or
+other node three. The result tree, together with the result tree fragments that variables and parameters hold and their
+string values, may also take 1152 MiB of memory plus four times what the source document takes. A call that builds more
+raises ``ValueError``, whatever ``operation_limit`` is. Adjacent text in the result is one text node, as in libxslt, so
+under the ``xml`` method a ``cdata-section-elements`` element gets one CDATA section for each run of text.
 
 Building an ``xsl:key`` costs an operation per matched node and per value its ``use`` expression gives. The key tables
 and ``xsl:sort`` keys of a call share an allowance of 10 Mi characters plus the source document's length, and past it

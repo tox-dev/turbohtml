@@ -476,6 +476,7 @@ ini_options.markers = [
   "atheris_native: requires the native Atheris runtime",
   "fuzz_build: requires the fuzz-only extension build",
   "oracle: requires optional competitor dependencies",
+  "xdist_group: pytest-xdist group name, registered for runs with -p no:xdist",
 ]
 ini_options.filterwarnings = [
   "error",

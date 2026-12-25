@@ -3677,6 +3677,9 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
         node = make_element((PyTypeObject *)state->element_type, tag, element_attrs, xml, ns != TH_NS_HTML);
         if (node != NULL) {
             ((NodeObject *)node)->node->ns = (uint8_t)ns;
+            if (ns != TH_NS_HTML) {
+                th_tree_note_foreign(tree_of(node));
+            }
         }
         break;
     }
