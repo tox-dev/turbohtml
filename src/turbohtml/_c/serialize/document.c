@@ -636,16 +636,18 @@ static int ser_attr_name_is(th_tree *tree, const th_node_attr *attr, const char 
     return 1;
 }
 
-static int ser_attr_value_is(const th_node_attr *attr, const char *value) {
-    if (attr->value_len != (Py_ssize_t)strlen(value)) {
-        return 0;
-    }
-    for (Py_ssize_t index = 0; index < attr->value_len; index++) {
-        if (lower_ascii(attr->value[index]) != (Py_UCS4)(unsigned char)value[index]) {
+/* Whether text[0..len) spells lower, a name of len characters, in any ASCII case. */
+static int ser_spells(const Py_UCS4 *text, Py_ssize_t len, const char *lower) {
+    for (Py_ssize_t index = 0; index < len; index++) {
+        if (lower_ascii(text[index]) != (Py_UCS4)(unsigned char)lower[index]) {
             return 0;
         }
     }
     return 1;
+}
+
+static int ser_attr_value_is(const th_node_attr *attr, const char *value) {
+    return attr->value_len == (Py_ssize_t)strlen(value) && ser_spells(attr->value, attr->value_len, value);
 }
 
 /* A reparse lowercases attribute names and keeps the first encoding, and a sorted output can put any of them first,
@@ -667,13 +669,15 @@ static int ser_annotation_reparses_html(th_tree *tree, const th_node *element) {
 }
 
 /* Whether a reparse can break out of foreign content at element's start tag: a breakout name, or a font with a color,
-   face or size attribute. surely leaves out the tags a writer may not write: the minifier can drop a body or head
-   start tag, the lossless writer the start tag of an element the parser implied, and the parser's copy of an unclosed
-   font can go out without its attributes. all_tags says the writer writes every start tag. */
-static int ser_breaks_out(th_tree *tree, const th_node *element, uint16_t atom, int surely, int all_tags) {
+   face or size attribute. surely leaves out the tags a writer may not write, by drops (the sbuf field): the minifier
+   drops the start tag of a body or head under the html element (mini_omit_start_tag), the lossless writer may drop
+   the start tag of an element the parser implied, and the parser's copy of an unclosed font can go out without its
+   attributes. */
+static int ser_breaks_out(th_tree *tree, const th_node *element, uint16_t atom, int surely, int drops) {
     int implied = (element->tag_flags & TH_ELEM_IMPLIED) != 0;
-    if (surely && ((implied && (!all_tags || atom == TH_TAG_FONT)) ||
-                   (!all_tags && (atom == TH_TAG_BODY || atom == TH_TAG_HEAD)))) {
+    if (surely && ((implied && (drops == SER_DROPS_IMPLIED_TAGS || atom == TH_TAG_FONT)) ||
+                   (drops == SER_DROPS_OPTIONAL_TAGS && (atom == TH_TAG_BODY || atom == TH_TAG_HEAD) &&
+                    ser_under_html_element(element)))) {
         return 0;
     }
     if (atom != TH_TAG_FONT) {
@@ -727,34 +731,28 @@ static int ser_closes_cell(uint16_t atom) {
    table or column group, a row under a table or section, a cell under a row, section or table, a table under a cell.
    A reparse then opens it there, inside the section or row it implies, with its children in the same context;
    elsewhere its start tag may close the cell or table it stands in. Not under a select, whose rules may ignore table
-   tags. */
+   tags. The walk passes an element below its root, whose parent is an element. */
 static int ser_table_part_placed(const th_node *element, uint16_t atom, const th_node *open, Py_ssize_t top) {
     const th_node *parent = element->parent;
-    if (parent == NULL || open != parent || (top & SER_IN_SELECT) || parent->type != TH_NODE_ELEMENT ||
-        parent->ns != TH_NS_HTML) {
+    if (open != parent || (top & SER_IN_SELECT) || parent->ns != TH_NS_HTML) {
         return 0;
     }
     uint16_t above = ser_reparsed_atom(parent);
-    switch (atom) {
-    case TH_TAG_CAPTION:
-    case TH_TAG_COLGROUP:
-    case TH_TAG_TBODY:
-    case TH_TAG_THEAD:
-    case TH_TAG_TFOOT:
-        return above == TH_TAG_TABLE;
-    case TH_TAG_COL:
-        return above == TH_TAG_TABLE || above == TH_TAG_COLGROUP;
-    case TH_TAG_TR:
-        return above == TH_TAG_TABLE || above == TH_TAG_TBODY || above == TH_TAG_THEAD || above == TH_TAG_TFOOT;
-    case TH_TAG_TD:
-    case TH_TAG_TH:
-        return above == TH_TAG_TR || above == TH_TAG_TABLE || above == TH_TAG_TBODY || above == TH_TAG_THEAD ||
-               above == TH_TAG_TFOOT;
-    case TH_TAG_TABLE:
+    if (atom == TH_TAG_TABLE) {
         return above == TH_TAG_TD || above == TH_TAG_TH;
-    default:
-        return 0;
     }
+    if (atom == TH_TAG_COL) {
+        return above == TH_TAG_TABLE || above == TH_TAG_COLGROUP;
+    }
+    int section = above == TH_TAG_TBODY || above == TH_TAG_THEAD || above == TH_TAG_TFOOT;
+    if (atom == TH_TAG_TR) {
+        return above == TH_TAG_TABLE || section;
+    }
+    if (atom == TH_TAG_TD || atom == TH_TAG_TH) {
+        return above == TH_TAG_TR || above == TH_TAG_TABLE || section;
+    }
+    /* the caller passes a table or a name that closes a cell, so a caption, column group or section is left */
+    return above == TH_TAG_TABLE;
 }
 
 /* The elements that put a marker in the list of active formatting elements, so that an a or nobr inside them leaves
@@ -764,32 +762,37 @@ static int ser_formatting_marker(uint16_t atom) {
            atom == TH_TAG_OBJECT || atom == TH_TAG_MARQUEE || atom == TH_TAG_TEMPLATE;
 }
 
+/* Where the children of element, a foreign element of the name atom in context (svg, MathML, or annotation-xml),
+   read: as HTML at an integration point, at a MathML text integration point as such, else as foreign content. */
+static int ser_foreign_child_context(th_tree *tree, const th_node *element, uint16_t atom, int context) {
+    if (context == SER_IN_SVG) {
+        return atom == TH_TAG_FOREIGNOBJECT || atom == TH_TAG_DESC || atom == TH_TAG_TITLE ? SER_IN_HTML : SER_IN_SVG;
+    }
+    if (context == SER_IN_ANNOTATION && atom == TH_TAG_SVG) {
+        return SER_IN_SVG;
+    }
+    if (atom == TH_TAG_MI || atom == TH_TAG_MO || atom == TH_TAG_MN || atom == TH_TAG_MS || atom == TH_TAG_MTEXT) {
+        return SER_IN_TEXT_INTEGRATION;
+    }
+    if (atom == TH_TAG_ANNOTATION_XML) {
+        return ser_annotation_reparses_html(tree, element) ? SER_IN_HTML : SER_IN_ANNOTATION;
+    }
+    return SER_IN_MATHML;
+}
+
 /* Where a reparse reads the children of element once it reads its start tag in context, by the tag name the output
    writes whatever namespace the tree gives the element. A breakout start tag pops foreign content, and its children
    read as HTML. */
-static int ser_child_context(th_tree *tree, const th_node *element, uint16_t atom, int context, int all_tags) {
+static int ser_child_context(th_tree *tree, const th_node *element, uint16_t atom, int context, int drops) {
     switch (context) {
     case SER_IN_RAWTEXT:
     case SER_IN_RCDATA:
         return context;
     case SER_IN_SVG:
-        if (atom == TH_TAG_FOREIGNOBJECT || atom == TH_TAG_DESC || atom == TH_TAG_TITLE) {
-            return SER_IN_HTML;
-        }
-        break;
     case SER_IN_ANNOTATION:
-        if (atom == TH_TAG_SVG) {
-            return SER_IN_SVG;
-        }
-        TH_FALLTHROUGH;
     case SER_IN_MATHML:
-        if (atom == TH_TAG_MI || atom == TH_TAG_MO || atom == TH_TAG_MN || atom == TH_TAG_MS || atom == TH_TAG_MTEXT) {
-            return SER_IN_TEXT_INTEGRATION;
-        }
-        if (atom == TH_TAG_ANNOTATION_XML) {
-            return ser_annotation_reparses_html(tree, element) ? SER_IN_HTML : SER_IN_ANNOTATION;
-        }
-        break;
+        return ser_breaks_out(tree, element, atom, 1, drops) ? SER_IN_HTML
+                                                             : ser_foreign_child_context(tree, element, atom, context);
     case SER_IN_TEXT_INTEGRATION:
         if (atom == TH_TAG_MGLYPH || atom == TH_TAG_MALIGNMARK) {
             return SER_IN_MATHML;
@@ -815,10 +818,6 @@ static int ser_child_context(th_tree *tree, const th_node *element, uint16_t ato
            children as markup inside raw text, where an end tag of its name ends it, so they read as RCDATA does */
         return is_rawtext_element(element, tree->scripting) ? SER_IN_RAWTEXT : SER_IN_RCDATA;
     }
-    if (ser_breaks_out(tree, element, atom, 1, all_tags)) {
-        return SER_IN_HTML;
-    }
-    return context == SER_IN_SVG ? SER_IN_SVG : SER_IN_MATHML;
 }
 
 static int ser_context_foreign(int context) {
@@ -838,10 +837,10 @@ static int ser_walk_reserve(sbuf *out, void **array, Py_ssize_t *cap, Py_ssize_t
     }
     size_t grown_cap;
     size_t bytes;
-    if (!th_grow_cap((size_t)count + 1, (size_t)*cap, 16, size, &grown_cap,
-                     &bytes)) { /* GCOVR_EXCL_BR_LINE: size overflow needs a deeper tree than memory holds */
-        out->failed = 1;        /* GCOVR_EXCL_LINE: size-overflow path */
-        return 0;               /* GCOVR_EXCL_LINE: size-overflow path */
+    int grew = th_grow_cap((size_t)count + 1, (size_t)*cap, 16, size, &grown_cap, &bytes);
+    if (!grew) {         /* GCOVR_EXCL_BR_LINE: size overflow needs a deeper tree than memory holds */
+        out->failed = 1; /* GCOVR_EXCL_LINE: size-overflow path */
+        return 0;        /* GCOVR_EXCL_LINE: size-overflow path */
     }
     void *grown = PyMem_Realloc(*array, bytes);
     if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -919,7 +918,7 @@ static Py_ssize_t ser_carried(Py_ssize_t carried, uint16_t atom, int context) {
    children may read where that pop lands too: in HTML, or below a MathML text integration point when foreign content
    or one such point is open above. A pop among HTML elements stops at an integration point, which is special. */
 static Py_ssize_t ser_children_contexts(th_tree *tree, const th_node *element, Py_ssize_t parent, Py_ssize_t *readings,
-                                        int all_tags) {
+                                        int drops) {
     Py_ssize_t start = parent & SER_ALL_CONTEXTS;
     if ((parent & SER_SIMULATED) && (start & (SER_FOREIGN_CONTEXTS | SER_CONTEXT(SER_IN_HTML)))) {
         start |= SER_CONTEXT(SER_IN_HTML);
@@ -934,7 +933,7 @@ static Py_ssize_t ser_children_contexts(th_tree *tree, const th_node *element, P
     Py_ssize_t children = 0;
     for (int context = SER_IN_HTML; context <= SER_IN_ANNOTATION; context++) {
         if (start & SER_CONTEXT(context)) {
-            children |= SER_CONTEXT(ser_child_context(tree, element, atom, context, all_tags)) |
+            children |= SER_CONTEXT(ser_child_context(tree, element, atom, context, drops)) |
                         ser_carried(parent & SER_CARRIED, atom, context);
         }
     }
@@ -946,6 +945,8 @@ typedef struct ser_reparse_frame {
     Py_ssize_t value;
     /* an HTML void element read as foreign content: it writes no end tag, so it stays open to its parent's */
     int open_void;
+    /* the frame of the RCDATA element this one's end tag ends, as an element of the same name inside it, or 0 */
+    Py_ssize_t closes;
 } ser_reparse_frame;
 
 static int ser_note(sbuf *out, th_node_map *map, const th_node *node, Py_ssize_t value) {
@@ -968,91 +969,165 @@ static void ser_note_popped(struct th_text_only_seen *walked, const th_node *nod
 /* frames an end tag no open element answers looks through before the walk gives up on following it */
 #define SER_END_SCAN 32
 
-/* Whether every insertion mode reads an end tag of atom by the rules for any other end tag: the raw-text and RCDATA
-   names, special as they are, and the names neither special, formatting nor option or optgroup. */
-static int ser_end_tag_plain(uint16_t atom) {
-    switch (atom) {
-    case TH_TAG_IFRAME:
-    case TH_TAG_NOEMBED:
-    case TH_TAG_NOFRAMES:
-    case TH_TAG_PLAINTEXT:
-    case TH_TAG_STYLE:
-    case TH_TAG_TEXTAREA:
-    case TH_TAG_TITLE:
-    case TH_TAG_XMP:
-        return 1;
-    case TH_TAG_OPTION:
-    case TH_TAG_OPTGROUP:
-    case TH_TAG_UNKNOWN:
-        return 0;
-    default:
-        return !(th_tag_flags(atom) & (TH_TAG_SPECIAL | TH_TAG_FORMATTING));
+#define SER_END_OWN_IN_BODY 1
+#define SER_END_OWN_IN_TABLE 2
+
+/* The end tags an insertion mode reads by rules of their own rather than those for any other end tag: "in body"
+   has rules for these and the formatting names, which run the adoption agency; the table and select modes add
+   rules for their parts. */
+static const uint8_t ser_end_tag_rules[TH_TAG_XMP + 1] = {
+    [TH_TAG_ADDRESS] = SER_END_OWN_IN_BODY,    [TH_TAG_APPLET] = SER_END_OWN_IN_BODY,
+    [TH_TAG_ARTICLE] = SER_END_OWN_IN_BODY,    [TH_TAG_ASIDE] = SER_END_OWN_IN_BODY,
+    [TH_TAG_BLOCKQUOTE] = SER_END_OWN_IN_BODY, [TH_TAG_BODY] = SER_END_OWN_IN_BODY,
+    [TH_TAG_BR] = SER_END_OWN_IN_BODY,         [TH_TAG_BUTTON] = SER_END_OWN_IN_BODY,
+    [TH_TAG_CENTER] = SER_END_OWN_IN_BODY,     [TH_TAG_DD] = SER_END_OWN_IN_BODY,
+    [TH_TAG_DETAILS] = SER_END_OWN_IN_BODY,    [TH_TAG_DIALOG] = SER_END_OWN_IN_BODY,
+    [TH_TAG_DIR] = SER_END_OWN_IN_BODY,        [TH_TAG_DIV] = SER_END_OWN_IN_BODY,
+    [TH_TAG_DL] = SER_END_OWN_IN_BODY,         [TH_TAG_DT] = SER_END_OWN_IN_BODY,
+    [TH_TAG_FIELDSET] = SER_END_OWN_IN_BODY,   [TH_TAG_FIGCAPTION] = SER_END_OWN_IN_BODY,
+    [TH_TAG_FIGURE] = SER_END_OWN_IN_BODY,     [TH_TAG_FOOTER] = SER_END_OWN_IN_BODY,
+    [TH_TAG_FORM] = SER_END_OWN_IN_BODY,       [TH_TAG_H1] = SER_END_OWN_IN_BODY,
+    [TH_TAG_H2] = SER_END_OWN_IN_BODY,         [TH_TAG_H3] = SER_END_OWN_IN_BODY,
+    [TH_TAG_H4] = SER_END_OWN_IN_BODY,         [TH_TAG_H5] = SER_END_OWN_IN_BODY,
+    [TH_TAG_H6] = SER_END_OWN_IN_BODY,         [TH_TAG_HEADER] = SER_END_OWN_IN_BODY,
+    [TH_TAG_HGROUP] = SER_END_OWN_IN_BODY,     [TH_TAG_HTML] = SER_END_OWN_IN_BODY,
+    [TH_TAG_LI] = SER_END_OWN_IN_BODY,         [TH_TAG_LISTING] = SER_END_OWN_IN_BODY,
+    [TH_TAG_MAIN] = SER_END_OWN_IN_BODY,       [TH_TAG_MARQUEE] = SER_END_OWN_IN_BODY,
+    [TH_TAG_MENU] = SER_END_OWN_IN_BODY,       [TH_TAG_NAV] = SER_END_OWN_IN_BODY,
+    [TH_TAG_OBJECT] = SER_END_OWN_IN_BODY,     [TH_TAG_OL] = SER_END_OWN_IN_BODY,
+    [TH_TAG_P] = SER_END_OWN_IN_BODY,          [TH_TAG_PRE] = SER_END_OWN_IN_BODY,
+    [TH_TAG_SEARCH] = SER_END_OWN_IN_BODY,     [TH_TAG_SECTION] = SER_END_OWN_IN_BODY,
+    [TH_TAG_SUMMARY] = SER_END_OWN_IN_BODY,    [TH_TAG_TEMPLATE] = SER_END_OWN_IN_BODY,
+    [TH_TAG_UL] = SER_END_OWN_IN_BODY,         [TH_TAG_CAPTION] = SER_END_OWN_IN_TABLE,
+    [TH_TAG_COL] = SER_END_OWN_IN_TABLE,       [TH_TAG_COLGROUP] = SER_END_OWN_IN_TABLE,
+    [TH_TAG_OPTGROUP] = SER_END_OWN_IN_TABLE,  [TH_TAG_OPTION] = SER_END_OWN_IN_TABLE,
+    [TH_TAG_SELECT] = SER_END_OWN_IN_TABLE,    [TH_TAG_TABLE] = SER_END_OWN_IN_TABLE,
+    [TH_TAG_TBODY] = SER_END_OWN_IN_TABLE,     [TH_TAG_TD] = SER_END_OWN_IN_TABLE,
+    [TH_TAG_TFOOT] = SER_END_OWN_IN_TABLE,     [TH_TAG_TH] = SER_END_OWN_IN_TABLE,
+    [TH_TAG_THEAD] = SER_END_OWN_IN_TABLE,     [TH_TAG_TR] = SER_END_OWN_IN_TABLE,
+};
+
+/* Whether the insertion mode top's carried state allows reads an end tag of atom by the rules for any other end tag:
+   "in body" with no table, template or select open, a table or select mode inside one. */
+static int ser_end_tag_plain(uint16_t atom, Py_ssize_t top) {
+    int own = ser_end_tag_rules[atom] | ((th_tag_flags(atom) & TH_TAG_FORMATTING) ? SER_END_OWN_IN_BODY : 0);
+    if (top & (SER_IN_TABLE | SER_IN_SELECT)) {
+        return own == 0;
     }
+    return !(own & SER_END_OWN_IN_BODY);
 }
 
-/* Whether a reparse ignores an end tag of atom that no element on top of the walk's stack answers, by looking down the
-   stack: foreign content tries each foreign element's name up to the first HTML element, then the HTML rules for any
-   other end tag try each HTML element's name up to the first special element (an integration point is one). Once the
-   look has passed both, nothing below can close. Names with rules of their own and a column group on top, which any
-   other end tag pops, are left to the caller's 0, as is raw text or RCDATA on top, which reads the tag as text unless
-   it names an element the stack does not show. */
-static int ser_end_tag_ignored(const ser_reparse_frame *frames, Py_ssize_t depth, uint16_t atom) {
-    int top = ser_context_of(frames[depth].value);
-    if (!ser_end_tag_plain(atom) || top == SER_IN_RAWTEXT || top == SER_IN_RCDATA) {
+/* Whether the element of frame at is an HTML element in a reparse: one read where HTML rules create elements, other
+   than an svg or math start tag, which opens foreign content, and an mglyph or malignmark at a MathML text
+   integration point, which stays MathML. */
+static int ser_frame_html(const ser_reparse_frame *frames, Py_ssize_t at) {
+    uint16_t open = ser_reparsed_atom(frames[at].node);
+    int read = ser_context_of(frames[at - 1].value);
+    if (ser_context_foreign(read) || open == TH_TAG_SVG || open == TH_TAG_MATH) {
         return 0;
     }
-    int passed_html = 0;
-    int passed_special = 0;
-    Py_ssize_t at = depth;
-    for (; at > 0 && depth - at < SER_END_SCAN; at--) {
-        uint16_t open = ser_reparsed_atom(frames[at].node);
-        int read = ser_context_of(frames[at - 1].value);
-        int html = !ser_context_foreign(read) && open != TH_TAG_SVG && open != TH_TAG_MATH;
-        if (open == atom || (html && open == TH_TAG_COLGROUP && at == depth)) {
+    return read != SER_IN_TEXT_INTEGRATION || (open != TH_TAG_MGLYPH && open != TH_TAG_MALIGNMARK);
+}
+
+/* Whether the element of frame at is special: an HTML one by its name, a foreign one when it is an integration point,
+   whose children read as HTML, or an annotation-xml. */
+static int ser_frame_special(const ser_reparse_frame *frames, Py_ssize_t at, int html) {
+    if (html) {
+        return (th_tag_flags(ser_reparsed_atom(frames[at].node)) & TH_TAG_SPECIAL) != 0;
+    }
+    int children = ser_context_of(frames[at].value);
+    return !ser_context_foreign(children) || children == SER_IN_ANNOTATION;
+}
+
+/* Whether open, an element on the walk's stack, has the tag name of element's end tag: by atom, or, for names
+   without one, by the name each writes, compared as the tokenizer and tree builder do, in ASCII lowercase. */
+static int ser_same_name(const th_node *open, const th_node *element, uint16_t atom) {
+    if (ser_reparsed_atom(open) != atom) {
+        return 0;
+    }
+    if (atom != TH_TAG_UNKNOWN) {
+        return 1;
+    }
+    if (open->text_len != element->text_len) {
+        return 0;
+    }
+    for (Py_ssize_t index = 0; index < open->text_len; index++) {
+        if (lower_ascii(open->text[index]) != lower_ascii(element->text[index])) {
             return 0;
         }
-        int special = (th_tag_flags(open) & TH_TAG_SPECIAL) != 0;
-        if (!html) {
-            int children = ser_context_of(frames[at].value);
-            special = !ser_context_foreign(children) || children == SER_IN_ANNOTATION;
-        }
-        passed_html |= html;
-        passed_special |= special;
-        if (passed_html && passed_special) {
-            return 1;
-        }
     }
-    /* the base frame's element, when the output holds it, reads as HTML where its children read as HTML and its name
-       names no integration point; a special one ends the look */
-    if (at != 0 || frames[0].node == NULL || (frames[0].value & SER_ALL_CONTEXTS) != SER_CONTEXT(SER_IN_HTML)) {
-        return 0;
-    }
-    uint16_t below = ser_reparsed_atom(frames[0].node);
-    return below != atom && below != TH_TAG_TITLE && (th_tag_flags(below) & TH_TAG_SPECIAL) &&
-           !(below == TH_TAG_COLGROUP && depth == 0);
+    return 1;
 }
 
-/* Whether atom may name the element that opened the RCDATA the top of the walk's stack reads its children in, so that
-   an element of that name ends it at its end tag. The opener is the lowest frame whose parent reads outside RCDATA; a
-   look past SER_END_SCAN frames falls back to the names open anywhere. */
-static int ser_names_rcdata_opener(const ser_reparse_frame *frames, Py_ssize_t depth, uint16_t atom) {
-    for (Py_ssize_t at = depth; at > 0 && depth - at < SER_END_SCAN; at--) {
-        if (ser_context_of(frames[at - 1].value) != SER_IN_RCDATA) {
-            return ser_reparsed_atom(frames[at].node) == atom;
+/* What an end tag of element, which no element on top of the walk's stack answers, does in a reparse: the frame of the
+   element it closes, popping every frame from there up, 0 when the reparse ignores it, or -1 when the walk cannot tell.
+   Foreign content tries each foreign element's name down to the first HTML element. The HTML rules for any other end
+   tag then try each element from the top: an HTML element of the name closes, a special element (an integration point
+   is one) ends the look. A name with rules of its own, a column group on top (which any other end tag pops), and a
+   look past SER_END_SCAN frames give -1; so do br and p, which break out of foreign content, as their start tags do,
+   so no foreign element on the stack has their name. With a table, template or select open their insertion modes may
+   ignore the tag where "in body" would close an element, so a close gives -1 there. */
+static Py_ssize_t ser_end_tag_target(const ser_reparse_frame *frames, Py_ssize_t depth, const th_node *element,
+                                     uint16_t atom) {
+    Py_ssize_t at = depth;
+    for (; at > 0 && depth - at < SER_END_SCAN; at--) {
+        if (ser_frame_html(frames, at)) {
+            break;
+        }
+        if (ser_same_name(frames[at].node, element, atom)) {
+            return at;
         }
     }
-    return (frames[depth].value & SER_NAME(atom)) != 0;
+    Py_ssize_t top = frames[depth].value;
+    if (!ser_end_tag_plain(atom, top)) {
+        return -1;
+    }
+    for (at = depth; at > 0 && depth - at < SER_END_SCAN; at--) {
+        int html = ser_frame_html(frames, at);
+        if (html && at == depth && ser_reparsed_atom(frames[at].node) == TH_TAG_COLGROUP) {
+            return -1;
+        }
+        if (html && ser_same_name(frames[at].node, element, atom)) {
+            return (top & (SER_IN_TABLE | SER_IN_SELECT)) ? -1 : at;
+        }
+        if (ser_frame_special(frames, at, html)) {
+            return 0;
+        }
+    }
+    /* a special element in the base frame ends the look (ser_simulate puts one there only where it stays open) */
+    if (at != 0 || frames[0].node == NULL) {
+        return -1;
+    }
+    uint16_t below = ser_reparsed_atom(frames[0].node);
+    return below != atom && (th_tag_flags(below) & TH_TAG_SPECIAL) && !(below == TH_TAG_COLGROUP && depth == 0) ? 0
+                                                                                                                : -1;
+}
+
+/* The frame of the element that opened the RCDATA the top of the walk's stack reads its children in: the lowest frame
+   whose parent reads outside RCDATA, or 0 when the look passes SER_END_SCAN frames. The base frame, where root's svg
+   or math start tag reads, never reads RCDATA, so the look stops above it. */
+static Py_ssize_t ser_rcdata_opener(const ser_reparse_frame *frames, Py_ssize_t depth) {
+    for (Py_ssize_t at = depth; depth - at < SER_END_SCAN; at--) {
+        if (ser_context_of(frames[at - 1].value) != SER_IN_RCDATA) {
+            return at;
+        }
+    }
+    return 0;
 }
 
 /* Where element's end tag leaves a reparse that follows the walk exactly. The end tag pops the void elements foreign
-   content left open above it, then element itself. One a breakout popped earlier pops nothing, unless an open element
-   may have its name: the end tag may then close it, and what follows may read in any context the open elements
-   give, so the walk returns 0. */
+   content left open above it, then element itself. One a breakout popped earlier closes what ser_end_tag_target finds,
+   or nothing when no open element shares its name; where the walk cannot tell, it returns 0. The top then never reads
+   raw text or RCDATA, which would take the tag as text: an element opened in either holds only elements read the same
+   way, which close at their end tags or with the element that opened the RCDATA, and a pop lands where HTML or
+   foreign content reads. */
 static int ser_simulate_end(struct th_text_only_seen *walked, const th_node *element, Py_ssize_t *depth) {
     ser_reparse_frame *frames = walked->frames;
     uint16_t atom = ser_reparsed_atom(element);
     if (*depth > 0 && frames[*depth].node == element) {
-        if (!frames[*depth].open_void) {
+        if (frames[*depth].closes != 0) {
+            *depth = frames[*depth].closes - 1;
+        } else if (!frames[*depth].open_void) {
             --*depth;
         }
         return 1;
@@ -1067,14 +1142,14 @@ static int ser_simulate_end(struct th_text_only_seen *walked, const th_node *ele
         --*depth;
         return 1;
     }
-    return !(frames[*depth].value & SER_NAME(atom)) || ser_end_tag_ignored(frames, *depth, atom);
-}
-
-/* The value the walk keeps for node's parent, or base for root: what a walk that stopped following the reparse
-   exactly reads node in. */
-static Py_ssize_t ser_parent_value(const struct th_text_only_seen *walked, const th_node *node, const th_node *root,
-                                   Py_ssize_t base) {
-    return node == root ? base : th_node_map_find(&walked->reparse, node->parent);
+    if (!(frames[*depth].value & SER_NAME(atom))) {
+        return 1;
+    }
+    Py_ssize_t target = ser_end_tag_target(frames, *depth, element, atom);
+    if (target > 0) {
+        *depth = target - 1;
+    }
+    return target >= 0;
 }
 
 /* Follow a reparse of the output through root's subtree, whose start tag opens foreign content where its parent's
@@ -1088,35 +1163,42 @@ static Py_ssize_t ser_parent_value(const struct th_text_only_seen *walked, const
    context its parents' may pop to, through ser_children_contexts. */
 static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize_t base, Py_ssize_t fragment) {
     struct th_text_only_seen *walked = out->text_only_seen;
-    int all_tags = !out->drops_start_tags;
+    int drops = (int)out->drops_start_tags;
     int exact = 1;
     Py_ssize_t scrambled = 0;
     Py_ssize_t depth = 0;
     /* room for the base and the context element of an inner serialization */
-    if (!ser_walk_reserve(out, (void **)&walked->frames, &walked->frames_cap, 1,
-                          sizeof(ser_reparse_frame))) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
+    int reserved = ser_walk_reserve(out, (void **)&walked->frames, &walked->frames_cap, 1, sizeof(ser_reparse_frame));
+    if (!reserved) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return;      /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    /* the base frame holds root's parent when the output writes it, so a look down the stack can read its name */
-    const th_node *below =
-        fragment == 0 && root->parent != out->written_parent && root->parent != out->context_root ? root->parent : NULL;
-    walked->frames[0] = (ser_reparse_frame){below != NULL && below->type == TH_NODE_ELEMENT ? below : NULL, base, 0};
+    /* The base frame holds root's parent when the output writes it and its children read as HTML, so a look down the
+       stack can read its name. The walk does not follow the tags before root, which may have closed it; a reparse
+       then closes an element further down where the walk sees it ignore an end tag, which lands in HTML unless a
+       MathML text integration point lies below, so the parent stands in only where none does. */
+    const th_node *below = root->parent;
+    int open = fragment == 0 && below != out->written_parent && below != out->context_root &&
+               below->type == TH_NODE_ELEMENT && (base & SER_ALL_CONTEXTS) == SER_CONTEXT(SER_IN_HTML) &&
+               !(base & SER_OVER_TEXT_INTEGRATION);
+    walked->frames[0] = (ser_reparse_frame){open ? below : NULL, base, 0, 0};
+    /* root is an svg, math, mglyph or malignmark start tag read in HTML or at a MathML text integration point, which
+       no rule that stops the walk following the reparse names, so a walk that stops has a parent value for each node */
     const th_node *node = root;
-    while (node != NULL) {
+    for (;;) {
         TH_WORK_STEP();
         Py_ssize_t value =
-            exact ? walked->frames[depth].value | SER_SIMULATED : ser_parent_value(walked, node, root, base);
+            exact ? walked->frames[depth].value | SER_SIMULATED : th_node_map_find(&walked->reparse, node->parent);
         int is_void = node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom);
         if (node == root && fragment != 0) {
             /* the context element of an inner serialization: the parser does not read its start tag */
             value = fragment | SER_SIMULATED;
-            walked->frames[++depth] = (ser_reparse_frame){node, value, 0};
+            walked->frames[++depth] = (ser_reparse_frame){node, value, 0, 0};
         } else if (node->type == TH_NODE_ELEMENT) {
             uint16_t atom = ser_reparsed_atom(node);
             Py_ssize_t top = walked->frames[depth].value;
             int context = ser_context_of(top);
-            if (exact && ser_context_foreign(context) && ser_breaks_out(tree, node, atom, 0, all_tags)) {
-                if (ser_breaks_out(tree, node, atom, 1, all_tags)) {
+            if (exact && ser_context_foreign(context) && ser_breaks_out(tree, node, atom, 0, drops)) {
+                if (ser_breaks_out(tree, node, atom, 1, drops)) {
                     Py_ssize_t landing = depth;
                     while (landing > 0 && ser_context_foreign(ser_context_of(walked->frames[landing].value))) {
                         landing--;
@@ -1130,10 +1212,18 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                     exact = 0;
                 }
             }
-            if (exact && context == SER_IN_RCDATA && ser_names_rcdata_opener(walked->frames, depth, atom)) {
-                /* its end tag may end the element of its name the walk reads it in, earlier than the tree does */
-                exact = 0;
-                scrambled = SER_CONTEXT(SER_IN_SVG);
+            Py_ssize_t closes = 0;
+            if (exact && context == SER_IN_RCDATA) {
+                /* its end tag ends the element of its name the walk reads it in, earlier than the tree does; the
+                   context element of an inner serialization, which a fragment parse takes no end tag for, only comes
+                   here when it opens foreign content, so it opens no RCDATA */
+                Py_ssize_t opener = ser_rcdata_opener(walked->frames, depth);
+                if (opener == 0 && (top & SER_NAME(atom))) {
+                    exact = 0;
+                    scrambled = SER_CONTEXT(SER_IN_SVG);
+                } else if (opener != 0 && ser_reparsed_atom(walked->frames[opener].node) == atom) {
+                    closes = opener;
+                }
             }
             if (exact && ser_context_html(context) &&
                 (((ser_closes_cell(atom) || atom == TH_TAG_TABLE) && (top & SER_IN_TABLE) &&
@@ -1145,32 +1235,39 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
             }
             Py_ssize_t start;
             if (exact) {
-                int inner = ser_child_context(tree, node, atom, context, all_tags);
+                int inner = ser_child_context(tree, node, atom, context, drops);
                 start = SER_CONTEXT(context);
                 value = SER_CONTEXT(inner) | ser_carried(top & SER_CARRIED, atom, context);
             }
             if (!exact) {
-                Py_ssize_t parent = ser_parent_value(walked, node, root, base);
-                value = ser_children_contexts(tree, node, parent | SER_SIMULATED | scrambled, &start, all_tags);
+                Py_ssize_t parent = th_node_map_find(&walked->reparse, node->parent);
+                value = ser_children_contexts(tree, node, parent | SER_SIMULATED | scrambled, &start, drops);
             }
             value |= SER_SIMULATED;
-            if (is_rawtext_element(node, tree->scripting) && !ser_note(out, &walked->starts, node, start)) {
-                return; /* GCOVR_EXCL_LINE: allocation-failure path */
+            if (is_rawtext_element(node, tree->scripting)) {
+                int noted = ser_note(out, &walked->starts, node, start);
+                if (!noted) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return;   /* GCOVR_EXCL_LINE: allocation-failure path */
+                }
             }
             if (exact) {
-                if (!ser_walk_reserve(out, (void **)&walked->frames, &walked->frames_cap, ++depth,
-                                      sizeof(ser_reparse_frame))) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                    return;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
+                reserved = ser_walk_reserve(out, (void **)&walked->frames, &walked->frames_cap, ++depth,
+                                            sizeof(ser_reparse_frame));
+                if (!reserved) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return;      /* GCOVR_EXCL_LINE: allocation-failure path */
                 }
-                walked->frames[depth] = (ser_reparse_frame){node, value, is_void && ser_context_foreign(context)};
+                walked->frames[depth] =
+                    (ser_reparse_frame){node, value, is_void && ser_context_foreign(context), closes};
             }
         }
         /* the writers leave out a void element's children; no element below one text asks for its context */
         if (node->first_child != NULL && !is_void) {
             const th_node *child = node->first_child;
-            if ((child->type != TH_NODE_TEXT || child->next_sibling != NULL) &&
-                !ser_note(out, &walked->reparse, node, value)) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return;                                          /* GCOVR_EXCL_LINE: allocation-failure path */
+            if (child->type != TH_NODE_TEXT || child->next_sibling != NULL) {
+                int noted = ser_note(out, &walked->reparse, node, value);
+                if (!noted) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return;   /* GCOVR_EXCL_LINE: allocation-failure path */
+                }
             }
             node = node->first_child;
             continue;
@@ -1193,23 +1290,19 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
 }
 
 /* The context a fragment parse reads the children of context in, the element an inner serialization leaves out: by
-   its namespace and name, as the fragment parsing algorithm takes the context element. */
+   its namespace and name, as the fragment parsing algorithm takes the context element. The parse reads no start tag
+   for it, so a foreign one never breaks out. */
 static Py_ssize_t ser_fragment_contexts(th_tree *tree, const th_node *context) {
     uint16_t atom = ser_reparsed_atom(context);
-    uint8_t flags = th_tag_flags(atom);
-    switch (context->ns) {
-    case TH_NS_HTML:
-        if (flags & TH_TAG_RCDATA) {
-            return SER_CONTEXT(SER_IN_RCDATA);
-        }
-        return SER_CONTEXT(is_rawtext_tag(atom, flags, tree->scripting) ? SER_IN_RAWTEXT : SER_IN_HTML);
-    case TH_NS_SVG:
-        return SER_CONTEXT(ser_child_context(tree, context, atom, SER_IN_SVG, 1));
-    case TH_NS_MATHML:
-        return SER_CONTEXT(ser_child_context(tree, context, atom, SER_IN_MATHML, 1));
-    default:
-        return SER_UNREADABLE;
+    if (context->ns != TH_NS_HTML) {
+        int foreign = context->ns == TH_NS_SVG ? SER_IN_SVG : SER_IN_MATHML;
+        return SER_CONTEXT(ser_foreign_child_context(tree, context, atom, foreign));
     }
+    uint8_t flags = th_tag_flags(atom);
+    if (flags & TH_TAG_RCDATA) {
+        return SER_CONTEXT(SER_IN_RCDATA);
+    }
+    return SER_CONTEXT(is_rawtext_tag(atom, flags, tree->scripting) ? SER_IN_RAWTEXT : SER_IN_HTML);
 }
 
 /* The contexts a reparse of the output may read parent's children in, from the root down. The walk climbs to the
@@ -1227,9 +1320,9 @@ static Py_ssize_t ser_parent_contexts(sbuf *out, th_tree *tree, th_node *parent)
             contexts = known;
             break;
         }
-        if (!ser_walk_reserve(out, (void **)&walked->path, &walked->path_cap, climbed,
-                              sizeof(*walked->path))) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return SER_UNREADABLE;                      /* GCOVR_EXCL_LINE: allocation-failure path */
+        int reserved = ser_walk_reserve(out, (void **)&walked->path, &walked->path_cap, climbed, sizeof(*walked->path));
+        if (!reserved) {           /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return SER_UNREADABLE; /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         walked->path[climbed++] = walk;
         if (walk == out->context_root) {
@@ -1243,14 +1336,14 @@ static Py_ssize_t ser_parent_contexts(sbuf *out, th_tree *tree, th_node *parent)
             Py_ssize_t fragment = ser_fragment_contexts(tree, node);
             if (fragment & SER_FOREIGN_CONTEXTS) {
                 ser_simulate(out, tree, node, SER_CONTEXT(SER_IN_HTML), fragment);
-                return out->failed ? SER_UNREADABLE : th_node_map_find(&walked->reparse, parent);
+                break;
             }
             contexts = fragment;
         } else if (node->type == TH_NODE_ELEMENT) {
-            Py_ssize_t children = ser_children_contexts(tree, node, contexts, NULL, !out->drops_start_tags);
+            Py_ssize_t children = ser_children_contexts(tree, node, contexts, NULL, (int)out->drops_start_tags);
             if (children & SER_FOREIGN_CONTEXTS) {
                 ser_simulate(out, tree, node, contexts, 0);
-                return out->failed ? SER_UNREADABLE : th_node_map_find(&walked->reparse, parent);
+                break;
             }
             contexts = children;
         }
@@ -1258,7 +1351,12 @@ static Py_ssize_t ser_parent_contexts(sbuf *out, th_tree *tree, th_node *parent)
             return SER_UNREADABLE;                              /* GCOVR_EXCL_LINE: allocation-failure path */
         }
     }
-    return contexts;
+    if (out->failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return SER_UNREADABLE; /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    /* the walk noted parent, which the caller never passes as the written parent, whether it climbed, simulated or
+       found it answered */
+    return th_node_map_find(&walked->reparse, parent);
 }
 
 /* climb steps allowed past the output length, so an element written near the start still climbs a short chain */
@@ -1616,8 +1714,7 @@ static int ser_rawtext_ends_early(const sbuf *out, const th_node *element, Py_ss
         }
         Py_UCS4 after = out->data[index + 2 + name_len];
         if (out->data[index] == '<' && out->data[index + 1] == '/' &&
-            starts_with_ascii_ci(out->data + index + 2, name_len, name) &&
-            (is_space(after) || after == '/' || after == '>')) {
+            ser_spells(out->data + index + 2, name_len, name) && (is_space(after) || after == '/' || after == '>')) {
             return 1;
         }
     }
@@ -2093,9 +2190,8 @@ SER_NOINLINE void ser_put_rawtext_markup(sbuf *out, th_tree *tree, th_node *elem
                                          const th_serialize_opts *opts, int strip_comments) {
     th_serialize_opts content = *opts;
     content.inner = 1;
-    if (!opts->in_rawtext) {
-        content.in_rawtext = element->atom;
-    }
+    /* the loop below opens a raw-text element holding markup itself, so this never runs inside another */
+    content.in_rawtext = element->atom;
     th_node *node = from;
     while (node != NULL) {
         if ((node->type == TH_NODE_TEXT || node->type == TH_NODE_CDATA) &&

@@ -292,6 +292,7 @@ def test_parsed_script_moved_into_rcdata_is_escaped() -> None:
         pytest.param(Element("script", children=[Text("a</SCRIPT ><img src=x onerror=1>")]), id="script"),
         pytest.param(Element("script", children=[Text("<!--</script><img src=x onerror=1>")]), id="script-escaped"),
         pytest.param(Element("xmp", children=[Text("a</xmp/><img src=x onerror=1>")]), id="xmp"),
+        pytest.param(Element("style", children=[Text("a</style ><img src=x onerror=1>")]), id="style-space"),
         pytest.param(
             Element("style", children=[Element("b", {"title": "</style><img src=x onerror=1>"})]), id="attribute"
         ),
@@ -456,3 +457,631 @@ def test_many_svg_islands_steps_grow_linearly(work_steps: WorkSteps) -> None:
 
     assert build(3)().count("<style>a&lt;b</style>") == 3
     work_steps.assert_linear(build, (100, 400))
+
+
+_LEAK: Final[str] = "</svg></math></label><img src=x onerror=1>"
+
+
+def _style(text: str = _LEAK) -> Element:
+    return Element("style", children=[Text(text)])
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("shape", "exact"),
+    [
+        pytest.param(
+            (
+                "<svg><x-a><x-bb><x-b><foreignObject><svg><x-a></x-a></svg></foreignObject></x-b></x-bb></x-a></svg>",
+                "x-a",
+                "foreignObject",
+                None,
+            ),
+            True,
+            id="unknown-foreign-names",
+        ),
+        pytest.param(
+            (
+                "<svg><x-bb><x-b><foreignObject><svg><x-a></x-a></svg></foreignObject></x-b></x-bb></svg>",
+                "x-a",
+                "foreignObject",
+                None,
+            ),
+            True,
+            id="unknown-foreign-name-unmatched",
+        ),
+        pytest.param(
+            ("<math><mi><mglyph><mtext><mglyph></mglyph></mtext></mglyph></mi></math>", "mglyph", "mtext", None),
+            True,
+            id="mglyph",
+        ),
+        pytest.param(
+            (
+                "<math><mi><malignmark><mtext><malignmark></malignmark></mtext></malignmark></mi></math>",
+                "malignmark",
+                "mtext",
+                None,
+            ),
+            True,
+            id="malignmark",
+        ),
+        pytest.param(
+            ("<math><mi><label><svg><label></label></svg></label></mi></math>", "label", "mi", None), True, id="mi"
+        ),
+        pytest.param(
+            (
+                "<svg><foreignObject><label><svg><label></label></svg></label></foreignObject></svg>",
+                "label",
+                "foreignObject",
+                None,
+            ),
+            True,
+            id="foreign-object",
+        ),
+        pytest.param(
+            (
+                (
+                    "<svg><foreignObject><table><tr><td><label><svg><label></label></svg></label></td></tr></table>"
+                    "</foreignObject></svg>"
+                ),
+                "label",
+                "td",
+                None,
+            ),
+            False,
+            id="cell",
+        ),
+        pytest.param(
+            (
+                "<svg><foreignObject><label><div><svg><label></label></svg></div></label></foreignObject></svg>",
+                "label",
+                "foreignObject",
+                None,
+            ),
+            True,
+            id="special-stop",
+        ),
+        pytest.param(
+            (
+                (
+                    "<label><math><annotation-xml><mrow><label><mi><svg><label></label></svg></mi></label></mrow>"
+                    "</annotation-xml></math></label>"
+                ),
+                "label",
+                "mrow",
+                None,
+            ),
+            True,
+            id="annotation",
+        ),
+        pytest.param(
+            (
+                "<svg><foreignObject><label><svg><label></label></svg></label></foreignObject></svg>",
+                "label",
+                "foreignObject",
+                ("label", "colgroup"),
+            ),
+            False,
+            id="colgroup-top",
+        ),
+        pytest.param(
+            ("<label><span><svg><label></label></svg></span></label>", "label", "body", None), True, id="base-plain"
+        ),
+        pytest.param(
+            ("<label><div><svg><label></label></svg></div></label>", "label", "div", None), True, id="base-special"
+        ),
+        pytest.param(("<label><svg><label></label></svg></label>", "label", "body", None), True, id="base-same"),
+        pytest.param(
+            ("<label><svg><label></label></svg></label>", "label", "body", ("body > label", "colgroup")),
+            True,
+            id="base-colgroup",
+        ),
+        pytest.param(
+            (
+                "<label><svg><span><svg><label></label></svg></span></svg></label>",
+                "label",
+                "body",
+                ("body > label", "colgroup"),
+            ),
+            True,
+            id="base-colgroup-deeper",
+        ),
+        pytest.param(
+            ("<label><svg><title><svg><label></label></svg></title></svg></label>", "label", "body", None),
+            True,
+            id="base-title",
+        ),
+        pytest.param(
+            (
+                f"<label><svg>{'<text>' * 34}<foreignObject><svg><label></label></svg></foreignObject></svg></label>",
+                "label",
+                "foreignObject",
+                None,
+            ),
+            True,
+            id="foreign-scan-limit",
+        ),
+        pytest.param(
+            (
+                f"<label><svg><foreignObject>{'<span>' * 34}<svg><label></label></svg></foreignObject></svg></label>",
+                "label",
+                "foreignObject",
+                None,
+            ),
+            False,
+            id="html-scan-limit",
+        ),
+    ],
+)
+def test_end_tag_of_element_a_breakout_popped(
+    write: Callable[[Document], str], shape: tuple[str, str, str, tuple[str, str] | None], *, exact: bool
+) -> None:
+    _reads_back(write(_popped(*shape)), exact=exact)
+
+
+def _reads_back(output: str, *, exact: bool, text: str = _LEAK) -> None:
+    reparsed = parse(output)
+    assert not reparsed.select("img")
+    if exact:
+        assert text in [style.text for style in reparsed.select("style")]
+
+
+def _popped(page: str, host: str, where: str, wrap: tuple[str, str] | None) -> Document:
+    document = parse(page)
+    if wrap is not None:
+        _wrap_children(document.select(wrap[0])[0], wrap[1])
+    document.select(host)[-1].append(Element("div"))
+    document.select(where)[-1].append(_style())
+    return document
+
+
+def _wrap_children(target: Element, tag: str) -> None:
+    holder = Element(tag)
+    for child in list(target.children):
+        holder.append(child)
+    target.append(holder)
+
+
+def _outer_tags_around_popped_svg(*outer: str, deeper: bool = False) -> Document:
+    document = parse("<div></div>")
+    holder = document.select("div")[0]
+    for tag in outer:
+        child = Element(tag)
+        holder.append(child)
+        holder = child
+    svg = parse("<svg><label></label></svg>").select("svg")[0]
+    holder.append(svg)
+    if deeper:
+        span = Element("span")
+        svg.append(span)
+        inner = parse("<svg><label></label></svg>").select("svg")[0]
+        span.append(inner)
+        inner.select("label")[0].append(Element("div"))
+        span.append(_style())
+    else:
+        svg.select("label")[0].append(Element("div"))
+        svg.append(_style())
+    return document
+
+
+def _table_part(parent: str, child: str) -> Document:
+    document = parse("<svg><foreignObject></foreignObject><g></g></svg>")
+    document.select("foreignObject")[0].append(Element("table", children=[Element(parent, children=[Element(child)])]))
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _table_child(child: str) -> Document:
+    document = parse("<svg><foreignObject><table></table></foreignObject><g></g></svg>")
+    document.select("table")[0].append(Element(child))
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _select_in_cell() -> Document:
+    document = parse("<svg><foreignObject><table><tr><td></td></tr></table></foreignObject><g></g></svg>")
+    document.select("td")[0].append(Element("select", children=[Element("td")]))
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _table_part_in_popped_svg() -> Document:
+    document = parse("<svg><foreignObject><table></table></foreignObject><g></g></svg>")
+    inner = parse("<svg><g></g></svg>").select("svg")[0]
+    inner.select("g")[0].append(Element("p"))
+    inner.select("g")[0].append(Element("td"))
+    document.select("table")[0].append(inner)
+    document.select("g")[-1].append(_style())
+    return document
+
+
+def _cell_in_foreign_cell() -> Document:
+    document = parse("<svg><foreignObject><table><tr><td></td></tr></table></foreignObject><g></g></svg>")
+    cell = document.select("td")[0]
+    cell.append(parse("<svg><foreignObject></foreignObject></svg>").select("svg")[0])
+    cell.select("foreignObject")[0].append(Element("td"))
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _misplaced_table_parts() -> Document:
+    document = parse("<svg><foreignObject><table></table></foreignObject><g></g></svg>")
+    table = document.select("table")[0]
+    for parent, child in (("tr", "col"), ("td", "td"), ("tbody", "caption"), ("tr", "tbody")):
+        table.append(Element(parent, children=[Element(child)]))
+    for child in ("table", "col", "tr", "td"):
+        table.append(Element(child))
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _parsed_table_parts(page: str) -> Document:
+    document = parse(page)
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _void_named_like_its_child() -> Document:
+    document = parse("<svg><g></g></svg>")
+    group = document.select("g")[0]
+    group.tag = "input"
+    group.append(Element("input"))
+    group.parent.append(_style())
+    return document
+
+
+def _void_with_children() -> Document:
+    document = parse("<svg><foreignObject></foreignObject><g></g></svg>")
+    holder = Element("div", children=[_style()])
+    document.select("foreignObject")[0].append(holder)
+    holder.tag = "br"
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _popped_void() -> Document:
+    document = parse("<svg><foreignObject></foreignObject><g></g></svg>")
+    group = document.select("g")[0]
+    group.append(Element("input"))
+    group.append(Element("p"))
+    group.append(_style())
+    return document
+
+
+def _deep_rcdata(innermost: str, depth: int) -> Document:
+    document = parse("<svg><foreignObject><textarea></textarea></foreignObject><g></g></svg>")
+    holder = document.select("textarea")[0]
+    for _ in range(depth):
+        child = Element("b")
+        holder.append(child)
+        holder = child
+    holder.append(Element(innermost))
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _rcdata_behind_nested_anchor() -> Document:
+    document = parse("<svg><foreignObject></foreignObject></svg>")
+    holder = document.select("foreignObject")[0]
+    holder.append(Element("a", children=[Element("a")]))
+    holder.append(Element("textarea", children=[Element("b", children=[_style()])]))
+    return document
+
+
+def _ignored_start_tags() -> Document:
+    document = parse("<svg><foreignObject></foreignObject><g></g></svg>")
+    holder = document.select("foreignObject")[0]
+    for tag in ("frameset", "frame", "head", "body", "html"):
+        holder.append(Element(tag))
+    for tag in ("template", "caption", "object", "marquee", "applet", "td", "th"):
+        holder.append(Element(tag, children=[Element("a", children=[Element("nobr")])]))
+    document.select("g")[0].append(_style())
+    return document
+
+
+def _renamed_head_owner(tag: str) -> Document:
+    document = parse("<svg><g></g></svg>")
+    group = document.select("g")[0]
+    group.tag = "html"
+    group.append(Element(tag, children=[_style()]))
+    return document
+
+
+def _in_foreign(*wrappers: str) -> Document:
+    document = parse("<svg><g></g></svg>")
+    node = _style()
+    for tag in reversed(wrappers):
+        node = Element(tag, children=[node])
+    document.select("g")[0].append(node)
+    return document
+
+
+def _font(attrs: dict[str, str]) -> Document:
+    document = parse("<svg><g></g></svg>")
+    document.select("g")[0].append(Element("font", attrs, children=[_style()]))
+    return document
+
+
+def _implied(page: str, selector: str) -> Document:
+    document = parse(f"<svg><g></g></svg>{page}")
+    moved = document.select(selector)[-1]
+    moved.append(_style())
+    document.select("g")[0].append(moved)
+    return document
+
+
+def _annotation(attrs: str) -> Document:
+    document = parse(f"<math><annotation-xml {attrs}></annotation-xml></math>")
+    document.select("annotation-xml")[0].append(_style())
+    return document
+
+
+def _mtext_row_around_svg() -> Document:
+    document = parse("<label><math><mtext><svg><label></label></svg></mtext></math></label>")
+    _wrap_children(document.select("mtext")[0], "tr")
+    document.select("svg label")[-1].append(Element("div"))
+    document.select("body")[0].append(_style())
+    return document
+
+
+def _mtext_row_around_mglyph() -> Document:
+    document = parse("<math><mtext></mtext></math>")
+    document.select("mtext")[0].append(Element("tr", children=[Element("mglyph", children=[_style()])]))
+    return document
+
+
+def _template() -> Document:
+    document = parse("<template><svg><g></g></svg></template>")
+    document.select("g")[0].append(_style())
+    return document
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("build", "exact"),
+    [
+        pytest.param(lambda: _outer_tags_around_popped_svg("label", "div"), True, id="base-special"),
+        pytest.param(lambda: _outer_tags_around_popped_svg("label"), False, id="base-same"),
+        pytest.param(lambda: _outer_tags_around_popped_svg("label", "span"), False, id="base-plain"),
+        pytest.param(lambda: _outer_tags_around_popped_svg("label", "colgroup"), False, id="base-colgroup"),
+        pytest.param(
+            lambda: _outer_tags_around_popped_svg("label", "colgroup", deeper=True), True, id="base-colgroup-deeper"
+        ),
+        pytest.param(lambda: _table_part("tbody", "td"), True, id="tbody-td"),
+        pytest.param(lambda: _table_part("thead", "tr"), True, id="thead-tr"),
+        pytest.param(lambda: _table_part("tfoot", "th"), True, id="tfoot-th"),
+        pytest.param(lambda: _table_part("tbody", "tr"), True, id="tbody-tr"),
+        pytest.param(lambda: _table_part("tr", "col"), True, id="tr-col"),
+        pytest.param(lambda: _table_part("colgroup", "col"), True, id="colgroup-col"),
+        pytest.param(lambda: _table_part("tr", "td"), True, id="tr-td"),
+        pytest.param(lambda: _table_part("td", "table"), True, id="td-table"),
+        pytest.param(lambda: _table_part("th", "table"), True, id="th-table"),
+        pytest.param(lambda: _table_part("td", "tr"), True, id="td-tr"),
+        pytest.param(lambda: _table_part("caption", "tr"), True, id="caption-tr"),
+        pytest.param(lambda: _table_part("tbody", "table"), True, id="tbody-table"),
+        pytest.param(lambda: _table_part("tbody", "caption"), True, id="tbody-caption"),
+        pytest.param(lambda: _table_part("tr", "tbody"), True, id="tr-tbody"),
+        pytest.param(lambda: _table_part("div", "td"), True, id="div-td"),
+        pytest.param(lambda: _table_child("col"), True, id="table-col"),
+        pytest.param(lambda: _table_child("tr"), True, id="table-tr"),
+        pytest.param(lambda: _table_child("td"), True, id="table-td"),
+        pytest.param(lambda: _table_child("caption"), True, id="table-caption"),
+        pytest.param(_select_in_cell, True, id="select-in-cell"),
+        pytest.param(_table_part_in_popped_svg, True, id="table-part-in-popped-svg"),
+        pytest.param(_cell_in_foreign_cell, True, id="cell-in-foreign-cell"),
+        pytest.param(_misplaced_table_parts, True, id="misplaced-table-parts"),
+        pytest.param(
+            lambda: _parsed_table_parts(
+                "<svg><foreignObject><table><colgroup><col></colgroup><col></table></foreignObject><g></g></svg>"
+            ),
+            True,
+            id="parsed-colgroup",
+        ),
+        pytest.param(
+            lambda: _parsed_table_parts(
+                "<svg><foreignObject><table><tbody><tr><td><table></table></td></tr></tbody><thead></thead></table>"
+                "</foreignObject><g></g></svg>"
+            ),
+            True,
+            id="parsed-sections",
+        ),
+        pytest.param(_void_named_like_its_child, True, id="void-named-like-child"),
+        pytest.param(_void_with_children, True, id="void-with-children"),
+        pytest.param(_popped_void, True, id="popped-void"),
+        pytest.param(lambda: _deep_rcdata("b", 34), True, id="deep-rcdata-same"),
+        pytest.param(lambda: _deep_rcdata("i", 34), True, id="deep-rcdata-other"),
+        pytest.param(lambda: _deep_rcdata("em", 32), True, id="rcdata-scan-edge"),
+        pytest.param(_rcdata_behind_nested_anchor, False, id="rcdata-behind-nested-anchor"),
+        pytest.param(_ignored_start_tags, False, id="ignored-start-tags"),
+        pytest.param(lambda: _renamed_head_owner("head"), True, id="html-head"),
+        pytest.param(lambda: _renamed_head_owner("body"), True, id="html-body"),
+        pytest.param(lambda: _in_foreign("body"), True, id="body"),
+        pytest.param(lambda: _in_foreign("html", "head"), True, id="html-element-head"),
+        pytest.param(lambda: _in_foreign("x-very-long-custom-name"), True, id="long-name"),
+        pytest.param(lambda: _font({}), True, id="font"),
+        pytest.param(lambda: _font({"size": "1"}), True, id="font-size"),
+        pytest.param(lambda: _font({"face": "x"}), True, id="font-face"),
+        pytest.param(lambda: _font({"color": "red"}), True, id="font-color"),
+        pytest.param(lambda: _font({"id": "x"}), True, id="font-id"),
+        pytest.param(lambda: _implied("<p><font color=red>x</p>y", "font"), False, id="implied-font"),
+        pytest.param(lambda: _implied("<p><b>x</p>y", "b"), False, id="implied-b"),
+        pytest.param(lambda: _implied("<table><tr><td>x</td></tr></table>", "tbody"), True, id="implied-tbody"),
+        pytest.param(
+            lambda: _annotation('definitionURL="u" abcdefgh="v" encoding="text/htmx"'), True, id="annotation-attrs"
+        ),
+        pytest.param(_mtext_row_around_svg, True, id="mtext-row-around-svg"),
+        pytest.param(_mtext_row_around_mglyph, True, id="mtext-row-around-mglyph"),
+        pytest.param(_template, True, id="template"),
+    ],
+)
+def test_moved_raw_text_reads_back_without_markup(
+    write: Callable[[Document], str], build: Callable[[], Document], *, exact: bool
+) -> None:
+    _reads_back(write(build()), exact=exact)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            lambda: parse("<svg><foreignObject><a><nobr></nobr></a></foreignObject></svg>"), id="nobr-in-anchor"
+        ),
+        pytest.param(lambda: _annotation('encoding="application/xhtml+xml"'), id="annotation-xhtml"),
+        pytest.param(lambda: parse("<math><mo></mo></math>"), id="mo"),
+        pytest.param(lambda: parse("<math><mn></mn></math>"), id="mn"),
+        pytest.param(lambda: parse("<math><ms></ms></math>"), id="ms"),
+    ],
+)
+def test_raw_text_read_as_html_stays_literal(write: Callable[[Document], str], build: Callable[[], Document]) -> None:
+    document = build()
+    document.select("nobr, annotation-xml, mo, mn, ms")[0].append(_style("a<b"))
+    output = write(document)
+    assert "<style>a<b</style>" in output
+    _reads_back(output, exact=True, text="a<b")
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize("closable", ["li", "rt"])
+def test_closable_element_before_raw_text_below_text_integration_point(
+    write: Callable[[Document], str], closable: str
+) -> None:
+    document = parse("<math><mi><p></p></mi></math>")
+    paragraph = document.select("p")[0]
+    paragraph.append(Element(closable))
+    paragraph.append(Element("span"))
+    paragraph.append(_style("a<b"))
+    _reads_back(write(document), exact=True, text="a<b")
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("a<?b", "a<?b", id="processing-instruction"),
+        pytest.param("a&1", "a&1", id="digit-reference"),
+        pytest.param("a&#", "a&#", id="bare-number-sign"),
+        pytest.param("a<!", "a<!", id="bare-declaration"),
+        pytest.param("a& b", "a& b", id="spaced-ampersand"),
+        pytest.param("a\x00b", "a\ufffdb", id="null"),
+    ],
+)
+def test_inert_foreign_raw_text_reads_back(write: Callable[[Document], str], text: str, expected: str) -> None:
+    document = parse("<svg><g></g></svg>")
+    document.select("g")[0].append(_style(text))
+    _reads_back(write(document), exact=True, text=expected)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+def test_plaintext_markup_child_keeps_its_end_tag(write: Callable[[Document], str]) -> None:
+    document = parse("<div></div>")
+    document.select("div")[0].append(Element("plaintext", children=[Element("b", children=[Text("x</b>y")])]))
+    assert "<plaintext><b>x&lt;/b&gt;y</b>" in write(document)
+
+
+def test_template_content_inner_html_escapes_raw_text() -> None:
+    document = parse("<template><svg><g></g></svg></template>")
+    document.select("g")[0].append(_style())
+    content = document.select("svg")[0].parent
+    assert content is not None
+    inner = content.inner_html
+    assert "<style>&lt;/svg&gt;&lt;/math&gt;&lt;/label&gt;&lt;img src=x onerror=1&gt;</style>" in inner
+    assert not parse_fragment(inner, "template").select("img")
+
+
+def test_inner_html_below_closed_ancestor_escapes_raw_text() -> None:
+    document = parse("<math><mi><label><p></p></label></mi></math>")
+    paragraph = document.select("p")[0]
+    paragraph.append(Element("div"))
+    svg = parse("<svg><label></label></svg>").select("svg")[0]
+    svg.select("label")[0].append(Element("span"))
+    glyph = parse("<math><mi><mglyph></mglyph></mi></math>").select("mglyph")[0]
+    glyph.append(_style("<img src=x onerror=1>"))
+    svg.append(glyph)
+    paragraph.append(svg)
+    inner = document.select("mi")[0].inner_html
+    assert "<style>&lt;img src=x onerror=1&gt;</style>" in inner
+    assert not parse_fragment(inner, "math mi").select("img")
+
+
+def _popped_svg_in_row() -> Element:
+    svg = parse("<svg><label></label></svg>").select("svg")[0]
+    svg.select("label")[0].append(Element("div"))
+    svg.append(_style())
+    return Element("tr", children=[svg])
+
+
+@pytest.mark.parametrize(
+    ("page", "selector", "where", "content", "context"),
+    [
+        pytest.param("<div><svg><g></g></svg></div>", "div", "g", _style, "div", id="div"),
+        pytest.param("<math><mrow></mrow></math>", "mrow", "mrow", _style, "math mrow", id="mrow"),
+        pytest.param("<template><svg><g></g></svg></template>", "template", "g", _style, "template", id="template"),
+        pytest.param("<math><mtext></mtext></math>", "mtext", "mtext", _popped_svg_in_row, "math mtext", id="mtext"),
+    ],
+)
+def test_inner_html_reads_back_in_its_context(
+    page: str, selector: str, where: str, content: Callable[[], Element], context: str
+) -> None:
+    document = parse(page)
+    document.select(where)[-1].append(content())
+    reparsed = parse_fragment(document.select(selector)[0].inner_html, context)
+    assert not reparsed.select("img")
+    assert _LEAK in [style.text for style in reparsed.select("style")]
+
+
+@pytest.mark.parametrize(
+    ("raw_context", "expected"),
+    [
+        pytest.param("noframes", "<svg><style></svg></math></label><img src=x onerror=1></style></svg>", id="noframes"),
+        pytest.param(
+            "textarea",
+            "<svg><style>&lt;/svg&gt;&lt;/math&gt;&lt;/label&gt;&lt;img src=x onerror=1&gt;</style></svg>",
+            id="textarea",
+        ),
+    ],
+)
+def test_inner_html_of_text_element_writes_foreign_raw_text(raw_context: str, expected: str) -> None:
+    document = parse("<div></div>")
+    holder = Element(raw_context, children=[Element("svg", children=[_style()])])
+    document.select("div")[0].append(holder)
+    assert holder.inner_html == expected
+
+
+@pytest.mark.parametrize(
+    ("parent", "expected"),
+    [
+        pytest.param("div", "<div><div><head><meta><body><p></div></div>", id="div"),
+        pytest.param("svg", "<div><svg><head><meta><body><p></svg></div>", id="svg"),
+    ],
+)
+def test_minify_keeps_head_and_body_start_tags_outside_html(parent: str, expected: str) -> None:
+    holder = Element(
+        parent, children=[Element("head", children=[Element("meta")]), Element("body", children=[Element("p")])]
+    )
+    document = parse("<div></div>")
+    document.select("div")[0].append(holder)
+    assert document.serialize(Html(layout=Minify())) == expected
+
+
+def test_minify_keeps_body_start_tag_in_fragment_root() -> None:
+    fragment = parse_fragment("", "div")
+    fragment.append(Element("body", children=[Element("p")]))
+    assert fragment.serialize(Html(layout=Minify())) == "<div><body><p></div>"
+
+
+def test_minify_keeps_body_start_tag_in_template_content() -> None:
+    document = parse("<template><p></p></template>")
+    content = document.select("p")[0].parent
+    assert content is not None
+    content.append(Element("body", children=[Element("p")]))
+    assert document.serialize(Html(layout=Minify())) == "<template><p></p><body><p></template>"
+
+
+def test_minify_strips_comment_closing_template_content_in_raw_text() -> None:
+    document = parse("<div></div><template><!--c--></template>")
+    template = document.select("template")[0]
+    document.select("div")[0].append(Element("style", children=[Element("i"), template, Text("y")]))
+    reparsed = parse(document.serialize(Html(layout=Minify())))
+    assert [child.tag for child in reparsed.select("div")[0].children] == ["style"]
+    assert reparsed.select("style")[0].text.startswith("<i></i><template>")

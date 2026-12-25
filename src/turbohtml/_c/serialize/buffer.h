@@ -33,8 +33,8 @@ typedef struct {
     struct th_clone_seen *clone_seen;
     const struct th_node *rawtext_parent;
     int rawtext_blocked;
-    /* set by the writers that may leave a start tag out: the minifier's optional ones, the lossless writer's implied */
-    int drops_start_tags;
+    /* which start tags the writer may leave out: none, the minifier's optional ones or the lossless writer's implied */
+    enum { SER_WRITES_ALL_TAGS, SER_DROPS_OPTIONAL_TAGS, SER_DROPS_IMPLIED_TAGS } drops_start_tags;
     /* the element an inner serialization writes the children of: a reparse reads them as a fragment in its context */
     const struct th_node *context_root;
     /* the parent of the node an outer serialization writes, NULL for a whole tree: a reparse reads the output on its

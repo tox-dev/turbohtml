@@ -474,9 +474,9 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
 
 /* The tag atom a reparse reads element's start tag as. XML nodes carry their original name without an HTML tag atom,
    and an HTML fragment root carries the html atom whatever context name it writes; names longer than annotation-xml
-   name no tag the callers test. */
+   name no tag the callers test. Every element carries its name, so the lookup never reads an empty one. */
 static inline uint16_t ser_reparsed_atom(const th_node *element) {
-    if (element->atom != TH_TAG_UNKNOWN && (element->atom != TH_TAG_HTML || element->text_len == 0)) {
+    if (element->atom != TH_TAG_UNKNOWN && element->atom != TH_TAG_HTML) {
         return element->atom;
     }
     char name[sizeof("annotation-xml") - 1];
@@ -490,6 +490,14 @@ static inline uint16_t ser_reparsed_atom(const th_node *element) {
         name[index] = (char)lower_ascii(element->text[index]);
     }
     return th_tag_lookup(name, element->text_len);
+}
+
+/* Whether node's parent is an HTML html element, where a head or body start tag is optional. Elsewhere it is not: in
+   foreign content it breaks out, so leaving it out moves the element's children. Both callers pass a node below the
+   root they write, which has a parent. */
+static inline int ser_under_html_element(const th_node *node) {
+    const th_node *parent = node->parent;
+    return parent->type == TH_NODE_ELEMENT && parent->ns == TH_NS_HTML && ser_reparsed_atom(parent) == TH_TAG_HTML;
 }
 
 static inline int ser_text_only_parent(const th_node *parent) {
@@ -755,10 +763,11 @@ static inline int ser_context_of(Py_ssize_t value) {
    or a font attribute decides where a reparse reads the children): each raw-text element stands where a reparse of the
    input put it, with the text it read there, so its text goes out literally without a walk. An HTML fragment parsed in
    an svg or math context is left out, as its root writes the start tag that opens foreign content around what the parse
-   read as HTML. */
+   read as HTML. An XML parse needs no test of its own: its elements carry no HTML tag atom, so none reaches here as
+   raw text until an edit gives it one. */
 static inline int ser_tree_as_parsed(const th_tree *tree) {
     const th_node *root = tree->fragment_root;
-    return tree->edit_version == 0 && tree->attr_version == 0 && tree->data != NULL && !tree->xml &&
+    return tree->edit_version == 0 && tree->attr_version == 0 && tree->data != NULL &&
            (root == NULL || (root->atom != TH_TAG_SVG && root->atom != TH_TAG_MATH));
 }
 
