@@ -8393,6 +8393,18 @@ _BACKSLASH: Final[str] = "\\"
             "[bx\\] <code>\\]\\: y</code>",
             id="converted-escaped-closer",
         ),
+        pytest.param(
+            "<w><p>a</p>b<code>]: //pwn.example</code></w>",
+            {"w": lambda _element, text: text.replace("b", "[b")},
+            "a\n\n[b<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="converter-opens-label-past-blank-line",
+        ),
+        pytest.param(
+            "<p><w><a href='/v'>a</a>b<code>]: //pwn.example</code></w></p>",
+            {"w": lambda _element, text: f"[{text.removeprefix('[a](/v)')}"},
+            "[b<code>\\]\\: \\/\\/pwn\\.example</code>",
+            id="converter-opens-label-past-link",
+        ),
         pytest.param("<p><v></v>x <code>]: y</code></p>", {"v": _returns("")}, "x `]: y`", id="no-bracket"),
         pytest.param(
             f"<p>{'x' * 1100}<br><v>a</v><code>]: /p</code> <code>]: /q</code></p>",

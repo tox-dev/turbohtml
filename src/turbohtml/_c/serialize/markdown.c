@@ -2823,9 +2823,8 @@ static int md_label_walked(md_label_walk *walk, Py_ssize_t from, Py_ssize_t stop
 /* Whether code text, written as a code span, would end the label of a link reference definition that a converter's
    result opened at the head of a line before it: a reader reads a label to its first `]` no backslash escapes with no
    regard to code spans (CommonMark 4.7), so the span's `]:` would make a definition of the paragraph, the document text
-   in the span its destination. The writer's own text escapes its brackets, and its own link text keeps its `[`. A `[`
-   that a converter writes before its element's text is not in the output the span is written to, so a walk that reaches
-   the start of a converted element's text counts a label as open. */
+   in the span its destination. The writer's own text escapes its brackets, and its own link text keeps its `[`. In a
+   converted element's text the converter may put a `[` anywhere, so every such span counts as ending a label there. */
 static int md_code_ends_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len) {
     if ((ctx->origin_next == 0 && !ctx->converting) || !ctx->escape_prose || ctx->in_cell) {
         return 0;
@@ -2838,6 +2837,10 @@ static int md_code_ends_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len) 
     if (index + 1 >= len || text[index] != ']' || text[index + 1] != ':') {
         return 0;
     }
+    /* a converter may put a `[` anywhere in the text it is handed, right before the span too */
+    if (ctx->converting) {
+        return 1;
+    }
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t at = ctx->out.len;
     Py_ssize_t stop = at > MD_LABEL_REACH ? at - MD_LABEL_REACH : 0;
@@ -2849,7 +2852,7 @@ static int md_code_ends_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len) 
             /* the span the held walk was for starts at from with a backtick or `<`, so this walk reads on from there as
                the held one did, its line not blank */
             return at == walk->from ? md_label_walked(walk, ctx->out.len, stop, stop == 0)
-                                    : md_label_walk_ends(walk, ctx->out.len, stop, stop > 0 || ctx->converting);
+                                    : md_label_walk_ends(walk, ctx->out.len, stop, stop > 0);
         }
         TH_WORK_STEP();
         Py_UCS4 ch = data[--at];
@@ -2870,9 +2873,8 @@ static int md_code_ends_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len) 
             TH_WORK_STEP();
             slash--;
         }
-        /* where the walk stops, a backslash before it may escape the bracket: the text before a converted element's
-           text is its converter's */
-        if (slash == stop && (stop > 0 || ctx->converting)) {
+        /* where the walk stops, a backslash before it may escape the bracket */
+        if (slash == stop && stop > 0) {
             return md_label_walk_ends(walk, ctx->out.len, stop, 1);
         }
         if ((at - slash) % 2 == 1) {
