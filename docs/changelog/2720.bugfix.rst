@@ -1,0 +1,1 @@
+Calls to ``article()`` on elements from the same document now share metadata until the page changes.

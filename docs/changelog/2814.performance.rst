@@ -1,0 +1,1 @@
+Repeated XML Schema attribute declarations now share an index entry for each qualified name.

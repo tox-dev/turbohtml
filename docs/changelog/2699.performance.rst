@@ -1,0 +1,2 @@
+``drop_tree()`` and ``drop_tag()`` merge the text around a dropped element, so reading ``text`` or ``tail`` after each
+drop no longer walks every earlier fragment.
