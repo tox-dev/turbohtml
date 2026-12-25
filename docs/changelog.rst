@@ -6,6 +6,32 @@
 
 .. towncrier release notes start
 
+.. _release-1-18-1:
+
+**********************
+ v1.18.1 (2026-12-25)
+**********************
+
+.. _release-1-18-1-fixed:
+
+Fixed
+=====
+
+- XSLT ``html`` output keeps the namespace declarations of result elements and writes an element in a namespace other
+  than XHTML as XML, without the HTML void, raw-text and ``head`` rules (:pr:`3262`) by :user:`gaborbernat`.
+- ``RelaxNG`` and ``XMLSchema`` validation raises ``RecursionError`` instead of crashing when called with little C stack
+  left, such as deep inside a C recursion on a small thread stack under Python 3.13 and older (:pr:`3263`) by
+  :user:`gaborbernat`.
+
+.. _release-1-18-1-security:
+
+Security
+========
+
+- HTML output escapes the text of a ``script``, ``style`` or other raw-text element wherever writing it literally would
+  reparse as different markup, and drops the end tag of a same-named element nested in raw text (:pr:`3261`) by
+  :user:`gaborbernat`.
+
 .. _release-1-18-0:
 
 **********************
