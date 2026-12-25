@@ -6003,14 +6003,15 @@ def test_empty_attribute_value() -> None:
     assert xsd_ok(schema, '<r a=""/>')
 
 
-def test_self_referential_simple_type_terminates() -> None:
+def test_self_referential_simple_type_is_refused() -> None:
     schema = (
         f"<xs:schema {_XS}>"
         '<xs:simpleType name="loop"><xs:restriction base="loop"><xs:minLength value="1"/></xs:restriction>'
         "</xs:simpleType>"
         '<xs:element name="v" type="loop"/></xs:schema>'
     )
-    assert xsd_ok(schema, "<v>x</v>")
+    with pytest.raises(ValueError, match="circular simple type derivation through 'loop'"):
+        XMLSchema(schema)
 
 
 def test_no_namespace_facet_child() -> None:
@@ -6406,18 +6407,15 @@ def test_compiled_facet_enumeration_reuse(
 
 
 def test_compiled_facet_cyclic_inheritance(facet_schema: Callable[[str], XMLSchema]) -> None:
-    schema: Final[XMLSchema] = facet_schema(
-        '<xs:simpleType name="first"><xs:restriction base="second">'
-        '<xs:pattern value="[a-z]+"/></xs:restriction></xs:simpleType>'
-        '<xs:simpleType name="second"><xs:restriction base="first">'
-        '<xs:pattern value="abc"/></xs:restriction></xs:simpleType>'
-        '<xs:element name="value" type="first"/>'
-    )
-    assert [schema.validate(parse_xml(f"<value>{value}</value>")).valid for value in ("abc", "def", "abc1")] == [
-        True,
-        False,
-        False,
-    ]
+    # the facet links are made before the derivation check refuses the cycle, so they must settle on a loop
+    with pytest.raises(ValueError, match="circular simple type derivation through 'first'"):
+        facet_schema(
+            '<xs:simpleType name="first"><xs:restriction base="second">'
+            '<xs:pattern value="[a-z]+"/></xs:restriction></xs:simpleType>'
+            '<xs:simpleType name="second"><xs:restriction base="first">'
+            '<xs:pattern value="abc"/></xs:restriction></xs:simpleType>'
+            '<xs:element name="value" type="first"/>'
+        )
 
 
 _PCT: Final[str] = (
