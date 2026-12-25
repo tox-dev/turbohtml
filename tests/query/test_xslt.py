@@ -1008,13 +1008,6 @@ def test_transform_literal_namespace_declarations_follow_output_scope(body: str,
             id="prefix-shadowed",
         ),
         pytest.param(
-            'xmlns="urn:mine"',
-            'xmlns="urn:theirs"',
-            "<entry/>",
-            '<doc xmlns="urn:mine"><set{attributes}><entry/></set></doc>',
-            id="default-kept-by-its-element",
-        ),
-        pytest.param(
             'xmlns:p="urn:mine"',
             'xmlns:p="urn:mine"',
             "<entry/>",
@@ -1093,14 +1086,6 @@ def test_transform_literal_children_under_many_copied_attributes_scale_linearly(
             '<set {copied}{padding} xmlns:ns_1="urn:x" ns_1:k="1" ns_1:m="2"/>',
             id="mints-prefix-once",
         ),
-        pytest.param(
-            'xmlns:a="urn:x"',
-            '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="../over/namespace::*"/>'
-            '<xsl:attribute name="m" namespace="urn:x">2</xsl:attribute>'
-            '<xsl:attribute name="n" namespace="urn:x">3</xsl:attribute>',
-            '<set {copied}{padding} a:k="1" a:m="2" a:n="3"/>',
-            id="prefix-kept-after-conflicting-copy",
-        ),
     ],
 )
 def test_transform_namespaced_attribute_reuses_prefix_bound_on_parent(
@@ -1126,16 +1111,17 @@ def test_transform_namespaced_attribute_reuses_prefix_bound_on_parent(
         pytest.param("urn:z", id="other-uri"),
     ],
 )
-def test_transform_copied_declaration_keeps_prefix_the_element_declares(fillers: int, declared: str) -> None:
+def test_transform_namespace_node_after_attributes_raises(fillers: int, declared: str) -> None:
+    # XSLT 1.0 erratum E25: a namespace node added after attributes is an error, signaled as a late attribute is
     padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
     body: Final[str] = (
         '<xsl:template match="/"><xsl:for-each select="r/bag"><set><xsl:copy-of select="@*|namespace::*"/>'
-        '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="../one/namespace::*"/>'
-        '<xsl:attribute name="m" namespace="urn:x">2</xsl:attribute></set></xsl:for-each></xsl:template>'
+        '<xsl:attribute name="k" namespace="urn:x">1</xsl:attribute><xsl:copy-of select="../one/namespace::a"/>'
+        "</set></xsl:for-each></xsl:template>"
     )
     source: Final[turbohtml.Document] = parse_xml(f'<r><bag{padding} xmlns:a="urn:x"/><one xmlns:a="{declared}"/></r>')
-    result: Final[str] = Transform(_sheet(body, method="xml"))(source)
-    assert result == f'<set xmlns:a="urn:x"{padding} a:k="1" a:m="2"/>'
+    with pytest.raises(ValueError, match="'a' must be added before any attribute nodes are added to an element"):
+        Transform(_sheet(body, method="xml"))(source)
 
 
 @pytest.mark.parametrize(
@@ -2032,42 +2018,52 @@ def test_transform_namespace_axis_copy_never_declares_xml(copy: str) -> None:
     assert _run("<a/>", body, method="xml") == "<out/>"
 
 
+_PREFIXED_SOURCE: Final[str] = '<a xmlns:p="urn:p"><b xmlns:p="urn:q"/></a>'
+_DEFAULT_SOURCE: Final[str] = '<a xmlns="urn:d"><b/></a>'
+
+
 @pytest.mark.parametrize(
-    ("result", "expected"),
+    ("source", "result", "expected"),
     [
-        pytest.param("<out>{copy}</out>", '<out xmlns:p="urn:q"/>', id="unprefixed-keeps-namespace"),
+        pytest.param(_PREFIXED_SOURCE, "<out>{copy}</out>", '<out xmlns:p="urn:q"/>', id="unprefixed"),
         pytest.param(
-            '<p:out xmlns:p="urn:z">{copy}</p:out>',
-            '<p:out xmlns:p="urn:z" xmlns="urn:d"/>',
-            id="prefixed-keeps-its-prefix",
-        ),
-        pytest.param(
+            _PREFIXED_SOURCE,
             '<q:out xmlns:q="urn:z">{copy}</q:out>',
-            '<q:out xmlns:q="urn:z" xmlns:p="urn:q" xmlns="urn:d"/>',
+            '<q:out xmlns:q="urn:z" xmlns:p="urn:q"/>',
             id="other-prefix-of-same-length",
         ),
         pytest.param(
-            '<o xmlns:p="urn:z"><p:n>{copy}</p:n></o>',
-            '<o xmlns:p="urn:z"><p:n xmlns="urn:d"/></o>',
-            id="inherited-name-prefix",
+            _PREFIXED_SOURCE,
+            '<p:out xmlns:p="urn:q">{copy}</p:out>',
+            '<p:out xmlns:p="urn:q"/>',
+            id="same-binding-on-the-element",
         ),
         pytest.param(
-            '<o xmlns:p="urn:z"><n px="1" p:x="v">{copy}</n></o>',
-            '<o xmlns:p="urn:z"><n px="1" p:x="v"/></o>',
-            id="inherited-attribute-prefix",
-        ),
-        pytest.param('<o xmlns:p="urn:q"><n>{copy}</n></o>', '<o xmlns:p="urn:q"><n/></o>', id="parent-binds-same-uri"),
-        pytest.param("<o><n>{copy}<m>{copy}</m></n></o>", '<o><n xmlns:p="urn:q"><m/></n></o>', id="nested-copy"),
-        pytest.param('<n a="v">{copy}</n>', '<n a="v" xmlns:p="urn:q"/>', id="attribute-shorter-than-prefix"),
-        pytest.param(
-            '<n xmlns:q="urn:z" q:x="v">{copy}</n>',
-            '<n xmlns:q="urn:z" q:x="v" xmlns:p="urn:q"/>',
-            id="attribute-of-another-prefix",
+            _PREFIXED_SOURCE,
+            '<o xmlns:p="urn:q"><n>{copy}</n></o>',
+            '<o xmlns:p="urn:q"><n/></o>',
+            id="parent-binds-same-uri",
         ),
         pytest.param(
-            '<p:out xmlns:p="urn:z" xmlns="urn:e">{copy}</p:out>',
-            '<p:out xmlns:p="urn:z" xmlns="urn:e"/>',
-            id="prefixed-keeps-its-default",
+            _PREFIXED_SOURCE,
+            "<o><n>{copy}<m>{copy}</m></n></o>",
+            '<o><n xmlns:p="urn:q"><m/></n></o>',
+            id="nested-copy",
+        ),
+        pytest.param(
+            _DEFAULT_SOURCE,
+            '<q:out xmlns:q="urn:z">{copy}</q:out>',
+            '<q:out xmlns:q="urn:z" xmlns="urn:d"/>',
+            id="default-on-prefixed-element",
+        ),
+        pytest.param(
+            _DEFAULT_SOURCE, '<out xmlns="urn:d">{copy}</out>', '<out xmlns="urn:d"/>', id="default-the-element-has"
+        ),
+        pytest.param(
+            _DEFAULT_SOURCE,
+            '<o xmlns="urn:d"><n>{copy}</n></o>',
+            '<o xmlns="urn:d"><n/></o>',
+            id="default-the-element-inherits",
         ),
     ],
 )
@@ -2078,30 +2074,92 @@ def test_transform_namespace_axis_copy_never_declares_xml(copy: str) -> None:
         '<xsl:for-each select="/*/*/namespace::*"><xsl:copy/></xsl:for-each>',
     ],
 )
-def test_transform_namespace_axis_copies_in_scope_namespaces(result: str, expected: str, copy: str) -> None:
+def test_transform_namespace_axis_copies_in_scope_namespaces(
+    source: str, result: str, expected: str, copy: str
+) -> None:
     body = f'<xsl:template match="/">{result.format(copy=copy)}</xsl:template>'
-    source = '<a xmlns="urn:d" xmlns:p="urn:p"><b xmlns:p="urn:q"/></a>'
     assert _run(source, body, method="xml") == expected
 
 
 @pytest.mark.parametrize(
-    ("result", "expected"),
+    ("source", "result", "message"),
     [
         pytest.param(
+            _PREFIXED_SOURCE,
+            '<p:out xmlns:p="urn:z"><xsl:copy-of select="/*/*/namespace::p"/></p:out>',
+            "namespace node for prefix 'p' binds another namespace than the element has under that name",
+            id="prefix-the-element-declares",
+        ),
+        pytest.param(
+            _PREFIXED_SOURCE,
+            '<o xmlns:p="urn:z"><p:n><xsl:copy-of select="/*/*/namespace::p"/></p:n></o>',
+            "namespace node for prefix 'p' binds another namespace than the element has under that name",
+            id="prefix-the-element-name-inherits",
+        ),
+        pytest.param(
+            _PREFIXED_SOURCE,
+            '<n xmlns:p="urn:z"><xsl:copy-of select="/*/*/namespace::p"/></n>',
+            "namespace node for prefix 'p' binds another namespace than the element has under that name",
+            id="declared-by-result",
+        ),
+        pytest.param(
+            _PREFIXED_SOURCE,
             '<n><xsl:copy-of select="/*/*/namespace::p"/><xsl:copy-of select="/*/namespace::p"/></n>',
-            '<n xmlns:p="urn:q"/>',
+            "namespace node for prefix 'p' binds another namespace than the element has under that name",
             id="copied-twice",
         ),
         pytest.param(
-            '<n xmlns:p="urn:z"><xsl:copy-of select="/*/*/namespace::p"/></n>',
-            '<n xmlns:p="urn:z"/>',
-            id="declared-by-result",
+            _DEFAULT_SOURCE,
+            '<out xmlns="urn:e"><xsl:copy-of select="/*/*/namespace::*"/></out>',
+            "the default namespace node binds another namespace than the element has under that name",
+            id="default-the-element-declares",
+        ),
+        pytest.param(
+            _DEFAULT_SOURCE,
+            '<p:out xmlns:p="urn:z" xmlns="urn:e"><xsl:copy-of select="/*/*/namespace::*"/></p:out>',
+            "the default namespace node binds another namespace than the element has under that name",
+            id="default-a-prefixed-element-declares",
+        ),
+        pytest.param(
+            _DEFAULT_SOURCE,
+            '<xsl:element name="g" namespace="http://www.w3.org/2000/svg">'
+            '<xsl:copy-of select="/*/*/namespace::*"/></xsl:element>',
+            "the default namespace node binds another namespace than the element has under that name",
+            id="default-of-a-foreign-element",
+        ),
+        pytest.param(
+            _DEFAULT_SOURCE,
+            '<out><xsl:copy-of select="/*/*/namespace::*"/></out>',
+            "the default namespace node cannot be added to an element in no namespace",
+            id="default-on-element-in-no-namespace",
+        ),
+        pytest.param(
+            _DEFAULT_SOURCE,
+            '<out xmlns=""><xsl:copy-of select="/*/*/namespace::*"/></out>',
+            "the default namespace node cannot be added to an element in no namespace",
+            id="default-on-element-undeclaring-it",
+        ),
+        pytest.param(
+            _PREFIXED_SOURCE,
+            '<n a="v"><xsl:copy-of select="/*/*/namespace::p"/></n>',
+            "namespace node for prefix 'p' must be added before any attribute nodes are added to an element",
+            id="after-literal-attribute",
+        ),
+        pytest.param(
+            _DEFAULT_SOURCE,
+            '<q:n xmlns:q="urn:z"><xsl:attribute name="a">v</xsl:attribute><xsl:copy-of select="/*/*/namespace::*"/>'
+            "</q:n>",
+            "namespace node for prefix 'xml' must be added before any attribute nodes are added to an element",
+            id="after-created-attribute",
         ),
     ],
 )
-def test_transform_namespace_axis_copy_keeps_first_binding(result: str, expected: str) -> None:
+def test_transform_namespace_node_conflict_raises(source: str, result: str, message: str) -> None:
+    # XSLT 1.0 erratum E25 offers no recovery for a second binding of a name, nor for a default namespace node on an
+    # element in no namespace, and section 17 has a processor signal every error it is not allowed to skip
     body = f'<xsl:template match="/">{result}</xsl:template>'
-    assert _run('<a xmlns:p="urn:p"><b xmlns:p="urn:q"/></a>', body, method="xml") == expected
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _run(source, body, method="xml")
 
 
 @pytest.mark.parametrize(
@@ -2445,14 +2503,6 @@ def test_transform_namespace_node_after_children_raises(source: str, result: str
     body = f'<xsl:template match="/">{result}</xsl:template>'
     with pytest.raises(ValueError, match=f"{message} must be added before any child nodes"):
         _run(source, body, method="xml")
-
-
-def test_transform_default_namespace_node_keeps_the_declared_default() -> None:
-    body = (
-        '<xsl:template match="/"><c:n xmlns:c="urn:C" xmlns="urn:Z">'
-        "<xsl:copy-of select=\"/r/*[2]/namespace::*[name() = '']\"/></c:n></xsl:template>"
-    )
-    assert _run(_LATE_NAMESPACE_SOURCE, body, method="xml") == '<c:n xmlns:c="urn:C" xmlns="urn:Z"/>'
 
 
 def test_transform_namespace_nodes_have_distinct_ids() -> None:

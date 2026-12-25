@@ -3437,30 +3437,42 @@ static int names_with_prefix(const th_node *element, const Py_UCS4 *prefix, Py_s
     return colon == prefix_len && memcmp(element->text, prefix, (size_t)colon * sizeof(Py_UCS4)) == 0;
 }
 
-/* Whether element's name or one of its attributes' names carries prefix, given in UTF-8 and as code points; an
-   unprefixed attribute is in no namespace, so only the element's name uses the empty prefix. */
-static int uses_prefix(engine *eng, const th_node *element, const char *prefix, Py_ssize_t prefix_len,
-                       const Py_UCS4 *wide, Py_ssize_t wide_len) {
-    if (names_with_prefix(element, wide, wide_len)) {
-        return 1;
-    }
-    for (Py_ssize_t index = 0; index < element->attr_count && prefix_len > 0; index++) {
+/* Whether element carries an attribute node: an attribute that is no namespace declaration. */
+static int has_attribute_node(engine *eng, const th_node *element) {
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(eng->out_tree, element->attrs[index].name_atom, &name_len);
-        if (name_len > prefix_len && name[prefix_len] == ':' && memcmp(name, prefix, (size_t)prefix_len) == 0) {
+        if (!is_xmlns_name(name, name_len)) {
             return 1;
         }
     }
     return 0;
 }
 
+static int raise_namespace_node(engine *eng, const char *prefix, Py_ssize_t prefix_len, const char *problem) {
+    if (prefix_len == 0) {
+        PyErr_Format(PyExc_ValueError, "xslt: the default namespace node %s", problem);
+    } else {
+        PyObject *name = PyUnicode_DecodeUTF8(prefix, prefix_len, "surrogatepass");
+        if (name != NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+            PyErr_Format(PyExc_ValueError, "xslt: namespace node for prefix '%U' %s", name, problem);
+            Py_DECREF(name);
+        }
+    }
+    return fail_py(eng);
+}
+
+static int default_in_scope(engine *eng, th_node *node, const th_node_attr **declared);
+static const char *foreign_namespace_uri(enum th_ns ns);
+
 /* Copies namespace node item onto out_parent as the declaration that binds it: xmlns for the default namespace,
    xmlns:prefix otherwise. As libxslt does, it declares nothing for the xml namespace, which every element has without
-   a declaration, nor for a binding out_parent already has in scope, and the first binding of a prefix out_parent
-   declares stays. Nor does it bind a prefix that out_parent's name or attributes use, which would move them to another
-   namespace. Once out_parent has children, every namespace node raises, one that would declare nothing included:
-   XSLT 1.0 erratum E25 makes it an error and lets it be signaled or ignored, and ignoring a binding a child already
-   placed may need would leave that child unreadable. */
+   a declaration, nor for a binding out_parent already has in scope. XSLT 1.0 erratum E25 makes four cases errors.
+   Adding one once out_parent has children or attributes may be signaled or ignored, and it is signaled, as a late
+   attribute is: ignoring a binding a child already placed may need would leave that child unreadable. A namespace node
+   out_parent already has under the same name, its own declaration or the binding its name uses, is ignored when the
+   URIs match and an error otherwise, and a default namespace node on an element in no namespace is an error: neither
+   offers a recovery. */
 static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     const char *prefix;
     Py_ssize_t prefix_len;
@@ -3470,20 +3482,12 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
         return fail(eng, "out of memory");                                                   /* GCOVR_EXCL_LINE */
     }
     if (out_parent->first_child != NULL) {
-        if (prefix_len == 0) {
-            PyErr_SetString(PyExc_ValueError, "xslt: the default namespace node must be added before any child nodes "
-                                              "are added to an element");
-        } else {
-            PyObject *name = PyUnicode_DecodeUTF8(prefix, prefix_len, "surrogatepass");
-            if (name != NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
-                PyErr_Format(PyExc_ValueError,
-                             "xslt: namespace node for prefix '%U' must be added before any child nodes are added to "
-                             "an element",
-                             name);
-                Py_DECREF(name);
-            }
-        }
-        return fail_py(eng);
+        return raise_namespace_node(eng, prefix, prefix_len,
+                                    "must be added before any child nodes are added to an element");
+    }
+    if (has_attribute_node(eng, out_parent)) {
+        return raise_namespace_node(eng, prefix, prefix_len,
+                                    "must be added before any attribute nodes are added to an element");
     }
     if (xp_namespace_ordinal(item.attr) == 0) {
         return 0;
@@ -3502,28 +3506,51 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     }
     Py_ssize_t name_len = prefix_len == 0 ? 5 : prefix_len + 6;
     (void)snprintf(name, name_size, "xmlns:%.*s", (int)prefix_len, prefix);
-    Py_ssize_t declared_len;
-    int used = uses_prefix(eng, out_parent, prefix, prefix_len, wide, wide_len);
+    int named = names_with_prefix(out_parent, wide, wide_len);
+    Py_ssize_t own = th_node_attr_find(eng->out_tree, out_parent, name, name_len);
     /* an xmlns="" on an element with a prefixed name places nothing and is no namespace node (XPath 1.0 5.4): it
        only keeps an inherited default off, so before any child relies on it a copied default namespace node replaces
        it */
-    if (!used && prefix_len == 0 && attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL &&
-        declared_len == 0) {
+    if (own >= 0 && !named && prefix_len == 0 && out_parent->attrs[own].value_len == 0) {
         (void)th_node_attr_del(eng->out_tree, out_parent, name, name_len);
         eng->default_bound = 1;
+        own = -1;
+    }
+    /* the namespace node out_parent has under this name: its own declaration, else the binding its name uses, which a
+       foreign enum gives an unprefixed name without a declaration */
+    const th_node_attr *held = own >= 0 ? &out_parent->attrs[own] : NULL;
+    int rc = 0;
+    if (held == NULL && named && prefix_len > 0) {
+        rc = output_prefix_binding(eng, out_parent, prefix, prefix_len, &held);
+    } else if (held == NULL && named && out_parent->ns == TH_NS_HTML) {
+        rc = default_in_scope(eng, out_parent, &held);
+    }
+    int same = held != NULL ? ucs4_same(held->value, held->value_len, value, value_len)
+               : named && prefix_len == 0
+                   ? ucs4_ascii_eq(value, value_len, foreign_namespace_uri((enum th_ns)out_parent->ns))
+                   : -1;
+    if (rc == 0 && same == 0) {
+        PyMem_Free(wide);
+        PyMem_Free(name);
+        PyMem_Free(value);
+        return raise_namespace_node(eng, prefix, prefix_len,
+                                    named && prefix_len == 0 && held != NULL && held->value_len == 0
+                                        ? "cannot be added to an element in no namespace"
+                                        : "binds another namespace than the element has under that name");
     }
     /* asked at the parent, since out_parent declaring the prefix is the case above: an answer kept for out_parent
        itself would go stale once it declares one */
-    int declared = used || attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL;
-    int rc = declared ? 1 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
-    if (rc == 0) {
-        rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
-        /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its children
-           may no longer find its source parent's namespace nodes in scope */
-        eng->out_src = NULL;
-        /* out_parent is the element whose content is being instantiated, so the children that follow inherit it */
-        if (prefix_len == 0) {
-            eng->default_bound = 1;
+    if (rc == 0 && same < 0) {
+        rc = output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
+        if (rc == 0) {
+            rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
+            /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its
+               children may no longer find its source parent's namespace nodes in scope */
+            eng->out_src = NULL;
+            /* out_parent is the element whose content is being instantiated, so the children that follow inherit it */
+            if (prefix_len == 0) {
+                eng->default_bound = 1;
+            }
         }
     }
     PyMem_Free(wide);

@@ -131,6 +131,11 @@ element copy its namespace nodes along with it:
     <q:out xmlns:q="urn:1"><q:e xmlns:ns_1="urn:2" ns_1:a="1"/></q:out>
     <q:out xmlns:q="urn:1"><f xmlns:p="urn:2"/></q:out>
 
+Copy namespace nodes before any attribute or child of the element. XSLT 1.0 erratum E25 makes these cases errors, and
+each raises :exc:`ValueError`: a namespace node added after attributes or children, one whose prefix the element
+already binds to another URI, and a default namespace node on an element in no namespace, such as ``f`` above when the
+source declares a default namespace.
+
 On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. It declares nothing, so the
 result element it is copied onto keeps its namespace. XML output cannot hold an attribute by that name without declaring
 a namespace, so the ``xml`` method leaves it out, and so does the default method when it writes XML. The ``html`` method
