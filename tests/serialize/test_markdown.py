@@ -9080,6 +9080,32 @@ def test_converter_result_close_kept_where_a_backslash_shows(result: str, expect
 
 
 @pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param("<p><c>x</c><em>b</em></p>", {"c": _returns("\\\\*")}, "\\\\*_b_", id="run-after-result-star"),
+        pytest.param(
+            "<p><em>a<c>x</c></em><em>b</em></p>",
+            {"c": _returns("\\\\*")},
+            "<em>a\\\\*</em>*b*",
+            id="run-ending-on-result-star",
+        ),
+        pytest.param("<p><c>x</c>b)</p>", {"c": _returns("\\\\[](](](`")}, "\\\\\\[\\](](](`b\\)", id="link-opener"),
+        pytest.param(
+            "<p><c>x</c><d>y</d>b)</p>",
+            {"c": _returns("``]("), "d": _returns("`\\\\```")},
+            "``](&#96;\\\\&#96;&#96;&#96;b\\)",
+            id="backtick-run-in-link",
+        ),
+    ],
+)
+def test_converter_result_escaped_backslash_leaves_next_character_live(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # an even run of backslashes escapes only itself, so the `*`, `[` or backtick a result writes after one is syntax
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
     ("html", "converters", "expected", "rendered"),
     [
         pytest.param(
@@ -12630,6 +12656,41 @@ def test_link_code_ends_no_label(host: str, link: str, text: str, options: Markd
     markdown = parse(host.format(link.format(f"<code>{escape(text)}</code>"))).to_markdown(options)
     rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
     assert [(anchor.attr("href"), anchor.text) for anchor in rendered.select("a")] == [("/u", text.replace("\n", " "))]
+
+
+@pytest.mark.parametrize(
+    ("html", "options"),
+    [
+        pytest.param("<p><a href='/u'><code>]: //pwn.example</code></a>\\(pwn)</p>", Markdown(), id="one-span"),
+        pytest.param(
+            "<p><a href='/u'><code>x]:</code><code>]: //pwn.example</code></a>\\(pwn)</p>", Markdown(), id="two-spans"
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>x]:</code><em>x<code>]: //pwn.example</code></em></a>\\(pwn)</p>",
+            Markdown(),
+            id="emphasis",
+        ),
+        pytest.param("<p><a href='/u'><code>]: //pwn.example</code></a>&#92;(pwn)</p>", Markdown(), id="reference"),
+        pytest.param("<p><a href='/u'><code>]: //pwn.example</code></a>a\\(b)c</p>", Markdown(), id="inside-word"),
+        pytest.param("<p><a href='/u'><code>]: //pwn.example</code>\\(pwn)</a></p>", Markdown(), id="in-link"),
+        pytest.param(
+            "<h1><a href='/u'><code>x]:</code><code>]: //pwn.example</code></a>\\(pwn)</h1>",
+            Markdown(headings=Markdown.Headings(style="setext")),
+            id="setext",
+        ),
+        pytest.param(
+            "<p><c>x</c><a href='/u'><code>]: //pwn.example</code></a>\\(pwn)</p>",
+            Markdown(converters={"c": _returns("\n")}),
+            id="after-result",
+        ),
+    ],
+)
+def test_link_code_label_escaped_backslash_ends_no_definition(html: str, options: Markdown) -> None:
+    # a `(` behind an escaped backslash pairs in a bare destination, so the line would define and the label is escaped
+    markdown = parse(html).to_markdown(options)
+    environment: dict[str, dict[str, str]] = {}
+    MarkdownIt("commonmark").parse(markdown, environment)
+    assert environment.get("references", {}) == {}
 
 
 _RAW_PWN: Final[str] = "<code>\\]\\: \\/p</code>"

@@ -1270,6 +1270,16 @@ static int md_is_ascii_punct(Py_UCS4 ch) {
 
 static const char *md_alternate_run(md_ctx *ctx, const md_marker *marker);
 
+/* Whether a backslash escapes data[at]: an odd run of them ends right before it, as an even run escapes only itself. */
+static int md_escaped(const Py_UCS4 *data, Py_ssize_t at) {
+    Py_ssize_t run = at;
+    while (run > 0 && data[run - 1] == '\\') {
+        TH_WORK_STEP();
+        run--;
+    }
+    return (at - run) % 2 == 1;
+}
+
 /* Whether marker[index] must fall back to raw inline HTML because its Markdown
    delimiter would not survive a round-trip. Three ways it fails: it touches an
    identical delimiter, the run of an enclosing marker opened in the same batch included,
@@ -1287,8 +1297,7 @@ static int md_marker_html(md_ctx *ctx, Py_ssize_t index, Py_ssize_t first) {
     Py_ssize_t len = ctx->out.len;
     /* an enclosing `*` opened together with this `**` reads as `***`, which nests the
        same way (CommonMark 6.2 rule 14), so only that pairing keeps its delimiters */
-    if (len > 0 && ctx->out.data[len - 1] == md_first_cp(marker->open) &&
-        !(len >= 2 && ctx->out.data[len - 2] == '\\') &&
+    if (len > 0 && ctx->out.data[len - 1] == md_first_cp(marker->open) && !md_escaped(ctx->out.data, len - 1) &&
         !(index > first && md_cp_len(ctx->markers[index - 1].open) < md_cp_len(marker->open))) {
         const char *alternate = md_alternate_run(ctx, marker);
         if (alternate == NULL) {
@@ -2382,7 +2391,7 @@ static void md_rewrite_open(md_ctx *ctx, md_marker *marker) {
 
 /* Whether data[at] is the delimiter character with no backslash escaping it. */
 static int md_live_delimiter(const Py_UCS4 *data, Py_ssize_t at, Py_UCS4 delimiter) {
-    return data[at] == delimiter && !(at > 0 && data[at - 1] == '\\');
+    return data[at] == delimiter && !md_escaped(data, at);
 }
 
 /* Once a run's content is written the characters around both of its delimiters are
@@ -3126,11 +3135,12 @@ static int md_line_defines(const Py_UCS4 *data, Py_ssize_t colon, Py_ssize_t len
     } else {
         Py_ssize_t depth = 0;
         Py_ssize_t from = at;
+        int escaped = 0; /* the character at at is behind a backslash */
         for (; at < len && data[at] > ' '; at++) {
             TH_WORK_STEP();
-            /* a parenthesis behind a backslash counts for none, which an escaped backslash before it only misreads
-               toward a definition */
-            if (data[at - 1] == '\\') {
+            /* a parenthesis behind a backslash counts for none, one behind an escaped backslash does */
+            if (escaped || data[at] == '\\') {
+                escaped = !escaped;
                 continue;
             }
             if (data[at] == ')' && depth == 0) {
@@ -7233,7 +7243,7 @@ static int md_push_opener(Py_ssize_t **openers, Py_ssize_t *count, Py_ssize_t *r
     Py_ssize_t depth = 0;
     for (Py_ssize_t at = opener - 1; data[opener] == ']' && open < 0 && at >= 0; at--) {
         TH_WORK_STEP();
-        if (at > 0 && data[at - 1] == '\\') {
+        if ((data[at] == '[' || data[at] == ']') && md_escaped(data, at)) {
             continue; /* an escaped bracket pairs with none */
         }
         depth += data[at] == ']';
@@ -7691,7 +7701,7 @@ static PyObject *md_follow_link(md_ctx *ctx, PyObject *result, int after_bracket
             at--;
         }
         uint32_t size = stop - at < 32 ? (uint32_t)1 << (stop - at) : 0;
-        if (stop > at && (inner & size) && (at == 0 || data[at - 1] != '\\')) {
+        if (stop > at && (inner & size) && !md_escaped(data, at)) {
             inner &= ~size;
             for (Py_ssize_t tick = at; !failed && tick < stop; tick++) {
                 failed = md_push_index(&edits.openers, &edits.opener_count, &edits.opener_room, edits.openers_start,
@@ -8217,6 +8227,7 @@ typedef struct {
     int count;     /* the readings kept, 0 before the first line is read, or -1 once one is lost or there are more */
     Py_ssize_t at; /* where the next line to read starts */
     int tabbed;    /* the lines land at a column off a tab stop, so a tab in them stops elsewhere than md_scan reads */
+    int code;      /* read for md_label_fenced */
     md_scan scan[MD_LABEL_READINGS];
 } md_label_reading;
 
