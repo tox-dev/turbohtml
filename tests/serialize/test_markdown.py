@@ -8178,15 +8178,45 @@ def test_converter_result_label_the_reading_cannot_place_is_escaped(
     [
         pytest.param("[r]: /x", "<p><v>a</v></p><p><w>a</w></p>", id="ends-its-block"),
         pytest.param("[r]: /x\n", "<p><v>a</v>y</p><p><w>a</w></p>", id="ends-its-line"),
-        pytest.param("[r]: /x ", '<p><v>a</v>"t"</p><p><w>a</w></p>', id="ends-its-destination"),
-        pytest.param("[r]: /x\t", '<p><v>a</v>"t"</p><p><w>a</w></p>', id="ends-its-destination-at-a-tab"),
+        pytest.param("[r]: /x\n", '<p><v>a</v>"t"</p><p><w>a</w></p>', id="title-shape-next-line"),
+        pytest.param("[r]: /x", '<div><v>a</v></div><p>"t"</p><p><w>a</w></p>', id="title-shape-next-block"),
     ],
 )
 def test_converter_result_whole_definition_stays(result: str, html: str) -> None:
     # a definition the result finishes is the converter's, whatever text follows it
     converters = {"v": _returns(result), "w": _returns("[r]")}
-    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(Markdown(converters=converters)))
+    options = Markdown(converters=converters, document=Markdown.Document(block_spacing="single"))
+    rendered = MarkdownIt("commonmark").render(parse(html).to_markdown(options))
     assert _SOURCE.findall(rendered) == ["/x"]
+    assert "title=" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("result", "html", "expected"),
+    [
+        pytest.param("[r]: /x\n", '<p><v>a</v>"pwn"</p>', '[r]: /x\n\\"pwn"', id="next-line"),
+        pytest.param("[r]: /x\n", "<p><v>a</v>'pwn'</p>", "[r]: /x\n\\'pwn'", id="single-quote"),
+        pytest.param("[r]: /x\n", "<p><v>a</v>(pwn)</p>", "[r]: /x\n\\(pwn)", id="parenthesis"),
+        pytest.param("[r]: /x ", '<p><v>a</v>"pwn"</p>', '[r]: /x \\"pwn"', id="same-line"),
+        pytest.param("[r]: /x\t", '<p><v>a</v>"pwn"</p>', '[r]: /x\t\\"pwn"', id="same-line-tab"),
+        pytest.param("[r]: /x ", '<p><v>a</v><br>"pwn"</p>', '[r]: /x   \n\\"pwn"', id="hard-break"),
+        pytest.param("[r]: <x>", '<p><v>a</v> "pwn"</p>', '[r]: <x> \\"pwn"', id="angle"),
+        pytest.param("[r]: /x", '<div><v>a</v></div><p>"pwn"</p>', '[r]: /x\n\\"pwn"', id="next-block"),
+        pytest.param("[r]: /x \"t", "<p><v>a</v>pwn\"</p>", '[r]\\: /x "tpwn"', id="title-left-open"),
+        pytest.param("[r]: /x\n", '<p><s><v>a</v>"pwn"</s></p>', '[r]\\: /x\n"pwn"', id="nested"),
+        pytest.param("[r]: /x\n", "<p><s><v>a</v>(pwn)</s></p>", "[r]\\: /x\n(pwn)", id="nested-parenthesis"),
+        pytest.param("[r]: <x>", '<p><s><v>a</v> "pwn</s>"</p>', '[r]\\: <x> "pwn"', id="nested-open"),
+    ],
+)
+def test_converter_result_definition_takes_no_document_title(result: str, html: str, expected: str) -> None:
+    # past a destination a result ends, the document text written next would be the definition's title
+    converters = {"v": _returns(result), "s": _passes}
+    options = Markdown(converters=converters, document=Markdown.Document(block_spacing="single"))
+    markdown = parse(html).to_markdown(options)
+    assert markdown == expected
+    environment: dict[str, dict[str, dict[str, str]]] = {}
+    MarkdownIt("commonmark").parse(markdown, environment)
+    assert all("pwn" not in reference["title"] for reference in environment.get("references", {}).values())
 
 
 _LABEL_LEADS: Final[tuple[str, ...]] = (

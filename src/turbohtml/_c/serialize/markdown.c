@@ -599,6 +599,7 @@ typedef struct {
     int code_open;     /* a converter's result left a backtick run that the rest of the paragraph could close */
     int code_raw;      /* a result left a backtick run unmatched or a link destination open: code spans go raw */
     int dest_open;     /* the writer's own link is written where a result left a link destination open */
+    int title_open;    /* a result ended a definition's destination, so the text written next may open its title */
     md_link open_link; /* a link the results placed in the final output so far leave open */
     /* A converter's children render into a buffer of their own, whose start continues the line the element sits on
        when lead_in is set: until the buffer's first newline, nothing there starts a line or a block. */
@@ -1093,6 +1094,7 @@ static void md_start_line(md_ctx *ctx, int loose) {
             ctx->interrupt_blank || md_after_table(ctx) || md_line_opens_html(ctx)) {
             sbuf_putc(&ctx->out, '\n');
             md_write_blank_prefix(ctx);
+            ctx->title_open = 0; /* a title does not run past a blank line */
             /* a top-level block after a blank line, past the line ending written next, starts where no paragraph,
                container or construct a result may leave open goes on, unless a result had a fence or container to
                leave open there (md_scan_start); the first starts at 0 */
@@ -1631,6 +1633,11 @@ static TH_NOINLINE int md_put_translit(md_ctx *ctx, Py_UCS4 ch, int escape) {
 }
 
 static void md_put_plain(md_ctx *ctx, Py_UCS4 ch, int escape) {
+    if (TH_UNLIKELY(ctx->title_open)) {
+        ctx->title_open = 0;
+        /* after a definition's destination a result ended, a quote or `(` would open its title */
+        escape |= ch == '"' || ch == '\'' || ch == '(';
+    }
     int line_start_marker = !ctx->line_has_content &&
                             (ch == '#' || ch == '>' || ch == '-' || ch == '+' || ch == '=' || ch == '|' || ch == ':') &&
                             ctx->escape_prose;
@@ -8008,15 +8015,22 @@ static Py_ssize_t md_backslashes_before(const Py_UCS4 *data, Py_ssize_t at) {
     return at - run;
 }
 
-/* Whether the definition whose `:` is at colon in data leaves its destination unfinished at the end of data: none
-   yet, or one the next character would go on. */
-static int md_definition_unfinished(const Py_UCS4 *data, Py_ssize_t colon, Py_ssize_t len, int followed) {
-    Py_ssize_t at = colon + 1;
+/* Where data from at holds whitespace with at most one line ending in it, where it ends. */
+static Py_ssize_t md_definition_gap(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len) {
     int lines = 0;
     while (at < len && (data[at] == ' ' || data[at] == '\t' || (data[at] == '\n' && lines++ == 0))) {
         TH_WORK_STEP();
         at++;
     }
+    return at;
+}
+
+/* How the definition whose `:` is at colon in data stands at the end of data (CommonMark 4.7): 1 where the next
+   character goes on with it, as it does with no destination yet, one not ended or a title still open; 2 where its
+   destination ended and a title may still follow; 0 where it is finished or no definition. A bare destination at the
+   end ends there unless followed says text goes on with it. */
+static int md_definition_unfinished(const Py_UCS4 *data, Py_ssize_t colon, Py_ssize_t len, int followed) {
+    Py_ssize_t at = md_definition_gap(data, colon + 1, len);
     if (at == len) {
         return 1; /* the destination is whatever comes next */
     }
@@ -8025,13 +8039,32 @@ static int md_definition_unfinished(const Py_UCS4 *data, Py_ssize_t colon, Py_ss
             TH_WORK_STEP();
             at += data[at] == '\\' && at + 1 < len ? 2 : 1;
         }
-        return at >= len;
-    }
-    while (at < len && data[at] != ' ' && data[at] != '\t' && data[at] != '\n') {
-        TH_WORK_STEP();
+        if (at >= len || data[at] == '\n') {
+            return at >= len;
+        }
         at++;
+    } else {
+        while (at < len && data[at] != ' ' && data[at] != '\t' && data[at] != '\n') {
+            TH_WORK_STEP();
+            at++;
+        }
+        if (at == len) {
+            return followed ? 1 : 2;
+        }
     }
-    return at == len && followed;
+    Py_ssize_t gap = at;
+    at = md_definition_gap(data, at, len);
+    if (at == len) {
+        return 2;
+    }
+    if (at == gap || (data[at] != '"' && data[at] != '\'' && data[at] != '(')) {
+        return 0;
+    }
+    Py_UCS4 close = data[at] == '(' ? ')' : data[at];
+    for (at++; at < len && data[at] != close; at += data[at] == '\\' ? 2 : 1) {
+        TH_WORK_STEP();
+    }
+    return at >= len;
 }
 
 /* Where in data the `:` is of a link reference definition (CommonMark 4.7) whose label opens at the `[` at at, a line's
@@ -8316,8 +8349,8 @@ static int md_result_tag_head(PyObject *result) {
 
 /* Where the `:` is of a link reference definition that the line of data from start opens, past the block quote and
    list item markers the line holds, to escape: one, finished or not, whose label a converter call other than own wrote
-   and whose destination holds the writer's text, which the marks say came from it, or -1. The lines are read in order,
-   so *seen, the marks before the line's `[`, goes on from where the line before left it. */
+   and whose destination or title holds the writer's text, which the marks say came from it, or -1. The lines are read
+   in order, so *seen, the marks before the line's `[`, goes on from where the line before left it. */
 static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len, const md_origin *marks,
                                          Py_ssize_t mark_count, Py_ssize_t own, Py_ssize_t *seen) {
     Py_ssize_t at = start;
@@ -8366,8 +8399,23 @@ static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, 
         TH_WORK_STEP();
         end += angle && data[end] == '\\';
     }
-    for (Py_ssize_t index = at; index < end; index++) {
+    /* a title may follow past whitespace and one line ending, to its closer or the end of data */
+    Py_ssize_t title = md_definition_gap(data, end + (angle && end < len), len);
+    Py_ssize_t title_end = end;
+    if (title > end && title < len && (data[title] == '"' || data[title] == '\'' || data[title] == '(')) {
+        Py_UCS4 close = data[title] == '(' ? ')' : data[title];
+        for (title_end = title + 1; title_end < len && data[title_end] != close;
+             title_end += data[title_end] == '\\' ? 2 : 1) {
+            TH_WORK_STEP();
+        }
+        title_end = title_end < len ? title_end + 1 : len;
+    } else {
+        title = end;
+    }
+    /* the destination's characters, then the title's */
+    for (Py_ssize_t index = at; index < title_end; index++) {
         TH_WORK_STEP();
+        index = index == end ? title : index;
         for (; mark < mark_count && marks[mark].at <= index; mark++) {
             origin = marks[mark].id;
         }
@@ -8417,6 +8465,11 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
             md_label_opens(ctx, data, len, open, &reading)) {
             colon = at;
         }
+    }
+    /* a definition whose destination the result ends stays the converter's, and the text after it opens no title */
+    if (colon >= 0 && md_definition_unfinished(data, colon, len, followed) == 2) {
+        ctx->title_open = 1;
+        colon = -1;
     }
     Py_ssize_t colons_start[MD_EDITS_ROOM];
     Py_ssize_t *colons = colons_start;
