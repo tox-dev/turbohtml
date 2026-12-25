@@ -1070,6 +1070,13 @@ static int ser_simulate_end(struct th_text_only_seen *walked, const th_node *ele
     return !(frames[*depth].value & SER_NAME(atom)) || ser_end_tag_ignored(frames, *depth, atom);
 }
 
+/* The value the walk keeps for node's parent, or base for root: what a walk that stopped following the reparse
+   exactly reads node in. */
+static Py_ssize_t ser_parent_value(const struct th_text_only_seen *walked, const th_node *node, const th_node *root,
+                                   Py_ssize_t base) {
+    return node == root ? base : th_node_map_find(&walked->reparse, node->parent);
+}
+
 /* Follow a reparse of the output through root's subtree, whose start tag opens foreign content where its parent's
    value says, and keep in walked->reparse the contexts each node's children read in and in walked->starts the one
    each raw-text element's start tag reads in. The walk keeps the HTML parser's stack of open elements: a breakout
@@ -1097,8 +1104,8 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
     const th_node *node = root;
     while (node != NULL) {
         TH_WORK_STEP();
-        Py_ssize_t parent = node == root ? base : th_node_map_find(&walked->reparse, node->parent);
-        Py_ssize_t value = exact ? walked->frames[depth].value | SER_SIMULATED : parent;
+        Py_ssize_t value =
+            exact ? walked->frames[depth].value | SER_SIMULATED : ser_parent_value(walked, node, root, base);
         int is_void = node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom);
         if (node == root && fragment != 0) {
             /* the context element of an inner serialization: the parser does not read its start tag */
@@ -1143,6 +1150,7 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                 value = SER_CONTEXT(inner) | ser_carried(top & SER_CARRIED, atom, context);
             }
             if (!exact) {
+                Py_ssize_t parent = ser_parent_value(walked, node, root, base);
                 value = ser_children_contexts(tree, node, parent | SER_SIMULATED | scrambled, &start, all_tags);
             }
             value |= SER_SIMULATED;
@@ -1157,9 +1165,11 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                 walked->frames[depth] = (ser_reparse_frame){node, value, is_void && ser_context_foreign(context)};
             }
         }
-        /* the writers leave out a void element's children */
+        /* the writers leave out a void element's children; no element below one text asks for its context */
         if (node->first_child != NULL && !is_void) {
-            if (!ser_note(out, &walked->reparse, node, value)) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            const th_node *child = node->first_child;
+            if ((child->type != TH_NODE_TEXT || child->next_sibling != NULL) &&
+                !ser_note(out, &walked->reparse, node, value)) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return;                                          /* GCOVR_EXCL_LINE: allocation-failure path */
             }
             node = node->first_child;
