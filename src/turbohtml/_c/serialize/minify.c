@@ -21,7 +21,8 @@
 
 #include <string.h>
 
-/* Foreign scripts and styles need escaping, but collapsing whitespace can change their meaning. An XML tree carries no
+/* Foreign scripts and styles, and raw-text elements whose text a reparse would read as markup, need escaping, but
+   collapsing whitespace can change their meaning or their text. An XML tree carries no
    tag atoms, so its elements go by local name, which also keeps the text of an XHTML pre, textarea or listing. */
 static int mini_is_preserve_atom(th_tree *tree, const th_node *node) {
     if (th_tree_is_xml(tree)) {
@@ -38,8 +39,8 @@ static int mini_is_preserve_atom(th_tree *tree, const th_node *node) {
     if (node->atom == TH_TAG_SCRIPT || node->atom == TH_TAG_STYLE) {
         return 1;
     }
-    return node->ns == TH_NS_HTML &&
-           (node->atom == TH_TAG_PRE || node->atom == TH_TAG_TEXTAREA || node->atom == TH_TAG_LISTING);
+    return node->ns == TH_NS_HTML && (node->atom == TH_TAG_PRE || node->atom == TH_TAG_TEXTAREA ||
+                                      node->atom == TH_TAG_LISTING || is_rawtext_element(node, tree->scripting));
 }
 
 /* The whitespace lanes of a 2-code-point word, folded into the same SWAR probe the
@@ -732,7 +733,8 @@ static int mini_omit_start_tag(th_tree *tree, th_node *node, int strip_comments)
     if (node->ns != TH_NS_HTML || node->attr_count != 0) {
         return 0;
     }
-    if (node->atom != TH_TAG_HTML && node->atom != TH_TAG_HEAD && node->atom != TH_TAG_BODY) {
+    if (node->atom != TH_TAG_HTML &&
+        ((node->atom != TH_TAG_HEAD && node->atom != TH_TAG_BODY) || !ser_under_html_element(node))) {
         return 0;
     }
     th_node *first = mini_first_content(node, strip_comments);
@@ -1055,6 +1057,9 @@ static const th_noscript_span *mini_noscript_span(const th_minify_source *source
 static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_minify_opts *opts,
                              const th_serialize_opts *st) {
     th_node *node = root;
+    if (st->inner) {
+        out->context_root = root;
+    }
     int preserve = 0;
     int formatting = 0;
     int last_was_space =
@@ -1104,6 +1109,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 sbuf_putc(out, '\n');
             }
             if (ser_writes_rawtext(out, tree, node)) {
+                int unsure = out->rawtext_unsure;
                 Py_ssize_t content = out->len;
                 /* the JS and CSS minifiers parse text alone, so a markup child keeps the content verbatim */
                 if (rawtext_markup_child(node) != NULL) {
@@ -1114,10 +1120,11 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                         sbuf_put_rawtext_node(out, tree, child);
                     }
                 }
-                if (node->atom == TH_TAG_PLAINTEXT) {
+                /* inside another element's raw text the start tag is text, so the end tags after it still close */
+                if (node->atom == TH_TAG_PLAINTEXT && !unsure) {
                     after_plaintext = 1;
                 } else if (!(st->inner && node == root)) {
-                    ser_end_script_double_escape(out, node, content, 0);
+                    ser_end_rawtext(out, tree, node, content, 0);
                     ser_close_tag(out, node);
                 }
                 break;
@@ -1222,7 +1229,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
 
 Py_UCS4 *th_node_minify(th_tree *tree, th_node *node, const th_minify_opts *minify, const th_serialize_opts *opts,
                         Py_ssize_t *out_len) {
-    sbuf out = {0};
+    sbuf out = {.drops_start_tags = SER_DROPS_OPTIONAL_TAGS, .written_parent = opts->inner ? NULL : node->parent};
     th_serialize_opts context = *opts;
     th_xml_unwrap unwrap = {.spend = {0, 0, TH_XML_NS_BASE}};
     context.xml_unwrap = &unwrap; /* markup inside a raw-text element goes through the XML walk under xml */

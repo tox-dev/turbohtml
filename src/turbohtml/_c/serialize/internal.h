@@ -472,32 +472,54 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
+/* The tag atom a reparse reads element's start tag as. XML nodes carry their original name without an HTML tag atom,
+   and an HTML fragment root carries the html atom whatever context name it writes; names longer than annotation-xml
+   name no tag the callers test. Every element carries its name, so the lookup never reads an empty one. */
+static inline uint16_t ser_reparsed_atom(const th_node *element) {
+    if (element->atom != TH_TAG_UNKNOWN && element->atom != TH_TAG_HTML) {
+        return element->atom;
+    }
+    char name[sizeof("annotation-xml") - 1];
+    if (element->text_len > (Py_ssize_t)sizeof(name)) {
+        return TH_TAG_UNKNOWN;
+    }
+    for (Py_ssize_t index = 0; index < element->text_len; index++) {
+        if (element->text[index] >= 128) {
+            return TH_TAG_UNKNOWN;
+        }
+        name[index] = (char)lower_ascii(element->text[index]);
+    }
+    return th_tag_lookup(name, element->text_len);
+}
+
+/* Whether node's parent is an HTML html element, where a head or body start tag is optional. Elsewhere it is not: in
+   foreign content it breaks out, so leaving it out moves the element's children. Both callers pass a node below the
+   root they write, which has a parent. */
+static inline int ser_under_html_element(const th_node *node) {
+    const th_node *parent = node->parent;
+    return parent->type == TH_NODE_ELEMENT && parent->ns == TH_NS_HTML && ser_reparsed_atom(parent) == TH_TAG_HTML;
+}
+
 static inline int ser_text_only_parent(const th_node *parent) {
     if (parent->type != TH_NODE_ELEMENT || parent->ns != TH_NS_HTML) {
         return 0;
     }
-    uint16_t atom = parent->atom;
-    if (atom == TH_TAG_UNKNOWN) {
-        /* XML nodes carry their original name without an HTML tag atom. */
-        char name[sizeof("textarea") - 1];
-        if (parent->text_len > (Py_ssize_t)sizeof(name)) {
-            return 0;
-        }
-        for (Py_ssize_t index = 0; index < parent->text_len; index++) {
-            if (parent->text[index] >= 128) {
-                return 0;
-            }
-            name[index] = (char)lower_ascii(parent->text[index]);
-        }
-        atom = th_tag_lookup(name, parent->text_len);
-    }
+    uint16_t atom = ser_reparsed_atom(parent);
     return atom == TH_TAG_SCRIPT || (th_tag_flags(atom) & (TH_TAG_RAWTEXT | TH_TAG_RCDATA));
 }
 
-/* The elements ser_in_text_only has walked: TH_TEXT_ONLY_OUTSIDE when no text-only element encloses one,
-   TH_TEXT_ONLY_INSIDE when one does. */
+/* The elements ser_in_text_only has walked (map): TH_TEXT_ONLY_OUTSIDE when no text-only element encloses one,
+   TH_TEXT_ONLY_INSIDE when one does. reparse holds the contexts ser_parent_contexts found for each node it walked, and
+   path the nodes its current walk climbed; starts holds the contexts each raw-text element's start tag may read in
+   below foreign content, and frames the open elements ser_simulate follows there. */
 struct th_text_only_seen {
     th_node_map map;
+    th_node_map reparse;
+    const th_node **path;
+    Py_ssize_t path_cap;
+    th_node_map starts;
+    struct ser_reparse_frame *frames;
+    Py_ssize_t frames_cap;
 };
 
 enum { TH_TEXT_ONLY_OUTSIDE = 1, TH_TEXT_ONLY_INSIDE = 2 };
@@ -689,18 +711,83 @@ static inline int ser_rawtext_allowed(const th_node *up) {
     return 1;
 }
 
-static inline int ser_writes_rawtext(sbuf *out, const th_tree *tree, const th_node *node) {
+/* Where a reparse of the output reads an element's children. A raw-text start tag opens raw text only in the first
+   three: HTML; below a MathML text integration point, which reads HTML except that mglyph and malignmark stay MathML;
+   and inside an element written as raw text, whose content is all text however the tree nests it. Foreign content
+   reads a script or style as a foreign element and its text as markup, and an RCDATA element (textarea, title) decodes
+   the references that keep a descendant's text from ending it. The values start at 1, as a node map keeps 0 for a
+   node it lacks. */
+enum {
+    SER_IN_HTML = 1,
+    SER_IN_TEXT_INTEGRATION,
+    SER_IN_RAWTEXT,
+    SER_IN_RCDATA,
+    SER_IN_SVG,
+    SER_IN_MATHML,
+    SER_IN_ANNOTATION
+};
+
+/* A node's value in the reparse memo: the set of contexts its children may read in, one bit per SER_IN_* value, and the
+   tree-order state a reparse carries down (SER_CARRIED). SER_SIMULATED marks a node below foreign content, which
+   ser_simulate answered. */
+#define SER_CONTEXT(context) ((Py_ssize_t)1 << ((context) - 1))
+#define SER_ALL_CONTEXTS (SER_CONTEXT(SER_IN_ANNOTATION + 1) - 1)
+#define SER_RAW_TEXT_CONTEXTS                                                                                          \
+    (SER_CONTEXT(SER_IN_HTML) | SER_CONTEXT(SER_IN_TEXT_INTEGRATION) | SER_CONTEXT(SER_IN_RAWTEXT))
+#define SER_FOREIGN_CONTEXTS (SER_CONTEXT(SER_IN_SVG) | SER_CONTEXT(SER_IN_MATHML) | SER_CONTEXT(SER_IN_ANNOTATION))
+#define SER_SIMULATED SER_CONTEXT(SER_IN_ANNOTATION + 1)
+#define SER_IN_TABLE SER_CONTEXT(SER_IN_ANNOTATION + 2)
+#define SER_FORMATTING_OPEN SER_CONTEXT(SER_IN_ANNOTATION + 3)
+#define SER_IN_SELECT SER_CONTEXT(SER_IN_ANNOTATION + 4)
+#define SER_CLOSABLE_OPEN SER_CONTEXT(SER_IN_ANNOTATION + 5)
+#define SER_OVER_TEXT_INTEGRATION SER_CONTEXT(SER_IN_ANNOTATION + 6)
+/* a Bloom filter of the open elements' names, in the bits left on a 32-bit build */
+#define SER_NAME_BUCKETS 16
+#define SER_NAME(atom) SER_CONTEXT(SER_IN_ANNOTATION + 7 + (atom) % SER_NAME_BUCKETS)
+#define SER_NAMES (SER_CONTEXT(SER_IN_ANNOTATION + 7 + SER_NAME_BUCKETS) - SER_CONTEXT(SER_IN_ANNOTATION + 7))
+/* the answer when the walk cannot run: a context that escapes the text */
+#define SER_UNREADABLE SER_CONTEXT(SER_IN_SVG)
+#define SER_CARRIED                                                                                                    \
+    (SER_IN_TABLE | SER_FORMATTING_OPEN | SER_IN_SELECT | SER_CLOSABLE_OPEN | SER_OVER_TEXT_INTEGRATION | SER_NAMES)
+
+/* The context of a value that holds one, as the simulation's exact frames do. */
+static inline int ser_context_of(Py_ssize_t value) {
+    int context = SER_IN_HTML;
+    while (context < SER_IN_ANNOTATION && !(value & SER_CONTEXT(context))) {
+        context++;
+    }
+    return context;
+}
+
+/* Whether the parser built tree and no edit has touched it since, attribute edits included (an annotation-xml encoding
+   or a font attribute decides where a reparse reads the children): each raw-text element stands where a reparse of the
+   input put it, with the text it read there, so its text goes out literally without a walk. An HTML fragment parsed in
+   an svg or math context is left out, as its root writes the start tag that opens foreign content around what the parse
+   read as HTML. An XML parse needs no test of its own: its elements carry no HTML tag atom, so none reaches here as
+   raw text until an edit gives it one. */
+static inline int ser_tree_as_parsed(const th_tree *tree) {
+    const th_node *root = tree->fragment_root;
+    return tree->edit_version == 0 && tree->attr_version == 0 && tree->data != NULL &&
+           (root == NULL || (root->atom != TH_TAG_SVG && root->atom != TH_TAG_MATH));
+}
+
+/* Whether a raw-text element's text goes out literally, past the tests ser_writes_rawtext inlines into every element's
+   step. */
+int ser_rawtext_written(sbuf *out, th_tree *tree, const th_node *node);
+
+static inline int ser_writes_rawtext(sbuf *out, th_tree *tree, const th_node *node) {
     if (!is_rawtext_element(node, tree->scripting)) {
         return 0;
     }
-    if (!th_tree_reparse_hazard(tree)) {
-        return 1;
-    }
-    if (out->rawtext_parent != node->parent) {
-        out->rawtext_parent = node->parent;
-        out->rawtext_blocked = !ser_rawtext_allowed(node->parent);
-    }
-    return !out->rawtext_blocked;
+    return (ser_tree_as_parsed(tree) && !th_tree_reparse_hazard(tree)) || ser_rawtext_written(out, tree, node);
+}
+
+/* Whether node, inside raw text the outermost raw-text element opened, goes out without its end tag: that tag would
+   end the element's text, and everything after it would read as markup. Its start tag and content still go out, as
+   text, so a reparse the text of an earlier element left reading markup finds node open over the same content. */
+static inline int ser_rawtext_drops_end(const th_serialize_opts *opts, const th_node *node) {
+    return opts->in_rawtext && node->type == TH_NODE_ELEMENT && opts->in_rawtext != TH_TAG_PLAINTEXT &&
+           ser_reparsed_atom(node) == opts->in_rawtext;
 }
 
 /* A raw-text element's first child that is not text, or NULL: a parse gives such an element only text children, so
@@ -732,25 +819,29 @@ int ser_reparses_quirks(th_tree *tree, th_node *root);
    reparses in. */
 int ser_end_tag_omissible(th_tree *tree, th_node *node, int strip_comments, int formatting_depth,
                           int trailing_formatting, int quirks);
-/* Write the end tag a script needs ahead of its own when its content, which the caller wrote at out[content..], leaves
-   a re-parse in the script data double escaped state: after a "<!--" that no "-->" ended and, inside it, a "<script"
-   start tag that no "</script" end tag ended. There the next "</script>" only ends the double escape, so one end tag
-   does not close the element. A parse makes such text only in a script the input ended inside, but the walk is in tree
-   order, where the "after head" and "after body" rules and foster parenting put that script ahead of a comment or
-   style the source had before it: left open it would run on to a "</script>" inside one and turn the rest of that
-   node into markup. Writes nothing for an element that is not a script, and callers skip a script nested in another
-   raw-text element, whose end tag is text there. verbatim says out[content..] is the element's text unchanged: a
-   script whose content is one Text node then keeps a clean result on that node (script_text_closes), so serializing
-   the same tree again skips the scan. The parser sets that bit on the text of a script its end tag closed. */
-void ser_script_end_scan(sbuf *out, th_node *element, Py_ssize_t content, th_node *alone);
-static inline void ser_end_script_double_escape(sbuf *out, th_node *element, Py_ssize_t content, int verbatim) {
-    if (element->atom != TH_TAG_SCRIPT) {
+/* Make the content of raw-text element, which the caller wrote at out[content..], end where the element's end tag goes.
+   Content a re-parse would end early, at an end tag of the element's name its text or a nested element's attribute
+   spells, is rewritten as escaped text: the algorithm writes it literally, and the rest would read as markup. A script
+   whose content leaves a re-parse in the script data double escaped state (after a "<!--" that no "-->" ended and,
+   inside it, a "<script" start tag that no "</script" end tag ended) gets one more end tag ahead of its own, since the
+   next "</script>" there only ends the double escape. A parse makes such text only in a script the input ended inside,
+   but the walk is in tree order, where the "after head" and "after body" rules and foster parenting put that script
+   ahead of a comment or style the source had before it: left open it would run on to a "</script>" inside one and
+   turn the rest of that node into markup. Callers skip an element nested in another raw-text element, whose end tag
+   is text there. verbatim says out[content..] is the element's text unchanged: a script whose content is one Text
+   node then keeps a clean result on that node (script_text_closes), so serializing the same tree again skips the
+   scan. The parser sets that bit on the text of a script its end tag closed. The text of any other raw-text element of
+   a tree as the parser left it (ser_tree_as_parsed) never spells the end tag that ended it, so it skips the scan. */
+void ser_rawtext_end_scan(sbuf *out, th_node *element, Py_ssize_t content, th_node *alone);
+static inline void ser_end_rawtext(sbuf *out, const th_tree *tree, th_node *element, Py_ssize_t content, int verbatim) {
+    if (element->atom == TH_TAG_PLAINTEXT) {
         return;
     }
     th_node *text = element->first_child;
     th_node *alone = verbatim && text != NULL && text->type == TH_NODE_TEXT && text->next_sibling == NULL ? text : NULL;
-    if (alone == NULL || !alone->script_text_closes) {
-        ser_script_end_scan(out, element, content, alone);
+    if (element->atom == TH_TAG_SCRIPT ? alone == NULL || !alone->script_text_closes
+                                       : !verbatim || !ser_tree_as_parsed(tree)) {
+        ser_rawtext_end_scan(out, element, content, alone);
     }
 }
 

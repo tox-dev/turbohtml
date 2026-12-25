@@ -114,6 +114,8 @@ typedef struct {
     int state;
     th_node *rawtext;
     Py_ssize_t rawtext_content;
+    /* the name whose elements below rawtext go out without their end tag, or 0 when none do (ser_rawtext_drops_end) */
+    uint16_t drops_end;
 } lossless_walk;
 
 /* Whether node is a formatting element that blocks leaving out an end tag around it, as every formatting element
@@ -207,15 +209,15 @@ static int lossless_end_tag_implied(th_tree *tree, th_node *node, const th_src_l
    element the parse never located or a source-closed one renamed since. A parsed
    <plaintext> suppresses end tags only if foster parenting left nothing after it. */
 /* lossless_close_tag's rare start, taken while walk->state is set: whether no end tag goes out at all, as after a
-   parsed <plaintext>. Leaving the raw-text element the walk entered for its markup child, it first adds the end tag
-   a double-escaped script needs, now that all of its content is written. */
-TH_NOINLINE static int lossless_close_held(sbuf *out, th_node *node, lossless_walk *walk) {
+   parsed <plaintext>. Leaving the raw-text element the walk entered for its markup child, it first makes that
+   element's content end at its end tag (ser_end_rawtext), now that all of the content is written. */
+TH_NOINLINE static int lossless_close_held(sbuf *out, const th_tree *tree, th_node *node, lossless_walk *walk) {
     if (walk->state & LOSSLESS_AFTER_PLAINTEXT) {
         return 1;
     }
     if (node == walk->rawtext) {
         walk->state = 0;
-        ser_end_script_double_escape(out, node, walk->rawtext_content, 0);
+        ser_end_rawtext(out, tree, node, walk->rawtext_content, 0);
     }
     return 0;
 }
@@ -229,9 +231,16 @@ static int lossless_at_end(const th_node *node, const th_node *root) {
     return 1;
 }
 
+/* Whether node, inside the raw text walk->rawtext opened, goes out without its end tag, as ser_rawtext_drops_end
+   decides for the other writers. */
+static int lossless_drops_end(const lossless_walk *walk, const th_node *node) {
+    return (walk->state & LOSSLESS_IN_RAWTEXT) && walk->drops_end != 0 && node != walk->rawtext &&
+           ser_reparsed_atom(node) == walk->drops_end;
+}
+
 static void lossless_close_tag(sbuf *out, th_tree *tree, th_node *node, const th_src_loc *loc, lossless_walk *walk,
                                int trailing) {
-    if (walk->state != 0 && lossless_close_held(out, node, walk)) {
+    if (walk->state != 0 && (lossless_drops_end(walk, node) || lossless_close_held(out, tree, node, walk))) {
         return;
     }
     int located = loc != NULL && !loc->end_dirty;
@@ -261,11 +270,12 @@ TH_NOINLINE static th_node *lossless_put_rawtext_element(sbuf *out, th_tree *tre
             walk->state = LOSSLESS_IN_RAWTEXT;
             walk->rawtext = node;
             walk->rawtext_content = content;
+            walk->drops_end = node->atom != TH_TAG_PLAINTEXT ? node->atom : 0;
         }
         return child;
     }
     if (walk->state == 0) {
-        ser_end_script_double_escape(out, node, content, 1);
+        ser_end_rawtext(out, tree, node, content, 1);
     }
     lossless_close_tag(out, tree, node, loc, walk, 0);
     return NULL;
@@ -359,7 +369,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
 }
 
 Py_UCS4 *th_node_serialize_source(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {0};
+    sbuf out = {.drops_start_tags = SER_DROPS_IMPLIED_TAGS, .written_parent = node->parent};
     sbuf_presize_for_root(&out, tree, node);
     lossless_walk walk = {.quirks = node->type != TH_NODE_DOCUMENT || ser_reparses_quirks(tree, node), .root = node};
     /* a subtree gets the end tags the whole document's walk writes for it, so the count starts above the root */

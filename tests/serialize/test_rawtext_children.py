@@ -80,7 +80,7 @@ def test_rawtext_children_noscript_with_scripting() -> None:
     noscript: Final[Element | None] = parse("<body><noscript>a<</noscript>", scripting=True).find("noscript")
     assert noscript is not None
     noscript.append(Element("b", children=[Element("noscript", children=[Element("i"), Text("t<")])]))
-    assert noscript.html == "<noscript>a<<b><noscript><i></i>t<</noscript></b></noscript>"
+    assert noscript.html == "<noscript>a<<b><noscript><i></i>t<</b></noscript>"
 
 
 def test_rawtext_children_nested_rawtext() -> None:
@@ -114,7 +114,7 @@ def test_rawtext_children_deep_nesting_stays_iterative() -> None:
         worker.join()
     finally:
         threading.stack_size(previous)
-    expected: Final[str] = f"{'<script><b>' * depth}<script>x<</script>{'</b></script>' * depth}"
+    expected: Final[str] = f"{'<script><b>' * depth}<script>x<{'</b>' * depth}</script>"
     assert captured == {"compact": expected, "minify": expected, "lossless": expected}
 
 
