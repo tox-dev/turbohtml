@@ -115,6 +115,21 @@ def test_rawtext_children_minify_formatting_child_keeps_body_end_omitted(
     assert document.serialize(Html(layout=Minify())) == f"<div><style>{expected}</style></div>"
 
 
+@pytest.mark.parametrize(
+    ("page", "holder"),
+    [
+        pytest.param("<div></div>", "textarea", id="textarea"),
+        pytest.param("<div></div>", "title", id="title"),
+        pytest.param("<svg><g></g></svg>", "plaintext", id="escaped-plaintext"),
+    ],
+)
+def test_rawtext_children_minify_writes_every_tag_read_as_text(page: str, holder: str) -> None:
+    document = parse(page)
+    element = Element(holder, children=[Element("html", children=[Element("body", children=[Element("rp")])])])
+    document.select("div, g")[0].append(element)
+    assert element.serialize() in document.serialize(Html(layout=Minify()))
+
+
 @pytest.mark.parametrize("layout", [pytest.param(None, id="compact"), pytest.param(Indent(2), id="indent")])
 def test_rawtext_children_serialize_iter(layout: Indent | None) -> None:
     assert "".join(_mixed("script").serialize_iter(Html(layout=layout))) == "<script>a<<b>i&lt;</b><!--c--></script>"

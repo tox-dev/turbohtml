@@ -1050,6 +1050,12 @@ static const th_noscript_span *mini_noscript_span(const th_minify_source *source
     return &source->spans[low];
 }
 
+/* Whether a reparse may read node's children as text, every tag among them included: the walk reaches the children of
+   a raw-text or RCDATA element when it escapes them, or when the element holds markup the parser never puts there. */
+static int mini_holds_text(const th_node *node) {
+    return ser_text_only_parent(node) || (node->ns == TH_NS_HTML && ser_reparsed_atom(node) == TH_TAG_PLAINTEXT);
+}
+
 /* Minified outer serialization. The walk is iterative like serialize_compact,
    descending through first_child and ascending through parent pointers, with a
    preserve counter so text inside pre/textarea/listing skips whitespace
@@ -1069,6 +1075,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
        parsed plaintext element ends the document: its end tag, and every ancestor's
        after it, would reparse as literal text. EOF closes them all instead. */
     int after_plaintext = 0;
+    /* how many open elements a reparse reads the children of as text: below one, every tag is text, so leaving one out
+       changes that text */
+    int in_text = 0;
     /* a document minify copies noscript content, and the source from a cut onward, as the source spelled it */
     const th_minify_source *source = opts->source;
     while (1) {
@@ -1098,9 +1107,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             last_was_space = 0;
             /* An outer call requests the root's tags even when HTML permits omission;
                inner scope retains the context without emitting those tags. */
-            if (!(st->inner && node == root) &&
-                !(opts->omit_optional_tags && node != root && (source == NULL || node != source->keep_body) &&
-                  mini_omit_start_tag(tree, node, opts->strip_comments))) {
+            if (!(st->inner && node == root) && !(opts->omit_optional_tags && in_text == 0 && node != root &&
+                                                  (source == NULL || node != source->keep_body) &&
+                                                  mini_omit_start_tag(tree, node, opts->strip_comments))) {
                 mini_open_tag(out, tree, node, st, opts->unquote_attributes, opts->minify_css,
                               opts->minify_css_baseline);
             }
@@ -1140,9 +1149,10 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 if (node->tag_flags & TH_TAG_FORMATTING) {
                     formatting++;
                 }
+                in_text += mini_holds_text(node);
                 descend = node->first_child;
             } else if (!(st->inner && node == root) &&
-                       !(opts->omit_optional_tags && node != root &&
+                       !(opts->omit_optional_tags && in_text == 0 && node != root &&
                          ser_end_tag_omissible(tree, node, opts->strip_comments, formatting, 0, quirks))) {
                 ser_close_tag(out, node);
             }
@@ -1216,8 +1226,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 if (node->tag_flags & TH_TAG_FORMATTING) {
                     formatting--;
                 }
+                in_text -= mini_holds_text(node);
                 if (!after_plaintext && !(st->inner && node == root) &&
-                    !(opts->omit_optional_tags && node != root &&
+                    !(opts->omit_optional_tags && in_text == 0 && node != root &&
                       ser_end_tag_omissible(tree, node, opts->strip_comments, formatting, trailing_formatting,
                                             quirks))) {
                     ser_close_tag(out, node);
