@@ -146,6 +146,10 @@ typedef struct {
 struct th_tree {
     struct xp_ns_index *ns_index; /* the XPath namespace index of an XML tree, built on first namespaced query */
     arena_block *arena;
+    /* For th_tree_arena_used: what the blocks below counted_block handed out. A block below the newest is never
+       written again, so its count holds; arena_alloc keeps no tally, which would grow it past the inliner's limit. */
+    arena_block *counted_block;
+    size_t counted_bytes;
     th_node *document;
     th_node **open; /* stack of open elements */
     Py_ssize_t open_len;
@@ -200,6 +204,7 @@ struct th_tree {
     int xml;                /* parsed under XML rules: tag and attribute names are case-sensitive */
     int has_xml_ns;
     int has_prefix_decl;   /* an attribute name xmlns:P was ever interned; canonicalization renders such declarations */
+    int has_foreign;       /* an SVG or MathML element was made in or copied into the tree; never cleared */
     int has_prefixed_attr; /* an attribute name with a prefix but xml, xlink or xmlns was ever interned: the XML writers
                               leave such a name out where nothing binds its prefix */
     int can_span;          /* input is borrowed and outlives the tree: text nodes may be

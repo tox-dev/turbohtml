@@ -645,11 +645,10 @@ static inline void sbuf_put_xml_pi_data(sbuf *out, const Py_UCS4 *text, Py_ssize
 }
 
 /* `]]>` cannot appear inside a CDATA section, so the section closes after `]]` and a new one starts at `>`. The
-   scan skips the characters XML forbids, since dropping one can bring a `]]` and a `>` together. */
-static inline void sbuf_put_xml_cdata(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
-    sbuf_puts(out, "<![CDATA[");
+   scan skips the characters XML forbids, since dropping one can bring a `]]` and a `>` together. *closing_brackets
+   carries the `]` the section ends with from one piece of its text to the next. */
+static inline void sbuf_put_xml_cdata_text(sbuf *out, const Py_UCS4 *text, Py_ssize_t len, int *closing_brackets) {
     Py_ssize_t start = 0;
-    int closing_brackets = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
         Py_UCS4 character = text[index];
         if (xml_char_invalid(character)) {
@@ -657,15 +656,14 @@ static inline void sbuf_put_xml_cdata(sbuf *out, const Py_UCS4 *text, Py_ssize_t
             start = index + 1;
             continue;
         }
-        if (character == '>' && closing_brackets >= 2) {
+        if (character == '>' && *closing_brackets >= 2) {
             sbuf_put_ucs4(out, text + start, index - start);
             sbuf_puts(out, "]]><![CDATA[");
             start = index;
         }
-        closing_brackets = character == ']' ? closing_brackets + 1 : 0;
+        *closing_brackets = character == ']' ? *closing_brackets + 1 : 0;
     }
     sbuf_put_ucs4_tail(out, text, start, len);
-    sbuf_puts(out, "]]>");
 }
 
 /* An element whose text children serialize literally rather than escaped: the
@@ -1788,7 +1786,8 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
     xml_ns_emitted emitted = {0};
     const th_xml_unwrap_frame *unwrapped = ser_xml_unwrapped(opts->xml_unwrap, node->parent);
     const th_node *parent = unwrapped == NULL ? node->parent : unwrapped->anchor;
-    if (!opts->xml_declared_ns && (parent == NULL ? node->ns != TH_NS_HTML : parent->ns != node->ns)) {
+    /* the enum compare first: it is almost always false, and the flag is read only when it is true */
+    if ((parent == NULL ? node->ns != TH_NS_HTML : parent->ns != node->ns) && !opts->xml_declared_ns) {
         sbuf_puts(out, node->ns == TH_NS_HTML  ? " xmlns=\"\""
                        : node->ns == TH_NS_SVG ? " xmlns=\"http://www.w3.org/2000/svg\""
                                                : " xmlns=\"http://www.w3.org/1998/Math/MathML\"");

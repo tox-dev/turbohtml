@@ -1252,7 +1252,7 @@ def test_name_functions_of_an_attribute_snapshot(edit: Callable[[Element], None]
             edit(root)
             return True
 
-        return cast("str", document.xpath(f"{function}(/r/@*[edit()][3])", extensions={(None, "edit"): call}))
+        return cast("str", document.xpath(f"{function}(/r/@*[edit()][2])", extensions={(None, "edit"): call}))
 
     assert (parts("local-name"), parts("namespace-uri")) == expected
 
