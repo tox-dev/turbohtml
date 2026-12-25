@@ -426,6 +426,7 @@ static PyMethodDef html_methods[] = {
     {"_coverage_flush", turbohtml_coverage_flush, METH_NOARGS, NULL},
     {"_coverage_schema_stack_guard", turbohtml_coverage_schema_stack_guard, METH_O, NULL},
     {"_coverage_xslt_result_tree_bytes", turbohtml_coverage_xslt_result_tree_bytes, METH_O, NULL},
+    {"_coverage_query_memo_limit", turbohtml_coverage_query_memo_limit, METH_O, NULL},
 #endif
     {NULL, NULL, 0, NULL},
 };

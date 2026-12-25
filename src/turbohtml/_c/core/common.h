@@ -441,6 +441,8 @@ PyObject *turbohtml_coverage_flush(PyObject *module, PyObject *ignored);
 PyObject *turbohtml_coverage_schema_stack_guard(PyObject *module, PyObject *guard);
 /* Implemented in query/xslt.c: the result tree allowance of the calling thread's transforms, 0 for the default. */
 PyObject *turbohtml_coverage_xslt_result_tree_bytes(PyObject *module, PyObject *bytes);
+/* Implemented in css/select/selector.c: the memo limit of the calling thread's selector queries, 0 for the default. */
+PyObject *turbohtml_coverage_query_memo_limit(PyObject *module, PyObject *limit);
 #endif
 
 /* Implemented in validate/conformance.c, the HTML5 authoring-conformance checker behind
