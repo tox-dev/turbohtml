@@ -1048,11 +1048,17 @@ PyObject *turbohtml_coverage_schema_stack_guard(PyObject *Py_UNUSED(module), PyO
 /* A synthetic floor makes these exits testable independently of the compiler's frame sizes. */
 #define SCHEMA_STACK_LOW(schema, guard)                                                                                \
     schema_stack_below((schema), (schema)->stack_floor | ((uintptr_t)(coverage_stack_guard == (guard)) * UINTPTR_MAX))
+#define SCHEMA_ENTRY_FLOOR(guard) (th_stack_floor() | ((uintptr_t)(coverage_stack_guard == (guard)) * UINTPTR_MAX))
 #else
 #define SCHEMA_STACK_LOW(schema, guard) schema_stack_low(schema)
+#define SCHEMA_ENTRY_FLOOR(guard) th_stack_floor()
 #endif
 
-enum { SCHEMA_STACK_RELAXNG_TEXT = 1, SCHEMA_STACK_XSD_SIMPLE_TYPE = 2 };
+#define SCHEMA_STACK_MESSAGE                                                                                           \
+    "schema validation needs more C stack than this thread has left; run it on a thread with a larger stack, or "      \
+    "use a shallower schema"
+
+enum { SCHEMA_STACK_RELAXNG_TEXT = 1, SCHEMA_STACK_XSD_SIMPLE_TYPE = 2, SCHEMA_STACK_ENTRY = 3 };
 enum { SCHEMA_STACK_RELAXNG_ADOPT = 4, SCHEMA_STACK_RELAXNG_PLACE = 5 };
 
 /* Look up a schema element node's precomputed qname. schema_build_qname_cache enters every
@@ -1688,9 +1694,7 @@ PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
     return capsule;
 }
 
-TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObject *args, PyObject *kwargs),
-            (module, args, kwargs), (PyObject * module, PyObject *args, PyObject *kwargs),
-            node_argument(PyModule_GetState(module), args, kwargs, 1, "node"), NULL) {
+static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, PyObject *kwargs) {
     PyObject *capsule, *node_obj;
     int collect_errors = 1;
     static char *keywords[] = {"schema", "node", "collect_errors", NULL};
@@ -1790,9 +1794,7 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     }
     if (local.stack_exhausted) {
         ctx.failed = 1;
-        PyErr_SetString(PyExc_RecursionError,
-                        "schema validation needs more C stack than this thread has left; run it on a thread with a "
-                        "larger stack, or use a shallower schema");
+        PyErr_SetString(PyExc_RecursionError, SCHEMA_STACK_MESSAGE);
     }
     if (ctx.failed) {
         Py_DECREF(errors);
@@ -1800,6 +1802,22 @@ TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObjec
     }
     int valid = ctx.error_count == 0;
     return Py_BuildValue("(ON)", valid ? Py_True : Py_False, errors);
+}
+
+/* The validation's frame holds a copy of the schema and, where the compiler inlines the validators' roots into it,
+   6 KiB in a gcc release build, all taken before its first walk compares a frame with the floor. CPython 3.13 and
+   older bound no C stack, so a caller deep in C recursion on a small thread stack can arrive with less than that
+   left; the entry asks on a small frame first. */
+TH_NODE_API(, PyObject *, turbohtml_schema_validate, (PyObject * module, PyObject *args, PyObject *kwargs),
+            (module, args, kwargs), (PyObject * module, PyObject *args, PyObject *kwargs),
+            node_argument(PyModule_GetState(module), args, kwargs, 1, "node"), NULL) {
+#ifdef TH_STACK_FLOOR
+    if (TH_FRAME_ADDRESS() < SCHEMA_ENTRY_FLOOR(SCHEMA_STACK_ENTRY)) {
+        PyErr_SetString(PyExc_RecursionError, SCHEMA_STACK_MESSAGE);
+        return NULL;
+    }
+#endif
+    return schema_validate(module, args, kwargs);
 }
 
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION

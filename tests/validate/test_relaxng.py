@@ -133,6 +133,15 @@ def test_rng_text_walk_reports_stack_limit(
         check(f'<element xmlns="{_RELAXNG_NS}" name="doc"><text/></element>', "<doc>hello</doc>")
 
 
+def test_rng_validate_entry_reports_stack_limit(
+    schema_stack_guard: Callable[[int | str], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema: Final[RelaxNG] = RelaxNG(wrap("<text/>"))
+    schema_stack_guard(3)
+    with pytest.raises(RecursionError, match="schema validation needs more C stack"):
+        schema.validate(parse_xml("<doc>hello</doc>"))
+
+
 def wrap(body: str, *, attrs: str = "") -> str:
     return f'<element name="doc" xmlns="{_RELAXNG_NS}" {attrs}>{body}</element>'
 
