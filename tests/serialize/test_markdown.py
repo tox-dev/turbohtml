@@ -7873,7 +7873,7 @@ def test_converter_result_closing_a_label_takes_no_document_text(
     # a result that closes a label an earlier result opened leaves the definition open as one result holding it would
     tags = between.join(f"<c{index}>a</c{index}>" for index in range(len(pieces)))
     converters = {f"c{index}": _returns(piece) for index, piece in enumerate(pieces)}
-    references: dict[str, dict[str, str]] = {}
+    references: dict[str, dict[str, dict[str, str]]] = {}
     MarkdownIt("commonmark").parse(
         parse(host.format(f"{tags}//pwn.example")).to_markdown(Markdown(converters=converters)), references
     )
@@ -8082,7 +8082,7 @@ def test_converter_result_label_on_a_later_line_takes_no_document_text(pieces: t
     converters = {f"c{index}": _returns(piece) for index, piece in enumerate(pieces)}
     markdown = parse(html.format(f"{tags}//pwn.example")).to_markdown(Markdown(converters=converters))
     assert "]\\:" in markdown
-    references: dict[str, dict[str, str]] = {}
+    references: dict[str, dict[str, dict[str, str]]] = {}
     MarkdownIt("commonmark").parse(markdown.replace("]\\:", "]:"), references)
     assert any("pwn" in entry["href"] for entry in references.get("references", {}).values())
 
