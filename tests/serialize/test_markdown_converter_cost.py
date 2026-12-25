@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 from functools import partial
 from itertools import product
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
 
     from work_steps import WorkSteps
 
-    from turbohtml import Document
+    from turbohtml import Document, Element
 
 _CHARACTERS: Final[str] = "`~*_[]()<>!#-+=|\\&:'\" \t\n"
 _RESULTS: Final[tuple[str, ...]] = (
@@ -112,3 +113,90 @@ def test_whitespace_converter_results_steps_grow_linearly(work_steps: WorkSteps,
     work_steps.assert_linear(
         lambda count: partial(parse(host.format("<u></u>" * count)).to_markdown, markdown), (500, 2000)
     )
+
+
+_LABEL_RESULTS: Final[MappingProxyType[str, str]] = MappingProxyType({
+    "o": "[a\n",
+    "c": "]: ",
+    "e": "\\",
+    "b": "]",
+    "s": ": ",
+})
+
+
+@pytest.mark.parametrize(
+    ("lead", "unit"),
+    [
+        pytest.param("", "x<c></c>", id="no-label"),
+        pytest.param("<o></o>", "x<c></c>", id="open-label"),
+        pytest.param("", "x<e></e><c></c>", id="trailing-backslash"),
+        pytest.param("<o></o>", "x<b></b><s></s>", id="bracket-then-colon"),
+    ],
+)
+def test_label_closing_converter_results_steps_grow_linearly(work_steps: WorkSteps, lead: str, unit: str) -> None:
+    # a result that closes a label looks back over the paragraph for its `[` only as far as the `]` the one before it
+    # put down
+    markdown = Markdown(converters={tag: partial(_label_result, text) for tag, text in _LABEL_RESULTS.items()})
+    work_steps.assert_linear(
+        lambda count: partial(parse(f"<p>{lead}{'y ' * count}{unit * count}</p>").to_markdown, markdown), (500, 2000)
+    )
+
+
+def _label_result(text: str, _element: Element, _content: str) -> str:
+    return text
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        pytest.param("[a", id="label-open"),
+        pytest.param("x", id="no-label"),
+        pytest.param("-[a", id="label-after-dash"),
+    ],
+)
+@pytest.mark.parametrize(
+    "code",
+    [pytest.param("]: y", id="closer"), pytest.param("q", id="plain")],
+)
+def test_code_spans_after_result_label_steps_grow_linearly(work_steps: WorkSteps, lead: str, code: str) -> None:
+    # every span that could end the label looks back a bounded stretch for its `[`, however many spans came before
+    markdown = Markdown(converters={"v": lambda _element, _text: lead})
+    work_steps.assert_linear(
+        lambda count: partial(parse(f"<p><v>a</v>{f'<code>{code}</code> ' * count}</p>").to_markdown, markdown),
+        (500, 2000),
+    )
+
+
+@pytest.mark.parametrize("wrap", [pytest.param("{}", id="identity"), pytest.param("[b{}", id="label")])
+def test_converted_code_spans_after_result_label_steps_grow_linearly(work_steps: WorkSteps, wrap: str) -> None:
+    # a span in a converted element looks back only through that element's own text, however deep it sits
+    markdown = Markdown(converters={"v": lambda _element, _text: "[a", "w": lambda _element, text: wrap.format(text)})
+    work_steps.assert_linear(
+        lambda count: partial(
+            parse(f"<p><v>a</v>{'<w>' * count}{'<code>]: y</code> ' * count}{'</w>' * count}</p>").to_markdown,
+            markdown,
+        ),
+        (500, 2000),
+    )
+
+
+_WORDS: Final[str] = "<code>]: x</code> wwwwwwwwwwwwwwwwwwww " * 1000
+_BREAKS: Final[str] = "<code>]: x</code><br>" * 1000
+_RESULT_LABEL: Final[Markdown] = Markdown(converters={"v": lambda _element, _text: "[a"})
+_WRAPPED: Final[Markdown] = Markdown(wrapping=Markdown.Wrapping(width=20))
+
+
+@pytest.mark.parametrize(
+    ("html", "markdown"),
+    [
+        pytest.param(f"<p><v>a</v>{_WORDS}</p>", _RESULT_LABEL, id="result-label"),
+        pytest.param(f"<p><v>a</v>{_BREAKS}</p>", _RESULT_LABEL, id="result-label-lines"),
+        pytest.param(f"<p><a href='/u'>{_BREAKS}</a></p>", Markdown(), id="link-label-lines"),
+        pytest.param(f"<p><a href='/u'>{_WORDS}</a></p>", _WRAPPED, id="link-label-wrapped"),
+        pytest.param(f"<p><a href='/u'>{_BREAKS}</a></p>", _WRAPPED, id="link-label-wrapped-lines"),
+    ],
+)
+def test_code_spans_in_an_open_label_steps_stay_per_span(work_steps: WorkSteps, html: str, markdown: Markdown) -> None:
+    # a span whose label is still open reads back only to where the span before it read from, so the spans that went
+    # raw before it, their `]` escaped, are not read again up to the 1,024-character reach
+    assert work_steps(partial(parse(html).to_markdown, markdown)) < 128_000
