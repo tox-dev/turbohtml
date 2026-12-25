@@ -2492,9 +2492,9 @@ static int xsd_index_attrs(valctx *ctx, th_node *instance, xattr_index *index) {
     if (instance->attr_count < 32) {
         return 0;
     }
-    size_t bytes;
+    size_t capacity, bytes;
     /* GCOVR_EXCL_BR_START: allocation size overflow */
-    if (!th_grow_cap((size_t)instance->attr_count * 2, 0, 64, sizeof(*index->slots), &index->capacity, &bytes)) {
+    if (!th_grow_cap((size_t)instance->attr_count * 2, 0, 64, sizeof(*index->slots), &capacity, &bytes)) {
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE: allocation failure */
         return -1;        /* GCOVR_EXCL_LINE: allocation failure */
     }
@@ -2504,6 +2504,7 @@ static int xsd_index_attrs(valctx *ctx, th_node *instance, xattr_index *index) {
         PyErr_NoMemory();       /* GCOVR_EXCL_LINE: allocation failure */
         return -1;              /* GCOVR_EXCL_LINE: allocation failure */
     }
+    index->capacity = capacity;
     memset(index->slots, 0, bytes);
     for (Py_ssize_t position = 0; position < instance->attr_count; position++) {
         Py_ssize_t length;

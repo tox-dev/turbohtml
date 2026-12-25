@@ -10,6 +10,24 @@
 
 #include <limits.h>
 
+#ifdef TH_COVERAGE_FLUSH
+static TH_STACK_THREAD_LOCAL size_t coverage_query_memo_limit;
+
+PyObject *turbohtml_coverage_query_memo_limit(PyObject *Py_UNUSED(module), PyObject *limit) {
+    const size_t selected = PyLong_AsSize_t(limit);
+    if (PyErr_Occurred()) {
+        return NULL;
+    }
+    coverage_query_memo_limit = selected;
+    Py_RETURN_NONE;
+}
+
+/* Zero restores the default. */
+size_t th_query_memo_limit(void) {
+    return coverage_query_memo_limit != 0 ? coverage_query_memo_limit : QUERY_MEMO_DEFAULT_LIMIT;
+}
+#endif
+
 /* Record a parse failure with the position and reason for the error message. Set
    unconditionally: an error propagates up through early returns without another
    failure being recorded, so the first (deepest) call keeps its position. A NULL
