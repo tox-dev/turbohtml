@@ -52,8 +52,8 @@ inclusive ``NaN`` bound admits only ``NaN``, and an exclusive ``NaN`` bound admi
 
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
-element declaration for the matched element, ``lax`` validates it only when one exists, and ``skip`` does not validate
-it. An ``xs:anyAttribute`` admits an attribute whose namespace its ``namespace`` attribute allows, with the same
+element declaration for the matched element or an ``xsi:type`` to validate it against, ``lax`` validates it only when
+one exists, and ``skip`` does not validate it. An ``xs:anyAttribute`` admits an attribute whose namespace its ``namespace`` attribute allows, with the same
 ``processContents`` rules. Prefixed attributes match a declaration or wildcard by the namespace their prefix binds. A
 prefix with no declaration in scope leaves the whole name as an attribute in no namespace.
 

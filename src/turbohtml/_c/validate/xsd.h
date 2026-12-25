@@ -3426,8 +3426,36 @@ static th_node *xsd_global_decl(valctx *ctx, th_node *child) {
     return decl;
 }
 
+/* The xsi:type and xsi:nil attributes of an element, NULL where it has none. */
+typedef struct {
+    const th_node_attr *type, *nil;
+} xsi_attrs;
+
+static xsi_attrs xsd_xsi_attrs(valctx *ctx, th_node *instance) {
+    xsi_attrs found = {NULL, NULL};
+    for (Py_ssize_t index = 0; index < instance->attr_count; index++) {
+        Py_ssize_t alen = 0;
+        const char *abytes = th_attr_name(ctx->tree, instance->attrs[index].name_atom, &alen);
+        if (memchr(abytes, ':', (size_t)alen) == NULL) {
+            continue;
+        }
+        const xattr_name name = xsd_attr_name(ctx->schema, abytes, alen);
+        if (name.uri == NULL || !u_eq_ascii(name.uri, name.uri_len, XSI_NS)) {
+            continue;
+        }
+        if (xsd_bytes_is(name.local, name.local_len, "type")) {
+            found.type = &instance->attrs[index];
+        } else if (xsd_bytes_is(name.local, name.local_len, "nil")) {
+            found.nil = &instance->attrs[index];
+        }
+    }
+    return found;
+}
+
 /* The declaration a child claimed by a wildcard validates against: the global element of its name. Strict requires
-   one, lax validates against it when present and assesses the child laxly otherwise, and skip validates nothing. */
+   one or an xsi:type (§3.10.1), lax validates against it when present and assesses the child laxly otherwise, and
+   skip validates nothing. A strict child with an xsi:type and no declaration is assessed as a lax one is, against the
+   type its xsi:type names. */
 static th_node *xsd_wild_decl(valctx *ctx, th_node *child, th_node *wild) {
     const int mode = xsd_process_contents(ctx->schema, wild);
     if (mode == WILD_SKIP) {
@@ -3438,6 +3466,13 @@ static th_node *xsd_wild_decl(valctx *ctx, th_node *child, th_node *wild) {
         return decl;
     }
     if (mode == WILD_LAX) {
+        return &xsd_lax_element;
+    }
+    /* the child's own declarations may bind the prefix of its xsi:type */
+    const Py_ssize_t mark = ns_scope_enter(ctx->schema, ctx->tree, child);
+    const int typed = xsd_xsi_attrs(ctx, child).type != NULL;
+    ns_scope_leave(ctx->schema, mark);
+    if (typed) {
         return &xsd_lax_element;
     }
     char buffer[256];
@@ -3742,32 +3777,6 @@ static TH_NOINLINE void xsd_check_simple_attrs(valctx *ctx, th_node *instance) {
             return;
         }
     }
-}
-
-/* The xsi:type and xsi:nil attributes of an element, NULL where it has none. */
-typedef struct {
-    const th_node_attr *type, *nil;
-} xsi_attrs;
-
-static xsi_attrs xsd_xsi_attrs(valctx *ctx, th_node *instance) {
-    xsi_attrs found = {NULL, NULL};
-    for (Py_ssize_t index = 0; index < instance->attr_count; index++) {
-        Py_ssize_t alen = 0;
-        const char *abytes = th_attr_name(ctx->tree, instance->attrs[index].name_atom, &alen);
-        if (memchr(abytes, ':', (size_t)alen) == NULL) {
-            continue;
-        }
-        const xattr_name name = xsd_attr_name(ctx->schema, abytes, alen);
-        if (name.uri == NULL || !u_eq_ascii(name.uri, name.uri_len, XSI_NS)) {
-            continue;
-        }
-        if (xsd_bytes_is(name.local, name.local_len, "type")) {
-            found.type = &instance->attrs[index];
-        } else if (xsd_bytes_is(name.local, name.local_len, "nil")) {
-            found.nil = &instance->attrs[index];
-        }
-    }
-    return found;
 }
 
 /* The type an xsi:type attribute names (XSD 1.0 §3.3.4 clause 4), or -1 once that is reported: a QName resolved in the

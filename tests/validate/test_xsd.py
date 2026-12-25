@@ -2950,6 +2950,30 @@ def test_skip_and_strict_wildcards_against_global_declarations(mode: str, docume
     assert check(f"<xs:schema {_XS}>{_wildcard_root(mode)}{_LAX_GLOBALS}</xs:schema>", document).valid is valid
 
 
+@pytest.mark.parametrize(
+    ("child", "messages"),
+    [
+        pytest.param(f'<u xsi:type="xs:int" {_XS}>5</u>', [], id="value-of-the-type"),
+        pytest.param(f'<u xsi:type="xs:int" {_XS}>x</u>', ["value 'x' is not a valid int"], id="value-outside-it"),
+        pytest.param(
+            '<u xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="t" k="1"/>', [], id="prefix-bound-on-child"
+        ),
+        pytest.param('<u xsi:type="t"/>', ["required attribute 'k' is missing"], id="complex-type-checked"),
+        pytest.param(
+            '<u xsi:type="nope"/>', ["xsi:type 'nope' does not name a type definition"], id="type-that-resolves-to-none"
+        ),
+        pytest.param("<u/>", ["no global element declaration for 'u'"], id="no-xsi-type"),
+    ],
+)
+def test_strict_wildcard_assesses_an_undeclared_child_by_its_xsi_type(child: str, messages: list[str]) -> None:
+    # XSD 1.0 §3.10.1: strict needs a top-level declaration for the item, or an xsi:type
+    schema = (
+        f'<xs:schema {_XS}><xs:complexType name="t"><xs:attribute name="k" use="required"/></xs:complexType>'
+        f"{_wildcard_root('strict')}</xs:schema>"
+    )
+    assert [error.message for error in check(schema, f"<r {_XSI}>{child}</r>").errors] == messages
+
+
 def test_any_type_reports_a_declared_descendant_at_its_path() -> None:
     result = check(f'<xs:schema {_XS}><xs:element name="r"/>{_LAX_GLOBALS}</xs:schema>', "<r><u><n>x</n></u></r>")
     assert [(error.path, error.message) for error in result.errors] == [("/r/u/n", "value 'x' is not a valid int")]
