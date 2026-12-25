@@ -169,6 +169,49 @@ def test_rawtext_below_html_element_named_for_other_content_is_escaped(
     assert not parse(output).select("img")
 
 
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("children", "expected"),
+    [
+        pytest.param([Text("a < b > c<")], "<style>a < b > c<</style>", id="inert-text"),
+        pytest.param([Text("a</ b")], "<style>a&lt;/ b</style>", id="bogus-comment"),
+        pytest.param([], "<style></style>", id="empty"),
+        pytest.param([Text("a&b")], "<style>a&amp;b</style>", id="ampersand"),
+        pytest.param([Text("a<!b")], "<style>a&lt;!b</style>", id="comment-open"),
+        pytest.param([Text("a<"), Text("b")], "<style>a&lt;b</style>", id="split-tag"),
+    ],
+)
+def test_foreign_raw_text_escapes_only_text_that_reads_as_markup(
+    write: Callable[[Document], str], children: list[Text], expected: str
+) -> None:
+    document = parse("<div></div>")
+    document.select("div")[0].append(Element("svg", children=[Element("style", children=children)]))
+    output = write(document)
+    assert expected in output
+    assert parse(output).select("style")[0].text == "".join(child.text for child in children)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+def test_empty_plaintext_in_foreign_content_keeps_later_markup(write: Callable[[Document], str]) -> None:
+    document = parse("<div></div>")
+    svg = Element("svg", children=[Element("plaintext"), Element("style", children=[Text("<img src=x onerror=1>")])])
+    document.select("div")[0].append(svg)
+    assert not parse(write(document)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("a < b", "<style>a < b</style>", id="inert"),
+        pytest.param("a<b", "<style>a&lt;b</style>", id="tag"),
+    ],
+)
+def test_parsed_raw_text_moved_into_foreign_content(text: str, expected: str) -> None:
+    document = parse(f"<style>{text}</style><svg></svg>")
+    document.select("svg")[0].append(document.select("style")[0])
+    assert expected in document.serialize()
+
+
 def test_title_inside_title_ends_it_early_in_foreign_content() -> None:
     document = parse("<svg><title></title></svg>")
     integration_point = document.select("title")[0]

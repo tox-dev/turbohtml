@@ -1172,9 +1172,44 @@ static int ser_rawtext_reparses(sbuf *out, th_tree *tree, const th_node *element
     return !(contexts & SER_ALL_CONTEXTS & ~SER_RAW_TEXT_CONTEXTS);
 }
 
+/* Whether element's content reads the same as text however a reparse reads its start tag: none, or one text with no "<"
+   a tag, comment or end tag could start at, no "&" a character reference could start at, and no NUL. The serialization
+   algorithm writes such content literally, and its escaped form reparses to the same text. One text keeps the scan to
+   a single pass however often the writers ask about the element. A plaintext element is never inert: written as raw
+   text it has no end tag, and a reparse in foreign content would read everything after it as its children. */
+static int ser_rawtext_inert(th_tree *tree, const th_node *element) {
+    if (element->atom == TH_TAG_PLAINTEXT) {
+        return 0;
+    }
+    th_node *text = element->first_child;
+    if (text == NULL) {
+        return 1;
+    }
+    if (text->type != TH_NODE_TEXT || text->next_sibling != NULL) {
+        return 0;
+    }
+    const Py_UCS4 *data = need_text(tree, text);
+    if (data == NULL && text->text_len > 0) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
+        return 0;                             /* GCOVR_EXCL_LINE: the run that writes this node fails */
+    }
+    for (Py_ssize_t index = 0; index < text->text_len; index++) {
+        Py_UCS4 ch = data[index];
+        if (ch == '&' || ch == 0) {
+            return 0;
+        }
+        if (ch == '<' && index + 1 < text->text_len) {
+            Py_UCS4 next = data[index + 1];
+            if (is_ascii_alpha(next) || next == '!' || next == '/' || next == '?') {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 SER_NOINLINE int ser_rawtext_written(sbuf *out, th_tree *tree, const th_node *node) {
     if (node->parent != out->rawtext_html_parent && !ser_tree_as_parsed(tree) &&
-        !ser_rawtext_reparses(out, tree, node)) {
+        !ser_rawtext_reparses(out, tree, node) && !ser_rawtext_inert(tree, node)) {
         return 0;
     }
     if (!th_tree_reparse_hazard(tree)) {
