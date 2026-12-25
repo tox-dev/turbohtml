@@ -97,6 +97,11 @@ An ``xsl:attribute-set`` whose ``use-attribute-sets`` chain leads back to itself
 The ``html`` method ends a processing instruction at its first ``>`` and has no escape for one, so a result holding such
 a processing instruction raises :exc:`ValueError`.
 
+The ``html`` method writes no CDATA section: it ignores ``cdata-section-elements`` and writes a CDATA section copied from
+the source as escaped text. Outside ``svg`` and ``math`` an HTML parser reads ``<![CDATA[`` as a comment that ends at
+the first ``>``, which would turn the rest of the section into markup. The ``xml`` method matches the listed names by
+expanded name, using the namespaces in scope on each ``xsl:output``, and takes every ``xsl:output`` element's list.
+
 A name that ``xsl:element``, ``xsl:attribute`` or ``xsl:processing-instruction`` computes at run time must be a QName,
 or for a processing instruction a PITarget (not ``xml`` in any case). An attribute name must not be ``xmlns``, and only
 an attribute with a ``namespace`` may use the ``xmlns`` prefix. The transform leaves out a node with any other name and
@@ -130,6 +135,11 @@ element copy its namespace nodes along with it:
 
     <q:out xmlns:q="urn:1"><q:e xmlns:ns_1="urn:2" ns_1:a="1"/></q:out>
     <q:out xmlns:q="urn:1"><f xmlns:p="urn:2"/></q:out>
+
+Copy namespace nodes before any attribute or child of the element. XSLT 1.0 erratum E25 makes these cases errors, and
+each raises :exc:`ValueError`: a namespace node added after attributes or children, one whose prefix the element already
+binds to another URI, and a default namespace node on an element in no namespace, such as ``f`` above when the source
+declares a default namespace.
 
 On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. It declares nothing, so the
 result element it is copied onto keeps its namespace. XML output cannot hold an attribute by that name without declaring

@@ -203,6 +203,10 @@ static int ucs4_ascii_eq(const Py_UCS4 *src, Py_ssize_t len, const char *kw) {
     return index == len && kw[index] == '\0';
 }
 
+static int ucs4_same(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *right, Py_ssize_t right_len) {
+    return left_len == right_len && (left_len == 0 || memcmp(left, right, (size_t)left_len * sizeof(Py_UCS4)) == 0);
+}
+
 static int ucs4_is_ws(Py_UCS4 ch) {
     /* An array + loop instead of a chained ||, so the whitespace set is one covered
        branch rather than four fragile short-circuit arms clang inlines separately. */
@@ -224,8 +228,7 @@ static int ucs4_blank(const Py_UCS4 *src, Py_ssize_t len) {
     return 1;
 }
 
-/* Whether `name` appears in a whitespace-separated token list (the form of
-   cdata-section-elements, extension-element-prefixes and the *-space element sets). */
+/* Whether `name` appears in a whitespace-separated token list (the form of extension-element-prefixes). */
 static int name_in_token_list(const Py_UCS4 *list, Py_ssize_t list_len, const Py_UCS4 *name, Py_ssize_t name_len) {
     Py_ssize_t index = 0;
     while (index < list_len) {
@@ -886,6 +889,15 @@ typedef struct {
     int precedence;
 } xslt_space;
 
+/* One cdata-section-elements QName, expanded with the declarations in scope on its xsl:output (section 16.1). A zero
+   uri_len is no namespace. */
+typedef struct {
+    const Py_UCS4 *uri;
+    Py_ssize_t uri_len;
+    const Py_UCS4 *local;
+    Py_ssize_t local_len;
+} xslt_cdata_name;
+
 /* An xsl:namespace-alias mapping (section 7.1.1): a literal result element or attribute in the namespace the
    stylesheet-prefix binds at the declaration is emitted in the namespace the result-prefix binds there instead. A zero
    length is no namespace, which "#default" names when no default namespace is in scope. */
@@ -1221,8 +1233,9 @@ typedef struct engine {
                          namespace */
     const Py_UCS4 *exclude_prefixes; /* aliases the stylesheet root's exclude-result-prefixes value */
     Py_ssize_t exclude_prefixes_len;
-    const Py_UCS4 *cdata_elements; /* aliases xsl:output cdata-section-elements (space-separated QNames) */
-    Py_ssize_t cdata_elements_len;
+    xslt_cdata_name *cdata_names; /* the union of every xsl:output cdata-section-elements list */
+    Py_ssize_t ncdata_names;
+    Py_ssize_t cdata_names_cap;
     const Py_UCS4 *ext_prefixes; /* aliases the root extension-element-prefixes value */
     Py_ssize_t ext_prefixes_len;
     int output_method;
@@ -1446,6 +1459,10 @@ _Static_assert(XSLT_MAX_DEPTH > XSLT_STACK_CHECK_DEPTH, "enter_deep_level enforc
 /* ---- xsl element identification ------------------------------------------- */
 
 static const char XSLT_NS[] = "http://www.w3.org/1999/XSL/Transform";
+/* the namespace the xml prefix is bound to without a declaration, unterminated */
+static const Py_UCS4 XML_NS_WIDE[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w', 'w', '.', 'w',
+                                      '3', '.', 'o', 'r', 'g', '/', 'X', 'M', 'L', '/', '1', '9',
+                                      '9', '8', '/', 'n', 'a', 'm', 'e', 's', 'p', 'a', 'c', 'e'};
 
 static const Py_UCS4 *qname_local(const th_node *node, Py_ssize_t *local_len, Py_ssize_t *prefix_len) {
     for (Py_ssize_t index = 0; index < node->text_len; index++) {
@@ -1620,6 +1637,25 @@ static TH_NOINLINE int charge_result_tree(engine *eng, size_t arena) {
         return fail_py(eng);
     }
     return 0;
+}
+
+/* Checks that `bytes` more in out_tree's arena still fit the limit, before they are built or copied there. */
+static TH_NOINLINE int reserve_result(engine *eng, uint64_t bytes) {
+    if ((uint64_t)th_tree_arena_used(eng->out_tree) + eng->held_out_bytes + bytes > eng->out_limit) {
+        PyErr_SetString(PyExc_ValueError, "xslt: result tree exceeds the memory limit");
+        return fail_py(eng);
+    }
+    return 0;
+}
+
+/* Below this many characters a string lands within an arena block or two, which the next charge sees. */
+#define XSLT_RESERVE_CHARS ((Py_ssize_t)16384)
+
+/* reserve_result for a string of `chars` characters about to land in the result tree. One instruction can land up to
+   64 MiB at once, and an element's attributes or the pieces of an attribute's or comment's content pile up before the
+   instruction ends and its arena is charged, so a long string is checked before it is allocated. */
+static inline int reserve_text(engine *eng, Py_ssize_t chars) {
+    return chars < XSLT_RESERVE_CHARS ? 0 : reserve_result(eng, (uint64_t)chars * sizeof(Py_UCS4));
 }
 
 /* Charge once out_tree's arena has taken a new block, so the limits see the tree at most a block late and the end of
@@ -3424,30 +3460,42 @@ static int names_with_prefix(const th_node *element, const Py_UCS4 *prefix, Py_s
     return colon == prefix_len && memcmp(element->text, prefix, (size_t)colon * sizeof(Py_UCS4)) == 0;
 }
 
-/* Whether element's name or one of its attributes' names carries prefix, given in UTF-8 and as code points; an
-   unprefixed attribute is in no namespace, so only the element's name uses the empty prefix. */
-static int uses_prefix(engine *eng, const th_node *element, const char *prefix, Py_ssize_t prefix_len,
-                       const Py_UCS4 *wide, Py_ssize_t wide_len) {
-    if (names_with_prefix(element, wide, wide_len)) {
-        return 1;
-    }
-    for (Py_ssize_t index = 0; index < element->attr_count && prefix_len > 0; index++) {
+/* Whether element carries an attribute node: an attribute that is no namespace declaration. */
+static int has_attribute_node(engine *eng, const th_node *element) {
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(eng->out_tree, element->attrs[index].name_atom, &name_len);
-        if (name_len > prefix_len && name[prefix_len] == ':' && memcmp(name, prefix, (size_t)prefix_len) == 0) {
+        if (!is_xmlns_name(name, name_len)) {
             return 1;
         }
     }
     return 0;
 }
 
+static int raise_namespace_node(engine *eng, const char *prefix, Py_ssize_t prefix_len, const char *problem) {
+    if (prefix_len == 0) {
+        PyErr_Format(PyExc_ValueError, "xslt: the default namespace node %s", problem);
+    } else {
+        PyObject *name = PyUnicode_DecodeUTF8(prefix, prefix_len, "surrogatepass");
+        if (name != NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+            PyErr_Format(PyExc_ValueError, "xslt: namespace node for prefix '%U' %s", name, problem);
+            Py_DECREF(name);
+        }
+    }
+    return fail_py(eng);
+}
+
+static int default_in_scope(engine *eng, th_node *node, const th_node_attr **declared);
+static const char *foreign_namespace_uri(enum th_ns ns);
+
 /* Copies namespace node item onto out_parent as the declaration that binds it: xmlns for the default namespace,
    xmlns:prefix otherwise. As libxslt does, it declares nothing for the xml namespace, which every element has without
-   a declaration, nor for a binding out_parent already has in scope, and the first binding of a prefix out_parent
-   declares stays. Nor does it bind a prefix that out_parent's name or attributes use, which would move them to another
-   namespace. Once out_parent has children, every namespace node raises, one that would declare nothing included:
-   XSLT 1.0 erratum E25 makes it an error and lets it be signaled or ignored, and ignoring a binding a child already
-   placed may need would leave that child unreadable. */
+   a declaration, nor for a binding out_parent already has in scope. XSLT 1.0 erratum E25 makes four cases errors.
+   Adding one once out_parent has children or attributes may be signaled or ignored, and it is signaled, as a late
+   attribute is: ignoring a binding a child already placed may need would leave that child unreadable. A namespace node
+   out_parent already has under the same name, its own declaration or the binding its name uses, is ignored when the
+   URIs match and an error otherwise, and a default namespace node on an element in no namespace is an error: neither
+   offers a recovery. */
 static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     const char *prefix;
     Py_ssize_t prefix_len;
@@ -3457,23 +3505,16 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
         return fail(eng, "out of memory");                                                   /* GCOVR_EXCL_LINE */
     }
     if (out_parent->first_child != NULL) {
-        if (prefix_len == 0) {
-            PyErr_SetString(PyExc_ValueError, "xslt: the default namespace node must be added before any child nodes "
-                                              "are added to an element");
-        } else {
-            PyObject *name = PyUnicode_DecodeUTF8(prefix, prefix_len, "surrogatepass");
-            if (name != NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
-                PyErr_Format(PyExc_ValueError,
-                             "xslt: namespace node for prefix '%U' must be added before any child nodes are added to "
-                             "an element",
-                             name);
-                Py_DECREF(name);
-            }
-        }
-        return fail_py(eng);
+        return raise_namespace_node(eng, prefix, prefix_len,
+                                    "must be added before any child nodes are added to an element");
     }
+    /* the xml namespace node, which every element has, declares nothing, so copying it after attributes is harmless */
     if (xp_namespace_ordinal(item.attr) == 0) {
         return 0;
+    }
+    if (has_attribute_node(eng, out_parent)) {
+        return raise_namespace_node(eng, prefix, prefix_len,
+                                    "must be added before any attribute nodes are added to an element");
     }
     Py_ssize_t wide_len;
     Py_UCS4 *wide = ucs4_from_utf8(prefix, prefix_len, &wide_len);
@@ -3489,31 +3530,60 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     }
     Py_ssize_t name_len = prefix_len == 0 ? 5 : prefix_len + 6;
     (void)snprintf(name, name_size, "xmlns:%.*s", (int)prefix_len, prefix);
-    Py_ssize_t declared_len;
-    int used = uses_prefix(eng, out_parent, prefix, prefix_len, wide, wide_len);
+    int named = names_with_prefix(out_parent, wide, wide_len);
+    Py_ssize_t own = th_node_attr_find(eng->out_tree, out_parent, name, name_len);
     /* an xmlns="" on an element with a prefixed name places nothing and is no namespace node (XPath 1.0 5.4): it
        only keeps an inherited default off, so before any child relies on it a copied default namespace node replaces
        it */
-    if (!used && prefix_len == 0 && attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL &&
-        declared_len == 0) {
+    if (own >= 0 && !named && prefix_len == 0 && out_parent->attrs[own].value_len == 0) {
         (void)th_node_attr_del(eng->out_tree, out_parent, name, name_len);
         eng->default_bound = 1;
+        own = -1;
+    }
+    /* the namespace node out_parent has under this name: its own declaration, else the binding its name uses, which a
+       foreign enum gives an unprefixed name without a declaration */
+    const th_node_attr *held = own >= 0 ? &out_parent->attrs[own] : NULL;
+    int rc = 0;
+    int same = -1;
+    if (held == NULL && named && prefix_len > 0) {
+        rc = output_prefix_binding(eng, out_parent, prefix, prefix_len, &held);
+    } else if (held == NULL && named && out_parent->ns == TH_NS_HTML) {
+        rc = default_in_scope(eng, out_parent, &held);
+    } else if (held == NULL && named) {
+        same = ucs4_ascii_eq(value, value_len, foreign_namespace_uri((enum th_ns)out_parent->ns));
+    }
+    PyMem_Free(wide);
+    if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(name);                  /* GCOVR_EXCL_LINE */
+        PyMem_Free(value);                 /* GCOVR_EXCL_LINE */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    if (held != NULL) {
+        same = ucs4_same(held->value, held->value_len, value, value_len);
+    }
+    if (same == 0) {
+        PyMem_Free(name);
+        PyMem_Free(value);
+        return raise_namespace_node(eng, prefix, prefix_len,
+                                    named && prefix_len == 0 && held != NULL && held->value_len == 0
+                                        ? "cannot be added to an element in no namespace"
+                                        : "binds another namespace than the element has under that name");
     }
     /* asked at the parent, since out_parent declaring the prefix is the case above: an answer kept for out_parent
        itself would go stale once it declares one */
-    int declared = used || attr_lookup(eng->out_tree, out_parent, name, name_len, &declared_len) != NULL;
-    int rc = declared ? 1 : output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
-    if (rc == 0) {
-        rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
-        /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its children
-           may no longer find its source parent's namespace nodes in scope */
-        eng->out_src = NULL;
-        /* out_parent is the element whose content is being instantiated, so the children that follow inherit it */
-        if (prefix_len == 0) {
-            eng->default_bound = 1;
+    if (same < 0) {
+        rc = output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
+        if (rc == 0) {
+            rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
+            /* the declaration can rebind a prefix the copy of the output source inherits, so a copy of one of its
+               children may no longer find its source parent's namespace nodes in scope */
+            eng->out_src = NULL;
+            /* out_parent is the element whose content is being instantiated, so the children that follow inherit it */
+            if (prefix_len == 0) {
+                eng->default_bound = 1;
+            }
         }
     }
-    PyMem_Free(wide);
     PyMem_Free(name);
     PyMem_Free(value);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -3798,6 +3868,21 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     return th_tree_is_xml(eng->src_tree) ? mark_copied_void_names(eng, copy) : 0;
 }
 
+/* Checks the bytes a copy of fragment node `root` takes in the output before it is made: the copy writes out each name
+   the fragment borrows from the stylesheet, so it can outgrow the fragment many times over. The count leaves out
+   attribute values, which one copy may share, so it never exceeds the copy. A fragment within a few arena blocks is
+   copied without the walk, and the charge after the copy sees it. */
+static int reserve_fragment_copy(engine *eng, th_tree *fragment_tree, th_node *root) {
+    if (th_tree_arena_used(fragment_tree) < (size_t)XSLT_RESERVE_CHARS * sizeof(Py_UCS4)) {
+        return 0;
+    }
+    uint64_t bytes = 0;
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        bytes += offsetof(th_node, attrs) + (uint64_t)node->text_len * sizeof(Py_UCS4);
+    }
+    return reserve_result(eng, bytes);
+}
+
 static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
     Py_ssize_t select_len = 0;
     const Py_UCS4 *select = attr_lookup(eng->sheet_tree, instruction, "select", 6, &select_len);
@@ -3818,6 +3903,9 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
         const xp_binding *binding = xp_binding_find(&vars, var->str, var->str_len);
         if (binding != NULL && binding->rtf != NULL) {
             for (th_node *child = binding->rtf->first_child; child != NULL; child = child->next_sibling) {
+                if (reserve_fragment_copy(eng, binding->rtf_tree, child) < 0) {
+                    return -1;
+                }
                 th_node *copy = th_tree_copy_node(eng->out_tree, binding->rtf_tree, child);
                 if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -3872,6 +3960,15 @@ static int instantiate_string(engine *eng, th_node *body, Py_UCS4 **out_data, Py
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     if (instantiate_detached(eng, body, fragment) < 0) {
+        return -1;
+    }
+    /* the pieces stay in the arena while they are joined, and the attribute, comment or instruction made of the
+       joined string lands there next to them */
+    Py_ssize_t total = 0;
+    for (th_node *child = fragment->first_child; child != NULL; child = child->next_sibling) {
+        total += child->type == TH_NODE_TEXT ? child->text_len : 0;
+    }
+    if (reserve_text(eng, total) < 0) {
         return -1;
     }
     xb buffer = {0};
@@ -6258,11 +6355,8 @@ static int pattern_name_test(void *context, th_node *node, Py_ssize_t attr, cons
         wanted_uri_len = scope->last_uri_len;
     } else if (prefixed) {
         if (ucs4_ascii_eq(name, prefix_len, XP_XML_NS_PREFIX)) {
-            static const Py_UCS4 xml_uri[] = {'h', 't', 't', 'p', ':', '/', '/', 'w', 'w', 'w', '.', 'w',
-                                              '3', '.', 'o', 'r', 'g', '/', 'X', 'M', 'L', '/', '1', '9',
-                                              '9', '8', '/', 'n', 'a', 'm', 'e', 's', 'p', 'a', 'c', 'e'};
-            wanted_uri = xml_uri;
-            wanted_uri_len = sizeof(xml_uri) / sizeof(xml_uri[0]);
+            wanted_uri = XML_NS_WIDE;
+            wanted_uri_len = sizeof(XML_NS_WIDE) / sizeof(XML_NS_WIDE[0]);
         } else {
             Py_ssize_t prefix_bytes;
             char *prefix = ucs4_to_utf8(name, prefix_len, &prefix_bytes);
@@ -8512,6 +8606,10 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         if (eval_avt(eng, attr->value, attr->value_len, &resolved, &resolved_len) < 0) {
             return -1;
         }
+        if (reserve_text(eng, resolved_len) < 0) {
+            PyMem_Free(resolved);
+            return -1;
+        }
         int rc = th_node_attr_set(eng->out_tree, copy, name, name_len, resolved, resolved_len, 1);
         PyMem_Free(resolved);
         if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
@@ -9121,14 +9219,12 @@ static int resolve_attribute_sets(engine *eng) {
     return height < 0 ? -1 : 0;
 }
 
-/* The namespace URI a stylesheet-prefix or result-prefix value binds in scope at the xsl:namespace-alias element, where
-   "#default" names the default namespace and finds no namespace when none is declared. Returns 1 when bound, 0 when
-   not, -1 on allocation failure. */
-static int resolve_alias_prefix(engine *eng, const th_node *element, const Py_UCS4 *prefix, Py_ssize_t prefix_len,
-                                const Py_UCS4 **out_uri, Py_ssize_t *out_len) {
+/* The namespace URI that prefix, or the default namespace when is_default, binds in scope at stylesheet element
+   `element`; NULL and 0 when nothing declares it. Returns 1 when declared, 0 when not, -1 on allocation failure. */
+static int sheet_prefix_uri(engine *eng, const th_node *element, const Py_UCS4 *prefix, Py_ssize_t prefix_len,
+                            int is_default, const Py_UCS4 **out_uri, Py_ssize_t *out_len) {
     *out_uri = NULL;
     *out_len = 0;
-    int is_default = ucs4_ascii_eq(prefix, prefix_len, "#default");
     Py_ssize_t utf8_len = 0;
     char *utf8 = ucs4_to_utf8(prefix, prefix_len, &utf8_len);
     if (utf8 == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
@@ -9149,7 +9245,17 @@ static int resolve_alias_prefix(engine *eng, const th_node *element, const Py_UC
         }
     }
     PyMem_Free(utf8);
-    return found || is_default;
+    return found;
+}
+
+/* The namespace URI a stylesheet-prefix or result-prefix value binds in scope at the xsl:namespace-alias element, where
+   "#default" names the default namespace and finds no namespace when none is declared. Returns 1 when bound, 0 when
+   not, -1 on allocation failure. */
+static int resolve_alias_prefix(engine *eng, const th_node *element, const Py_UCS4 *prefix, Py_ssize_t prefix_len,
+                                const Py_UCS4 **out_uri, Py_ssize_t *out_len) {
+    int is_default = ucs4_ascii_eq(prefix, prefix_len, "#default");
+    int found = sheet_prefix_uri(eng, element, prefix, prefix_len, is_default, out_uri, out_len);
+    return found != 0 ? found : is_default;
 }
 
 static int parse_namespace_alias(engine *eng, th_node *element) {
@@ -9277,7 +9383,57 @@ static int parse_space(engine *eng, th_node *element, int strip) {
     return 0;
 }
 
-static void parse_output(engine *eng, th_node *element) {
+/* Adds each QName of a cdata-section-elements value to the union every xsl:output contributes to (section 16), expanded
+   with the declarations in scope on that xsl:output, whose default namespace applies to an unprefixed name (16.1). */
+static int parse_cdata_names(engine *eng, th_node *element, const Py_UCS4 *list, Py_ssize_t list_len) {
+    Py_ssize_t index = 0;
+    for (;;) {
+        while (index < list_len && ucs4_is_ws(list[index])) {
+            index++;
+        }
+        Py_ssize_t start = index;
+        while (index < list_len && !ucs4_is_ws(list[index])) {
+            index++;
+        }
+        if (index == start) {
+            return 0;
+        }
+        Py_ssize_t colon = start;
+        while (colon < index && list[colon] != ':') {
+            colon++;
+        }
+        Py_ssize_t local = colon < index ? colon + 1 : start;
+        xslt_cdata_name name = {NULL, 0, list + local, index - local};
+        if (local == start) {
+            if (sheet_prefix_uri(eng, element, NULL, 0, 1, &name.uri, &name.uri_len) < 0) { /* GCOVR_EXCL_BR_LINE */
+                return -1;                                                                  /* GCOVR_EXCL_LINE */
+            }
+        } else if (ucs4_ascii_eq(list + start, colon - start, XP_XML_NS_PREFIX)) {
+            name.uri = XML_NS_WIDE;
+            name.uri_len = (Py_ssize_t)(sizeof(XML_NS_WIDE) / sizeof(XML_NS_WIDE[0]));
+        } else {
+            int bound = sheet_prefix_uri(eng, element, list + start, colon - start, 0, &name.uri, &name.uri_len);
+            if (bound < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;   /* GCOVR_EXCL_LINE */
+            }
+            if (!bound) {
+                return fail(eng, "xsl:output cdata-section-elements uses an undeclared namespace prefix");
+            }
+        }
+        if (eng->ncdata_names == eng->cdata_names_cap) {
+            Py_ssize_t cap = eng->cdata_names_cap == 0 ? TH_INITIAL_CAPACITY(4) : eng->cdata_names_cap * 2;
+            xslt_cdata_name *grown = PyMem_Realloc(eng->cdata_names, (size_t)cap * sizeof(xslt_cdata_name));
+            if (grown == NULL) {                   /* GCOVR_EXCL_BR_LINE: alloc */
+                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+            }
+            eng->cdata_names = grown;
+            eng->cdata_names_cap = cap;
+        }
+        eng->cdata_names[eng->ncdata_names++] = name;
+    }
+}
+
+static int parse_output(engine *eng, th_node *element) {
     Py_ssize_t method_len = 0;
     const Py_UCS4 *method = attr_lookup(eng->sheet_tree, element, "method", 6, &method_len);
     if (method != NULL) {
@@ -9297,10 +9453,7 @@ static void parse_output(engine *eng, th_node *element) {
     }
     Py_ssize_t cdata_len = 0;
     const Py_UCS4 *cdata = attr_lookup(eng->sheet_tree, element, "cdata-section-elements", 22, &cdata_len);
-    if (cdata != NULL) {
-        eng->cdata_elements = cdata;
-        eng->cdata_elements_len = cdata_len;
-    }
+    return cdata == NULL ? 0 : parse_cdata_names(eng, element, cdata, cdata_len);
 }
 
 static int marks_declares_xsl(const xslt_number_index *scope, th_tree *tree, const char *key, Py_ssize_t len) {
@@ -9555,34 +9708,70 @@ static int rule_order(const void *left_ptr, const void *right_ptr) {
 
 /* ---- output serialization ------------------------------------------------- */
 
-/* XSLT 1.0 section 16 describes cdata-section-elements for the xml method alone, and an attribute a method does not
-   describe is not applicable to it. Section 16.2 has the html method write an element in a namespace as the xml method
-   would, so only that element's text becomes CDATA there. */
-static int cdata_section_applies(engine *eng, const th_node *element) {
-    if (eng->output_method != OUT_HTML) {
-        return eng->output_method == OUT_XML;
+static const char *foreign_namespace_uri(enum th_ns ns);
+
+/* Whether result element `element` has an expanded name cdata-section-elements lists, in the namespace the writer
+   places it in: a prefixed name by its prefix's declaration, an unprefixed one with a foreign enum in that namespace,
+   any other by the nearest default namespace declaration. Returns -1 on allocation failure. */
+static int cdata_section_named(engine *eng, th_node *element) {
+    Py_ssize_t local_len;
+    Py_ssize_t prefix_len;
+    const Py_UCS4 *local = qname_local(element, &local_len, &prefix_len);
+    const xslt_cdata_name *names = eng->cdata_names;
+    Py_ssize_t count = eng->ncdata_names;
+    Py_ssize_t index = 0;
+    while (index < count && !ucs4_same(names[index].local, names[index].local_len, local, local_len)) {
+        index++;
     }
-    if (element->ns != TH_NS_HTML || name_is_prefixed(element->text, element->text_len)) {
-        return 1;
+    if (index == count) {
+        return 0;
     }
-    /* the result tree's root is a fragment, so the walk always ends on a declaration or there */
-    for (const th_node *scope = element; scope->type == TH_NODE_ELEMENT; scope = scope->parent) {
-        const th_node_attr *decl = xmlns_decl(eng->out_tree, scope);
-        if (decl != NULL) {
-            return decl->value_len > 0;
+    const char *ascii_uri = NULL;
+    const th_node_attr *declared = NULL;
+    int rc = 0;
+    if (prefix_len == 0 && element->ns != TH_NS_HTML) {
+        ascii_uri = foreign_namespace_uri((enum th_ns)element->ns);
+    } else if (prefix_len == 0) {
+        rc = output_binding(eng, element, "xmlns", 5, &declared);
+    } else if (ucs4_ascii_eq(element->text, prefix_len, XP_XML_NS_PREFIX)) {
+        ascii_uri = XP_XML_NS_URI;
+    } else {
+        Py_ssize_t prefix_bytes = 0;
+        char *prefix = ucs4_to_utf8(element->text, prefix_len, &prefix_bytes);
+        if (prefix == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;        /* GCOVR_EXCL_LINE */
+        }
+        rc = output_prefix_binding(eng, element, prefix, prefix_bytes, &declared);
+        PyMem_Free(prefix);
+    }
+    if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    const Py_UCS4 *uri = declared == NULL ? NULL : declared->value;
+    Py_ssize_t uri_len = declared == NULL ? 0 : declared->value_len;
+    for (; index < count; index++) {
+        const xslt_cdata_name *name = &names[index];
+        if (ucs4_same(name->local, name->local_len, local, local_len) &&
+            (ascii_uri != NULL ? ucs4_ascii_eq(name->uri, name->uri_len, ascii_uri)
+                               : ucs4_same(name->uri, name->uri_len, uri, uri_len))) {
+            return 1;
         }
     }
     return 0;
 }
 
-/* Retype direct text children of cdata-section-elements so the serializer wraps them in CDATA. */
-static void apply_cdata_sections(engine *eng, th_node *node) {
+/* Retype direct text children of cdata-section-elements so the serializer wraps them in CDATA. XSLT 1.0 section 16
+   describes the list for the xml method alone, and an attribute a method does not describe is not applicable to it. */
+static int apply_cdata_sections(engine *eng, th_node *node) {
     for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
         if (child->type != TH_NODE_ELEMENT) {
             continue;
         }
-        if (name_in_token_list(eng->cdata_elements, eng->cdata_elements_len, child->text, child->text_len) &&
-            cdata_section_applies(eng, child)) {
+        int named = cdata_section_named(eng, child);
+        if (named < 0) {                       /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+        if (named) {
             for (th_node *text = child->first_child; text != NULL; text = text->next_sibling) {
                 if (text->type == TH_NODE_TEXT) {
                     text->type = TH_NODE_CDATA;
@@ -9590,6 +9779,7 @@ static void apply_cdata_sections(engine *eng, th_node *node) {
             }
         }
     }
+    return 0;
 }
 
 /* Whether an element carries a non-empty default-namespace declaration (xmlns=""), which puts
@@ -9754,10 +9944,15 @@ static int starts_like_comment_end(const Py_UCS4 *text, Py_ssize_t len) {
 }
 
 /* HTML has no escape inside a comment or processing instruction, and the output method is final only once the result
-   tree exists, so created and copied nodes get checked here; a PI's `>` is Serialization 3.1 err:SERE0015. */
+   tree exists, so created and copied nodes get checked here; a PI's `>` is Serialization 3.1 err:SERE0015. A CDATA
+   section copied from the source is text in the data model, and an HTML parser reads `<![CDATA[` outside foreign
+   content as a comment that ends at the first `>`, after which the section's text would be markup; escaped text reads
+   the same everywhere, foreign content included. */
 static int prepare_html_leaves(engine *eng, th_node *root) {
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
-        if (node->type == TH_NODE_PI) {
+        if (node->type == TH_NODE_CDATA) {
+            node->type = TH_NODE_TEXT;
+        } else if (node->type == TH_NODE_PI) {
             for (Py_ssize_t index = 0; index < node->text_len; index++) {
                 if (node->text[index] == '>') {
                     return raise_html_pi_gt(node);
@@ -9997,6 +10192,7 @@ static void engine_clear(engine *eng) {
         PyMem_Free(eng->globals);
         PyMem_Free(eng->attrsets);
         PyMem_Free(eng->spaces);
+        PyMem_Free(eng->cdata_names);
         PyMem_Free(eng->aliases);
         PyMem_Free(eng->xsl_prefix);
         marks_free(&eng->marks);
@@ -10243,7 +10439,9 @@ static int analyze_root(engine *eng, th_node *sheet_root, int *position) {
                 return -1;                                                                  /* GCOVR_EXCL_LINE */
             }
         } else if (is_xsl(eng, child, "output")) {
-            parse_output(eng, child);
+            if (parse_output(eng, child) < 0) {
+                return -1;
+            }
         } else if (is_xsl(eng, child, "key")) {
             if (parse_key(eng, child) < 0) {
                 return -1;
@@ -10960,9 +11158,9 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
         rc = eng->copied_xmlns ? settle_copied_xmlns(eng, out_root) : 0;
     }
     if (rc == 0) {
-        if (eng->cdata_elements != NULL) {
-            apply_cdata_sections(eng, out_root);
-        }
+        rc = eng->ncdata_names > 0 && eng->output_method == OUT_XML ? apply_cdata_sections(eng, out_root) : 0;
+    }
+    if (rc == 0) {
         result = eng->output_method == OUT_TEXT ? serialize_text(eng, out_root) : serialize_markup(eng, out_root);
     }
     xp_operation_sink(outer_sink);
