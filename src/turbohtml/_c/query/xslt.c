@@ -3539,17 +3539,24 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
        foreign enum gives an unprefixed name without a declaration */
     const th_node_attr *held = own >= 0 ? &out_parent->attrs[own] : NULL;
     int rc = 0;
+    int same = -1;
     if (held == NULL && named && prefix_len > 0) {
         rc = output_prefix_binding(eng, out_parent, prefix, prefix_len, &held);
     } else if (held == NULL && named && out_parent->ns == TH_NS_HTML) {
         rc = default_in_scope(eng, out_parent, &held);
+    } else if (held == NULL && named) {
+        same = ucs4_ascii_eq(value, value_len, foreign_namespace_uri((enum th_ns)out_parent->ns));
     }
-    int same = held != NULL ? ucs4_same(held->value, held->value_len, value, value_len)
-               : named && prefix_len == 0
-                   ? ucs4_ascii_eq(value, value_len, foreign_namespace_uri((enum th_ns)out_parent->ns))
-                   : -1;
-    if (rc == 0 && same == 0) {
-        PyMem_Free(wide);
+    PyMem_Free(wide);
+    if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
+        PyMem_Free(name);                  /* GCOVR_EXCL_LINE */
+        PyMem_Free(value);                 /* GCOVR_EXCL_LINE */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    if (held != NULL) {
+        same = ucs4_same(held->value, held->value_len, value, value_len);
+    }
+    if (same == 0) {
         PyMem_Free(name);
         PyMem_Free(value);
         return raise_namespace_node(eng, prefix, prefix_len,
@@ -3559,7 +3566,7 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     }
     /* asked at the parent, since out_parent declaring the prefix is the case above: an answer kept for out_parent
        itself would go stale once it declares one */
-    if (rc == 0 && same < 0) {
+    if (same < 0) {
         rc = output_ns_in_scope(eng, out_parent->parent, name, name_len, value, value_len);
         if (rc == 0) {
             rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, value, value_len, 1);
@@ -3572,7 +3579,6 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
             }
         }
     }
-    PyMem_Free(wide);
     PyMem_Free(name);
     PyMem_Free(value);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -9242,7 +9248,7 @@ static int resolve_alias_prefix(engine *eng, const th_node *element, const Py_UC
                                 const Py_UCS4 **out_uri, Py_ssize_t *out_len) {
     int is_default = ucs4_ascii_eq(prefix, prefix_len, "#default");
     int found = sheet_prefix_uri(eng, element, prefix, prefix_len, is_default, out_uri, out_len);
-    return found < 0 ? -1 : found || is_default;
+    return found != 0 ? found : is_default;
 }
 
 static int parse_namespace_alias(engine *eng, th_node *element) {

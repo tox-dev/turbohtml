@@ -2060,6 +2060,13 @@ _DEFAULT_SOURCE: Final[str] = '<a xmlns="urn:d"><b/></a>'
             _DEFAULT_SOURCE, '<out xmlns="urn:d">{copy}</out>', '<out xmlns="urn:d"/>', id="default-the-element-has"
         ),
         pytest.param(
+            '<r><s xmlns="http://www.w3.org/2000/svg"><g/></s></r>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><xsl:for-each select="/*/*/*"><xsl:copy>{copy}</xsl:copy>'
+            "</xsl:for-each></svg>",
+            '<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>',
+            id="default-a-copied-foreign-element-has",
+        ),
+        pytest.param(
             _DEFAULT_SOURCE,
             '<o xmlns="urn:d"><n>{copy}</n></o>',
             '<o xmlns="urn:d"><n/></o>',
@@ -2126,6 +2133,13 @@ def test_transform_namespace_axis_copies_in_scope_namespaces(
             '<xsl:copy-of select="/*/*/namespace::*"/></xsl:element>',
             "the default namespace node binds another namespace than the element has under that name",
             id="default-of-a-foreign-element",
+        ),
+        pytest.param(
+            '<r><s xmlns="http://www.w3.org/2000/svg"><g/></s><d xmlns="urn:d"/></r>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><xsl:for-each select="/*/*/*"><xsl:copy>'
+            '<xsl:copy-of select="/*/*[2]/namespace::*"/></xsl:copy></xsl:for-each></svg>',
+            "the default namespace node binds another namespace than the element has under that name",
+            id="default-of-a-copied-foreign-element",
         ),
         pytest.param(
             _DEFAULT_SOURCE,
