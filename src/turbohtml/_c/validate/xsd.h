@@ -3679,6 +3679,21 @@ typedef struct {
     const th_node_attr *type, *nil;
 } xsi_attrs;
 
+enum { XSI_OTHER, XSI_TYPE, XSI_NIL };
+
+/* Whether an attribute whose name holds a colon is xsi:type, xsi:nil or neither. */
+static int xsd_xsi_kind(valctx *ctx, const char *abytes, Py_ssize_t alen) {
+    const xattr_name name = xsd_attr_name(ctx->schema, abytes, alen);
+    if (name.uri == NULL || !u_eq_ascii(name.uri, name.uri_len, XSI_NS)) {
+        return XSI_OTHER;
+    }
+    if (xsd_bytes_is(name.local, name.local_len, "type")) {
+        return XSI_TYPE;
+    }
+    return xsd_bytes_is(name.local, name.local_len, "nil") ? XSI_NIL : XSI_OTHER;
+}
+
+/* Validating each element calls this once, so it stays inlined there; xsd_wild_decl scans for xsi:type on its own. */
 static xsi_attrs xsd_xsi_attrs(valctx *ctx, th_node *instance) {
     xsi_attrs found = {NULL, NULL};
     for (Py_ssize_t index = 0; index < instance->attr_count; index++) {
@@ -3687,17 +3702,27 @@ static xsi_attrs xsd_xsi_attrs(valctx *ctx, th_node *instance) {
         if (memchr(abytes, ':', (size_t)alen) == NULL) {
             continue;
         }
-        const xattr_name name = xsd_attr_name(ctx->schema, abytes, alen);
-        if (name.uri == NULL || !u_eq_ascii(name.uri, name.uri_len, XSI_NS)) {
-            continue;
-        }
-        if (xsd_bytes_is(name.local, name.local_len, "type")) {
+        const int kind = xsd_xsi_kind(ctx, abytes, alen);
+        if (kind == XSI_TYPE) {
             found.type = &instance->attrs[index];
-        } else if (xsd_bytes_is(name.local, name.local_len, "nil")) {
+        } else if (kind == XSI_NIL) {
             found.nil = &instance->attrs[index];
         }
     }
     return found;
+}
+
+/* Whether a child names an xsi:type, read in the scope of its own namespace declarations. */
+static int xsd_has_xsi_type(valctx *ctx, th_node *child) {
+    const Py_ssize_t mark = ns_scope_enter(ctx->schema, ctx->tree, child);
+    int typed = 0;
+    for (Py_ssize_t index = 0; index < child->attr_count && !typed; index++) {
+        Py_ssize_t alen = 0;
+        const char *abytes = th_attr_name(ctx->tree, child->attrs[index].name_atom, &alen);
+        typed = memchr(abytes, ':', (size_t)alen) != NULL && xsd_xsi_kind(ctx, abytes, alen) == XSI_TYPE;
+    }
+    ns_scope_leave(ctx->schema, mark);
+    return typed;
 }
 
 /* The declaration a child claimed by a wildcard validates against: the global element of its name. Strict requires
@@ -3716,11 +3741,7 @@ static th_node *xsd_wild_decl(valctx *ctx, th_node *child, th_node *wild) {
     if (mode == WILD_LAX) {
         return &xsd_lax_element;
     }
-    /* the child's own declarations may bind the prefix of its xsi:type */
-    const Py_ssize_t mark = ns_scope_enter(ctx->schema, ctx->tree, child);
-    const int typed = xsd_xsi_attrs(ctx, child).type != NULL;
-    ns_scope_leave(ctx->schema, mark);
-    if (typed) {
+    if (xsd_has_xsi_type(ctx, child)) {
         return &xsd_lax_element;
     }
     char buffer[256];
