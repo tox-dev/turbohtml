@@ -4413,12 +4413,16 @@ def test_member_memory_does_not_grow_with_the_head_chain(peak_bytes: PeakBytes) 
         pytest.param("<s><h3/></s>", False, id="member-of-a-head-that-blocks-substitution"),
         pytest.param("<r><o/></r>", False, id="member-of-another-chain"),
         pytest.param("<r><h0/></r>", False, id="head-above-the-particle"),
+        pytest.param("<r><k/></r>", False, id="member-whose-type-derivation-the-head-blocks"),
+        pytest.param('<r><h2 xmlns="urn:o"/></r>', False, id="member-name-in-another-namespace"),
     ],
 )
 def test_member_stands_in_along_its_chain(document: str, *, valid: bool) -> None:
     # h2 blocks substitution for itself only (§3.3.6): its members still stand in for h1
     schema = _xsd(
-        '<xs:element name="h0"/><xs:element name="h1" substitutionGroup="h0"/>'
+        '<xs:simpleType name="short"><xs:restriction base="xs:string"/></xs:simpleType>'
+        '<xs:element name="h0"/><xs:element name="h1" type="xs:string" block="restriction" substitutionGroup="h0"/>'
+        '<xs:element name="k" type="short" substitutionGroup="h1"/>'
         '<xs:element name="h2" substitutionGroup="h1" block="substitution"/>'
         '<xs:element name="h3" substitutionGroup="h2"/><xs:element name="m" substitutionGroup="h3"/>'
         '<xs:element name="g"/><xs:element name="o" substitutionGroup="g"/>'
