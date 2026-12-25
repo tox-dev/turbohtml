@@ -1428,6 +1428,18 @@ def test_content_of_foreign_element_read_as_text_minifies_to_the_same_text(
     assert [element.text for element in parse(minified).select(holder)] == expected
 
 
+def test_own_text_of_foreign_element_read_as_rcdata_minifies_like_html_namesake() -> None:
+    foreign = _foreign_holder("title", Text("\tx  y"), breakout=True)
+    foreign.select("title")[0].append(Element("i"))
+    html = parse("<div></div>")
+    html.select("div")[0].append(Element("title", children=[Text("\tx  y"), Element("i")]))
+    texts = [
+        [element.text for element in parse(document.serialize(Html(layout=Minify()))).select("title")]
+        for document in (foreign, html)
+    ]
+    assert texts[0] == texts[1] == [" x y<i></i>"]
+
+
 @pytest.mark.parametrize("write", _WRITERS)
 @pytest.mark.parametrize("closer", ["p", "li", "nobr"])
 @pytest.mark.parametrize(

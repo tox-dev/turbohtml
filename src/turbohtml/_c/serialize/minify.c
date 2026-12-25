@@ -1052,11 +1052,12 @@ static const th_noscript_span *mini_noscript_span(const th_minify_source *source
 
 /* Whether a reparse may read node's children as text, every tag among them included: the walk reaches the children of
    a raw-text or RCDATA element when it escapes them, or when the element holds markup the parser never puts there. A
-   noscript holds markup where scripting is off, and a foreign element the reparse reads as its HTML namesake holds
-   text the way that namesake does. */
+   noscript holds markup where scripting is off, and a foreign element the reparse may read as its HTML namesake holds
+   text the way that namesake does. A parsed tree keeps its foreign elements' markup minified, the output it always
+   had, since the check answers for every context the reparse may take. */
 static inline int mini_holds_text(sbuf *out, th_tree *tree, const th_node *node) {
     if (node->ns != TH_NS_HTML) {
-        return ser_foreign_text_only(out, tree, node);
+        return !ser_tree_as_parsed(tree) && ser_foreign_text_only(out, tree, node);
     }
     uint16_t atom = ser_reparsed_atom(node);
     uint8_t flags = atom == node->atom ? node->tag_flags : th_tag_flags(atom);
@@ -1181,11 +1182,11 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 out->failed = 1;                                       /* GCOVR_EXCL_LINE: allocation failure */
                 return;                                                /* GCOVR_EXCL_LINE: allocation failure */
             }
-            /* an RCDATA holder's own text decodes its references, so it stays as minified as a parsed one's; raw text
-               keeps every byte, and text under markup a holder carries is part of that markup's spelling */
+            /* an RCDATA holder's own text, foreign ones included, decodes its references, so it stays as minified as a
+               parsed one's; raw text keeps every byte, and text under markup a holder carries is part of that markup's
+               spelling. Below a holder an RCDATA-named element is one too, so with one open the parent is it. */
             if (TH_UNLIKELY(in_text != 0) &&
-                (in_text > 1 || !(node->parent->ns == TH_NS_HTML &&
-                                  (th_tag_flags(ser_reparsed_atom(node->parent)) & TH_TAG_RCDATA)))) {
+                (in_text > 1 || !(th_tag_flags(ser_reparsed_atom(node->parent)) & TH_TAG_RCDATA))) {
                 sbuf_put_text(out, node->text, node->text_len, 0, st->formatter);
                 last_was_space = 0;
             } else if (opts->collapse_whitespace && preserve == 0) {
