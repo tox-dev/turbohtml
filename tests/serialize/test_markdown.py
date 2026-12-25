@@ -9082,6 +9082,12 @@ def test_converter_result_writer_link_at_line_start_keeps_definition_escaped(htm
         pytest.param(
             "x\n", "<h2><c>a</c>{}</h2>", "## x\n[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="heading-end"
         ),
+        pytest.param(
+            "x\n\n",
+            '<p><c>a</c>{} "t <code>x]:</code>"</p>',
+            'x\n\n[<code>\\]\\: \\/\\/pwn\\.example</code>](/u) "t `x]:`"',
+            id="title-with-later-code",
+        ),
     ],
 )
 def test_converter_result_line_start_link_code_opens_no_definition(result: str, html: str, expected: str) -> None:
@@ -9099,10 +9105,12 @@ def test_converter_result_line_start_link_code_opens_no_definition(result: str, 
     [
         pytest.param("`]: //pwn.example`", "[`]\\: //pwn.example`](/u)", id="code-span"),
         pytest.param("x]: //pwn.example", "[x]\\: //pwn.example](/u)", id="plain"),
+        pytest.param("x]: /d y", "[x]: /d y](/u)", id="text-after-destination"),
     ],
 )
 def test_converter_result_in_link_text_opens_no_definition(result: str, expected: str) -> None:
-    # the writer's `](/u)` goes on with a destination the result leaves at its end, which takes the link's URL in
+    # the writer's `](/u)` goes on with a destination the result leaves at its end, which takes the link's URL in; text
+    # past the destination makes no definition of the line, so its `:` stays
     markdown = parse("<p><a href='/u'><v>x</v></a></p>").to_markdown(Markdown(converters={"v": _returns(result)}))
     assert markdown == expected
     environment: dict[str, dict[str, str]] = {}
