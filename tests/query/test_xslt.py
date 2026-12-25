@@ -6352,19 +6352,19 @@ _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
         pytest.param(
             f'method="html" cdata-section-elements="svg:text" xmlns:svg="{_SVG_NS}"',
             f'<svg:svg xmlns:svg="{_SVG_NS}"><svg:text>a&lt;b</svg:text></svg:svg>',
-            "<svg:svg><svg:text><![CDATA[a<b]]></svg:text></svg:svg>",
+            f'<svg:svg xmlns:svg="{_SVG_NS}"><svg:text><![CDATA[a<b]]></svg:text></svg:svg>',
             id="html-prefixed-namespace",
         ),
         pytest.param(
             f'method="html" cdata-section-elements="text" xmlns="{_SVG_NS}"',
             f'<svg xmlns="{_SVG_NS}"><text>a&lt;b</text></svg>',
-            "<svg><text><![CDATA[a<b]]></text></svg>",
+            f'<svg xmlns="{_SVG_NS}"><text><![CDATA[a<b]]></text></svg>',
             id="html-default-namespace",
         ),
         pytest.param(
             'method="html" cdata-section-elements="h:p" xmlns:h="http://www.w3.org/1999/xhtml"',
             '<h:p xmlns:h="http://www.w3.org/1999/xhtml">a&lt;b</h:p>',
-            "<h:p><![CDATA[a<b]]></h:p>",
+            '<h:p xmlns:h="http://www.w3.org/1999/xhtml"><![CDATA[a<b]]></h:p>',
             id="html-xhtml-namespace",
         ),
         pytest.param(
@@ -6398,7 +6398,7 @@ _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
         pytest.param(
             f'method="html" cdata-section-elements="svg:text p" xmlns:svg="{_SVG_NS}"',
             f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
-            "<p>x]]&gt;y</p><svg:text>x]]&gt;y</svg:text>",
+            f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
             id="html-section-end",
         ),
         pytest.param(
