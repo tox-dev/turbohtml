@@ -291,8 +291,13 @@ typedef struct xnode {
     /* An element declaration: the methods its block and final attributes name (XSD_DERIVE_*), and its abstract and
        nillable attributes. */
     unsigned char block, final, abstract, nillable;
-    th_node *head;  /* a global element: the head its substitutionGroup names, else NULL */
-    edecl *members; /* a global element: the elements that may stand in for it, sorted by edecl_order */
+    th_node *head; /* a global element: the head its substitutionGroup names, else NULL */
+    /* A global element: the heads its substitutionGroup chain reaches, and its span in a preorder walk of the forest
+       those chains make, which holds the span of every element whose chain reaches it. stand_ins is the first of its
+       `heads` bits in schema->stand_ins, the k-th set when it may stand in for the head k steps up its chain, and
+       member_count counts the elements that may stand in for it. */
+    int heads, enter, leave;
+    size_t stand_ins;
     Py_ssize_t member_count;
 } xnode;
 
@@ -537,7 +542,8 @@ static void posset_free(th_schema *schema, posset *set) {
 
 static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
                            posset *out);
-static th_node *xsd_member_find(const xnode *head, const qname *name);
+static th_node *xsd_member_find(const th_schema *schema, const xnode *head, const qname *name);
+static int xsd_stands_in(const th_schema *schema, const xnode *own, int up);
 
 enum { WILD_STRICT, WILD_LAX, WILD_SKIP };
 
@@ -715,7 +721,7 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
                 continue;
             }
             const qname *name = &schema->child_names[pos];
-            if (qname_eq(name, &want) || (head->member_count > 0 && xsd_member_find(head, name) != NULL)) {
+            if (qname_eq(name, &want) || (head->member_count > 0 && xsd_member_find(schema, head, name) != NULL)) {
                 posset_add(out, pos + 1);
             }
         }
@@ -969,16 +975,21 @@ static const xall_member *xsd_all_substitute(th_schema *schema, const xall_entry
         return NULL;
     }
     th_node *global = named_find(&schema->elements, name->local, name->local_len);
-    for (th_node *head = global != NULL ? xsd_xnode(schema, schema_node_qname(schema, global))->head : NULL;
-         head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
+    if (global == NULL) {
+        return NULL;
+    }
+    const xnode *child = xsd_xnode(schema, schema_node_qname(schema, global));
+    int up = 1;
+    for (th_node *head = child->head; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
         TH_WORK_STEP();
         const xnode *own = xsd_xnode(schema, schema_node_qname(schema, head));
         const qname head_name = {own->want.local, own->want.local_len, own->want.uri, own->want.uri_len};
         const xall_member *member = xsd_all_find(group, &head_name);
-        if (member != NULL && member->want.decl == head && xsd_member_find(own, name) == global) {
+        if (member != NULL && member->want.decl == head && xsd_stands_in(schema, child, up)) {
             *decl = global;
             return member;
         }
+        up++;
     }
     return NULL;
 }
@@ -1491,7 +1502,7 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
 static int xsd_require_head(th_schema *schema, th_node *node) {
     xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
     own->head = NULL;
-    own->members = NULL;
+    own->heads = 0;
     own->member_count = 0;
     Py_ssize_t group_len = 0;
     const Py_UCS4 *group = xsd_attr(schema->tree, node, "substitutionGroup", &group_len);
@@ -3082,69 +3093,130 @@ static int xsd_substitutes(th_schema *schema, const xnode *member, const xnode *
     return xsd_derives(schema, member->type, head->type, blocked & (XSD_DERIVE_EXTENSION | XSD_DERIVE_RESTRICTION), 1);
 }
 
-/* Fill each head's table of the elements that may stand in for it, members of members included, so a content model
-   matches a member by one search of the table. The first pass counts, the second fills. A member's type has to derive
-   from its head's within what the head's final allows (e-props-correct.4). */
-static int xsd_build_members(th_schema *schema) {
-    char buffer[256];
-    for (int pass = 0; pass < 2; pass++) {
-        for (Py_ssize_t index = 0; index < schema->elements.len; index++) {
-            const named_node *item = &schema->elements.items[index];
-            xnode *member = xsd_xnode(schema, schema_node_qname(schema, item->node));
-            if (pass == 0 && member->head != NULL) {
-                const xnode *head = xsd_xnode(schema, schema_node_qname(schema, member->head));
-                if (!xsd_derives(schema, member->type, head->type, head->final, 0)) {
-                    PyErr_Format(PyExc_ValueError,
-                                 "element '%s' cannot join its substitution group: its type does not derive from the "
-                                 "head's type, or the head's final attribute forbids the derivation",
-                                 name_utf8(item->name, item->len, buffer, sizeof(buffer)));
-                    return -1;
-                }
-            }
-            for (th_node *at = member->head; at != NULL; at = xsd_xnode(schema, schema_node_qname(schema, at))->head) {
-                xnode *head = xsd_xnode(schema, schema_node_qname(schema, at));
-                if (!xsd_substitutes(schema, member, head)) {
-                    continue;
-                }
-                if (pass == 1) {
-                    head->members[head->member_count] = member->want;
-                }
-                head->member_count++;
-            }
+/* Numbers the forest the substitutionGroup chains make by a preorder walk, each element with how many heads its chain
+   reaches, so whether a chain reaches a head is a comparison of spans. The heads' chains were checked for cycles. */
+static int xsd_number_heads(th_schema *schema, xnode **owns) {
+    const Py_ssize_t count = schema->elements.len;
+    Py_ssize_t *links = arena_alloc(&schema->mem, (size_t)count * 3 * sizeof(Py_ssize_t));
+    if (links == NULL) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t *first = links, *next = links + count, *stack = links + 2 * count;
+    for (Py_ssize_t index = 0; index < count; index++) {
+        owns[index]->enter = (int)index; /* the element's slot, until the walk numbers it */
+        first[index] = -1;
+    }
+    for (Py_ssize_t index = count - 1; index >= 0; index--) {
+        if (owns[index]->head != NULL) {
+            const Py_ssize_t head = xsd_xnode(schema, schema_node_qname(schema, owns[index]->head))->enter;
+            next[index] = first[head];
+            first[head] = index;
         }
-        for (Py_ssize_t index = 0; index < schema->elements.len; index++) {
-            xnode *head = xsd_xnode(schema, schema_node_qname(schema, schema->elements.items[index].node));
-            if (head->member_count == 0) {
+    }
+    int clock = 0;
+    for (Py_ssize_t root = 0; root < count; root++) {
+        if (owns[root]->head != NULL) {
+            continue;
+        }
+        Py_ssize_t depth = 0;
+        owns[root]->enter = clock++;
+        stack[depth++] = root;
+        while (depth > 0) {
+            xnode *top = owns[stack[depth - 1]];
+            const Py_ssize_t child = first[stack[depth - 1]];
+            if (child < 0) {
+                top->leave = clock++;
+                depth--;
                 continue;
             }
-            if (pass == 1) {
-                qsort(head->members, (size_t)head->member_count, sizeof(edecl), xsd_edecl_order);
-                continue;
-            }
-            head->members = arena_alloc(&schema->mem, (size_t)head->member_count * sizeof(edecl));
-            if (head->members == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-                PyErr_NoMemory();        /* GCOVR_EXCL_LINE */
-                return -1;               /* GCOVR_EXCL_LINE */
-            }
-            head->member_count = 0;
+            first[stack[depth - 1]] = next[child];
+            owns[child]->heads = top->heads + 1;
+            owns[child]->enter = clock++;
+            stack[depth++] = child;
         }
     }
     return 0;
 }
 
-/* The element of a head's substitution group named `name`, or NULL. */
-static th_node *xsd_member_find(const xnode *head, const qname *name) {
-    const edecl want = {name->uri, name->uri_len, name->local, name->local_len, NULL};
-    Py_ssize_t low = 0, high = head->member_count;
-    while (low < high) {
-        const Py_ssize_t middle = low + (high - low) / 2;
-        if (edecl_order(&head->members[middle], &want) < 0) {
-            low = middle + 1;
-        } else {
-            high = middle;
+/* Whether the element `own` records may stand in for the head `up` steps along its substitutionGroup chain. */
+static int xsd_stands_in(const th_schema *schema, const xnode *own, int up) {
+    const size_t bit = own->stand_ins + (size_t)up - 1;
+    return (schema->stand_ins[bit / 8] >> (bit % 8)) & 1;
+}
+
+/* Record, for each global element and each head its chain reaches, whether it may stand in for that head, and count
+   each head's members. One bit per pair, rather than a table of members per head, keeps an element that a chain of
+   heads reaches from being stored once per head. A member's type has to derive from its head's within what the head's
+   final allows (e-props-correct.4). */
+static int xsd_build_members(th_schema *schema) {
+    char buffer[256];
+    const Py_ssize_t count = schema->elements.len;
+    xnode **owns = arena_alloc(&schema->mem, (size_t)(count + 1) * sizeof(xnode *));
+    if (owns == NULL) {   /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    for (Py_ssize_t index = 0; index < count; index++) {
+        const named_node *item = &schema->elements.items[index];
+        owns[index] = xsd_xnode(schema, schema_node_qname(schema, item->node));
+        if (owns[index]->head == NULL) {
+            continue;
+        }
+        const xnode *head = xsd_xnode(schema, schema_node_qname(schema, owns[index]->head));
+        if (!xsd_derives(schema, owns[index]->type, head->type, head->final, 0)) {
+            PyErr_Format(PyExc_ValueError,
+                         "element '%s' cannot join its substitution group: its type does not derive from the head's "
+                         "type, or the head's final attribute forbids the derivation",
+                         name_utf8(item->name, item->len, buffer, sizeof(buffer)));
+            return -1;
         }
     }
-    return low < head->member_count && qname_eq(name, &head->members[low]) ? head->members[low].decl : NULL;
+    if (xsd_number_heads(schema, owns) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;                            /* GCOVR_EXCL_LINE */
+    }
+    size_t bits = 0;
+    for (Py_ssize_t index = 0; index < count; index++) {
+        owns[index]->stand_ins = bits;
+        bits += (size_t)owns[index]->heads;
+    }
+    schema->stand_ins = arena_alloc(&schema->mem, bits / 8 + 1);
+    if (schema->stand_ins == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory();            /* GCOVR_EXCL_LINE */
+        return -1;                   /* GCOVR_EXCL_LINE */
+    }
+    memset(schema->stand_ins, 0, bits / 8 + 1);
+    for (Py_ssize_t index = 0; index < count; index++) {
+        xnode *member = owns[index];
+        int up = 1;
+        for (th_node *at = member->head; at != NULL; at = xsd_xnode(schema, schema_node_qname(schema, at))->head) {
+            xnode *head = xsd_xnode(schema, schema_node_qname(schema, at));
+            if (xsd_substitutes(schema, member, head)) {
+                const size_t bit = member->stand_ins + (size_t)up - 1;
+                schema->stand_ins[bit / 8] |= (unsigned char)(1U << (bit % 8));
+                head->member_count++;
+            }
+            up++;
+        }
+    }
+    return 0;
+}
+
+/* The global element named `name` that may stand in for `head`, or NULL. Every global element sits in the target
+   namespace, and a head's span holds exactly the elements whose chain reaches it. */
+static th_node *xsd_member_find(const th_schema *schema, const xnode *head, const qname *name) {
+    if (!u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
+        return NULL;
+    }
+    th_node *global = named_find(&schema->elements, name->local, name->local_len);
+    if (global == NULL) {
+        return NULL;
+    }
+    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, global));
+    if (own->enter <= head->enter || own->leave >= head->leave) {
+        return NULL;
+    }
+    return xsd_stands_in(schema, own, own->heads - head->heads) ? global : NULL;
 }
 
 static int xsd_node_order(const void *left, const void *right) {
@@ -3164,7 +3236,8 @@ static th_node *xsd_substitute_decl(th_schema *schema, const qname *name, const 
         return NULL;
     }
     th_node *global = named_find(&schema->elements, name->local, name->local_len);
-    th_node *head = global != NULL ? xsd_xnode(schema, schema_node_qname(schema, global))->head : NULL;
+    const xnode *child = global != NULL ? xsd_xnode(schema, schema_node_qname(schema, global)) : NULL;
+    th_node *head = child != NULL ? child->head : NULL;
     if (head == NULL) {
         return NULL;
     }
@@ -3184,10 +3257,10 @@ static th_node *xsd_substitute_decl(th_schema *schema, const qname *name, const 
         qsort(schema->sorted_decls, (size_t)decls->count, sizeof(th_node *), xsd_node_order);
         *sorted = 1;
     }
-    for (; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
+    for (int up = 1; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head, up++) {
         TH_WORK_STEP();
         if (bsearch(&head, schema->sorted_decls, (size_t)decls->count, sizeof(th_node *), xsd_node_order) != NULL &&
-            xsd_member_find(xsd_xnode(schema, schema_node_qname(schema, head)), name) == global) {
+            xsd_stands_in(schema, child, up)) {
             return global;
         }
     }

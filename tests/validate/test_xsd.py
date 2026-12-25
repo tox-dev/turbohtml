@@ -4285,6 +4285,47 @@ def test_member_lookup_memory_does_not_grow_with_model_and_elements(peak_bytes: 
     assert peak_bytes(script, (schema, "1000")) < 2 * peak_bytes(script, (schema, "10"))
 
 
+def test_member_memory_does_not_grow_with_the_head_chain(peak_bytes: PeakBytes) -> None:
+    # a member that a chain of heads reaches takes a bit per head, not a copy of its name in a table of each head
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml.validate import XMLSchema\n"
+        "depth = int(sys.argv[1])\n"
+        "heads = ''.join(f'<xs:element name=\"h{index}\" substitutionGroup=\"h{index - 1}\"/>'"
+        " for index in range(1, depth))\n"
+        "members = ''.join(f'<xs:element name=\"m{index}\" substitutionGroup=\"h{depth - 1}\"/>'"
+        " for index in range(4000))\n"
+        'source = (\'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="h0"/>\''
+        " + heads + members + '</xs:schema>')\n"
+        "tracemalloc.start()\nXMLSchema(source)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ("100",)) < 2 * peak_bytes(script, ("1",))
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r><h2/></r>", True, id="direct-member"),
+        pytest.param("<r><h3/></r>", True, id="member-past-a-head-that-blocks-substitution"),
+        pytest.param("<r><m/></r>", True, id="member-three-heads-down"),
+        pytest.param("<s><h3/></s>", False, id="member-of-a-head-that-blocks-substitution"),
+        pytest.param("<r><o/></r>", False, id="member-of-another-chain"),
+        pytest.param("<r><h0/></r>", False, id="head-above-the-particle"),
+    ],
+)
+def test_member_stands_in_along_its_chain(document: str, *, valid: bool) -> None:
+    # h2 blocks substitution for itself only (§3.3.6): its members still stand in for h1
+    schema = _xsd(
+        '<xs:element name="h0"/><xs:element name="h1" substitutionGroup="h0"/>'
+        '<xs:element name="h2" substitutionGroup="h1" block="substitution"/>'
+        '<xs:element name="h3" substitutionGroup="h2"/><xs:element name="m" substitutionGroup="h3"/>'
+        '<xs:element name="g"/><xs:element name="o" substitutionGroup="g"/>'
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="h1"/></xs:sequence></xs:complexType>'
+        '</xs:element><xs:element name="s"><xs:complexType><xs:sequence><xs:element ref="h2"/></xs:sequence>'
+        "</xs:complexType></xs:element>"
+    )
+    assert check(schema, document).valid is valid
+
+
 def test_xsi_type_down_a_long_simple_type_chain_in_linear_steps(work_steps: WorkSteps) -> None:
     # every element names the deepest type of the chain, which the derivation spans relate to xs:string without a walk
     def build(count: int) -> Callable[[], ValidationResult]:

@@ -1008,6 +1008,9 @@ typedef struct th_schema {
     int decls_resolved; /* xsd_resolve_decls has filled each element and attribute xnode's want */
     /* every type definition an XSD validation can meet, built-in ones first; see xsd_build_types */
     struct xtype *types;
+    /* one bit per global element and head on its substitutionGroup chain: whether it may stand in for that head; see
+       xsd_build_members */
+    unsigned char *stand_ins;
     /* the xmlns declarations in scope on the instance walk of one validate() call */
     nsscope ns;
     int complex_extension; /* a complexContent extension exists, so the compile-time xs:all extension check has work to
