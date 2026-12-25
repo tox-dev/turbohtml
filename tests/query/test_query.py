@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from types import ModuleType
 
-    from traced_bytes import RetainedBytes
+    from traced_bytes import PeakBytes, RetainedBytes
     from work_steps import WorkSteps
 
     from turbohtml import Document
@@ -1227,18 +1227,21 @@ def test_find_scoped_positions_across_roots() -> None:
     assert [node.text for node in roots.find(":scope:has(a):nth-of-type(2) > a")] == ["2"]
 
 
-def test_find_releases_has_results_between_roots() -> None:
-    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
-    section = f"<section>{'<div>' * 100}{'</div>' * 100}</section>"
-    roots = Query(parse(f"{section * 100}<section><div><a>link</a></div></section>"))("section")
-    tracing.start()
-    try:
-        found = roots.find("div:has(a)")
-        peak = tracing.get_traced_memory()[1]
-    finally:
-        tracing.stop()
-    assert [node.text for node in found] == ["link"]
-    assert peak < 200_000
+def test_find_releases_has_results_between_roots(peak_bytes: PeakBytes) -> None:
+    peak: Final[int] = peak_bytes(
+        "import tracemalloc\n"
+        "from turbohtml import parse\n"
+        "from turbohtml.query import Query\n"
+        "section = '<section>' + '<div>' * 100 + '</div>' * 100 + '</section>'\n"
+        "roots = Query(parse(section * 100 + '<section><div><a>link</a></div></section>'))('section')\n"
+        "tracemalloc.start()\n"
+        "found = roots.find('div:has(a)')\n"
+        "peak = tracemalloc.get_traced_memory()[1]\n"
+        "assert [node.text for node in found] == ['link']\n"
+        "print(peak)\n",
+        (),
+    )
+    assert peak < 200_000, peak
 
 
 def test_find_duplicate_roots_preserve_document_order() -> None:
@@ -1644,17 +1647,17 @@ def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
 )
 def test_queries_stop_once_the_sibling_memo_fills(
     work_steps: WorkSteps,
-    query_memo_limit: Callable[[int], None],
+    query_memo_limit: int,
     query: Callable[[Element, str], object],
     selector: str,
-) -> None:  # pragma: no cover  # C coverage builds only
-    # each outer <b> past the first 32 stores one sibling answer per alternative, so the 2**15 memo fills near the
-    # 400th; past it every remaining <b> would walk all its siblings once per alternative
-    query_memo_limit(1 << 15)
-    alternatives = ",".join(f"a{index} {selector}" for index in range(64))
+) -> None:
+    # each outer <b> past the first 32 stores one sibling answer per alternative, so at one alternative per 2,048 memo
+    # entries the memo fills near the 1,600th; past it every remaining <b> would walk all its siblings once per
+    # alternative
+    alternatives = ",".join(f"a{index} {selector}" for index in range(query_memo_limit // 2048))
     work_steps.assert_within(
-        partial(_query_over_memo, query, _sibling_run(1200), alternatives),
-        partial(_query_over_memo, query, _sibling_run(600), alternatives),
+        partial(_query_over_memo, query, _sibling_run(4000), alternatives),
+        partial(_query_over_memo, query, _sibling_run(2000), alternatives),
         factor=1.5,
     )
 

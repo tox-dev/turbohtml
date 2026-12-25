@@ -1523,7 +1523,7 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required);
 static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex);
 static int xsd_require_head(th_schema *schema, th_node *node);
-static int xsd_require_derivation(th_schema *schema, th_node *node);
+static int xsd_require_derivation(th_schema *schema, th_node *node, const qname *name);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
 static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t local_len);
 static int xsd_require_base(th_schema *schema, th_node *node);
@@ -1598,8 +1598,8 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         return xsd_check_all_occurs(schema, node);
     } else if (kind == XSD_ATTRIBUTE_GROUP) {
         return xsd_require_ref(schema, node, &schema->attr_groups, "attribute group", 0);
-    } else if (kind == XSD_COMPLEX_CONTENT) {
-        return xsd_require_derivation(schema, node);
+    } else if (kind == XSD_COMPLEX_CONTENT || kind == XSD_SIMPLE_CONTENT) {
+        return xsd_require_derivation(schema, node, name);
     } else if (kind == XSD_EXTENSION || kind == XSD_RESTRICTION) {
         if (kind == XSD_EXTENSION && is_schema_el(schema, node->parent, XSD_NS, "complexContent")) {
             schema->complex_extension = 1;
@@ -1609,10 +1609,10 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
     return 0;
 }
 
-/* The schema for schemas gives xs:complexContent the content (annotation?, (restriction | extension)): without either
-   it would state no base type and no content model. One inside xs:appinfo or xs:documentation is annotation content,
-   which the schema for schemas leaves free; only a node that lacks a derivation looks for such an ancestor. */
-static int xsd_require_derivation(th_schema *schema, th_node *node) {
+/* The schema for schemas gives xs:complexContent and xs:simpleContent the content (annotation?, (restriction |
+   extension)): without either they would state no base type. One inside xs:appinfo or xs:documentation is annotation
+   content, which the schema for schemas leaves free; only a node that lacks a derivation looks for such an ancestor. */
+static int xsd_require_derivation(th_schema *schema, th_node *node, const qname *name) {
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         if (is_schema_el(schema, child, XSD_NS, "extension") || is_schema_el(schema, child, XSD_NS, "restriction")) {
             return 0;
@@ -1623,7 +1623,9 @@ static int xsd_require_derivation(th_schema *schema, th_node *node) {
             return 0;
         }
     }
-    PyErr_SetString(PyExc_ValueError, "xs:complexContent requires an xs:extension or xs:restriction child");
+    char buffer[32];
+    PyErr_Format(PyExc_ValueError, "xs:%s requires an xs:extension or xs:restriction child",
+                 name_utf8(name->local, name->local_len, buffer, sizeof(buffer)));
     return -1;
 }
 
@@ -2716,13 +2718,12 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
                 if (derivation == NULL) {
                     derivation = xsd_child(schema, child, XSD_RESTRICTION);
                 }
-                if (derivation != NULL) {
-                    /* Push the derivation first so its base contributes attributes before it does. */
-                    nested[count++] = derivation;
-                    th_node *base_type = xsd_xnode(schema, schema_node_qname(schema, derivation))->reference;
-                    if (base_type != NULL) {
-                        nested[count++] = base_type;
-                    }
+                /* xsd_require_derivation gave the content of a type validation reaches a derivation. Push it first so
+                   its base contributes attributes before it does. */
+                nested[count++] = derivation;
+                th_node *base_type = xsd_xnode(schema, schema_node_qname(schema, derivation))->reference;
+                if (base_type != NULL) {
+                    nested[count++] = base_type;
                 }
             }
         }
@@ -4508,7 +4509,8 @@ static void xsd_chain_reach(xchain_frame *frame, const chain_len *below) {
 }
 
 /* The complex type a type derives from: A-extends-B-extends-A is a cycle; a built-in or simple-type base, or none, ends
-   the chain with -1. */
+   the chain with -1. The type is a top-level definition, so xsd_require_derivation has given its content an
+   xs:extension or xs:restriction. */
 static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
     th_node *content = xsd_type_content(schema, ctype);
     if (content == NULL) {
@@ -4517,9 +4519,6 @@ static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
     th_node *deriv = first_schema_child(schema, content, XSD_NS, "extension");
     if (deriv == NULL) {
         deriv = first_schema_child(schema, content, XSD_NS, "restriction");
-    }
-    if (deriv == NULL) {
-        return -1;
     }
     Py_ssize_t base_len = 0;
     const Py_UCS4 *base = xsd_attr(schema->tree, deriv, "base", &base_len);
