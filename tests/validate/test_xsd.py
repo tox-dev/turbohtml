@@ -102,6 +102,23 @@ def test_xsd_simple_type_reports_stack_limit(
         check(typed("xs:string"), "<v>hello</v>")
 
 
+@pytest.mark.parametrize(
+    ("factory", "source"),
+    [
+        pytest.param(XMLSchema, typed("xs:string"), id="xsd"),
+        pytest.param(
+            RelaxNG, '<element xmlns="http://relaxng.org/ns/structure/1.0" name="v"><text/></element>', id="relaxng"
+        ),
+    ],
+)
+def test_schema_compile_entry_reports_stack_limit(
+    schema_stack_guard: Callable[[int | str], None], factory: Callable[[str], object], source: str
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(7)
+    with pytest.raises(RecursionError, match="schema compilation needs more C stack"):
+        factory(source)
+
+
 def test_schema_stack_guard_rejects_non_integer(
     schema_stack_guard: Callable[[int | str], None],
 ) -> None:  # pragma: no cover  # C coverage builds only
@@ -2101,6 +2118,152 @@ def test_large_choice_stays_within_document_budget() -> None:
     assert schema.is_valid(parse_xml(f"<r>{'<e999/>' * 3000}</r>"))
 
 
+@pytest.mark.parametrize(
+    ("branch", "globals_", "child"),
+    [
+        pytest.param('<xs:element name="e{}"/>', "", "<e{}/>", id="local-elements"),
+        pytest.param('<xs:element name="e{}" minOccurs="0"/>', "", "<e{}/>", id="optional-elements"),
+        pytest.param(
+            '<xs:element ref="h{}"/>',
+            '<xs:element name="h{0}"/><xs:element name="m{0}" substitutionGroup="h{0}"/>',
+            "<m{}/>",
+            id="substitution-group-members",
+        ),
+    ],
+)
+def test_choice_of_elements_scales_linearly(work_steps: WorkSteps, branch: str, globals_: str, child: str) -> None:
+    # each child is looked up among the branches by name instead of tried on every branch
+    def build(count: int) -> Callable[[], bool]:
+        branches = "".join(branch.format(index) for index in range(count))
+        definitions = "".join(globals_.format(index) for index in range(count))
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                '<xs:element name="r"><xs:complexType><xs:choice minOccurs="0" maxOccurs="unbounded">'
+                f"{branches}</xs:choice></xs:complexType></xs:element>{definitions}"
+            )
+        )
+        return partial(schema.is_valid, parse_xml(f"<r>{''.join(child.format(index) for index in range(count))}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+    assert build(1000)()
+
+
+def test_choice_of_elements_cost_does_not_grow_with_the_member_chain(work_steps: WorkSteps) -> None:
+    # each child is tried at every choice; one 100 heads below the branch costs there what one a head below costs
+    chain = "".join(f'<xs:element name="h{index}" substitutionGroup="h{index - 1}"/>' for index in range(1, 101))
+    document = parse_xml(f"<r>{'<h100/>' * 500}</r>")
+
+    def validate(head: str) -> Callable[[], bool]:
+        choice = (
+            f'<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element ref="{head}"/><xs:element ref="b"/>'
+            "</xs:choice>"
+        )
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                f'<xs:element name="h0"/>{chain}<xs:element name="b"/><xs:element name="r"><xs:complexType>'
+                f"<xs:sequence>{choice * 50}</xs:sequence></xs:complexType></xs:element>"
+            )
+        )
+        return partial(schema.is_valid, document)
+
+    work_steps.assert_within(validate("h0"), validate("h99"), factor=1.5)
+    assert validate("h0")()
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r><a/><b/></r>", True, id="each-branch-once"),
+        pytest.param("<r><a/></r>", True, id="optional-branch-left-out"),
+        pytest.param("<r><a/><b/><b/></r>", False, id="branch-that-occurs-once-repeated"),
+        pytest.param("<r><m/><b/></r>", True, id="member-of-a-head-branch"),
+        pytest.param("<r><d/><b/></r>", True, id="member-of-a-member-of-a-head-branch"),
+        pytest.param("<r><k/><b/></r>", True, id="member-past-a-head-that-blocks-substitution"),
+        pytest.param("<r><n/><b/></r>", False, id="member-of-a-head-no-branch-names"),
+        pytest.param("<r><z/><b/></r>", False, id="name-no-branch-takes"),
+        pytest.param('<r><a xmlns="urn:o"/><b/></r>', False, id="name-in-another-namespace"),
+        pytest.param("<r><a/><b/><c/></r>", False, id="child-past-the-model"),
+    ],
+)
+def test_choice_of_elements_takes_a_child_some_branch_names(document: str, *, valid: bool) -> None:
+    schema = _xsd(
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:choice><xs:element name="a"/><xs:element ref="h"/>'
+        '</xs:choice><xs:choice><xs:element name="b" minOccurs="0"/><xs:element name="c"/></xs:choice>'
+        '</xs:sequence></xs:complexType></xs:element><xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>'
+        '<xs:element name="d" substitutionGroup="m"/><xs:element name="g"/><xs:element name="n" substitutionGroup="g"/>'
+        '<xs:element name="q" substitutionGroup="h" block="substitution"/><xs:element name="k" substitutionGroup="q"/>'
+    )
+    assert check(schema, document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r><h2/></r>", True, id="branch-name"),
+        pytest.param("<r><m1/></r>", True, id="member-of-a-head-branch"),
+        pytest.param("<r><m4/></r>", False, id="member-of-a-head-branch-that-blocks-substitution"),
+        pytest.param("<r><n/></r>", False, id="member-of-a-head-no-branch-names"),
+    ],
+)
+def test_choice_of_more_head_branches_than_the_child_has_heads(document: str, *, valid: bool) -> None:
+    # four branches name heads with members and each child has one head: searching the branches for it is cheaper
+    heads = "".join(
+        f'<xs:element name="h{index}"{block}/><xs:element name="m{index}" substitutionGroup="h{index}"/>'
+        for index, block in ((1, ""), (2, ""), (3, ""), (4, ' block="substitution"'), (5, ""))
+    )
+    branches = "".join(f'<xs:element ref="h{index}"/>' for index in range(1, 6))
+    schema = _xsd(
+        f'<xs:element name="r"><xs:complexType><xs:choice>{branches}</xs:choice></xs:complexType></xs:element>'
+        f'{heads}<xs:element name="g"/><xs:element name="n" substitutionGroup="g"/>'
+    )
+    assert check(schema, document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("bounds", "outcomes"),
+    [
+        pytest.param('minOccurs="2" maxOccurs="1"', [False, False, True], id="minimum-past-the-maximum"),
+        pytest.param('maxOccurs="2"', [True, True, True], id="repeatable"),
+    ],
+)
+def test_choice_with_a_branch_that_is_not_a_single_element(bounds: str, outcomes: list[bool]) -> None:
+    schema = XMLSchema(
+        _repeated_schema(f'<xs:choice><xs:element name="a" {bounds}/><xs:element name="b"/></xs:choice>')
+    )
+    documents = ("<r><a/></r>", "<r><a/><a/></r>", "<r><b/></r>")
+    assert [schema.is_valid(parse_xml(document)) for document in documents] == outcomes
+
+
+@pytest.mark.parametrize(
+    ("last", "valid"), [pytest.param("<e0/>", True, id="declared"), pytest.param("<z/>", False, id="undeclared")]
+)
+def test_sibling_elements_of_a_large_model_find_their_children(last: str, *, valid: bool) -> None:
+    # each w has more children than a scan is kept for, so each sorts the model's names into the same buffer
+    branches = "".join(f'<xs:element name="e{index}"/>' for index in range(20))
+    schema = _xsd(
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="w" maxOccurs="2"><xs:complexType>'
+        f'<xs:choice maxOccurs="unbounded">{branches}</xs:choice></xs:complexType></xs:element></xs:sequence>'
+        "</xs:complexType></xs:element>"
+    )
+    children = "".join(f"<e{index}/>" for index in range(20))
+    assert check(schema, f"<r><w>{children}</w><w>{children}{last}</w></r>").valid is valid
+
+
+def test_choice_of_elements_charges_each_branch_against_the_budget() -> None:
+    # after the leading repeat any x may end, so each of the 1000 branches is charged every position of the set: 1000
+    # children stay within the budget of 1,000,000 steps plus 512 a child, 3000 exhaust it
+    branches = "".join(f'<xs:element name="e{index}"/>' for index in range(999))
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence><xs:element name="x" minOccurs="0" maxOccurs="unbounded"/>'
+            f'<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="x"/>{branches}</xs:choice></xs:sequence>'
+        )
+    )
+    assert schema.is_valid(parse_xml(f"<r>{'<x/>' * 1000}</r>"))
+    with pytest.raises(ValueError, match="XML Schema content model too ambiguous"):
+        schema.is_valid(parse_xml(f"<r>{'<x/>' * 3000}</r>"))
+
+
 @pytest.mark.parametrize("one", ["+1", "1 ", "  +001 "])
 def test_occurrence_bounds_allow_sign_and_whitespace(one: str) -> None:
     model = f'<xs:sequence><xs:element name="x" minOccurs="{one}" maxOccurs="{one}"/></xs:sequence>'
@@ -2948,6 +3111,31 @@ def test_xsi_type_on_a_laxly_assessed_child_is_applied(root: str, content: str, 
 )
 def test_skip_and_strict_wildcards_against_global_declarations(mode: str, document: str, *, valid: bool) -> None:
     assert check(f"<xs:schema {_XS}>{_wildcard_root(mode)}{_LAX_GLOBALS}</xs:schema>", document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("child", "messages"),
+    [
+        pytest.param(f'<u xsi:type="xs:int" {_XS}>5</u>', [], id="value-of-the-type"),
+        pytest.param(f'<u xsi:type="xs:int" {_XS}>x</u>', ["value 'x' is not a valid int"], id="value-outside-it"),
+        pytest.param(
+            '<u xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="t" k="1"/>', [], id="prefix-bound-on-child"
+        ),
+        pytest.param('<u xsi:type="t"/>', ["required attribute 'k' is missing"], id="complex-type-checked"),
+        pytest.param('<u k="1" xsi:type="t"/>', [], id="unprefixed-attribute-before-xsi-type"),
+        pytest.param(
+            '<u xsi:type="nope"/>', ["xsi:type 'nope' does not name a type definition"], id="type-that-resolves-to-none"
+        ),
+        pytest.param("<u/>", ["no global element declaration for 'u'"], id="no-xsi-type"),
+    ],
+)
+def test_strict_wildcard_assesses_an_undeclared_child_by_its_xsi_type(child: str, messages: list[str]) -> None:
+    # XSD 1.0 §3.10.1: strict needs a top-level declaration for the item, or an xsi:type
+    schema = (
+        f'<xs:schema {_XS}><xs:complexType name="t"><xs:attribute name="k" use="required"/></xs:complexType>'
+        f"{_wildcard_root('strict')}</xs:schema>"
+    )
+    assert [error.message for error in check(schema, f"<r {_XSI}>{child}</r>").errors] == messages
 
 
 def test_any_type_reports_a_declared_descendant_at_its_path() -> None:
@@ -3960,12 +4148,6 @@ def test_substitution_group_member_stands_in_for_its_head(
             ["element must not contain character data"],
             id="empty-content",
         ),
-        pytest.param(
-            _xsd('<xs:element name="r"><xs:complexType><xs:complexContent/></xs:complexType></xs:element>'),
-            "<r> </r>",
-            ["element must not contain character data"],
-            id="complex-content-without-a-derivation",
-        ),
     ],
 )
 def test_derivation_errors_are_reported(schema: str, document: str, messages: list[str]) -> None:
@@ -3998,6 +4180,24 @@ def _head_chain(count: int) -> str:
             _xsd('<xs:element name="m" substitutionGroup="zz" type="xs:string"/>'),
             "substitution group head 'zz' does not resolve to a declared element",
             id="unresolved-head",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:element name="h"/><xs:element name="m" substitutionGroup="q:h" xmlns:q="urn:other"/>',
+                ' targetNamespace="urn:t"',
+            ),
+            "substitution group head 'q:h' does not resolve to a declared element",
+            id="head-prefix-bound-to-another-namespace",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>', ' targetNamespace="urn:t"'),
+            "substitution group head 'h' does not resolve to a declared element",
+            id="unprefixed-head-outside-the-target-namespace",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="h"/><xs:element name="m" substitutionGroup="u:h"/>'),
+            "substitution group head 'u:h' does not resolve to a declared element",
+            id="head-prefix-bound-to-nothing",
         ),
         pytest.param(
             _xsd(
@@ -4055,6 +4255,25 @@ def _head_chain(count: int) -> str:
         ),
         pytest.param(
             _xsd(
+                '<xs:simpleType name="a" final="#all"><xs:restriction base="xs:int"/></xs:simpleType>'
+                '<xs:complexType name="c"><xs:simpleContent><xs:extension base="a"/></xs:simpleContent>'
+                "</xs:complexType>"
+            ),
+            "the final attribute of type 'a' forbids deriving a type from it by extension",
+            id="simple-type-final-all-simple-content-extension",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction base="xs:int"/></xs:simpleType>'
+                '<xs:complexType name="c"><xs:simpleContent><xs:extension base="a"/></xs:simpleContent>'
+                "</xs:complexType>",
+                ' finalDefault="extension"',
+            ),
+            "the final attribute of type 'a' forbids deriving a type from it by extension",
+            id="final-default-simple-content-extension",
+        ),
+        pytest.param(
+            _xsd(
                 '<xs:simpleType name="a" final="list"><xs:restriction base="xs:int"/></xs:simpleType>'
                 '<xs:simpleType name="b"><xs:list itemType="a"/></xs:simpleType>'
             ),
@@ -4077,6 +4296,39 @@ def _head_chain(count: int) -> str:
             "the final attribute of type '(anonymous)' forbids deriving a type from it by restriction",
             id="anonymous-type-final",
         ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="loop"><xs:restriction base="loop"/></xs:simpleType>'
+                '<xs:simpleType name="l"><xs:list itemType="loop"/></xs:simpleType><xs:element name="r" type="l"/>'
+            ),
+            "circular simple type derivation through 'loop'",
+            id="self-restricting-simple-type",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction base="b"/></xs:simpleType>'
+                '<xs:simpleType name="b"><xs:restriction base="a"/></xs:simpleType>'
+            ),
+            "circular simple type derivation through 'a'",
+            id="simple-types-restricting-each-other",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction><xs:simpleType><xs:restriction base="a"/>'
+                "</xs:simpleType></xs:restriction></xs:simpleType>"
+            ),
+            "circular simple type derivation through",
+            id="simple-type-restricting-itself-through-an-inline-base",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction base="a"/></xs:simpleType>'
+                '<xs:complexType name="c"><xs:simpleContent><xs:extension base="a"/></xs:simpleContent>'
+                "</xs:complexType>"
+            ),
+            "circular simple type derivation through 'a'",
+            id="simple-content-over-a-circular-simple-type",
+        ),
     ],
 )
 def test_substitution_and_final_schema_errors(schema: str, message: str) -> None:
@@ -4098,11 +4350,20 @@ def test_substitution_and_final_schema_errors(schema: str, message: str) -> None
         ),
         pytest.param(
             _xsd(
-                '<xs:simpleType name="loop"><xs:restriction base="loop"/></xs:simpleType>'
-                '<xs:simpleType name="l"><xs:list itemType="loop"/></xs:simpleType><xs:element name="r" type="l"/>'
+                '<xs:simpleType name="a" final="restriction list union"><xs:restriction base="xs:int"/>'
+                '</xs:simpleType><xs:complexType name="c"><xs:simpleContent><xs:extension base="a"/>'
+                '</xs:simpleContent></xs:complexType><xs:element name="r" type="c"/>'
             ),
-            "<r>a b</r>",
-            id="self-restricting-simple-type",
+            "<r>5</r>",
+            id="simple-type-final-without-extension",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>',
+                ' targetNamespace="urn:t" xmlns="urn:t"',
+            ),
+            '<m xmlns="urn:t"/>',
+            id="unprefixed-head-in-the-default-namespace",
         ),
     ],
 )
@@ -4188,6 +4449,51 @@ def test_member_lookup_memory_does_not_grow_with_model_and_elements(peak_bytes: 
     assert peak_bytes(script, (schema, "1000")) < 2 * peak_bytes(script, (schema, "10"))
 
 
+def test_member_memory_does_not_grow_with_the_head_chain(peak_bytes: PeakBytes) -> None:
+    # a member that a chain of heads reaches takes a bit per head, not a copy of its name in a table of each head
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml.validate import XMLSchema\n"
+        "depth = int(sys.argv[1])\n"
+        "heads = ''.join(f'<xs:element name=\"h{index}\" substitutionGroup=\"h{index - 1}\"/>'"
+        " for index in range(1, depth))\n"
+        "members = ''.join(f'<xs:element name=\"m{index}\" substitutionGroup=\"h{depth - 1}\"/>'"
+        " for index in range(4000))\n"
+        'source = (\'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="h0"/>\''
+        " + heads + members + '</xs:schema>')\n"
+        "tracemalloc.start()\nXMLSchema(source)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ("100",)) < 2 * peak_bytes(script, ("1",))
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r><h2/></r>", True, id="direct-member"),
+        pytest.param("<r><h3/></r>", True, id="member-past-a-head-that-blocks-substitution"),
+        pytest.param("<r><m/></r>", True, id="member-three-heads-down"),
+        pytest.param("<s><h3/></s>", False, id="member-of-a-head-that-blocks-substitution"),
+        pytest.param("<r><o/></r>", False, id="member-of-another-chain"),
+        pytest.param("<r><h0/></r>", False, id="head-above-the-particle"),
+        pytest.param("<r><k/></r>", False, id="member-whose-type-derivation-the-head-blocks"),
+        pytest.param('<r><h2 xmlns="urn:o"/></r>', False, id="member-name-in-another-namespace"),
+    ],
+)
+def test_member_stands_in_along_its_chain(document: str, *, valid: bool) -> None:
+    # h2 blocks substitution for itself only (§3.3.6): its members still stand in for h1
+    schema = _xsd(
+        '<xs:simpleType name="short"><xs:restriction base="xs:string"/></xs:simpleType>'
+        '<xs:element name="h0"/><xs:element name="h1" type="xs:string" block="restriction" substitutionGroup="h0"/>'
+        '<xs:element name="k" type="short" substitutionGroup="h1"/>'
+        '<xs:element name="h2" substitutionGroup="h1" block="substitution"/>'
+        '<xs:element name="h3" substitutionGroup="h2"/><xs:element name="m" substitutionGroup="h3"/>'
+        '<xs:element name="g"/><xs:element name="o" substitutionGroup="g"/>'
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="h1"/></xs:sequence></xs:complexType>'
+        '</xs:element><xs:element name="s"><xs:complexType><xs:sequence><xs:element ref="h2"/></xs:sequence>'
+        "</xs:complexType></xs:element>"
+    )
+    assert check(schema, document).valid is valid
+
+
 def test_xsi_type_down_a_long_simple_type_chain_in_linear_steps(work_steps: WorkSteps) -> None:
     # every element names the deepest type of the chain, which the derivation spans relate to xs:string without a walk
     def build(count: int) -> Callable[[], ValidationResult]:
@@ -4245,7 +4551,8 @@ def test_empty_complex_content_beside_all_base() -> None:
         f'<xs:schema {_XS}><xs:complexType name="base"><xs:all><xs:element name="a"/></xs:all></xs:complexType>'
         '<xs:element name="ext"><xs:complexType><xs:complexContent><xs:extension base="base"/>'
         "</xs:complexContent></xs:complexType></xs:element>"
-        '<xs:element name="r"><xs:complexType><xs:complexContent/></xs:complexType></xs:element></xs:schema>'
+        '<xs:element name="r"><xs:complexType><xs:complexContent><xs:restriction base="xs:anyType"/>'
+        "</xs:complexContent></xs:complexType></xs:element></xs:schema>"
     )
     assert check(schema, "<r/>").valid
 
@@ -5617,12 +5924,42 @@ def test_xsd_empty_group_and_annotation() -> None:
     assert not xsd_ok(schema, "<r><x/></r>")
 
 
-def test_xsd_empty_complex_content() -> None:
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("<xs:complexContent/>", id="empty"),
+        pytest.param("<xs:complexContent><xs:annotation/></xs:complexContent>", id="annotation-only"),
+        pytest.param('<xs:complexContent mixed="true"><xs:sequence/></xs:complexContent>', id="model-group-only"),
+    ],
+)
+def test_xsd_complex_content_requires_a_derivation(content: str) -> None:
+    # the schema for schemas gives xs:complexContent the content (annotation?, (restriction | extension))
     schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>'
-        "<xs:complexContent></xs:complexContent></xs:complexType></xs:element></xs:schema>"
+        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>{content}</xs:complexType></xs:element></xs:schema>'
     )
-    assert xsd_ok(schema, "<r/>")
+    with pytest.raises(ValueError, match="xs:complexContent requires an xs:extension or xs:restriction child"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        pytest.param("<xs:documentation>Example: <xs:complexContent/></xs:documentation>", id="documentation-text"),
+        pytest.param(
+            '<xs:appinfo><xs:complexType name="t"><xs:complexContent/></xs:complexType></xs:appinfo>',
+            id="appinfo-named-type",
+        ),
+        pytest.param(
+            '<xs:appinfo><xs:element name="e"><xs:complexType><xs:complexContent><xs:annotation/>'
+            "</xs:complexContent></xs:complexType></xs:element></xs:appinfo>",
+            id="appinfo-anonymous-type",
+        ),
+    ],
+)
+def test_xsd_complex_content_in_annotation_content_is_not_checked(annotation: str) -> None:
+    # appinfo and documentation hold any content, so a fragment there is no schema component
+    schema = f'<xs:schema {_XS}><xs:annotation>{annotation}</xs:annotation><xs:element name="r"/></xs:schema>'
+    assert check(schema, "<r/>").valid
 
 
 def test_xsd_choice_and_all_with_whitespace() -> None:
@@ -5896,14 +6233,15 @@ def test_empty_attribute_value() -> None:
     assert xsd_ok(schema, '<r a=""/>')
 
 
-def test_self_referential_simple_type_terminates() -> None:
+def test_self_referential_simple_type_is_refused() -> None:
     schema = (
         f"<xs:schema {_XS}>"
         '<xs:simpleType name="loop"><xs:restriction base="loop"><xs:minLength value="1"/></xs:restriction>'
         "</xs:simpleType>"
         '<xs:element name="v" type="loop"/></xs:schema>'
     )
-    assert xsd_ok(schema, "<v>x</v>")
+    with pytest.raises(ValueError, match="circular simple type derivation through 'loop'"):
+        XMLSchema(schema)
 
 
 def test_no_namespace_facet_child() -> None:
@@ -6299,18 +6637,15 @@ def test_compiled_facet_enumeration_reuse(
 
 
 def test_compiled_facet_cyclic_inheritance(facet_schema: Callable[[str], XMLSchema]) -> None:
-    schema: Final[XMLSchema] = facet_schema(
-        '<xs:simpleType name="first"><xs:restriction base="second">'
-        '<xs:pattern value="[a-z]+"/></xs:restriction></xs:simpleType>'
-        '<xs:simpleType name="second"><xs:restriction base="first">'
-        '<xs:pattern value="abc"/></xs:restriction></xs:simpleType>'
-        '<xs:element name="value" type="first"/>'
-    )
-    assert [schema.validate(parse_xml(f"<value>{value}</value>")).valid for value in ("abc", "def", "abc1")] == [
-        True,
-        False,
-        False,
-    ]
+    # the facet links are made before the derivation check refuses the cycle, so they must settle on a loop
+    with pytest.raises(ValueError, match="circular simple type derivation through 'first'"):
+        facet_schema(
+            '<xs:simpleType name="first"><xs:restriction base="second">'
+            '<xs:pattern value="[a-z]+"/></xs:restriction></xs:simpleType>'
+            '<xs:simpleType name="second"><xs:restriction base="first">'
+            '<xs:pattern value="abc"/></xs:restriction></xs:simpleType>'
+            '<xs:element name="value" type="first"/>'
+        )
 
 
 _PCT: Final[str] = (
@@ -7942,8 +8277,8 @@ _SIMPLE_TYPE_BASE: Final[str] = (
     '<xs:element name="r" type="t"/></xs:schema>'
 )
 _EMPTY_COMPLEX_CONTENT: Final[str] = (
-    f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent></xs:complexContent></xs:complexType>'
-    '<xs:element name="r" type="t"/></xs:schema>'
+    f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent><xs:restriction base="xs:anyType"/>'
+    '</xs:complexContent></xs:complexType><xs:element name="r" type="t"/></xs:schema>'
 )
 # the documentation names the group it sits in: not a particle, so neither a branch nor a reference to follow
 _ANNOTATED_GROUP: Final[str] = (
@@ -8048,8 +8383,8 @@ _ANNOTATED_GROUP: Final[str] = (
             id="attribute-group-base-type-not-followed",
         ),
         pytest.param(
-            f'<xs:schema {_XS}><xs:complexType name="T"><xs:complexContent/>'
-            '<xs:simpleContent><xs:extension base="T"/></xs:simpleContent></xs:complexType>'
+            f'<xs:schema {_XS}><xs:complexType name="T"><xs:complexContent><xs:restriction base="xs:anyType"/>'
+            '</xs:complexContent><xs:simpleContent><xs:extension base="T"/></xs:simpleContent></xs:complexType>'
             '<xs:element name="r" type="T"/></xs:schema>',
             "<r/>",
             True,
