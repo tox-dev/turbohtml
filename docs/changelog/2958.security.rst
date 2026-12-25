@@ -1,0 +1,2 @@
+``xsl:number`` no longer crashes or reads out of bounds when a ``count`` or ``from`` pattern ending in an attribute step
+has a predicate on an element step.

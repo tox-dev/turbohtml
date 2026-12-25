@@ -1,0 +1,1 @@
+``<hr>``, ``<option>`` and ``<optgroup>`` in SVG integration points no longer close list items in select fragments.
