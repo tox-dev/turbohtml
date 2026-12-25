@@ -1047,7 +1047,7 @@ static void md_settle_fence(md_ctx *ctx) {
 
 /* Where md_settle_label settles a code span: at a line ending inside its block, at the block's end, or where a
    converter's result goes on with the line, which the writer cannot read yet. */
-enum { MD_SETTLE_LINE, MD_SETTLE_BLOCK, MD_SETTLE_FORCE };
+enum { MD_SETTLE_LINE, MD_SETTLE_BLOCK, MD_SETTLE_FORCE, MD_SETTLE_SPAN };
 
 static void md_settle_label(md_ctx *ctx, int when);
 
@@ -2330,6 +2330,14 @@ static int md_splice_ascii(md_ctx *ctx, Py_ssize_t at, Py_ssize_t len, const cha
         ctx->break_start += shift;
         ctx->break_end += shift;
     }
+    /* and so does a code span past it that waits for its line to end */
+    if (ctx->label.start >= at + len) {
+        ctx->label.start += shift;
+        ctx->label.text += shift;
+        ctx->label.text_end += shift;
+        ctx->label.colon += shift;
+        ctx->label.end += shift;
+    }
     /* spans are in output order, so the ones past the run are the newest; stopping at the first one
        before it keeps this to the content the memmove above already moved */
     for (Py_ssize_t index = ctx->code_span_count - 1; index >= ctx->code_span_base && ctx->code_spans[index].start > at;
@@ -3055,6 +3063,12 @@ static int md_code_ends_link_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t 
         }
         label->flags |= MD_MARK_LABEL_READ;
     }
+    /* a span still waiting for its line goes raw if that line defines, its `]` escaped, and this span's `]` then
+       ends the label; so it settles now, by what this span's fence leaves of the definition, and the walk reads past
+       it */
+    if (ctx->label.start >= 0) {
+        md_settle_label(ctx, MD_SETTLE_SPAN);
+    }
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t stop =
         ctx->out.len - label->open_at > MD_LABEL_REACH ? ctx->out.len - MD_LABEL_REACH : label->open_at + 1;
@@ -3157,10 +3171,24 @@ static int md_line_defines(const Py_UCS4 *data, Py_ssize_t colon, Py_ssize_t len
 
 /* Settle the code span waiting to end its link's label (md_label_span) once its line ends: where the line holds the
    definition whole, or where a converter's result goes on with it (MD_SETTLE_FORCE), the span is rewritten as raw
-   inline HTML, its `]` escaped, and the output after it moves along. A title still open waits for the next line. */
+   inline HTML, its `]` escaped, and the output after it moves along. A title still open waits for the next line. A
+   span whose own `]` would end the label once this one goes raw settles it first (MD_SETTLE_SPAN), raw unless the
+   definition already failed. */
 static void md_settle_label(md_ctx *ctx, int when) {
     md_label_span span = ctx->label;
-    int defines = when == MD_SETTLE_FORCE ? 1 : md_line_defines(ctx->out.data, span.colon, ctx->out.len);
+    int defines = 1;
+    if (when == MD_SETTLE_SPAN) {
+        /* read as if the next span's opening backtick, which no definition's whitespace or title closer lets on its line,
+           were already written past the end */
+        sbuf_reserve(&ctx->out, 1);
+        if (ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        ctx->out.data[ctx->out.len] = '`';
+        defines = md_line_defines(ctx->out.data, span.colon, ctx->out.len + 1) != 0;
+    } else if (when != MD_SETTLE_FORCE) {
+        defines = md_line_defines(ctx->out.data, span.colon, ctx->out.len);
+    }
     /* a title that goes on past the line settles at a later line's end, read again from the `:` for as long as a label
        is read; the block's end leaves it unclosed, which makes no definition */
     if (defines == 2 && when == MD_SETTLE_LINE && ctx->out.len - span.colon <= MD_LABEL_REACH) {
@@ -3260,7 +3288,6 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         }
     }
     md_before_visible(ctx);
-    Py_ssize_t start = ctx->out.len;
     /* a backtick right before this span would merge the two code runs into one (CommonMark 6.1), and a backtick run or
        link destination a converter's result left open would take this span's fence, or a `)` in it, as its end and
        read the code as Markdown; raw inline HTML holds neither, its content escaped so a reader takes it literally,
@@ -3268,6 +3295,7 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
        too, its `]` escaped, once the line it ends shows the definition whole (md_settle_label) */
     Py_ssize_t colon = -1;
     int label = md_code_ends_link_label(ctx, content.data, len, &colon);
+    Py_ssize_t start = ctx->out.len; /* past a waiting span the call above settled */
     /* a converted element's text lands where its converter puts it, so it cannot wait for its line to end */
     if ((start > 0 && ctx->out.data[start - 1] == '`') || ctx->code_raw || (label && ctx->converting) ||
         md_code_ends_label(ctx, content.data, len)) {

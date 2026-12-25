@@ -12580,7 +12580,7 @@ _OPEN_TITLE_CODE: Final[str] = "<code>]: /p 't</code><br>"
         pytest.param(
             "<p><v>a</v></p><p><a href='/u'><code>]: /p 't</code> <code>]: /q</code>'<br><code>]: /r</code></a></p>",
             Markdown(converters={"v": _returns("r")}),
-            "r\n\n[<code>\\]\\: \\/p \\'t</code> `]: /q`'  \n`]: /r`](/u)",
+            "r\n\n[<code>\\]\\: \\/p \\'t</code> <code>\\]\\: \\/q</code>'  \n<code>\\]\\: \\/r</code>](/u)",
             id="label-ended-by-code-settled-before-it",
         ),
         pytest.param(
@@ -12588,6 +12588,18 @@ _OPEN_TITLE_CODE: Final[str] = "<code>]: /p 't</code><br>"
             Markdown(),
             "[`]: /p` `]: /q` `]: /r`](/u)",
             id="label-ended-by-code-before-the-last",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>x]:</code><em><code>]:\"pwn\"</code></em></a></p>",
+            Markdown(),
+            '[<code>x\\]\\:</code>*<code>\\]\\:\\"pwn\\"</code>*](/u)',
+            id="label-ended-by-code-in-emphasis",
+        ),
+        pytest.param(
+            "<p><a href='/u'><em><code>]: //pwn.example</code></em>a</a></p>",
+            Markdown(),
+            "[<em><code>\\]\\: \\/\\/pwn\\.example</code></em>a](/u)",
+            id="emphasis-rewritten-past-code",
         ),
         pytest.param(
             "<p><a href='/u'><code>]</code><code>]: /q</code> <code>]: /r</code></a></p>",
