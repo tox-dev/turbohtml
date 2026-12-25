@@ -101,7 +101,7 @@ or declared component -- and the message names the unresolved QName. The same er
 the first three longer than 100 hops. It
 also covers ``xs:group`` refs that, with each referenced group put in place of its ref, nest the schema 400 levels or
 deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``, and base-type references expand to more than
-20,000 particles and attribute declarations. The same error covers a ``substitutionGroup`` that names no global element,
+20,000 particles and attribute declarations. The same error covers a ``substitutionGroup`` whose QName names no global element of the target namespace,
 sits on a local declaration, closes a cycle or chains more than 100 heads, a member whose type does not derive from its
 head's type within the head's ``final``, and a type derived from a base, or used in an ``xs:list`` or ``xs:union``, by a
 method the base's ``final`` (else the schema's ``finalDefault``) names, a simple type's ``extension`` included. A schema that declares an ``xs:unique``,

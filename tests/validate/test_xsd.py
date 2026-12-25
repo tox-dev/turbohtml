@@ -3995,6 +3995,24 @@ def _head_chain(count: int) -> str:
         ),
         pytest.param(
             _xsd(
+                '<xs:element name="h"/><xs:element name="m" substitutionGroup="q:h" xmlns:q="urn:other"/>',
+                ' targetNamespace="urn:t"',
+            ),
+            "substitution group head 'q:h' does not resolve to a declared element",
+            id="head-prefix-bound-to-another-namespace",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>', ' targetNamespace="urn:t"'),
+            "substitution group head 'h' does not resolve to a declared element",
+            id="unprefixed-head-outside-the-target-namespace",
+        ),
+        pytest.param(
+            _xsd('<xs:element name="h"/><xs:element name="m" substitutionGroup="u:h"/>'),
+            "substitution group head 'u:h' does not resolve to a declared element",
+            id="head-prefix-bound-to-nothing",
+        ),
+        pytest.param(
+            _xsd(
                 '<xs:element name="h" type="xs:string"/><xs:element name="r"><xs:complexType><xs:sequence>'
                 '<xs:element name="m" substitutionGroup="h"/></xs:sequence></xs:complexType></xs:element>'
             ),
@@ -4150,6 +4168,14 @@ def test_substitution_and_final_schema_errors(schema: str, message: str) -> None
             ),
             "<r>5</r>",
             id="simple-type-final-without-extension",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>',
+                ' targetNamespace="urn:t" xmlns="urn:t"',
+            ),
+            '<m xmlns="urn:t"/>',
+            id="unprefixed-head-in-the-default-namespace",
         ),
     ],
 )

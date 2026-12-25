@@ -1485,7 +1485,9 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
 }
 
 /* The head a global element's substitutionGroup names. XSD 1.0 gives a local declaration no substitution group, and a
-   head that resolves to nothing would leave the member's type and its place in content models unknown. */
+   head that resolves to nothing would leave the member's type and its place in content models unknown. The QName
+   resolves in the member's namespace scope (§3.15.3), and every global element sits in the target namespace, so a
+   prefix bound elsewhere or bound to nothing names no head. */
 static int xsd_require_head(th_schema *schema, th_node *node) {
     xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
     own->head = NULL;
@@ -1500,10 +1502,13 @@ static int xsd_require_head(th_schema *schema, th_node *node) {
         PyErr_SetString(PyExc_ValueError, "substitutionGroup is allowed only on a global element declaration");
         return -1;
     }
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
+    const Py_UCS4 *local, *prefix, *uri;
+    Py_ssize_t local_len = 0, prefix_len = 0, uri_len = 0;
     split_prefix(group, group_len, &local, &local_len, &prefix, &prefix_len);
-    own->head = named_find(&schema->elements, local, local_len);
+    resolve_ns(schema->tree_ns, node, prefix, prefix_len, &uri, &uri_len);
+    if ((prefix_len == 0 || uri != NULL) && u_eq_u(uri, uri_len, schema->target_ns, schema->target_ns_len)) {
+        own->head = named_find(&schema->elements, local, local_len);
+    }
     if (own->head != NULL) {
         return 0;
     }
