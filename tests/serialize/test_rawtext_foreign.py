@@ -1129,6 +1129,9 @@ def test_minify_closes_plaintext_that_may_stand_in_raw_text() -> None:
             "annotation-xml",
             id="annotation-xml",
         ),
+        # the math start tag switches the template to "in body", which ignores the table parts as well
+        pytest.param("<template><math><mi></mi></math></template>", "mi", id="template-body"),
+        pytest.param("<template><!--c--><meta><math><mi></mi></math></template>", "mi", id="template-head-first"),
     ],
 )
 def test_ignored_start_tag_leaves_outer_foreign_element_to_end_tag(
@@ -1190,6 +1193,54 @@ def test_end_tag_of_ignored_start_tag(page: str, ignored: str, write: Callable[[
     parent.append(Element(ignored))
     parent.append(_style("a<b"))
     assert f"<style>{expected}</style>" in write(document)
+
+
+def _template_with_cell(
+    page: str = "<template><math><mi></mi></math></template>", first: Element | None = None
+) -> Document:
+    document = parse(page)
+    if first is not None:
+        document.select("math")[0].insert_before(first)
+    return _with_cell(document)
+
+
+def _with_cell(document: Document) -> Document:
+    cell = Element("td")
+    document.select("mi")[0].append(cell)
+    cell.append(Element("svg", children=[Element("mi", children=[Element("p")])]))
+    cell.append(_style())
+    return document
+
+
+def _math_appended_to_template() -> Document:
+    # the parsed template's content stays empty, and the math goes in after it
+    document = parse("<template></template>")
+    document.select("template")[0].append(parse("<math><mi></mi></math>").select("math")[0])
+    return _with_cell(document)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("build", "exact"),
+    [
+        pytest.param(_template_with_cell, True, id="body"),
+        # the outer template holds only a template, which leaves its mode be
+        pytest.param(
+            lambda: _template_with_cell("<template><template><math><mi></mi></math></template></template>"),
+            True,
+            id="nested",
+        ),
+        pytest.param(_math_appended_to_template, True, id="after-content"),
+        # a table part first keeps the template in a table mode, where the td closes the elements up to the template
+        pytest.param(lambda: _template_with_cell(first=Element("tr")), False, id="table"),
+        # the lossless writer may leave out the start tag of the b the parser implied in the second p
+        pytest.param(lambda: _template_with_cell(first=parse("<p><b>x<p>y").select("b")[1]), False, id="implied-first"),
+    ],
+)
+def test_cell_in_template_content_reads_by_its_insertion_mode(
+    write: Callable[[Document], str], build: Callable[[], Document], *, exact: bool
+) -> None:
+    _reads_back(write(build()), exact=exact)
 
 
 @pytest.mark.parametrize("write", _WRITERS)
