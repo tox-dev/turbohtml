@@ -8738,10 +8738,12 @@ def test_converter_result_fence_keeps_nested_definition_escaped(parent: str, exp
 @pytest.mark.parametrize(
     ("html", "expected"),
     [
-        pytest.param("<p><span><c>a</c>{}</span></p>", "[`]\\: //pwn.example`](/u)", id="paragraph"),
+        pytest.param(
+            "<p><span><c>a</c>{}</span></p>", "[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="paragraph"
+        ),
         pytest.param(
             "<blockquote><p><span><c>a</c>{}</span></p></blockquote>",
-            "> \n> \n> [`]\\: //pwn.example`](/u)",
+            "> \n> \n> [<code>\\]\\: \\/\\/pwn\\.example</code>](/u)",
             id="block-quote",
         ),
     ],
@@ -8754,6 +8756,44 @@ def test_converter_result_writer_link_at_line_start_keeps_definition_escaped(htm
     assert markdown == expected
     environment: dict[str, dict[str, str]] = {}
     MarkdownIt("commonmark").parse(markdown, environment)
+    assert environment.get("references", {}) == {}
+
+
+@pytest.mark.parametrize(
+    ("result", "html", "expected"),
+    [
+        pytest.param(
+            "x\n\n",
+            "<p><c>a</c>{}</p>",
+            "x\n\n[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)",
+            id="blank-line",
+        ),
+        pytest.param("- ", "<p><c>a</c>{}</p>", "- [<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="item-marker"),
+        pytest.param("> ", "<p><c>a</c>{}</p>", "> [<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="quote-marker"),
+        pytest.param(
+            "x\n- ", "<p><c>a</c>{}</p>", "x\n- [<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="item-after-text"
+        ),
+        pytest.param(
+            "[a\n>", "<p><c>a</c>{}</p>", "[a\n>[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="quote-after-text"
+        ),
+        pytest.param(
+            "x\n>",
+            "<p><c>a</c><br>{}</p>",
+            "x\n>  \n[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)",
+            id="break-after-quote",
+        ),
+        pytest.param(
+            "x\n", "<h2><c>a</c>{}</h2>", "## x\n[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="heading-end"
+        ),
+    ],
+)
+def test_converter_result_line_start_link_code_opens_no_definition(result: str, html: str, expected: str) -> None:
+    # a line a result began may start a paragraph, where the link's `[` and its code's `]:` would make a definition
+    link = "<a href='/u'><code>]: //pwn.example</code></a>"
+    markdown = parse(html.format(link)).to_markdown(Markdown(converters={"c": _returns(result)}))
+    assert markdown == expected
+    environment: dict[str, dict[str, str]] = {}
+    assert 'href="/u"' in MarkdownIt("commonmark").render(markdown, environment)
     assert environment.get("references", {}) == {}
 
 

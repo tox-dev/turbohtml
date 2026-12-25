@@ -1331,6 +1331,8 @@ static inline int md_folded(const md_marker *marker) {
     return marker->html != MD_HTML_NONE && marker->open[0] == '\0';
 }
 
+static Py_ssize_t md_head_start(const Py_UCS4 *out, Py_ssize_t at);
+
 /* Emit the deferred opening markers from outermost to innermost (skipping any
    already written), so nested emphasis opens in source order. */
 static TH_NOINLINE void md_emit_pending(md_ctx *ctx) {
@@ -1379,7 +1381,15 @@ static TH_NOINLINE void md_emit_pending(md_ctx *ctx) {
                 md_forget_label_walks(ctx);
             }
         }
-        if (marker->open[0] == '[' && !ctx->line_has_content && ctx->para_start) {
+        if (marker->open[0] == '[' && TH_UNLIKELY(ctx->result_end >= 0)) {
+            /* a line a result began or put markers on may start a paragraph whatever the lines before hold */
+            Py_ssize_t line = md_head_start(ctx->out.data, ctx->out.len);
+            if (line >= 0 && ctx->result_end >= line) {
+                marker->flags |= MD_MARK_LABEL | MD_MARK_LABEL_READ;
+            } else if (!ctx->line_has_content) {
+                marker->flags |= MD_MARK_LABEL;
+            }
+        } else if (marker->open[0] == '[' && !ctx->line_has_content && ctx->para_start) {
             marker->flags |= MD_MARK_LABEL;
         }
         marker->open_at = ctx->out.len;
