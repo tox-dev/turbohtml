@@ -726,22 +726,18 @@ static int ser_closes_cell(uint16_t atom) {
            atom != TH_TAG_FRAMESET && atom != TH_TAG_FRAME;
 }
 
-/* Whether element, a table part or table read by HTML rules while a table is open, stands where the table insertion
-   modes put it, under the element open above it: a section, caption or column group under a table, a column under a
-   table or column group, a row under a table or section, a cell under a row, section or table, a table under a cell.
-   A reparse then opens it there, inside the section or row it implies, with its children in the same context;
-   elsewhere its start tag may close the cell or table it stands in. An open select changes nothing: the parser reads
-   its content by the rules of the mode around it. The walk passes an element below its root, whose parent is an
-   element. */
+/* Whether element, a table part read by HTML rules while a table is open, stands where the table insertion modes put
+   it, under the element open above it: a section, caption or column group under a table, a column under a table or
+   column group, a row under a table or section, a cell under a row, section or table. A reparse then opens it there,
+   inside the section or row it implies, with its children in the same context; elsewhere its start tag may close the
+   cell or table it stands in. An open select changes nothing: the parser reads its content by the rules of the mode
+   around it. The walk passes an element below its root, whose parent is an element. */
 static int ser_table_part_placed(const th_node *element, uint16_t atom, const th_node *open) {
     const th_node *parent = element->parent;
     if (open != parent || parent->ns != TH_NS_HTML) {
         return 0;
     }
     uint16_t above = ser_reparsed_atom(parent);
-    if (atom == TH_TAG_TABLE) {
-        return above == TH_TAG_TD || above == TH_TAG_TH;
-    }
     if (atom == TH_TAG_COL) {
         return above == TH_TAG_TABLE || above == TH_TAG_COLGROUP;
     }
@@ -752,7 +748,7 @@ static int ser_table_part_placed(const th_node *element, uint16_t atom, const th
     if (atom == TH_TAG_TD || atom == TH_TAG_TH) {
         return above == TH_TAG_TR || above == TH_TAG_TABLE || section;
     }
-    /* the caller passes a table or a name that closes a cell, so a caption, column group or section is left */
+    /* the caller passes a name that closes a cell, so a caption, column group or section is left */
     return above == TH_TAG_TABLE;
 }
 
@@ -1204,6 +1200,31 @@ static Py_ssize_t ser_select_in_scope(const ser_reparse_frame *frames, Py_ssize_
     return -1;
 }
 
+/* The frame of the table a table start tag read by HTML rules closes in a reparse where the walk carries a table mode,
+   0 when the tag opens a table where it stands, or -1 when the walk cannot tell, past SER_END_SCAN frames or at the
+   base. The innermost table part or table open on the walk's stack picks the mode, whatever foster parenting placed
+   above it: a cell or caption reads the tag by the "in body" rules, which open a nested table; a section, row, column
+   group or table closes the table below it. The look passes foreign elements, which change no mode. A template whose
+   content reads by a table mode never lies below the tag: the table part that picks the mode stops the walk, and the
+   elements that leave "in template" be hold no HTML element but a template, which picks a mode of its own. */
+static Py_ssize_t ser_table_closed(const ser_reparse_frame *frames, Py_ssize_t depth) {
+    int part = 0;
+    for (Py_ssize_t at = depth; at > 0 && depth - at < SER_END_SCAN; at--) {
+        if (!ser_frame_html(frames, at)) {
+            continue;
+        }
+        uint16_t open = ser_reparsed_atom(frames[at].node);
+        if (open == TH_TAG_TABLE) {
+            return at;
+        }
+        if (!part && (open == TH_TAG_TD || open == TH_TAG_TH || open == TH_TAG_CAPTION)) {
+            return 0;
+        }
+        part |= ser_closes_cell(open);
+    }
+    return -1;
+}
+
 /* The frame of the element that opened the RCDATA the top of the walk's stack reads its children in: the lowest frame
    whose parent reads outside RCDATA, or 0 when the look passes SER_END_SCAN frames. The base frame, where root's svg
    or math start tag reads, never reads RCDATA, so the look stops above it. */
@@ -1349,8 +1370,25 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                     dropped = atom == TH_TAG_SELECT;
                 }
             }
+            /* a table start tag a table mode reads closes the open table first, then reads by the mode that leaves */
+            while (exact && ser_context_html(context) && atom == TH_TAG_TABLE && (top & SER_IN_TABLE)) {
+                Py_ssize_t table = ser_table_closed(walked->frames, depth);
+                if (table == 0) {
+                    break;
+                }
+                if (table < 0) {
+                    exact = 0;
+                    scrambled = SER_CONTEXT(SER_IN_SVG);
+                    break;
+                }
+                for (; depth >= table; depth--) {
+                    ser_note_popped(walked, walked->frames[depth].node, walked->frames[table - 1].value);
+                }
+                top = walked->frames[depth].value;
+                context = ser_context_of(top);
+            }
             if (exact && !dropped && ser_context_html(context) &&
-                (((ser_closes_cell(atom) || atom == TH_TAG_TABLE) && (top & SER_IN_TABLE) &&
+                ((ser_closes_cell(atom) && (top & SER_IN_TABLE) &&
                   !ser_table_part_placed(node, atom, walked->frames[depth].node)) ||
                  ((atom == TH_TAG_A || atom == TH_TAG_NOBR) && (top & SER_FORMATTING_OPEN)) ||
                  ((top & SER_CLOSABLE_OPEN) && ((th_tag_flags(atom) & TH_TAG_SPECIAL) || ser_closable(atom))))) {

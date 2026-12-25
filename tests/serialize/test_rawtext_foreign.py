@@ -1304,3 +1304,37 @@ def test_select_or_input_closes_select_in_scope(
     write: Callable[[Document], str], build: Callable[[], Document], *, exact: bool
 ) -> None:
     _reads_back(write(build()), exact=exact)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("path", "exact"),
+    [
+        # the inner table start tag closes the outer table, so the end tag of the HTML annotation-xml closes the
+        # MathML one, and the mglyph after it reads as MathML
+        pytest.param(("div", "b"), True, id="foster-parented"),
+        pytest.param(("tbody", "tr", "div", "b"), True, id="row"),
+        # a cell or caption reads the start tag by the "in body" rules, which nest the table
+        pytest.param(("tr", "td", "div", "b"), True, id="cell"),
+        pytest.param(("caption", "div", "b"), True, id="caption"),
+        pytest.param(("div",) * 33, False, id="past-scan"),
+    ],
+)
+def test_table_start_tag_closes_open_table(
+    write: Callable[[Document], str], path: tuple[str, ...], *, exact: bool
+) -> None:
+    _reads_back(write(_table_in_table(*path)), exact=exact)
+
+
+def _table_in_table(*path: str) -> Document:
+    document = parse('<math><annotation-xml encoding="text/html"></annotation-xml></math>')
+    table = Element("table")
+    document.select("annotation-xml")[0].append(table)
+    holder = table
+    for name in path:
+        child = Element(name)
+        holder.append(child)
+        holder = child
+    holder.append(Element("annotation-xml", children=[Element("table")]))
+    table.append(Element("mglyph", children=[_style()]))
+    return document
