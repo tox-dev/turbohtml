@@ -102,6 +102,23 @@ def test_xsd_simple_type_reports_stack_limit(
         check(typed("xs:string"), "<v>hello</v>")
 
 
+@pytest.mark.parametrize(
+    ("factory", "source"),
+    [
+        pytest.param(XMLSchema, typed("xs:string"), id="xsd"),
+        pytest.param(
+            RelaxNG, '<element xmlns="http://relaxng.org/ns/structure/1.0" name="v"><text/></element>', id="relaxng"
+        ),
+    ],
+)
+def test_schema_compile_entry_reports_stack_limit(
+    schema_stack_guard: Callable[[int | str], None], factory: Callable[[str], object], source: str
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(7)
+    with pytest.raises(RecursionError, match="schema compilation needs more C stack"):
+        factory(source)
+
+
 def test_schema_stack_guard_rejects_non_integer(
     schema_stack_guard: Callable[[int | str], None],
 ) -> None:  # pragma: no cover  # C coverage builds only

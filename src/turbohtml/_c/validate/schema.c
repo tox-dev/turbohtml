@@ -1065,7 +1065,7 @@ PyObject *turbohtml_coverage_schema_stack_guard(PyObject *Py_UNUSED(module), PyO
     "use a shallower schema"
 
 enum { SCHEMA_STACK_RELAXNG_TEXT = 1, SCHEMA_STACK_XSD_SIMPLE_TYPE = 2, SCHEMA_STACK_ENTRY = 3 };
-enum { SCHEMA_STACK_RELAXNG_ADOPT = 4, SCHEMA_STACK_RELAXNG_PLACE = 5 };
+enum { SCHEMA_STACK_RELAXNG_ADOPT = 4, SCHEMA_STACK_RELAXNG_PLACE = 5, SCHEMA_STACK_COMPILE_ENTRY = 7 };
 
 /* Look up a schema element node's precomputed qname. schema_build_qname_cache enters every
    element node of the schema tree before any classification runs, and is_schema_el only ever
@@ -1637,7 +1637,7 @@ static th_node *document_root(th_tree *tree) {
     return NULL; /* GCOVR_EXCL_LINE: a parsed XML document always has a root element */
 }
 
-PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
+static TH_NOINLINE PyObject *schema_compile(PyObject *module, PyObject *args) {
     (void)module;
     int kind;
     PyObject *source;
@@ -1698,6 +1698,21 @@ PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
         return NULL;         /* GCOVR_EXCL_LINE */
     }
     return capsule;
+}
+
+/* Compiling walks the schema on explicit stacks, so the C stack it takes does not grow with the schema, but frames
+   such as rng_build_from's and rng_scan's make it several KiB in a gcc release build, none of it checked against the
+   floor. CPython 3.13 and older bound no C stack, so a caller deep in C recursion on a small thread stack can arrive
+   with less than that left; the entry asks on a small frame first, as validation's does. */
+PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
+#ifdef TH_STACK_FLOOR
+    if (TH_FRAME_ADDRESS() < SCHEMA_ENTRY_FLOOR(SCHEMA_STACK_COMPILE_ENTRY)) {
+        PyErr_SetString(PyExc_RecursionError, "schema compilation needs more C stack than this thread has left; run it "
+                                              "on a thread with a larger stack");
+        return NULL;
+    }
+#endif
+    return schema_compile(module, args);
 }
 
 static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, PyObject *kwargs) {
