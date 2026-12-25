@@ -1051,9 +1051,15 @@ static const th_noscript_span *mini_noscript_span(const th_minify_source *source
 }
 
 /* Whether a reparse may read node's children as text, every tag among them included: the walk reaches the children of
-   a raw-text or RCDATA element when it escapes them, or when the element holds markup the parser never puts there. */
-static int mini_holds_text(const th_node *node) {
-    return ser_text_only_parent(node) || (node->ns == TH_NS_HTML && ser_reparsed_atom(node) == TH_TAG_PLAINTEXT);
+   a raw-text or RCDATA element when it escapes them, or when the element holds markup the parser never puts there. A
+   noscript holds markup where scripting is off. */
+static int mini_holds_text(const th_tree *tree, const th_node *node) {
+    if (node->ns != TH_NS_HTML) {
+        return 0;
+    }
+    uint16_t atom = ser_reparsed_atom(node);
+    uint8_t flags = th_tag_flags(atom);
+    return (flags & TH_TAG_RCDATA) || is_rawtext_tag(atom, flags, tree->scripting);
 }
 
 /* Minified outer serialization. The walk is iterative like serialize_compact,
@@ -1075,8 +1081,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
        parsed plaintext element ends the document: its end tag, and every ancestor's
        after it, would reparse as literal text. EOF closes them all instead. */
     int after_plaintext = 0;
-    /* how many open elements a reparse reads the children of as text: below one, every tag is text, so leaving one out
-       changes that text */
+    /* how many open elements a reparse reads the children of as text: below one, every tag, attribute and space is
+       text, so the walk writes them as serialize() does, since any change to them changes that text; comments go as
+       the strip_comments option says, as they do inside raw text */
     int in_text = 0;
     /* a document minify copies noscript content, and the source from a cut onward, as the source spelled it */
     const th_minify_source *source = opts->source;
@@ -1110,8 +1117,8 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             if (!(st->inner && node == root) && !(opts->omit_optional_tags && in_text == 0 && node != root &&
                                                   (source == NULL || node != source->keep_body) &&
                                                   mini_omit_start_tag(tree, node, opts->strip_comments))) {
-                mini_open_tag(out, tree, node, st, opts->unquote_attributes, opts->minify_css,
-                              opts->minify_css_baseline);
+                mini_open_tag(out, tree, node, st, opts->unquote_attributes && in_text == 0,
+                              opts->minify_css && in_text == 0, opts->minify_css_baseline);
             }
             ser_inject_head_meta(out, tree, node, st);
             if (node->ns == TH_NS_HTML && is_serialize_void_atom(node->atom)) {
@@ -1127,8 +1134,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 /* the JS and CSS minifiers parse text alone, so a markup child keeps the content verbatim */
                 if (rawtext_markup_child(node) != NULL) {
                     ser_put_rawtext_markup(out, tree, node, node->first_child, st, opts->strip_comments);
-                } else if (!(opts->minify_js && mini_emit_script_js(out, tree, node, opts)) &&
-                           !(opts->minify_css && mini_emit_style_css(out, tree, node, opts->minify_css_baseline))) {
+                } else if (in_text != 0 ||
+                           (!(opts->minify_js && mini_emit_script_js(out, tree, node, opts)) &&
+                            !(opts->minify_css && mini_emit_style_css(out, tree, node, opts->minify_css_baseline)))) {
                     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
                         sbuf_put_rawtext_node(out, tree, child);
                     }
@@ -1149,7 +1157,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 if (node->tag_flags & TH_TAG_FORMATTING) {
                     formatting++;
                 }
-                in_text += mini_holds_text(node);
+                in_text += mini_holds_text(tree, node);
                 descend = node->first_child;
             } else if (!(st->inner && node == root) &&
                        !(opts->omit_optional_tags && in_text == 0 && node != root &&
@@ -1172,7 +1180,10 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 out->failed = 1;                                       /* GCOVR_EXCL_LINE: allocation failure */
                 return;                                                /* GCOVR_EXCL_LINE: allocation failure */
             }
-            if (opts->collapse_whitespace && preserve == 0) {
+            if (in_text != 0) {
+                sbuf_put_text(out, node->text, node->text_len, 0, st->formatter);
+                last_was_space = 0;
+            } else if (opts->collapse_whitespace && preserve == 0) {
                 mini_put_collapsed_text(out, node->text, node->text_len, st->formatter, &last_was_space);
             } else {
                 mini_put_text(out, node->text, node->text_len, st->formatter);
@@ -1226,7 +1237,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 if (node->tag_flags & TH_TAG_FORMATTING) {
                     formatting--;
                 }
-                in_text -= mini_holds_text(node);
+                in_text -= mini_holds_text(tree, node);
                 if (!after_plaintext && !(st->inner && node == root) &&
                     !(opts->omit_optional_tags && in_text == 0 && node != root &&
                       ser_end_tag_omissible(tree, node, opts->strip_comments, formatting, trailing_formatting,

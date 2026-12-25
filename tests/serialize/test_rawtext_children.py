@@ -130,6 +130,28 @@ def test_rawtext_children_minify_writes_every_tag_read_as_text(page: str, holder
     assert element.serialize() in document.serialize(Html(layout=Minify()))
 
 
+@pytest.mark.parametrize("holder", ["textarea", "title"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            lambda: Element("b", {"href": "text/html", "style": "color : red", "hidden": ""}, [Text(" a  <  b ")]),
+            id="attributes-and-spaces",
+        ),
+        pytest.param(lambda: Element("script", children=[Text("var  a = 1;")]), id="script"),
+        pytest.param(lambda: Element("style", children=[Text("a { color: red }")]), id="style"),
+    ],
+)
+def test_rawtext_children_minify_writes_markup_read_as_text_verbatim(
+    holder: str, content: Callable[[], Element]
+) -> None:
+    document = parse("<div></div>")
+    element = Element(holder, children=[content()])
+    document.select("div")[0].append(element)
+    layout = Minify(minify_js=JSMinify(), minify_css=CSSMinify())
+    assert element.serialize() in document.serialize(Html(layout=layout))
+
+
 @pytest.mark.parametrize("layout", [pytest.param(None, id="compact"), pytest.param(Indent(2), id="indent")])
 def test_rawtext_children_serialize_iter(layout: Indent | None) -> None:
     assert "".join(_mixed("script").serialize_iter(Html(layout=layout))) == "<script>a<<b>i&lt;</b><!--c--></script>"
