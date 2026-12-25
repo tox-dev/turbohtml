@@ -8288,11 +8288,13 @@ def test_converter_result_whole_definition_stays(result: str, html: str) -> None
         pytest.param("[r]: <x>", '<p><s><v>a</v> "p\\wn</s>"</p>', '[r]\\: <x> "p\\\\wn"', id="nested-escaped-title"),
         pytest.param("[r]: <", "<p><s><v>a</v>pwn</s></p>", "[r]\\: \\<pwn", id="nested-angle-left-open"),
         pytest.param("[r]: ", "<p><s><v>a</v>pwn</s></p>", "[r]\\: pwn", id="nested-destination-to-end"),
+        pytest.param("[r]: /x ", "<p><v>a</v><d>ad</d>(pwn)</p>", "[r]: /x \\(pwn)", id="dropped-text"),
+        pytest.param("[r]: /x ", "<p><v>a</v><w>ad</w>(pwn)</p>", "[r]: /x  \\(pwn)", id="replaced-text"),
     ],
 )
 def test_converter_result_definition_takes_no_document_title(result: str, html: str, expected: str) -> None:
     # past a destination a result ends, the document text written next would be the definition's title
-    converters = {"v": _returns(result), "s": _passes}
+    converters = {"v": _returns(result), "s": _passes, "d": _returns(""), "w": _returns(" ")}
     options = Markdown(converters=converters, document=Markdown.Document(block_spacing="single"))
     markdown = parse(html).to_markdown(options)
     assert markdown == expected

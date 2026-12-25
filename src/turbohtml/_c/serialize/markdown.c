@@ -1646,7 +1646,8 @@ static TH_NOINLINE int md_put_translit(md_ctx *ctx, Py_UCS4 ch, int escape) {
 
 static void md_put_plain(md_ctx *ctx, Py_UCS4 ch, int escape) {
     if (TH_UNLIKELY(ctx->title_open)) {
-        ctx->title_open = 0;
+        /* a converter's text may never reach the output, so only text written outside one uses the flag up */
+        ctx->title_open = ctx->converting;
         /* after a definition's destination a result ended, a quote or `(` would open its title */
         escape |= ch == '"' || ch == '\'' || ch == '(';
     }
