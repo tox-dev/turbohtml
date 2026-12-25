@@ -4171,22 +4171,21 @@ def test_children_beside_many_heads_cost_linear_steps(work_steps: WorkSteps) -> 
 
 def test_member_lookup_memory_does_not_grow_with_model_and_elements(peak_bytes: PeakBytes) -> None:
     # each element sorts its model's declarations into one buffer of the validate() call, not a copy of its own
-    def schema(count: int) -> str:
-        choice = "".join(f'<xs:element name="e{index}"/>' for index in range(count))
-        return _xsd(
-            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="w" maxOccurs="unbounded">'
-            f'<xs:complexType><xs:choice minOccurs="0">{choice}</xs:choice></xs:complexType></xs:element>'
-            '</xs:sequence></xs:complexType></xs:element><xs:element name="h"/>'
-            '<xs:element name="m" substitutionGroup="h"/>'
-        )
-
+    # the schema and document are built in the child: a Windows command line holds about 32,000 characters
+    schema: Final[str] = _xsd(
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="w" maxOccurs="unbounded">'
+        '<xs:complexType><xs:choice minOccurs="0">@</xs:choice></xs:complexType></xs:element>'
+        '</xs:sequence></xs:complexType></xs:element><xs:element name="h"/>'
+        '<xs:element name="m" substitutionGroup="h"/>'
+    )
     script: Final[str] = (
         "import sys, tracemalloc\nfrom turbohtml import parse_xml\nfrom turbohtml.validate import XMLSchema\n"
-        "schema = XMLSchema(sys.argv[1])\ndocument = parse_xml(sys.argv[2])\n"
+        "choice = ''.join(f'<xs:element name=\"e{index}\"/>' for index in range(int(sys.argv[2])))\n"
+        "schema = XMLSchema(sys.argv[1].replace('@', choice))\n"
+        "document = parse_xml('<r>' + '<w><m/></w>' * 2000 + '</r>')\n"
         "tracemalloc.start()\nschema.validate(document)\nprint(tracemalloc.get_traced_memory()[1])\n"
     )
-    document: Final[str] = f"<r>{'<w><m/></w>' * 2000}</r>"
-    assert peak_bytes(script, (schema(1000), document)) < 2 * peak_bytes(script, (schema(10), document))
+    assert peak_bytes(script, (schema, "1000")) < 2 * peak_bytes(script, (schema, "10"))
 
 
 def test_xsi_type_down_a_long_simple_type_chain_in_linear_steps(work_steps: WorkSteps) -> None:
