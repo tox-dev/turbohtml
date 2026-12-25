@@ -7951,19 +7951,12 @@ static int md_definition_unfinished(const Py_UCS4 *data, Py_ssize_t colon, Py_ss
     return at == len && followed;
 }
 
-/* Where in data the `:` is of a link reference definition (CommonMark 4.7) that the line from start opens and leaves
-   unfinished at the end of data, or -1. *parsed gets the `:` of any definition the line opens, finished or not, or
-   -1. */
-static Py_ssize_t md_definition_open_at(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len, int followed,
+/* Where in data the `:` is of a link reference definition (CommonMark 4.7) whose label opens at the `[` at at, a line's
+   first content, and that it leaves unfinished at the end of data, or -1. *parsed gets the `:` of the definition,
+   finished or not, or -1. */
+static Py_ssize_t md_definition_open_at(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t len, int followed,
                                         Py_ssize_t *parsed) {
     *parsed = -1;
-    Py_ssize_t at = start;
-    while (at < len && at - start < 3 && data[at] == ' ') {
-        at++;
-    }
-    if (at == len || data[at] != '[') {
-        return -1;
-    }
     int text = 0;
     Py_ssize_t colon = md_label_colon(data, at + 1, len, &text, 0);
     if (!text || colon < 0) {
@@ -8264,13 +8257,8 @@ static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, 
     if (origin == own) {
         return -1; /* a definition the converter writes is its own, around the text it was handed too */
     }
-    /* the markers end where at most three spaces before the `[` do */
-    Py_ssize_t head = at;
-    while (head > start && at - head < 3 && data[head - 1] == ' ') {
-        head--;
-    }
     Py_ssize_t parsed;
-    (void)md_definition_open_at(data, head, len, 0, &parsed);
+    (void)md_definition_open_at(data, at, len, 0, &parsed);
     if (parsed < 0) {
         return -1;
     }
