@@ -25,7 +25,8 @@
    the chosen capacity to *cap_out and its `capacity * elem_size` byte size to *bytes_out. Returns 1
    on success, or 0 when doubling or the byte size would exceed SIZE_MAX, so the caller reports OOM
    without touching its buffer. Counts and sizes are size_t; a caller whose capacity field is
-   narrower casts in and clamps the result back. */
+   narrower casts in and clamps the result back. cap_out is a local the caller stores into its capacity field only
+   after the allocation succeeds, so a failed allocation leaves the buffer and its capacity in step. */
 static inline int th_grow_cap(size_t needed, size_t current, size_t initial, size_t elem_size, size_t *cap_out,
                               size_t *bytes_out) {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
