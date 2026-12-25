@@ -1059,11 +1059,9 @@ static int xsd_index_choices(th_schema *schema) {
         xchoice *choice = arena_alloc(&schema->mem, sizeof(xchoice));
         edecl *branches = arena_alloc(&schema->mem, entry->particle_count * sizeof(edecl));
         const xnode **heads = arena_alloc(&schema->mem, entry->particle_count * sizeof(xnode *));
-        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-        if (choice == NULL || branches == NULL || heads == NULL) {
-            /* GCOVR_EXCL_BR_STOP */
-            PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-            return -1;        /* GCOVR_EXCL_LINE */
+        if (choice == NULL || branches == NULL || heads == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            PyErr_NoMemory();                                      /* GCOVR_EXCL_LINE */
+            return -1;                                             /* GCOVR_EXCL_LINE */
         }
         *choice = (xchoice){branches, (Py_ssize_t)entry->particle_count, optional, 1, heads, 0};
         for (at = 0; at < entry->particle_count; at++) {

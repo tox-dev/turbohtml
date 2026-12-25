@@ -2149,24 +2149,25 @@ def test_choice_of_elements_scales_linearly(work_steps: WorkSteps, branch: str, 
 
 
 def test_choice_of_elements_cost_does_not_grow_with_the_member_chain(work_steps: WorkSteps) -> None:
-    # every child sits 100 heads below the head a branch names; testing that head costs the same as one head down
-    def validate(depth: int) -> Callable[[], bool]:
-        chain = "".join(
-            f'<xs:element name="h{index}" substitutionGroup="h{index - 1}"/>' for index in range(1, depth + 1)
-        )
+    # each child is tried at every choice; one 100 heads below the branch costs there what one a head below costs
+    chain = "".join(f'<xs:element name="h{index}" substitutionGroup="h{index - 1}"/>' for index in range(1, 101))
+    document = parse_xml(f"<r>{'<h100/>' * 500}</r>")
+
+    def validate(head: str) -> Callable[[], bool]:
         choice = (
-            '<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element ref="h0"/><xs:element ref="b"/></xs:choice>'
+            f'<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element ref="{head}"/><xs:element ref="b"/>'
+            "</xs:choice>"
         )
         schema: Final[XMLSchema] = XMLSchema(
             _xsd(
                 f'<xs:element name="h0"/>{chain}<xs:element name="b"/><xs:element name="r"><xs:complexType>'
-                f"<xs:sequence>{choice * 20}</xs:sequence></xs:complexType></xs:element>"
+                f"<xs:sequence>{choice * 50}</xs:sequence></xs:complexType></xs:element>"
             )
         )
-        return partial(schema.is_valid, parse_xml(f"<r>{f'<h{depth}/>' * 500}</r>"))
+        return partial(schema.is_valid, document)
 
-    work_steps.assert_within(validate(100), validate(1), factor=2)
-    assert validate(100)()
+    work_steps.assert_within(validate("h0"), validate("h99"), factor=1.5)
+    assert validate("h0")()
 
 
 @pytest.mark.parametrize(
@@ -2191,6 +2192,29 @@ def test_choice_of_elements_takes_a_child_some_branch_names(document: str, *, va
         '</xs:sequence></xs:complexType></xs:element><xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>'
         '<xs:element name="d" substitutionGroup="m"/><xs:element name="g"/><xs:element name="n" substitutionGroup="g"/>'
         '<xs:element name="q" substitutionGroup="h" block="substitution"/><xs:element name="k" substitutionGroup="q"/>'
+    )
+    assert check(schema, document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r><h2/></r>", True, id="branch-name"),
+        pytest.param("<r><m1/></r>", True, id="member-of-a-head-branch"),
+        pytest.param("<r><m4/></r>", False, id="member-of-a-head-branch-that-blocks-substitution"),
+        pytest.param("<r><n/></r>", False, id="member-of-a-head-no-branch-names"),
+    ],
+)
+def test_choice_of_more_head_branches_than_the_child_has_heads(document: str, *, valid: bool) -> None:
+    # four branches name heads and each child has one: searching the branches for that head is the cheaper test
+    heads = "".join(
+        f'<xs:element name="h{index}"{block}/><xs:element name="m{index}" substitutionGroup="h{index}"/>'
+        for index, block in ((1, ""), (2, ""), (3, ""), (4, ' block="substitution"'))
+    )
+    schema = _xsd(
+        '<xs:element name="r"><xs:complexType><xs:choice><xs:element ref="h1"/><xs:element ref="h2"/>'
+        f'<xs:element ref="h3"/><xs:element ref="h4"/></xs:choice></xs:complexType></xs:element>{heads}'
+        '<xs:element name="g"/><xs:element name="n" substitutionGroup="g"/>'
     )
     assert check(schema, document).valid is valid
 
