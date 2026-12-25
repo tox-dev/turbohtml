@@ -1182,7 +1182,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
         case TH_NODE_COMMENT:
             if (!opts->strip_comments) {
                 sbuf_puts(out, "<!--");
-                sbuf_put_comment(out, node);
+                sbuf_put_comment(out, tree, node);
                 sbuf_puts(out, "-->");
                 last_was_space = 0;
             }
@@ -1193,7 +1193,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             break;
         case TH_NODE_PI:
             last_was_space = 0;
-            sbuf_put_html_pi(out, node);
+            sbuf_put_html_pi(out, tree, node);
             break;
         case TH_NODE_CONTENT:
         case TH_NODE_DOCUMENT:

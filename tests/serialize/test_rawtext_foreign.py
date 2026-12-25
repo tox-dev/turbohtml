@@ -4,12 +4,26 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import Document, DocumentFragment, Element, Html, Indent, Minify, Text, parse, parse_fragment
+from turbohtml import (
+    Comment,
+    Document,
+    DocumentFragment,
+    Element,
+    Html,
+    Indent,
+    Minify,
+    ProcessingInstruction,
+    Text,
+    parse,
+    parse_fragment,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, MutableMapping
 
     from work_steps import WorkSteps
+
+    from turbohtml import Node
 
 _WRITERS: Final[list[pytest.ParameterSet]] = [
     pytest.param(Document.serialize, id="serialize"),
@@ -1338,3 +1352,58 @@ def _table_in_table(*path: str) -> Document:
     holder.append(Element("annotation-xml", children=[Element("table")]))
     table.append(Element("mglyph", children=[_style()]))
     return document
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("holder", "make"),
+    [
+        pytest.param("style", lambda: Comment(_LEAK.replace("svg", "style")), id="style-comment"),
+        pytest.param("textarea", lambda: Comment(_LEAK.replace("svg", "textarea")), id="textarea-comment"),
+        pytest.param("script", lambda: ProcessingInstruction("x", _LEAK.replace("svg", "script")), id="script-pi"),
+        pytest.param("xmp", lambda: Element("mi", children=[Comment(_LEAK.replace("svg", "xmp"))]), id="nested"),
+    ],
+)
+def test_comment_in_foreign_element_read_as_text_cannot_end_it(
+    write: Callable[[Document], str], holder: str, make: Callable[[], Node]
+) -> None:
+    document = _foreign_holder(holder, make(), breakout=True)
+    assert not parse(write(document)).select("img")
+
+
+def _foreign_holder(holder: str, child: Node, *, breakout: bool) -> Document:
+    document = parse(f"<math><{holder}></{holder}></math>")
+    math = document.select("math")[0]
+    if breakout:
+        math.children[0].insert_before(Element("ul"))
+    math.select(holder)[0].append(child)
+    return document
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(lambda math: math.inner_html, id="inner"),
+        pytest.param(lambda math: math.children[1].serialize(), id="outer"),
+    ],
+)
+@pytest.mark.parametrize(
+    "insert",
+    [
+        pytest.param(Element.set_inner_html, id="set_inner_html"),
+        pytest.param(lambda div, markup: div.insert_adjacent_html("beforeend", markup), id="insert_adjacent_html"),
+    ],
+)
+def test_comment_in_foreign_element_read_as_text_inserted_elsewhere(
+    write: Callable[[Element], str], insert: Callable[[Element, str], None]
+) -> None:
+    math = _foreign_holder("style", Comment(_LEAK.replace("svg", "style")), breakout=True).select("math")[0]
+    div = parse("<div></div>").select("div")[0]
+    insert(div, write(math))
+    assert not div.select("img")
+
+
+def test_comment_in_foreign_element_read_as_foreign_stays_literal() -> None:
+    data = _LEAK.replace("svg", "style")
+    reparsed = parse(_foreign_holder("style", Comment(data), breakout=False).serialize())
+    assert [node.data for node in reparsed.select("style")[0].children if isinstance(node, Comment)] == [data]

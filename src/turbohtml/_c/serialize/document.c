@@ -581,7 +581,28 @@ static struct th_text_only_seen *ser_walked(sbuf *out) {
     return out->text_only_seen;
 }
 
-SER_NOINLINE int ser_in_text_only(sbuf *out, const th_node *element) {
+static Py_ssize_t ser_parent_contexts(sbuf *out, th_tree *tree, const th_node *parent);
+
+/* Whether a reparse may read element, a foreign element the output writes a script, raw-text or RCDATA tag for, as the
+   HTML element of that name, whose end tag the tokenizer finds even in comment data: where a breakout before it pops
+   the foreign content it stands in, or a foreign parent the walk cannot follow leaves its context open. A tree as the
+   parser left it reparses each foreign element as foreign, so it skips the walk. */
+static int ser_foreign_text_only(sbuf *out, th_tree *tree, const th_node *element) {
+    if (element->type != TH_NODE_ELEMENT || element->ns == TH_NS_HTML ||
+        (ser_tree_as_parsed(tree) && !th_tree_reparse_hazard(tree))) {
+        return 0;
+    }
+    uint16_t atom = ser_reparsed_atom(element);
+    uint8_t flags = th_tag_flags(atom);
+    if (!(flags & TH_TAG_RCDATA) && !is_rawtext_tag(atom, flags, tree->scripting)) {
+        return 0;
+    }
+    return (ser_parent_contexts(out, tree, element) & (SER_CONTEXT(SER_IN_RAWTEXT) | SER_CONTEXT(SER_IN_RCDATA))) != 0;
+}
+
+/* The climb asks the walk about foreign elements only inside the output, up to the node it starts at, where the walk
+   reaches. */
+SER_NOINLINE int ser_in_text_only(sbuf *out, th_tree *tree, const th_node *element) {
     struct th_text_only_seen *walked = ser_walked(out);
     if (walked == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return 0;         /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -589,6 +610,7 @@ SER_NOINLINE int ser_in_text_only(sbuf *out, const th_node *element) {
     th_node_map *seen = &walked->map;
     Py_ssize_t verdict = TH_TEXT_ONLY_OUTSIDE;
     const th_node *walk = element;
+    int written = 1;
     while (walk != NULL) {
         TH_WORK_STEP();
         Py_ssize_t known = th_node_map_find(seen, walk);
@@ -596,10 +618,12 @@ SER_NOINLINE int ser_in_text_only(sbuf *out, const th_node *element) {
             verdict = known;
             break;
         }
-        if (ser_text_only_parent(walk)) {
+        written &= walk != out->written_parent;
+        if (ser_text_only_parent(walk) || (written && ser_foreign_text_only(out, tree, walk))) {
             verdict = TH_TEXT_ONLY_INSIDE;
             break;
         }
+        written &= walk != out->context_root;
         walk = walk->parent;
     }
     for (const th_node *node = element; node != walk; node = node->parent) {
@@ -1478,11 +1502,11 @@ static Py_ssize_t ser_fragment_contexts(th_tree *tree, const th_node *context) {
    first node an earlier walk answered, or past the node the output starts at, then works the contexts out top down
    along the path it climbed and keeps each. Once a node opens foreign content, ser_simulate answers for its whole
    subtree, so the raw-text elements of a deep tree walk each ancestor once. */
-static Py_ssize_t ser_parent_contexts(sbuf *out, th_tree *tree, th_node *parent) {
+static Py_ssize_t ser_parent_contexts(sbuf *out, th_tree *tree, const th_node *parent) {
     struct th_text_only_seen *walked = out->text_only_seen;
     Py_ssize_t climbed = 0;
     Py_ssize_t contexts = SER_CONTEXT(SER_IN_HTML);
-    for (th_node *walk = parent; walk != out->written_parent; walk = walk->parent) {
+    for (const th_node *walk = parent; walk != out->written_parent; walk = walk->parent) {
         TH_WORK_STEP();
         Py_ssize_t known = th_node_map_find(&walked->reparse, walk);
         if (known != 0) {
@@ -2262,7 +2286,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             sbuf_put_comment_start(out, node->text, node->text_len);
             sbuf_put_xml_comment(out, node->text, node->text_len);
         } else {
-            sbuf_put_comment(out, node);
+            sbuf_put_comment(out, tree, node);
         }
         sbuf_puts(out, "-->");
         break;
@@ -2297,7 +2321,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             sbuf_put_xml_pi_data(out, node->text + data_start, node->text_len - data_start);
             sbuf_puts(out, "?>");
         } else {
-            sbuf_put_html_pi(out, node);
+            sbuf_put_html_pi(out, tree, node);
         }
         break;
     case TH_NODE_CONTENT:
