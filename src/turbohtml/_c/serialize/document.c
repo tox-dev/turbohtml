@@ -755,6 +755,15 @@ static int ser_table_part_placed(const th_node *element, uint16_t atom, const th
     return above == TH_TAG_TABLE;
 }
 
+/* Whether a reparse that reads atom's start tag by HTML rules, under an element of value top, opens no element for it:
+   "in body" ignores html, head, body, frame and the table parts, and only an open table or template gives the table
+   parts rules of their own. A frameset may instead replace the body while the frameset-ok flag allows it; the
+   frameset modes then ignore every later tag but noframes, whose content is raw text, so nothing after it reads as
+   markup. */
+static int ser_start_tag_dropped(uint16_t atom, Py_ssize_t top) {
+    return ser_start_tag_ignored(atom) && (!ser_closes_cell(atom) || !(top & SER_IN_TABLE));
+}
+
 /* The elements that put a marker in the list of active formatting elements, so that an a or nobr inside them leaves
    one outside alone. */
 static int ser_formatting_marker(uint16_t atom) {
@@ -1079,6 +1088,13 @@ static Py_ssize_t ser_end_tag_target(const ser_reparse_frame *frames, Py_ssize_t
         }
     }
     Py_ssize_t top = frames[depth].value;
+    /* An end tag whose start tag HTML rules would ignore closes no element once it reaches them: html and body move
+       "in body" to the "after body" modes, which hand every later tag back to it as it was, the table and template
+       modes ignore both, and no HTML element of the other names is open where no table or template is. The base frame
+       holds an element only where HTML rules read its start tag, as an HTML element. */
+    if (ser_start_tag_dropped(atom, top)) {
+        return (at > 0 ? ser_frame_html(frames, at) : frames[0].node != NULL) ? 0 : -1;
+    }
     if (!ser_end_tag_plain(atom, top)) {
         return -1;
     }
@@ -1130,6 +1146,10 @@ static int ser_simulate_end(struct th_text_only_seen *walked, const th_node *ele
         } else if (!frames[*depth].open_void) {
             --*depth;
         }
+        return 1;
+    }
+    /* a void element opens a frame unless the reparse ignores its start tag, and the writers give it no end tag */
+    if (element->ns == TH_NS_HTML && is_serialize_void_atom(element->atom)) {
         return 1;
     }
     while (*depth > 0 && frames[*depth].open_void) {
@@ -1225,7 +1245,10 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                     closes = opener;
                 }
             }
-            if (exact && ser_context_html(context) &&
+            /* an element whose start tag the reparse ignores opens no frame: its children read where its parent's do,
+               and its end tag finds the stack as its parent left it */
+            int dropped = exact && ser_context_html(context) && ser_start_tag_dropped(atom, top);
+            if (exact && !dropped && ser_context_html(context) &&
                 (((ser_closes_cell(atom) || atom == TH_TAG_TABLE) && (top & SER_IN_TABLE) &&
                   !ser_table_part_placed(node, atom, walked->frames[depth].node, top)) ||
                  ((atom == TH_TAG_A || atom == TH_TAG_NOBR) && (top & SER_FORMATTING_OPEN)) ||
@@ -1234,7 +1257,10 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                 exact = 0;
             }
             Py_ssize_t start;
-            if (exact) {
+            if (dropped) {
+                start = SER_CONTEXT(context);
+                value = top;
+            } else if (exact) {
                 int inner = ser_child_context(tree, node, atom, context, drops);
                 start = SER_CONTEXT(context);
                 value = SER_CONTEXT(inner) | ser_carried(top & SER_CARRIED, atom, context);
@@ -1250,7 +1276,7 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                     return;   /* GCOVR_EXCL_LINE: allocation-failure path */
                 }
             }
-            if (exact) {
+            if (exact && !dropped) {
                 reserved = ser_walk_reserve(out, (void **)&walked->frames, &walked->frames_cap, ++depth,
                                             sizeof(ser_reparse_frame));
                 if (!reserved) { /* GCOVR_EXCL_BR_LINE: allocation failure */

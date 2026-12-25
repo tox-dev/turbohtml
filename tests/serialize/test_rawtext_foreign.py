@@ -1105,3 +1105,88 @@ def test_minify_closes_plaintext_that_may_stand_in_raw_text() -> None:
     output = document.serialize(Html(layout=Minify()))
     assert "<plaintext></plaintext></div></u></xmp>" in output
     assert not parse(output).select("img")
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("ignored", "exact"),
+    [
+        *(
+            pytest.param(tag, True, id=tag)
+            for tag in ("td", "th", "tr", "tbody", "thead", "tfoot", "caption", "colgroup", "head", "html", "body")
+        ),
+        # without the body start tag Minify leaves out, the frameset replaces the body and every later tag is ignored
+        pytest.param("frameset", False, id="frameset"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("page", "inner"),
+    [
+        pytest.param("<math><mi></mi></math>", "mi", id="mi"),
+        pytest.param(
+            '<math><annotation-xml encoding="text/html"><svg><foreignObject></foreignObject></svg></annotation-xml>'
+            "</math>",
+            "annotation-xml",
+            id="annotation-xml",
+        ),
+    ],
+)
+def test_ignored_start_tag_leaves_outer_foreign_element_to_end_tag(
+    write: Callable[[Document], str], ignored: str, page: str, inner: str, *, exact: bool
+) -> None:
+    document = parse(page)
+    holder = Element(ignored)
+    document.select("mi, foreignObject")[0].append(holder)
+    holder.append(Element("svg", children=[Element(inner, children=[Element("p")])]))
+    holder.append(_style())
+    _reads_back(write(document), exact=exact)
+
+
+@pytest.mark.parametrize(
+    ("page", "ignored", "write", "expected"),
+    [
+        pytest.param(
+            "<svg><foreignObject><div></div></foreignObject></svg>",
+            "body",
+            Document.serialize,
+            "a<b",
+            id="html-parent",
+        ),
+        pytest.param(
+            "<svg><foreignObject></foreignObject></svg>", "body", Document.serialize, "a<b", id="html-below-root"
+        ),
+        # foreign content rules read the end tag at the foreignObject and close the svg td, so the style reads as svg
+        pytest.param(
+            "<svg><td><foreignObject></foreignObject></td></svg>",
+            "td",
+            Document.serialize,
+            "a&lt;b",
+            id="foreign-namesake",
+        ),
+        pytest.param(
+            "<svg><col><foreignObject></foreignObject></col></svg>", "col", Document.serialize, "a<b", id="void"
+        ),
+        # an outer write leaves the walk nothing below its root to read the end tag by; abbr shares body's name bucket
+        pytest.param(
+            "<svg><abbr><foreignObject></foreignObject></abbr></svg>",
+            "body",
+            lambda document: document.select("svg")[0].html,
+            "a&lt;b",
+            id="nothing-below-root",
+        ),
+        # past 32 foreign elements the walk stops looking for one of the end tag's name
+        pytest.param(
+            f"<svg>{'<g>' * 33}<foreignObject></foreignObject>{'</g>' * 33}</svg>",
+            "body",
+            Document.serialize,
+            "a&lt;b",
+            id="deep-foreign-chain",
+        ),
+    ],
+)
+def test_end_tag_of_ignored_start_tag(page: str, ignored: str, write: Callable[[Document], str], expected: str) -> None:
+    document = parse(page)
+    parent = document.select("div, foreignObject")[-1]
+    parent.append(Element(ignored))
+    parent.append(_style("a<b"))
+    assert f"<style>{expected}</style>" in write(document)
