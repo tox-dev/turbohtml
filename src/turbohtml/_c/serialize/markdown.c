@@ -8351,10 +8351,13 @@ static int md_result_tag_head(PyObject *result) {
 
 /* Where the `:` is of a link reference definition that the line of data from start opens, past the block quote and
    list item markers the line holds, to escape: one, finished or not, whose label a converter call other than own wrote
-   and whose destination or title holds the writer's text, which the marks say came from it, or -1. The lines are read
-   in order, so *seen, the marks before the line's `[`, goes on from where the line before left it. */
-static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len, const md_origin *marks,
-                                         Py_ssize_t mark_count, Py_ssize_t own, Py_ssize_t *seen) {
+   and whose destination or title holds the writer's text, which the marks say came from it, or -1. A label in the text
+   of a code block the writer fenced counts only where the result's lines no longer hold it in the fence, as reading
+   leaves the lines before it. The lines are read in order, so *seen, the marks before the line's `[`, and reading go
+   on from where the line before left them. */
+static Py_ssize_t md_definition_to_close(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len,
+                                         const md_origin *marks, Py_ssize_t mark_count, Py_ssize_t own, Py_ssize_t *seen,
+                                         md_label_reading *reading) {
     Py_ssize_t at = start;
     while (at < len && (data[at] == ' ' || data[at] == '\t' || data[at] == '>' || data[at] == '-' || data[at] == '+' ||
                         data[at] == '*' || data[at] == '.' || data[at] == ')' || is_ascii_digit(data[at]))) {
@@ -8372,14 +8375,14 @@ static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, 
     }
     *seen = mark;
     Py_ssize_t origin = mark > 0 ? marks[mark - 1].id : own;
-    /* a definition the converter writes is its own, around the text it was handed too, and a reader reads none in a
-       code block the writer wrote */
-    if (origin == own || origin == MD_ORIGIN_CODE) {
+    /* a definition the converter writes is its own, around the text it was handed too */
+    if (origin == own) {
         return -1;
     }
     Py_ssize_t parsed;
     (void)md_definition_open_at(data, at, len, 0, &parsed);
-    if (parsed < 0) {
+    /* a reader reads none in a code block the writer fenced, unless the result broke the fence around it */
+    if (parsed < 0 || (origin == MD_ORIGIN_CODE && !md_label_opens(ctx, data, len, at, reading))) {
         return -1;
     }
     /* the destination may start on the next line, past that line's block quote markers */
@@ -8482,9 +8485,13 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
        the output's line holds no more than whitespace and block quote and list item markers yet */
     int first = mark_count > 0 && md_head_start(ctx->out.data, ctx->out.len) >= 0;
     Py_ssize_t seen = 0;
+    md_label_reading code_reading; /* as reading, for the labels in the text of a code block the writer fenced */
+    code_reading.count = 0;
+    code_reading.at = 0;
     for (Py_ssize_t start = 0; mark_count > 0 && start < len;) {
-        Py_ssize_t nested =
-            start > 0 || first ? md_definition_to_close(data, start, len, marks, mark_count, own, &seen) : -1;
+        Py_ssize_t nested = start > 0 || first ? md_definition_to_close(ctx, data, start, len, marks, mark_count, own,
+                                                                         &seen, &code_reading)
+                                               : -1;
         /* the `:` of the definition left unfinished goes among these in order, and once */
         if (colon >= 0 && colon < nested) {
             /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */

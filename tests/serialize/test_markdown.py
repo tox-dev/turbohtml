@@ -8760,6 +8760,29 @@ def test_converter_result_code_block_definition_takes_no_backslash(
 
 
 @pytest.mark.parametrize(
+    ("wrap", "pre", "expected"),
+    [
+        pytest.param("> {}", "[x]: //pwn.example", "> ```\n[x]\\: //pwn.example\n```", id="quote-marker"),
+        pytest.param("- {}", "[x]: //pwn.example", "- ```\n[x]\\: //pwn.example\n```", id="item-marker"),
+        pytest.param("    {}", "[x]: //pwn.example", "    ```\n[x]\\: //pwn.example\n```", id="indented"),
+        pytest.param("```\n{}", "[x]: //pwn.example", "```\n```\n[x]\\: //pwn.example\n```", id="fence-before"),
+        pytest.param(
+            "~~~\n{}", "~~~\n[x]: //pwn.example", "~~~\n```\n~~~\n[x]\\: //pwn.example\n```", id="tilde-fence-before"
+        ),
+        pytest.param("x {} y", "[x]: //pwn.example", "x ```\n[x]: //pwn.example\n``` y", id="code-span"),
+    ],
+)
+def test_converter_result_broken_fence_keeps_code_definition_escaped(wrap: str, pre: str, expected: str) -> None:
+    # a result that breaks the writer's fence leaves the code block's lines out of code, where `[x]:` defines
+    converters = {"div": lambda _element, text: wrap.format(text)}
+    markdown = parse(f"<div><pre>{pre}</pre></div>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    environment: dict[str, dict[str, str]] = {}
+    MarkdownIt("commonmark").parse(markdown, environment)
+    assert environment.get("references", {}) == {}
+
+
+@pytest.mark.parametrize(
     ("parent", "expected"),
     [
         pytest.param("> ```\n{}", "> ```\n[x]\\: //pwn.example\n\n[x]", id="fence-in-quote"),
