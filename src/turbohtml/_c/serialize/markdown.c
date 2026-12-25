@@ -329,13 +329,15 @@ enum { MD_CLOSER_INDENT, MD_CLOSER_RUN, MD_CLOSER_SPACE, MD_CLOSER_NOT };
 #define MD_NO_LINK ((md_link){.end = -1})
 
 /* From out offset at on, or from index at in a result, the text is what converter call id returned, the writer's own
-   text (MD_ORIGIN_WRITER), or either of them (MD_ORIGIN_EITHER), up to the next one. */
+   text (MD_ORIGIN_WRITER), the text of a code block the writer fenced in a converted element (MD_ORIGIN_CODE), which
+   reads as the writer's text but opens no link reference definition, or either of them (MD_ORIGIN_EITHER), up to the
+   next one. */
 typedef struct {
     Py_ssize_t at;
     Py_ssize_t id;
 } md_origin;
 
-enum { MD_ORIGIN_EITHER = -1, MD_ORIGIN_WRITER = 0 };
+enum { MD_ORIGIN_CODE = -2, MD_ORIGIN_EITHER = -1, MD_ORIGIN_WRITER = 0 };
 
 /* The part of an sbuf the writer uses. It fills its buffers through sbuf_reserve and the append helpers, which
    touch these fields alone, and calls none of the HTML serializers' clone, raw text or text-only helpers that keep the
@@ -7201,7 +7203,8 @@ static int md_link_read(md_link *link, const Py_UCS4 *data, Py_ssize_t len, cons
     for (Py_ssize_t at = 0; at < len; at++) {
         TH_WORK_STEP();
         while (mark < mark_count && marks[mark].at <= at) {
-            origin = marks[mark++].id;
+            origin = marks[mark].id == MD_ORIGIN_CODE ? MD_ORIGIN_WRITER : marks[mark].id;
+            mark++;
         }
         Py_UCS4 ch = data[at];
         int escaped = escaped_next;
@@ -8261,8 +8264,10 @@ static Py_ssize_t md_definition_to_close(const Py_UCS4 *data, Py_ssize_t start, 
     }
     *seen = mark;
     Py_ssize_t origin = mark > 0 ? marks[mark - 1].id : own;
-    if (origin == own) {
-        return -1; /* a definition the converter writes is its own, around the text it was handed too */
+    /* a definition the converter writes is its own, around the text it was handed too, and a reader reads none in a
+       code block the writer wrote */
+    if (origin == own || origin == MD_ORIGIN_CODE) {
+        return -1;
     }
     /* the markers end where at most three spaces before the `[` do */
     Py_ssize_t head = at;
@@ -10783,7 +10788,14 @@ static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_le
         md_newline(ctx);
         /* an empty body takes no content line, since a blank one reads as a newline of code */
         if (text_len > 0) {
+            /* a converter may hand the block back, so its parent's result is told the `[` here opens no definition */
+            if (ctx->converting) {
+                md_add_origin(ctx, ctx->out.len, MD_ORIGIN_CODE);
+            }
             md_emit_pre_text(ctx, text, end);
+            if (ctx->converting) {
+                md_add_origin(ctx, ctx->out.len, MD_ORIGIN_WRITER);
+            }
             md_newline(ctx);
         }
         for (Py_ssize_t index = 0; index < fence; index++) {
