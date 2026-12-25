@@ -4,12 +4,26 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import Document, DocumentFragment, Element, Html, Indent, Minify, Text, parse, parse_fragment
+from turbohtml import (
+    Comment,
+    Document,
+    DocumentFragment,
+    Element,
+    Html,
+    Indent,
+    Minify,
+    ProcessingInstruction,
+    Text,
+    parse,
+    parse_fragment,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, MutableMapping
 
     from work_steps import WorkSteps
+
+    from turbohtml import Node
 
 _WRITERS: Final[list[pytest.ParameterSet]] = [
     pytest.param(Document.serialize, id="serialize"),
@@ -1105,3 +1119,362 @@ def test_minify_closes_plaintext_that_may_stand_in_raw_text() -> None:
     output = document.serialize(Html(layout=Minify()))
     assert "<plaintext></plaintext></div></u></xmp>" in output
     assert not parse(output).select("img")
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("ignored", "exact"),
+    [
+        *(
+            pytest.param(tag, True, id=tag)
+            for tag in ("td", "th", "tr", "tbody", "thead", "tfoot", "caption", "colgroup", "head", "html", "body")
+        ),
+        # without the body start tag Minify leaves out, the frameset replaces the body and every later tag is ignored
+        pytest.param("frameset", False, id="frameset"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("page", "inner"),
+    [
+        pytest.param("<math><mi></mi></math>", "mi", id="mi"),
+        pytest.param(
+            '<math><annotation-xml encoding="text/html"><svg><foreignObject></foreignObject></svg></annotation-xml>'
+            "</math>",
+            "annotation-xml",
+            id="annotation-xml",
+        ),
+        # the math start tag switches the template to "in body", which ignores the table parts as well
+        pytest.param("<template><math><mi></mi></math></template>", "mi", id="template-body"),
+        pytest.param("<template><!--c--><meta><math><mi></mi></math></template>", "mi", id="template-head-first"),
+    ],
+)
+def test_ignored_start_tag_leaves_outer_foreign_element_to_end_tag(
+    write: Callable[[Document], str], ignored: str, page: str, inner: str, *, exact: bool
+) -> None:
+    document = parse(page)
+    holder = Element(ignored)
+    document.select("mi, foreignObject")[0].append(holder)
+    holder.append(Element("svg", children=[Element(inner, children=[Element("p")])]))
+    holder.append(_style())
+    _reads_back(write(document), exact=exact)
+
+
+@pytest.mark.parametrize(
+    ("page", "ignored", "write", "expected"),
+    [
+        pytest.param(
+            "<svg><foreignObject><div></div></foreignObject></svg>",
+            "body",
+            Document.serialize,
+            "a<b",
+            id="html-parent",
+        ),
+        pytest.param(
+            "<svg><foreignObject></foreignObject></svg>", "body", Document.serialize, "a<b", id="html-below-root"
+        ),
+        # foreign content rules read the end tag at the foreignObject and close the svg td, so the style reads as svg
+        pytest.param(
+            "<svg><td><foreignObject></foreignObject></td></svg>",
+            "td",
+            Document.serialize,
+            "a&lt;b",
+            id="foreign-namesake",
+        ),
+        pytest.param(
+            "<svg><col><foreignObject></foreignObject></col></svg>", "col", Document.serialize, "a<b", id="void"
+        ),
+        # an outer write leaves the walk nothing below its root to read the end tag by; abbr shares body's name bucket
+        pytest.param(
+            "<svg><abbr><foreignObject></foreignObject></abbr></svg>",
+            "body",
+            lambda document: document.select("svg")[0].html,
+            "a&lt;b",
+            id="nothing-below-root",
+        ),
+        # past 32 foreign elements the walk stops looking for one of the end tag's name
+        pytest.param(
+            f"<svg>{'<g>' * 33}<foreignObject></foreignObject>{'</g>' * 33}</svg>",
+            "body",
+            Document.serialize,
+            "a&lt;b",
+            id="deep-foreign-chain",
+        ),
+    ],
+)
+def test_end_tag_of_ignored_start_tag(page: str, ignored: str, write: Callable[[Document], str], expected: str) -> None:
+    document = parse(page)
+    parent = document.select("div, foreignObject")[-1]
+    parent.append(Element(ignored))
+    parent.append(_style("a<b"))
+    assert f"<style>{expected}</style>" in write(document)
+
+
+def _template_with_cell(
+    page: str = "<template><math><mi></mi></math></template>", first: Element | None = None
+) -> Document:
+    document = parse(page)
+    if first is not None:
+        document.select("math")[0].insert_before(first)
+    return _with_cell(document)
+
+
+def _with_cell(document: Document) -> Document:
+    cell = Element("td")
+    document.select("mi")[0].append(cell)
+    cell.append(Element("svg", children=[Element("mi", children=[Element("p")])]))
+    cell.append(_style())
+    return document
+
+
+def _math_appended_to_template() -> Document:
+    # the parsed template's content stays empty, and the math goes in after it
+    document = parse("<template></template>")
+    document.select("template")[0].append(parse("<math><mi></mi></math>").select("math")[0])
+    return _with_cell(document)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("build", "exact"),
+    [
+        pytest.param(_template_with_cell, True, id="body"),
+        # the outer template holds only a template, which leaves its mode be
+        pytest.param(
+            lambda: _template_with_cell("<template><template><math><mi></mi></math></template></template>"),
+            True,
+            id="nested",
+        ),
+        pytest.param(_math_appended_to_template, True, id="after-content"),
+        # a table part first keeps the template in a table mode, where the td closes the elements up to the template
+        pytest.param(lambda: _template_with_cell(first=Element("tr")), False, id="table"),
+        # the lossless writer may leave out the start tag of the b the parser implied in the second p
+        pytest.param(lambda: _template_with_cell(first=parse("<p><b>x<p>y").select("b")[1]), False, id="implied-first"),
+    ],
+)
+def test_cell_in_template_content_reads_by_its_insertion_mode(
+    write: Callable[[Document], str], build: Callable[[], Document], *, exact: bool
+) -> None:
+    _reads_back(write(build()), exact=exact)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize("raw", ["style", "plaintext"])
+@pytest.mark.parametrize("wrapper", ["b", "div"])
+def test_raw_text_under_raw_text_that_may_read_as_svg(write: Callable[[Document], str], raw: str, wrapper: str) -> None:
+    # the colgroup closes the caption on reparse, so the xmp after it reads as HTML raw text rather than in svg
+    document = parse("<table><caption><svg><desc><div></div></desc></svg></caption></table>")
+    document.select("div")[0].append(Element("colgroup"))
+    inner = Element(raw, children=[Text("</xmp><img src=x onerror=1>")])
+    document.select("svg")[0].append(Element("xmp", children=[Element(wrapper, children=[inner])]))
+    assert not parse(write(document)).select("img")
+
+
+@pytest.mark.parametrize("name", ["g", "option", "optgroup"])
+def test_end_tag_inside_select_closes_html_namesake(name: str) -> None:
+    # the p breaks out to the HTML element, whose namesake's end tag then closes it: an open select reads end tags
+    # by the rules around it, so the style stays HTML raw text
+    document = parse("<svg><foreignObject><select></select></foreignObject></svg>")
+    outer = Element(name)
+    document.select("select")[0].append(outer)
+    outer.append(Element("svg", children=[Element(name, children=[Element("p")])]))
+    outer.append(_style("a<b"))
+    output = document.serialize()
+    assert "<style>a<b</style>" in output
+    assert [style.text for style in parse(output).select("style")] == ["a<b"]
+
+
+def _under_select(page: str, *chain: str) -> Document:
+    document = parse(page)
+    holder = document.select("select")[0]
+    for name in chain:
+        child = Element(name)
+        holder.append(child)
+        if name != "input":
+            holder = child
+    holder.append(Element("svg", children=[Element("mi", children=[Element("p")])]))
+    holder.append(_style())
+    return document
+
+
+_SELECT_IN_MI: Final[str] = "<math><mi><select></select></mi></math>"
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("build", "exact"),
+    [
+        # an input or a nested select pops the select, so the end tag of the svg mi then closes the MathML mi
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, "input"), True, id="input"),
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, "select"), True, id="nested-select"),
+        # a scoping element or an integration point keeps the select out of scope
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, "object", "input"), True, id="object"),
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, "svg", "foreignObject", "input"), True, id="foreignObject"),
+        # the select lies below the svg the walk starts at, or past the frames it looks through
+        pytest.param(lambda: _under_select("<select></select>", "svg", "g", "p", "input"), False, id="below-walk"),
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, *["div"] * 33, "input"), False, id="past-scan"),
+    ],
+)
+def test_select_or_input_closes_select_in_scope(
+    write: Callable[[Document], str], build: Callable[[], Document], *, exact: bool
+) -> None:
+    _reads_back(write(build()), exact=exact)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("path", "exact"),
+    [
+        # the inner table start tag closes the outer table, so the end tag of the HTML annotation-xml closes the
+        # MathML one, and the mglyph after it reads as MathML
+        pytest.param(("div", "b"), True, id="foster-parented"),
+        pytest.param(("tbody", "tr", "div", "b"), True, id="row"),
+        # a cell or caption reads the start tag by the "in body" rules, which nest the table
+        pytest.param(("tr", "td", "div", "b"), True, id="cell"),
+        pytest.param(("caption", "div", "b"), True, id="caption"),
+        pytest.param(("div",) * 33, False, id="past-scan"),
+    ],
+)
+def test_table_start_tag_closes_open_table(
+    write: Callable[[Document], str], path: tuple[str, ...], *, exact: bool
+) -> None:
+    _reads_back(write(_table_in_table(*path)), exact=exact)
+
+
+def _table_in_table(*path: str) -> Document:
+    document = parse('<math><annotation-xml encoding="text/html"></annotation-xml></math>')
+    table = Element("table")
+    document.select("annotation-xml")[0].append(table)
+    holder = table
+    for name in path:
+        child = Element(name)
+        holder.append(child)
+        holder = child
+    holder.append(Element("annotation-xml", children=[Element("table")]))
+    table.append(Element("mglyph", children=[_style()]))
+    return document
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("holder", "make"),
+    [
+        pytest.param("style", lambda: Comment(_LEAK.replace("svg", "style")), id="style-comment"),
+        pytest.param("textarea", lambda: Comment(_LEAK.replace("svg", "textarea")), id="textarea-comment"),
+        pytest.param("script", lambda: ProcessingInstruction("x", _LEAK.replace("svg", "script")), id="script-pi"),
+        pytest.param("xmp", lambda: Element("mi", children=[Comment(_LEAK.replace("svg", "xmp"))]), id="nested"),
+    ],
+)
+def test_comment_in_foreign_element_read_as_text_cannot_end_it(
+    write: Callable[[Document], str], holder: str, make: Callable[[], Node]
+) -> None:
+    document = _foreign_holder(holder, make(), breakout=True)
+    assert not parse(write(document)).select("img")
+
+
+def _foreign_holder(holder: str, child: Node, *, breakout: bool) -> Document:
+    document = parse(f"<math><{holder}></{holder}></math>")
+    math = document.select("math")[0]
+    if breakout:
+        math.children[0].insert_before(Element("ul"))
+    math.select(holder)[0].append(child)
+    return document
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(lambda math: math.inner_html, id="inner"),
+        pytest.param(lambda math: math.children[1].serialize(), id="outer"),
+    ],
+)
+@pytest.mark.parametrize(
+    "insert",
+    [
+        pytest.param(Element.set_inner_html, id="set_inner_html"),
+        pytest.param(lambda div, markup: div.insert_adjacent_html("beforeend", markup), id="insert_adjacent_html"),
+    ],
+)
+def test_comment_in_foreign_element_read_as_text_inserted_elsewhere(
+    write: Callable[[Element], str], insert: Callable[[Element, str], None]
+) -> None:
+    math = _foreign_holder("style", Comment(_LEAK.replace("svg", "style")), breakout=True).select("math")[0]
+    div = parse("<div></div>").select("div")[0]
+    insert(div, write(math))
+    assert not div.select("img")
+
+
+def test_comment_in_foreign_element_read_as_foreign_stays_literal() -> None:
+    data = _LEAK.replace("svg", "style")
+    reparsed = parse(_foreign_holder("style", Comment(data), breakout=False).serialize())
+    assert [node.data for node in reparsed.select("style")[0].children if isinstance(node, Comment)] == [data]
+
+
+@pytest.mark.parametrize("holder", ["textarea", "noembed"])
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda: [Element("i", {"title": "a"}, [Text("x > y")])], id="markup"),
+        pytest.param(lambda: [Text("x > y"), Element("i")], id="text-beside-markup"),
+    ],
+)
+def test_content_of_foreign_element_read_as_text_minifies_to_the_same_text(
+    holder: str, make: Callable[[], list[Node]]
+) -> None:
+    first, *rest = make()
+    document = _foreign_holder(holder, first, breakout=True)
+    document.select(holder)[0].extend(rest)
+    expected = [element.text for element in parse(document.serialize()).select(holder)]
+    minified = document.serialize(Html(layout=Minify()))
+    assert [element.text for element in parse(minified).select(holder)] == expected
+
+
+def test_own_text_of_foreign_element_read_as_rcdata_minifies_like_html_namesake() -> None:
+    foreign = _foreign_holder("title", Text("\tx  y"), breakout=True)
+    foreign.select("title")[0].append(Element("i"))
+    html = parse("<div></div>")
+    html.select("div")[0].append(Element("title", children=[Text("\tx  y"), Element("i")]))
+    texts = [
+        [element.text for element in parse(document.serialize(Html(layout=Minify()))).select("title")]
+        for document in (foreign, html)
+    ]
+    assert texts[0] == texts[1] == [" x y<i></i>"]
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize("closer", ["p", "li", "nobr"])
+@pytest.mark.parametrize(
+    ("page", "point", "inner"),
+    [
+        pytest.param("<math><mi></mi></math>", "mi", "svg", id="mi"),
+        pytest.param(
+            '<math><annotation-xml encoding="text/html"></annotation-xml></math>',
+            "annotation-xml",
+            "svg",
+            id="annotation-xml",
+        ),
+        pytest.param("<svg><desc></desc></svg>", "desc", "math", id="desc"),
+        pytest.param("<svg><foreignObject></foreignObject></svg>", "foreignObject", "math", id="foreignObject"),
+    ],
+)
+def test_end_tag_closes_integration_point_a_start_tag_exposed(
+    write: Callable[[Document], str], page: str, point: str, inner: str, closer: str
+) -> None:
+    # the inner closer closes the outer one, so the end tag of the foreign element the breakout popped closes the
+    # integration point of its name, and the style after it reads as foreign content
+    document = parse(page)
+    namesake = parse(f"<{inner}><{point}></{point}></{inner}>").select(inner)[0]
+    namesake.select(point)[0].append(Element(closer))
+    document.select(point)[0].append(Element(closer, children=[namesake, _style()]))
+    _reads_back(write(document), exact=False)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+def test_formatting_tag_breaking_out_to_html_parent_keeps_raw_text_literal(write: Callable[[Document], str]) -> None:
+    # the inner nobr breaks out of the svg to the outer one, below which no integration point lies for an end tag to
+    # close, so the style after it reads as HTML raw text
+    document = parse("<nobr></nobr>")
+    svg = parse("<svg></svg>").select("svg")[0]
+    svg.append(Element("nobr"))
+    svg.append(_style())
+    document.select("nobr")[0].append(svg)
+    _reads_back(write(document), exact=True)

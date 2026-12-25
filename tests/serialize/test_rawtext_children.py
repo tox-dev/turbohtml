@@ -9,10 +9,12 @@ from turbohtml import (
     CData,
     Comment,
     Document,
+    DocumentFragment,
     Element,
     Html,
     Indent,
     Minify,
+    Node,
     ShadowRoot,
     Text,
     parse,
@@ -64,6 +66,98 @@ def test_rawtext_children_minify_comments(layout: Minify, expected: str) -> None
         "script", children=[Text("a<"), Element("b", children=[Text("i<"), Comment("n")]), Comment("c")]
     )
     assert script.serialize(Html(layout=layout)) == expected
+
+
+@pytest.mark.parametrize(
+    ("last", "layout", "expected"),
+    [
+        pytest.param(Comment("c"), Minify(), "", id="stripped-comment"),
+        pytest.param(
+            Element("xmp", children=[Element("b"), Text("a")]),
+            Minify(),
+            "<xmp><b></b>a</xmp>",
+            id="minify-raw-text-markup",
+        ),
+        pytest.param(
+            Element("xmp", children=[Element("b"), Text("a")]),
+            None,
+            "<xmp><b></b>a</xmp>",
+            id="compact-raw-text-markup",
+        ),
+    ],
+)
+def test_rawtext_children_template_content_has_no_end_tag(last: Node, layout: Minify | None, expected: str) -> None:
+    document = parse("<div></div><template></template>")
+    template = document.select("template")[0]
+    content = template.children[0]
+    assert isinstance(content, DocumentFragment)
+    content.append(last)
+    division = document.select("div")[0]
+    division.append(Element("style", children=[Element("i"), template, Text("y")]))
+    written = division.serialize(Html(layout=layout))
+    assert written == f"<div><style><i></i><template>{expected}</template>y</style></div>"
+
+
+@pytest.mark.parametrize(
+    ("children", "expected"),
+    [
+        pytest.param([Element("b")], "<b></b>", id="formatting-last"),
+        pytest.param(
+            [Element("b"), Element("xmp", children=[Element("i")])], "<b></b><xmp><i></i></xmp>", id="formatting-nested"
+        ),
+    ],
+)
+def test_rawtext_children_minify_formatting_child_keeps_body_end_omitted(
+    children: list[Element], expected: str
+) -> None:
+    document = parse("<div></div>")
+    document.select("div")[0].append(Element("style", children=children))
+    assert document.serialize(Html(layout=Minify())) == f"<div><style>{expected}</style></div>"
+
+
+@pytest.mark.parametrize(
+    ("page", "holder"),
+    [
+        pytest.param("<div></div>", "textarea", id="textarea"),
+        pytest.param("<div></div>", "title", id="title"),
+        pytest.param("<svg><g></g></svg>", "plaintext", id="escaped-plaintext"),
+    ],
+)
+def test_rawtext_children_minify_writes_every_tag_read_as_text(page: str, holder: str) -> None:
+    document = parse(page)
+    element = Element(holder, children=[Element("html", children=[Element("body", children=[Element("rp")])])])
+    document.select("div, g")[0].append(element)
+    assert element.serialize() in document.serialize(Html(layout=Minify()))
+
+
+def test_rawtext_children_minify_writes_escaped_raw_text_verbatim() -> None:
+    document = parse("<svg><g></g></svg>")
+    document.select("g")[0].append(Element("plaintext", children=[Text("<i>x</i>"), Element("b")]))
+    written = document.serialize(Html(layout=Minify())).partition("<plaintext>")[2]
+    assert written == document.serialize().partition("<plaintext>")[2]
+
+
+@pytest.mark.parametrize("holder", ["textarea", "title"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            lambda: Element("b", {"href": "text/html", "style": "color : red", "hidden": ""}, [Text(" a  <  b ")]),
+            id="attributes-and-spaces",
+        ),
+        pytest.param(lambda: Element("b", children=[Element("title", children=[Text(" a  b ")])]), id="nested-holder"),
+        pytest.param(lambda: Element("script", children=[Text("var  a = 1;")]), id="script"),
+        pytest.param(lambda: Element("style", children=[Text("a { color: red }")]), id="style"),
+    ],
+)
+def test_rawtext_children_minify_writes_markup_read_as_text_verbatim(
+    holder: str, content: Callable[[], Element]
+) -> None:
+    document = parse("<div></div>")
+    element = Element(holder, children=[content()])
+    document.select("div")[0].append(element)
+    layout = Minify(minify_js=JSMinify(), minify_css=CSSMinify())
+    assert element.serialize() in document.serialize(Html(layout=layout))
 
 
 @pytest.mark.parametrize("layout", [pytest.param(None, id="compact"), pytest.param(Indent(2), id="indent")])

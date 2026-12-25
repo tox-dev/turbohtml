@@ -524,22 +524,25 @@ struct th_text_only_seen {
 
 enum { TH_TEXT_ONLY_OUTSIDE = 1, TH_TEXT_ONLY_INSIDE = 2 };
 
-int ser_in_text_only(sbuf *out, const th_node *element);
+int ser_in_text_only(sbuf *out, th_tree *tree, const th_node *element);
+/* Whether a reparse may read element, a foreign element, as its HTML raw-text or RCDATA namesake. */
+int ser_foreign_text_only(sbuf *out, th_tree *tree, const th_node *element);
 
-/* In a text-only element, the tokenizer recognizes its end tag even inside comment or PI data. */
-static inline int ser_comment_as_text(sbuf *out, const th_node *node) {
+/* In a text-only element, or a foreign one a reparse may read as such, the tokenizer recognizes its end tag even inside
+   comment or PI data. */
+static inline int ser_comment_as_text(sbuf *out, th_tree *tree, const th_node *node) {
     for (Py_ssize_t index = 1; index < node->text_len; index++) {
         if (node->text[index - 1] == '<' && node->text[index] == '/') {
-            return ser_in_text_only(out, node->parent);
+            return ser_in_text_only(out, tree, node->parent);
         }
     }
     return 0;
 }
 
-static inline void sbuf_put_html_pi(sbuf *out, const th_node *node) {
+static inline void sbuf_put_html_pi(sbuf *out, th_tree *tree, const th_node *node) {
     const Py_UCS4 *text = node->text;
     Py_ssize_t len = node->text_len;
-    if (ser_comment_as_text(out, node)) {
+    if (ser_comment_as_text(out, tree, node)) {
         sbuf_puts(out, "<?");
         sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
         sbuf_putc(out, '>');
@@ -606,10 +609,10 @@ static inline void sbuf_put_rawtext_node(sbuf *out, th_tree *tree, th_node *node
 }
 
 /* The HTML tokenizer also ends a comment at `-->` or `--!>`; parsed data does not hold these, DOM-built data can. */
-static inline void sbuf_put_comment(sbuf *out, const th_node *node) {
+static inline void sbuf_put_comment(sbuf *out, th_tree *tree, const th_node *node) {
     const Py_UCS4 *text = node->text;
     Py_ssize_t len = node->text_len;
-    if (ser_comment_as_text(out, node)) {
+    if (ser_comment_as_text(out, tree, node)) {
         sbuf_put_text(out, text, len, 0, TH_FMT_WHATWG);
         return;
     }
@@ -741,14 +744,16 @@ enum {
 #define SER_IN_SELECT SER_CONTEXT(SER_IN_ANNOTATION + 4)
 #define SER_CLOSABLE_OPEN SER_CONTEXT(SER_IN_ANNOTATION + 5)
 #define SER_OVER_TEXT_INTEGRATION SER_CONTEXT(SER_IN_ANNOTATION + 6)
-/* a Bloom filter of the open elements' names, in the bits left on a 32-bit build */
+#define SER_OVER_INTEGRATION SER_CONTEXT(SER_IN_ANNOTATION + 7)
+/* a Bloom filter of the open elements' names, in the bits left on a 32-bit build, the sign bit spared */
 #define SER_NAME_BUCKETS 16
-#define SER_NAME(atom) SER_CONTEXT(SER_IN_ANNOTATION + 7 + (atom) % SER_NAME_BUCKETS)
-#define SER_NAMES (SER_CONTEXT(SER_IN_ANNOTATION + 7 + SER_NAME_BUCKETS) - SER_CONTEXT(SER_IN_ANNOTATION + 7))
+#define SER_NAME(atom) SER_CONTEXT(SER_IN_ANNOTATION + 8 + (atom) % SER_NAME_BUCKETS)
+#define SER_NAMES (SER_CONTEXT(SER_IN_ANNOTATION + 8 + SER_NAME_BUCKETS) - SER_CONTEXT(SER_IN_ANNOTATION + 8))
 /* the answer when the walk cannot run: a context that escapes the text */
 #define SER_UNREADABLE SER_CONTEXT(SER_IN_SVG)
 #define SER_CARRIED                                                                                                    \
-    (SER_IN_TABLE | SER_FORMATTING_OPEN | SER_IN_SELECT | SER_CLOSABLE_OPEN | SER_OVER_TEXT_INTEGRATION | SER_NAMES)
+    (SER_IN_TABLE | SER_FORMATTING_OPEN | SER_IN_SELECT | SER_CLOSABLE_OPEN | SER_OVER_TEXT_INTEGRATION |              \
+     SER_OVER_INTEGRATION | SER_NAMES)
 
 /* The context of a value that holds one, as the simulation's exact frames do. */
 static inline int ser_context_of(Py_ssize_t value) {
