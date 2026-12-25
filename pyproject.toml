@@ -498,9 +498,9 @@ run.parallel = true
 run.plugins = [
   "covdefaults",
 ]
-# coverage defaults to the sysmon core on 3.14+, which cannot record the per-test dynamic
-# contexts pytest-cov sets via --cov-context (7.15.2 dropped them silently, 7.15.3 warns,
-# and filterwarnings=error turns that into a failure); ctrace supports them
+# coverage defaults to the sysmon core on 3.14+, whose line callbacks run Python code and allocate; the tests that arm a
+# collection for the next allocation (*_during_collection, *_snapshots_arguments) then collect inside the callback
+# instead of inside the C call they target. The C tracer allocates nothing there
 run.core = "ctrace"
 paths.source = [
   "src",
@@ -510,7 +510,6 @@ paths.source = [
   "**\\src",
 ]
 report.exclude_also = [ '@pytest\.mark\.oracle' ]
-html.show_contexts = true
 html.skip_covered = false
 # covdefaults omits */__main__.py by default; the CLI lives there, so gate it like the rest
 covdefaults.subtract_omit = "*/__main__.py"

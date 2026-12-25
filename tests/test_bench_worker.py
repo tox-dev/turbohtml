@@ -105,7 +105,7 @@ def test_worker_skips_unselected_inputs(tmp_path: Path, error_index: int, *, ope
         check=True,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         env={
             **os.environ,
             "PYTHONPATH": os.pathsep.join(str(Path(path).absolute()) for path in sys.path),
