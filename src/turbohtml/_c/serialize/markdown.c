@@ -3178,8 +3178,8 @@ static void md_settle_label(md_ctx *ctx, int when) {
     md_label_span span = ctx->label;
     int defines = 1;
     if (when == MD_SETTLE_SPAN) {
-        /* read as if the next span's opening backtick, which no definition's whitespace or title closer lets on its line,
-           were already written past the end */
+        /* read as if the next span's opening backtick, which no definition's whitespace or title closer lets on its
+           line, were already written past the end */
         sbuf_reserve(&ctx->out, 1);
         if (ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             return;            /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -8462,7 +8462,7 @@ static Py_ssize_t md_definition_to_close(const md_ctx *ctx, const Py_UCS4 *data,
         end += angle && data[end] == '\\';
     }
     /* a title may follow past whitespace and one line ending, to its closer or the end of data */
-    Py_ssize_t title = md_definition_gap(data, end + (angle && end < len), len);
+    Py_ssize_t title = md_definition_gap(data, end + (end < len && data[end] == '>'), len);
     Py_ssize_t title_end = end;
     if (title > end && title < len && (data[title] == '"' || data[title] == '\'' || data[title] == '(')) {
         Py_UCS4 close = data[title] == '(' ? ')' : data[title];

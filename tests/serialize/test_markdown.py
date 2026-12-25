@@ -2042,14 +2042,16 @@ def test_converter_html_block_ends_before_text(html: str, result: str, expected:
         ),
         *(
             pytest.param(name, "", id=name)
-            for name in ("a", "abbr", "code", "h7", "heade", "ula", "zzz", "col-x", "Optgroups", "\u00e9")
+            for name in ("a", "abbr", "code", "h7", "detail", "ula", "zzz", "col-x", "Optgroups", "\u00e9")
         ),
     ],
 )
 def test_converter_line_opening_with_a_block_tag_is_read_as_html_block(name: str, end: str) -> None:
     # a start condition 6 tag opens an HTML block even mid paragraph, whatever else its line holds (CommonMark 4.6)
     result = f"a\n<{name}> <b>\nc"
-    converted = parse("<p><u>u</u>&lt;i&gt;</p>").to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    converted = parse("<p><u>u</u>&lt;i&gt;</p>").to_markdown(
+        Markdown(converters={"u": lambda _element, _text: result})
+    )
     assert converted == f"{result}{end}\\<i>"
 
 
@@ -8288,10 +8290,16 @@ def test_converter_result_whole_definition_stays(result: str, html: str) -> None
         pytest.param("[r]: /x ", '<p><v>a</v><br>"pwn"</p>', '[r]: /x   \n\\"pwn"', id="hard-break"),
         pytest.param("[r]: <x>", '<p><v>a</v> "pwn"</p>', '[r]: <x> \\"pwn"', id="angle"),
         pytest.param("[r]: /x", '<div><v>a</v></div><p>"pwn"</p>', '[r]: /x\n\\"pwn"', id="next-block"),
-        pytest.param("[r]: /x \"t", "<p><v>a</v>pwn\"</p>", '[r]\\: /x "tpwn"', id="title-left-open"),
+        pytest.param('[r]: /x "t', '<p><v>a</v>pwn"</p>', '[r]\\: /x "tpwn"', id="title-left-open"),
+        pytest.param("[r]: /x 't", "<p><v>a</v>pwn'</p>", "[r]\\: /x 'tpwn'", id="single-quote-title-left-open"),
+        pytest.param('[r]: /x "a\\"b', '<p><v>a</v>pwn"</p>', '[r]\\: /x "a\\"bpwn"', id="escaped-title-left-open"),
         pytest.param("[r]: /x\n", '<p><s><v>a</v>"pwn"</s></p>', '[r]\\: /x\n"pwn"', id="nested"),
         pytest.param("[r]: /x\n", "<p><s><v>a</v>(pwn)</s></p>", "[r]\\: /x\n(pwn)", id="nested-parenthesis"),
         pytest.param("[r]: <x>", '<p><s><v>a</v> "pwn</s>"</p>', '[r]\\: <x> "pwn"', id="nested-open"),
+        pytest.param("[r]: /x\n", "<p><s><v>a</v>'pwn'</s></p>", "[r]\\: /x\n'pwn'", id="nested-single-quote"),
+        pytest.param("[r]: <x>", '<p><s><v>a</v> "p\\wn</s>"</p>', '[r]\\: <x> "p\\\\wn"', id="nested-escaped-title"),
+        pytest.param("[r]: <", "<p><s><v>a</v>pwn</s></p>", "[r]\\: \\<pwn", id="nested-angle-left-open"),
+        pytest.param("[r]: ", "<p><s><v>a</v>pwn</s></p>", "[r]\\: pwn", id="nested-destination-to-end"),
     ],
 )
 def test_converter_result_definition_takes_no_document_title(result: str, html: str, expected: str) -> None:
@@ -8903,9 +8911,7 @@ def test_converter_result_fence_keeps_nested_definition_escaped(parent: str, exp
 @pytest.mark.parametrize(
     ("html", "expected"),
     [
-        pytest.param(
-            "<p><span><c>a</c>{}</span></p>", "[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="paragraph"
-        ),
+        pytest.param("<p><span><c>a</c>{}</span></p>", "[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="paragraph"),
         pytest.param(
             "<blockquote><p><span><c>a</c>{}</span></p></blockquote>",
             "> \n> \n> [<code>\\]\\: \\/\\/pwn\\.example</code>](/u)",
