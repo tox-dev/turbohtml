@@ -8758,6 +8758,22 @@ def test_converter_result_writer_link_at_line_start_keeps_definition_escaped(htm
 
 
 @pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param("`]: //pwn.example`", "[`]\\: //pwn.example`](/u)", id="code-span"),
+        pytest.param("x]: //pwn.example", "[x]\\: //pwn.example](/u)", id="plain"),
+    ],
+)
+def test_converter_result_in_link_text_opens_no_definition(result: str, expected: str) -> None:
+    # the writer's `](/u)` goes on with a destination the result leaves at its end, which takes the link's URL in
+    markdown = parse("<p><a href='/u'><v>x</v></a></p>").to_markdown(Markdown(converters={"v": _returns(result)}))
+    assert markdown == expected
+    environment: dict[str, dict[str, str]] = {}
+    MarkdownIt("commonmark").parse(markdown, environment)
+    assert environment.get("references", {}) == {}
+
+
+@pytest.mark.parametrize(
     ("parent", "child", "label", "html", "expected"),
     [
         pytest.param(

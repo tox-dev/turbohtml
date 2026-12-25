@@ -8381,7 +8381,8 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
     if (data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    int followed = md_followed_in_block(node);
+    /* in link text the writer's `](` or `][` follows the result */
+    int followed = ctx->link != NULL || md_followed_in_block(node);
     Py_ssize_t colon = md_definition_continued(ctx, data, len, followed);
     /* a definition left unfinished holds no line ending past its `:` but the one right after it, so the `:` is on one
        of the result's last two lines, and its label opens at the nearest unescaped bracket before the `]` */
