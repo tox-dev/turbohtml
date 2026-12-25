@@ -253,6 +253,15 @@ typedef struct {
     const struct xnode *own; /* the child's xnodes record */
 } xchild;
 
+/* An xs:choice whose every branch is an element that occurs at most once, which the matcher looks a child up in by name
+   instead of trying each branch on it; see xsd_index_choices. */
+typedef struct xchoice {
+    edecl *branches; /* each branch's expected name and declaration, sorted by name, then by declaration */
+    Py_ssize_t count;
+    int optional;    /* a branch has minOccurs="0", so the choice may match nothing */
+    int substitutes; /* a branch declares a substitution group head that has members */
+} xchoice;
+
 typedef struct xchild_entry {
     th_node *first[XSD_CHILD_KINDS]; /* the first child of each name */
     th_node *model_group;            /* the first sequence, choice or all child, whichever leads */
@@ -260,6 +269,7 @@ typedef struct xchild_entry {
     size_t particle_count, particle_cap;
     xchild *attrs; /* every child xsd_collect_attrs reads, in document order */
     size_t attr_count, attr_cap;
+    const xchoice *choice; /* an xs:choice of elements, indexed by name */
 } xchild_entry;
 
 typedef struct {
@@ -544,6 +554,7 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
                            posset *out);
 static th_node *xsd_member_find(const th_schema *schema, const xnode *head, const qname *name);
 static int xsd_stands_in(const th_schema *schema, const xnode *own, int up);
+static void xsd_match_choice(th_schema *schema, const xchild_entry *members, const posset *in, posset *out);
 
 enum { WILD_STRICT, WILD_LAX, WILD_SKIP };
 
@@ -750,11 +761,15 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
         return;
     }
     if (kind == XSD_CHOICE) {
+        const xchild_entry *members = xsd_child_entry(schema, particle);
+        if (members->choice != NULL) {
+            xsd_match_choice(schema, members, in, out);
+            return;
+        }
         posset branch = posset_alloc(schema, in->size);
         if (branch.member == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return;                  /* GCOVR_EXCL_LINE */
         }
-        const xchild_entry *members = xsd_child_entry(schema, particle);
         for (size_t index = 0; index < members->particle_count; index++) {
             xsd_match_occurs(schema, inst, members->particles[index].node, children, in, &branch);
             posset_or(out, &branch);
@@ -927,6 +942,125 @@ static const xall_member *xsd_all_find(const xall_entry *group, const qname *nam
         return NULL;
     }
     return group->by_name[low];
+}
+
+/* Orders a choice's branches by name, then by declaration, so a search finds a name or a name and declaration. */
+static int xsd_branch_order(const edecl *left, const edecl *right, int by_decl) {
+    const int order = edecl_order(left, right);
+    if (order != 0 || !by_decl) {
+        return order;
+    }
+    return ((uintptr_t)left->decl > (uintptr_t)right->decl) - ((uintptr_t)left->decl < (uintptr_t)right->decl);
+}
+
+static int xsd_branch_sort(const void *left, const void *right) {
+    return xsd_branch_order(left, right, 1);
+}
+
+/* Whether a branch of the choice expects `key`'s name, and with by_decl set, declares it as key->decl. */
+static int xsd_choice_has(const xchoice *choice, const edecl *key, int by_decl) {
+    Py_ssize_t low = 0, high = choice->count;
+    while (low < high) {
+        const Py_ssize_t middle = low + (high - low) / 2;
+        if (xsd_branch_order(&choice->branches[middle], key, by_decl) < 0) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low < choice->count && xsd_branch_order(&choice->branches[low], key, by_decl) == 0;
+}
+
+/* Whether a branch of the choice takes a child named `name`: one expects the name, or declares a head of the
+   substitution group of the global element of that name, and that element may stand in for it. */
+static int xsd_choice_takes(th_schema *schema, const xchoice *choice, const qname *name) {
+    const edecl key = {name->uri, name->uri_len, name->local, name->local_len, NULL};
+    if (xsd_choice_has(choice, &key, 0)) {
+        return 1;
+    }
+    if (!choice->substitutes || !u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
+        return 0;
+    }
+    th_node *global = named_find(&schema->elements, name->local, name->local_len);
+    if (global == NULL) {
+        return 0;
+    }
+    const xnode *child = xsd_xnode(schema, schema_node_qname(schema, global));
+    int up = 1;
+    for (th_node *head = child->head; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
+        TH_WORK_STEP();
+        if (xsd_stands_in(schema, child, up) &&
+            xsd_choice_has(choice, &xsd_xnode(schema, schema_node_qname(schema, head))->want, 1)) {
+            return 1;
+        }
+        up++;
+    }
+    return 0;
+}
+
+/* xsd_match_once on a choice xsd_index_choices indexed: the positions after a child some branch takes, and with an
+   optional branch the positions it starts from. Trying each branch would charge the budget the set's size once per
+   branch, so that is what this charges, in full before any child is looked at. */
+static void xsd_match_choice(th_schema *schema, const xchild_entry *members, const posset *in, posset *out) {
+    if (in->count > 1) {
+        const int64_t cost = (int64_t)members->particle_count * in->count;
+        if (schema->xsd_steps < cost) {
+            schema->xsd_steps = -1;
+            return;
+        }
+        schema->xsd_steps -= cost;
+    }
+    const xchoice *choice = members->choice;
+    if (choice->optional) {
+        posset_copy(out, in);
+    }
+    for (Py_ssize_t index = 0; index < in->count; index++) {
+        TH_WORK_STEP();
+        const Py_ssize_t pos = in->items[index];
+        if (pos + 1 < in->size && xsd_choice_takes(schema, choice, &schema->child_names[pos])) {
+            posset_add(out, pos + 1);
+        }
+    }
+}
+
+/* Index every xs:choice whose branches are all elements that occur at most once, so the matcher finds the branch that
+   takes a child by its name; a choice of n branches tried on each of n children costs n * n otherwise. Which branch
+   takes a child does not matter to the match, only whether one does, so the index stays exact without the Unique
+   Particle Attribution rule. Runs once the declarations are resolved and the substitution groups built. */
+static int xsd_index_choices(th_schema *schema) {
+    for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
+        const xnode *own = &schema->xnodes[index];
+        if (own->kind != XSD_CHOICE || own->children == XSD_NO_ENTRY) {
+            continue;
+        }
+        xchild_entry *entry = &schema->child_entries[own->children];
+        int optional = 0, substitutes = 0;
+        size_t at = 0;
+        for (; at < entry->particle_count; at++) {
+            const xnode *branch = entry->particles[at].own;
+            if (entry->particles[at].kind != XSD_ELEMENT || branch->maximum != 1 || branch->minimum > 1) {
+                break;
+            }
+            optional |= branch->minimum == 0;
+            substitutes |= xsd_xnode(schema, schema_node_qname(schema, branch->want.decl))->member_count > 0;
+        }
+        if (at < entry->particle_count || entry->particle_count == 0) {
+            continue;
+        }
+        xchoice *choice = arena_alloc(&schema->mem, sizeof(xchoice));
+        edecl *branches = arena_alloc(&schema->mem, entry->particle_count * sizeof(edecl));
+        if (choice == NULL || branches == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
+            return -1;                            /* GCOVR_EXCL_LINE */
+        }
+        for (at = 0; at < entry->particle_count; at++) {
+            branches[at] = entry->particles[at].own->want;
+        }
+        qsort(branches, entry->particle_count, sizeof(edecl), xsd_branch_sort);
+        *choice = (xchoice){branches, (Py_ssize_t)entry->particle_count, optional, substitutes};
+        entry->choice = choice;
+    }
+    return 0;
 }
 
 /* One child of the instance that names a member of an xs:all group, with the child's position among the children. */
@@ -3219,6 +3353,56 @@ static th_node *xsd_member_find(const th_schema *schema, const xnode *head, cons
     return xsd_stands_in(schema, own, own->heads - head->heads) ? global : NULL;
 }
 
+/* Ties keep the order of the list, so the first declaration of a name leads its run. */
+static int xsd_named_order(const void *left, const void *right) {
+    const edecl *first = *(const edecl *const *)left, *second = *(const edecl *const *)right;
+    const int order = edecl_order(first, second);
+    return order != 0 ? order : (first > second) - (first < second);
+}
+
+/* The first of a content model's declarations that names `name`, or NULL. A scan suits a small model; a larger one is
+   sorted by name into schema->named_decls the first time a child asks (*indexed then turns 1), so its n children cost
+   n log n rather than n * n. The buffer is the validate() call's, reused like xsd_substitute_decl's. */
+static th_node *xsd_named_decl(th_schema *schema, const qname *name, const edecl_vec *decls, int *indexed) {
+    if (decls->count <= 8) {
+        for (Py_ssize_t index = 0; index < decls->count; index++) {
+            TH_WORK_STEP();
+            if (qname_eq(name, &decls->items[index])) {
+                return decls->items[index].decl;
+            }
+        }
+        return NULL;
+    }
+    if (!*indexed) {
+        if (decls->count > schema->named_cap) {
+            const edecl **grown = arena_alloc(&schema->mem, (size_t)decls->count * sizeof(edecl *));
+            if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return NULL;     /* GCOVR_EXCL_LINE */
+            }
+            schema->named_decls = grown;
+            schema->named_cap = decls->count;
+        }
+        TH_WORK_STEPS_ADD(decls->count);
+        for (Py_ssize_t index = 0; index < decls->count; index++) {
+            schema->named_decls[index] = &decls->items[index];
+        }
+        qsort(schema->named_decls, (size_t)decls->count, sizeof(edecl *), xsd_named_order);
+        *indexed = 1;
+    }
+    TH_WORK_STEP();
+    const edecl want = {name->uri, name->uri_len, name->local, name->local_len, NULL};
+    Py_ssize_t low = 0, high = decls->count;
+    while (low < high) {
+        const Py_ssize_t middle = low + (high - low) / 2;
+        if (edecl_order(schema->named_decls[middle], &want) < 0) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low < decls->count && qname_eq(name, schema->named_decls[low]) ? schema->named_decls[low]->decl : NULL;
+}
+
 static int xsd_node_order(const void *left, const void *right) {
     const uintptr_t first = (uintptr_t)*(th_node *const *)left, second = (uintptr_t)*(th_node *const *)right;
     return (first > second) - (first < second);
@@ -3763,15 +3947,9 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     for (Py_ssize_t index = 0; index < nmodels; index++) {
         xsd_collect_edecls(schema, models[index], &decls);
     }
-    int sorted = 0;
+    int sorted = 0, indexed = 0;
     for (Py_ssize_t index = 0; index < nchildren; index++) {
-        child_decls[index] = NULL;
-        for (Py_ssize_t decl = 0; decl < decls.count; decl++) {
-            if (qname_eq(&names[index], &decls.items[decl])) {
-                child_decls[index] = decls.items[decl].decl;
-                break;
-            }
-        }
+        child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
         if (child_decls[index] == NULL) {
             child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &sorted);
         }
@@ -4142,7 +4320,7 @@ static int xsd_compile(th_schema *schema) {
         return 0;
     }
     xsd_resolve_decls(schema);
-    if (xsd_build_types(schema) < 0) {
+    if (xsd_build_types(schema) < 0 || xsd_index_choices(schema) < 0) {
         return 0;
     }
     if (schema->all_count > 1) {

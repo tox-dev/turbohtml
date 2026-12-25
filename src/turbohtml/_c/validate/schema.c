@@ -993,6 +993,9 @@ typedef struct th_schema {
        member may stand in for; see xsd_substitute_decl */
     th_node **sorted_decls;
     Py_ssize_t sorted_cap;
+    /* the same declarations sorted by name, for a content model too large to scan once per child; see xsd_named_decl */
+    const struct edecl **named_decls;
+    Py_ssize_t named_cap;
     named_vec attr_names;
     named_vec identities;
     struct xfacet_entry *facet_entries;
@@ -1745,6 +1748,8 @@ static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, P
     local.wild_cap = 0;
     local.sorted_decls = NULL;
     local.sorted_cap = 0;
+    local.named_decls = NULL;
+    local.named_cap = 0;
     local.attr_names = (named_vec){0};
     attr_scope tree_ns = {.tree = local.tree, .mem = &local.mem};
     local.tree_ns = &tree_ns;

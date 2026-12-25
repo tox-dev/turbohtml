@@ -2101,6 +2101,92 @@ def test_large_choice_stays_within_document_budget() -> None:
     assert schema.is_valid(parse_xml(f"<r>{'<e999/>' * 3000}</r>"))
 
 
+@pytest.mark.parametrize(
+    ("branch", "globals_", "child"),
+    [
+        pytest.param('<xs:element name="e{}"/>', "", "<e{}/>", id="local-elements"),
+        pytest.param('<xs:element name="e{}" minOccurs="0"/>', "", "<e{}/>", id="optional-elements"),
+        pytest.param(
+            '<xs:element ref="h{}"/>',
+            '<xs:element name="h{0}"/><xs:element name="m{0}" substitutionGroup="h{0}"/>',
+            "<m{}/>",
+            id="substitution-group-members",
+        ),
+    ],
+)
+def test_choice_of_elements_scales_linearly(work_steps: WorkSteps, branch: str, globals_: str, child: str) -> None:
+    # each child is looked up among the branches by name instead of tried on every branch
+    def build(count: int) -> Callable[[], bool]:
+        branches = "".join(branch.format(index) for index in range(count))
+        definitions = "".join(globals_.format(index) for index in range(count))
+        schema: Final[XMLSchema] = XMLSchema(
+            _xsd(
+                '<xs:element name="r"><xs:complexType><xs:choice minOccurs="0" maxOccurs="unbounded">'
+                f"{branches}</xs:choice></xs:complexType></xs:element>{definitions}"
+            )
+        )
+        return partial(schema.is_valid, parse_xml(f"<r>{''.join(child.format(index) for index in range(count))}</r>"))
+
+    work_steps.assert_linear(build, (250, 1000))
+    assert build(1000)()
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r><a/><b/></r>", True, id="each-branch-once"),
+        pytest.param("<r><a/></r>", True, id="optional-branch-left-out"),
+        pytest.param("<r><a/><b/><b/></r>", False, id="branch-that-occurs-once-repeated"),
+        pytest.param("<r><m/><b/></r>", True, id="member-of-a-head-branch"),
+        pytest.param("<r><d/><b/></r>", True, id="member-of-a-member-of-a-head-branch"),
+        pytest.param("<r><k/><b/></r>", True, id="member-past-a-head-that-blocks-substitution"),
+        pytest.param("<r><n/><b/></r>", False, id="member-of-a-head-no-branch-names"),
+        pytest.param("<r><z/><b/></r>", False, id="name-no-branch-takes"),
+        pytest.param('<r><a xmlns="urn:o"/><b/></r>', False, id="name-in-another-namespace"),
+        pytest.param("<r><a/><b/><c/></r>", False, id="child-past-the-model"),
+    ],
+)
+def test_choice_of_elements_takes_a_child_some_branch_names(document: str, *, valid: bool) -> None:
+    schema = _xsd(
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:choice><xs:element name="a"/><xs:element ref="h"/>'
+        '</xs:choice><xs:choice><xs:element name="b" minOccurs="0"/><xs:element name="c"/></xs:choice>'
+        '</xs:sequence></xs:complexType></xs:element><xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>'
+        '<xs:element name="d" substitutionGroup="m"/><xs:element name="g"/><xs:element name="n" substitutionGroup="g"/>'
+        '<xs:element name="q" substitutionGroup="h" block="substitution"/><xs:element name="k" substitutionGroup="q"/>'
+    )
+    assert check(schema, document).valid is valid
+
+
+def test_choice_with_a_branch_whose_minimum_passes_its_maximum() -> None:
+    # that branch matches nothing, so only the other one can
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:choice><xs:element name="a" minOccurs="2" maxOccurs="1"/><xs:element name="b"/></xs:choice>'
+        )
+    )
+    assert [schema.is_valid(parse_xml(document)) for document in ("<r><a/></r>", "<r><b/></r>")] == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("count", "within"), [pytest.param(1000, True, id="within"), pytest.param(3000, False, id="exhausted")]
+)
+def test_choice_of_elements_charges_each_branch_against_the_budget(count: int, *, within: bool) -> None:
+    # after the leading repeat any x may end, so each of the 1000 branches is charged every position of the set
+    branches = "".join(f'<xs:element name="e{index}"/>' for index in range(999))
+    schema = XMLSchema(
+        _repeated_schema(
+            '<xs:sequence><xs:element name="x" minOccurs="0" maxOccurs="unbounded"/>'
+            f'<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="x"/>{branches}</xs:choice></xs:sequence>'
+        )
+    )
+    document = parse_xml(f"<r>{'<x/>' * count}</r>")
+    if within:
+        assert schema.is_valid(document)
+    else:
+        with pytest.raises(ValueError, match="XML Schema content model too ambiguous"):
+            schema.is_valid(document)
+
+
 @pytest.mark.parametrize("one", ["+1", "1 ", "  +001 "])
 def test_occurrence_bounds_allow_sign_and_whitespace(one: str) -> None:
     model = f'<xs:sequence><xs:element name="x" minOccurs="{one}" maxOccurs="{one}"/></xs:sequence>'
