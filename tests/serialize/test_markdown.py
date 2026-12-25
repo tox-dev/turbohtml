@@ -1968,6 +1968,92 @@ def test_converter_html_block_ends_before_text(html: str, result: str, expected:
 
 
 @pytest.mark.parametrize(
+    ("name", "end"),
+    [
+        *(
+            pytest.param(name, "\n\n", id=name)
+            for name in (
+                "address",
+                "article",
+                "aside",
+                "base",
+                "basefont",
+                "blockquote",
+                "body",
+                "caption",
+                "center",
+                "col",
+                "colgroup",
+                "dd",
+                "details",
+                "dialog",
+                "dir",
+                "div",
+                "dl",
+                "dt",
+                "fieldset",
+                "figcaption",
+                "figure",
+                "footer",
+                "form",
+                "frame",
+                "frameset",
+                "h1",
+                "h2",
+                "h3",
+                "h4",
+                "h5",
+                "h6",
+                "head",
+                "header",
+                "hr",
+                "html",
+                "iframe",
+                "legend",
+                "li",
+                "link",
+                "main",
+                "menu",
+                "menuitem",
+                "nav",
+                "noframes",
+                "ol",
+                "optgroup",
+                "option",
+                "p",
+                "param",
+                "search",
+                "section",
+                "source",
+                "summary",
+                "table",
+                "tbody",
+                "td",
+                "tfoot",
+                "th",
+                "thead",
+                "title",
+                "tr",
+                "track",
+                "ul",
+                "DIV",
+                "FigCaption",
+            )
+        ),
+        *(
+            pytest.param(name, "", id=name)
+            for name in ("a", "abbr", "code", "h7", "heade", "ula", "zzz", "col-x", "Optgroups", "\u00e9")
+        ),
+    ],
+)
+def test_converter_line_opening_with_a_block_tag_is_read_as_html_block(name: str, end: str) -> None:
+    # a start condition 6 tag opens an HTML block even mid paragraph, whatever else its line holds (CommonMark 4.6)
+    result = f"a\n<{name}> <b>\nc"
+    converted = parse("<p><u>u</u>&lt;i&gt;</p>").to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
+    assert converted == f"{result}{end}\\<i>"
+
+
+@pytest.mark.parametrize(
     "name",
     [
         pytest.param("table", id="table"),

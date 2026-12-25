@@ -5112,7 +5112,8 @@ static void md_emit_converted(md_ctx *ctx, th_node *node, PyObject *text, int bl
     }
 }
 
-/* The tag names that open an HTML block a blank line ends (CommonMark 4.6 start condition 6, with GFM's `source`). */
+/* The tag names that open an HTML block a blank line ends (CommonMark 4.6 start condition 6, with GFM's `source`),
+   sorted for md_html_block_name. */
 static const char *const MD_HTML_BLOCK_NAMES[] = {
     "address",  "article",    "aside",  "base",    "basefont", "blockquote", "body",     "caption",  "center",
     "col",      "colgroup",   "dd",     "details", "dialog",   "dir",        "div",      "dl",       "dt",
@@ -5128,6 +5129,35 @@ static const char *const MD_HTML_RAW_ENDS[] = {"</pre>", "</script>", "</style>"
 
 /* What ends the blocks of start conditions 2 to 5, indexed by the condition. */
 static const char *const MD_HTML_BLOCK_ENDS[] = {"", "", "-->", "?>", ">", "]]>"};
+
+/* Whether the len characters at text, case folded, name a start condition 6 tag. A writer line that starts with a tag
+   is read for one each time it ends on `>`, so the list is searched by halves. */
+static int md_html_block_name(const Py_UCS4 *text, Py_ssize_t len) {
+    size_t low = 0;
+    size_t high = sizeof(MD_HTML_BLOCK_NAMES) / sizeof(MD_HTML_BLOCK_NAMES[0]);
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        const char *key = MD_HTML_BLOCK_NAMES[middle];
+        Py_ssize_t index = 0;
+        Py_UCS4 character = 0;
+        for (; index < len; index++) {
+            character = text[index] >= 'A' && text[index] <= 'Z' ? text[index] + ('a' - 'A') : text[index];
+            if (key[index] == '\0' || character != (Py_UCS4)(unsigned char)key[index]) {
+                break;
+            }
+        }
+        if (index == len && key[len] == '\0') {
+            return 1;
+        }
+        /* text sorts after the key when it runs past it or differs by a greater character */
+        if (index < len && (key[index] == '\0' || character > (Py_UCS4)(unsigned char)key[index])) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return 0;
+}
 
 static int md_iprefix(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, const char *key) {
     Py_ssize_t len = (Py_ssize_t)strlen(key);
@@ -5245,12 +5275,8 @@ static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t
             return 1;
         }
     }
-    if (delimited || md_iprefix(data, scan, end, "/>")) {
-        for (size_t index = 0; index < sizeof(MD_HTML_BLOCK_NAMES) / sizeof(MD_HTML_BLOCK_NAMES[0]); index++) {
-            if (md_ucs4_ieq(&data[name], scan - name, MD_HTML_BLOCK_NAMES[index])) {
-                return 6;
-            }
-        }
+    if ((delimited || md_iprefix(data, scan, end, "/>")) && md_html_block_name(&data[name], scan - name)) {
+        return 6;
     }
     if (!whole) {
         return 0;
