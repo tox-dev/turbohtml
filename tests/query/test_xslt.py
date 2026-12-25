@@ -13124,7 +13124,7 @@ def test_result_tree_memory_limit_releases_fragments() -> None:
     assert Transform(_sheet(body))(source) == "1000000," * 100
 
 
-_PIECES: Final = '<xsl:for-each select="r/i"><xsl:value-of select="/r/s"/></xsl:for-each>'
+_PIECES: Final[str] = '<xsl:for-each select="r/i"><xsl:value-of select="/r/s"/></xsl:for-each>'
 
 
 @pytest.mark.usefixtures("xslt_result_tree_bytes")
