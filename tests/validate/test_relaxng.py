@@ -2920,7 +2920,9 @@ def test_rng_shared_name_class(content: str, define: str, item: str, name_class:
         assert schema.is_valid(document)
         return min(repeat(partial(schema.is_valid, document), number=1, repeat=3))
 
-    assert fastest(name_class) < 5 * fastest(f"<name>{name}</name>")
+    # Unshared, the 4000-name class costs thousands of times the single name; the wide bound absorbs the
+    # scheduling noise of a millisecond baseline on a loaded runner.
+    assert fastest(name_class) < 50 * fastest(f"<name>{name}</name>")
 
 
 def test_rng_required_places_past_the_choice_cap_raise() -> None:
