@@ -3721,11 +3721,10 @@ static void mark_xml_empty(th_node *element, int as_xml) {
 
 /* Applies mark_xml_empty to the childless elements of copy, a subtree copied from an XML source, by the default
    namespace each is in: its own declaration's, else its parent's, carried down in document order from the one in scope
-   at the copy's parent. Returns -1 on allocation failure. */
+   at the copy's parent, which only the copy's one top element reads. Returns -1 on allocation failure. */
 static int mark_copied_void_names(engine *eng, th_node *copy) {
     /* element with children -> one plus whether its unprefixed children are written as XML */
     th_node_map as_xml_below = {0};
-    int outside = -1;
     for (th_node *node = copy; node != NULL; node = preorder_next(node, copy)) {
         if (node->type != TH_NODE_ELEMENT) {
             continue;
@@ -3737,14 +3736,11 @@ static int mark_copied_void_names(engine *eng, th_node *copy) {
         } else if (node != copy && th_node_map_find(&as_xml_below, node->parent) != 0) {
             as_xml = (int)th_node_map_find(&as_xml_below, node->parent) - 1;
         } else {
-            if (outside < 0) {
-                if (default_in_scope(eng, copy->parent, &declared) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    PyMem_Free(as_xml_below.entries);                     /* GCOVR_EXCL_LINE */
-                    return fail(eng, "out of memory");                    /* GCOVR_EXCL_LINE */
-                }
-                outside = written_as_xml(declared->value, declared->value_len);
+            if (default_in_scope(eng, copy->parent, &declared) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                PyMem_Free(as_xml_below.entries);                     /* GCOVR_EXCL_LINE */
+                return fail(eng, "out of memory");                    /* GCOVR_EXCL_LINE */
             }
-            as_xml = outside;
+            as_xml = written_as_xml(declared->value, declared->value_len);
         }
         if (node->first_child == NULL) {
             mark_xml_empty(node, as_xml);
@@ -3788,9 +3784,10 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
         }
     }
     /* after the copy's own undeclaration, which the declarations below it are weighed against */
-    if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng) &&
-        drop_redundant_declarations(eng, copy) < 0) {
-        return -1;
+    if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
+        if (drop_redundant_declarations(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                    /* GCOVR_EXCL_LINE */
+        }
     }
     return th_tree_is_xml(eng->src_tree) ? mark_copied_void_names(eng, copy) : 0;
 }
