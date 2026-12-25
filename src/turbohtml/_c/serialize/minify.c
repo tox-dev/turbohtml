@@ -1074,6 +1074,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
     while (1) {
         TH_WORK_STEP();
         th_node *descend = NULL;
+        /* a reparse reads the children of an element written as raw text as its text, so none of them is a formatting
+           element left open on the trailing path */
+        int wrote_rawtext = 0;
         if (TH_UNLIKELY(source != NULL) && node->type == TH_NODE_ELEMENT && node->ns == TH_NS_HTML &&
             node->atom == TH_TAG_NOSCRIPT) {
             const th_noscript_span *span = mini_noscript_span(source, node);
@@ -1111,6 +1114,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             if (ser_writes_rawtext(out, tree, node)) {
                 int unsure = out->rawtext_unsure;
                 Py_ssize_t content = out->len;
+                wrote_rawtext = 1;
                 /* the JS and CSS minifiers parse text alone, so a markup child keeps the content verbatim */
                 if (rawtext_markup_child(node) != NULL) {
                     ser_put_rawtext_markup(out, tree, node, node->first_child, st, opts->strip_comments);
@@ -1194,7 +1198,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
         /* The ascent climbs through last children, so each ancestor's trailing path is the walk below the node it
            starts at plus the nodes it leaves. Walking from every ancestor is quadratic on a tree the parser did not
            build, since nothing caps its depth. */
-        int trailing_formatting = node->last_child != NULL && mini_trailing_formatting(node);
+        int trailing_formatting = !wrote_rawtext && node->last_child != NULL && mini_trailing_formatting(node);
         while (node != root) {
             /* a stripped comment is invisible to the reparse, so the walk steps over it instead of
                resetting the trailing state */

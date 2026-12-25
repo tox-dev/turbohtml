@@ -98,6 +98,23 @@ def test_rawtext_children_template_content_has_no_end_tag(last: Node, layout: Mi
     assert written == f"<div><style><i></i><template>{expected}</template>y</style></div>"
 
 
+@pytest.mark.parametrize(
+    ("children", "expected"),
+    [
+        pytest.param([Element("b")], "<b></b>", id="formatting-last"),
+        pytest.param(
+            [Element("b"), Element("xmp", children=[Element("i")])], "<b></b><xmp><i></i></xmp>", id="formatting-nested"
+        ),
+    ],
+)
+def test_rawtext_children_minify_formatting_child_keeps_body_end_omitted(
+    children: list[Element], expected: str
+) -> None:
+    document = parse("<div></div>")
+    document.select("div")[0].append(Element("style", children=children))
+    assert document.serialize(Html(layout=Minify())) == f"<div><style>{expected}</style></div>"
+
+
 @pytest.mark.parametrize("layout", [pytest.param(None, id="compact"), pytest.param(Indent(2), id="indent")])
 def test_rawtext_children_serialize_iter(layout: Indent | None) -> None:
     assert "".join(_mixed("script").serialize_iter(Html(layout=layout))) == "<script>a<<b>i&lt;</b><!--c--></script>"
