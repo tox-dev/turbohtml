@@ -3077,6 +3077,7 @@ def test_skip_and_strict_wildcards_against_global_declarations(mode: str, docume
             '<u xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="t" k="1"/>', [], id="prefix-bound-on-child"
         ),
         pytest.param('<u xsi:type="t"/>', ["required attribute 'k' is missing"], id="complex-type-checked"),
+        pytest.param('<u k="1" xsi:type="t"/>', [], id="unprefixed-attribute-before-xsi-type"),
         pytest.param(
             '<u xsi:type="nope"/>', ["xsi:type 'nope' does not name a type definition"], id="type-that-resolves-to-none"
         ),
