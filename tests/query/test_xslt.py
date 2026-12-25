@@ -6416,25 +6416,25 @@ _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
         pytest.param(
             f'method="html" cdata-section-elements="svg:text" xmlns:svg="{_SVG_NS}"',
             f'<svg:svg xmlns:svg="{_SVG_NS}"><svg:text>a&lt;b</svg:text></svg:svg>',
-            f'<svg:svg xmlns:svg="{_SVG_NS}"><svg:text><![CDATA[a<b]]></svg:text></svg:svg>',
+            f'<svg:svg xmlns:svg="{_SVG_NS}"><svg:text>a&lt;b</svg:text></svg:svg>',
             id="html-prefixed-namespace",
         ),
         pytest.param(
             f'method="html" cdata-section-elements="text" xmlns="{_SVG_NS}"',
             f'<svg xmlns="{_SVG_NS}"><text>a&lt;b</text></svg>',
-            f'<svg xmlns="{_SVG_NS}"><text><![CDATA[a<b]]></text></svg>',
+            f'<svg xmlns="{_SVG_NS}"><text>a&lt;b</text></svg>',
             id="html-default-namespace",
         ),
         pytest.param(
             'method="html" cdata-section-elements="h:p" xmlns:h="http://www.w3.org/1999/xhtml"',
             '<h:p xmlns:h="http://www.w3.org/1999/xhtml">a&lt;b</h:p>',
-            '<h:p xmlns:h="http://www.w3.org/1999/xhtml"><![CDATA[a<b]]></h:p>',
+            '<h:p xmlns:h="http://www.w3.org/1999/xhtml">a&lt;b</h:p>',
             id="html-xhtml-namespace",
         ),
         pytest.param(
             'cdata-section-elements="x p" xmlns="urn:q"',
             '<html xmlns=""><x xmlns="urn:q">a&lt;b<p xmlns="">c&lt;d</p></x></html>',
-            '<html xmlns=""><x xmlns="urn:q"><![CDATA[a<b]]><p xmlns="">c&lt;d</p></x></html>',
+            '<html xmlns=""><x xmlns="urn:q">a&lt;b<p xmlns="">c&lt;d</p></x></html>',
             id="default-html-declared-namespace",
         ),
         pytest.param(
@@ -6462,13 +6462,13 @@ _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
         pytest.param(
             f'method="html" cdata-section-elements="svg:text p" xmlns:svg="{_SVG_NS}"',
             f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
-            f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}"><![CDATA[x]]]]><![CDATA[>y]]></svg:text>',
+            f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
             id="html-section-end",
         ),
         pytest.param(
             f'method="html" cdata-section-elements="svg:text" xmlns:svg="{_SVG_NS}"',
             f'<svg:text xmlns:svg="{_SVG_NS}">a&gt;b</svg:text>',
-            f'<svg:text xmlns:svg="{_SVG_NS}"><![CDATA[a>b]]></svg:text>',
+            f'<svg:text xmlns:svg="{_SVG_NS}">a&gt;b</svg:text>',
             id="html-greater-than",
         ),
         pytest.param(
@@ -6534,9 +6534,38 @@ _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
     ],
 )
 def test_cdata_section_elements_per_output_method(output: str, body: str, expected: str) -> None:
-    # XSLT 1.0 section 16 gives cdata-section-elements to the xml method; html applies it to namespaced elements only
+    # XSLT 1.0 section 16 gives cdata-section-elements to the xml method alone; an HTML parser reads `<![CDATA[`
+    # outside foreign content as a comment ending at the first `>`, so the html method writes escaped text everywhere
     sheet = _sheet(f'<xsl:output {output}/><xsl:template match="/">{body}</xsl:template>', method="")
     assert transform(sheet, parse_xml("<r/>")) == expected
+
+
+@pytest.mark.parametrize(
+    ("output", "body", "source", "text"),
+    [
+        pytest.param(
+            "",
+            '<xsl:copy-of select="."/>',
+            '<p xmlns="urn:x"><![CDATA[a><img src=x onerror=alert(1)>]]></p>',
+            "a&gt;&lt;img src=x onerror=alert(1)&gt;",
+            id="copied-section",
+        ),
+        pytest.param(
+            'cdata-section-elements="x:p" xmlns:x="urn:x"',
+            '<x:p xmlns:x="urn:x"><xsl:value-of select="/r"/></x:p>',
+            "<r>a&gt;&lt;img src=x onerror=alert(1)&gt;</r>",
+            "a&gt;&lt;img src=x onerror=alert(1)&gt;",
+            id="listed-element",
+        ),
+    ],
+)
+def test_html_output_writes_no_cdata_section(output: str, body: str, source: str, text: str) -> None:
+    # outside svg and math an HTML parser ends `<![CDATA[` at the first `>`, so a section would let its text be markup
+    sheet = _sheet(f'<xsl:output method="html" {output}/><xsl:template match="/">{body}</xsl:template>', method="")
+    result = transform(sheet, parse_xml(source))
+    assert "<![CDATA[" not in result
+    assert text in result
+    assert turbohtml.parse(result).xpath("//*[@onerror]") == []
 
 
 def test_cdata_section_elements_union_of_outputs() -> None:
@@ -6563,13 +6592,13 @@ def test_cdata_section_elements_undeclared_prefix() -> None:
         pytest.param('<xsl:copy-of select="r/x/node()"/>', "a&lt;b", id="top-level"),
         pytest.param(
             f'<svg:text xmlns:svg="{_SVG_NS}"><xsl:copy-of select="r/y/node()"/></svg:text>',
-            f'<svg:text xmlns:svg="{_SVG_NS}"><![CDATA[c>d]]></svg:text>',
+            f'<svg:text xmlns:svg="{_SVG_NS}">c&gt;d</svg:text>',
             id="written-as-xml",
         ),
     ],
 )
 def test_html_output_copied_cdata_section(body: str, expected: str) -> None:
-    # HTML reads a CDATA section outside foreign content as a comment, so a copied one is text in an HTML element
+    # the html method writes a copied CDATA section as text, which reads the same inside and outside foreign content
     sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="html")
     assert transform(sheet, parse_xml("<r><x><![CDATA[a<b]]></x><y><![CDATA[c>d]]></y></r>")) == expected
 

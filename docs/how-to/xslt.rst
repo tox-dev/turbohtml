@@ -97,6 +97,11 @@ An ``xsl:attribute-set`` whose ``use-attribute-sets`` chain leads back to itself
 The ``html`` method ends a processing instruction at its first ``>`` and has no escape for one, so a result holding such
 a processing instruction raises :exc:`ValueError`.
 
+The ``html`` method writes no CDATA section: it ignores ``cdata-section-elements`` and writes a CDATA section copied from
+the source as escaped text. Outside ``svg`` and ``math`` an HTML parser reads ``<![CDATA[`` as a comment that ends at
+the first ``>``, which would turn the rest of the section into markup. The ``xml`` method matches the listed names by
+expanded name, using the namespaces in scope on each ``xsl:output``, and takes every ``xsl:output`` element's list.
+
 A name that ``xsl:element``, ``xsl:attribute`` or ``xsl:processing-instruction`` computes at run time must be a QName,
 or for a processing instruction a PITarget (not ``xml`` in any case). An attribute name must not be ``xmlns``, and only
 an attribute with a ``namespace`` may use the ``xmlns`` prefix. The transform leaves out a node with any other name and

@@ -9701,26 +9701,6 @@ static int rule_order(const void *left_ptr, const void *right_ptr) {
 
 /* ---- output serialization ------------------------------------------------- */
 
-/* XSLT 1.0 section 16 describes cdata-section-elements for the xml method alone, and an attribute a method does not
-   describe is not applicable to it. Section 16.2 has the html method write an element in a namespace as the xml method
-   would, so only that element's text becomes CDATA there. */
-static int cdata_section_applies(engine *eng, const th_node *element) {
-    if (eng->output_method != OUT_HTML) {
-        return eng->output_method == OUT_XML;
-    }
-    if (element->ns != TH_NS_HTML || name_is_prefixed(element->text, element->text_len)) {
-        return 1;
-    }
-    /* the result tree's root is a fragment, so the walk always ends on a declaration or there */
-    for (const th_node *scope = element; scope->type == TH_NODE_ELEMENT; scope = scope->parent) {
-        const th_node_attr *decl = xmlns_decl(eng->out_tree, scope);
-        if (decl != NULL) {
-            return decl->value_len > 0;
-        }
-    }
-    return 0;
-}
-
 static const char *foreign_namespace_uri(enum th_ns ns);
 
 /* Whether result element `element` has an expanded name cdata-section-elements lists, in the namespace the writer
@@ -9773,7 +9753,8 @@ static int cdata_section_named(engine *eng, th_node *element) {
     return 0;
 }
 
-/* Retype direct text children of cdata-section-elements so the serializer wraps them in CDATA. */
+/* Retype direct text children of cdata-section-elements so the serializer wraps them in CDATA. XSLT 1.0 section 16
+   describes the list for the xml method alone, and an attribute a method does not describe is not applicable to it. */
 static int apply_cdata_sections(engine *eng, th_node *node) {
     for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
         if (child->type != TH_NODE_ELEMENT) {
@@ -9783,7 +9764,7 @@ static int apply_cdata_sections(engine *eng, th_node *node) {
         if (named < 0) {                       /* GCOVR_EXCL_BR_LINE: allocation failure */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
-        if (named && cdata_section_applies(eng, child)) {
+        if (named) {
             for (th_node *text = child->first_child; text != NULL; text = text->next_sibling) {
                 if (text->type == TH_NODE_TEXT) {
                     text->type = TH_NODE_CDATA;
@@ -9957,11 +9938,12 @@ static int starts_like_comment_end(const Py_UCS4 *text, Py_ssize_t len) {
 
 /* HTML has no escape inside a comment or processing instruction, and the output method is final only once the result
    tree exists, so created and copied nodes get checked here; a PI's `>` is Serialization 3.1 err:SERE0015. A CDATA
-   section copied from the source is text in the data model, and HTML reads one outside foreign content as a comment,
-   so only one in an element written as XML stays a section. */
+   section copied from the source is text in the data model, and an HTML parser reads `<![CDATA[` outside foreign
+   content as a comment that ends at the first `>`, after which the section's text would be markup; escaped text reads
+   the same everywhere, foreign content included. */
 static int prepare_html_leaves(engine *eng, th_node *root) {
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
-        if (node->type == TH_NODE_CDATA && !cdata_section_applies(eng, node->parent)) {
+        if (node->type == TH_NODE_CDATA) {
             node->type = TH_NODE_TEXT;
         } else if (node->type == TH_NODE_PI) {
             for (Py_ssize_t index = 0; index < node->text_len; index++) {
@@ -11169,7 +11151,7 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
         rc = eng->copied_xmlns ? settle_copied_xmlns(eng, out_root) : 0;
     }
     if (rc == 0) {
-        rc = eng->ncdata_names > 0 ? apply_cdata_sections(eng, out_root) : 0;
+        rc = eng->ncdata_names > 0 && eng->output_method == OUT_XML ? apply_cdata_sections(eng, out_root) : 0;
     }
     if (rc == 0) {
         result = eng->output_method == OUT_TEXT ? serialize_text(eng, out_root) : serialize_markup(eng, out_root);
