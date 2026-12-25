@@ -1272,7 +1272,10 @@ static const char *md_alternate_run(md_ctx *ctx, const md_marker *marker);
 
 /* Whether a backslash escapes data[at]: an odd run of them ends right before it, as an even run escapes only itself. */
 static int md_escaped(const Py_UCS4 *data, Py_ssize_t at) {
-    Py_ssize_t run = at;
+    if (at == 0 || data[at - 1] != '\\') {
+        return 0;
+    }
+    Py_ssize_t run = at - 1;
     while (run > 0 && data[run - 1] == '\\') {
         TH_WORK_STEP();
         run--;
