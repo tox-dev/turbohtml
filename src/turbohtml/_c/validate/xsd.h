@@ -3356,19 +3356,13 @@ static int xsd_named_order(const void *left, const void *right) {
     return order != 0 ? order : (first > second) - (first < second);
 }
 
-/* The first of a content model's declarations that names `name`, or NULL. A scan suits a small model; a larger one is
-   sorted by name into schema->named_decls the first time a child asks (*indexed then turns 1), so its n children cost
-   n log n rather than n * n. The buffer is the validate() call's, reused like xsd_substitute_decl's. */
+/* A content model of at most this many declarations is scanned for each child's name. */
+#define XSD_SCANNED_DECLS 8
+
+/* The first of a larger content model's declarations that names `name`, or NULL. They are sorted by name into
+   schema->named_decls the first time a child asks (*indexed then turns 1), so n children cost n log n rather than the
+   n * n of a scan. The buffer is the validate() call's, reused like xsd_substitute_decl's. */
 static th_node *xsd_named_decl(th_schema *schema, const qname *name, const edecl_vec *decls, int *indexed) {
-    if (decls->count <= 8) {
-        for (Py_ssize_t index = 0; index < decls->count; index++) {
-            TH_WORK_STEP();
-            if (qname_eq(name, &decls->items[index])) {
-                return decls->items[index].decl;
-            }
-        }
-        return NULL;
-    }
     if (!*indexed) {
         if (decls->count > schema->named_cap) {
             const edecl **grown = arena_alloc(&schema->mem, (size_t)decls->count * sizeof(edecl *));
@@ -3945,7 +3939,17 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     }
     int sorted = 0, indexed = 0;
     for (Py_ssize_t index = 0; index < nchildren; index++) {
-        child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
+        child_decls[index] = NULL;
+        if (decls.count > XSD_SCANNED_DECLS) {
+            child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
+        } else {
+            for (Py_ssize_t decl = 0; decl < decls.count; decl++) {
+                if (qname_eq(&names[index], &decls.items[decl])) {
+                    child_decls[index] = decls.items[decl].decl;
+                    break;
+                }
+            }
+        }
         if (child_decls[index] == NULL) {
             child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &sorted);
         }
