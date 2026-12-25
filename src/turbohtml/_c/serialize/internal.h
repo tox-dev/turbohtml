@@ -525,6 +525,8 @@ struct th_text_only_seen {
 enum { TH_TEXT_ONLY_OUTSIDE = 1, TH_TEXT_ONLY_INSIDE = 2 };
 
 int ser_in_text_only(sbuf *out, th_tree *tree, const th_node *element);
+/* Whether a reparse may read element, a foreign element, as its HTML raw-text or RCDATA namesake. */
+int ser_foreign_text_only(sbuf *out, th_tree *tree, const th_node *element);
 
 /* In a text-only element, or a foreign one a reparse may read as such, the tokenizer recognizes its end tag even inside
    comment or PI data. */

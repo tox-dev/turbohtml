@@ -130,6 +130,13 @@ def test_rawtext_children_minify_writes_every_tag_read_as_text(page: str, holder
     assert element.serialize() in document.serialize(Html(layout=Minify()))
 
 
+def test_rawtext_children_minify_writes_escaped_raw_text_verbatim() -> None:
+    document = parse("<svg><g></g></svg>")
+    document.select("g")[0].append(Element("plaintext", children=[Text("<i>x</i>"), Element("b")]))
+    written = document.serialize(Html(layout=Minify())).partition("<plaintext>")[2]
+    assert written == document.serialize().partition("<plaintext>")[2]
+
+
 @pytest.mark.parametrize("holder", ["textarea", "title"])
 @pytest.mark.parametrize(
     "content",

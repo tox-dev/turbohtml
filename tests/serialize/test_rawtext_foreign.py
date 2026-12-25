@@ -1409,6 +1409,25 @@ def test_comment_in_foreign_element_read_as_foreign_stays_literal() -> None:
     assert [node.data for node in reparsed.select("style")[0].children if isinstance(node, Comment)] == [data]
 
 
+@pytest.mark.parametrize("holder", ["textarea", "noembed"])
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda: [Element("i", {"title": "a"}, [Text("x > y")])], id="markup"),
+        pytest.param(lambda: [Text("x > y"), Element("i")], id="text-beside-markup"),
+    ],
+)
+def test_content_of_foreign_element_read_as_text_minifies_to_the_same_text(
+    holder: str, make: Callable[[], list[Node]]
+) -> None:
+    first, *rest = make()
+    document = _foreign_holder(holder, first, breakout=True)
+    document.select(holder)[0].extend(rest)
+    expected = [element.text for element in parse(document.serialize()).select(holder)]
+    minified = document.serialize(Html(layout=Minify()))
+    assert [element.text for element in parse(minified).select(holder)] == expected
+
+
 @pytest.mark.parametrize("write", _WRITERS)
 @pytest.mark.parametrize("closer", ["p", "li", "nobr"])
 @pytest.mark.parametrize(

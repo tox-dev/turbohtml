@@ -587,7 +587,7 @@ static Py_ssize_t ser_parent_contexts(sbuf *out, th_tree *tree, const th_node *p
    HTML element of that name, whose end tag the tokenizer finds even in comment data: where a breakout before it pops
    the foreign content it stands in, or a foreign parent the walk cannot follow leaves its context open. A tree as the
    parser left it reparses each foreign element as foreign, so it skips the walk. */
-static int ser_foreign_text_only(sbuf *out, th_tree *tree, const th_node *element) {
+int ser_foreign_text_only(sbuf *out, th_tree *tree, const th_node *element) {
     if (element->type != TH_NODE_ELEMENT || element->ns == TH_NS_HTML ||
         (ser_tree_as_parsed(tree) && !th_tree_reparse_hazard(tree))) {
         return 0;
@@ -596,6 +596,9 @@ static int ser_foreign_text_only(sbuf *out, th_tree *tree, const th_node *elemen
     uint8_t flags = th_tag_flags(atom);
     if (!(flags & TH_TAG_RCDATA) && !is_rawtext_tag(atom, flags, tree->scripting)) {
         return 0;
+    }
+    if (ser_walked(out) == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return 0;                  /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     return (ser_parent_contexts(out, tree, element) & (SER_CONTEXT(SER_IN_RAWTEXT) | SER_CONTEXT(SER_IN_RCDATA))) != 0;
 }
