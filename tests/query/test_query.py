@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from types import ModuleType
 
-    from traced_bytes import RetainedBytes
+    from traced_bytes import PeakBytes, RetainedBytes
     from work_steps import WorkSteps
 
     from turbohtml import Document
@@ -1227,18 +1227,21 @@ def test_find_scoped_positions_across_roots() -> None:
     assert [node.text for node in roots.find(":scope:has(a):nth-of-type(2) > a")] == ["2"]
 
 
-def test_find_releases_has_results_between_roots() -> None:
-    tracing: Final[ModuleType] = pytest.importorskip("tracemalloc")
-    section = f"<section>{'<div>' * 100}{'</div>' * 100}</section>"
-    roots = Query(parse(f"{section * 100}<section><div><a>link</a></div></section>"))("section")
-    tracing.start()
-    try:
-        found = roots.find("div:has(a)")
-        peak = tracing.get_traced_memory()[1]
-    finally:
-        tracing.stop()
-    assert [node.text for node in found] == ["link"]
-    assert peak < 200_000
+def test_find_releases_has_results_between_roots(peak_bytes: PeakBytes) -> None:
+    peak: Final[int] = peak_bytes(
+        "import tracemalloc\n"
+        "from turbohtml import parse\n"
+        "from turbohtml.query import Query\n"
+        "section = '<section>' + '<div>' * 100 + '</div>' * 100 + '</section>'\n"
+        "roots = Query(parse(section * 100 + '<section><div><a>link</a></div></section>'))('section')\n"
+        "tracemalloc.start()\n"
+        "found = roots.find('div:has(a)')\n"
+        "peak = tracemalloc.get_traced_memory()[1]\n"
+        "assert [node.text for node in found] == ['link']\n"
+        "print(peak)\n",
+        (),
+    )
+    assert peak < 200_000, peak
 
 
 def test_find_duplicate_roots_preserve_document_order() -> None:
