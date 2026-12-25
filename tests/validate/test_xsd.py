@@ -2189,6 +2189,21 @@ def test_choice_with_a_branch_that_is_not_a_single_element(bounds: str, outcomes
     assert [schema.is_valid(parse_xml(document)) for document in documents] == outcomes
 
 
+@pytest.mark.parametrize(
+    ("last", "valid"), [pytest.param("<e0/>", True, id="declared"), pytest.param("<z/>", False, id="undeclared")]
+)
+def test_sibling_elements_of_a_large_model_find_their_children(last: str, *, valid: bool) -> None:
+    # each w has more children than a scan is kept for, so each sorts the model's names into the same buffer
+    branches = "".join(f'<xs:element name="e{index}"/>' for index in range(20))
+    schema = _xsd(
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="w" maxOccurs="2"><xs:complexType>'
+        f'<xs:choice maxOccurs="unbounded">{branches}</xs:choice></xs:complexType></xs:element></xs:sequence>'
+        "</xs:complexType></xs:element>"
+    )
+    children = "".join(f"<e{index}/>" for index in range(20))
+    assert check(schema, f"<r><w>{children}</w><w>{children}{last}</w></r>").valid is valid
+
+
 def test_choice_of_elements_charges_each_branch_against_the_budget() -> None:
     # after the leading repeat any x may end, so each of the 1000 branches is charged every position of the set: 1000
     # children stay within the budget of 1,000,000 steps plus 512 a child, 3000 exhaust it
