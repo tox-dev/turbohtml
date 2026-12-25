@@ -1130,7 +1130,6 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 sbuf_putc(out, '\n');
             }
             if (ser_writes_rawtext(out, tree, node)) {
-                int unsure = out->rawtext_unsure;
                 Py_ssize_t content = out->len;
                 wrote_rawtext = 1;
                 /* the JS and CSS minifiers parse text alone, so a markup child keeps the content verbatim */
@@ -1143,8 +1142,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                         sbuf_put_rawtext_node(out, tree, child);
                     }
                 }
-                /* inside another element's raw text the start tag is text, so the end tags after it still close */
-                if (node->atom == TH_TAG_PLAINTEXT && !unsure) {
+                if (node->atom == TH_TAG_PLAINTEXT) {
                     after_plaintext = 1;
                 } else if (!(st->inner && node == root)) {
                     ser_end_rawtext(out, tree, node, content, 0);

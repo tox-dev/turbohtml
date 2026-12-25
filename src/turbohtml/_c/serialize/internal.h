@@ -789,10 +789,10 @@ static inline int ser_writes_rawtext(sbuf *out, th_tree *tree, const th_node *no
 
 /* Whether node, inside raw text the outermost raw-text element opened, goes out without its end tag: that tag would
    end the element's text, and everything after it would read as markup. Its start tag and content still go out, as
-   text, so a reparse the text of an earlier element left reading markup finds node open over the same content. */
+   text, so a reparse the text of an earlier element left reading markup finds node open over the same content. The
+   callers pass only elements. */
 static inline int ser_rawtext_drops_end(const th_serialize_opts *opts, const th_node *node) {
-    return opts->in_rawtext && node->type == TH_NODE_ELEMENT && opts->in_rawtext != TH_TAG_PLAINTEXT &&
-           ser_reparsed_atom(node) == opts->in_rawtext;
+    return opts->in_rawtext && opts->in_rawtext != TH_TAG_PLAINTEXT && ser_reparsed_atom(node) == opts->in_rawtext;
 }
 
 /* A raw-text element's first child that is not text, or NULL: a parse gives such an element only text children, so

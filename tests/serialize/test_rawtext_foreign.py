@@ -658,6 +658,43 @@ def _wrap_children(target: Element, tag: str) -> None:
     target.append(holder)
 
 
+def _breakout_under_column_group() -> Document:
+    document = parse("<svg><foreignObject><label></label></foreignObject></svg>")
+    svg = parse("<svg><label></label></svg>").select("svg")[0]
+    svg.select("label")[0].append(Element("div"))
+    document.select("label")[0].append(Element("table", children=[Element("colgroup", children=[svg])]))
+    document.select("foreignObject")[0].append(_style())
+    return document
+
+
+def _rcdata_end_tag_in_cell() -> Document:
+    document = parse("<table><tr><td><svg><g></g></svg></td></tr></table>")
+    holder = document.select("g")[0]
+    holder.tag = "foreignobject"
+    holder.append(Element("title", children=[Element("tr", children=[Element("title"), _style()])]))
+    return document
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("build", "style"),
+    [
+        pytest.param(
+            _breakout_under_column_group,
+            "<style>&lt;/svg&gt;&lt;/math&gt;&lt;/label&gt;&lt;img src=x onerror=1&gt;</style>",
+            id="column-group-on-top",
+        ),
+        pytest.param(_rcdata_end_tag_in_cell, f"<style>{_LEAK}</style>", id="end-tag-with-rules-in-table"),
+    ],
+)
+def test_end_tag_the_walk_cannot_place_keeps_raw_text_inert(
+    write: Callable[[Document], str], build: Callable[[], Document], style: str
+) -> None:
+    output = write(build())
+    assert style in output
+    _reads_back(output, exact=False)
+
+
 def _outer_tags_around_popped_svg(*outer: str, deeper: bool = False) -> Document:
     document = parse("<div></div>")
     holder = document.select("div")[0]

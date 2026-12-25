@@ -1628,7 +1628,6 @@ static int ser_rawtext_reparses(sbuf *out, th_tree *tree, const th_node *element
     if (contexts & SER_SIMULATED) {
         contexts = th_node_map_find(&out->text_only_seen->starts, element);
     }
-    out->rawtext_unsure = (contexts & SER_CONTEXT(SER_IN_RAWTEXT)) != 0;
     return !(contexts & SER_ALL_CONTEXTS & ~SER_RAW_TEXT_CONTEXTS);
 }
 
@@ -1670,7 +1669,6 @@ static int ser_rawtext_inert(th_tree *tree, const th_node *element) {
 }
 
 SER_NOINLINE int ser_rawtext_written(sbuf *out, th_tree *tree, const th_node *node) {
-    out->rawtext_unsure = 0;
     if (node->parent != out->rawtext_html_parent && !ser_tree_as_parsed(tree) && !ser_rawtext_inert(tree, node) &&
         !ser_rawtext_reparses(out, tree, node)) {
         return 0;
