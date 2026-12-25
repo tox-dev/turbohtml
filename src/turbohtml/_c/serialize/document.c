@@ -2047,7 +2047,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
         }
         break;
     case TH_NODE_CDATA:
-        if (opts->xml) {
+        if (opts->xml || opts->cdata_runs) {
             int closing_brackets = 0;
             sbuf_puts(out, "<![CDATA[");
             sbuf_put_xml_cdata_text(out, node->text, node->text_len, &closing_brackets);

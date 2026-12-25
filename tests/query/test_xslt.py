@@ -6398,8 +6398,50 @@ _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
         pytest.param(
             f'method="html" cdata-section-elements="svg:text p" xmlns:svg="{_SVG_NS}"',
             f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
-            f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
+            f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}"><![CDATA[x]]]]><![CDATA[>y]]></svg:text>',
             id="html-section-end",
+        ),
+        pytest.param(
+            f'method="html" cdata-section-elements="svg:text" xmlns:svg="{_SVG_NS}"',
+            f'<svg:text xmlns:svg="{_SVG_NS}">a&gt;b</svg:text>',
+            f'<svg:text xmlns:svg="{_SVG_NS}"><![CDATA[a>b]]></svg:text>',
+            id="html-greater-than",
+        ),
+        pytest.param(
+            'method="xml" omit-xml-declaration="yes" cdata-section-elements="a:c" xmlns:a="urn:x"',
+            '<b:c xmlns:b="urn:x">t</b:c><a:c xmlns:a="urn:y">u</a:c>',
+            '<b:c xmlns:b="urn:x"><![CDATA[t]]></b:c><a:c xmlns:a="urn:y">u</a:c>',
+            id="expanded-name-prefixed",
+        ),
+        pytest.param(
+            'method="xml" omit-xml-declaration="yes" cdata-section-elements="c" xmlns="urn:x"',
+            '<r><c xmlns="urn:x">t</c><c>u</c></r>',
+            '<r><c xmlns="urn:x"><![CDATA[t]]></c><c>u</c></r>',
+            id="expanded-name-default-namespace",
+        ),
+        pytest.param(
+            'method="xml" omit-xml-declaration="yes" cdata-section-elements="c"',
+            '<r><c xmlns="urn:x">t</c><c>u</c></r>',
+            '<r><c xmlns="urn:x">t</c><c><![CDATA[u]]></c></r>',
+            id="expanded-name-no-namespace",
+        ),
+        pytest.param(
+            'method="xml" omit-xml-declaration="yes" cdata-section-elements="xml:c c"',
+            '<r><xsl:element name="xml:c">t</xsl:element><xsl:element name="c" namespace="urn:x">u</xsl:element></r>',
+            '<r><xml:c><![CDATA[t]]></xml:c><c xmlns="urn:x">u</c></r>',
+            id="expanded-name-xml-prefix",
+        ),
+        pytest.param(
+            f'method="xml" omit-xml-declaration="yes" cdata-section-elements="s:text" xmlns:s="{_SVG_NS}"',
+            f'<xsl:element name="text" namespace="{_SVG_NS}">t</xsl:element>',
+            f'<text xmlns="{_SVG_NS}"><![CDATA[t]]></text>',
+            id="expanded-name-foreign",
+        ),
+        pytest.param(
+            'method="xml" omit-xml-declaration="yes" cdata-section-elements="text"',
+            f'<xsl:element name="text" namespace="{_SVG_NS}">t</xsl:element>',
+            f'<text xmlns="{_SVG_NS}">t</text>',
+            id="expanded-name-foreign-other",
         ),
         pytest.param(
             'method="xml" omit-xml-declaration="yes" cdata-section-elements="p"',
@@ -6431,6 +6473,41 @@ def test_cdata_section_elements_per_output_method(output: str, body: str, expect
     # XSLT 1.0 section 16 gives cdata-section-elements to the xml method; html applies it to namespaced elements only
     sheet = _sheet(f'<xsl:output {output}/><xsl:template match="/">{body}</xsl:template>', method="")
     assert transform(sheet, parse_xml("<r/>")) == expected
+
+
+def test_cdata_section_elements_union_of_outputs() -> None:
+    # XSLT 1.0 section 16: the effective cdata-section-elements is the union of every xsl:output's list
+    sheet = _sheet(
+        '<xsl:output cdata-section-elements="c e f g" xmlns="urn:x"/><xsl:output cdata-section-elements="d"/>'
+        '<xsl:template match="/"><r><c xmlns="urn:x">t</c><d>u</d><c>v</c></r></xsl:template>',
+        method="xml",
+    )
+    expected = '<r><c xmlns="urn:x"><![CDATA[t]]></c><d><![CDATA[u]]></d><c>v</c></r>'
+    assert transform(sheet, parse_xml("<r/>")) == expected
+
+
+def test_cdata_section_elements_undeclared_prefix() -> None:
+    sheet = _sheet('<xsl:output cdata-section-elements="a:c"/><xsl:template match="/"/>', method="xml")
+    with pytest.raises(ValueError, match="cdata-section-elements uses an undeclared namespace prefix"):
+        transform(sheet, parse_xml("<r/>"))
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param('<p><xsl:copy-of select="r/x/node()"/></p>', "<p>a&lt;b</p>", id="html-element"),
+        pytest.param('<xsl:copy-of select="r/x/node()"/>', "a&lt;b", id="top-level"),
+        pytest.param(
+            f'<svg:text xmlns:svg="{_SVG_NS}"><xsl:copy-of select="r/y/node()"/></svg:text>',
+            f'<svg:text xmlns:svg="{_SVG_NS}"><![CDATA[c>d]]></svg:text>',
+            id="written-as-xml",
+        ),
+    ],
+)
+def test_html_output_copied_cdata_section(body: str, expected: str) -> None:
+    # HTML reads a CDATA section outside foreign content as a comment, so a copied one is text in an HTML element
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    assert transform(sheet, parse_xml("<r><x><![CDATA[a<b]]></x><y><![CDATA[c>d]]></y></r>")) == expected
 
 
 @pytest.mark.parametrize(

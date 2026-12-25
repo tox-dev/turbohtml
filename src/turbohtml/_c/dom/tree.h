@@ -1140,8 +1140,9 @@ typedef struct {
                                       declares the label, so the caller refuses C1 controls that label misreads */
     int xml_prefixes;              /* TH_XML_PREFIXES_*, set with xml_unwrap */
     int xml_declared_ns;           /* the xmlns attributes alone place each element: its ns enum declares none */
-    int cdata_runs;                /* XML: adjacent CDATA siblings are one section, the text node of an XSLT result
-                                      that its builder left in pieces */
+    int cdata_runs;                /* adjacent CDATA siblings are one section, the text node of an XSLT result that its
+                                      builder left in pieces; the html output method keeps a section only in an element
+                                      it writes as XML, so it is written as XML there too */
 } th_serialize_opts;
 
 typedef struct {
