@@ -108,7 +108,8 @@ method the base's ``final`` (else the schema's ``finalDefault``) names. A schema
 and would accept documents that break it. An ``xs:group`` particle without a ``ref`` compiles and matches no content. A
 value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a restricted list
 count its items. A value of an ``xs:union`` type is checked against each member type until one accepts it. The compiler
-also raises :class:`ValueError` for an ``xs:list`` without exactly one item type, an ``xs:union`` without a member type,
+also raises :class:`ValueError` for an ``xs:complexContent`` without an ``xs:extension`` or ``xs:restriction``, an
+``xs:list`` without exactly one item type, an ``xs:union`` without a member type,
 a list or union that leads back to itself through its item or member types, one that nests such types more than 100
 deep, and one that lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each
 pattern costs one check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions

@@ -1361,6 +1361,7 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required);
 static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex);
 static int xsd_require_head(th_schema *schema, th_node *node);
+static int xsd_require_derivation(th_schema *schema, th_node *node);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
 static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t local_len);
 static int xsd_require_base(th_schema *schema, th_node *node);
@@ -1435,6 +1436,8 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         return xsd_check_all_occurs(schema, node);
     } else if (kind == XSD_ATTRIBUTE_GROUP) {
         return xsd_require_ref(schema, node, &schema->attr_groups, "attribute group", 0);
+    } else if (kind == XSD_COMPLEX_CONTENT) {
+        return xsd_require_derivation(schema, node);
     } else if (kind == XSD_EXTENSION || kind == XSD_RESTRICTION) {
         if (kind == XSD_EXTENSION && is_schema_el(schema, node->parent, XSD_NS, "complexContent")) {
             schema->complex_extension = 1;
@@ -1442,6 +1445,18 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         return xsd_require_base(schema, node);
     }
     return 0;
+}
+
+/* The schema for schemas gives xs:complexContent the content (annotation?, (restriction | extension)): without either
+   it would state no base type and no content model. */
+static int xsd_require_derivation(th_schema *schema, th_node *node) {
+    for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
+        if (is_schema_el(schema, child, XSD_NS, "extension") || is_schema_el(schema, child, XSD_NS, "restriction")) {
+            return 0;
+        }
+    }
+    PyErr_SetString(PyExc_ValueError, "xs:complexContent requires an xs:extension or xs:restriction child");
+    return -1;
 }
 
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required) {
@@ -3271,7 +3286,7 @@ static th_node *xsd_nearest_model(th_schema *schema, th_node *ctype) {
     th_node *extension = first_schema_child(schema, complex_content, XSD_NS, "extension");
     th_node *derivation =
         extension != NULL ? extension : first_schema_child(schema, complex_content, XSD_NS, "restriction");
-    th_node *model = derivation != NULL ? xsd_content_model(schema, derivation) : NULL;
+    th_node *model = xsd_content_model(schema, derivation);
     if (model != NULL || extension == NULL) {
         return model;
     }
@@ -3298,9 +3313,6 @@ static th_node *xsd_effective_model(th_schema *schema, th_node *ctype, th_node *
     if (complex_content != NULL) {
         th_node *extension = xsd_child(schema, complex_content, XSD_EXTENSION);
         th_node *derivation = extension != NULL ? extension : xsd_child(schema, complex_content, XSD_RESTRICTION);
-        if (derivation == NULL) {
-            return NULL;
-        }
         if (extension != NULL) {
             th_node *base_type = xsd_xnode(schema, schema_node_qname(schema, extension))->reference;
             if (base_type != NULL) {
@@ -3364,7 +3376,7 @@ static int xsd_content_empty(th_schema *schema, th_node *ctype) {
         }
         th_node *extension = xsd_child(schema, complex_content, XSD_EXTENSION);
         th_node *derivation = extension != NULL ? extension : xsd_child(schema, complex_content, XSD_RESTRICTION);
-        if (derivation != NULL && !xsd_particle_empty(schema, xsd_content_model(schema, derivation))) {
+        if (!xsd_particle_empty(schema, xsd_content_model(schema, derivation))) {
             return 0;
         }
         th_node *base = extension != NULL ? xsd_xnode(schema, schema_node_qname(schema, extension))->reference : NULL;

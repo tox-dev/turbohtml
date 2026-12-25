@@ -3960,12 +3960,6 @@ def test_substitution_group_member_stands_in_for_its_head(
             ["element must not contain character data"],
             id="empty-content",
         ),
-        pytest.param(
-            _xsd('<xs:element name="r"><xs:complexType><xs:complexContent/></xs:complexType></xs:element>'),
-            "<r> </r>",
-            ["element must not contain character data"],
-            id="complex-content-without-a-derivation",
-        ),
     ],
 )
 def test_derivation_errors_are_reported(schema: str, document: str, messages: list[str]) -> None:
@@ -4245,7 +4239,8 @@ def test_empty_complex_content_beside_all_base() -> None:
         f'<xs:schema {_XS}><xs:complexType name="base"><xs:all><xs:element name="a"/></xs:all></xs:complexType>'
         '<xs:element name="ext"><xs:complexType><xs:complexContent><xs:extension base="base"/>'
         "</xs:complexContent></xs:complexType></xs:element>"
-        '<xs:element name="r"><xs:complexType><xs:complexContent/></xs:complexType></xs:element></xs:schema>'
+        '<xs:element name="r"><xs:complexType><xs:complexContent><xs:restriction base="xs:anyType"/>'
+        "</xs:complexContent></xs:complexType></xs:element></xs:schema>"
     )
     assert check(schema, "<r/>").valid
 
@@ -5617,12 +5612,21 @@ def test_xsd_empty_group_and_annotation() -> None:
     assert not xsd_ok(schema, "<r><x/></r>")
 
 
-def test_xsd_empty_complex_content() -> None:
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("<xs:complexContent/>", id="empty"),
+        pytest.param("<xs:complexContent><xs:annotation/></xs:complexContent>", id="annotation-only"),
+        pytest.param('<xs:complexContent mixed="true"><xs:sequence/></xs:complexContent>', id="model-group-only"),
+    ],
+)
+def test_xsd_complex_content_requires_a_derivation(content: str) -> None:
+    # the schema for schemas gives xs:complexContent the content (annotation?, (restriction | extension))
     schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>'
-        "<xs:complexContent></xs:complexContent></xs:complexType></xs:element></xs:schema>"
+        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>{content}</xs:complexType></xs:element></xs:schema>'
     )
-    assert xsd_ok(schema, "<r/>")
+    with pytest.raises(ValueError, match="xs:complexContent requires an xs:extension or xs:restriction child"):
+        XMLSchema(schema)
 
 
 def test_xsd_choice_and_all_with_whitespace() -> None:
@@ -7942,8 +7946,8 @@ _SIMPLE_TYPE_BASE: Final[str] = (
     '<xs:element name="r" type="t"/></xs:schema>'
 )
 _EMPTY_COMPLEX_CONTENT: Final[str] = (
-    f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent></xs:complexContent></xs:complexType>'
-    '<xs:element name="r" type="t"/></xs:schema>'
+    f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent><xs:restriction base="xs:anyType"/>'
+    '</xs:complexContent></xs:complexType><xs:element name="r" type="t"/></xs:schema>'
 )
 # the documentation names the group it sits in: not a particle, so neither a branch nor a reference to follow
 _ANNOTATED_GROUP: Final[str] = (
@@ -8048,8 +8052,8 @@ _ANNOTATED_GROUP: Final[str] = (
             id="attribute-group-base-type-not-followed",
         ),
         pytest.param(
-            f'<xs:schema {_XS}><xs:complexType name="T"><xs:complexContent/>'
-            '<xs:simpleContent><xs:extension base="T"/></xs:simpleContent></xs:complexType>'
+            f'<xs:schema {_XS}><xs:complexType name="T"><xs:complexContent><xs:restriction base="xs:anyType"/>'
+            '</xs:complexContent><xs:simpleContent><xs:extension base="T"/></xs:simpleContent></xs:complexType>'
             '<xs:element name="r" type="T"/></xs:schema>',
             "<r/>",
             True,
