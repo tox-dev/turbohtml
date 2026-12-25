@@ -53,9 +53,10 @@ inclusive ``NaN`` bound admits only ``NaN``, and an exclusive ``NaN`` bound admi
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
 element declaration for the matched element or an ``xsi:type`` to validate it against, ``lax`` validates it only when
-one exists, and ``skip`` does not validate it. An ``xs:anyAttribute`` admits an attribute whose namespace its ``namespace`` attribute allows, with the same
-``processContents`` rules. Prefixed attributes match a declaration or wildcard by the namespace their prefix binds. A
-prefix with no declaration in scope leaves the whole name as an attribute in no namespace.
+one exists, and ``skip`` does not validate it. An ``xs:anyAttribute`` admits an attribute whose namespace its
+``namespace`` attribute allows, with the same ``processContents`` rules. Prefixed attributes match a declaration or
+wildcard by the namespace their prefix binds. A prefix with no declaration in scope leaves the whole name as an
+attribute in no namespace.
 
 ``xsi:type`` names the type an element is validated against: a QName resolved in the element's namespace scope that
 names a built-in type or a type of the schema's target namespace. On a declared element the named type must derive from
@@ -98,23 +99,23 @@ Compiling an XSD schema raises :class:`ValueError` for a reference that does not
 restriction ``base``, or an ``xs:list`` ``itemType`` or ``xs:union`` ``memberTypes`` name whose QName names no built-in
 or declared component -- and the message names the unresolved QName. The same error covers a reference cycle among
 ``xs:group`` refs, ``xs:attributeGroup`` refs, complex-type derivations, or simple-type restrictions, and any chain of
-the first three longer than 100 hops. It
-also covers ``xs:group`` refs that, with each referenced group put in place of its ref, nest the schema 400 levels or
-deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``, and base-type references expand to more than
-20,000 particles and attribute declarations. The same error covers a ``substitutionGroup`` whose QName names no global element of the target namespace,
-sits on a local declaration, closes a cycle or chains more than 100 heads, a member whose type does not derive from its
-head's type within the head's ``final``, and a type derived from a base, or used in an ``xs:list`` or ``xs:union``, by a
-method the base's ``final`` (else the schema's ``finalDefault``) names, a simple type's ``extension`` included. A schema that declares an ``xs:unique``,
-``xs:key``, or ``xs:keyref`` identity constraint raises it too, because the validator does not enforce the constraint
-and would accept documents that break it. An ``xs:group`` particle without a ``ref`` compiles and matches no content. A
-value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a restricted list
-count its items. A value of an ``xs:union`` type is checked against each member type until one accepts it. The compiler
-also raises :class:`ValueError` for an ``xs:complexContent`` without an ``xs:extension`` or ``xs:restriction``, an
-``xs:list`` without exactly one item type, an ``xs:union`` without a member type,
-a list or union that leads back to itself through its item or member types, one that nests such types more than 100
-deep, and one that lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each
-pattern costs one check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions
-count too. A nested list or single-member union adds one check.
+the first three longer than 100 hops. It also covers ``xs:group`` refs that, with each referenced group put in place of
+its ref, nest the schema 400 levels or deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``, and
+base-type references expand to more than 20,000 particles and attribute declarations. The same error covers a
+``substitutionGroup`` whose QName names no global element of the target namespace, sits on a local declaration, closes a
+cycle or chains more than 100 heads, a member whose type does not derive from its head's type within the head's
+``final``, and a type derived from a base, or used in an ``xs:list`` or ``xs:union``, by a method the base's ``final``
+(else the schema's ``finalDefault``) names, a simple type's ``extension`` included. A schema that declares an
+``xs:unique``, ``xs:key``, or ``xs:keyref`` identity constraint raises it too, because the validator does not enforce
+the constraint and would accept documents that break it. An ``xs:group`` particle without a ``ref`` compiles and matches
+no content. A value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a
+restricted list count its items. A value of an ``xs:union`` type is checked against each member type until one accepts
+it. The compiler also raises :class:`ValueError` for an ``xs:complexContent`` without an ``xs:extension`` or
+``xs:restriction``, an ``xs:list`` without exactly one item type, an ``xs:union`` without a member type, a list or union
+that leads back to itself through its item or member types, one that nests such types more than 100 deep, and one that
+lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each pattern costs one
+check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions count too. A
+nested list or single-member union adds one check.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,

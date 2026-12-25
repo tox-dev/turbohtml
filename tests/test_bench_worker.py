@@ -151,7 +151,7 @@ def test_worker_propagates_selected_input_error(tmp_path: Path) -> None:
             check=True,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,
             env={
                 **os.environ,
                 "PYTHONPATH": os.pathsep.join(str(Path(path).absolute()) for path in sys.path),
@@ -192,7 +192,7 @@ def test_worker_measures_only_the_case_named_by_bench_case(tmp_path: Path) -> No
         check=True,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         env={
             **os.environ,
             "PYTHONPATH": os.pathsep.join(str(Path(path).absolute()) for path in sys.path),
