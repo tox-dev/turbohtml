@@ -1,1 +1,0 @@
-Markdown converters can replace themselves while rendering nested tags without crashing.

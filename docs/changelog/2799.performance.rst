@@ -1,1 +1,0 @@
-JavaScript minification now inlines adjacent single-use aliases together, avoiding repeated scans of the next statement.

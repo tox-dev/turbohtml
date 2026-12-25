@@ -1,1 +1,0 @@
-The sanitizer now checks every URL in a ``ping`` attribute and drops the attribute if any URL fails the policy.

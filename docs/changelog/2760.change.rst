@@ -1,3 +1,0 @@
-:meth:`~turbohtml.Node.find` and :meth:`~turbohtml.Node.find_all` raise :exc:`ValueError` when a nonliteral text filter
-reads over 67,108,864 characters of candidates nested inside 512 or more other candidates, which parsed HTML never
-reaches.

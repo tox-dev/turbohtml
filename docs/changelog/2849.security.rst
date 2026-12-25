@@ -1,2 +1,0 @@
-XPath positional steps and ``count()`` on document fragments and detached subtrees now read positions from their own
-tree instead of memory outside it.

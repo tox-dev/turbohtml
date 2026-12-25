@@ -1,1 +1,0 @@
-Index wildcard namespace lists when compiling an XSD schema.

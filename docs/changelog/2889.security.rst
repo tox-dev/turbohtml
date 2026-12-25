@@ -1,1 +1,0 @@
-JavaScript minification no longer rescans guard tails when many guards precede a declaration.

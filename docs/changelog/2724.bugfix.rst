@@ -1,1 +1,0 @@
-XSLT wildcard paths such as ``*/*`` now test the candidate and its ancestors without storing a full set per rule.

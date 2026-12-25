@@ -1,1 +1,0 @@
-``serialize_iter()`` raises ``RuntimeError`` if character data changes between chunks.

@@ -1,1 +1,0 @@
-XPath unions with many small operands run faster when a large result comes first.

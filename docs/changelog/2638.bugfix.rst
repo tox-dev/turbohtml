@@ -1,1 +1,0 @@
-A stray ``<html>`` tag inside or after a frameset now adds missing attributes to the root element.

@@ -1,2 +1,0 @@
-JavaScript minification now raises ``ValueError`` for input that exceeds its recursion budget instead of crashing the
-interpreter.

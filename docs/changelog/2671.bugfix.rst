@@ -1,1 +1,0 @@
-Link extraction and rewriting read an SVG stylesheet as one string even when a comment splits a URL.

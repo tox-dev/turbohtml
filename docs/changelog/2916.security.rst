@@ -1,1 +1,0 @@
-Reuse XPath document-order ranks during an evaluation and across one XSLT run to avoid repeated sorting.

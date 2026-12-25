@@ -1,1 +1,0 @@
-HTML fragments parsed inside a form now ignore nested ``<form>`` start tags, including edits to shadow roots.

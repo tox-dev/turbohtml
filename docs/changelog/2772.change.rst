@@ -1,1 +1,0 @@
-Overlapping row and column spans now count toward the table expansion limit.

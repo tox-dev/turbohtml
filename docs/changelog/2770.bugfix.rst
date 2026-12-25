@@ -1,2 +1,0 @@
-Main-content extraction counts text in nested preformatted blocks, and in nested ``<article>`` or ``<main>`` fallback
-candidates, once per pass.

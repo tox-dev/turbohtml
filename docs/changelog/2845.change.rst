@@ -1,1 +1,0 @@
-Microdata JSON expansion now rejects repeated output that exceeds its memory allowance.

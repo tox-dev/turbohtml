@@ -1,1 +1,0 @@
-CSS style calculation now reuses sibling suffix results in nested ``:has()`` rules.

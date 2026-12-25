@@ -1,1 +1,0 @@
-Stray end tags inside SVG and MathML fragments now close active HTML formatting elements.

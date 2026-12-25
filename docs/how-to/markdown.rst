@@ -269,10 +269,12 @@ followed by ``b)`` stays text instead of linking to ``b``. That covers the paren
 links, and a link it would write as an autolink holding a ``)`` it writes as ``[url](url)`` instead, since an autolink
 shows a backslash. A ``(`` or ``:`` right after a result that ends in ``]`` is escaped too. A result that leaves a link
 reference definition open at its end, as ``[r]:`` does, gets the ``:`` of the definition escaped, so the text after it
-stays text. After a result that contains a backtick, the paragraph's backticks are written as ``&#96;``, because a
-backslash is literal inside a code span and would not stop it closing. An ``&`` that ends a result is escaped when the
-text after it would complete a character reference. Each replacement renders the same as the plain character. The
-writer's own code spans would end such a construct too, with their backtick fence or a ``)`` they hold, so after a
+stays text. So does a definition that a nested converter's result opens inside its parent's result, where the document
+text the parent puts after it would be the destination: ``[r]:`` from a ``<v>`` inside a ``<span>`` whose converter
+returns its text as is. After a result that contains a backtick, the paragraph's backticks are written as ``&#96;``,
+because a backslash is literal inside a code span and would not stop it closing. An ``&`` that ends a result is escaped
+when the text after it would complete a character reference. Each replacement renders the same as the plain character.
+The writer's own code spans would end such a construct too, with their backtick fence or a ``)`` they hold, so after a
 result whose backtick run has no closer, or whose link destination is still open, a code element is written as raw
 ``<code>`` HTML instead, its backticks as ``&#96;``. A result that starts with a backtick right after a code span the
 writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart.
@@ -295,7 +297,9 @@ top-level result, the writer leaves both alone and the link takes in the text:
 
 A result that opens a code span inside its own open link, as ``[a](`` followed by a backtick does, gets its ``[`` and
 ``]`` escaped right away instead. Return such a link whole from one converter, or keep the code span and its ``)`` out
-of results that close a link.
+of results that close a link. A backtick run that a link opened in an earlier top-level result runs past is written as
+``&#96;``, so no code span the closing ``)`` sits in opens there: a backslash would be literal inside a code span opened
+before the run, and would show and close that span.
 
 The writer reads the output the way CommonMark does, so where markdown-it disagrees, the escape can show there: after a
 table row or a link reference definition, markdown-it reads a line indented four columns as code, where commonmark.js

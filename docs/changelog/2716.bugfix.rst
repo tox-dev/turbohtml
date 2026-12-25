@@ -1,1 +1,0 @@
-Markdown blocks now start on a fresh line after stripped wrappers and task checkboxes.

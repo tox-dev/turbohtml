@@ -1,1 +1,0 @@
-Element handlers now see HTML elements inside 65,536 or more nested SVG integration points.

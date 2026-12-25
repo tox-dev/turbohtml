@@ -1,1 +1,0 @@
-Trailing whitespace after ``</html>`` in a frameset document now reopens unclosed formatting elements.

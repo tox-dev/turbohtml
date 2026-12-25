@@ -1,1 +1,0 @@
-When a policy allows ``<style>``, :func:`turbohtml.clean.sanitize` drops ``@import`` rules with an unclosed bracket.

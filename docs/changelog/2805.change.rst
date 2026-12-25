@@ -1,1 +1,0 @@
-Count nested lists, single-member unions, patterns and enumerations toward the XSD union limit.

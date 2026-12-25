@@ -1,1 +1,0 @@
-Table record extraction no longer repeats work for equal, long headers.

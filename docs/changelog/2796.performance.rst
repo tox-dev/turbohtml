@@ -1,2 +1,0 @@
-XML Schema validation now resolves group, attribute group and complex type base references once when the schema
-compiles.

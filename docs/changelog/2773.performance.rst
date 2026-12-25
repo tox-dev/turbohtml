@@ -1,1 +1,0 @@
-CSS minification stops a merge search at long selectors and blocks with many nested rules, leaving those rules separate.

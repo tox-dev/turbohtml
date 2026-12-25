@@ -1,2 +1,0 @@
-The sanitizer checks every ``srcset`` URL, even with invalid descriptors. Link extraction now keeps densities that round
-to zero.

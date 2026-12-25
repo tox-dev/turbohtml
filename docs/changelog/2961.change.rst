@@ -1,1 +1,0 @@
-XPath predicates now limit repeated descendant text walks on nested XML and raise ``ValueError`` past the limit.

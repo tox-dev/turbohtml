@@ -1,2 +1,0 @@
-After ``drop_tree()`` removes the root inside ``etree.document_context``, ``getroottree().iter()`` now returns an empty
-iterator instead of reading past the end of ``None``.

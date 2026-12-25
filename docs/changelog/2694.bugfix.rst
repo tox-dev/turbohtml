@@ -1,1 +1,0 @@
-The XSLT rule dispatch cache now scales with source size across template modes.

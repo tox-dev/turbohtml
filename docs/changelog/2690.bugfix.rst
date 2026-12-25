@@ -1,2 +1,0 @@
-HTML output keeps comments and processing instructions from closing text-only elements early, including a
-``</noscript>`` inside a ``noscript`` comment.

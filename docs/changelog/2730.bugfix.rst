@@ -1,1 +1,0 @@
-A ``<base>`` URL with multiple port separators now falls back to the document URL.

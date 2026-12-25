@@ -1,1 +1,0 @@
-Bound repeated shadow DOM slot walks on submitted HTML.

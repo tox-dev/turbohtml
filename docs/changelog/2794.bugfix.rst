@@ -1,1 +1,0 @@
-RELAX NG routing now raises ``RecursionError`` before exhausting a small thread stack.

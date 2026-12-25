@@ -1,1 +1,0 @@
-Markdown code markers now surround a fenced block so readers preserve literal code.

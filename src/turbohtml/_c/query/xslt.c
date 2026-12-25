@@ -3427,7 +3427,7 @@ static int uses_prefix(engine *eng, const th_node *element, const char *prefix, 
    a declaration, nor for a binding out_parent already has in scope, and the first binding of a prefix out_parent
    declares stays. Nor does it bind a prefix that out_parent's name or attributes use, which would move them to another
    namespace. Once out_parent has children, every namespace node raises, one that would declare nothing included:
-   XSLT 1.0 erratum E25 makes it an error and lets it be signalled or ignored, and ignoring a binding a child already
+   XSLT 1.0 erratum E25 makes it an error and lets it be signaled or ignored, and ignoring a binding a child already
    placed may need would leave that child unreadable. */
 static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     const char *prefix;

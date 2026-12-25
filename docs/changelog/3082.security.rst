@@ -1,1 +1,0 @@
-``Query.closest()`` and ``Query.filter()`` now share ``:has()`` results across candidate elements.

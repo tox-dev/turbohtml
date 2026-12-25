@@ -1,1 +1,0 @@
-``<param>``, ``<source>`` and ``<track>`` no longer reopen formatting elements such as ``<b>``.

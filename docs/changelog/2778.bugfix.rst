@@ -1,1 +1,0 @@
-Canonical XML checks the namespace URI of an omitted element once, even when many children inherit it.

@@ -1,1 +1,0 @@
-XML Schema validation now reuses memory across elements with different numbers of children.

@@ -1,1 +1,0 @@
-Scoped sibling selectors now reuse match results across ``Query.filter()`` candidates.
