@@ -8936,6 +8936,33 @@ def test_converter_result_widening_list_item_keeps_code_definition_escaped(wrap:
 
 
 @pytest.mark.parametrize(
+    ("html", "wrap", "expected"),
+    [
+        pytest.param(
+            "<ol><li><div><br><pre>[x]: /b</pre></div></li></ol>", "  ", "1.   ```\n   [x]\\: /b\n   ```", id="ordered"
+        ),
+        pytest.param(
+            "<blockquote><div><br><pre>a\n\n[x]: /b</pre></div></blockquote>",
+            "  ",
+            ">   ```\n> a\n> \n> [x]: /b\n> ```",
+            id="quote",
+        ),
+        pytest.param(
+            "<ul><li>a<div><br><pre>a\n\n[x]: /b</pre></div></li></ul>",
+            "  ",
+            "- a\n    ```\n  a\n  \n  [x]: /b\n  ```",
+            id="continuation",
+        ),
+        pytest.param("<div><pre>a\n\n[x]: /b</pre></div>", "  ", "  ```\na\n\n[x]: /b\n```", id="document-start"),
+    ],
+)
+def test_converter_result_whitespace_after_markers(html: str, wrap: str, expected: str) -> None:
+    # only after a list item marker does a result's leading whitespace move the column the lines after it go on at
+    converters = {"div": lambda _element, text: f"{wrap}{text}"}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
     ("parent", "expected"),
     [
         pytest.param("> ```\n{}", "> ```\n[x]\\: //pwn.example\n\n[x]", id="fence-in-quote"),

@@ -8368,20 +8368,20 @@ static int md_writer_paragraph(const md_ctx *ctx, int marked) {
     }
 }
 
-/* Whether the first line of data, a result the writer puts after the list item marker the output's line ends in, starts
-   with whitespace, which moves the column the item's content starts at from the writer's continuation prefix, so the
-   lines after it may leave the item (CommonMark 5.2). */
-static int md_item_widened(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len) {
-    if (len == 0 || (data[0] != ' ' && data[0] != '\t')) {
+/* Whether data, a result the writer puts on an output line of its own container markers alone, starts with whitespace
+   after a list item marker, the last of them unless the line ends in a block quote marker: the whitespace moves the
+   column the item's content starts at from the writer's continuation prefix, so the lines after it may leave the item
+   (CommonMark 5.2). */
+static int md_item_widened(const md_ctx *ctx, const Py_UCS4 *data) {
+    if (data[0] != ' ' && data[0] != '\t') {
         return 0;
     }
     Py_ssize_t at = ctx->out.len;
-    while (at > 0 && (ctx->out.data[at - 1] == ' ' || ctx->out.data[at - 1] == '\t')) {
+    while (at > 0 && ctx->out.data[at - 1] == ' ') {
         TH_WORK_STEP();
         at--;
     }
-    Py_UCS4 mark = at > 0 ? ctx->out.data[at - 1] : 0;
-    return mark == '-' || mark == '+' || mark == '*' || mark == '.' || mark == ')';
+    return at > 0 && ctx->out.data[at - 1] != '>' && ctx->out.data[at - 1] != '\n';
 }
 
 /* Whether the lines of out back to a line of whitespace alone or its start hold no `<` past the indentation and
@@ -8452,8 +8452,7 @@ static int md_label_opens(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len
     if (reading->count == 0) {
         /* md_scan reads every line from one column, which a first line put after other markers does not start at, and
            takes a paragraph it goes on for one without a definition */
-        if ((head >= 0 &&
-             (md_columns(ctx->out.data, head, ctx->out.len) != later || md_item_widened(ctx, data, len))) ||
+        if ((head >= 0 && (md_columns(ctx->out.data, head, ctx->out.len) != later || md_item_widened(ctx, data))) ||
             !md_writer_paragraph(ctx, head >= 0)) {
             reading->count = -1;
             return 1;
@@ -8512,8 +8511,7 @@ static int md_label_fenced(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t le
     if (reading->count == 0) {
         Py_ssize_t head = md_head_start(ctx->out.data, ctx->out.len);
         Py_ssize_t later = md_columns(ctx->prefix.data, 0, ctx->prefix.len);
-        if ((head >= 0 &&
-             (md_columns(ctx->out.data, head, ctx->out.len) != later || md_item_widened(ctx, data, len))) ||
+        if ((head >= 0 && (md_columns(ctx->out.data, head, ctx->out.len) != later || md_item_widened(ctx, data))) ||
             !md_writer_unblocked(ctx)) {
             reading->count = -1;
             return 0;
