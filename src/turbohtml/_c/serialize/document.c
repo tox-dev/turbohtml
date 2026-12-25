@@ -965,13 +965,13 @@ static int ser_closable(uint16_t atom) {
 /* The tree-order state a reparse carries past element, read in context, to its children: the names of the open
    elements, and, while HTML rules read the tags, whether a table mode reads them, whether an a or nobr is open
    since the last marker, whether a select is open, whether the HTML elements open since the last foreign one sit on a
-   MathML text integration point, and whether one of them is an element a start tag may close. Closing it exposes
-   that integration point, where mglyph and malignmark read as MathML; elsewhere the parser stops looking for an
-   element to close at an HTML integration point, whose children read as HTML either way. */
+   MathML text integration point or on any integration point (ser_simulate marks the second), and whether one of them
+   is an element a start tag may close. Closing it exposes that integration point, where mglyph and malignmark read as
+   MathML, and where an end tag of its name closes it. */
 static Py_ssize_t ser_carried(Py_ssize_t carried, const th_node *element, uint16_t atom, int context, int drops) {
     carried |= SER_NAME(atom);
     if (!ser_context_html(context)) {
-        return carried & ~(SER_OVER_TEXT_INTEGRATION | SER_CLOSABLE_OPEN);
+        return carried & ~(SER_OVER_TEXT_INTEGRATION | SER_OVER_INTEGRATION | SER_CLOSABLE_OPEN);
     }
     if (context == SER_IN_TEXT_INTEGRATION) {
         carried |= SER_OVER_TEXT_INTEGRATION;
@@ -993,7 +993,7 @@ static Py_ssize_t ser_carried(Py_ssize_t carried, const th_node *element, uint16
     if (atom == TH_TAG_SELECT) {
         carried |= SER_IN_SELECT;
     }
-    if (ser_closable(atom) && (carried & SER_OVER_TEXT_INTEGRATION)) {
+    if (ser_closable(atom) && (carried & (SER_OVER_TEXT_INTEGRATION | SER_OVER_INTEGRATION))) {
         carried |= SER_CLOSABLE_OPEN;
     }
     return carried;
@@ -1224,6 +1224,18 @@ static Py_ssize_t ser_select_in_scope(const ser_reparse_frame *frames, Py_ssize_
     return -1;
 }
 
+/* The integration point below the HTML elements open at depth, or NULL when breakouts popped the foreign content. Once
+   a start tag closes HTML elements the walk does not follow, an end tag of the integration point's name may find it
+   the current node and close it, as when a breakout popped a foreign element of that name, and the tags after it read
+   as foreign content. */
+static const th_node *ser_integration_below(const ser_reparse_frame *frames, Py_ssize_t depth) {
+    Py_ssize_t at = depth;
+    while (at > 0 && ser_frame_html(frames, at)) {
+        at--;
+    }
+    return at > 0 ? frames[at].node : NULL;
+}
+
 /* The frame of the table a table start tag read by HTML rules closes in a reparse where the walk carries a table mode,
    0 when the tag opens a table where it stands, or -1 when the walk cannot tell, past SER_END_SCAN frames or at the
    base. The innermost table part or table open on the walk's stack picks the mode, whatever foster parenting placed
@@ -1316,6 +1328,8 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
     int drops = (int)out->drops_start_tags;
     int exact = 1;
     Py_ssize_t scrambled = 0;
+    /* the integration point a start tag the walk stopped at may leave an end tag of its name to close */
+    const th_node *exposed = NULL;
     Py_ssize_t depth = 0;
     /* room for the base and the context element of an inner serialization */
     int reserved = ser_walk_reserve(out, (void **)&walked->frames, &walked->frames_cap, 1, sizeof(ser_reparse_frame));
@@ -1417,6 +1431,7 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                  ((atom == TH_TAG_A || atom == TH_TAG_NOBR) && (top & SER_FORMATTING_OPEN)) ||
                  ((top & SER_CLOSABLE_OPEN) && ((th_tag_flags(atom) & TH_TAG_SPECIAL) || ser_closable(atom))))) {
                 exact = 0;
+                exposed = ser_integration_below(walked->frames, depth);
             }
             /* past a template whose insertion mode the walk cannot tell, every node reads as foreign content may */
             if (exact && atom == TH_TAG_TEMPLATE && ser_template_mode(node, drops) == SER_TEMPLATE_UNSURE) {
@@ -1431,6 +1446,9 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                 int inner = ser_child_context(tree, node, atom, context, drops);
                 start = SER_CONTEXT(context);
                 value = SER_CONTEXT(inner) | ser_carried(top & SER_CARRIED, node, atom, context, drops);
+                if (ser_context_foreign(context) && ser_context_html(inner)) {
+                    value |= SER_OVER_INTEGRATION;
+                }
             }
             if (!exact) {
                 Py_ssize_t parent = th_node_map_find(&walked->reparse, node->parent);
@@ -1468,6 +1486,11 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
         for (;;) {
             if (node->type == TH_NODE_ELEMENT && exact && !ser_simulate_end(walked, node, &depth)) {
                 exact = 0;
+                scrambled = SER_CONTEXT(SER_IN_SVG);
+            }
+            /* the end tag of another element of its name may close the exposed integration point */
+            if (exposed != NULL && node != exposed && node->type == TH_NODE_ELEMENT &&
+                ser_reparsed_atom(node) == ser_reparsed_atom(exposed)) {
                 scrambled = SER_CONTEXT(SER_IN_SVG);
             }
             if (node == root) {

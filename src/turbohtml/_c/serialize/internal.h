@@ -742,14 +742,16 @@ enum {
 #define SER_IN_SELECT SER_CONTEXT(SER_IN_ANNOTATION + 4)
 #define SER_CLOSABLE_OPEN SER_CONTEXT(SER_IN_ANNOTATION + 5)
 #define SER_OVER_TEXT_INTEGRATION SER_CONTEXT(SER_IN_ANNOTATION + 6)
-/* a Bloom filter of the open elements' names, in the bits left on a 32-bit build */
+#define SER_OVER_INTEGRATION SER_CONTEXT(SER_IN_ANNOTATION + 7)
+/* a Bloom filter of the open elements' names, in the bits left on a 32-bit build, the sign bit spared */
 #define SER_NAME_BUCKETS 16
-#define SER_NAME(atom) SER_CONTEXT(SER_IN_ANNOTATION + 7 + (atom) % SER_NAME_BUCKETS)
-#define SER_NAMES (SER_CONTEXT(SER_IN_ANNOTATION + 7 + SER_NAME_BUCKETS) - SER_CONTEXT(SER_IN_ANNOTATION + 7))
+#define SER_NAME(atom) SER_CONTEXT(SER_IN_ANNOTATION + 8 + (atom) % SER_NAME_BUCKETS)
+#define SER_NAMES (SER_CONTEXT(SER_IN_ANNOTATION + 8 + SER_NAME_BUCKETS) - SER_CONTEXT(SER_IN_ANNOTATION + 8))
 /* the answer when the walk cannot run: a context that escapes the text */
 #define SER_UNREADABLE SER_CONTEXT(SER_IN_SVG)
 #define SER_CARRIED                                                                                                    \
-    (SER_IN_TABLE | SER_FORMATTING_OPEN | SER_IN_SELECT | SER_CLOSABLE_OPEN | SER_OVER_TEXT_INTEGRATION | SER_NAMES)
+    (SER_IN_TABLE | SER_FORMATTING_OPEN | SER_IN_SELECT | SER_CLOSABLE_OPEN | SER_OVER_TEXT_INTEGRATION |              \
+     SER_OVER_INTEGRATION | SER_NAMES)
 
 /* The context of a value that holds one, as the simulation's exact frames do. */
 static inline int ser_context_of(Py_ssize_t value) {

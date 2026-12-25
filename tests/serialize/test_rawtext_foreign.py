@@ -1407,3 +1407,31 @@ def test_comment_in_foreign_element_read_as_foreign_stays_literal() -> None:
     data = _LEAK.replace("svg", "style")
     reparsed = parse(_foreign_holder("style", Comment(data), breakout=False).serialize())
     assert [node.data for node in reparsed.select("style")[0].children if isinstance(node, Comment)] == [data]
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize("closer", ["p", "li", "nobr"])
+@pytest.mark.parametrize(
+    ("page", "point", "inner"),
+    [
+        pytest.param("<math><mi></mi></math>", "mi", "svg", id="mi"),
+        pytest.param(
+            '<math><annotation-xml encoding="text/html"></annotation-xml></math>',
+            "annotation-xml",
+            "svg",
+            id="annotation-xml",
+        ),
+        pytest.param("<svg><desc></desc></svg>", "desc", "math", id="desc"),
+        pytest.param("<svg><foreignObject></foreignObject></svg>", "foreignObject", "math", id="foreignObject"),
+    ],
+)
+def test_end_tag_closes_integration_point_a_start_tag_exposed(
+    write: Callable[[Document], str], page: str, point: str, inner: str, closer: str
+) -> None:
+    # the inner closer closes the outer one, so the end tag of the foreign element the breakout popped closes the
+    # integration point of its name, and the style after it reads as foreign content
+    document = parse(page)
+    namesake = parse(f"<{inner}><{point}></{point}></{inner}>").select(inner)[0]
+    namesake.select(point)[0].append(Element(closer))
+    document.select(point)[0].append(Element(closer, children=[namesake, _style()]))
+    _reads_back(write(document), exact=False)
