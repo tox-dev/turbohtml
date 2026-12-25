@@ -1267,3 +1267,40 @@ def test_end_tag_inside_select_closes_html_namesake(name: str) -> None:
     output = document.serialize()
     assert "<style>a<b</style>" in output
     assert [style.text for style in parse(output).select("style")] == ["a<b"]
+
+
+def _under_select(page: str, *chain: str) -> Document:
+    document = parse(page)
+    holder = document.select("select")[0]
+    for name in chain:
+        child = Element(name)
+        holder.append(child)
+        if name != "input":
+            holder = child
+    holder.append(Element("svg", children=[Element("mi", children=[Element("p")])]))
+    holder.append(_style())
+    return document
+
+
+_SELECT_IN_MI: Final[str] = "<math><mi><select></select></mi></math>"
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+@pytest.mark.parametrize(
+    ("build", "exact"),
+    [
+        # an input or a nested select pops the select, so the end tag of the svg mi then closes the MathML mi
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, "input"), True, id="input"),
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, "select"), True, id="nested-select"),
+        # a scoping element or an integration point keeps the select out of scope
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, "object", "input"), True, id="object"),
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, "svg", "foreignObject", "input"), True, id="foreignObject"),
+        # the select lies below the svg the walk starts at, or past the frames it looks through
+        pytest.param(lambda: _under_select("<select></select>", "svg", "g", "p", "input"), False, id="below-walk"),
+        pytest.param(lambda: _under_select(_SELECT_IN_MI, *["div"] * 33, "input"), False, id="past-scan"),
+    ],
+)
+def test_select_or_input_closes_select_in_scope(
+    write: Callable[[Document], str], build: Callable[[], Document], *, exact: bool
+) -> None:
+    _reads_back(write(build()), exact=exact)

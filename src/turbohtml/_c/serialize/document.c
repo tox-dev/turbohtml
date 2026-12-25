@@ -1183,6 +1183,27 @@ static Py_ssize_t ser_end_tag_target(const ser_reparse_frame *frames, Py_ssize_t
                                                                                                                 : -1;
 }
 
+/* The frame of the select a select or input start tag read by HTML rules pops in a reparse: the nearest HTML select on
+   the walk's stack with nothing that bounds the default scope above it, 0 when something does, or -1 when the walk
+   cannot tell, as past SER_END_SCAN frames or at the base, below which it does not follow the stack. A select is
+   itself a scoping element. Below a tag HTML rules read the stack holds HTML elements down to an integration point,
+   which bounds the scope, as any foreign element the look meets is. */
+static Py_ssize_t ser_select_in_scope(const ser_reparse_frame *frames, Py_ssize_t depth) {
+    for (Py_ssize_t at = depth; at > 0 && depth - at < SER_END_SCAN; at--) {
+        if (!ser_frame_html(frames, at)) {
+            return 0;
+        }
+        uint16_t open = ser_reparsed_atom(frames[at].node);
+        if (open == TH_TAG_SELECT) {
+            return at;
+        }
+        if (th_tag_flags(open) & TH_TAG_SCOPING) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
 /* The frame of the element that opened the RCDATA the top of the walk's stack reads its children in: the lowest frame
    whose parent reads outside RCDATA, or 0 when the look passes SER_END_SCAN frames. The base frame, where root's svg
    or math start tag reads, never reads RCDATA, so the look stops above it. */
@@ -1242,9 +1263,9 @@ static int ser_simulate_end(struct th_text_only_seen *walked, const th_node *ele
    start tag in foreign content pops the foreign elements to the nearest HTML element or integration point, the tags
    after it read there, and a later svg or math start tag opens foreign content again. Where the reparse depends on
    what the walk does not follow (a cell-closing tag no table holds, an a or nobr reopened over an open one, a select or
-   input that closes an open select, a breakout a writer may leave out, an end tag that may close another open element,
-   an element in RCDATA that may share the name of the element that opened it), the rest of the subtree takes every
-   context its parents' may pop to, through ser_children_contexts. */
+   input that closes a select the walk cannot find, a breakout a writer may leave out, an end tag that may close another
+   open element, an element in RCDATA that may share the name of the element that opened it), the rest of the subtree
+   takes every context its parents' may pop to, through ser_children_contexts. */
 static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize_t base, Py_ssize_t fragment) {
     struct th_text_only_seen *walked = out->text_only_seen;
     int drops = (int)out->drops_start_tags;
@@ -1312,11 +1333,26 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
             /* an element whose start tag the reparse ignores opens no frame: its children read where its parent's do,
                and its end tag finds the stack as its parent left it */
             int dropped = exact && ser_context_html(context) && ser_start_tag_dropped(atom, top);
+            /* a select or input start tag pops a select in scope, and a select's own start tag is then ignored */
+            if (exact && ser_context_html(context) && (atom == TH_TAG_SELECT || atom == TH_TAG_INPUT) &&
+                (top & SER_IN_SELECT)) {
+                Py_ssize_t select = ser_select_in_scope(walked->frames, depth);
+                if (select < 0) {
+                    exact = 0;
+                    scrambled = SER_CONTEXT(SER_IN_SVG);
+                } else if (select > 0) {
+                    for (; depth >= select; depth--) {
+                        ser_note_popped(walked, walked->frames[depth].node, walked->frames[select - 1].value);
+                    }
+                    top = walked->frames[depth].value;
+                    context = ser_context_of(top);
+                    dropped = atom == TH_TAG_SELECT;
+                }
+            }
             if (exact && !dropped && ser_context_html(context) &&
                 (((ser_closes_cell(atom) || atom == TH_TAG_TABLE) && (top & SER_IN_TABLE) &&
                   !ser_table_part_placed(node, atom, walked->frames[depth].node)) ||
                  ((atom == TH_TAG_A || atom == TH_TAG_NOBR) && (top & SER_FORMATTING_OPEN)) ||
-                 ((atom == TH_TAG_SELECT || atom == TH_TAG_INPUT) && (top & SER_IN_SELECT)) ||
                  ((top & SER_CLOSABLE_OPEN) && ((th_tag_flags(atom) & TH_TAG_SPECIAL) || ser_closable(atom))))) {
                 exact = 0;
             }
