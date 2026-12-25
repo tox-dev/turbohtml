@@ -8406,12 +8406,13 @@ static int md_result_tag_head(PyObject *result) {
 /* Where the `:` is of a link reference definition that the line of data from start opens, past the block quote and
    list item markers the line holds, to escape: one, finished or not, whose label a converter call other than own wrote
    and whose destination or title holds the writer's text, which the marks say came from it, or -1. A label in the text
-   of a code block the writer fenced counts only where the result's lines no longer hold it in the fence, as reading
-   leaves the lines before it. The lines are read in order, so *seen, the marks before the line's `[`, and reading go
-   on from where the line before left them. */
+   of a code block the writer fenced counts only where a converter wrote some of the result before it (*rewritten) and
+   the result's lines no longer hold it in the fence, as reading leaves the lines before it. The lines are read in
+   order, so *seen, the marks before the line's `[`, *rewritten and reading go on from where the line before left
+   them. */
 static Py_ssize_t md_definition_to_close(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len,
-                                         const md_origin *marks, Py_ssize_t mark_count, Py_ssize_t own, Py_ssize_t *seen,
-                                         md_label_reading *reading) {
+                                         const md_origin *marks, Py_ssize_t mark_count, Py_ssize_t own,
+                                         Py_ssize_t *seen, int *rewritten, md_label_reading *reading) {
     Py_ssize_t at = start;
     while (at < len && (data[at] == ' ' || data[at] == '\t' || data[at] == '>' || data[at] == '-' || data[at] == '+' ||
                         data[at] == '*' || data[at] == '.' || data[at] == ')' || is_ascii_digit(data[at]))) {
@@ -8425,6 +8426,7 @@ static Py_ssize_t md_definition_to_close(const md_ctx *ctx, const Py_UCS4 *data,
     Py_ssize_t mark = *seen;
     while (mark < mark_count && marks[mark].at <= at) {
         TH_WORK_STEP();
+        *rewritten |= marks[mark].id != MD_ORIGIN_WRITER && marks[mark].id != MD_ORIGIN_CODE;
         mark++;
     }
     *seen = mark;
@@ -8435,8 +8437,9 @@ static Py_ssize_t md_definition_to_close(const md_ctx *ctx, const Py_UCS4 *data,
     }
     Py_ssize_t parsed;
     (void)md_definition_open_at(data, at, len, 0, &parsed);
-    /* a reader reads none in a code block the writer fenced, unless the result broke the fence around it */
-    if (parsed < 0 || (origin == MD_ORIGIN_CODE && !md_label_opens(ctx, data, len, at, reading))) {
+    /* a reader reads none in a code block the writer fenced, which the result holds as the writer wrote it up to the
+       label, or else where its lines keep the label in the fence */
+    if (parsed < 0 || (origin == MD_ORIGIN_CODE && (!*rewritten || !md_label_opens(ctx, data, len, at, reading)))) {
         return -1;
     }
     /* the destination may start on the next line, past that line's block quote markers */
@@ -8539,12 +8542,13 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
        the output's line holds no more than whitespace and block quote and list item markers yet */
     int first = mark_count > 0 && md_head_start(ctx->out.data, ctx->out.len) >= 0;
     Py_ssize_t seen = 0;
+    int rewritten = mark_count > 0 && marks[0].at > 0; /* the text before the first mark is the converter's */
     md_label_reading code_reading; /* as reading, for the labels in the text of a code block the writer fenced */
     code_reading.count = 0;
     code_reading.at = 0;
     for (Py_ssize_t start = 0; mark_count > 0 && start < len;) {
         Py_ssize_t nested = start > 0 || first ? md_definition_to_close(ctx, data, start, len, marks, mark_count, own,
-                                                                         &seen, &code_reading)
+                                                                        &seen, &rewritten, &code_reading)
                                                : -1;
         /* the `:` of the definition left unfinished goes among these in order, and once */
         if (colon >= 0 && colon < nested) {

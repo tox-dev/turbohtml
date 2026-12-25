@@ -8836,6 +8836,20 @@ def test_converter_result_nested_definition_of_converters_stays(converters: dict
             "(x)\n\n```\n[a]: /b\n```",
             id="nested-after-traced-result",
         ),
+        pytest.param(
+            "<ul><li><span><pre>[a]: /b</pre></span></li></ul>",
+            {"span": _passes},
+            Markdown.Code(),
+            "- \n  ```\n  [a]: /b\n  ```",
+            id="list-item",
+        ),
+        pytest.param(
+            "<blockquote>(<label>x<pre><br>[a]: /b</pre>y</label></blockquote>",
+            {"label": lambda _element, text: f"{text}\nx"},
+            Markdown.Code(),
+            "> (x\n> \n> ```\n> \n> [a]: /b\n> ```\n> \n> y\n> x",
+            id="blank-code-line-in-quote",
+        ),
     ],
 )
 def test_converter_result_code_block_definition_takes_no_backslash(
