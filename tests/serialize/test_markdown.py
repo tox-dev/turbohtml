@@ -8854,6 +8854,13 @@ def test_converter_result_nested_definition_of_converters_stays(converters: dict
             id="line-before-fence",
         ),
         pytest.param(
+            "<div><pre>[a]: /b\n[c]: /d</pre></div>",
+            {"div": lambda _element, text: f"\n{text}"},
+            Markdown.Code(),
+            "```\n[a]: /b\n[c]: /d\n```",
+            id="two-labels",
+        ),
+        pytest.param(
             "<div><pre>a\n\n[a]: /b</pre></div>",
             {"div": lambda _element, text: f"## Title\n\n{text}"},
             Markdown.Code(),
@@ -8960,6 +8967,51 @@ def test_converter_result_whitespace_after_markers(html: str, wrap: str, expecte
     # only after a list item marker does a result's leading whitespace move the column the lines after it go on at
     converters = {"div": lambda _element, text: f"{wrap}{text}"}
     assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
+    ("lead", "options", "expected"),
+    [
+        pytest.param("q", Markdown.Document(block_spacing="single"), "q\n## T\n```\na\n\n[a]: /b\n```", id="text"),
+        pytest.param("q\tq", Markdown.Document(block_spacing="single"), "q\tq\n## T\n```\na\n\n[a]: /b\n```", id="tab"),
+        pytest.param("é", Markdown.Document(block_spacing="single"), "é\n## T\n```\na\n\n[a]: /b\n```", id="non-ascii"),
+        pytest.param(
+            "<b>q</b>", Markdown.Document(block_spacing="single"), "<b>q</b>\n## T\n```\na\n\n[a]\\: /b\n```", id="tag"
+        ),
+        pytest.param(
+            "<b>q</b>", Markdown.Document(), "<b>q</b>\n\n## T\n```\na\n\n[a]\\: /b\n```", id="tag-past-blank"
+        ),
+    ],
+)
+def test_converter_result_fence_after_output_lines(lead: str, options: Markdown.Document, expected: str) -> None:
+    # a line before the result that may open an HTML block, or one a blank line may end, lets the fence be read apart
+    converters = {"c": _returns(lead), "section": lambda _element, text: f"## T\n{text}"}
+    html = "<p><c>x</c></p><section><pre>a\n\n[a]: /b</pre></section>"
+    assert parse(html).to_markdown(Markdown(converters=converters, document=options)) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param("<pre>a\n\t\n[x]: /b</pre>", "- \n  \n  ```\n  a\n  \t\n  [x]: /b\n  ```", id="blank-line"),
+        pytest.param("<pre>a\n \tb\n[x]: /b</pre>", "- \n  \n  ```\n  a\n   \tb\n  [x]: /b\n  ```", id="space-tab"),
+        pytest.param("<pre>a\nb\t\n[x]: /b</pre>", "- \n  \n  ```\n  a\n  b\t\n  [x]: /b\n  ```", id="after-text"),
+        pytest.param(
+            "<pre>a\n\t```\n[x]: /b</pre>", "- \n  \n  ````\n  a\n  \t```\n  [x]\\: /b\n  ````", id="backticks"
+        ),
+        pytest.param("<pre>a\n\t~~~\n[x]: /b</pre>", "- \n  \n  ```\n  a\n  \t~~~\n  [x]\\: /b\n  ```", id="tildes"),
+        pytest.param(
+            "<blockquote><pre>a\n\tb\n[x]: /b</pre></blockquote>",
+            "- \n  \n  > ```\n  > a\n  > \tb\n  > [x]\\: /b\n  > ```",
+            id="in-quote",
+        ),
+    ],
+)
+def test_converter_result_code_tab_in_list_item(body: str, expected: str) -> None:
+    # the item's prefix moves a tab's stop off the column the reading counts, which it keeps past only in a fence no
+    # container holds and the line cannot close
+    converters = {"div": lambda _element, text: f"\n{text}"}
+    assert parse(f"<ul><li><div>{body}</div></li></ul>").to_markdown(Markdown(converters=converters)) == expected
 
 
 @pytest.mark.parametrize(
