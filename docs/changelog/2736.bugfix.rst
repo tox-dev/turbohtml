@@ -1,2 +1,0 @@
-Markdown wrapping no longer splits ATX headings. The writer also escapes backticks and brackets in link titles and
-destinations.

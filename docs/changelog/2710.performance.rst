@@ -1,1 +1,0 @@
-Passing unused XPath extensions no longer disables shared axis walks.

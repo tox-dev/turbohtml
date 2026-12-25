@@ -1,1 +1,0 @@
-For string input, ``linkify()`` treats ``noscript`` content as raw text, as browsers do with scripting enabled.

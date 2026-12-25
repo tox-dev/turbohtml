@@ -1,1 +1,0 @@
-Matching ``:dir()`` with ``matches()`` or ``closest()`` now releases the direction cache when the call returns.

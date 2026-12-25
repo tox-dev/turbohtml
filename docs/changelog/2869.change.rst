@@ -1,2 +1,0 @@
-``form_data()`` raises ``ValueError`` when option text collected from nested selects exceeds the text the form holds by
-more than 1 MiB characters.

@@ -1,2 +1,0 @@
-:meth:`~turbohtml.query.Query.text` raises :exc:`ValueError` after collecting over 67,108,864 characters from elements
-nested inside 512 or more other elements of the set, which parsed HTML never reaches.

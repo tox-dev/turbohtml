@@ -1,2 +1,0 @@
-The parser treats ``<![CDATA[`` in SVG or MathML as a comment when preceding text, other than NUL-only text, reopens an
-HTML formatting element.

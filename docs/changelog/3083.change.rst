@@ -1,1 +1,0 @@
-Selector queries now reject ``:has()`` walks that exceed the query work allowance.

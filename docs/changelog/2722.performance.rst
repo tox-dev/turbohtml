@@ -1,1 +1,0 @@
-Filtering interleaved elements from several documents now reuses sibling positions within each document.

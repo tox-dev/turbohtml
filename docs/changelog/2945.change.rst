@@ -1,2 +1,0 @@
-XPath regular expression compilation raises ``ValueError`` when a pattern, such as one that repeats empty groups, takes
-far more work than the program it produces.

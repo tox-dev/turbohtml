@@ -1,1 +1,0 @@
-XPath queries with regular expression functions now retain walk and position caches for C-only evaluation.

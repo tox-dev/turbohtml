@@ -1,1 +1,0 @@
-The HTML parser no longer reopens formatting elements such as ``<b>`` for text made up entirely of NUL characters.

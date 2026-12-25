@@ -1,2 +1,0 @@
-CSS style calculation now reuses sibling positions across repeated ``:nth-child(of S)`` rules, also when ``S`` lists
-``:scope`` as one of its selectors.

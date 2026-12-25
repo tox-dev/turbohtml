@@ -1,1 +1,0 @@
-Repeated ``xsl:number`` instructions now share static counts and default document positions.

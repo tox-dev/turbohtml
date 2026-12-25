@@ -1,1 +1,0 @@
-Nested XPath predicates now share one positional node limit across the evaluation.

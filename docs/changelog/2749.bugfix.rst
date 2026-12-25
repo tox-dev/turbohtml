@@ -1,1 +1,0 @@
-Repeated ``xsl:element`` and literal result elements now reuse the default namespace resolved at compile time.

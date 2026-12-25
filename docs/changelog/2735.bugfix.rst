@@ -1,1 +1,0 @@
-Link extraction now finds CSS URLs and ``@import`` rules immediately after ``<!--``.

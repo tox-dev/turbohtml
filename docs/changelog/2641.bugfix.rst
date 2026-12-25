@@ -1,1 +1,0 @@
-``minify()`` and ``to_source()`` keep ``</p>`` before a nested form that the parser would ignore.

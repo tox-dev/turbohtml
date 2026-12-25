@@ -1,1 +1,0 @@
-Microdata extraction now reuses resolved item references when the same values recur.

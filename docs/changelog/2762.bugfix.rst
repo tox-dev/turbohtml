@@ -1,1 +1,0 @@
-A ``<table>`` inside a ``<select>`` in a table cell no longer closes the select.

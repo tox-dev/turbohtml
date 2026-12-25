@@ -1,2 +1,0 @@
-The HTML parser now recognizes hidden inputs in documents with characters outside Latin-1, so a following ``<frameset>``
-can still replace the body.

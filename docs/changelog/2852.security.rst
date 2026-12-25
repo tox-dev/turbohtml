@@ -1,1 +1,0 @@
-Microdata extraction now reuses property results when many items share one large item.

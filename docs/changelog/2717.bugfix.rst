@@ -1,2 +1,0 @@
-HTML encoding detection now falls back to an XML declaration, recognizes UTF-16 XML prefixes without a byte order mark,
-and ignores truncated ``meta`` tags.

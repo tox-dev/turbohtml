@@ -1,2 +1,0 @@
-XSLT variable references now read the active scope without copying every binding. A local variable also takes precedence
-over a global result tree fragment in ``xsl:copy-of``.

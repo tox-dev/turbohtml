@@ -1,1 +1,0 @@
-Resolving a same-scheme link such as ``https: //host/%2e/path`` keeps the original host and encodes the space.

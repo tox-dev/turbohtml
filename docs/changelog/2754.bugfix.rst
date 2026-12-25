@@ -1,1 +1,0 @@
-Template selection now skips rules from unrelated XSLT modes.

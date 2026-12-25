@@ -1,1 +1,0 @@
-``annotation_tags()`` now escapes ``&``, ``<`` and ``>`` in text and rejects labels that are invalid XML names.

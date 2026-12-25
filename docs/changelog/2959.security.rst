@@ -1,1 +1,0 @@
-CSS style calculation now reuses ancestor checks across repeated descendant rules.

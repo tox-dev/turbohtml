@@ -1,1 +1,0 @@
-Calling ``Query.parent()`` or ``Query.siblings()`` on nodes from many documents now takes linear time.

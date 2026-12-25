@@ -1,2 +1,0 @@
-XPath expressions with many distinct ``preceding``, ``following`` or sibling steps raise :exc:`ValueError` once their
-walk memory outgrows a limit that scales with document size, instead of allocating gigabytes.

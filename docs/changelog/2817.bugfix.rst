@@ -1,2 +1,0 @@
-XSLT HTML output now escapes text in SVG and MathML ``style`` and ``script`` elements created by ``xsl:copy``,
-``xsl:element`` or literal result elements.

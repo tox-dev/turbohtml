@@ -1,1 +1,0 @@
-Matching a ``:has()`` selector with nested sibling conditions no longer reads past the sibling array.

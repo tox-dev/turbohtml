@@ -1,1 +1,0 @@
-JavaScript minification uses less memory for names referenced across deeply nested scopes while preserving short names.

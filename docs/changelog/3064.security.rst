@@ -1,1 +1,0 @@
-Long ``:has()`` sibling chains now reuse prefix results within selector queries.

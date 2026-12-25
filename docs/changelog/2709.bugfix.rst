@@ -1,1 +1,0 @@
-The sanitizer now catches nested links separated by MathML or SVG elements.

@@ -1,1 +1,0 @@
-``to_source()`` adds end tags for self-closing SVG and MathML children moved into HTML.

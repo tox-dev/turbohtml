@@ -1,2 +1,0 @@
-Repeated edits to an unshared attribute reuse its value buffer, so removing classes one by one no longer keeps every
-intermediate class list in memory.

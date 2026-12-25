@@ -1,1 +1,0 @@
-Markdown now separates prose from deep lists and quotes even when a converter appends a suffix.

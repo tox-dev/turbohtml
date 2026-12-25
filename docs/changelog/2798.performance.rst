@@ -1,1 +1,0 @@
-``computed_style()`` ranks repeated declarations once and reuses the cascade when elements match the same rules.

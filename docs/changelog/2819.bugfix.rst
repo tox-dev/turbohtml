@@ -1,1 +1,0 @@
-Markdown export no longer overflows the C stack on deeply nested XML inside a list or block quote.

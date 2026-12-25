@@ -1,1 +1,0 @@
-``computed_style()`` shares each CSS value string across elements that use the same declaration.

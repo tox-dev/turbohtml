@@ -1,2 +1,0 @@
-``Node.strip_tags()`` and ``turbohtml.etree.strip_tags()`` take time linear in the stripped subtree while a
-``NodeIterator`` is live, however the stripped tags nest.

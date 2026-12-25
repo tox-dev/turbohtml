@@ -1,1 +1,0 @@
-Cache CSS ``:empty`` results during a style or query call to bound repeated scans of comment runs.

@@ -1,1 +1,0 @@
-XML Schema validation handles inherited attribute groups on small thread stacks and keeps declarations after a group.
