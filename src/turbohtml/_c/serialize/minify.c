@@ -1054,12 +1054,12 @@ static const th_noscript_span *mini_noscript_span(const th_minify_source *source
    a raw-text or RCDATA element when it escapes them, or when the element holds markup the parser never puts there. A
    noscript holds markup where scripting is off, and a foreign element the reparse reads as its HTML namesake holds
    text the way that namesake does. */
-static int mini_holds_text(sbuf *out, th_tree *tree, const th_node *node) {
+static inline int mini_holds_text(sbuf *out, th_tree *tree, const th_node *node) {
     if (node->ns != TH_NS_HTML) {
         return ser_foreign_text_only(out, tree, node);
     }
     uint16_t atom = ser_reparsed_atom(node);
-    uint8_t flags = th_tag_flags(atom);
+    uint8_t flags = atom == node->atom ? node->tag_flags : th_tag_flags(atom);
     return (flags & TH_TAG_RCDATA) || is_rawtext_tag(atom, flags, tree->scripting);
 }
 
@@ -1183,8 +1183,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
             }
             /* an RCDATA holder's own text decodes its references, so it stays as minified as a parsed one's; raw text
                keeps every byte, and text under markup a holder carries is part of that markup's spelling */
-            if (in_text > 1 || (in_text == 1 && !(node->parent->ns == TH_NS_HTML &&
-                                                  (th_tag_flags(ser_reparsed_atom(node->parent)) & TH_TAG_RCDATA)))) {
+            if (TH_UNLIKELY(in_text != 0) &&
+                (in_text > 1 || !(node->parent->ns == TH_NS_HTML &&
+                                  (th_tag_flags(ser_reparsed_atom(node->parent)) & TH_TAG_RCDATA)))) {
                 sbuf_put_text(out, node->text, node->text_len, 0, st->formatter);
                 last_was_space = 0;
             } else if (opts->collapse_whitespace && preserve == 0) {
@@ -1241,7 +1242,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 if (node->tag_flags & TH_TAG_FORMATTING) {
                     formatting--;
                 }
-                in_text -= mini_holds_text(out, tree, node);
+                if (TH_UNLIKELY(in_text != 0)) {
+                    in_text -= mini_holds_text(out, tree, node);
+                }
                 if (!after_plaintext && !(st->inner && node == root) &&
                     !(opts->omit_optional_tags && in_text == 0 && node != root &&
                       ser_end_tag_omissible(tree, node, opts->strip_comments, formatting, trailing_formatting,
