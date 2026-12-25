@@ -1173,10 +1173,11 @@ static int ser_rawtext_reparses(sbuf *out, th_tree *tree, const th_node *element
 }
 
 /* Whether element's content reads the same as text however a reparse reads its start tag: none, or one text with no "<"
-   a tag, comment or end tag could start at, no "&" a character reference could start at, and no NUL. The serialization
-   algorithm writes such content literally, and its escaped form reparses to the same text. One text keeps the scan to
-   a single pass however often the writers ask about the element. A plaintext element is never inert: written as raw
-   text it has no end tag, and a reparse in foreign content would read everything after it as its children. */
+   a tag, comment or end tag could start at, no "&" a character reference could start at (before an ASCII letter, digit
+   or "#"), and no NUL. The serialization algorithm writes such content literally, and its escaped form reparses to the
+   same text. One text keeps the scan to a single pass however often the writers ask about the element. A plaintext
+   element is never inert: written as raw text it has no end tag, and a reparse in foreign content would read everything
+   after it as its children. */
 static int ser_rawtext_inert(th_tree *tree, const th_node *element) {
     if (element->atom == TH_TAG_PLAINTEXT) {
         return 0;
@@ -1194,14 +1195,15 @@ static int ser_rawtext_inert(th_tree *tree, const th_node *element) {
     }
     for (Py_ssize_t index = 0; index < text->text_len; index++) {
         Py_UCS4 ch = data[index];
-        if (ch == '&' || ch == 0) {
+        if (ch == 0) {
             return 0;
         }
-        if (ch == '<' && index + 1 < text->text_len) {
-            Py_UCS4 next = data[index + 1];
-            if (is_ascii_alpha(next) || next == '!' || next == '/' || next == '?') {
-                return 0;
-            }
+        Py_UCS4 next = index + 1 < text->text_len ? data[index + 1] : 0;
+        if (ch == '<' && (is_ascii_alpha(next) || next == '!' || next == '/' || next == '?')) {
+            return 0;
+        }
+        if (ch == '&' && (is_ascii_alpha(next) || is_ascii_digit(next) || next == '#')) {
+            return 0;
         }
     }
     return 1;
