@@ -3222,8 +3222,10 @@ static int xsd_build_types(th_schema *schema) {
             type->final = xsd_derivation_set(schema, node, "final", "finalDefault", complex_methods);
             type->abstract = xsd_attr_true(schema->tree, node, "abstract");
         } else {
+            /* §3.14.2 draws a simple type's {final} from all four methods: extension bars a complex type from
+               extending it by simpleContent (cos-ct-extends.1.1) */
             type->final = xsd_derivation_set(schema, node, "final", "finalDefault",
-                                             XSD_DERIVE_RESTRICTION | XSD_DERIVE_LIST | XSD_DERIVE_UNION);
+                                             complex_methods | XSD_DERIVE_LIST | XSD_DERIVE_UNION);
         }
     }
     if (xsd_number_types(schema, count) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */

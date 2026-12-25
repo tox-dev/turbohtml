@@ -103,7 +103,7 @@ deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``, and base-t
 20,000 particles and attribute declarations. The same error covers a ``substitutionGroup`` that names no global element,
 sits on a local declaration, closes a cycle or chains more than 100 heads, a member whose type does not derive from its
 head's type within the head's ``final``, and a type derived from a base, or used in an ``xs:list`` or ``xs:union``, by a
-method the base's ``final`` (else the schema's ``finalDefault``) names. A schema that declares an ``xs:unique``,
+method the base's ``final`` (else the schema's ``finalDefault``) names, a simple type's ``extension`` included. A schema that declares an ``xs:unique``,
 ``xs:key``, or ``xs:keyref`` identity constraint raises it too, because the validator does not enforce the constraint
 and would accept documents that break it. An ``xs:group`` particle without a ``ref`` compiles and matches no content. A
 value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a restricted list

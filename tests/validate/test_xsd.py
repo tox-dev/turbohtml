@@ -4049,6 +4049,25 @@ def _head_chain(count: int) -> str:
         ),
         pytest.param(
             _xsd(
+                '<xs:simpleType name="a" final="#all"><xs:restriction base="xs:int"/></xs:simpleType>'
+                '<xs:complexType name="c"><xs:simpleContent><xs:extension base="a"/></xs:simpleContent>'
+                "</xs:complexType>"
+            ),
+            "the final attribute of type 'a' forbids deriving a type from it by extension",
+            id="simple-type-final-all-simple-content-extension",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction base="xs:int"/></xs:simpleType>'
+                '<xs:complexType name="c"><xs:simpleContent><xs:extension base="a"/></xs:simpleContent>'
+                "</xs:complexType>",
+                ' finalDefault="extension"',
+            ),
+            "the final attribute of type 'a' forbids deriving a type from it by extension",
+            id="final-default-simple-content-extension",
+        ),
+        pytest.param(
+            _xsd(
                 '<xs:simpleType name="a" final="list"><xs:restriction base="xs:int"/></xs:simpleType>'
                 '<xs:simpleType name="b"><xs:list itemType="a"/></xs:simpleType>'
             ),
@@ -4089,6 +4108,15 @@ def test_substitution_and_final_schema_errors(schema: str, message: str) -> None
             ),
             "<m/>",
             id="head-final-with-a-same-typed-member",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a" final="restriction list union"><xs:restriction base="xs:int"/>'
+                '</xs:simpleType><xs:complexType name="c"><xs:simpleContent><xs:extension base="a"/>'
+                '</xs:simpleContent></xs:complexType><xs:element name="r" type="c"/>'
+            ),
+            "<r>5</r>",
+            id="simple-type-final-without-extension",
         ),
         pytest.param(
             _xsd(
