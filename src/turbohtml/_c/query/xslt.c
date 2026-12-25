@@ -731,15 +731,19 @@ static int name_index_reserve(xslt_name_index *index, Py_ssize_t count) {
     if (count < 16) {
         return 0;
     }
-    size_t bytes;
+    size_t capacity, bytes;
     /* GCOVR_EXCL_BR_START: allocation size overflow */
-    if (!th_grow_cap((size_t)count * 2, 0, 32, sizeof(*index->entries), &index->capacity, &bytes)) {
+    if (!th_grow_cap((size_t)count * 2, 0, 32, sizeof(*index->entries), &capacity, &bytes)) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
-    index->budget = (size_t)count * NAME_INDEX_WALKS;
     index->entries = PyMem_Calloc(1, bytes);
-    return index->entries == NULL ? -1 : 0; /* GCOVR_EXCL_BR_LINE: alloc */
+    if (index->entries == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;                /* GCOVR_EXCL_LINE */
+    }
+    index->capacity = capacity;
+    index->budget = (size_t)count * NAME_INDEX_WALKS;
+    return 0;
 }
 
 /* Seat name, returning the position its slot held before, or set walked_far and seat nothing once the str_hash fill
@@ -3629,9 +3633,9 @@ static int prefix_declaration_in_scope(engine *eng, const th_node_attr *attr, th
     }
     if (decls->prefixes[atom].carried == NULL) {
         if (*outside_count == *outside_capacity) {
-            size_t bytes;
+            size_t capacity, bytes;
             /* GCOVR_EXCL_BR_START: allocation failure */
-            if (!th_grow_cap(*outside_count + 1, *outside_capacity, 16, sizeof(**outside), outside_capacity, &bytes)) {
+            if (!th_grow_cap(*outside_count + 1, *outside_capacity, 16, sizeof(**outside), &capacity, &bytes)) {
                 return -1; /* GCOVR_EXCL_LINE */
             }
             uint32_t *grown = PyMem_Realloc(*outside, bytes);
@@ -3640,6 +3644,7 @@ static int prefix_declaration_in_scope(engine *eng, const th_node_attr *attr, th
             }
             /* GCOVR_EXCL_BR_STOP */
             *outside = grown;
+            *outside_capacity = capacity;
         }
         const th_node_attr *found;
         if (declarations_lookup(decls, eng->out_tree, copy->parent, atom, &found, 0) < 0) { /* GCOVR_EXCL_BR_LINE */
@@ -3725,9 +3730,9 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
             continue;
         }
         if (frame_count == frame_capacity) {
-            size_t bytes;
+            size_t capacity, bytes;
             /* GCOVR_EXCL_BR_START: allocation failure */
-            if (!th_grow_cap(frame_count + 1, frame_capacity, 16, sizeof(*frames), &frame_capacity, &bytes)) {
+            if (!th_grow_cap(frame_count + 1, frame_capacity, 16, sizeof(*frames), &capacity, &bytes)) {
                 goto done; /* GCOVR_EXCL_LINE */
             }
             xslt_copy_frame *grown = PyMem_Realloc(frames, bytes);
@@ -3736,6 +3741,7 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
             }
             /* GCOVR_EXCL_BR_STOP */
             frames = grown;
+            frame_capacity = capacity;
         }
         const th_node_attr *declared = xmlns_decl(eng->out_tree, node);
         frames[frame_count++] = (xslt_copy_frame){node, restore_count, declared != NULL ? declared : inherited};
@@ -3747,10 +3753,9 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
                 continue;
             }
             if (restore_count == restore_capacity) {
-                size_t bytes;
+                size_t capacity, bytes;
                 /* GCOVR_EXCL_BR_START: allocation failure */
-                if (!th_grow_cap(restore_count + 1, restore_capacity, 16, sizeof(*restores), &restore_capacity,
-                                 &bytes)) {
+                if (!th_grow_cap(restore_count + 1, restore_capacity, 16, sizeof(*restores), &capacity, &bytes)) {
                     goto done; /* GCOVR_EXCL_LINE */
                 }
                 xslt_decl_restore *grown = PyMem_Realloc(restores, bytes);
@@ -3759,6 +3764,7 @@ static int drop_redundant_declarations(engine *eng, th_node *copy) {
                 }
                 /* GCOVR_EXCL_BR_STOP */
                 restores = grown;
+                restore_capacity = capacity;
             }
             if (declarations_reserve(decls, atom) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 goto done;                               /* GCOVR_EXCL_LINE */

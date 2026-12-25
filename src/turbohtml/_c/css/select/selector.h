@@ -14,7 +14,15 @@
 #include "core/node_map.h"
 #include "dom/tree.h"
 
-#define QUERY_MEMO_LIMIT ((size_t)1 << 21)
+#define QUERY_MEMO_DEFAULT_LIMIT ((size_t)1 << 21)
+#ifdef TH_COVERAGE_FLUSH
+/* Implemented in css/select/selector.c: the memo limit of the calling thread's queries, which a test lowers so a memo
+   fills without millions of stores. */
+size_t th_query_memo_limit(void);
+#define QUERY_MEMO_LIMIT th_query_memo_limit()
+#else
+#define QUERY_MEMO_LIMIT QUERY_MEMO_DEFAULT_LIMIT
+#endif
 #define QUERY_WORK_ALLOWANCE(tree) (((size_t)1 << 23) + (size_t)th_tree_node_count(tree) * 64)
 
 enum sel_attr_op { OP_EXISTS, OP_EQ, OP_INCLUDE, OP_DASH, OP_PREFIX, OP_SUFFIX, OP_SUBSTR };
