@@ -170,8 +170,6 @@ struct th_node {
     uint8_t path_children_valid : 1;
     /* Lookups by name that scanned this element's attributes instead of building their index (node_attr_find_wide). */
     uint8_t attr_scans : 2;
-    /* XSLT result element only: an xmlns attribute copied onto it, not ns, gives its namespace. */
-    uint8_t copied_default_ns : 1;
     /* The origin seq for shared attribute values or an attribute-less parser clone, so checks can identify copies of
        one authored element. th_node_values_seq reads it only for shared attribute values. */
     uint32_t values_seq;

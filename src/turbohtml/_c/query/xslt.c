@@ -1245,7 +1245,8 @@ typedef struct engine {
     th_node_map src_namespaced; /* source node -> one plus what source_namespaced answers for it */
     /* Whether the run made a result element with an SVG or MathML marker; a copy of one sets th_tree_has_foreign */
     int foreign_out;
-    int copied_default_ns; /* whether a literal result element took copied_default_ns, which a copy must carry */
+    int copied_xmlns;     /* whether an attribute is waiting under COPIED_XMLNS for the output method */
+    th_node *result_root; /* the main result's root, whose first element picks the default output method */
     xslt_scope_memo src_scope;
     /* The source element whose copy is the output parent's nearest result element, when every namespace node of that
        element is already in scope there. A copy of one of its children then checks only its own declarations. */
@@ -3694,15 +3695,6 @@ done:
     return 0;
 }
 
-/* Carries copied_default_ns from the fragment subtree at root onto copy_root, its copy. */
-static void carry_copied_default_ns(th_node *root, th_node *copy_root) {
-    th_node *copy = copy_root;
-    for (th_node *source = root; source != NULL; source = preorder_next(source, root)) {
-        copy->copied_default_ns = source->copied_default_ns;
-        copy = preorder_next(copy, copy_root);
-    }
-}
-
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (xp_is_namespace(item.attr)) {
@@ -3763,9 +3755,6 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
                 th_node *copy = th_tree_copy_node(eng->out_tree, binding->rtf_tree, child);
                 if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-                }
-                if (eng->copied_default_ns) {
-                    carry_copied_default_ns(child, copy);
                 }
                 if (eng->default_bound && child->type == TH_NODE_ELEMENT && xmlns_decl(eng->out_tree, copy) == NULL) {
                     if (undeclare_default(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -7940,6 +7929,12 @@ static int output_prefix_binding(engine *eng, th_node *element, const char *pref
     return output_binding_atom(eng, element, atom, declared);
 }
 
+static int result_known_xml(engine *eng);
+
+/* The name an xmlns attribute copied from an HTML parse waits under while the default output method is unsettled. No
+   attribute name holds a space, so nothing reads it as a namespace declaration. */
+#define COPIED_XMLNS " xmlns"
+
 /* Copies attribute `attr` of source element `owner` onto result element out_parent. A copied declaration never rebinds
    a prefix out_parent declares itself, since names already placed rely on it, and repeating one changes nothing. A
    prefixed name keeps the namespace it has in the source: a prefix nothing binds in the output is declared, one bound
@@ -7952,6 +7947,12 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
     const char *name = th_attr_name(eng->src_tree, attr->name_atom, &name_len);
     const char *colon = memchr(name, ':', (size_t)name_len);
     char *renamed = NULL;
+    /* Only an HTML parse yields an attribute named xmlns, which there declares nothing. XML output cannot write it
+       without moving out_parent into its value, so it is dropped wherever the result is XML. */
+    int copied_xmlns = name_len == 5 && memcmp(name, "xmlns", 5) == 0;
+    if (copied_xmlns && result_known_xml(eng)) {
+        return 0;
+    }
     if (is_xmlns_name(name, name_len)) {
         const th_node_attr *own;
         int found = own_attr(eng->out_tree, out_parent, th_attr_lookup(eng->out_tree, name, name_len), &own);
@@ -8008,6 +8009,11 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
                 name_len = prefix_len + local_len;
             }
         }
+    }
+    if (copied_xmlns && !eng->method_seen) {
+        name = COPIED_XMLNS;
+        name_len = sizeof(COPIED_XMLNS) - 1;
+        eng->copied_xmlns = 1;
     }
     int rc = th_node_attr_set(eng->out_tree, out_parent, name, name_len, attr->value, attr->value_len, 1);
     PyMem_Free(renamed);
@@ -8439,15 +8445,7 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         }
     }
     th_node_append_child(out_parent, copy);
-    /* The default method marks a literal for the html method's sake. The xml method marks none, so there a copied
-       default declaration places the literal, and the mark records that for the default method too. */
-    if (eng->method_seen || copy->ns == TH_NS_HTML || xmlns_decl(eng->out_tree, copy) != NULL) {
-        return instantiate_under(eng, element, copy, bound, NULL);
-    }
-    int rc = instantiate_under(eng, element, copy, bound, NULL);
-    copy->copied_default_ns = xmlns_decl(eng->out_tree, copy) != NULL;
-    eng->copied_default_ns |= copy->copied_default_ns;
-    return rc;
+    return instantiate_under(eng, element, copy, bound, NULL);
 }
 
 /* Whether an element is an extension element: its name carries a prefix declared in the
@@ -9532,27 +9530,55 @@ static int has_default_namespace(engine *eng, th_node *element) {
     return 0;
 }
 
-/* Select the html output method when no xsl:output method was given and the result's document
-   element is a null-namespace element named "html" (section 16, matching libxslt). */
-static void auto_select_method(engine *eng, th_node *out_root) {
-    if (eng->method_seen) {
-        return;
-    }
-    for (th_node *child = out_root->first_child; child != NULL; child = child->next_sibling) {
+/* Whether the default output method writes the main result as html: its document element is a null-namespace element
+   named "html" (section 16, matching libxslt). Significant text before the first element keeps the xml method. -1
+   while the result holds neither. */
+static int default_method_html(engine *eng) {
+    for (th_node *child = eng->result_root->first_child; child != NULL; child = child->next_sibling) {
         if (child->type == TH_NODE_TEXT) {
             if (ucs4_blank(child->text, child->text_len)) {
                 continue;
             }
-            return; /* significant text before the first element keeps the xml method */
+            return 0;
         }
-        if (child->type != TH_NODE_ELEMENT) {
+        if (child->type == TH_NODE_ELEMENT) {
+            return child->atom == TH_TAG_HTML && !has_default_namespace(eng, child);
+        }
+    }
+    return -1;
+}
+
+/* Whether the run so far has settled that the result is written as XML. */
+static int result_known_xml(engine *eng) {
+    return eng->method_seen ? eng->output_method == OUT_XML : default_method_html(eng) == 0;
+}
+
+/* Select the html output method when no xsl:output method was given and the result's document element asks for it. */
+static void auto_select_method(engine *eng) {
+    if (!eng->method_seen && default_method_html(eng) == 1) {
+        eng->output_method = OUT_HTML;
+    }
+}
+
+/* Settles the xmlns attributes copied while the default method had not picked a method: XML output leaves them out, as
+   copy_attribute does once the method is known, and html output writes them, after the element's other attributes. */
+static int settle_copied_xmlns(engine *eng, th_node *root) {
+    for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
+        Py_ssize_t index = th_node_attr_find(eng->out_tree, node, COPIED_XMLNS, sizeof(COPIED_XMLNS) - 1);
+        if (index < 0) {
             continue;
         }
-        if (child->atom == TH_TAG_HTML && !has_default_namespace(eng, child)) {
-            eng->output_method = OUT_HTML;
+        const th_node_attr copied = node->attrs[index];
+        th_node_attr_del_at(eng->out_tree, node, index);
+        if (eng->output_method != OUT_HTML) {
+            continue;
         }
-        return;
+        int rc = th_node_attr_set(eng->out_tree, node, "xmlns", 5, copied.value, copied.value_len, 1);
+        if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
     }
+    return 0;
 }
 
 /* The text descendants of root joined into a string of the narrowest width that holds them, given their total length.
@@ -9729,19 +9755,18 @@ static int settle_default_namespaces(engine *eng, th_node *root) {
                 frame.stored_len = declared->value_len;
                 frame.written = TH_NS_HTML;
             }
-            enum th_ns marker = node->copied_default_ns ? TH_NS_HTML : (enum th_ns)node->ns;
             int rc = 0;
             /* a prefixed name places itself, and its children settle the default they need */
             int unprefixed = !name_is_prefixed(node->text, node->text_len);
-            if (unprefixed && marker == TH_NS_HTML && frame.written != TH_NS_HTML) {
+            if (unprefixed && node->ns == TH_NS_HTML && frame.written != TH_NS_HTML) {
                 rc = th_node_attr_set(eng->out_tree, node, "xmlns", 5, frame.stored, frame.stored_len, 1);
                 frame.written = TH_NS_HTML;
-            } else if (unprefixed && marker != TH_NS_HTML && frame.written != marker &&
+            } else if (unprefixed && node->ns != TH_NS_HTML && frame.written != node->ns &&
                        (frame.written != TH_NS_HTML ||
-                        !ucs4_ascii_eq(frame.stored, frame.stored_len, foreign_namespace_uri(marker)))) {
+                        !ucs4_ascii_eq(frame.stored, frame.stored_len, foreign_namespace_uri(node->ns)))) {
                 frame.retarget = declared != NULL;
-                rc = declared != NULL ? 0 : declare_foreign_default(eng, node, marker);
-                frame.written = marker;
+                rc = declared != NULL ? 0 : declare_foreign_default(eng, node, node->ns);
+                frame.written = node->ns;
             }
             if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 goto oom; /* GCOVR_EXCL_LINE */
@@ -9983,7 +10008,8 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->default_bound = 0;
     eng->src_namespaced = (th_node_map){0};
     eng->foreign_out = 0;
-    eng->copied_default_ns = 0;
+    eng->copied_xmlns = 0;
+    eng->result_root = NULL;
     eng->src_scope = (xslt_scope_memo){0};
     eng->out_src = NULL;
     eng->ns_counter = 0;
@@ -10830,6 +10856,7 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
     if (out_root == NULL) {      /* GCOVR_EXCL_BR_LINE: alloc */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
     }
+    eng->result_root = out_root;
     eng->out_charged = th_tree_arena_used(eng->out_tree);
     eng->charged_block = th_tree_newest_block(eng->out_tree);
     eng->cur_node = eng->src_root;
@@ -10854,7 +10881,10 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
         rc = charge_result_tree(eng, th_tree_arena_used(eng->out_tree));
     }
     if (rc == 0) {
-        auto_select_method(eng, out_root);
+        auto_select_method(eng);
+        rc = eng->copied_xmlns ? settle_copied_xmlns(eng, out_root) : 0;
+    }
+    if (rc == 0) {
         if (eng->cdata_elements != NULL) {
             apply_cdata_sections(eng, out_root);
         }

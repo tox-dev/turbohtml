@@ -1,2 +1,2 @@
-In XSLT ``xml`` and default-method output, an ``xmlns`` attribute copied from an HTML source now moves the literal
-result element it lands on below SVG and MathML elements too, as elsewhere.
+XSLT ``xml`` output, and default-method output written as XML, now leave out an ``xmlns`` attribute copied from an HTML
+source, so the element it lands on keeps its namespace.

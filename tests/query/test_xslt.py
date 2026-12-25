@@ -1147,8 +1147,8 @@ def test_transform_copied_declaration_keeps_prefix_the_element_declares(fillers:
             'xmlns="urn:mine"',
             '<bag{padding} xmlns="urn:theirs">',
             '<doc><xsl:for-each select="//bag"><set><xsl:copy-of select="@*"/><entry/></set></xsl:for-each></doc>',
-            '<doc xmlns="urn:mine"><set{padding} xmlns="urn:theirs"><entry xmlns="urn:mine"/></set></doc>',
-            id="literal-child-redeclares-shadowed-default",
+            '<doc xmlns="urn:mine"><set{padding}><entry/></set></doc>',
+            id="copied-default-leaves-literal-namespace",
         ),
         pytest.param(
             "",
@@ -1164,7 +1164,8 @@ def test_transform_copied_declaration_keeps_prefix_the_element_declares(fillers:
 def test_transform_copies_declaring_attributes_of_an_html_element(
     declare: str, source: str, content: str, expected: str, fillers: int
 ) -> None:
-    # an HTML element keeps xmlns and xmlns:a as ordinary attributes, so copying them declares the namespace
+    # an HTML element keeps xmlns and xmlns:a as ordinary attributes: a copied xmlns:a binds a prefix, while a copied
+    # xmlns, which would move the element, is left out
     padding: Final[str] = "".join(f' f{index}="{index}"' for index in range(fillers))
     stylesheet: Final[Transform] = Transform(
         _sheet(f'<xsl:template match="/">{content}</xsl:template>', method="xml", declare=declare)
@@ -12921,34 +12922,122 @@ def test_transform_xml_declares_namespaces_of_html_parsed_copy(body: str, expect
     assert Transform(sheet)(page) == expected
 
 
+_COPY_XMLNS: Final[str] = '<xsl:copy-of select="//x/@*"/>'
+
+
 @pytest.mark.parametrize("method", ["xml", ""])
 @pytest.mark.parametrize(
-    ("body", "expected"),
+    ("declare", "body", "expected"),
     [
         pytest.param(
-            '<xsl:template match="/"><e><svg><xsl:copy-of select="//x/@*"/>t</svg></e></xsl:template>',
-            f'<e xmlns="{_SVG_URI}"><svg xmlns="urn:p" k="1">t</svg></e>',
-            id="literal",
+            f'xmlns="{_SVG_URI}"',
+            f'<xsl:template match="/"><e><svg>{_COPY_XMLNS}t</svg></e></xsl:template>',
+            f'<e xmlns="{_SVG_URI}"><svg k="1">t</svg></e>',
+            id="svg-literal",
         ),
         pytest.param(
-            '<xsl:variable name="v"><g><svg><xsl:copy-of select="//x/@*"/><c/></svg></g></xsl:variable>'
+            f'xmlns="{_SVG_URI}"',
+            f'<xsl:template match="/"><e><svg>{_COPY_XMLNS}<g/></svg></e></xsl:template>',
+            f'<e xmlns="{_SVG_URI}"><svg k="1"><g/></svg></e>',
+            id="svg-literal-child",
+        ),
+        pytest.param(
+            f'xmlns="{_MATHML_URI}"',
+            f'<xsl:template match="/"><e><math>{_COPY_XMLNS}<mi/></math></e></xsl:template>',
+            f'<e xmlns="{_MATHML_URI}"><math k="1"><mi/></math></e>',
+            id="mathml-literal-child",
+        ),
+        pytest.param(
+            f'xmlns="{_SVG_URI}"',
+            f'<xsl:template match="/"><svg>{_COPY_XMLNS}<g/></svg></xsl:template>',
+            f'<svg xmlns="{_SVG_URI}" k="1"><g/></svg>',
+            id="svg-document-element",
+        ),
+        pytest.param(
+            "",
+            f'<xsl:template match="/"><e><f>{_COPY_XMLNS}<g/></f></e></xsl:template>',
+            '<e><f k="1"><g/></f></e>',
+            id="no-namespace-literal",
+        ),
+        pytest.param(
+            "",
+            f'<xsl:template match="/"><e><f>{_COPY_XMLNS}<h xmlns="urn:p"/></f></e></xsl:template>',
+            '<e><f k="1"><h xmlns="urn:p"/></f></e>',
+            id="child-declares-copied-uri",
+        ),
+        pytest.param(
+            "",
+            f'<xsl:template match="/"><e><xsl:element name="svg" namespace="{_SVG_URI}">{_COPY_XMLNS}<g/>'
+            "</xsl:element></e></xsl:template>",
+            f'<e><svg xmlns="{_SVG_URI}" k="1"><g xmlns=""/></svg></e>',
+            id="svg-element-instruction",
+        ),
+        pytest.param(
+            "",
+            f'<xsl:template match="/"><e><xsl:element name="f">{_COPY_XMLNS}<g/></xsl:element></e></xsl:template>',
+            '<e><f k="1"><g/></f></e>',
+            id="no-namespace-element-instruction",
+        ),
+        pytest.param(
+            "",
+            '<xsl:template match="/"><e><xsl:for-each select="//*[local-name()=\'circle\']"><xsl:copy>'
+            f"{_COPY_XMLNS}<g/></xsl:copy></xsl:for-each></e></xsl:template>",
+            f'<e><circle k="1" xmlns="{_SVG_URI}"><g xmlns=""/></circle></e>',
+            id="svg-copy",
+        ),
+        pytest.param(
+            f'xmlns="{_SVG_URI}"',
+            f'<xsl:template match="/"><e><xsl:variable name="v"><svg>{_COPY_XMLNS}<g/></svg></xsl:variable>'
+            '<xsl:copy-of select="$v"/></e></xsl:template>',
+            f'<e xmlns="{_SVG_URI}"><svg xmlns="{_SVG_URI}" k="1"><g/></svg></e>',
+            id="svg-variable-in-result",
+        ),
+        pytest.param(
+            f'xmlns="{_SVG_URI}"',
+            f'<xsl:variable name="v"><svg>{_COPY_XMLNS}t</svg></xsl:variable>'
             '<xsl:template match="/"><e><xsl:copy-of select="$v"/></e></xsl:template>',
-            f'<e xmlns="{_SVG_URI}"><g xmlns="{_SVG_URI}"><svg xmlns="urn:p" k="1">'
-            f'<c xmlns="{_SVG_URI}"/></svg></g></e>',
-            id="variable-copy",
+            f'<e xmlns="{_SVG_URI}"><svg xmlns="{_SVG_URI}" k="1">t</svg></e>',
+            id="svg-variable-before-result",
+        ),
+        pytest.param(
+            "",
+            f'<xsl:variable name="v"><g><f>{_COPY_XMLNS}<c/></f></g></xsl:variable>'
+            '<xsl:template match="/"><e><xsl:copy-of select="$v"/></e></xsl:template>',
+            '<e><g><f k="1"><c/></f></g></e>',
+            id="no-namespace-variable-before-result",
         ),
     ],
 )
-def test_transform_copied_default_declaration_moves_svg_literal(body: str, expected: str, method: str) -> None:
-    # an HTML element keeps xmlns as an ordinary attribute, so copying it declares the default namespace
-    sheet = _sheet(body, method=method, declare=f'xmlns="{_SVG_URI}"')
-    assert _CANON_PATTERN.sub("", Transform(sheet)(turbohtml.parse('<x xmlns="urn:p" k="1">'))) == expected
+def test_transform_copied_xmlns_keeps_element_namespace(declare: str, body: str, expected: str, method: str) -> None:
+    # an HTML parse keeps xmlns as an ordinary attribute: copied, it declares nothing, and XML output cannot write it
+    page = turbohtml.parse('<x xmlns="urn:p" k="1"></x><svg><circle r="1"></circle></svg>')
+    assert _CANON_PATTERN.sub("", Transform(_sheet(body, method=method, declare=declare))(page)) == expected
 
 
-def test_transform_copied_default_declaration_moves_literal_below_svg_element() -> None:
-    body = (
-        f'<xsl:template match="/"><xsl:element name="b:s" namespace="{_SVG_URI}">'
-        '<m><xsl:copy-of select="//*[@k=1]/@*"/></m></xsl:element></xsl:template>'
-    )
-    result = Transform(_sheet(body, method="xml"))(turbohtml.parse('<r><g xmlns="urn:o" k="1">z</g></r>'))
-    assert result == f'<b:s xmlns:b="{_SVG_URI}"><m xmlns="urn:o" k="1"/></b:s>'
+@pytest.mark.parametrize(
+    ("method", "body", "expected"),
+    [
+        pytest.param(
+            "",
+            f'<xsl:template match="/"><html>{_COPY_XMLNS}<body/></html></xsl:template>',
+            '<html k="1" xmlns="urn:p"><body></body></html>',
+            id="document-element-keeps-html-method",
+        ),
+        pytest.param(
+            "",
+            f'<xsl:variable name="v"><f>{_COPY_XMLNS}<g/></f></xsl:variable>'
+            '<xsl:template match="/"><html><xsl:copy-of select="$v"/></html></xsl:template>',
+            '<html><f k="1" xmlns="urn:p"><g></g></f></html>',
+            id="variable-before-html-result",
+        ),
+        pytest.param(
+            "html",
+            f'<xsl:template match="/"><html><f>{_COPY_XMLNS}</f></html></xsl:template>',
+            '<html><f xmlns="urn:p" k="1"></f></html>',
+            id="html-method",
+        ),
+    ],
+)
+def test_transform_copied_xmlns_stays_an_html_attribute(method: str, body: str, expected: str) -> None:
+    page = turbohtml.parse('<x xmlns="urn:p" k="1"></x>')
+    assert Transform(_sheet(body, method=method))(page) == expected

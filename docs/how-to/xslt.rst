@@ -131,9 +131,10 @@ element copy its namespace nodes along with it:
     <q:out xmlns:q="urn:1"><q:e xmlns:ns_1="urn:2" ns_1:a="1"/></q:out>
     <q:out xmlns:q="urn:1"><f xmlns:p="urn:2"/></q:out>
 
-On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. Copied onto an unprefixed
-literal result element, it moves that element into its namespace, along with the elements inside it that inherit the
-default namespace. This holds below an SVG or MathML element too, under both the ``xml`` and the default output method.
+On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. It declares nothing, so the
+result element it is copied onto keeps its namespace. XML output cannot hold an attribute by that name without declaring
+a namespace, so the ``xml`` method leaves it out, and so does the default method when it writes XML. The ``html`` method
+writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element.
 
 *********************
  Import a stylesheet
