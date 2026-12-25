@@ -143,6 +143,17 @@ typedef struct {
     Py_ssize_t end;
 } md_label_span;
 
+/* What the last backward walk for a label's `[` (md_code_ends_label, md_code_ends_link_label) read: from the output
+   length from down to low, with result as its answer. A later walk that reaches from in the same state reads on as that
+   one did, so it takes the answer from here, or 1 where its own bound cuts the stretch short, the label still open that
+   far back. Text written over or cut from the output before from drops the record (md_forget_label_walks). */
+typedef struct {
+    Py_ssize_t from; /* -1 when no walk is held */
+    Py_ssize_t low;
+    Py_ssize_t label; /* md_code_ends_link_label: where its link's `[` is */
+    int result;
+} md_label_walk;
+
 typedef struct {
     const char *open;
     const char *close;
@@ -554,6 +565,8 @@ typedef struct {
     int item_marker;         /* the line holds a list marker alone, so the item's first block takes no blank line */
     int para_start;          /* the line was started as a block's, not as a hard or wrap break's continuation */
     md_label_span label;     /* a code span that may end a link's label, until its line ends */
+    md_label_walk code_walk; /* md_code_ends_label's last walk */
+    md_label_walk link_walk; /* md_code_ends_link_label's last walk */
     int tight;               /* inside a list item: inline runs do not add blank lines */
     int list_depth;          /* nesting depth of the current list, for bullet cycling */
     int indent_levels;       /* list and quote nesting that indents the prefix, capped by TH_MAX_INDENT_LEVELS */
@@ -609,6 +622,12 @@ typedef struct {
     md_scan scan;
     Py_ssize_t top_line; /* where the last top-level block after a blank line starts in out */
 } md_ctx;
+
+/* The output changed before its end, or another buffer took its place: what the label walks read is gone. */
+static void md_forget_label_walks(md_ctx *ctx) {
+    ctx->code_walk.from = -1;
+    ctx->link_walk.from = -1;
+}
 
 static int md_is_emphasis_node(const th_node *node) {
     if (node == NULL || node->type != TH_NODE_ELEMENT || node->ns != TH_NS_HTML) {
@@ -1059,6 +1078,7 @@ static void md_start_line(md_ctx *ctx, int loose) {
             if (end > 0 && ctx->out.data[end - 1] == '>') {
                 ctx->out.len = end;
                 ctx->break_end = -1; /* a hard break that ended on the trimmed line no longer ends the output */
+                md_forget_label_walks(ctx);
             }
         }
         if (ctx->scan.at >= 0) {
@@ -1160,7 +1180,8 @@ static void md_put_close(md_ctx *ctx, const char *close) {
     if (ctx->out.len == ctx->break_end) {
         ctx->out.len = ctx->break_start;
         ctx->break_end = -1; /* md_write_break can close enclosing runs before it records the break again */
-        ctx->tag_line = -1;  /* the line the break ended runs on */
+        md_forget_label_walks(ctx);
+        ctx->tag_line = -1; /* the line the break ended runs on */
         md_puts8(&ctx->out, close);
         ctx->line_has_content = 1;
         md_write_break(ctx);
@@ -1353,6 +1374,7 @@ static TH_NOINLINE void md_emit_pending(md_ctx *ctx) {
                 /* CommonMark reads an unescaped ! before a link as an image. */
                 ctx->out.data[ctx->out.len - 1] = '\\';
                 sbuf_putc(&ctx->out, '!');
+                md_forget_label_walks(ctx);
             }
         }
         if (marker->open[0] == '[' && !ctx->line_has_content && ctx->para_start) {
@@ -1741,6 +1763,7 @@ static void md_escape_split_reference(md_ctx *ctx, const Py_UCS4 *text, Py_ssize
     memmove(&ctx->out.data[amp], &ctx->out.data[amp - 1], (size_t)tail * sizeof(Py_UCS4));
     ctx->out.data[amp - 1] = '\\';
     ctx->out.len++;
+    md_forget_label_walks(ctx);
     md_shift_origins(ctx, amp - 1, 1);
     ctx->tag_line = -1; /* the text md_line_tag read moved */
 }
@@ -2279,6 +2302,7 @@ static int md_splice_ascii(md_ctx *ctx, Py_ssize_t at, Py_ssize_t len, const cha
         data[index] = (Py_UCS4)(unsigned char)text[index];
     }
     ctx->out.len += shift;
+    md_forget_label_walks(ctx);
     ctx->tag_line = -1;  /* the text md_line_tag read changed */
     ctx->html_tail = -1; /* and so may the whitespace md_html_block_open found ending the line */
     md_shift_origins(ctx, at + len - 1, shift);
@@ -2758,13 +2782,32 @@ static Py_ssize_t md_code_newlines(Py_UCS4 *text, Py_ssize_t len) {
    still open that far back counts as open. */
 #define MD_LABEL_REACH 1024
 
+/* Record a walk from from that read down to low and answered result, which it returns. */
+static int md_label_walk_ends(md_label_walk *walk, Py_ssize_t from, Py_ssize_t low, int result) {
+    walk->from = from;
+    walk->low = low;
+    walk->result = result;
+    return result;
+}
+
+/* A walk from from with the bound stop reached where the held walk started: its own answer is the held one where that
+   walk read nowhere at or below stop, or at the bound as it does (exact, the bound the same for both), and 1 where
+   stop falls in what the held walk read, as the label reaches back past the bound. */
+static int md_label_walked(md_label_walk *walk, Py_ssize_t from, Py_ssize_t stop, int exact) {
+    if (walk->low > stop || exact) {
+        walk->from = from;
+        return walk->result;
+    }
+    return md_label_walk_ends(walk, from, stop, 1);
+}
+
 /* Whether code text, written as a code span, would end the label of a link reference definition that a converter's
    result opened at the head of a line before it: a reader reads a label to its first `]` no backslash escapes with no
    regard to code spans (CommonMark 4.7), so the span's `]:` would make a definition of the paragraph, the document text
    in the span its destination. The writer's own text escapes its brackets, and its own link text keeps its `[`. A `[`
    that a converter writes before its element's text is not in the output the span is written to, so a walk that reaches
    the start of a converted element's text counts a label as open. */
-static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len) {
+static int md_code_ends_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len) {
     if ((ctx->origin_next == 0 && !ctx->converting) || !ctx->escape_prose || ctx->in_cell) {
         return 0;
     }
@@ -2779,16 +2822,22 @@ static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t at = ctx->out.len;
     Py_ssize_t stop = at > MD_LABEL_REACH ? at - MD_LABEL_REACH : 0;
+    md_label_walk *walk = &ctx->code_walk;
+    Py_ssize_t floor = walk->from > stop ? walk->from : stop;
     int blank = 0; /* the line after the newline the walk reaches holds only whitespace and quote markers */
     for (;;) {
-        if (at == stop) {
-            return stop > 0 || ctx->converting;
+        if (at == floor) {
+            /* the span the held walk was for starts at from with a backtick or `<`, so this walk reads on from there as
+               the held one did, its line not blank */
+            return at == walk->from ? md_label_walked(walk, ctx->out.len, stop, stop == 0)
+                                    : md_label_walk_ends(walk, ctx->out.len, stop, stop > 0 || ctx->converting);
         }
         TH_WORK_STEP();
         Py_UCS4 ch = data[--at];
         if (ch == '\n') {
             if (blank) {
-                return 0; /* a blank line ends the paragraph, and a label with it */
+                /* a blank line ends the paragraph, and a label with it */
+                return md_label_walk_ends(walk, ctx->out.len, at, 0);
             }
             blank = 1;
             continue;
@@ -2805,13 +2854,13 @@ static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t
         /* where the walk stops, a backslash before it may escape the bracket: the text before a converted element's
            text is its converter's */
         if (slash == stop && (stop > 0 || ctx->converting)) {
-            return 1;
+            return md_label_walk_ends(walk, ctx->out.len, stop, 1);
         }
         if ((at - slash) % 2 == 1) {
             continue;
         }
         if (ch == ']') {
-            return 0;
+            return md_label_walk_ends(walk, ctx->out.len, slash, 0);
         }
         break;
     }
@@ -2831,7 +2880,7 @@ static int md_code_ends_label(const md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t
         TH_WORK_STEP();
         line--;
     }
-    return line == 0 || data[line - 1] == '\n' || line == stop;
+    return md_label_walk_ends(walk, ctx->out.len, line, line == 0 || data[line - 1] == '\n' || line == stop);
 }
 
 /* Whether a definition whose `]:` ends at at in code text may take a destination and title: the span's closing
@@ -2988,7 +3037,14 @@ static int md_code_ends_link_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t 
     const Py_UCS4 *data = ctx->out.data;
     Py_ssize_t stop =
         ctx->out.len - label->open_at > MD_LABEL_REACH ? ctx->out.len - MD_LABEL_REACH : label->open_at + 1;
-    for (Py_ssize_t at = ctx->out.len; at > stop;) {
+    md_label_walk *walk = &ctx->link_walk;
+    if (walk->label != label->open_at) {
+        walk->from = -1;
+        walk->label = label->open_at;
+    }
+    Py_ssize_t floor = walk->from > stop ? walk->from : stop;
+    Py_ssize_t at = ctx->out.len;
+    while (at > floor) {
         TH_WORK_STEP();
         Py_UCS4 ch = data[--at];
         if (ch == '[' || ch == ']') {
@@ -2998,14 +3054,17 @@ static int md_code_ends_link_label(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t 
                 slash--;
             }
             if (slash == stop && stop > label->open_at + 1) {
-                return 1;
+                return md_label_walk_ends(walk, ctx->out.len, stop, 1);
             }
             if ((at - slash) % 2 == 0) {
-                return 0;
+                return md_label_walk_ends(walk, ctx->out.len, slash, 0);
             }
         }
     }
-    return 1;
+    if (at == walk->from) {
+        return md_label_walked(walk, ctx->out.len, stop, stop == label->open_at + 1);
+    }
+    return md_label_walk_ends(walk, ctx->out.len, stop, 1);
 }
 
 /* Whether the text from the `:` at colon in data to len holds the rest of a link reference definition (CommonMark
@@ -3126,6 +3185,14 @@ static void md_settle_label(md_ctx *ctx, int when) {
         data[at++] = (unsigned char)*tag;
     }
     PyMem_Free(text);
+    /* a walk that started past the span may have read its `]`, now escaped; one that started at the span read none of
+       it, and the span after a line's last settles stays readable from there */
+    if (ctx->code_walk.from > span.start) {
+        ctx->code_walk.from = -1;
+    }
+    if (ctx->link_walk.from > span.start) {
+        ctx->link_walk.from = -1;
+    }
     /* what was recorded past the span moves with it, as a block that closed before the line's end records its end;
        a converter's result settles the span first (md_enter_converter), so what results marked lies before it */
     for (Py_ssize_t mark = ctx->marker_base; mark < ctx->marker_count; mark++) {
@@ -4844,6 +4911,7 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->code_span_base = ctx->code_span_count;
     md_buffer_set(&ctx->out, (md_buffer){0});
     md_buffer_set(&ctx->prefix, (md_buffer){0});
+    md_forget_label_walks(ctx);
     ctx->marker_base = ctx->marker_count;
     ctx->pending = NULL;
     ctx->started = 0;
@@ -5765,6 +5833,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
             PyMem_Free(tags);  /* GCOVR_EXCL_LINE: allocation-failure path */
             return -1;         /* GCOVR_EXCL_LINE: allocation-failure path */
         }
+        md_forget_label_walks(ctx);
         Py_UCS4 *out = ctx->out.data;
         Py_ssize_t tail = ctx->out.len;
         Py_ssize_t shift = grow;
@@ -6495,6 +6564,7 @@ static void md_escape_open(md_ctx *ctx, const Py_ssize_t *open, Py_ssize_t count
     if (ctx->out.failed) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return;            /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    md_forget_label_walks(ctx);
     Py_UCS4 *data = ctx->out.data;
     Py_ssize_t end = ctx->out.len;
     Py_ssize_t origin = ctx->origin_count;
@@ -8432,6 +8502,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     PyMem_Free(ctx->prefix.data);
     md_buffer_set(&ctx->out, saved->out);
     md_buffer_set(&ctx->prefix, saved->prefix);
+    md_forget_label_walks(ctx);
     ctx->marker_base = saved->marker_base;
     md_settle_pending(ctx);
     ctx->started = saved->started;
@@ -9519,6 +9590,7 @@ static void md_enter_cell(md_ctx *ctx, md_table *table) {
     ctx->fence_end = -1;
     ctx->out = (sbuf){0};
     ctx->prefix = (sbuf){0};
+    md_forget_label_walks(ctx);
     ctx->html_head = -1; /* the table breaks the line, and the cell writes to an output of its own */
     ctx->tag_line = -1;
     ctx->code_end = -1;
@@ -9558,6 +9630,7 @@ static void md_leave_cell(md_ctx *ctx, md_table *table) {
     PyMem_Free(ctx->prefix.data);
     ctx->out = table->saved_out;
     ctx->prefix = table->saved_prefix;
+    md_forget_label_walks(ctx);
     ctx->marker_base = table->saved_marker_base;
     md_settle_pending(ctx);
     ctx->started = table->saved_started;
@@ -10837,7 +10910,8 @@ static int md_before_inline_pre(md_ctx *ctx) {
     } else if (ctx->out.len == ctx->break_end) {
         ctx->out.len = ctx->break_start;
         ctx->break_end = -1; /* the record is spent: what is written next may reach its old end again */
-        ctx->tag_line = -1;  /* the line the break ended runs on */
+        md_forget_label_walks(ctx);
+        ctx->tag_line = -1; /* the line the break ended runs on */
         sbuf_puts(&ctx->out, "<br>");
     }
     return ctx->converting || (ctx->out.len > 0 && ctx->out.data[ctx->out.len - 1] == '\n');
@@ -11125,6 +11199,7 @@ static void md_leave_heading(md_ctx *ctx, md_frame *frame) {
     if (ctx->escape_prose && run < ctx->out.len && (run == mark || ctx->out.data[run - 1] == ' ')) {
         ctx->out.data[run] = '\\';
         sbuf_putc(&ctx->out, '#');
+        md_forget_label_walks(ctx);
     }
 }
 
@@ -11338,6 +11413,8 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.fence_end = -1;
     ctx.para_start = 1;
     ctx.label.start = -1;
+    ctx.code_walk.from = -1;
+    ctx.link_walk.from = -1;
     ctx.tag_line = -1;
     ctx.code_end = -1;
     ctx.fence_tail = -1;
