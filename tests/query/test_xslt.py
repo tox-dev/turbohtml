@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Barrier
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
+import html5lib
 import pytest
 from bench import core
 from bench.ci import benchmarks
@@ -5369,9 +5370,9 @@ def test_transform_xsl_element_namespace_applies_attribute_sets() -> None:
     assert _run("<r/>", body, method="xml") == '<x xmlns="urn:a" k="v"/>'
 
 
-def test_transform_xsl_element_namespace_declares_nothing_in_html() -> None:
+def test_transform_xsl_element_namespace_declares_in_html() -> None:
     body = '<xsl:template match="/"><xsl:element name="x" namespace="urn:a"/></xsl:template>'
-    assert _run("<r/>", body, method="html") == "<x></x>"
+    assert _run("<r/>", body, method="html") == '<x xmlns="urn:a"></x>'
 
 
 def test_transform_copy_of_no_namespace_element_declaring_empty_default_declares_once() -> None:
@@ -5698,9 +5699,9 @@ def test_transform_literal_element_keeps_non_xsl_prefixed_attribute() -> None:
     assert _collapse(_run("<r/>", body, method="xml")) == '<out xmlns:abc="urn:a" abc:x="1"/>'
 
 
-def test_transform_html_method_omits_namespace_nodes() -> None:
+def test_transform_html_method_keeps_namespace_nodes() -> None:
     body = '<xsl:template match="/"><out xmlns:x="urn:x"/></xsl:template>'
-    assert "xmlns" not in _run("<r/>", body, method="html")
+    assert _run("<r/>", body, method="html") == '<out xmlns:x="urn:x"></out>'
 
 
 def test_transform_literal_element_strips_xsl_directive_attribute() -> None:
@@ -6351,19 +6352,19 @@ _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
         pytest.param(
             f'method="html" cdata-section-elements="svg:text" xmlns:svg="{_SVG_NS}"',
             f'<svg:svg xmlns:svg="{_SVG_NS}"><svg:text>a&lt;b</svg:text></svg:svg>',
-            "<svg:svg><svg:text><![CDATA[a<b]]></svg:text></svg:svg>",
+            f'<svg:svg xmlns:svg="{_SVG_NS}"><svg:text><![CDATA[a<b]]></svg:text></svg:svg>',
             id="html-prefixed-namespace",
         ),
         pytest.param(
             f'method="html" cdata-section-elements="text" xmlns="{_SVG_NS}"',
             f'<svg xmlns="{_SVG_NS}"><text>a&lt;b</text></svg>',
-            "<svg><text><![CDATA[a<b]]></text></svg>",
+            f'<svg xmlns="{_SVG_NS}"><text><![CDATA[a<b]]></text></svg>',
             id="html-default-namespace",
         ),
         pytest.param(
             'method="html" cdata-section-elements="h:p" xmlns:h="http://www.w3.org/1999/xhtml"',
             '<h:p xmlns:h="http://www.w3.org/1999/xhtml">a&lt;b</h:p>',
-            "<h:p><![CDATA[a<b]]></h:p>",
+            '<h:p xmlns:h="http://www.w3.org/1999/xhtml"><![CDATA[a<b]]></h:p>',
             id="html-xhtml-namespace",
         ),
         pytest.param(
@@ -6397,7 +6398,7 @@ _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
         pytest.param(
             f'method="html" cdata-section-elements="svg:text p" xmlns:svg="{_SVG_NS}"',
             f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
-            "<p>x]]&gt;y</p><svg:text>x]]&gt;y</svg:text>",
+            f'<p>x]]&gt;y</p><svg:text xmlns:svg="{_SVG_NS}">x]]&gt;y</svg:text>',
             id="html-section-end",
         ),
         pytest.param(
@@ -12510,17 +12511,17 @@ def test_copy_foreign_style(tag: str) -> None:
     [
         pytest.param(
             '<svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg>',
-            "<svg><style>a &lt; b</style></svg>",
+            '<svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg>',
             id="literal",
         ),
         pytest.param(
             '<xsl:element name="script" namespace="http://www.w3.org/1998/Math/MathML">a &lt; b</xsl:element>',
-            "<script>a &lt; b</script>",
+            '<script xmlns="http://www.w3.org/1998/Math/MathML">a &lt; b</script>',
             id="computed",
         ),
         pytest.param(
             '<svg:style xmlns:svg="http://www.w3.org/2000/svg">a &lt; b</svg:style>',
-            "<svg:style>a &lt; b</svg:style>",
+            '<svg:style xmlns:svg="http://www.w3.org/2000/svg">a &lt; b</svg:style>',
             id="prefixed",
         ),
         pytest.param("<style>a &lt; b</style>", "<style>a < b</style>", id="html"),
@@ -12536,12 +12537,209 @@ def test_html_output_respects_default_namespace_alias() -> None:
         '<xsl:template match="/"><style>a &lt; b</style></xsl:template>'
     )
     sheet = _sheet(body, method="html", declare='xmlns:s="http://www.w3.org/2000/svg"')
-    assert transform(sheet, parse_xml("<r/>")) == "<style>a &lt; b</style>"
+    svg = "http://www.w3.org/2000/svg"
+    assert transform(sheet, parse_xml("<r/>")) == f'<style xmlns:s="{svg}" xmlns="{svg}">a &lt; b</style>'
 
 
 def test_html_output_without_output_method_respects_result_namespace() -> None:
     page = '<html><svg xmlns="http://www.w3.org/2000/svg"><style>a &lt; b</style></svg></html>'
     assert _run("<r/>", f'<xsl:template match="/">{page}</xsl:template>', method="") == page
+
+
+@pytest.mark.parametrize(
+    ("source", "body", "method", "expected"),
+    [
+        pytest.param(
+            "<r/>",
+            '<r:L xmlns:r="urn:a"><i/></r:L>',
+            "html",
+            '<r:L xmlns:r="urn:a"><i></i></r:L>',
+            id="literal-prefixed",
+        ),
+        pytest.param(
+            "<r/>",
+            '<L xmlns="urn:a"><br xmlns=""/></L>',
+            "html",
+            '<L xmlns="urn:a"><br xmlns=""></L>',
+            id="literal-default",
+        ),
+        pytest.param(
+            "<r/>",
+            '<xsl:element name="p:e" namespace="urn:a"/>',
+            "html",
+            '<p:e xmlns:p="urn:a"></p:e>',
+            id="computed-prefixed",
+        ),
+        pytest.param(
+            "<r/>",
+            '<xsl:element name="br" namespace="urn:a"/>',
+            "html",
+            '<br xmlns="urn:a"/>',
+            id="computed-void",
+        ),
+        pytest.param(
+            "<r/>",
+            '<p:br xmlns:p="urn:a"/><br xmlns="urn:a">x</br>',
+            "html",
+            '<p:br xmlns:p="urn:a"></p:br><br xmlns="urn:a">x</br>',
+            id="literal-void",
+        ),
+        pytest.param("<r/>", '<p:br xmlns:p="urn:a">t</p:br>', "text", "t", id="literal-void-text-method"),
+        pytest.param(
+            "<r/>",
+            '<xsl:element name="br" namespace="urn:a">t</xsl:element>',
+            "text",
+            "t",
+            id="computed-text-method",
+        ),
+        pytest.param("<r/>", '<L xmlns="urn:a">t</L>', "text", "t", id="literal-text-method"),
+        pytest.param(
+            "<r/>",
+            '<script xmlns="urn:a">a &lt; b</script>',
+            "html",
+            '<script xmlns="urn:a">a &lt; b</script>',
+            id="raw-text",
+        ),
+        pytest.param(
+            "<r/>",
+            '<pre xmlns="urn:a"><xsl:text>&#10;x</xsl:text></pre>',
+            "html",
+            '<pre xmlns="urn:a">\nx</pre>',
+            id="leading-newline",
+        ),
+        pytest.param(
+            "<r/>",
+            '<html><head xmlns="urn:a"><title>t</title></head></html>',
+            "html",
+            '<html><head xmlns="urn:a"><title>t</title></head></html>',
+            id="head",
+        ),
+        pytest.param(
+            "<r/>",
+            '<html><br xmlns="urn:a"/></html>',
+            "",
+            '<html><br xmlns="urn:a"/></html>',
+            id="auto-selected",
+        ),
+        pytest.param(
+            '<r xmlns="urn:a"><br/></r>',
+            '<xsl:for-each select="//*"><xsl:copy/></xsl:for-each>',
+            "html",
+            '<r xmlns="urn:a"></r><br xmlns="urn:a"/>',
+            id="copied",
+        ),
+        pytest.param(
+            '<r xmlns="urn:b" xmlns:p="urn:a"><p:br/><br/></r>',
+            '<xsl:for-each select="/*/*"><xsl:copy/></xsl:for-each>',
+            "html",
+            '<p:br xmlns="urn:b" xmlns:p="urn:a"></p:br><br xmlns="urn:b" xmlns:p="urn:a"/>',
+            id="copied-prefixed",
+        ),
+        pytest.param(
+            '<r xmlns:p="urn:a"><br/></r>',
+            '<xsl:for-each select="r/*"><xsl:copy/></xsl:for-each>',
+            "html",
+            '<br xmlns:p="urn:a">',
+            id="copied-no-namespace",
+        ),
+        pytest.param(
+            '<r xmlns="urn:a"><BR/><s><wbr/></s><br>t</br><p:br xmlns:p="urn:b"/><s xmlns=""><wbr/></s></r>',
+            '<xsl:copy-of select="/"/>',
+            "html",
+            '<r xmlns="urn:a"><BR/><s><wbr/></s><br>t</br><p:br xmlns:p="urn:b"></p:br><s xmlns=""><wbr></wbr></s></r>',
+            id="copy-of-document",
+        ),
+        pytest.param(
+            '<r xmlns="urn:a"><br/></r>',
+            '<x><xsl:copy-of select="/*/*"/></x>',
+            "html",
+            '<x><br xmlns="urn:a"/></x>',
+            id="copy-of-element",
+        ),
+        pytest.param(
+            "<r/>",
+            '<xsl:variable name="v"><br xmlns="urn:a"/></xsl:variable><xsl:copy-of select="$v"/>',
+            "html",
+            '<br xmlns="urn:a"/>',
+            id="copy-of-fragment",
+        ),
+    ],
+)
+def test_html_output_writes_namespaced_element_as_xml(source: str, body: str, method: str, expected: str) -> None:
+    assert _run(source, f'<xsl:template match="/">{body}</xsl:template>', method=method) == expected
+
+
+_XHTML: Final[str] = "http://www.w3.org/1999/xhtml"
+
+
+@pytest.mark.parametrize(
+    ("source", "body", "expected"),
+    [
+        pytest.param(
+            "<r/>",
+            f'<html xmlns="{_XHTML}"><head><title>t</title></head><body><br/><script>a &lt; b</script>'
+            '<input checked="checked"/><pre><xsl:text>&#10;x</xsl:text></pre></body></html>',
+            f'<html xmlns="{_XHTML}"><head><meta charset="UTF-8"><title>t</title></head><body><br>'
+            '<script>a < b</script><input checked="checked"><pre>\n\nx</pre></body></html>',
+            id="literal",
+        ),
+        pytest.param(
+            "<r/>",
+            f'<xsl:element name="br" namespace="{_XHTML}"/>',
+            f'<br xmlns="{_XHTML}">',
+            id="computed",
+        ),
+        pytest.param(
+            f'<r xmlns="{_XHTML}"><br/></r>',
+            '<xsl:for-each select="//*"><xsl:copy/></xsl:for-each>',
+            f'<r xmlns="{_XHTML}"></r><br xmlns="{_XHTML}">',
+            id="copied",
+        ),
+        pytest.param(
+            "<r/>",
+            f'<h:br xmlns:h="{_XHTML}"/>',
+            f'<h:br xmlns:h="{_XHTML}"></h:br>',
+            id="prefixed",
+        ),
+    ],
+)
+def test_html_output_keeps_html_rules_for_xhtml(source: str, body: str, expected: str) -> None:
+    assert _run(source, f'<xsl:template match="/">{body}</xsl:template>', method="html") == expected
+
+
+_INJECTED_SCRIPT: Final[str] = "<script>&lt;img src=x onerror=alert(1)&gt;</script>"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param('<div><p:br xmlns:p="urn:a"/></div>', '<div><p:br xmlns:p="urn:a"></p:br></div>', id="html"),
+        pytest.param('<svg><p:br xmlns:p="urn:a"/></svg>', '<svg><p:br xmlns:p="urn:a"></p:br></svg>', id="svg"),
+        pytest.param('<math><p:br xmlns:p="urn:a"/></math>', '<math><p:br xmlns:p="urn:a"></p:br></math>', id="math"),
+        pytest.param(
+            '<math><mi><p:br xmlns:p="urn:a"/></mi></math>',
+            '<math><mi><p:br xmlns:p="urn:a"></p:br></mi></math>',
+            id="mi",
+        ),
+        pytest.param(
+            '<svg><foreignObject><p:br xmlns:p="urn:a"/></foreignObject>'
+            f"<math><desc>{_INJECTED_SCRIPT}</desc></math></svg>",
+            '<svg><foreignObject><p:br xmlns:p="urn:a"></p:br></foreignObject>'
+            "<math><desc><script><img src=x onerror=alert(1)></script></desc></math></svg>",
+            id="foreign-object",
+        ),
+        pytest.param(
+            '<svg><br xmlns="urn:a"/><wbr xmlns="urn:a"/></svg><wbr xmlns="urn:a"/>',
+            '<svg><br xmlns="urn:a"/><wbr xmlns="urn:a"/></svg><wbr xmlns="urn:a"/>',
+            id="unprefixed",
+        ),
+    ],
+)
+def test_html_output_writes_empty_prefixed_void_name_with_end_tag(body: str, expected: str) -> None:
+    out = _run("<r/>", f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    assert out == expected
+    assert not turbohtml.parse(out).select("[onerror]")
+    assert not [node for node in html5lib.parse(out, namespaceHTMLElements=False).iter() if "onerror" in node.attrib]
 
 
 @pytest.mark.parametrize(

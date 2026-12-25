@@ -2303,6 +2303,7 @@ static th_node *copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node
     node->ns = src_node->ns;
     node->tag_flags = src_node->tag_flags;
     node->option_copy = src_node->option_copy;
+    node->xml_empty = src_node->xml_empty;
     node->text = (Py_UCS4 *)th_empty_text;
     if (src_node->text_len > 0) {
         const Py_UCS4 *text = need_text(src, src_node);

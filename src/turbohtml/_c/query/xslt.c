@@ -160,7 +160,9 @@ static char *ucs4_to_utf8(const Py_UCS4 *src, Py_ssize_t len, Py_ssize_t *out_le
 
 /* The interned tag atom for a result element name, so an HTML-method serialization
    treats a known void element (br, img, ...) correctly. TH_TAG_UNKNOWN for a name
-   that is not a known HTML tag; the name is matched ASCII-case-insensitively. */
+   that is not a known HTML tag; the name is matched ASCII-case-insensitively. Callers
+   give an element written_as_xml TH_TAG_UNKNOWN instead, so it gets no void, raw-text or
+   head rules. */
 static uint16_t atom_for_name(const Py_UCS4 *name, Py_ssize_t len) {
     if (len > 64) {
         return TH_TAG_UNKNOWN;
@@ -3087,10 +3089,19 @@ static enum th_ns result_namespace(const Py_UCS4 *uri, Py_ssize_t length) {
     return ucs4_ascii_eq(uri, length, XP_MATHML_NS_URI) ? TH_NS_MATHML : TH_NS_HTML;
 }
 
+/* Whether the html method writes an element in namespace uri as XML (section 16.2). XHTML's elements are the HTML
+   elements, so they keep the HTML rules. */
+static int written_as_xml(const Py_UCS4 *uri, Py_ssize_t length) {
+    return length > 0 && !ucs4_ascii_eq(uri, length, XP_XHTML_NS_URI);
+}
+
+/* The kind source_namespaced gives an XHTML default namespace, past result_namespace's node kinds. */
+enum { SOURCE_XHTML = TH_NS_MATHML + 1 };
+
 /* Whether the nearest default namespace declaration on source node `node` or an ancestor is non-empty: 0 when it is
-   not, else one plus the node kind of its URI per result_namespace. A walk stops at a node an earlier walk answered and
-   records its answer for the nodes it passed, so a run answers each node once rather than rewalking a deep ancestor
-   chain for every copy. Returns -1 when the memo cannot grow. */
+   not, else one plus the node kind of its URI per result_namespace, or SOURCE_XHTML for XHTML. A walk stops at a node
+   an earlier walk answered and records its answer for the nodes it passed, so a run answers each node once rather than
+   rewalking a deep ancestor chain for every copy. Returns -1 when the memo cannot grow. */
 static int source_namespaced(engine *eng, const th_node *node) {
     const th_node *stop = node;
     int namespaced = 0;
@@ -3103,7 +3114,11 @@ static int source_namespaced(engine *eng, const th_node *node) {
         }
         const th_node_attr *decl = xmlns_decl(eng->src_tree, stop);
         if (decl != NULL) {
-            namespaced = decl->value_len > 0 ? 1 + (int)result_namespace(decl->value, decl->value_len) : 0;
+            if (decl->value_len > 0) {
+                namespaced = 1 + (written_as_xml(decl->value, decl->value_len)
+                                      ? (int)result_namespace(decl->value, decl->value_len)
+                                      : SOURCE_XHTML);
+            }
             break;
         }
     }
@@ -3695,6 +3710,49 @@ done:
     return 0;
 }
 
+/* Marks result element `element` when the html method writes it as XML under an unprefixed name void in HTML, so a
+   childless one ends with "/>": an HTML parser reads that name as void in any context, where an end tag such as </br>
+   would read back as one more element. A prefixed name keeps its end tag, as an HTML parser ignores "/>" outside
+   foreign content and would leave the element open around its later siblings. */
+static void mark_xml_empty(th_node *element, int as_xml) {
+    element->xml_empty = (uint8_t)(as_xml && !name_is_prefixed(element->text, element->text_len) &&
+                                   th_tag_is_void(atom_for_name(element->text, element->text_len)));
+}
+
+/* Applies mark_xml_empty to the childless elements of copy, a subtree copied from an XML source, by the default
+   namespace each is in: its own declaration's, else its parent's, carried down in document order from the one in scope
+   at the copy's parent, which only the copy's one top element reads. Returns -1 on allocation failure. */
+static int mark_copied_void_names(engine *eng, th_node *copy) {
+    /* element with children -> one plus whether its unprefixed children are written as XML */
+    th_node_map as_xml_below = {0};
+    for (th_node *node = copy; node != NULL; node = preorder_next(node, copy)) {
+        if (node->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        const th_node_attr *declared = xmlns_decl(eng->out_tree, node);
+        int as_xml;
+        if (declared != NULL) {
+            as_xml = written_as_xml(declared->value, declared->value_len);
+        } else if (node != copy && th_node_map_find(&as_xml_below, node->parent) != 0) {
+            as_xml = (int)th_node_map_find(&as_xml_below, node->parent) - 1;
+        } else {
+            if (default_in_scope(eng, copy->parent, &declared) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                PyMem_Free(as_xml_below.entries);                     /* GCOVR_EXCL_LINE */
+                return fail(eng, "out of memory");                    /* GCOVR_EXCL_LINE */
+            }
+            as_xml = written_as_xml(declared->value, declared->value_len);
+        }
+        if (node->first_child == NULL) {
+            mark_xml_empty(node, as_xml);
+        } else if (th_node_map_insert(&as_xml_below, node, as_xml + 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            PyMem_Free(as_xml_below.entries);                                 /* GCOVR_EXCL_LINE */
+            return fail(eng, "out of memory");                                /* GCOVR_EXCL_LINE */
+        }
+    }
+    PyMem_Free(as_xml_below.entries);
+    return 0;
+}
+
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (xp_is_namespace(item.attr)) {
@@ -3727,9 +3785,11 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     }
     /* after the copy's own undeclaration, which the declarations below it are weighed against */
     if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
-        return drop_redundant_declarations(eng, copy);
+        if (drop_redundant_declarations(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;                                    /* GCOVR_EXCL_LINE */
+        }
     }
-    return 0;
+    return th_tree_is_xml(eng->src_tree) ? mark_copied_void_names(eng, copy) : 0;
 }
 
 static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
@@ -4154,7 +4214,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
     Py_ssize_t text_colon = colon;
     int bound = eng->default_bound;
     int declare = 0;
-    int xml = eng->output_method == OUT_XML;
+    int markup = eng->output_method != OUT_TEXT;
     if (uri_len == 0) {
         text = local;
         text_len = local_len;
@@ -4169,10 +4229,10 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
         text_len = qname.len;
         text_colon = 3;
     } else if (colon < 0) {
-        bound = xml;
-        declare = xml;
+        bound = markup;
+        declare = markup;
     } else {
-        declare = xml;
+        declare = markup;
         if (ucs4_ascii_eq(name, colon, "xml")) {
             char generated[32];
             int made = snprintf(generated, sizeof(generated), "ns_%d", ++eng->ns_counter);
@@ -4185,7 +4245,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
             text_colon = made;
         }
     }
-    uint16_t atom = atom_for_name(text, text_len);
+    uint16_t atom = written_as_xml(uri, uri_len) ? TH_TAG_UNKNOWN : atom_for_name(text, text_len);
     th_node *element = th_tree_make_element(eng->out_tree, text, text_len, atom, 0);
     if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
         xb_free(&qname);                   /* GCOVR_EXCL_LINE */
@@ -4207,6 +4267,7 @@ static int instantiate_element(engine *eng, th_node *instruction, th_node *out_p
     if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: alloc */
         return -1; /* GCOVR_EXCL_LINE */
     }
+    mark_xml_empty(element, written_as_xml(uri, uri_len));
     Py_ssize_t use_len = 0;
     const Py_UCS4 *use = attr_lookup(eng->sheet_tree, instruction, "use-attribute-sets", 18, &use_len);
     if (use != NULL && apply_attribute_sets(eng, use, use_len, element) < 0) {
@@ -4725,12 +4786,19 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
     }
     th_node *node = eng->cur_node;
     if (node->type == TH_NODE_ELEMENT) {
-        uint16_t atom = atom_for_name(node->text, node->text_len);
+        int namespaced = number_has_namespaces(eng) ? source_namespaced(eng, node) : 0;
+        if (namespaced < 0) {                  /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+        /* An XML parse marks no element foreign, so its default namespace declaration decides. */
+        int xml_namespaced = namespaced && namespaced - 1 != SOURCE_XHTML && th_tree_is_xml(eng->src_tree) &&
+                             !name_is_prefixed(node->text, node->text_len);
+        uint16_t atom = xml_namespaced ? TH_TAG_UNKNOWN : atom_for_name(node->text, node->text_len);
         th_node *element = th_tree_make_element(eng->out_tree, node->text, node->text_len, atom, 0);
         if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
-        element->ns = node->ns;
+        element->ns = xml_namespaced ? (enum th_ns)(namespaced - 1) : node->ns;
         eng->foreign_out |= element->ns != TH_NS_HTML;
         th_node_append_child(out_parent, element);
         if (number_has_namespaces(eng)) {
@@ -4738,18 +4806,10 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
                 return -1;
             }
         }
+        mark_xml_empty(element, xml_namespaced);
         int bound = eng->default_bound;
-        int namespaced = number_has_namespaces(eng) ? source_namespaced(eng, node) : 0;
-        if (namespaced < 0) {                  /* GCOVR_EXCL_BR_LINE: alloc */
-            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-        }
         if (namespaced) {
             bound = 1;
-            /* An XML parse marks no element foreign, so its default namespace declaration decides. */
-            if (th_tree_is_xml(eng->src_tree) && !name_is_prefixed(node->text, node->text_len)) {
-                element->ns = (enum th_ns)(namespaced - 1);
-                eng->foreign_out |= element->ns != TH_NS_HTML;
-            }
         } else {
             if (bound && undeclare_default(eng, element) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 return -1;                                      /* GCOVR_EXCL_LINE */
@@ -8215,7 +8275,7 @@ static int cache_namespace_decls(engine *eng, th_node *lre) {
 
 /* The compiled stylesheet owns these spans; output bindings still depend on each result parent. */
 static int copy_namespace_decls(engine *eng, th_node *lre, th_node *copy, th_node *out_parent) {
-    if (eng->output_method != OUT_XML) {
+    if (eng->output_method == OUT_TEXT) {
         return 0;
     }
     if (eng->ns_cached_element != lre) {
@@ -8371,7 +8431,20 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
             tag_len -= colon + 1;
         }
     }
-    uint16_t atom = atom_for_name(tag, tag_len);
+    int prefixed = name_is_prefixed(element->text, element->text_len);
+    Py_ssize_t length = 0;
+    const Py_UCS4 *uri = NULL;
+    if (!prefixed) {
+        const th_node_attr *decl = sheet_default_decl(eng, element);
+        uri = decl == NULL ? NULL : decl->value;
+        length = decl == NULL ? 0 : decl->value_len;
+        const xslt_nsalias *alias = namespace_alias(eng, uri, length);
+        if (alias != NULL) {
+            uri = alias->result_uri;
+            length = alias->result_uri_len;
+        }
+    }
+    uint16_t atom = written_as_xml(uri, length) ? TH_TAG_UNKNOWN : atom_for_name(tag, tag_len);
     /* No name copy: the copy borrows the compiled stylesheet's, which outlives the result tree, as literal text does.
        A name of its own took 16 bytes or more beside each 96-byte element. */
     th_node *copy = th_tree_make_element(eng->out_tree, tag, 0, atom, 0);
@@ -8381,13 +8454,8 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
     copy->text = tag;
     copy->text_len = tag_len;
     /* Without a method from xsl:output, the html method can still be picked once the result's root element is known. */
-    if ((eng->output_method == OUT_HTML || !eng->method_seen) && !name_is_prefixed(element->text, element->text_len)) {
-        const th_node_attr *decl = sheet_default_decl(eng, element);
-        const Py_UCS4 *uri = decl == NULL ? NULL : decl->value;
-        Py_ssize_t length = decl == NULL ? 0 : decl->value_len;
-        const xslt_nsalias *alias = namespace_alias(eng, uri, length);
-        copy->ns =
-            alias == NULL ? result_namespace(uri, length) : result_namespace(alias->result_uri, alias->result_uri_len);
+    if ((eng->output_method == OUT_HTML || !eng->method_seen) && !prefixed) {
+        copy->ns = result_namespace(uri, length);
         eng->foreign_out |= copy->ns != TH_NS_HTML;
     }
     if (copy_namespace_decls(eng, element, copy, out_parent) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
@@ -8445,6 +8513,7 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         }
     }
     th_node_append_child(out_parent, copy);
+    mark_xml_empty(copy, written_as_xml(uri, length));
     return instantiate_under(eng, element, copy, bound, NULL);
 }
 
