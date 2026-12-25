@@ -3249,12 +3249,10 @@ static void md_settle_label(md_ctx *ctx, int when) {
     }
     PyMem_Free(text);
     /* a walk that started past the span may have read its `]`, now escaped; one that started at the span read none of
-       it, and the span after a line's last settles stays readable from there */
+       it, and the span after a line's last settles stays readable from there; md_code_ends_link_label settles a waiting
+       span before it walks, so only md_code_ends_label's walk starts past one */
     if (ctx->code_walk.from > span.start) {
         ctx->code_walk.from = -1;
-    }
-    if (ctx->link_walk.from > span.start) {
-        ctx->link_walk.from = -1;
     }
     /* what was recorded past the span moves with it, as a block that closed before the line's end records its end;
        a converter's result settles the span first (md_enter_converter), so what results marked lies before it */
