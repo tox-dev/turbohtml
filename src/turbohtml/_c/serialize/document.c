@@ -1425,9 +1425,9 @@ static void ser_simulate(sbuf *out, th_tree *tree, const th_node *root, Py_ssize
                 top = walked->frames[depth].value;
                 context = ser_context_of(top);
             }
+            /* a table part the reparse does not drop reads by a table mode (ser_start_tag_dropped) */
             if (exact && !dropped && ser_context_html(context) &&
-                ((ser_closes_cell(atom) && (top & SER_IN_TABLE) &&
-                  !ser_table_part_placed(node, atom, walked->frames[depth].node)) ||
+                ((ser_closes_cell(atom) && !ser_table_part_placed(node, atom, walked->frames[depth].node)) ||
                  ((atom == TH_TAG_A || atom == TH_TAG_NOBR) && (top & SER_FORMATTING_OPEN)) ||
                  ((top & SER_CLOSABLE_OPEN) && ((th_tag_flags(atom) & TH_TAG_SPECIAL) || ser_closable(atom))))) {
                 exact = 0;

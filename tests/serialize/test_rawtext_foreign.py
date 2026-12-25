@@ -1435,3 +1435,15 @@ def test_end_tag_closes_integration_point_a_start_tag_exposed(
     namesake.select(point)[0].append(Element(closer))
     document.select(point)[0].append(Element(closer, children=[namesake, _style()]))
     _reads_back(write(document), exact=False)
+
+
+@pytest.mark.parametrize("write", _WRITERS)
+def test_formatting_tag_breaking_out_to_html_parent_keeps_raw_text_literal(write: Callable[[Document], str]) -> None:
+    # the inner nobr breaks out of the svg to the outer one, below which no integration point lies for an end tag to
+    # close, so the style after it reads as HTML raw text
+    document = parse("<nobr></nobr>")
+    svg = parse("<svg></svg>").select("svg")[0]
+    svg.append(Element("nobr"))
+    svg.append(_style())
+    document.select("nobr")[0].append(svg)
+    _reads_back(write(document), exact=True)
