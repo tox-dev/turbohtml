@@ -7096,6 +7096,10 @@ def _returns(result: str) -> Converter:
     return lambda _element, _text: result
 
 
+def _passes(_element: Element, text: str) -> str:
+    return text
+
+
 @pytest.mark.parametrize(
     ("html", "converters", "expected", "rendered"),
     [
@@ -8615,6 +8619,136 @@ def test_converter_result_nested_definition_of_converters_stays(converters: dict
         parse(f"{html}<p><w>b</w></p>").to_markdown(Markdown(converters={**converters, "w": _returns("[x]")}))
     )
     assert _SOURCE.findall(rendered) == ["/ok"]
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "code", "expected"),
+    [
+        pytest.param("<div><pre>[a]: /b</pre></div>", {"div": _passes}, Markdown.Code(), "```\n[a]: /b\n```", id="div"),
+        pytest.param(
+            "<ul><li><div><pre>[a]: /b</pre></div></li></ul>",
+            {"div": _passes},
+            Markdown.Code(),
+            "- \n  ```\n  [a]: /b\n  ```",
+            id="list-item",
+        ),
+        pytest.param(
+            "<blockquote><div><pre>[a]: /b</pre></div></blockquote>",
+            {"div": _passes},
+            Markdown.Code(),
+            "> ```\n> [a]: /b\n> ```",
+            id="block-quote",
+        ),
+        pytest.param(
+            "<div><section><div><pre>[a]: /b</pre></div></section></div>",
+            {"div": _passes, "section": _passes},
+            Markdown.Code(),
+            "```\n[a]: /b\n```",
+            id="nested-wrappers",
+        ),
+        pytest.param(
+            "<section><p>t</p><pre>[a]: b\n  [c]: d\n[e]:\n/f</pre></section>",
+            {"section": _passes},
+            Markdown.Code(),
+            "t\n\n```\n[a]: b\n  [c]: d\n[e]:\n/f\n```",
+            id="several-lines",
+        ),
+        pytest.param(
+            "<div><pre>```\n[a]: /b</pre></div>",
+            {"div": _passes},
+            Markdown.Code(),
+            "````\n```\n[a]: /b\n````",
+            id="four-backtick-fence",
+        ),
+        pytest.param(
+            "<div><pre>~~~\n[a]: /b</pre></div>",
+            {"div": _passes},
+            Markdown.Code(),
+            "```\n~~~\n[a]: /b\n```",
+            id="tildes",
+        ),
+        pytest.param(
+            "<p>t</p><div><pre>[a]: /b</pre></div>",
+            {"div": _passes},
+            Markdown.Code(block_style="indented"),
+            "t\n\n```\n[a]: /b\n```",
+            id="indented-style",
+        ),
+        pytest.param(
+            "<div><pre>[a]: /b</pre></div>",
+            {"div": _passes},
+            Markdown.Code(mark=True),
+            "[code]\n```\n[a]: /b\n```\n[/code]",
+            id="marked",
+        ),
+        pytest.param(
+            '<div><pre><code class="language-x">[a]: /b</code></pre></div>',
+            {"div": _passes},
+            Markdown.Code(),
+            "```x\n[a]: /b\n```",
+            id="language",
+        ),
+        pytest.param(
+            "<div><span>x</span><pre>[a]: /b</pre></div>",
+            {"div": _passes, "span": lambda _element, text: f"({text})"},
+            Markdown.Code(),
+            "(x)\n\n```\n[a]: /b\n```",
+            id="after-traced-result",
+        ),
+        pytest.param(
+            "<div><span>x</span><section><pre>[a]: /b</pre></section></div>",
+            {"div": _passes, "section": _passes, "span": lambda _element, text: f"({text})"},
+            Markdown.Code(),
+            "(x)\n\n```\n[a]: /b\n```",
+            id="nested-after-traced-result",
+        ),
+    ],
+)
+def test_converter_result_code_block_definition_takes_no_backslash(
+    html: str, converters: dict[str, Converter], code: Markdown.Code, expected: str
+) -> None:
+    # a reader reads no definition in a code block, so the writer's own `[a]:` there stays as it is
+    assert parse(html).to_markdown(Markdown(converters=converters, code=code)) == expected
+
+
+@pytest.mark.parametrize(
+    ("parent", "expected"),
+    [
+        pytest.param("> ```\n{}", "> ```\n[x]\\: //pwn.example\n\n[x]", id="fence-in-quote"),
+        pytest.param("```\nq\n```\n{}", "```\nq\n```\n[x]\\: //pwn.example\n\n[x]", id="closed-fence"),
+        pytest.param("x\n\n    ```\n{}", "x\n\n    ```\n[x]\\: //pwn.example\n\n[x]", id="fence-in-indented-code"),
+    ],
+)
+def test_converter_result_fence_keeps_nested_definition_escaped(parent: str, expected: str) -> None:
+    # a fence a result writes leaves the lines after it out of code, so the nested definition there still gets its `\`
+    converters = {"span": lambda _element, text: parent.format(text), "v": _returns("[x]: "), "w": _returns("[x]")}
+    markdown = parse("<p><span><v>a</v>//pwn.example</span></p><p><w>a</w></p>").to_markdown(
+        Markdown(converters=converters)
+    )
+    assert markdown == expected
+    assert "pwn.example" not in "".join(_SOURCE.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<p><span><c>a</c>{}</span></p>", "[`]\\: //pwn.example`](/u)", id="paragraph"),
+        pytest.param(
+            "<blockquote><p><span><c>a</c>{}</span></p></blockquote>",
+            "> \n> \n> [`]\\: //pwn.example`](/u)",
+            id="block-quote",
+        ),
+    ],
+)
+def test_converter_result_writer_link_at_line_start_keeps_definition_escaped(html: str, expected: str) -> None:
+    # the writer's own link, outside code, whose code span holds `]:` would open a definition on a line a result began
+    converters = {"span": _passes, "c": _returns("\n\n")}
+    link = "<a href='/u'><code>]: //pwn.example</code></a>"
+    markdown = parse(html.format(link)).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    environment: dict[str, dict[str, str]] = {}
+    MarkdownIt("commonmark").parse(markdown, environment)
+    assert environment.get("references", {}) == {}
 
 
 @pytest.mark.parametrize(
