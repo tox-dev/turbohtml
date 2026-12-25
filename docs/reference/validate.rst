@@ -111,11 +111,11 @@ the constraint and would accept documents that break it. An ``xs:group`` particl
 no content. A value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a
 restricted list count its items. A value of an ``xs:union`` type is checked against each member type until one accepts
 it. The compiler also raises :class:`ValueError` for an ``xs:complexContent`` or ``xs:simpleContent`` without an
-``xs:extension`` or ``xs:restriction``, an ``xs:list`` without exactly one item type, an ``xs:union`` without a member type, a list or union
-that leads back to itself through its item or member types, one that nests such types more than 100 deep, and one that
-lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each pattern costs one
-check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions count too. A
-nested list or single-member union adds one check.
+``xs:extension`` or ``xs:restriction``, an ``xs:list`` without exactly one item type, an ``xs:union`` without a member
+type, a list or union that leads back to itself through its item or member types, one that nests such types more than
+100 deep, and one that lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each
+pattern costs one check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions
+count too. A nested list or single-member union adds one check.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,
