@@ -6550,6 +6550,7 @@ def test_transform_html_method_auto_selected_for_html_root() -> None:
     [
         pytest.param("<doc>x</doc>", True, id="non-html-root"),
         pytest.param('<html xmlns="urn:x">x</html>', True, id="namespaced"),
+        pytest.param('<html xmlns="http://www.w3.org/1999/xhtml">x</html>', True, id="xhtml-namespaced"),
         pytest.param("lead<html>x</html>", True, id="significant-text"),
         pytest.param(
             "<xsl:text> </xsl:text><html><body>x</body></html>",

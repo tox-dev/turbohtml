@@ -4,10 +4,10 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import Document, Element, Html, Indent, Minify, Text, parse, parse_fragment
+from turbohtml import Document, DocumentFragment, Element, Html, Indent, Minify, Text, parse, parse_fragment
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, MutableMapping
 
     from work_steps import WorkSteps
 
@@ -408,7 +408,9 @@ def test_outer_write_reads_as_it_would_on_its_own(write: Callable[[Element], str
         pytest.param(lambda attrs: attrs.update({"encoding": "x"}), id="update"),
     ],
 )
-def test_attribute_edit_that_moves_raw_text_into_foreign_content(edit: Callable[[dict[str, str]], None]) -> None:
+def test_attribute_edit_that_moves_raw_text_into_foreign_content(
+    edit: Callable[[MutableMapping[str, str | list[str] | None]], None],
+) -> None:
     page = '<math><annotation-xml encoding="text/html"><style><img src=x onerror=1></style></annotation-xml></math>'
     document = parse(page)
     edit(document.select("annotation-xml")[0].attrs)
@@ -726,7 +728,9 @@ def _void_named_like_its_child() -> Document:
     group = document.select("g")[0]
     group.tag = "input"
     group.append(Element("input"))
-    group.parent.append(_style())
+    svg = group.parent
+    assert isinstance(svg, Element)
+    svg.append(_style())
     return document
 
 
@@ -1073,7 +1077,7 @@ def test_minify_keeps_body_start_tag_in_fragment_root() -> None:
 def test_minify_keeps_body_start_tag_in_template_content() -> None:
     document = parse("<template><p></p></template>")
     content = document.select("p")[0].parent
-    assert content is not None
+    assert isinstance(content, DocumentFragment)
     content.append(Element("body", children=[Element("p")]))
     assert document.serialize(Html(layout=Minify())) == "<template><p></p><body><p></template>"
 
@@ -1083,7 +1087,9 @@ def test_minify_strips_comment_closing_template_content_in_raw_text() -> None:
     template = document.select("template")[0]
     document.select("div")[0].append(Element("style", children=[Element("i"), template, Text("y")]))
     reparsed = parse(document.serialize(Html(layout=Minify())))
-    assert [child.tag for child in reparsed.select("div")[0].children] == ["style"]
+    (child,) = reparsed.select("div")[0].children
+    assert isinstance(child, Element)
+    assert child.tag == "style"
     assert reparsed.select("style")[0].text.startswith("<i></i><template>")
 
 
