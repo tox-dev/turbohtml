@@ -44,6 +44,9 @@ typedef struct {
     Py_ssize_t rawtext_climbed;
     /* the last parent that climb found under HTML elements alone, so its other raw-text children skip the climb */
     const struct th_node *rawtext_html_parent;
+    /* whether the raw-text element ser_rawtext_written last let out literally may stand in another element's raw
+       text on reparse, where its start tag is text and opens nothing */
+    int rawtext_unsure;
     /* whether a text-only element encloses each element ser_in_text_only has walked (internal.h) */
     struct th_text_only_seen *text_only_seen;
     Py_ssize_t clone_copied;

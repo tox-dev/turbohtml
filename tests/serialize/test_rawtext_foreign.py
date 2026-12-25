@@ -1085,3 +1085,17 @@ def test_minify_strips_comment_closing_template_content_in_raw_text() -> None:
     reparsed = parse(document.serialize(Html(layout=Minify())))
     assert [child.tag for child in reparsed.select("div")[0].children] == ["style"]
     assert reparsed.select("style")[0].text.startswith("<i></i><template>")
+
+
+def test_minify_closes_plaintext_that_may_stand_in_raw_text() -> None:
+    document = parse("<table><caption><svg><desc><div></div></desc></svg></caption></table>")
+    document.select("div")[0].append(Element("colgroup"))
+    plaintext = Element("plaintext")
+    document.select("svg")[0].append(
+        Element("xmp", children=[Element("u", children=[Element("div", children=[plaintext])])])
+    )
+    payload = Element("noframes", children=[Element("xmp"), Text("<img src=x onerror=1>")])
+    document.select("body")[0].append(Element("plaintext", children=[payload]))
+    output = document.serialize(Html(layout=Minify()))
+    assert "<plaintext></plaintext></div></u></xmp>" in output
+    assert not parse(output).select("img")
