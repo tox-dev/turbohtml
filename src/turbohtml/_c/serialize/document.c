@@ -2175,14 +2175,14 @@ static void serialize_compact(sbuf *out, th_tree *tree, th_node *root, const th_
 }
 
 /* The next node of a walk inside element after node is done, closing each element left behind but not element
-   itself: the ascent serialize_compact_step makes under inner. */
+   itself: the ascent serialize_compact_step makes under inner. A template's content fragment on the way has no tag. */
 static th_node *ser_markup_next(sbuf *out, th_node *node, const th_node *element, const th_serialize_opts *opts) {
     while (node != element) {
         if (node->next_sibling != NULL) {
             return node->next_sibling;
         }
         node = node->parent;
-        if (node != element && !ser_rawtext_drops_end(opts, node)) {
+        if (node != element && node->type == TH_NODE_ELEMENT && !ser_rawtext_drops_end(opts, node)) {
             ser_close_tag(out, node);
         }
     }

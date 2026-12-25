@@ -9,10 +9,12 @@ from turbohtml import (
     CData,
     Comment,
     Document,
+    DocumentFragment,
     Element,
     Html,
     Indent,
     Minify,
+    Node,
     ShadowRoot,
     Text,
     parse,
@@ -64,6 +66,36 @@ def test_rawtext_children_minify_comments(layout: Minify, expected: str) -> None
         "script", children=[Text("a<"), Element("b", children=[Text("i<"), Comment("n")]), Comment("c")]
     )
     assert script.serialize(Html(layout=layout)) == expected
+
+
+@pytest.mark.parametrize(
+    ("last", "layout", "expected"),
+    [
+        pytest.param(Comment("c"), Minify(), "", id="stripped-comment"),
+        pytest.param(
+            Element("xmp", children=[Element("b"), Text("a")]),
+            Minify(),
+            "<xmp><b></b>a</xmp>",
+            id="minify-raw-text-markup",
+        ),
+        pytest.param(
+            Element("xmp", children=[Element("b"), Text("a")]),
+            None,
+            "<xmp><b></b>a</xmp>",
+            id="compact-raw-text-markup",
+        ),
+    ],
+)
+def test_rawtext_children_template_content_has_no_end_tag(last: Node, layout: Minify | None, expected: str) -> None:
+    document = parse("<div></div><template></template>")
+    template = document.select("template")[0]
+    content = template.children[0]
+    assert isinstance(content, DocumentFragment)
+    content.append(last)
+    division = document.select("div")[0]
+    division.append(Element("style", children=[Element("i"), template, Text("y")]))
+    written = division.serialize(Html(layout=layout))
+    assert written == f"<div><style><i></i><template>{expected}</template>y</style></div>"
 
 
 @pytest.mark.parametrize("layout", [pytest.param(None, id="compact"), pytest.param(Indent(2), id="indent")])
