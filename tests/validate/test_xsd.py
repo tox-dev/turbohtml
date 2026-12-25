@@ -5896,6 +5896,27 @@ def test_xsd_complex_content_requires_a_derivation(content: str) -> None:
         XMLSchema(schema)
 
 
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        pytest.param("<xs:documentation>Example: <xs:complexContent/></xs:documentation>", id="documentation-text"),
+        pytest.param(
+            '<xs:appinfo><xs:complexType name="t"><xs:complexContent/></xs:complexType></xs:appinfo>',
+            id="appinfo-named-type",
+        ),
+        pytest.param(
+            '<xs:appinfo><xs:element name="e"><xs:complexType><xs:complexContent><xs:annotation/>'
+            "</xs:complexContent></xs:complexType></xs:element></xs:appinfo>",
+            id="appinfo-anonymous-type",
+        ),
+    ],
+)
+def test_xsd_complex_content_in_annotation_content_is_not_checked(annotation: str) -> None:
+    # appinfo and documentation hold any content, so a fragment there is no schema component
+    schema = f'<xs:schema {_XS}><xs:annotation>{annotation}</xs:annotation><xs:element name="r"/></xs:schema>'
+    assert check(schema, "<r/>").valid
+
+
 def test_xsd_choice_and_all_with_whitespace() -> None:
     choice = (
         f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:choice>\n'

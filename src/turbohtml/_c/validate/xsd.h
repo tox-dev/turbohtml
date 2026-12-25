@@ -1589,10 +1589,16 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
 }
 
 /* The schema for schemas gives xs:complexContent the content (annotation?, (restriction | extension)): without either
-   it would state no base type and no content model. */
+   it would state no base type and no content model. One inside xs:appinfo or xs:documentation is annotation content,
+   which the schema for schemas leaves free; only a node that lacks a derivation looks for such an ancestor. */
 static int xsd_require_derivation(th_schema *schema, th_node *node) {
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         if (is_schema_el(schema, child, XSD_NS, "extension") || is_schema_el(schema, child, XSD_NS, "restriction")) {
+            return 0;
+        }
+    }
+    for (th_node *above = node->parent; above != schema->root; above = above->parent) {
+        if (is_schema_el(schema, above, XSD_NS, "appinfo") || is_schema_el(schema, above, XSD_NS, "documentation")) {
             return 0;
         }
     }
