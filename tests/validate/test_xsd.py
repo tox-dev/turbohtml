@@ -5924,41 +5924,51 @@ def test_xsd_empty_group_and_annotation() -> None:
     assert not xsd_ok(schema, "<r><x/></r>")
 
 
+@pytest.mark.parametrize("kind", ["complexContent", "simpleContent"])
 @pytest.mark.parametrize(
     "content",
     [
-        pytest.param("<xs:complexContent/>", id="empty"),
-        pytest.param("<xs:complexContent><xs:annotation/></xs:complexContent>", id="annotation-only"),
-        pytest.param('<xs:complexContent mixed="true"><xs:sequence/></xs:complexContent>', id="model-group-only"),
+        pytest.param("<xs:{kind}/>", id="empty"),
+        pytest.param("<xs:{kind}><xs:annotation/></xs:{kind}>", id="annotation-only"),
+        pytest.param("<xs:{kind}><xs:sequence/></xs:{kind}>", id="model-group-only"),
     ],
 )
-def test_xsd_complex_content_requires_a_derivation(content: str) -> None:
-    # the schema for schemas gives xs:complexContent the content (annotation?, (restriction | extension))
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>{content}</xs:complexType></xs:element></xs:schema>'
-    )
-    with pytest.raises(ValueError, match="xs:complexContent requires an xs:extension or xs:restriction child"):
-        XMLSchema(schema)
+def test_xsd_content_requires_a_derivation(kind: str, content: str) -> None:
+    # the schema for schemas gives both the content (annotation?, (restriction | extension))
+    ctype = f"<xs:complexType>{content.format(kind=kind)}</xs:complexType>"
+    with pytest.raises(ValueError, match=f"xs:{kind} requires an xs:extension or xs:restriction child"):
+        XMLSchema(f'<xs:schema {_XS}><xs:element name="r">{ctype}</xs:element></xs:schema>')
 
 
+@pytest.mark.parametrize("kind", ["complexContent", "simpleContent"])
 @pytest.mark.parametrize(
     "annotation",
     [
-        pytest.param("<xs:documentation>Example: <xs:complexContent/></xs:documentation>", id="documentation-text"),
+        pytest.param("<xs:documentation>Example: <xs:{kind}/></xs:documentation>", id="documentation-text"),
         pytest.param(
-            '<xs:appinfo><xs:complexType name="t"><xs:complexContent/></xs:complexType></xs:appinfo>',
-            id="appinfo-named-type",
+            '<xs:appinfo><xs:complexType name="t"><xs:{kind}/></xs:complexType></xs:appinfo>', id="appinfo-named-type"
         ),
         pytest.param(
-            '<xs:appinfo><xs:element name="e"><xs:complexType><xs:complexContent><xs:annotation/>'
-            "</xs:complexContent></xs:complexType></xs:element></xs:appinfo>",
+            '<xs:appinfo><xs:element name="e"><xs:complexType><xs:{kind}><xs:annotation/>'
+            "</xs:{kind}></xs:complexType></xs:element></xs:appinfo>",
             id="appinfo-anonymous-type",
         ),
     ],
 )
-def test_xsd_complex_content_in_annotation_content_is_not_checked(annotation: str) -> None:
-    # appinfo and documentation hold any content, so a fragment there is no schema component
-    schema = f'<xs:schema {_XS}><xs:annotation>{annotation}</xs:annotation><xs:element name="r"/></xs:schema>'
+@pytest.mark.parametrize(
+    "definition",
+    [
+        pytest.param("", id="no-named-definition"),
+        pytest.param('<xs:complexType name="named"/>', id="beside-a-named-type"),
+    ],
+)
+def test_xsd_content_in_annotation_content_is_not_checked(kind: str, annotation: str, definition: str) -> None:
+    # appinfo and documentation hold any content, so a fragment there is no schema component; a named definition makes
+    # the expansion check visit every complex type, those in annotation content too
+    schema = (
+        f"<xs:schema {_XS}><xs:annotation>{annotation.format(kind=kind)}</xs:annotation>{definition}"
+        '<xs:element name="r"/></xs:schema>'
+    )
     assert check(schema, "<r/>").valid
 
 
@@ -6455,14 +6465,6 @@ def test_extension_without_base_attr() -> None:
         "</xs:complexContent></xs:complexType></xs:element></xs:schema>"
     )
     assert xsd_ok(schema, "<r><a>x</a></r>")
-
-
-def test_simple_content_without_derivation() -> None:
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>'
-        "<xs:simpleContent></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
-    )
-    assert xsd_ok(schema, "<r>anything</r>")
 
 
 def test_xsd_attribute_group_without_ref_is_skipped() -> None:
