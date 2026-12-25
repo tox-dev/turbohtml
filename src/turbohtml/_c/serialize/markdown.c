@@ -8246,17 +8246,48 @@ static void md_reading_fresh(md_label_reading *reading) {
     reading->scan[reading->count++] = (md_scan){.lazy = -1, .start = -1};
 }
 
+/* Whether the columns the tabs in the line of data from start to end stop at leave every reading as md_scan reads
+   it, for a reading for md_label_fenced: none is among the indentation and container markers the line opens with, or
+   every reading holds a code fence open outside every container, which the line, past its indentation, cannot close. */
+static int md_reading_tabs_moot(const md_label_reading *reading, const Py_UCS4 *data, Py_ssize_t start,
+                                Py_ssize_t end) {
+    Py_ssize_t at = start;
+    int tab = 0;
+    while (at < end && data[at] < 0x80 && memchr(" \t>-+*.)0123456789", (int)data[at], 18) != NULL) {
+        TH_WORK_STEP();
+        tab |= data[at] == '\t';
+        at++;
+    }
+    if (!tab) {
+        return 1;
+    }
+    Py_ssize_t text = start;
+    while (text < end && (data[text] == ' ' || data[text] == '\t')) {
+        TH_WORK_STEP();
+        text++;
+    }
+    int moot = text == end || (data[text] != '`' && data[text] != '~');
+    for (int index = 0; index < reading->count; index++) {
+        moot &= reading->scan[index].fence != 0 && reading->scan[index].depth == 0;
+    }
+    return moot;
+}
+
 /* Read the line of data from reading->at to end in every reading: whether one of them may take the line to open a
    paragraph, as every one does once the readings are given up. */
 static int md_reading_line(md_label_reading *reading, const Py_UCS4 *data, Py_ssize_t end, int tagged) {
     Py_ssize_t start = reading->at;
     int blank = 1;
     int closer = 0; /* the line holds a `>`, which every end of an HTML block of start conditions 1 to 5 does */
+    int tab = 0;
     for (Py_ssize_t index = start; index < end; index++) {
         TH_WORK_STEP();
-        reading->count = data[index] == '\t' && reading->tabbed ? -1 : reading->count;
+        tab |= data[index] == '\t';
         blank &= data[index] == ' ';
         closer |= data[index] == '>';
+    }
+    if (tab && reading->tabbed && !(reading->code && md_reading_tabs_moot(reading, data, start, end))) {
+        reading->count = -1;
     }
     int opens = 0;
     for (int index = 0; index < reading->count; index++) {
@@ -8266,7 +8297,7 @@ static int md_reading_line(md_label_reading *reading, const Py_UCS4 *data, Py_ss
         reading->count = scan->lost ? -1 : reading->count;
     }
     reading->at = end + 1;
-    if (reading->count > 0 && (blank || (tagged && closer))) {
+    if (reading->count > 0 && ((blank && (tagged || !reading->code)) || (tagged && closer))) {
         md_reading_fresh(reading);
     }
     return opens || reading->count < 0;
@@ -8328,6 +8359,44 @@ static int md_writer_paragraph(const md_ctx *ctx, int marked) {
     }
 }
 
+/* Whether the lines of out back to a line of whitespace alone or its start hold no `<` past the indentation and
+   container markers they open with, so none opens an HTML block that a line the writer puts after them goes on in:
+   the only blocks the writer's own lines leave open are paragraphs, tables and those that start with a `<`, a result
+   with a `<` at a line's head is read with result_tag, and one that leaves a code fence or container open with scan.
+   The look back stops after MD_PARAGRAPH_LOOK characters, and then they may. */
+static int md_writer_unblocked(const md_ctx *ctx) {
+    const Py_UCS4 *out = ctx->out.data;
+    Py_ssize_t stop = ctx->out.len > MD_PARAGRAPH_LOOK ? ctx->out.len - MD_PARAGRAPH_LOOK : 0;
+    /* the output's last line is the one the result goes on, which ends no block */
+    for (Py_ssize_t end = ctx->out.len, last = 1;; last = 0) {
+        Py_ssize_t line = end;
+        int blank = 1;
+        while (line > stop && out[line - 1] != '\n') {
+            TH_WORK_STEP();
+            line--;
+            blank &= out[line] == ' ' || out[line] == '\t';
+        }
+        if (line > 0 && out[line - 1] != '\n') {
+            return 0;
+        }
+        if (blank && !last) {
+            return 1;
+        }
+        Py_ssize_t at = line;
+        while (at < end && out[at] < 0x80 && memchr(" \t>-+*.)0123456789", (int)out[at], 18) != NULL) {
+            TH_WORK_STEP();
+            at++;
+        }
+        if (at < end && out[at] == '<') {
+            return 0;
+        }
+        if (line == 0) {
+            return 1;
+        }
+        end = line - 1;
+    }
+}
+
 /* Whether the `[` at open in data, a result the writer puts at the end of out, may open a link label to a reader: it
    starts the content of its line past the block quote and list item markers and indentation the line opens with, from
    the column the output's line or the writer's continuation prefix ends at, and on a line after the result's first no
@@ -8358,7 +8427,7 @@ static int md_label_opens(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len
     if (reading->count == 0) {
         /* md_scan reads every line from one column, which a first line put after other markers does not start at, and
            takes a paragraph it goes on for one without a definition */
-        if ((head >= 0 && md_columns(ctx->out.data, head, ctx->out.len) != later) ||
+        if ((head >= 0 && (md_columns(ctx->out.data, head, ctx->out.len) != later)) ||
             !md_writer_paragraph(ctx, head >= 0)) {
             reading->count = -1;
             return 1;
@@ -8366,6 +8435,7 @@ static int md_label_opens(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len
         reading->scan[0] = (md_scan){.para = 1, .lazy = -1, .start = -1};
         reading->scan[1] = (md_scan){.lazy = -1, .start = -1};
         reading->tabbed = later % 4 != 0;
+        reading->code = 0;
         /* a first line that goes on the output's line goes on the writer's paragraph there, unless an earlier result's
            `<` may hold it in an HTML block this line ends, after which the line after may start anew */
         reading->count = head < 0 ? 1 + ctx->result_tag : 2;
@@ -8396,6 +8466,59 @@ static int md_label_opens(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len
     return md_reading_line(reading, data, end, ctx->result_tag);
 }
 
+/* Whether every reading of the lines of data, a result the writer puts at the end of out, up to the line of the `[`
+   at open holds a code fence open on that line, so no reader takes the line for a definition (CommonMark 4.5). The
+   lines are read from the output's line on as md_label_opens reads them, past writer's lines that open no HTML block
+   (md_writer_unblocked), with two differences. As the readings take in every block those lines leave open, a blank line
+   starts a reading anew only for one an earlier result may have left open; and a tab among the indentation a line opens
+   with in a fence every reading holds outside every container, before no fence character, leaves the readings be. Where
+   a reading is lost, or the writer reads its output for the blocks results leave open, it does not. */
+static int md_label_fenced(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, Py_ssize_t open,
+                           md_label_reading *reading) {
+    Py_ssize_t line = open;
+    while (line > 0 && data[line - 1] != '\n') {
+        TH_WORK_STEP();
+        line--;
+    }
+    if (line == 0 || ctx->scan.at >= 0) {
+        return 0;
+    }
+    if (reading->count == 0) {
+        Py_ssize_t head = md_head_start(ctx->out.data, ctx->out.len);
+        Py_ssize_t later = md_columns(ctx->prefix.data, 0, ctx->prefix.len);
+        if ((head >= 0 && (md_columns(ctx->out.data, head, ctx->out.len) != later)) || !md_writer_unblocked(ctx)) {
+            reading->count = -1;
+            return 0;
+        }
+        reading->scan[0] = (md_scan){.para = 1, .lazy = -1, .start = -1};
+        reading->scan[1] = (md_scan){.lazy = -1, .start = -1};
+        reading->tabbed = later % 4 != 0;
+        reading->code = 1;
+        reading->count = head < 0 ? 1 + ctx->result_tag : 2;
+        if (head < 0) {
+            while (data[reading->at] != '\n') {
+                TH_WORK_STEP();
+                reading->at++;
+            }
+            reading->at++;
+        }
+    }
+    /* the label's line too, which may leave the container that holds the fence */
+    while (reading->count > 0 && reading->at <= line) {
+        Py_ssize_t end = reading->at;
+        while (end < len && data[end] != '\n') {
+            TH_WORK_STEP();
+            end++;
+        }
+        md_reading_line(reading, data, end, ctx->result_tag);
+    }
+    int fenced = reading->count > 0;
+    for (int index = 0; index < reading->count; index++) {
+        fenced &= reading->scan[index].fence != 0;
+    }
+    return fenced;
+}
+
 /* Whether a line of the result holds a `<` past no more than whitespace and block quote and list item markers, where
    it may open an HTML block; the first line counts as one, wherever the output's line leaves it. */
 static int md_result_tag_head(PyObject *result) {
@@ -8418,9 +8541,9 @@ static int md_result_tag_head(PyObject *result) {
    list item markers the line holds, to escape: one, finished or not, whose label a converter call other than own wrote
    and whose destination or title holds the writer's text, which the marks say came from it, or -1. A label in the text
    of a code block the writer fenced counts only where a converter wrote some of the result before it (*rewritten) and
-   the result's lines no longer hold it in the fence, as reading leaves the lines before it. The lines are read in
-   order, so *seen, the marks before the line's `[`, *rewritten and reading go on from where the line before left
-   them. */
+   the result's lines hold it in no code fence (reading[1]) and may take it to open a paragraph (reading[0]), as each
+   reading leaves the lines before it. The lines are read in order, so *seen, the marks before the line's `[`,
+   *rewritten and the readings go on from where the line before left them. */
 static Py_ssize_t md_definition_to_close(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t len,
                                          const md_origin *marks, Py_ssize_t mark_count, Py_ssize_t own,
                                          Py_ssize_t *seen, int *rewritten, md_label_reading *reading) {
@@ -8450,7 +8573,8 @@ static Py_ssize_t md_definition_to_close(const md_ctx *ctx, const Py_UCS4 *data,
     (void)md_definition_open_at(data, at, len, 0, &parsed);
     /* a reader reads none in a code block the writer fenced, which the result holds as the writer wrote it up to the
        label, or else where its lines keep the label in the fence */
-    if (parsed < 0 || (origin == MD_ORIGIN_CODE && (!*rewritten || !md_label_opens(ctx, data, len, at, reading)))) {
+    if (parsed < 0 || (origin == MD_ORIGIN_CODE && (!*rewritten || md_label_fenced(ctx, data, len, at, &reading[1]) ||
+                                                    !md_label_opens(ctx, data, len, at, &reading[0])))) {
         return -1;
     }
     /* the destination may start on the next line, past that line's block quote markers */
@@ -8522,9 +8646,9 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
         TH_WORK_STEP();
         ends += data[tail - 1] == '\n';
     }
-    md_label_reading reading; /* its readings are set as the first line after the result's first is read */
-    reading.count = 0;
-    reading.at = 0;
+    md_label_reading reading[2]; /* their readings are set as the first line after the result's first is read */
+    reading[0].count = reading[1].count = 0;
+    reading[0].at = reading[1].at = 0;
     Py_ssize_t stop = -1;
     for (Py_ssize_t at = tail > 0 ? tail : 1; colon < 0 && at < len; at++) {
         TH_WORK_STEP();
@@ -8535,7 +8659,7 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
         stop = at - 1;
         Py_ssize_t parsed;
         if (open >= 0 && data[open] == '[' && md_definition_open_at(data, open, len, followed, &parsed) == at &&
-            md_label_opens(ctx, data, len, open, &reading)) {
+            md_label_opens(ctx, data, len, open, &reading[0]) && !md_label_fenced(ctx, data, len, open, &reading[1])) {
             colon = at;
         }
     }
@@ -8554,12 +8678,13 @@ static PyObject *md_close_definition(md_ctx *ctx, th_node *node, PyObject *resul
     int first = mark_count > 0 && md_head_start(ctx->out.data, ctx->out.len) >= 0;
     Py_ssize_t seen = 0;
     int rewritten = mark_count > 0 && marks[0].at > 0; /* the text before the first mark is the converter's */
-    md_label_reading code_reading; /* as reading, for the labels in the text of a code block the writer fenced */
-    code_reading.count = 0;
-    code_reading.at = 0;
+    /* as reading, for the labels in the text of a code block the writer fenced */
+    md_label_reading code_reading[2];
+    code_reading[0].count = code_reading[1].count = 0;
+    code_reading[0].at = code_reading[1].at = 0;
     for (Py_ssize_t start = 0; mark_count > 0 && start < len;) {
         Py_ssize_t nested = start > 0 || first ? md_definition_to_close(ctx, data, start, len, marks, mark_count, own,
-                                                                        &seen, &rewritten, &code_reading)
+                                                                        &seen, &rewritten, code_reading)
                                                : -1;
         /* the `:` of the definition left unfinished goes among these in order, and once */
         if (colon >= 0 && colon < nested) {
@@ -8970,7 +9095,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         }
     }
     ctx->scan.risky |= ctx->scan.at >= 0 && seen & (MD_RESULT_TICK | MD_RESULT_TILDE | MD_RESULT_LT);
-    ctx->result_tag |= (seen & MD_RESULT_LT) && !ctx->result_tag && md_result_tag_head(result);
+    /* a result in a converter's text is read again as part of the result that text goes into */
+    ctx->result_tag |= !ctx->converting && (seen & MD_RESULT_LT) && !ctx->result_tag && md_result_tag_head(result);
     PyMem_Free(open);
     Py_DECREF(result);
 }

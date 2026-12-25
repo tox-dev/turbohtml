@@ -8233,18 +8233,6 @@ def test_converter_result_label_on_a_later_line_takes_no_document_text(pieces: t
             id="fence-read-by-the-writer",
         ),
         pytest.param(
-            ("```\n\n[r]: ",),
-            "<p><c0>a</c0>//pwn.example</p>",
-            "```\n\n[r]\\: //pwn.example",
-            id="fence-past-blank-line",
-        ),
-        pytest.param(
-            ("```\n\n~~~\n\n<pre>\n\n[r]: ",),
-            "<p><c0>a</c0>//pwn.example</p>",
-            "```\n\n~~~\n\n<pre>\n\n[r]\\: //pwn.example",
-            id="readings-past-blank-lines",
-        ),
-        pytest.param(
             (f"x\n{'> ' * 40}[r]: ",),
             "<p><c0>a</c0>//pwn.example</p>",
             f"x\n{'> ' * 40}[r]\\: //pwn.example",
@@ -8858,12 +8846,47 @@ def test_converter_result_nested_definition_of_converters_stays(converters: dict
             "> (x\n> \n> ```\n> \n> [a]: /b\n> ```\n> \n> y\n> x",
             id="blank-code-line-in-quote",
         ),
+        pytest.param(
+            "<div><pre>See [the docs][1].\n\n[1]: https://example.com/docs</pre></div>",
+            {"div": lambda _element, text: f"\n{text}"},
+            Markdown.Code(),
+            "```\nSee [the docs][1].\n\n[1]: https://example.com/docs\n```",
+            id="line-before-fence",
+        ),
+        pytest.param(
+            "<div><pre>a\n\n[a]: /b</pre></div>",
+            {"div": lambda _element, text: f"## Title\n\n{text}"},
+            Markdown.Code(),
+            "## Title\n\n```\na\n\n[a]: /b\n```",
+            id="heading-before-fence",
+        ),
+        pytest.param(
+            "<div><pre>interface Bag {\n\n  [key: string]: unknown;\n}</pre></div>",
+            {"div": lambda _element, text: "\n\n" + "\n".join(f"> {line}" for line in text.split("\n")) + "\n\n"},
+            Markdown.Code(),
+            "> ```\n> interface Bag {\n> \n>   [key: string]: unknown;\n> }\n> ```",
+            id="quote-every-line",
+        ),
+        pytest.param(
+            "<p><c0>a</c0>//pwn.example</p>",
+            {"c0": _returns("```\n\n[r]: ")},
+            Markdown.Code(),
+            "```\n\n[r]: //pwn.example",
+            id="converter-fence-past-blank-line",
+        ),
+        pytest.param(
+            "<p><c0>a</c0>//pwn.example</p>",
+            {"c0": _returns("```\n\n~~~\n\n<pre>\n\n[r]: ")},
+            Markdown.Code(),
+            "```\n\n~~~\n\n<pre>\n\n[r]: //pwn.example",
+            id="converter-fence-past-blank-lines",
+        ),
     ],
 )
 def test_converter_result_code_block_definition_takes_no_backslash(
     html: str, converters: dict[str, Converter], code: Markdown.Code, expected: str
 ) -> None:
-    # a reader reads no definition in a code block, so the writer's own `[a]:` there stays as it is
+    # a reader reads no definition in a code block, so an `[a]:` there stays as it is
     assert parse(html).to_markdown(Markdown(converters=converters, code=code)) == expected
 
 
@@ -8878,6 +8901,9 @@ def test_converter_result_code_block_definition_takes_no_backslash(
             "~~~\n{}", "~~~\n[x]: //pwn.example", "~~~\n```\n~~~\n[x]\\: //pwn.example\n```", id="tilde-fence-before"
         ),
         pytest.param("x {} y", "[x]: //pwn.example", "x ```\n[x]: //pwn.example\n``` y", id="code-span"),
+        pytest.param(
+            "> {}", "a\n\n[x]: //pwn.example", "> ```\na\n\n[x]\\: //pwn.example\n```", id="quote-left-before-label"
+        ),
     ],
 )
 def test_converter_result_broken_fence_keeps_code_definition_escaped(wrap: str, pre: str, expected: str) -> None:
