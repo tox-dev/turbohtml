@@ -6779,6 +6779,16 @@ def test_transform_default_namespace_stops_after_error() -> None:
         transform(sheet, turbohtml.parse_xml("<r/>"))
 
 
+def test_transform_extension_element_prefixes_list() -> None:
+    # only a listed prefix makes an extension element: cd is as long as the listed ab but stays a literal result element
+    body = (
+        '<xsl:template match="/"><cd:o xmlns:cd="urn:c">x</cd:o>'
+        "<e:go><xsl:fallback>done</xsl:fallback></e:go></xsl:template>"
+    )
+    declare = 'xmlns:ab="urn:ab" xmlns:e="urn:ext" extension-element-prefixes=" ab  e "'
+    assert transform(_sheet(body, declare=declare), turbohtml.parse_xml("<r/>")) == "xdone"
+
+
 def test_transform_extension_element_without_fallback_yields_nothing() -> None:
     body = '<xsl:template match="/">[<e:go/>]</xsl:template>'
     declare = 'xmlns:e="urn:ext" extension-element-prefixes="e"'
@@ -13104,6 +13114,14 @@ def test_cdata_section_spans_a_run_of_many_pieces() -> None:
             f"<r>{'<i/>' * 45}</r>",
             300_000,
             id="fragment-copy",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:variable name="v"><xsl:for-each select="r/i"><xsl:for-each select="/r/i">'
+            f'<n:{"a" * 1000} xmlns:n="urn:n"/></xsl:for-each></xsl:for-each></xsl:variable>'
+            '<xsl:copy-of select="$v"/></xsl:template>',
+            f"<r>{'<i/>' * 10}</r>",
+            200_000,
+            id="small-fragment-long-names",
         ),
         pytest.param(
             '<xsl:template match="/"><xsl:call-template name="t"><xsl:with-param name="n" select="100"/>'
