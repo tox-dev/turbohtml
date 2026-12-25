@@ -2206,15 +2206,15 @@ def test_choice_of_elements_takes_a_child_some_branch_names(document: str, *, va
     ],
 )
 def test_choice_of_more_head_branches_than_the_child_has_heads(document: str, *, valid: bool) -> None:
-    # four branches name heads and each child has one: searching the branches for that head is the cheaper test
+    # four branches name heads with members and each child has one head: searching the branches for it is cheaper
     heads = "".join(
         f'<xs:element name="h{index}"{block}/><xs:element name="m{index}" substitutionGroup="h{index}"/>'
-        for index, block in ((1, ""), (2, ""), (3, ""), (4, ' block="substitution"'))
+        for index, block in ((1, ""), (2, ""), (3, ""), (4, ' block="substitution"'), (5, ""))
     )
+    branches = "".join(f'<xs:element ref="h{index}"/>' for index in range(1, 6))
     schema = _xsd(
-        '<xs:element name="r"><xs:complexType><xs:choice><xs:element ref="h1"/><xs:element ref="h2"/>'
-        f'<xs:element ref="h3"/><xs:element ref="h4"/></xs:choice></xs:complexType></xs:element>{heads}'
-        '<xs:element name="g"/><xs:element name="n" substitutionGroup="g"/>'
+        f'<xs:element name="r"><xs:complexType><xs:choice>{branches}</xs:choice></xs:complexType></xs:element>'
+        f'{heads}<xs:element name="g"/><xs:element name="n" substitutionGroup="g"/>'
     )
     assert check(schema, document).valid is valid
 
