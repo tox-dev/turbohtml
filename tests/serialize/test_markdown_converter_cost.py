@@ -178,3 +178,25 @@ def test_converted_code_spans_after_result_label_steps_grow_linearly(work_steps:
         ),
         (500, 2000),
     )
+
+
+_WORDS: Final[str] = "<code>]: x</code> wwwwwwwwwwwwwwwwwwww " * 1000
+_BREAKS: Final[str] = "<code>]: x</code><br>" * 1000
+_RESULT_LABEL: Final[Markdown] = Markdown(converters={"v": lambda _element, _text: "[a"})
+_WRAPPED: Final[Markdown] = Markdown(wrapping=Markdown.Wrapping(width=20))
+
+
+@pytest.mark.parametrize(
+    ("html", "markdown"),
+    [
+        pytest.param(f"<p><v>a</v>{_WORDS}</p>", _RESULT_LABEL, id="result-label"),
+        pytest.param(f"<p><v>a</v>{_BREAKS}</p>", _RESULT_LABEL, id="result-label-lines"),
+        pytest.param(f"<p><a href='/u'>{_BREAKS}</a></p>", Markdown(), id="link-label-lines"),
+        pytest.param(f"<p><a href='/u'>{_WORDS}</a></p>", _WRAPPED, id="link-label-wrapped"),
+        pytest.param(f"<p><a href='/u'>{_BREAKS}</a></p>", _WRAPPED, id="link-label-wrapped-lines"),
+    ],
+)
+def test_code_spans_in_an_open_label_steps_stay_per_span(work_steps: WorkSteps, html: str, markdown: Markdown) -> None:
+    # a span whose label is still open reads back only to where the span before it read from, so the spans that went
+    # raw before it, their `]` escaped, are not read again up to the 1,024-character reach
+    assert work_steps(partial(parse(html).to_markdown, markdown)) < 128_000

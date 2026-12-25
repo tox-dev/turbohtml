@@ -8364,6 +8364,12 @@ _BACKSLASH: Final[str] = "\\"
             id="converted-escaped-closer",
         ),
         pytest.param("<p><v></v>x <code>]: y</code></p>", {"v": _returns("")}, "x `]: y`", id="no-bracket"),
+        pytest.param(
+            f"<p>{'x' * 1100}<br><v>a</v><code>]: /p</code> <code>]: /q</code></p>",
+            {"v": _returns("[a")},
+            f"{'x' * 1100}  \n[a<code>\\]\\: \\/p</code> <code>\\]\\: \\/q</code>",
+            id="far-into-output",
+        ),
     ],
 )
 def test_code_span_after_result_label(html: str, converters: dict[str, Converter], expected: str) -> None:
@@ -12437,6 +12443,36 @@ _OPEN_TITLE_CODE: Final[str] = "<code>]: /p 't</code><br>"
             Markdown(),
             f"[{_RAW_PWN}  \n<code>\\]\\: \\/q</code>](/u)",
             id="label-past-raw-code",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p 't</code><code>]: /q</code>'<br><code>]: /r</code></a></p>",
+            Markdown(),
+            "[<code>\\]\\: \\/p \\'t</code><code>\\]\\: \\/q</code>'  \n<code>\\]\\: \\/r</code>](/u)",
+            id="label-past-code-settled-after-it",
+        ),
+        pytest.param(
+            "<p><v>a</v></p><p><a href='/u'><code>]: /p 't</code><code>]: /q</code>'<br><code>]: /r</code></a></p>",
+            Markdown(converters={"v": _returns("r")}),
+            "r\n\n[<code>\\]\\: \\/p \\'t</code><code>\\]\\: \\/q</code>'  \n<code>\\]\\: \\/r</code>](/u)",
+            id="label-past-code-settled-after-it-result-before",
+        ),
+        pytest.param(
+            "<p><v>a</v></p><p><a href='/u'><code>]: /p 't</code> <code>]: /q</code>'<br><code>]: /r</code></a></p>",
+            Markdown(converters={"v": _returns("r")}),
+            "r\n\n[<code>\\]\\: \\/p \\'t</code> `]: /q`'  \n`]: /r`](/u)",
+            id="label-ended-by-code-settled-before-it",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]: /p</code> <code>]: /q</code> <code>]: /r</code></a></p>",
+            Markdown(),
+            "[`]: /p` `]: /q` `]: /r`](/u)",
+            id="label-ended-by-code-before-the-last",
+        ),
+        pytest.param(
+            "<p><a href='/u'><code>]</code><code>]: /q</code> <code>]: /r</code></a></p>",
+            Markdown(),
+            "[`]`<code>\\]\\: \\/q</code> `]: /r`](/u)",
+            id="label-ended-before-raw-code",
         ),
         pytest.param(
             "<p><a href='/u'><code>]: /p 't</code><v>a</v></a></p>",
