@@ -2174,14 +2174,19 @@ def test_choice_of_elements_takes_a_child_some_branch_names(document: str, *, va
     assert check(schema, document).valid is valid
 
 
-def test_choice_with_a_branch_whose_minimum_passes_its_maximum() -> None:
-    # that branch matches nothing, so only the other one can
+@pytest.mark.parametrize(
+    ("bounds", "outcomes"),
+    [
+        pytest.param('minOccurs="2" maxOccurs="1"', [False, False, True], id="minimum-past-the-maximum"),
+        pytest.param('maxOccurs="2"', [True, True, True], id="repeatable"),
+    ],
+)
+def test_choice_with_a_branch_that_is_not_a_single_element(bounds: str, outcomes: list[bool]) -> None:
     schema = XMLSchema(
-        _repeated_schema(
-            '<xs:choice><xs:element name="a" minOccurs="2" maxOccurs="1"/><xs:element name="b"/></xs:choice>'
-        )
+        _repeated_schema(f'<xs:choice><xs:element name="a" {bounds}/><xs:element name="b"/></xs:choice>')
     )
-    assert [schema.is_valid(parse_xml(document)) for document in ("<r><a/></r>", "<r><b/></r>")] == [False, True]
+    documents = ("<r><a/></r>", "<r><a/><a/></r>", "<r><b/></r>")
+    assert [schema.is_valid(parse_xml(document)) for document in documents] == outcomes
 
 
 @pytest.mark.parametrize(

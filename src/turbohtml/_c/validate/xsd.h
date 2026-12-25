@@ -1044,7 +1044,7 @@ static int xsd_index_choices(th_schema *schema) {
             optional |= branch->minimum == 0;
             substitutes |= xsd_xnode(schema, schema_node_qname(schema, branch->want.decl))->member_count > 0;
         }
-        if (at < entry->particle_count || entry->particle_count == 0) {
+        if (at < entry->particle_count) {
             continue;
         }
         xchoice *choice = arena_alloc(&schema->mem, sizeof(xchoice));
@@ -4320,8 +4320,11 @@ static int xsd_compile(th_schema *schema) {
         return 0;
     }
     xsd_resolve_decls(schema);
-    if (xsd_build_types(schema) < 0 || xsd_index_choices(schema) < 0) {
+    if (xsd_build_types(schema) < 0) {
         return 0;
+    }
+    if (xsd_index_choices(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return 0;                        /* GCOVR_EXCL_LINE */
     }
     if (schema->all_count > 1) {
         qsort(schema->all_entries, schema->all_count, sizeof(xall_entry), xsd_all_order);
