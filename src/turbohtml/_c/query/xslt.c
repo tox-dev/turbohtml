@@ -1635,6 +1635,25 @@ static TH_NOINLINE int charge_result_tree(engine *eng, size_t arena) {
     return 0;
 }
 
+/* Checks that `bytes` more in out_tree's arena still fit the limit, before they are built or copied there. */
+static TH_NOINLINE int reserve_result(engine *eng, uint64_t bytes) {
+    if ((uint64_t)th_tree_arena_used(eng->out_tree) + eng->held_out_bytes + bytes > eng->out_limit) {
+        PyErr_SetString(PyExc_ValueError, "xslt: result tree exceeds the memory limit");
+        return fail_py(eng);
+    }
+    return 0;
+}
+
+/* Below this many characters a string lands within an arena block or two, which the next charge sees. */
+#define XSLT_RESERVE_CHARS ((Py_ssize_t)16384)
+
+/* reserve_result for a string of `chars` characters about to land in the result tree. One instruction can land up to
+   64 MiB at once, and an element's attributes or the pieces of an attribute's or comment's content pile up before the
+   instruction ends and its arena is charged, so a long string is checked before it is allocated. */
+static inline int reserve_text(engine *eng, Py_ssize_t chars) {
+    return chars < XSLT_RESERVE_CHARS ? 0 : reserve_result(eng, (uint64_t)chars * sizeof(Py_UCS4));
+}
+
 /* Charge once out_tree's arena has taken a new block, so the limits see the tree at most a block late and the end of
    the run charges the rest: summing the arena after every instruction cost 8% of a small transform. */
 static int charge_built(engine *eng) {
@@ -3836,6 +3855,21 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     return th_tree_is_xml(eng->src_tree) ? mark_copied_void_names(eng, copy) : 0;
 }
 
+/* Checks the bytes a copy of fragment node `root` takes in the output before it is made: the copy writes out each name
+   the fragment borrows from the stylesheet, so it can outgrow the fragment many times over. The count leaves out
+   attribute values, which one copy may share, so it never exceeds the copy. A fragment within a few arena blocks is
+   copied without the walk, and the charge after the copy sees it. */
+static int reserve_fragment_copy(engine *eng, th_tree *fragment_tree, th_node *root) {
+    if (th_tree_arena_used(fragment_tree) < (size_t)XSLT_RESERVE_CHARS * sizeof(Py_UCS4)) {
+        return 0;
+    }
+    uint64_t bytes = 0;
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        bytes += offsetof(th_node, attrs) + (uint64_t)node->text_len * sizeof(Py_UCS4);
+    }
+    return reserve_result(eng, bytes);
+}
+
 static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
     Py_ssize_t select_len = 0;
     const Py_UCS4 *select = attr_lookup(eng->sheet_tree, instruction, "select", 6, &select_len);
@@ -3856,6 +3890,9 @@ static int do_copy_of(engine *eng, th_node *instruction, th_node *out_parent) {
         const xp_binding *binding = xp_binding_find(&vars, var->str, var->str_len);
         if (binding != NULL && binding->rtf != NULL) {
             for (th_node *child = binding->rtf->first_child; child != NULL; child = child->next_sibling) {
+                if (reserve_fragment_copy(eng, binding->rtf_tree, child) < 0) {
+                    return -1;
+                }
                 th_node *copy = th_tree_copy_node(eng->out_tree, binding->rtf_tree, child);
                 if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
                     return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -3910,6 +3947,15 @@ static int instantiate_string(engine *eng, th_node *body, Py_UCS4 **out_data, Py
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     if (instantiate_detached(eng, body, fragment) < 0) {
+        return -1;
+    }
+    /* the pieces stay in the arena while they are joined, and the attribute, comment or instruction made of the
+       joined string lands there next to them */
+    Py_ssize_t total = 0;
+    for (th_node *child = fragment->first_child; child != NULL; child = child->next_sibling) {
+        total += child->type == TH_NODE_TEXT ? child->text_len : 0;
+    }
+    if (reserve_text(eng, total) < 0) {
         return -1;
     }
     xb buffer = {0};
@@ -8545,6 +8591,10 @@ static int instantiate_literal(engine *eng, th_node *element, th_node *out_paren
         /* An XML-parsed stylesheet never carries a valueless attribute, so the value is
            the template to resolve; a NULL value (length 0) resolves to the empty string. */
         if (eval_avt(eng, attr->value, attr->value_len, &resolved, &resolved_len) < 0) {
+            return -1;
+        }
+        if (reserve_text(eng, resolved_len) < 0) {
+            PyMem_Free(resolved);
             return -1;
         }
         int rc = th_node_attr_set(eng->out_tree, copy, name, name_len, resolved, resolved_len, 1);

@@ -13110,6 +13110,60 @@ def test_result_tree_memory_limit_releases_fragments() -> None:
     assert Transform(_sheet(body))(source) == "1000000," * 100
 
 
+_PIECES: Final = '<xsl:for-each select="r/i"><xsl:value-of select="/r/s"/></xsl:for-each>'
+
+
+@pytest.mark.usefixtures("xslt_result_tree_bytes")
+@pytest.mark.parametrize(
+    ("body", "items", "allowance", "share"),
+    [
+        pytest.param(f'<o><xsl:attribute name="a">{_PIECES}</xsl:attribute></o>', 6, 1, 0.5, id="attribute"),
+        pytest.param(f"<xsl:comment>{_PIECES}</xsl:comment>", 6, 1, 0.5, id="comment"),
+        pytest.param(
+            f'<xsl:processing-instruction name="p">{_PIECES}</xsl:processing-instruction>', 6, 1, 0.5, id="pi"
+        ),
+        pytest.param(f'<o a="{"{/r/s}" * 10}"/>', 1, 1, 0.5, id="literal-attribute"),
+        pytest.param(
+            '<xsl:variable name="v"><w><xsl:for-each select="r/i"><xsl:for-each select="/r/i">'
+            f'<n:{"a" * 1000} xmlns:n="urn:n"/></xsl:for-each></xsl:for-each></w></xsl:variable>'
+            '<xsl:copy-of select="$v"/>',
+            30,
+            1 << 20,
+            0.1,
+            id="fragment-copy",
+        ),
+    ],
+)
+def test_result_tree_memory_limit_checks_before_building(
+    peak_bytes: PeakBytes, body: str, items: int, allowance: int, share: float
+) -> None:  # pragma: no cover  # C coverage builds only
+    # the value, or the copy of a fragment whose names borrow the stylesheet's, would take the tree past its limit
+    script = """
+import sys
+import tracemalloc
+from turbohtml import _html, parse_xml
+from turbohtml.transform import Transform
+
+template, items, allowance = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+sheet = Transform(parse_xml(
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="xml"/>'
+    f'<xsl:template match="/">{template}</xsl:template></xsl:stylesheet>'
+))
+source = parse_xml("<r><s>" + "a" * 30_000 + "</s>" + "<i/>" * items + "</r>")
+_html._coverage_xslt_result_tree_bytes(allowance)
+tracemalloc.start()
+try:
+    sheet(source)
+except ValueError as exc:
+    assert str(exc) == "xslt: result tree exceeds the memory limit", exc
+else:
+    assert not allowance
+print(tracemalloc.get_traced_memory()[1])
+"""
+    built = peak_bytes(script, (body, str(items), "0"))
+    assert peak_bytes(script, (body, str(items), str(allowance))) < built * share
+
+
 def test_result_tree_growth_counts_toward_operation_limit() -> None:
     # a few hundred instructions build 10 million characters, 40 MB that cost more than a million operations
     source = parse_xml(f"<r><s>{'a' * 100_000}</s>{'<i/>' * 100}</r>")
