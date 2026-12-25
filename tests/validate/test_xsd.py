@@ -4090,6 +4090,39 @@ def _head_chain(count: int) -> str:
             "the final attribute of type '(anonymous)' forbids deriving a type from it by restriction",
             id="anonymous-type-final",
         ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="loop"><xs:restriction base="loop"/></xs:simpleType>'
+                '<xs:simpleType name="l"><xs:list itemType="loop"/></xs:simpleType><xs:element name="r" type="l"/>'
+            ),
+            "circular simple type derivation through 'loop'",
+            id="self-restricting-simple-type",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction base="b"/></xs:simpleType>'
+                '<xs:simpleType name="b"><xs:restriction base="a"/></xs:simpleType>'
+            ),
+            "circular simple type derivation through 'a'",
+            id="simple-types-restricting-each-other",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction><xs:simpleType><xs:restriction base="a"/>'
+                "</xs:simpleType></xs:restriction></xs:simpleType>"
+            ),
+            "circular simple type derivation through",
+            id="simple-type-restricting-itself-through-an-inline-base",
+        ),
+        pytest.param(
+            _xsd(
+                '<xs:simpleType name="a"><xs:restriction base="a"/></xs:simpleType>'
+                '<xs:complexType name="c"><xs:simpleContent><xs:extension base="a"/></xs:simpleContent>'
+                "</xs:complexType>"
+            ),
+            "circular simple type derivation through 'a'",
+            id="simple-content-over-a-circular-simple-type",
+        ),
     ],
 )
 def test_substitution_and_final_schema_errors(schema: str, message: str) -> None:
@@ -4117,14 +4150,6 @@ def test_substitution_and_final_schema_errors(schema: str, message: str) -> None
             ),
             "<r>5</r>",
             id="simple-type-final-without-extension",
-        ),
-        pytest.param(
-            _xsd(
-                '<xs:simpleType name="loop"><xs:restriction base="loop"/></xs:simpleType>'
-                '<xs:simpleType name="l"><xs:list itemType="loop"/></xs:simpleType><xs:element name="r" type="l"/>'
-            ),
-            "<r>a b</r>",
-            id="self-restricting-simple-type",
         ),
     ],
 )

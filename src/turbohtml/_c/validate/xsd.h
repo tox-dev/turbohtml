@@ -2965,13 +2965,14 @@ static int xsd_check_finals(th_schema *schema, int count) {
 }
 
 /* Numbers each type by a preorder walk of the derivation tree, so a derivation between simple types is a comparison of
-   spans. XSD forbids a circular derivation, but a simple type that restricts itself compiles here; its chain is cut
-   where it closes, below xs:anySimpleType. */
+   spans. XSD 1.0 §3.14.6 st-props-correct.2 forbids a circular derivation; xsd_check_chains already refused one among
+   complex types, and a simple type never derives from a complex one, so a cycle met here is among simple types. */
 static int xsd_number_types(th_schema *schema, int count) {
     xtype *types = schema->types;
     int *links = arena_alloc(&schema->mem, (size_t)count * 3 * sizeof(int));
     unsigned char *seen = arena_alloc(&schema->mem, (size_t)count);
     if (links == NULL || seen == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory();                /* GCOVR_EXCL_LINE */
         return -1;                       /* GCOVR_EXCL_LINE */
     }
     memset(seen, 0, (size_t)count);
@@ -2983,8 +2984,10 @@ static int xsd_number_types(th_schema *schema, int count) {
                 break;
             }
             if (seen[base] == 1) {
-                types[at].base = DT_ANY_SIMPLE_TYPE;
-                break;
+                char buffer[256];
+                PyErr_Format(PyExc_ValueError, "circular simple type derivation through '%s'",
+                             xsd_type_name(schema, base, buffer, sizeof(buffer)));
+                return -1;
             }
             at = base;
         }
@@ -3228,11 +3231,7 @@ static int xsd_build_types(th_schema *schema) {
                                              complex_methods | XSD_DERIVE_LIST | XSD_DERIVE_UNION);
         }
     }
-    if (xsd_number_types(schema, count) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        PyErr_NoMemory();                      /* GCOVR_EXCL_LINE */
-        return -1;                             /* GCOVR_EXCL_LINE */
-    }
-    if (xsd_check_finals(schema, count) < 0 || xsd_check_heads(schema) < 0) {
+    if (xsd_number_types(schema, count) < 0 || xsd_check_finals(schema, count) < 0 || xsd_check_heads(schema) < 0) {
         return -1;
     }
     for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
