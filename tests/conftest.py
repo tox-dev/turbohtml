@@ -54,6 +54,17 @@ def xslt_result_tree_bytes() -> Iterator[Callable[[int], None]]:  # pragma: no c
         setter(0)
 
 
+@pytest.fixture
+def query_memo_limit() -> Iterator[Callable[[int], None]]:  # pragma: no cover  # C coverage builds only
+    setter = getattr(_html, "_coverage_query_memo_limit", None)
+    if setter is None:
+        pytest.skip("requires C coverage instrumentation")
+    try:
+        yield setter
+    finally:
+        setter(0)
+
+
 def pytest_collection_finish() -> None:
     _freeze_survivors()
 

@@ -1643,14 +1643,18 @@ def test_query_scoped_closest_limits_text_start_sibling_memo() -> None:
     ],
 )
 def test_queries_stop_once_the_sibling_memo_fills(
-    work_steps: WorkSteps, query: Callable[[Element, str], object], selector: str
-) -> None:
-    # each outer <b> past the first 32 stores one sibling answer per alternative, so the memo fills near the 1,600th;
-    # past it every remaining <b> would walk all its siblings once per alternative
-    alternatives = ",".join(f"a{index} {selector}" for index in range(1000))
+    work_steps: WorkSteps,
+    query_memo_limit: Callable[[int], None],
+    query: Callable[[Element, str], object],
+    selector: str,
+) -> None:  # pragma: no cover  # C coverage builds only
+    # each outer <b> past the first 32 stores one sibling answer per alternative, so the 2**15 memo fills near the
+    # 400th; past it every remaining <b> would walk all its siblings once per alternative
+    query_memo_limit(1 << 15)
+    alternatives = ",".join(f"a{index} {selector}" for index in range(64))
     work_steps.assert_within(
-        partial(_query_over_memo, query, _sibling_run(4000), alternatives),
-        partial(_query_over_memo, query, _sibling_run(2000), alternatives),
+        partial(_query_over_memo, query, _sibling_run(1200), alternatives),
+        partial(_query_over_memo, query, _sibling_run(600), alternatives),
         factor=1.5,
     )
 

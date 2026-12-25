@@ -3276,15 +3276,19 @@ def test_select_bounds_repeated_sibling_checks() -> None:
 )
 @pytest.mark.parametrize("subject", ["b", "*"])  # the element index serves b; * walks the tree
 def test_select_stops_once_the_sibling_memo_fills(
-    work_steps: WorkSteps, query: Callable[[Document, str], object], subject: str
-) -> None:
+    work_steps: WorkSteps,
+    query_memo_limit: Callable[[int], None],
+    query: Callable[[Document, str], object],
+    subject: str,
+) -> None:  # pragma: no cover  # C coverage builds only
     # the four nested <b> take over the records of each alternative, so each outer <b> past the first 32 stores one
-    # sibling answer per alternative and the memo fills near the 1,600th; past it every remaining <b> would walk all
-    # its siblings once per alternative
-    selector = ",".join(f"a{index} ~ {subject}" for index in range(1000))
+    # sibling answer per alternative and the 2**15 memo fills near the 400th; past it every remaining <b> would walk
+    # all its siblings once per alternative
+    query_memo_limit(1 << 15)
+    selector = ",".join(f"a{index} ~ {subject}" for index in range(64))
     work_steps.assert_within(
-        partial(_query_over_memo, query, _indexed_run(4000), selector),
-        partial(_query_over_memo, query, _indexed_run(2000), selector),
+        partial(_query_over_memo, query, _indexed_run(1200), selector),
+        partial(_query_over_memo, query, _indexed_run(600), selector),
         factor=1.5,
     )
 
@@ -3298,6 +3302,13 @@ def _indexed_run(count: int) -> Document:
     document = parse(f"<main>{_NESTED_B * count}</main>")
     document.select("p")  # builds the element index, which select_one() reads only once built
     return document
+
+
+def test_query_memo_limit_rejects_a_negative_size(
+    query_memo_limit: Callable[[int], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    with pytest.raises(OverflowError):
+        query_memo_limit(-1)
 
 
 @pytest.mark.parametrize(
