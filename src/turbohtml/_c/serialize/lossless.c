@@ -369,7 +369,7 @@ static th_node *lossless_step(sbuf *out, th_tree *tree, th_node *node, th_node *
 }
 
 Py_UCS4 *th_node_serialize_source(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {.drops_start_tags = 1};
+    sbuf out = {.drops_start_tags = 1, .written_parent = node->parent};
     sbuf_presize_for_root(&out, tree, node);
     lossless_walk walk = {.quirks = node->type != TH_NODE_DOCUMENT || ser_reparses_quirks(tree, node), .root = node};
     /* a subtree gets the end tags the whole document's walk writes for it, so the count starts above the root */

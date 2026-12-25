@@ -1225,7 +1225,7 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
 
 Py_UCS4 *th_node_minify(th_tree *tree, th_node *node, const th_minify_opts *minify, const th_serialize_opts *opts,
                         Py_ssize_t *out_len) {
-    sbuf out = {.drops_start_tags = 1};
+    sbuf out = {.drops_start_tags = 1, .written_parent = opts->inner ? NULL : node->parent};
     th_serialize_opts context = *opts;
     th_xml_unwrap unwrap = {.spend = {0, 0, TH_XML_NS_BASE}};
     context.xml_unwrap = &unwrap; /* markup inside a raw-text element goes through the XML walk under xml */

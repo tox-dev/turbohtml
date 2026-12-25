@@ -472,10 +472,11 @@ static inline int ucs4_has_gt(const Py_UCS4 *text, Py_ssize_t len) {
     return 0;
 }
 
-/* The tag atom a reparse reads element's start tag as. XML nodes carry their original name without an HTML tag atom;
-   names longer than annotation-xml name no tag the callers test. */
+/* The tag atom a reparse reads element's start tag as. XML nodes carry their original name without an HTML tag atom,
+   and an HTML fragment root carries the html atom whatever context name it writes; names longer than annotation-xml
+   name no tag the callers test. */
 static inline uint16_t ser_reparsed_atom(const th_node *element) {
-    if (element->atom != TH_TAG_UNKNOWN) {
+    if (element->atom != TH_TAG_UNKNOWN && (element->atom != TH_TAG_HTML || element->text_len == 0)) {
         return element->atom;
     }
     char name[sizeof("annotation-xml") - 1];
@@ -750,13 +751,14 @@ static inline int ser_context_of(Py_ssize_t value) {
     return context;
 }
 
-/* Whether the parser built tree and no edit has touched it since: each raw-text element stands where a reparse of the
+/* Whether the parser built tree and no edit has touched it since, attribute edits included (an annotation-xml encoding
+   or a font attribute decides where a reparse reads the children): each raw-text element stands where a reparse of the
    input put it, with the text it read there, so its text goes out literally without a walk. An HTML fragment parsed in
    an svg or math context is left out, as its root writes the start tag that opens foreign content around what the parse
    read as HTML. */
 static inline int ser_tree_as_parsed(const th_tree *tree) {
     const th_node *root = tree->fragment_root;
-    return tree->edit_version == 0 && tree->data != NULL && !tree->xml &&
+    return tree->edit_version == 0 && tree->attr_version == 0 && tree->data != NULL && !tree->xml &&
            (root == NULL || (root->atom != TH_TAG_SVG && root->atom != TH_TAG_MATH));
 }
 

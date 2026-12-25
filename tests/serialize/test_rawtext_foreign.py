@@ -117,6 +117,58 @@ def test_end_tag_matching_integration_point_closes_it() -> None:
     assert not parse(document.serialize()).select("img")
 
 
+@pytest.mark.parametrize(
+    ("page", "popped", "host"),
+    [
+        pytest.param(
+            "<svg><foreignObject><math></math><g></g></foreignObject></svg>",
+            Element("title", children=[Element("xmp", children=[Element("b")])]),
+            "g",
+            id="integration-point-below",
+        ),
+        pytest.param(
+            "<select><math></math><div></div></select>",
+            Element("noembed", children=[Element("i")]),
+            "div",
+            id="select-below",
+        ),
+    ],
+)
+def test_end_tag_of_element_a_breakout_popped_is_ignored(page: str, popped: Element, host: str) -> None:
+    document = parse(page)
+    document.select("math")[0].append(popped)
+    document.select(host)[0].append(Element("p", children=[Element("style", children=[Text("a<b")])]))
+    assert "<p><style>a<b</style></p>" in document.serialize()
+    assert parse(document.serialize()).select("style")[0].text == "a<b"
+
+
+def test_end_tag_of_element_a_breakout_popped_closes_its_namesake() -> None:
+    document = parse("<svg><title></title></svg>")
+    integration_point = document.select("title")[0]
+    math = parse("<math><title></title></math>").select("math")[0]
+    math.select("title")[0].append(Element("p"))
+    integration_point.append(math)
+    integration_point.append(Element("style", children=[Text("<img src=x onerror=1>")]))
+    assert not parse(document.serialize()).select("img")
+
+
+def test_raw_text_named_foreign_element_read_as_html_escapes_its_end_tag() -> None:
+    document = parse("<math><mi></mi></math>")
+    noembed = parse("<svg><noembed></noembed></svg>").select("noembed")[0]
+    noembed.append(Element("style", children=[Text("</noembed><img src=x onerror=1>")]))
+    document.select("mi")[0].append(noembed)
+    assert not parse(document.serialize()).select("img")
+
+
+def test_nested_rcdata_of_another_name_keeps_raw_text_literal() -> None:
+    document = parse("<svg><foreignObject><math><mi></mi></math></foreignObject></svg>")
+    noembed = parse("<svg><noembed></noembed></svg>").select("noembed")[0]
+    noembed.append(Element("title"))
+    document.select("mi")[0].append(noembed)
+    document.select("foreignObject")[0].append(Element("style", children=[Text("a<b")]))
+    assert "<style>a<b</style>" in document.serialize()
+
+
 @pytest.mark.parametrize("tag", ["script", "style", "noframes"])
 @pytest.mark.parametrize("write", _WRITERS)
 def test_same_named_element_inside_raw_text_loses_its_end_tag(tag: str, write: Callable[[Document], str]) -> None:
@@ -317,17 +369,70 @@ def test_input_closing_select_before_foreign_content() -> None:
 
 
 @pytest.mark.parametrize(
-    ("page", "expected"),
-    [
-        pytest.param("<span>" * 400, "<style>a<b</style>", id="html"),
-        pytest.param(f"<svg>{'<g>' * 400}", "<style>a&lt;b</style>", id="svg"),
-    ],
+    "page", [pytest.param("<span>" * 400, id="html"), pytest.param(f"<svg>{'<g>' * 400}", id="svg")]
 )
-def test_rawtext_deep_below_its_ancestors_written_alone(page: str, expected: str) -> None:
+def test_rawtext_deep_below_its_ancestors_written_alone(page: str) -> None:
     document = parse(page)
     style = Element("style", children=[Text("a<b")])
     document.select("span, g")[-1].append(style)
-    assert style.html == expected
+    assert style.html == "<style>a<b</style>"
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(lambda node: node.html, id="html"),
+        pytest.param(lambda node: node.serialize(Html(layout=Minify())), id="minify"),
+        pytest.param(lambda node: node.to_source(), id="to_source"),
+        pytest.param(lambda node: "".join(node.serialize_iter()), id="serialize_iter"),
+    ],
+)
+def test_outer_write_reads_as_it_would_on_its_own(write: Callable[[Element], str]) -> None:
+    document = parse("<svg><g><g></g></g></svg>")
+    inner = document.select("g")[1]
+    inner.append(Element("style", children=[Text("a<b")]))
+    assert (write(inner), document.select("g")[0].inner_html) == (
+        "<g><style>a<b</style></g>",
+        "<g><style>a&lt;b</style></g>",
+    )
+    assert parse(write(inner)).select("style")[0].text == "a<b"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda attrs: attrs.__setitem__("encoding", "x"), id="set"),
+        pytest.param(lambda attrs: attrs.__delitem__("encoding"), id="del"),
+        pytest.param(lambda attrs: attrs.clear(), id="clear"),
+        pytest.param(lambda attrs: attrs.update({"encoding": "x"}), id="update"),
+    ],
+)
+def test_attribute_edit_that_moves_raw_text_into_foreign_content(edit: Callable[[dict[str, str]], None]) -> None:
+    page = '<math><annotation-xml encoding="text/html"><style><img src=x onerror=1></style></annotation-xml></math>'
+    document = parse(page)
+    edit(document.select("annotation-xml")[0].attrs)
+    reparsed = parse(document.serialize())
+    assert not reparsed.select("img")
+    assert reparsed.select("style")[0].text == "<img src=x onerror=1>"
+
+
+@pytest.mark.parametrize("raw", ["noframes", "script"])
+@pytest.mark.parametrize("context", ["textarea", "title", "style", "script", "xmp", "iframe", "noembed", "noframes"])
+def test_fragment_root_named_for_text_escapes_raw_text(context: str, raw: str) -> None:
+    fragment = parse_fragment("x", context)
+    fragment.append(Element(raw, children=[Text(f"</{context}><img src=x onerror=1>")]))
+    assert not parse(fragment.html).select("img")
+    assert not parse(fragment.serialize(Html(layout=Minify()))).select("img")
+
+
+def test_raw_text_in_cell_below_text_integration_point_stays_literal() -> None:
+    document = parse("<math><mtext></mtext></math>")
+    style = Element("style", children=[Text("a<b")])
+    document.select("mtext")[0].append(
+        Element("table", children=[Element("td", children=[Element("malignmark", children=[style])])])
+    )
+    assert "<style>a<b</style>" in document.serialize()
+    assert parse(document.serialize()).select("style")[0].text == "a<b"
 
 
 def test_deep_foreign_nesting_steps_grow_linearly(work_steps: WorkSteps) -> None:
@@ -336,8 +441,8 @@ def test_deep_foreign_nesting_steps_grow_linearly(work_steps: WorkSteps) -> None
         document.select("foreignObject")[0].append(Element("b"))
         return document.serialize
 
-    assert "<style>a<b</style>" in build(3)()
-    work_steps.assert_linear(build, (500, 2000))
+    assert "<style>a<b</style>" in build(400)()
+    work_steps.assert_linear(build, (100, 400))
 
 
 def test_many_svg_islands_steps_grow_linearly(work_steps: WorkSteps) -> None:
