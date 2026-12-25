@@ -3504,12 +3504,13 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
         return raise_namespace_node(eng, prefix, prefix_len,
                                     "must be added before any child nodes are added to an element");
     }
+    /* the xml namespace node, which every element has, declares nothing, so copying it after attributes is harmless */
+    if (xp_namespace_ordinal(item.attr) == 0) {
+        return 0;
+    }
     if (has_attribute_node(eng, out_parent)) {
         return raise_namespace_node(eng, prefix, prefix_len,
                                     "must be added before any attribute nodes are added to an element");
-    }
-    if (xp_namespace_ordinal(item.attr) == 0) {
-        return 0;
     }
     Py_ssize_t wide_len;
     Py_UCS4 *wide = ucs4_from_utf8(prefix, prefix_len, &wide_len);

@@ -2163,7 +2163,7 @@ def test_transform_namespace_axis_copies_in_scope_namespaces(
             _DEFAULT_SOURCE,
             '<q:n xmlns:q="urn:z"><xsl:attribute name="a">v</xsl:attribute><xsl:copy-of select="/*/*/namespace::*"/>'
             "</q:n>",
-            "namespace node for prefix 'xml' must be added before any attribute nodes are added to an element",
+            "the default namespace node must be added before any attribute nodes are added to an element",
             id="after-created-attribute",
         ),
     ],
@@ -2174,6 +2174,15 @@ def test_transform_namespace_node_conflict_raises(source: str, result: str, mess
     body = f'<xsl:template match="/">{result}</xsl:template>'
     with pytest.raises(ValueError, match=re.escape(message)):
         _run(source, body, method="xml")
+
+
+def test_transform_xml_namespace_node_after_attributes_is_ignored() -> None:
+    # every element has the xml namespace node, which declares nothing, so copying it after attributes is no error
+    body = (
+        '<xsl:template match="/"><xsl:for-each select="r/e"><xsl:copy><xsl:copy-of select="@*"/>'
+        '<xsl:copy-of select="namespace::*"/></xsl:copy></xsl:for-each></xsl:template>'
+    )
+    assert _run('<r><e a="1"/></r>', body, method="xml") == '<e a="1"/>'
 
 
 @pytest.mark.parametrize(
