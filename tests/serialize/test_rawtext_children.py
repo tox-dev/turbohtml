@@ -138,6 +138,7 @@ def test_rawtext_children_minify_writes_every_tag_read_as_text(page: str, holder
             lambda: Element("b", {"href": "text/html", "style": "color : red", "hidden": ""}, [Text(" a  <  b ")]),
             id="attributes-and-spaces",
         ),
+        pytest.param(lambda: Element("b", children=[Element("title", children=[Text(" a  b ")])]), id="nested-holder"),
         pytest.param(lambda: Element("script", children=[Text("var  a = 1;")]), id="script"),
         pytest.param(lambda: Element("style", children=[Text("a { color: red }")]), id="style"),
     ],

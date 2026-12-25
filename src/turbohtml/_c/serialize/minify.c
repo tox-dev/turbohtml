@@ -1180,7 +1180,9 @@ static void serialize_minify(sbuf *out, th_tree *tree, th_node *root, const th_m
                 out->failed = 1;                                       /* GCOVR_EXCL_LINE: allocation failure */
                 return;                                                /* GCOVR_EXCL_LINE: allocation failure */
             }
-            if (in_text != 0) {
+            /* the holder's own text stays as minified as a parsed one's; text under markup it holds is part of that
+               markup's spelling */
+            if (in_text > 1 || (in_text == 1 && !mini_holds_text(tree, node->parent))) {
                 sbuf_put_text(out, node->text, node->text_len, 0, st->formatter);
                 last_was_space = 0;
             } else if (opts->collapse_whitespace && preserve == 0) {
