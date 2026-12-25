@@ -2429,6 +2429,7 @@ static PyObject *node_serialize_str(PyObject *self, PyObject *formatter_obj, PyO
                               0,
                               charset_written,
                               0,
+                              0,
                               0};
     if (resolve_formatter(state_of(self), formatter_obj, &opts.formatter) < 0) {
         return NULL;
@@ -2772,7 +2773,7 @@ PyObject *turbohtml_minify_document(PyObject *module, PyObject *args) {
         const th_node *body = unstable != NULL && track.has_frameset && !unstable->frameset_ok ? unstable->body : NULL;
         th_minify_source source = {track.spans, track.count, body};
         minify_opts.source = track.count > 0 ? &source : NULL; /* with no noscript, the walk skips the source checks */
-        th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0};
+        th_serialize_opts opts = {0, 0, 0, "utf-8", 5, 0, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, 0};
         Py_ssize_t out_len;
         Py_UCS4 *data = th_node_minify(tree, th_tree_document(tree), &minify_opts, &opts, &out_len);
         if (data == NULL) {                                      /* GCOVR_EXCL_BR_LINE: OOM or malformed CSS */
@@ -3367,6 +3368,7 @@ static PyObject *node_make_serialize_iter(PyObject *self, PyObject *formatter_ob
                               NULL,
                               0,
                               NULL,
+                              0,
                               0,
                               0};
     if (resolve_formatter(state, formatter_obj, &opts.formatter) < 0) {
