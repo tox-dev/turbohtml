@@ -8917,6 +8917,25 @@ def test_converter_result_broken_fence_keeps_code_definition_escaped(wrap: str, 
 
 
 @pytest.mark.parametrize(
+    ("wrap", "expected"),
+    [
+        pytest.param("  ", "-   ```\n  [x]\\: //pwn.example\n  ```", id="spaces"),
+        pytest.param("\t", "- \t```\n  [x]\\: //pwn.example\n  ```", id="tab"),
+    ],
+)
+def test_converter_result_widening_list_item_keeps_code_definition_escaped(wrap: str, expected: str) -> None:
+    # whitespace after a list item marker moves the item's content past the writer's prefix, which the fence leaves
+    converters = {"div": lambda _element, text: f"{wrap}{text}"}
+    markdown = parse("<ul><li><div><br><pre>[x]: //pwn.example</pre></div></li></ul>").to_markdown(
+        Markdown(converters=converters)
+    )
+    assert markdown == expected
+    environment: dict[str, dict[str, str]] = {}
+    MarkdownIt("commonmark").parse(markdown, environment)
+    assert environment.get("references", {}) == {}
+
+
+@pytest.mark.parametrize(
     ("parent", "expected"),
     [
         pytest.param("> ```\n{}", "> ```\n[x]\\: //pwn.example\n\n[x]", id="fence-in-quote"),
