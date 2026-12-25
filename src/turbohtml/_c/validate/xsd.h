@@ -825,10 +825,6 @@ static int edecl_order(const edecl *left, const edecl *right) {
     return order != 0 ? order : xsd_text_order(left->uri, left->uri_len, right->uri, right->uri_len);
 }
 
-static int xsd_edecl_order(const void *left, const void *right) {
-    return edecl_order(left, right);
-}
-
 static int xsd_member_order(const void *left, const void *right) {
     const xall_member *left_member = *(const xall_member *const *)left;
     const xall_member *right_member = *(const xall_member *const *)right;
