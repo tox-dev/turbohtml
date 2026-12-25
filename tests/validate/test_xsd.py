@@ -2189,11 +2189,9 @@ def test_choice_with_a_branch_that_is_not_a_single_element(bounds: str, outcomes
     assert [schema.is_valid(parse_xml(document)) for document in documents] == outcomes
 
 
-@pytest.mark.parametrize(
-    ("count", "within"), [pytest.param(1000, True, id="within"), pytest.param(3000, False, id="exhausted")]
-)
-def test_choice_of_elements_charges_each_branch_against_the_budget(count: int, *, within: bool) -> None:
-    # after the leading repeat any x may end, so each of the 1000 branches is charged every position of the set
+def test_choice_of_elements_charges_each_branch_against_the_budget() -> None:
+    # after the leading repeat any x may end, so each of the 1000 branches is charged every position of the set: 1000
+    # children stay within the budget of 1,000,000 steps plus 512 a child, 3000 exhaust it
     branches = "".join(f'<xs:element name="e{index}"/>' for index in range(999))
     schema = XMLSchema(
         _repeated_schema(
@@ -2201,12 +2199,9 @@ def test_choice_of_elements_charges_each_branch_against_the_budget(count: int, *
             f'<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="x"/>{branches}</xs:choice></xs:sequence>'
         )
     )
-    document = parse_xml(f"<r>{'<x/>' * count}</r>")
-    if within:
-        assert schema.is_valid(document)
-    else:
-        with pytest.raises(ValueError, match="XML Schema content model too ambiguous"):
-            schema.is_valid(document)
+    assert schema.is_valid(parse_xml(f"<r>{'<x/>' * 1000}</r>"))
+    with pytest.raises(ValueError, match="XML Schema content model too ambiguous"):
+        schema.is_valid(parse_xml(f"<r>{'<x/>' * 3000}</r>"))
 
 
 @pytest.mark.parametrize("one", ["+1", "1 ", "  +001 "])
