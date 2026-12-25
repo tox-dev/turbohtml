@@ -1,2 +1,0 @@
-When sanitizing an element's contents, SVG or MathML children of an omitted ``<svg>`` or ``<math>`` root come back
-escaped as text, since they would parse as HTML.

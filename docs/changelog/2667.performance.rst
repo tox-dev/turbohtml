@@ -1,1 +1,0 @@
-Limited tag lookups such as ``select_one("head")`` no longer rebuild the document index after every edit.

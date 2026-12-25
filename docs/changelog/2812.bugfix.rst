@@ -1,1 +1,0 @@
-Markdown converters after a code block now start on a separate line from its closing fence.

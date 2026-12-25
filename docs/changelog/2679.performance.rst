@@ -1,1 +1,0 @@
-Sorting a small group of roots for ``Query.find()`` no longer repeatedly walks long sibling lists.

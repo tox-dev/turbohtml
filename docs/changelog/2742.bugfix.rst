@@ -1,1 +1,0 @@
-When removing a link would turn HTML children into MathML, ``linkify()`` now keeps them inside a plain ``span``.

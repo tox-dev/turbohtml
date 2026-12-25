@@ -1,1 +1,0 @@
-Cache inherited CSS ``:lang()`` results during a selector call to bound repeated checks on deep trees.

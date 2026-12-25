@@ -1,1 +1,0 @@
-``to_source()`` writes end tags after ``<plaintext>`` when the parser moved it ahead of a table.

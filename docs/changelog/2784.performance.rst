@@ -1,1 +1,0 @@
-A single ``Query.find()`` now reuses sibling positions across roots in the same tree.

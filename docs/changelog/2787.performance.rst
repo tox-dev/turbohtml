@@ -1,2 +1,0 @@
-Avoid retrying child positions when XSD particles repeat or nest. Validation raises :exc:`ValueError` when nested
-alternatives exhaust the document’s matching budget.

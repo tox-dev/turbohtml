@@ -1,1 +1,0 @@
-``Query.closest()`` now handles state selectors and limits sibling scans for ``:nth-child()``.

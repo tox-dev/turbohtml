@@ -1,1 +1,0 @@
-Markdown escapes stay active after an HTML tag followed by Unicode whitespace and a line break.

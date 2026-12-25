@@ -1,2 +1,0 @@
-Ids and custom tag names in one CSS or XPath path share 1,024 characters; past that, an id no longer anchors the path
-and a custom tag name becomes a positional step.

@@ -1,2 +1,0 @@
-Reading a few attributes of every element no longer keeps an attribute index on each; elements with many attributes
-build one on the fourth lookup or first write.

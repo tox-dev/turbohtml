@@ -1,1 +1,0 @@
-XML Schema now checks ``minOccurs`` and ``maxOccurs`` at compile time and accepts leading plus signs and whitespace.

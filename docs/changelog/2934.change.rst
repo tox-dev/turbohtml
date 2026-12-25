@@ -1,2 +1,0 @@
-Bound memory retained by XPath function arguments across an evaluation; arguments past the shared 64 MiB allowance raise
-``ValueError``.

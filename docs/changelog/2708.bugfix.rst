@@ -1,1 +1,0 @@
-``sanitize_node()`` now returns a tree suitable for HTML serialization even when the policy requests XML.

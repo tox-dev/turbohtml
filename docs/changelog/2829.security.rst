@@ -1,2 +1,0 @@
-CSS minification no longer crashes on a selector whose first output token follows a discarded universal selector and
-comment.

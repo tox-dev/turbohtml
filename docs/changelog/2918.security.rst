@@ -1,1 +1,0 @@
-``Query.closest()`` now shares ``:has()`` match results when climbing from multiple elements.

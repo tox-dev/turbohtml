@@ -1,2 +1,0 @@
-``linkify_node()`` skips text-only elements and configured exclusions at the root and in XML documents, and
-``linkify()`` on an element skips a ``textarea``, ``title`` or excluded root.

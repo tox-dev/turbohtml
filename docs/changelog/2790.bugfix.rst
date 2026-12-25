@@ -1,1 +1,0 @@
-XPath ancestor predicates that call Python no longer pin the same ancestor chain for every context.

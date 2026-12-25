@@ -6,6 +6,820 @@
 
 .. towncrier release notes start
 
+.. _release-1-18-0:
+
+**********************
+ v1.18.0 (2026-12-25)
+**********************
+
+.. _release-1-18-0-added:
+
+Added
+=====
+
+- Set ``operation_limit`` on ``transform()`` or ``Transform`` to bound the work per call, its XPath evaluation included.
+  XSLT raises ``ValueError`` after 100 million operations by default. Zero disables the limit (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2825`)
+
+.. _release-1-18-0-changes:
+
+Changes
+=======
+
+- RELAX NG raises :exc:`ValueError` when repeated ambiguous matches exhaust the document’s validation budget
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2645`)
+- A shared XPath ``preceding`` walk raises :exc:`RuntimeError` if a predicate edits the tree, even by appending
+  elsewhere, instead of crashing the interpreter when a later context is removed (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2672`)
+- ``annotation_tags()`` now escapes ``&``, ``<`` and ``>`` in text and rejects labels that are invalid XML names
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2686`)
+- ``serialize_iter()`` raises ``RuntimeError`` if character data changes between chunks (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2695`)
+- XML Schema now checks ``minOccurs`` and ``maxOccurs`` at compile time and accepts leading plus signs and whitespace
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2712`)
+- :meth:`~turbohtml.Node.find` and :meth:`~turbohtml.Node.find_all` raise :exc:`ValueError` when a nonliteral text
+  filter reads over 67,108,864 characters of candidates nested inside 512 or more other candidates, which parsed HTML
+  never reaches (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2760`)
+- XML Schema compilation now rejects a simple content restriction whose inline list or union replaces an atomic type
+  other than ``xs:string`` or ``xs:anySimpleType`` (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2769`)
+- Overlapping row and column spans now count toward the table expansion limit (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2772`)
+- Nested character class subtraction now counts each comparison toward the schema pattern step limit (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2774`)
+- The XML Schema expansion limit now counts ``xs:any`` and ``xs:anyAttribute`` in referenced groups (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2779`)
+- RELAX NG compiles wide name choices without exhausting the C stack when names share a priority. Compilation raises
+  :exc:`ValueError` if the name set grows beyond 256 levels (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2780`)
+- RELAX NG raises :exc:`ValueError` during expansion when shared choices exceed the validation work limit (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2789`)
+- Repeated pattern checks no longer replenish the step budget of an XML Schema or RELAX NG validation call (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2795`)
+- ``Node.encode()`` rejects non-ASCII Basic Multilingual Plane characters that the codec writes as one ASCII byte, such
+  as a yen sign in Shift_JIS; the etree serializer writes character references for them (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2797`)
+- Count nested lists, single-member unions, patterns and enumerations toward the XSD union limit (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2805`)
+- RELAX NG limits repeated normalization of non-ASCII ``xml:base`` URIs in proportion to schema size and raises
+  ``ValueError`` past the limit (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2811`)
+- JavaScript minification now rejects invalid numeric separators instead of changing the value of the number
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2832`)
+- Surface annotation now rejects nested input that would multiply copied text beyond its output allowance (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2839`)
+- XPath regular expression replacements now raise ``ValueError`` when repeated capture expansion exceeds the query work
+  limit (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2841`)
+- :meth:`~turbohtml.query.Query.text` raises :exc:`ValueError` after collecting over 67,108,864 characters from elements
+  nested inside 512 or more other elements of the set, which parsed HTML never reaches (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2843`)
+- Microdata JSON expansion now rejects repeated output that exceeds its memory allowance (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2845`)
+- Parsing no longer exhausts memory copying long attributes onto reopened HTML formatting elements; copies past the
+  allowance keep their tags without attributes (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2854`)
+- Bound sanitizer work on shared attributes. ``sanitize_node()`` drops them from reopened copies after the allowance is
+  spent (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2866`)
+- JavaScript minification now raises ``ValueError`` for input that exceeds its recursion budget instead of crashing the
+  interpreter (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2868`)
+- ``form_data()`` raises ``ValueError`` when option text collected from nested selects exceeds the text the form holds
+  by more than 1 MiB characters (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2869`)
+- HTML parsing caps ``selectedcontent`` node copies per document; once the allowance is spent, later ``selectedcontent``
+  targets, including those in a later select, can be empty (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2875`)
+- CSS ``:nth-child(of S)`` matching now limits the memory used by sibling position maps and raises ``ValueError`` past
+  it (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2893`)
+- XPath expressions with many distinct ``preceding``, ``following`` or sibling steps raise :exc:`ValueError` once their
+  walk memory outgrows a limit that scales with document size, instead of allocating gigabytes (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2894`)
+- Nested XPath predicates now share one positional node limit across the evaluation (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2907`)
+- ``rdfa()`` raises ``MemoryError`` once expanded type records exceed a memory allowance, and reuses expanded attribute
+  values for parser copies of an unclosed element (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2911`)
+- Bound memory retained by XPath function arguments across an evaluation; arguments past the shared 64 MiB allowance
+  raise ``ValueError`` (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2934`)
+- XPath regular expression compilation raises ``ValueError`` when a pattern, such as one that repeats empty groups,
+  takes far more work than the program it produces (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2945`)
+- XPath predicates now limit repeated descendant text walks on nested XML and raise ``ValueError`` past the limit
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2961`)
+- Selector queries now limit the memory and work used by ``:has()`` sibling matching and raise ``ValueError`` past the
+  memo allowance (:pr:`3260`) by :user:`gaborbernat`. (:issue:`3051`)
+- Selector queries now reject ``:has()`` walks that exceed the query work allowance (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`3083`)
+- XPath evaluations now reuse position-independent predicate results and limit remaining predicate work in release
+  builds, raising ``ValueError`` at the operation limit (:pr:`3260`) by :user:`gaborbernat`. (:issue:`3084`)
+- :meth:`turbohtml.query.Query.find` with ``:scope`` over nested roots runs in linear time and memory. Where ``:scope``
+  does not sit above the match, the per-root walks raise ``ValueError`` past the query work allowance (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` escapes the ``:`` of a link reference definition a converter result leaves open,
+  as ``\:``, and writes ``\)`` only where it would close a link a result opened, so fewer backslashes show (:pr:`3260`)
+  by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` turns carriage returns and CRLF pairs in converter results into newlines, since
+  Markdown readers end a line at each of the three (:pr:`3260`) by :user:`gaborbernat`.
+- A CSS selector query that fills its memo raises ``ValueError`` even when a later ``:lang()`` or ``:empty`` test stores
+  an answer, instead of restarting the memo and returning a result (:pr:`3260`) by :user:`gaborbernat`.
+- A CSS selector query whose memo fills raises ``ValueError`` also when an ``:empty`` or ``:lang()`` answer is the store
+  that crosses the limit, instead of returning a result (:pr:`3260`) by :user:`gaborbernat`.
+- A str or bytes passed as ``Linkify`` or ``LinkDetector`` name lists, ``bleach.clean()`` ``tags`` or ``protocols``, or
+  ``attribute_filter`` now raises :exc:`TypeError`, as does a bytes ``to_annotated_text()`` label list (:pr:`3260`) by
+  :user:`gaborbernat`.
+- An XSLT attribute added to a result element that already has children raises ``ValueError``, as libxslt does, instead
+  of being set on the element (:pr:`3260`) by :user:`gaborbernat`.
+- Canonicalizing part of a page raises ``ValueError`` once copies of a long inherited ``xml:`` attribute onto children
+  of elements with names XML cannot spell exceed the namespace-copy allowance (:pr:`3260`) by :user:`gaborbernat`.
+- Conformance checks no longer repeat the same findings for every formatting element the parser reopens, which could
+  allocate over a gigabyte; duplicate-id messages quote at most 80 characters of the id (:pr:`3260`) by
+  :user:`gaborbernat`.
+- Node, annotation and sanitizer policy calls given an iterable or mapping that reports a huge length no longer raise
+  ``MemoryError``, and unpickling rejects unknown node kinds and misplaced children instead of dropping nodes
+  (:pr:`3260`) by :user:`gaborbernat`.
+- On ``parse_xml`` trees, XPath ``local-name()`` and ``namespace-uri()`` return the local name and namespace URI of a
+  prefixed or default-namespace element or attribute, instead of the qualified name and an empty string (:pr:`3260`) by
+  :user:`gaborbernat`.
+- Where Markdown readers may disagree on what a converter result left open, :meth:`~turbohtml.Node.to_markdown` writes
+  the next code block as one-line ``<pre><code>`` HTML, which renderers that drop raw HTML do not show (:pr:`3260`) by
+  :user:`gaborbernat`.
+- With ``cdata-section-elements``, the html output method writes CDATA sections only in namespaced elements, as XSLT 1.0
+  section 16.2 requires, and the text method no longer drops the listed elements' text (:pr:`3260`) by
+  :user:`gaborbernat`.
+- Writing a page as XML or canonicalizing it raises ``ValueError`` instead of turning repeated namespace declarations
+  and reopened formatting-element attributes on a small page into gigabytes of output (:pr:`3260`) by
+  :user:`gaborbernat`.
+- XML Schema elements of type ``xs:anyType``, or of a type extending it without particles, accept any content and
+  attributes; a ``base`` naming an unknown ``xs:`` type now raises ``ValueError`` when the schema compiles (:pr:`3260`)
+  by :user:`gaborbernat`.
+- XPath ``@*`` and XSLT ``xsl:copy-of select="@*"`` on ``parse_xml`` trees no longer return ``xmlns`` declarations, as
+  XPath 1.0 requires; on HTML trees they skip ``xmlns`` and ``xmlns:xlink`` on SVG and MathML elements (:pr:`3260`) by
+  :user:`gaborbernat`.
+- XPath and XSLT now count every string a function builds, and every regular expression input, against the evaluation's
+  operation limit, so ``replace()`` or ``concat()`` repeated over large strings raises ``ValueError`` within seconds
+  (:pr:`3260`) by :user:`gaborbernat`.
+- XPath counts the nodes each step's axis walk tests toward the operation limit, not only the nodes it selects, so
+  runaway nested predicates raise ``ValueError`` sooner (:pr:`3260`) by :user:`gaborbernat`.
+- XPath expressions that repeatedly take the string-value of nested elements, such as ``//b[string(..) = 'x']``, finish
+  far faster or raise ``ValueError`` at the operation limit sooner (:pr:`3260`) by :user:`gaborbernat`.
+- XSD validation now applies ``xsi:type``, ``xsi:nil``, substitution groups, ``abstract``, ``block`` and ``final``, and
+  rejects whitespace in empty content, so documents that passed may fail and some schemas no longer compile (:pr:`3260`)
+  by :user:`gaborbernat`.
+- XSD validation now assesses ``xs:anyType`` content, untyped elements and ``processContents="lax"`` wildcards laxly: a
+  child or attribute with a global declaration must match it, so documents that passed may now fail (:pr:`3260`) by
+  :user:`gaborbernat`.
+- XSLT ``xml`` output, and default-method output written as XML, now leave out an ``xmlns`` attribute copied from an
+  HTML source, so the element it lands on keeps its namespace (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT ``xsl:copy`` and ``xsl:copy-of`` raise ``ValueError`` once copied namespace declarations exceed 10 Mi characters
+  plus 32 per source character, instead of multiplying without bound (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT raises ``ValueError`` when ``xsl:sort`` keys and ``xsl:key`` values together exceed the source document's text by
+  about ten million characters, instead of exhausting memory (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT raises ``ValueError`` when a namespace node is added to an element after its children, an error under XSLT 1.0
+  erratum E25; it used to declare it, which could move those children to another namespace (:pr:`3260`) by
+  :user:`gaborbernat`.
+- ``serialize_iter()`` raises ``RuntimeError`` if an attribute changes between chunks (:pr:`3260`) by
+  :user:`gaborbernat`.
+- ``to_markdown`` converters, XPath ``preceding`` predicates and ``serialize_iter`` streams now raise
+  :exc:`RuntimeError` when the tree is normalized, loses comments or whitespace to the in-place cleaners, or has its
+  text rewritten (:pr:`3260`) by :user:`gaborbernat`.
+
+.. _release-1-18-0-fixed:
+
+Fixed
+=====
+
+- A stray ``<html>`` tag inside or after a frameset now adds missing attributes to the root element (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2638`)
+- Code after a converted list now stays outside the final list item (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2639`)
+- ``minify()`` and ``to_source()`` keep ``</p>`` before a nested form that the parser would ignore (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2641`)
+- Element handlers now see HTML elements inside 65,536 or more nested SVG integration points (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2642`)
+- With ``strip_template_markers=True``, the sanitizer drops attributes with template markers in their names (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2643`)
+- The sanitizer now strips template markers from retained comments when ``strip_template_markers=True`` (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2644`)
+- The sanitizer now keeps table rows and sections from attaching to an outer table across a cell or caption (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2647`)
+- Calling ``main_content()`` on an element no longer returns content from its siblings (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2648`)
+- When sanitizing an HTML fragment with an ``svg`` or ``math`` context, ``sanitize_node()`` escapes nested ``style``
+  tags (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2649`)
+- The sanitizer now checks every URL in a ``ping`` attribute and drops the attribute if any URL fails the policy
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2650`)
+- Check fixed XSD element values, duplicate IDs and unresolved ID references within each document (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2651`)
+- ``rewrite()`` now keeps end tags in SVG and MathML that clear active formatting or the current form (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2652`)
+- RELAX NG now enforces the ``length``, ``totalDigits`` and ``fractionDigits`` datatype parameters. Both validators
+  ignore leading integer zeros and trailing fractional zeros when counting decimal digits (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2653`)
+- ``xsl:number level="any"`` no longer crashes after a fragment root is detached; the detached fragment's wrapper now
+  appears under ``/``, so an identity transform includes it (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2654`)
+- The sanitizer now checks whether renamed tags would change the nesting when parsed again (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2655`)
+- ``minify()``, ``parse_into()`` and SAX preserve declarative shadow root templates and their contents (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2656`)
+- ``to_source()`` adds end tags for self-closing SVG and MathML children moved into HTML (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2658`)
+- CSS minification keeps invalid ``@import`` URLs containing control characters from turning into active imports
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2660`)
+- HTML writers escape raw text that would reparse as foreign markup after a misplaced ``mglyph`` or nested form
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2661`)
+- ISO-2022-JP output with ``meta_charset=True`` now returns to ASCII at the end of the document (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2662`)
+- The sanitizer checks every ``srcset`` URL, even with invalid descriptors. Link extraction now keeps densities that
+  round to zero (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2663`)
+- The sanitizer removes or escapes tags that would end SVG or MathML after an attribute or tag change, and a MathML
+  ``svg`` that a tree edit leaves directly inside ``annotation-xml`` (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2664`)
+- XSLT variable references now read the active scope without copying every binding. A local variable also takes
+  precedence over a global result tree fragment in ``xsl:copy-of`` (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2665`)
+- CSS minification keeps whitespace between ``/`` and ``*`` in selectors so it cannot introduce a comment (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2666`)
+- The parser treats ``<![CDATA[`` in SVG or MathML as a comment when preceding text, other than NUL-only text, reopens
+  an HTML formatting element (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2669`)
+- Move template contents into the parent when stripping or unwrapping the template (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2670`)
+- Link extraction and rewriting read an SVG stylesheet as one string even when a comment splits a URL (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2671`)
+- Markdown table cells now keep the children of tags whose names CommonMark cannot read (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2673`)
+- CSS minification keeps quotes in attribute selectors and ``local()`` when removing them would form another token
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2674`)
+- ``linkify_node()`` skips text-only elements and configured exclusions at the root and in XML documents, and
+  ``linkify()`` on an element skips a ``textarea``, ``title`` or excluded root (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2675`)
+- ``rewrite()`` now keeps ``<math>`` in the SVG namespace under SVG ``<annotation-xml>`` (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2676`)
+- The bleach compatibility layer now checks both the original and decoded attribute value when they differ (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2677`)
+- ``Indent()`` preserves character data in XML elements whose only children are CDATA sections (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2680`)
+- CSS minification treats NUL as part of an identifier, preserving token boundaries around URLs and at-rules
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2681`)
+- ``to_source()`` writes end tags after ``<plaintext>`` when the parser moved it ahead of a table (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2683`)
+- CSS minification preserves brackets in malformed box shorthands so later declarations stay in their original rule
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2685`)
+- ``minify()`` returns the source when a detached ``noscript`` prevents copying the rest of the page (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2688`)
+- XPath unions with many small operands run faster when a large result comes first (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2689`)
+- HTML output keeps comments and processing instructions from closing text-only elements early, including a
+  ``</noscript>`` inside a ``noscript`` comment (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2690`)
+- HTML fragments parsed inside a form now ignore nested ``<form>`` start tags, including edits to shadow roots
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2691`)
+- Resolving a same-scheme link such as ``https: //host/%2e/path`` keeps the original host and encodes the space
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2692`)
+- CSS minification recognizes URLs immediately after ``<!--`` and preserves comment markers inside those URLs
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2693`)
+- The XSLT rule dispatch cache now scales with source size across template modes (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2694`)
+- ``<hr>``, ``<option>`` and ``<optgroup>`` in SVG integration points no longer close list items in select fragments
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2696`)
+- Large Google Docs margins no longer merge ordered items and their code blocks into the preceding paragraph
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2697`)
+- Transliterated no-break spaces no longer turn line-leading text into Markdown headings (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2698`)
+- XPath unions with callbacks run faster when many small operands follow a large one (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2700`)
+- Markdown code fences omit a language holding a character other than an ASCII letter, digit, ``_``, ``+``, ``.``, ``#``
+  or ``-``, so a pipe can no longer turn the fence into a GFM table (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2701`)
+- Markdown escapes stay active after an HTML tag followed by Unicode whitespace and a line break (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2704`)
+- Markdown code markers now surround a fenced block so readers preserve literal code (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2706`)
+- When an edit turns text in the head into whitespace, ``rewrite()`` now drops framesets the parser ignored (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2707`)
+- ``sanitize_node()`` now returns a tree suitable for HTML serialization even when the policy requests XML (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2708`)
+- The sanitizer now catches nested links separated by MathML or SVG elements (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2709`)
+- URL normalization discards ignored Unicode characters before checking the IDNA size limit. Hosts still over the limit
+  raise :exc:`ValueError` (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2711`)
+- Markdown now uses ordinary links for malformed schemes and URLs containing pipes or backticks (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2714`)
+- ``process_existing=True`` now visits nested links from the inside out, including links inside table cells (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2715`)
+- Markdown blocks now start on a fresh line after stripped wrappers and task checkboxes (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2716`)
+- HTML encoding detection now falls back to an XML declaration, recognizes UTF-16 XML prefixes without a byte order
+  mark, and ignores truncated ``meta`` tags (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2717`)
+- ``minify()`` emits a ``<body>`` when dropping it would let a later frameset replace the page (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2718`)
+- Changing ``color``, ``face`` or ``size`` on a self-closing SVG font now keeps following CDATA as text (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2719`)
+- Calls to ``article()`` on elements from the same document now share metadata until the page changes (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2720`)
+- The ``nofollow`` and ``target_blank`` callbacks now recognize scheme-relative links and whitespace in web URLs
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2721`)
+- XSLT wildcard paths such as ``*/*`` now test the candidate and its ancestors without storing a full set per rule
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2724`)
+- The HTML parser now recognizes hidden inputs in documents with characters outside Latin-1, so a following
+  ``<frameset>`` can still replace the body (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2725`)
+- Rewriting a meta refresh URL now percent-encodes its surrounding quote and whitespace, and the leading quote or
+  ``url=`` of an unquoted URL, so a browser reads the new URL whole (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2726`)
+- XPath callbacks on detached text nodes no longer crash when the evaluation stack is deep (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2728`)
+- Reading a few attributes of every element no longer keeps an attribute index on each; elements with many attributes
+  build one on the fourth lookup or first write (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2729`)
+- A ``<base>`` URL with multiple port separators now falls back to the document URL (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2730`)
+- The sanitizer applies the URL scheme policy to image candidates written as strings in ``image-set()`` and
+  ``-webkit-image-set()`` (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2731`)
+- The sanitizer removes template markers before filtering style sheets so a marker cannot hide an ``@import`` rule
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2734`)
+- Link extraction now finds CSS URLs and ``@import`` rules immediately after ``<!--`` (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2735`)
+- Markdown wrapping no longer splits ATX headings. The writer also escapes backticks and brackets in link titles and
+  destinations (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2736`)
+- Stray end tags inside SVG and MathML fragments now close active HTML formatting elements (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2737`)
+- Markdown converters can replace themselves while rendering nested tags without crashing (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2738`)
+- :func:`turbohtml.clean.minify` no longer turns part of a malformed inline style such as ``@5{}position:fixed`` into an
+  active declaration when CSS minification is enabled (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2740`)
+- Repeated ``xsl:number`` instructions now share static counts and default document positions (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2741`)
+- When removing a link would turn HTML children into MathML, ``linkify()`` now keeps them inside a plain ``span``
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2742`)
+- In headings, :meth:`~turbohtml.Node.to_markdown` uses a ``span`` for whitespace preserved inside a converter, so
+  escaped text after it stays text when the converter starts a new line (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2744`)
+- URL normalization now recognizes network paths that start with extra slashes or a mix of slashes and backslashes
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2745`)
+- Indented code inside a Markdown converter now uses fences so a preceding paragraph cannot absorb it (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2746`)
+- Trailing whitespace after ``</html>`` in a frameset document now reopens unclosed formatting elements (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2747`)
+- Resolve namespace declarations for XML fragment prefixes without copying unused declarations (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2748`)
+- Repeated ``xsl:element`` and literal result elements now reuse the default namespace resolved at compile time
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2749`)
+- When a policy allows ``<style>``, :func:`turbohtml.clean.sanitize` drops ``@import`` rules with an unclosed bracket
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2750`)
+- ``minify()`` keeps options inside ``noscript`` from appearing in ``selectedcontent`` when scripting is on (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2751`)
+- ``to_source()`` closes paragraphs before tables when writing a subtree or after the doctype was removed (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2752`)
+- The sanitizer now applies ``allow_svg`` and ``allow_mathml`` to documents from ``parse_xml()`` (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2753`)
+- Template selection now skips rules from unrelated XSLT modes (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2754`)
+- ``Node.strip_tags()`` and ``turbohtml.etree.strip_tags()`` take time linear in the stripped subtree while a
+  ``NodeIterator`` is live, however the stripped tags nest (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2755`)
+- ``serialize()`` and other HTML writers leave an over-budget ``selectedcontent`` copy empty so scripts keep their type
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2756`)
+- The sanitizer checks the URL in a prefixed ``href`` such as ``y:href``, which XML parsers read as an XLink link when
+  ``y`` is bound to the XLink namespace (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2757`)
+- When sanitizing an element's contents, SVG or MathML children of an omitted ``<svg>`` or ``<math>`` root come back
+  escaped as text, since they would parse as HTML (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2758`)
+- RELAX NG stops comparing interleaved namespace choices as soon as the grammar work limit is reached (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2759`)
+- ``<param>``, ``<source>`` and ``<track>`` no longer reopen formatting elements such as ``<b>`` (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2761`)
+- A ``<table>`` inside a ``<select>`` in a table cell no longer closes the select (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2762`)
+- Microdata and RDFa extraction now raise :exc:`RecursionError` before exhausting a small thread stack (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2763`)
+- ``rewrite()`` no longer closes a template’s ``<textarea>`` early after an edit on pages with an implied body
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2764`)
+- Each Python interpreter now owns its encoding tables, preventing a crash when several interpreters use
+  ``Html(meta_charset=True)`` (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2766`)
+- Main-content extraction counts text in nested preformatted blocks, and in nested ``<article>`` or ``<main>`` fallback
+  candidates, once per pass (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2770`)
+- End tags can now close an ancestor across ``<isindex>`` and ``<command>`` (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2771`)
+- XPath name tests on namespaced XML documents stay fast between attribute edits and node moves or unlinks in any tree,
+  and no longer use a stale namespace for an element queried while detached, then inserted (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2776`)
+- Matching ``:dir()`` with ``matches()`` or ``closest()`` now releases the direction cache when the call returns
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2777`)
+- Canonical XML checks the namespace URI of an omitted element once, even when many children inherit it (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2778`)
+- For string input, ``linkify()`` treats ``noscript`` content as raw text, as browsers do with scripting enabled
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2782`)
+- Markdown now separates prose from deep lists and quotes even when a converter appends a suffix (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2783`)
+- Converting a list item inside an unwrapped template to Markdown no longer crashes (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2785`)
+- ``minify()`` preserves whitespace in SVG scripts and styles, including newlines after JavaScript line comments
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2786`)
+- Leading pipes and colons in prose no longer turn two lines into a Markdown table (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2788`)
+- XPath ancestor predicates that call Python no longer pin the same ancestor chain for every context (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2790`)
+- Markdown rules after text now keep a blank line in tight lists and under single spacing (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2791`)
+- ``to_source()`` escapes markup in attributes moved under ``noscript`` and other text-only elements (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2793`)
+- RELAX NG routing now raises ``RecursionError`` before exhausting a small thread stack (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2794`)
+- Markdown code spans and blocks now treat carriage returns and CRLF pairs as single line breaks (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2800`)
+- RELAX NG releases temporary sets of matching optional elements after each start tag (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2801`)
+- After ``drop_tree()`` removes the root inside ``etree.document_context``, ``getroottree().iter()`` now returns an
+  empty iterator instead of reading past the end of ``None`` (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2803`)
+- Markdown now escapes link punctuation and preserves destinations with more than 32 nested pairs of parentheses
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2804`)
+- XPath steps now visit each node once when an extension returns the same node more than once (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2806`)
+- Matching ``:default`` on deeply nested forms imported from XML no longer overflows the C stack (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2807`)
+- XML Schema validation handles inherited attribute groups on small thread stacks and keeps declarations after a group
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2809`)
+- Markdown converters after a code block now start on a separate line from its closing fence (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2812`)
+- Deeply nested ``:has()`` selectors now raise ``RecursionError`` on small thread stacks instead of crashing
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2813`)
+- XPath existence tests on a single element no longer index the entire document for descendant or positional searches
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2816`)
+- XSLT HTML output now escapes text in SVG and MathML ``style`` and ``script`` elements created by ``xsl:copy``,
+  ``xsl:element`` or literal result elements (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2817`)
+- Markdown export no longer overflows the C stack on deeply nested XML inside a list or block quote (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2819`)
+- Conformance checks now scan nested headings and sections in linear time (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2820`)
+- Markdown export now reuses break scans across parser-created link copies (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2821`)
+- The HTML parser no longer reopens formatting elements such as ``<b>`` for text made up entirely of NUL characters
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2824`)
+- Microdata extraction now reuses resolved item references when the same values recur (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2920`)
+- ``minify_css()`` no longer overflows a 128 KiB thread stack at the deepest supported nesting on s390x, whose call
+  frames are larger than on x86-64 (:pr:`3260`) by :user:`gaborbernat`. (:issue:`3097`)
+- :class:`~turbohtml.MutationObserver` now receives the records of ``normalize()`` in document order: a run of Text
+  nodes inside an element is recorded before the runs that follow the element (:pr:`3260`) by :user:`gaborbernat`.
+- :class:`~turbohtml.MutationObserver` now records the changes made by ``normalize()``, ``prune()``, ``remove()``,
+  ``strip_tags()``, :class:`~turbohtml.Range` edits, ``linkify_node()`` and ``ShadowRoot.set_inner_html()``, and edits
+  inside a just-removed subtree (:pr:`3260`) by :user:`gaborbernat`.
+- :func:`~turbohtml.clean.minify_css` keeps the spaces around ``+`` in a ``filter`` math function the value ends inside:
+  ``a{filter:blur(calc(1px + 2em`` now gives ``a{filter:blur(calc(1px + 2em))}`` (:pr:`3260`) by :user:`gaborbernat`.
+- :func:`~turbohtml.clean.minify_css` no longer writes one ``)`` too many when a ``filter`` value ends inside a
+  ``calc()`` it folds: ``a{filter:blur(calc(1px + 2px`` now gives ``a{filter:blur(3px)}`` (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`turbohtml.query.Query.find` over many roots raises the memo allowance error only where a root's own
+  ``select()`` would, and stops at the first such root (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`turbohtml.query.Query.find` with a ``:scope`` selector also returns the matches of a root nested inside another
+  root, as in ``Query([outer, inner]).find(":scope > .x")`` (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` again wraps a line that starts with a block tag, in linear time, and without
+  converters puts blank lines and backslash breaks after HTML lines only where it did before (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` keeps the space between a converter result that spans lines and the text after it
+  (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` no longer adds a stray ``-->``, ``?>`` or end tag after a fenced code block in a
+  converter's result, whose lines it now reads as code rather than as HTML block openers (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` no longer splits a paragraph, heading or link after a converter result nested in
+  another converted element, and keeps escaping a link destination left open past such elements (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` shows fewer stray backslashes in code spans after a converter result leaves a link
+  open, writing the backtick runs it escapes there as ``&#96;`` (:pr:`3260`) by :user:`gaborbernat`.
+- A ``Policy`` mapping field holding a wrong-typed key, value or ``items()`` pair now raises :exc:`TypeError` when the
+  sanitizer is built, instead of crashing or writing a bytes value as text (:pr:`3260`) by :user:`gaborbernat`.
+- A bytes ``re.Pattern`` in ``Policy.allowed_styles`` now raises a ``TypeError`` naming ``re.Pattern[bytes]``, the same
+  message on CPython and PyPy (:pr:`3260`) by :user:`gaborbernat`.
+- An XSLT transform no longer leaks memory on each run when an ``xsl:key`` first built inside an XPath expression
+  allocates evaluation caches, for example by calling ``replace()`` (:pr:`3260`) by :user:`gaborbernat`.
+- Avoid re-parsing a long shared attribute value for every member in XPath ``sum()`` (:pr:`3260`) by
+  :user:`gaborbernat`.
+- HTML serialization of a :func:`~turbohtml.parse_xml` tree writes the extra newline a ``pre``, ``textarea`` or
+  ``listing`` needs, so reparsing the output keeps a leading newline of its text (:pr:`3260`) by :user:`gaborbernat`.
+- Markdown output keeps a link whose text starts with code holding ``]:``, which readers took for a link reference
+  definition, dropping the paragraph (:pr:`3260`) by :user:`gaborbernat`.
+- Minifying a ``parse_xml`` XHTML tree keeps the whitespace inside ``pre``, ``textarea`` and ``listing`` (:pr:`3260`) by
+  :user:`gaborbernat`.
+- On PyPy, ``MicrodataItem.json()`` now splits a ``str`` subclass ``type`` with ``str.split`` rather than the subclass
+  override, as on CPython (:pr:`3260`) by :user:`gaborbernat`.
+- Passing an XSLT parameter that is not a ``str`` to :class:`~turbohtml.transform.Transform` or
+  :func:`~turbohtml.transform.transform` now raises :exc:`TypeError` instead of crashing the interpreter, raising
+  :exc:`MemoryError` or silently binding an empty value (:pr:`3260`) by :user:`gaborbernat`.
+- Pickled nodes keep their tree's scripting flag, so ``linkify_node()`` on an unpickled node from a ``scripting=True``
+  parse leaves ``noscript`` text unlinked; older pickles still load (:pr:`3260`) by :user:`gaborbernat`.
+- The XPath namespace axis on ``parse_xml()`` trees returns every namespace in scope, sorted before attributes, not only
+  ``xml``; a node-set holding over four million namespace nodes raises ``ValueError``, while ``count()`` of one holds
+  none (:pr:`3260`) by :user:`gaborbernat`.
+- With ``Tables(mode="strip")``, a link reference definition a converter leaves open in a cell no longer takes the next
+  cell's text as its title (:pr:`3260`) by :user:`gaborbernat`.
+- Wrong-typed arguments to :class:`~turbohtml.query.Query`, the :mod:`turbohtml.query` matchers,
+  :class:`~turbohtml.transform.Transform` and the schema classes now raise :exc:`TypeError` naming the argument instead
+  of :exc:`AttributeError`, a vague message or a crash (:pr:`3260`) by :user:`gaborbernat`.
+- Wrong-typed option fields, even ones set through pickle or ``object.__setattr__``, and a str given for ``Detection``
+  or ``UrlCleaning`` name lists now raise ``TypeError`` instead of crashing or filtering by character; ``Canonical``
+  rejects an unknown ``version`` (:pr:`3260`) by :user:`gaborbernat`.
+- Wrong-typed options for ``extract_links()``, ``rewrite()``, ``Canonical``, ``Policy``, ``JSMinify``, ``UrlCleaning``,
+  language detection, ``DocumentFragment`` subclasses and crafted pickles now raise an exception instead of crashing
+  (:pr:`3260`) by :user:`gaborbernat`.
+- XPath ``name()`` and ``local-name()`` now return a processing instruction's target, ``string()`` returns its data, and
+  ``processing-instruction('target')`` matches only that target (:pr:`3260`) by :user:`gaborbernat`.
+- XPath expressions and XSLT patterns accept the ``prefix:*`` name test instead of failing to parse it, and an XSLT
+  ``child::*`` pattern now takes the default priority -0.5, as ``*`` does (:pr:`3260`) by :user:`gaborbernat`.
+- XPath expressions that call an extension function, such as ``//li[f()]/following-sibling::li[1]``, no longer raise the
+  10,000,000-node ``ValueError`` on later positional steps from many context nodes (:pr:`3260`) by :user:`gaborbernat`.
+- XPath no longer treats a position no node holds, such as ``[0.5]`` or ``[0]``, as ``[last()]`` on
+  ``ancestor-or-self::node()`` from an attribute, so ``//@*[ancestor-or-self::node()[0.5]]`` selects nothing
+  (:pr:`3260`) by :user:`gaborbernat`.
+- XPath unions of node-sets that hold nodes of a detached subtree list each node once and in one order, so ``count()``
+  and ``last()`` agree with the returned list (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT ``xml`` output keeps the namespace of elements below an SVG or MathML element made by ``xsl:element``,
+  ``xsl:copy`` or a copy from an HTML document (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT ``xsl:attribute`` now expands a prefixed name with the stylesheet's namespace declarations, or drops the prefix
+  under ``namespace=""``, instead of writing a prefix the result leaves unbound or binds elsewhere (:pr:`3260`) by
+  :user:`gaborbernat`.
+- XSLT ``xsl:attribute`` with a ``namespace`` and copied namespaced attributes no longer generate an ``ns_N`` prefix an
+  ancestor binds, which moved the result element, or attributes already on it, into another namespace (:pr:`3260`) by
+  :user:`gaborbernat`.
+- XSLT copies of a prefixed element under a result default namespace undeclare it with ``xmlns=""``, so unprefixed
+  descendants stay in no namespace and the copy gains no default namespace node (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT copies of namespace nodes no longer declare ``xml``, a binding already in scope on the result, or a prefix the
+  element or its attributes use; a copy-of under a rebound prefix keeps its source binding (:pr:`3260`) by
+  :user:`gaborbernat`.
+- XSLT copies of namespaced attributes keep their namespace, declaring prefixes inherited from source ancestors and
+  renaming a prefix the result element binds to another namespace (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT output no longer holds two attributes with the same namespace and local name under different prefixes, which made
+  it ill-formed XML: a later copied or ``xsl:attribute`` attribute now replaces the earlier one (:pr:`3260`) by
+  :user:`gaborbernat`.
+- XSLT stylesheets now keep whitespace-only text where ``xml:space="preserve"`` is in scope, and an ``xml:space`` value
+  other than ``preserve`` or ``default`` inherits the enclosing setting in sources too (:pr:`3260`) by
+  :user:`gaborbernat`.
+- ``Node.iter_elements()`` and the ElementTree ``iter()`` find the SVG ``foreignObject`` element by its tag, and no
+  longer match it for ``foreignobject`` (:pr:`3260`) by :user:`gaborbernat`.
+- ``Node.links()``, ``Node.resolve_links()`` and ``Node.rewrite_links()`` no longer read a MathML ``<style>`` element as
+  a stylesheet (:pr:`3260`) by :user:`gaborbernat`.
+- ``computed_style()`` no longer applies a MathML ``<style>`` element as a stylesheet: only HTML and SVG ``<style>``
+  elements feed the cascade, matching browsers (:pr:`3260`) by :user:`gaborbernat`.
+- ``copy.copy`` and ``copy.deepcopy`` keep a node's tree scripting flag, so ``linkify()`` on a copy from a
+  ``scripting=True`` parse leaves ``noscript`` text unlinked (:pr:`3260`) by :user:`gaborbernat`.
+- ``find_all()``, ``to_annotated_text()``, the annotation helpers, ``MicrodataItem.json()``, sanitizer policies and
+  unpickling no longer crash when a callback edits the container they read; a filter list holding itself raises
+  :exc:`RecursionError` (:pr:`3260`) by :user:`gaborbernat`.
+- ``to_markdown()`` now takes linear time when many converters on one line return only whitespace (:pr:`3260`) by
+  :user:`gaborbernat`.
+- ``xsl:namespace-alias`` now aliases literal result elements and attributes by namespace URI, not prefix, and
+  ``#default`` with no default namespace in scope means no namespace (:pr:`3260`) by :user:`gaborbernat`.
+
+.. _release-1-18-0-breaking-changes:
+
+Breaking changes
+================
+
+- Markdown converters that move, add or remove nodes now raise :exc:`RuntimeError`. Edit the tree before conversion
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2743`)
+
+.. _release-1-18-0-security:
+
+Security
+========
+
+- CSS minification no longer crashes on a selector whose first output token follows a discarded universal selector and
+  comment (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2829`)
+- XPath substring() returns an empty string for a NaN position or length instead of reading outside the input string on
+  arm64 (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2830`)
+- Translating a long CSS selector to XPath no longer exhausts the C stack (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2834`)
+- ``xsl:number`` with a ``from`` pattern that begins after the current node no longer reads outside its name index and
+  returns the right count (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2835`)
+- Table record extraction no longer repeats work for equal, long headers (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2837`)
+- CSS minification no longer crashes when an escaped ``url(`` name repeats many times (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2840`)
+- Matching a ``:has()`` selector with nested sibling conditions no longer reads past the sibling array (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2846`)
+- XPath positional steps and ``count()`` on document fragments and detached subtrees now read positions from their own
+  tree instead of memory outside it (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2849`)
+- Microdata extraction now reuses property results when many items share one large item (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2852`)
+- CSS minification no longer overwrites the stack when a millisecond duration has a malformed exponent (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2856`)
+- Prevent a crash when deeply nested HTML inserts into a declarative shadow root (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2863`)
+- Prevent a crash when the HTML rewriter handles deep element stacks (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2865`)
+- Bound repeated shadow DOM slot walks on submitted HTML (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2870`)
+- Use output offsets when the HTML rewriter removes a replaced body (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2873`)
+- XPath queries with many indexed predicate steps no longer rescan earlier steps for every new step (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2877`)
+- Prevent chosen formatting attributes from stalling HTML parsing (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2878`)
+- Bound adoption-agency work for misnested HTML formatting tags (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2880`)
+- JavaScript minification no longer repeats declaration scans when many variables redeclare parameters (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2881`)
+- Avoid repeated depth-cap scans while parsing deeply nested HTML (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2883`)
+- CSS minification no longer copies memory beyond the stylesheet into its output (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2885`)
+- JavaScript minification no longer rescans guard tails when many guards precede a declaration (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2889`)
+- JavaScript minification now keeps declarations in unbraced ``if`` bodies intact and checks symbol table bounds
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2896`)
+- Link resolution now sizes output for expanded internationalized host names before copying them (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2903`)
+- Link resolution no longer rescans a long percent-encoded path for each candidate segment (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2906`)
+- Stop XPath union existence checks after their first matching branch to avoid repeated work on submitted documents
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2908`)
+- Nested ``:has()`` descendant selectors now reuse subtree results within a query (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2909`)
+- Avoid repeated copies of long attribute values in XPath node-set comparisons (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2912`)
+- Reuse XPath document-order ranks during an evaluation and across one XSLT run to avoid repeated sorting (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2916`)
+- ``Query.closest()`` now shares ``:has()`` match results when climbing from multiple elements (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2918`)
+- The XPath regular expression cache now includes large character-class arrays in its memory limit (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2924`)
+- CSS style calculation now reuses sibling positions across repeated ``:nth-child(of S)`` rules, also when ``S`` lists
+  ``:scope`` as one of its selectors (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2931`)
+- XPath and XSLT name tests now reuse namespace resolution within an evaluation (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2948`)
+- ``xsl:number`` no longer crashes or reads out of bounds when a ``count`` or ``from`` pattern ending in an attribute
+  step has a predicate on an element step (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2958`)
+- CSS style calculation now reuses ancestor checks across repeated descendant rules (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2959`)
+- Bound memory used by XPath node-set equality comparisons on nested XML (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2964`)
+- ``Query.closest()`` now handles state selectors and limits sibling scans for ``:nth-child()`` (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`3026`)
+- Long ``:has()`` sibling chains now reuse prefix results within selector queries (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`3064`)
+- Scoped sibling selectors now reuse match results across ``Query.filter()`` candidates (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`3075`)
+- CSS style calculation now reuses sibling suffix results in nested ``:has()`` rules (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`3081`)
+- ``Query.closest()`` and ``Query.filter()`` now share ``:has()`` results across candidate elements (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`3082`)
+- XPath regular expression calls now reuse results for shared attribute values and repeated computed strings without
+  replenishing the work budget (:pr:`3260`) by :user:`gaborbernat`. (:issue:`3085`)
+- XPath queries with regular expression functions now retain walk and position caches for C-only evaluation (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`3086`)
+- XPath existence predicates reuse overlapping axis walks and later path answers (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`3091`)
+- XPath predicates reuse later path-step answers within an evaluation (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`3092`)
+- Cache inherited CSS ``:lang()`` results during a selector call to bound repeated checks on deep trees (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`3093`)
+- Cache CSS ``:empty`` results during a style or query call to bound repeated scans of comment runs (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`3094`)
+- XPath positional value reads stop after the last position they need (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`3095`)
+- :meth:`~turbohtml.Node.to_markdown` closes an HTML block that a converter's result leaves open, such as ``<!--``
+  without ``-->``, so the escaped text after it no longer renders as raw HTML (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` closes or escapes tags a converter result leaves open, reading its lines,
+  container markers, table cells and NUL characters as Markdown readers do, so document text cannot finish them
+  (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` doubles a lone backslash that ends a converter result, so it can no longer cancel
+  the escape of the next character and turn escaped document text into live HTML or markup (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` ends an HTML block that a converter result opens with a custom-element tag such as
+  ``<x-card>``, or that two results open together on one line, so later escaped text stays text (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` ends an HTML block that a converter's result opens inside a quote or list item, so
+  the document text after it stays escaped, and no longer crashes on some results that leave tags open (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` escapes the ``<`` of a converter result that ends inside an inline tag, comment or
+  autolink, so the document text written after it can no longer finish it as live HTML (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` flattens every block inside a converted element in link text, a heading or a table
+  cell as it does outside a converter, so a ``<pre>`` there becomes a code span instead of raw HTML (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` keeps its own code spans and raw inline tags out of a backtick run, link
+  destination or HTML block that a converter result leaves open, so their content stays text (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` keeps later code blocks inert when a converter result opens a code fence after
+  whitespace or markers that an earlier result or a hard break left at the head of its line (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` keeps later code blocks inert when converter results that each hold fewer than
+  three backticks or tildes add up to a code fence at the head of a line (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` keeps later indented code blocks inert when converter results, or a result and the
+  text after it, add up to an ordered list item marker at the head of a line (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` no longer lets document text become the destination of a link reference definition
+  that a nested converter's result opens inside its parent's result (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` no longer lets document text finish a link, image, link reference definition, code
+  span or character reference that a converter result leaves open, even when a later result closes it (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` stops a converter result that leaves a code fence, list item, HTML block or table
+  row open from turning the code blocks after it into live HTML (:pr:`3260`) by :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` stops a converter result whose HTML block markdown-it reads as a table, a ``|``
+  line over a delimiter row, from leaving a later raw HTML block open over the text after it (:pr:`3260`) by
+  :user:`gaborbernat`.
+- :meth:`~turbohtml.Node.to_markdown` writes a blank line after an HTML block that a converter's result opens, so the
+  escaped text after it no longer renders as raw HTML (:pr:`3260`) by :user:`gaborbernat`.
+- A ``Policy`` name the sanitizer writes, such as a ``set_attributes`` key ``x onclick``, now raises :exc:`ValueError`
+  when the sanitizer is built, instead of emitting markup that reparses as other attributes or hanging (:pr:`3260`) by
+  :user:`gaborbernat`.
+- Applying XSLT templates to ``namespace`` axis nodes no longer takes time exponential in document depth: the built-in
+  rule writes nothing for them, and copying one declares the namespace on the output parent (:pr:`3260`) by
+  :user:`gaborbernat`.
+- Compiling an XSLT stylesheet whose expressions share a long namespace URI no longer copies the URI into every compiled
+  expression, which could allocate gigabytes (:pr:`3260`) by :user:`gaborbernat`.
+- Content-bound XSLT variables and parameters release their result tree fragments when their scope ends, so a small
+  document can no longer make a transform hold gigabytes of memory (:pr:`3260`) by :user:`gaborbernat`.
+- Copying XML elements into another tree with ``Range.clone_contents()`` or a deep copy no longer corrupts an attribute
+  value that follows an empty attribute (:pr:`3260`) by :user:`gaborbernat`.
+- Copying namespaced XML elements into deeply nested XSLT output no longer costs time proportional to the output depth
+  for every namespace declaration copied (:pr:`3260`) by :user:`gaborbernat`.
+- Markdown converter results that leave a link reference definition open, with a label over several lines, split across
+  results, or after block quote or list markers, no longer let document text become its destination (:pr:`3260`) by
+  :user:`gaborbernat`.
+- Markdown output no longer lets a code span end a link label that a converter result opened, which turned the paragraph
+  into a link reference definition with the code's text as its destination (:pr:`3260`) by :user:`gaborbernat`.
+- RELAX NG validation no longer crashes when routed validation compares a data pattern that has parameters with a group,
+  choice or interleave (:pr:`3260`) by :user:`gaborbernat`.
+- Running a compiled XSLT stylesheet a second time no longer reads freed namespace prefix data (:pr:`3260`) by
+  :user:`gaborbernat`.
+- The ``parse_xml()`` duplicate namespaced-attribute check and the ``css_path()``, ``xsl:number`` and canonical XML name
+  tables use a per-process keyed hash, so crafted documents can no longer make them quadratic (:pr:`3260`) by
+  :user:`gaborbernat`.
+- XSD validation no longer writes past its attribute list when a type refers to an attribute group before its own
+  attributes, and attribute wildcards no longer overwrite declared attributes (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT ``xsl:number`` no longer re-evaluates a ``count`` or ``from`` pattern that calls ``key()``, ``generate-id()``,
+  ``format-number()``, ``system-property()``, ``function-available()`` or ``element-available()`` for every numbered
+  node, which let a small document stall a transform (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT copies of XML elements below ancestors that redeclare the same namespace prefixes no longer take time quadratic
+  in the nesting depth (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT keys whose values repeat across many nodes, and nested selections of namespace nodes, no longer use gigabytes;
+  past the key allowance or a 64 MiB namespace node cap they raise ``ValueError`` (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT memory use on XML sources that declare many namespace prefixes above deeply nested elements no longer grows with
+  the prefix count times the depth (:pr:`3260`) by :user:`gaborbernat`.
+- XSLT raises ``ValueError`` once the result tree and the fragments and strings its variables hold outgrow 1152 MiB plus
+  four times the source, and building them counts toward ``operation_limit`` (:pr:`3260`) by :user:`gaborbernat`.
+
+.. _release-1-18-0-performance:
+
+Performance
+===========
+
+- Keep child counts and reuse sibling positions for indexing and reversing nodes (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2640`)
+- XML Schema validation now reuses memory across elements with different numbers of children (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2646`)
+- Checking a series of radio buttons now indexes their groups once instead of scanning the form on every assignment
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2657`)
+- Writing ``Text.data`` keeps computed styles when the edit leaves selector matches and stylesheets unchanged
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2659`)
+- Limited tag lookups such as ``select_one("head")`` no longer rebuild the document index after every edit (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2667`)
+- Repeated edits to an unshared attribute reuse its value buffer, so removing classes one by one no longer keeps every
+  intermediate class list in memory (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2668`)
+- ``find()`` and ``iterfind()`` stop after the requested matches for simple child and descendant paths, where
+  ``iterfind()`` now yields lazily like ``xml.etree.ElementTree`` and visits elements added during the loop (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2678`)
+- Sorting a small group of roots for ``Query.find()`` no longer repeatedly walks long sibling lists (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2679`)
+- ``drop_tree()`` and ``drop_tag()`` merge the text around a dropped element, so reading ``text`` or ``tail`` after each
+  drop no longer walks every earlier fragment (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2699`)
+- Passing unused XPath extensions no longer disables shared axis walks (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2710`)
+- Filtering interleaved elements from several documents now reuses sibling positions within each document (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2722`)
+- XML Schema and RELAX NG pattern checks now reuse the compiled expression without comparing the pattern text again
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2723`)
+- Calling ``Query.parent()`` or ``Query.siblings()`` on nodes from many documents now takes linear time (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2732`)
+- Keep CSS path id counts across edits to subtrees without ids and refresh only the affected sibling positions
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2739`)
+- Ids and custom tag names in one CSS or XPath path share 1,024 characters; past that, an id no longer anchors the path
+  and a custom tag name becomes a positional step (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2765`)
+- Bound live Range ancestry checks by the size of the removed subtree (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2767`)
+- JavaScript minification checks earlier initializers once per declaration when moving constants into closures
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2768`)
+- CSS minification stops a merge search at long selectors and blocks with many nested rules, leaving those rules
+  separate (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2773`)
+- RELAX NG checks a shared element or attribute name class once per start tag or attribute (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2775`)
+- XML Schema validation parses date, time and duration bounds once at compile time and no longer reads past a value's
+  fractional-second digits (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2781`)
+- A single ``Query.find()`` now reuses sibling positions across roots in the same tree (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2784`)
+- Avoid retrying child positions when XSD particles repeat or nest. Validation raises :exc:`ValueError` when nested
+  alternatives exhaust the document’s matching budget (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2787`)
+- Class selectors now run in linear time after editing classes on copies of an unclosed formatting element (:pr:`3260`)
+  by :user:`gaborbernat`. (:issue:`2792`)
+- XML Schema validation now resolves group, attribute group and complex type base references once when the schema
+  compiles (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2796`)
+- ``computed_style()`` ranks repeated declarations once and reuses the cascade when elements match the same rules
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2798`)
+- JavaScript minification now inlines adjacent single-use aliases together, avoiding repeated scans of the next
+  statement (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2799`)
+- JavaScript minification uses less memory for names referenced across deeply nested scopes while preserving short names
+  (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2802`)
+- Index wildcard namespace lists when compiling an XSD schema (:pr:`3260`) by :user:`gaborbernat`. (:issue:`2808`)
+- JavaScript minification joins nested string additions without encoding each intermediate string (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2810`)
+- Repeated XML Schema attribute declarations now share an index entry for each qualified name (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2814`)
+- CSS minification reuses nested ``calc()`` results when it cannot simplify the outer expression (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2815`)
+- Reuse sibling positions when moving live Range boundaries after edits (:pr:`3260`) by :user:`gaborbernat`.
+  (:issue:`2818`)
+- Compiling a selector with ``:scope`` and a long list inside ``:has()`` now takes linear time (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2822`)
+- ``computed_style()`` shares each CSS value string across elements that use the same declaration (:pr:`3260`) by
+  :user:`gaborbernat`. (:issue:`2823`)
+- :meth:`turbohtml.query.Query.find` over many roots of one document shares sibling-combinator walks across roots for
+  selectors without ``:scope``, instead of repeating them per root (:pr:`3260`) by :user:`gaborbernat`.
+- CSS queries with many sibling alternatives no longer cost up to twice as much depending on where the allocator placed
+  the compiled selector (:pr:`3260`) by :user:`gaborbernat`.
+- XML Schema resolves element and attribute ``type`` names, and the base type of an inherited ``xs:all``, once at
+  compile time, so validation time no longer grows with name length (:pr:`3260`) by :user:`gaborbernat`.
+- XPath evaluates a context-free subexpression such as ``count(/html/body/text())`` once per evaluation and reuses a
+  step's result per context node, within a 64 MiB allowance, so nested positional predicates answer in linear time
+  (:pr:`3260`) by :user:`gaborbernat`.
+- XPath keeps the value of a predicate subexpression per context node, position and size, so predicates that nest
+  ``count()``, ``sum()`` or string functions over ``position()`` and ``last()`` no longer grow a power per level
+  (:pr:`3260`) by :user:`gaborbernat`.
+
 .. _release-1-17-5:
 
 **********************

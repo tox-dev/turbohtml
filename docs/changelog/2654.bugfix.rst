@@ -1,2 +1,0 @@
-``xsl:number level="any"`` no longer crashes after a fragment root is detached; the detached fragment's wrapper now
-appears under ``/``, so an identity transform includes it.

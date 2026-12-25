@@ -1,1 +1,0 @@
-Transliterated no-break spaces no longer turn line-leading text into Markdown headings.

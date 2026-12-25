@@ -1,2 +1,0 @@
-XPath name tests on namespaced XML documents stay fast between attribute edits and node moves or unlinks in any tree,
-and no longer use a stale namespace for an element queried while detached, then inserted.

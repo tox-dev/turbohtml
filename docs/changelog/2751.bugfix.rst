@@ -1,1 +1,0 @@
-``minify()`` keeps options inside ``noscript`` from appearing in ``selectedcontent`` when scripting is on.

@@ -1,1 +1,0 @@
-The ``nofollow`` and ``target_blank`` callbacks now recognize scheme-relative links and whitespace in web URLs.

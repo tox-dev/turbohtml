@@ -1,1 +1,0 @@
-CSS ``:nth-child(of S)`` matching now limits the memory used by sibling position maps and raises ``ValueError`` past it.

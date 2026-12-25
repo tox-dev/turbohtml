@@ -1,2 +1,0 @@
-RELAX NG now enforces the ``length``, ``totalDigits`` and ``fractionDigits`` datatype parameters. Both validators ignore
-leading integer zeros and trailing fractional zeros when counting decimal digits.

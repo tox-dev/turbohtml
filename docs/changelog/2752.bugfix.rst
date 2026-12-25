@@ -1,1 +1,0 @@
-``to_source()`` closes paragraphs before tables when writing a subtree or after the doctype was removed.

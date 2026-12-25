@@ -1,1 +1,0 @@
-Stop XPath union existence checks after their first matching branch to avoid repeated work on submitted documents.

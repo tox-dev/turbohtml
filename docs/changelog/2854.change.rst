@@ -1,2 +1,0 @@
-Parsing no longer exhausts memory copying long attributes onto reopened HTML formatting elements; copies past the
-allowance keep their tags without attributes.

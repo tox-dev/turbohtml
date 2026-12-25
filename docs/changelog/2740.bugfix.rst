@@ -1,2 +1,0 @@
-:func:`turbohtml.clean.minify` no longer turns part of a malformed inline style such as ``@5{}position:fixed`` into an
-active declaration when CSS minification is enabled.

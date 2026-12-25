@@ -1,1 +1,0 @@
-The XPath regular expression cache now includes large character-class arrays in its memory limit.

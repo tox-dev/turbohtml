@@ -1,1 +1,0 @@
-The sanitizer removes template markers before filtering style sheets so a marker cannot hide an ``@import`` rule.

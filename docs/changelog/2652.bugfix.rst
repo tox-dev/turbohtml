@@ -1,1 +1,0 @@
-``rewrite()`` now keeps end tags in SVG and MathML that clear active formatting or the current form.

@@ -1,2 +1,0 @@
-``find()`` and ``iterfind()`` stop after the requested matches for simple child and descendant paths, where
-``iterfind()`` now yields lazily like ``xml.etree.ElementTree`` and visits elements added during the loop.

@@ -1,2 +1,0 @@
-RELAX NG compiles wide name choices without exhausting the C stack when names share a priority. Compilation raises
-:exc:`ValueError` if the name set grows beyond 256 levels.
