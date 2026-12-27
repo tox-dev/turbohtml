@@ -9562,12 +9562,30 @@ static TH_NOINLINE void md_trace_open_result(md_ctx *ctx, Py_ssize_t emitted, Py
 static th_node *md_pre_code(md_ctx *ctx, th_node *node);
 static const Py_UCS4 *md_pre_language(md_ctx *ctx, th_node *node, th_node *code, Py_ssize_t *length);
 
+/* The state the HTML tokenizer is in past data from 0 to end, read from its data state. */
+static md_tok md_tok_state(const Py_UCS4 *data, Py_ssize_t end) {
+    md_tok tok = {.state = MD_TOK_DATA, .text = -1};
+    Py_ssize_t start = 0;
+    for (Py_ssize_t index = 0; index < end; index++) {
+        TH_WORK_STEP();
+        if (data[index] == '\n') {
+            md_tok_line(&tok, data, start, index);
+            start = index + 1;
+        }
+    }
+    /* md_tok_line reads a line ending past end too, which takes no state out of a tag, a comment or an element's text
+       but that after a lone `<` right before end, which the `<pre>` written there leaves text all the same */
+    md_tok_line(&tok, data, start, end);
+    return tok;
+}
+
 /* The result a pre's converter returned, with the text it was handed, the pre's code laid out as escaped prose, written
    as md_put_raw_code writes the code wherever the converter's text before it may put that text in raw HTML: a `<` at
    the head of a line may open an HTML block (CommonMark 4.6), and one on the text's first line a tag it sits in, where
    the backslashes that escape the prose do not apply. Elsewhere the text reads as prose, as it does unconverted. Only
-   the one place that holds the text is written, so the converter's own markup stays as it wrote it. As a new
-   reference, or NULL on failure. */
+   the one place that holds the text is written, and only where a browser reads it as markup: in a comment, a tag or
+   the text of a script, style or textarea, the code element would end what holds the text, or its end tag the HTML
+   block, where the writer then would not close the element. As a new reference, or NULL on failure. */
 static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject *result, PyObject *content) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     Py_ssize_t size = PyUnicode_GET_LENGTH(content);
@@ -9598,7 +9616,7 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
     if (raw && data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;           /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    if (!raw) {
+    if (!raw || md_tok_state(data, found).state != MD_TOK_DATA) {
         if (data != room) {
             PyMem_Free(data);
         }
@@ -9623,10 +9641,11 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
         replaced = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, written.data, written.len);
     }
 #ifdef MD_CHECK_PASSES
-    /* the converter's text around the code stays as it wrote it */
+    /* the converter's text around the code stays as it wrote it, and leaves no element's text open that it closed */
     Py_ssize_t tail = len - found - size;
     if (memcmp(written.data, data, (size_t)found * sizeof(Py_UCS4)) != 0 ||
-        memcmp(&written.data[written.len - tail], &data[found + size], (size_t)tail * sizeof(Py_UCS4)) != 0) {
+        memcmp(&written.data[written.len - tail], &data[found + size], (size_t)tail * sizeof(Py_UCS4)) != 0 ||
+        (md_tok_state(written.data, written.len).state == MD_TOK_TEXT && md_tok_state(data, len).state != MD_TOK_TEXT)) {
         abort();
     }
 #endif

@@ -9563,7 +9563,6 @@ def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSt
         pytest.param("<h2>{}</h2>", "<div>\n{}", "## \n\n<div>\n<pre><code>{}</code></pre>", id="heading"),
         pytest.param("{}", "<b>{}", "<b><pre><code>{}</code></pre>", id="inline-tag"),
         pytest.param("{}", "x <i>{}", "x <i><pre><code>{}</code></pre>", id="tag-mid-line"),
-        pytest.param("{}", "<span title='{}'>", "<span title='<pre><code>{}</code></pre>'>", id="attribute"),
     ],
 )
 def test_converter_on_pre_putting_its_text_in_raw_html_gets_the_code_as_html(
@@ -9616,6 +9615,27 @@ def test_converter_on_pre_whose_text_its_markup_holds_too_keeps_the_markup(wrap:
     assert markdown == f"{expected}\n\nx{{color:red}}"
     rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
     assert "color" not in "".join(style.text for style in rendered.select("style"))
+
+
+@pytest.mark.parametrize(
+    ("wrap", "expected"),
+    [
+        pytest.param("<style>{}", "<style>a\n</style>", id="style"),
+        pytest.param("<script>\n{}", "<script>\na\n</script>", id="script"),
+        pytest.param("<TEXTAREA >{}", "<TEXTAREA >a\n</textarea>", id="textarea"),
+        pytest.param("<span title='{}'>", "<span title='a'>", id="attribute"),
+        pytest.param("<!--\n{}", "<!--\na\n-->", id="comment"),
+        pytest.param("<?x {}", "<?x a\n?>", id="processing-instruction"),
+    ],
+)
+def test_converter_on_pre_putting_its_text_where_html_reads_text_keeps_it_prose(wrap: str, expected: str) -> None:
+    # there a browser reads no tag, and the code element would end what holds the text early, or its end tag the HTML
+    # block a style opens, after which the writer adds no end tag and the rest of the document is CSS
+    converters = {"pre": lambda _element, text: wrap.format(text)}
+    markdown = parse("<pre>a</pre><p>x{color:red}</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{expected}\n\nx{{color:red}}"
+    rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
+    assert "color" not in "".join(element.text for element in rendered.select("style, script, textarea"))
 
 
 def test_converter_on_foreign_element_putting_its_text_after_a_tag_keeps_it_prose() -> None:
