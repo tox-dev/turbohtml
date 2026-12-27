@@ -4680,12 +4680,18 @@ static int replace_attribute(engine *eng, th_node *out_parent, const Py_UCS4 *ur
     return 0;
 }
 
-/* The prefix a namespaced attribute takes on out_parent under section 7.1.3: one the element already binds to nsuri,
-   else a fresh ns_N it declares, spelled into generated. An ns_N name any result element declares is skipped, since
+/* The prefix a namespaced attribute takes on out_parent under section 7.1.3: xml for the XML namespace, one the element
+   already binds to nsuri, else a fresh ns_N it declares, spelled into generated. An ns_N name any result element declares is skipped, since
    out_parent, or an attribute already on it, can rely on an ancestor's binding of it. The output tree interns only
    names some element carries, so the test is one lookup however deep out_parent sits. */
 static int attribute_ns_prefix(engine *eng, th_node *out_parent, const Py_UCS4 *nsuri, Py_ssize_t nsuri_len,
                                char generated[32], const char **prefix, Py_ssize_t *prefix_len) {
+    /* Namespaces in XML 1.0 section 3 lets no other prefix bind it, and xml needs no declaration */
+    if (ucs4_ascii_eq(nsuri, nsuri_len, XP_XML_NS_URI)) {
+        *prefix = "xml";
+        *prefix_len = 3;
+        return 0;
+    }
     if (output_prefix_for_uri(eng, out_parent, nsuri, nsuri_len, prefix, prefix_len) < 0) { /* GCOVR_EXCL_BR_LINE */
         return fail(eng, "out of memory");                                                  /* GCOVR_EXCL_LINE */
     }
