@@ -5,6 +5,7 @@ import re
 import sys
 import threading
 from collections.abc import Mapping
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias, assert_type, cast
 
@@ -1303,6 +1304,37 @@ def test_extensions_mapping_read_once_per_evaluation(
 
     items[None, "drop"] = drop
     assert evaluate(extension_doc, wrap(items)) == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(
+    ("expression", "prepare", "expected"),
+    [
+        pytest.param("count(//a[f()])", lambda root: root.children[1].extract, 2.0, id="gathered-keeps-removed"),
+        pytest.param(
+            "count(//a[f()])", lambda root: partial(root.append, Element("a")), 2.0, id="gathered-misses-added"
+        ),
+        pytest.param("count(/r[f()]/a)", lambda root: root.children[1].extract, 1.0, id="later-step-sees-removal"),
+        pytest.param(
+            "count(/r[f()]/a)", lambda root: partial(root.append, Element("a")), 3.0, id="later-step-sees-addition"
+        ),
+    ],
+)
+def test_extension_editing_the_queried_tree(
+    expression: str, prepare: Callable[[Element], Callable[[], object]], expected: float
+) -> None:
+    # the how-to's guarantee: memory-safe, later steps see the edit, node-sets gathered before it are not refreshed;
+    # each edit leaves the tree as it was after its first run, however often the function is called
+    document = parse_xml("<r><a/><a/></r>")
+    root = document.xpath_one("/r")
+    assert isinstance(root, Element)
+    edit = prepare(root)
+
+    def change(_context: SimpleNamespace) -> bool:
+        edit()
+        gc.collect()
+        return True
+
+    assert document.xpath(expression, extensions={(None, "f"): change}) == pytest.approx(expected)
 
 
 def test_extensions_dict_emptied_mid_query_stops_finding_the_function(extension_doc: turbohtml.Node) -> None:

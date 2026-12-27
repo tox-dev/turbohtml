@@ -247,6 +247,10 @@ function removed from it mid-query is no longer found. Any other mapping is copi
 :meth:`~turbohtml.Node.xpath` or :class:`~turbohtml.XPath` receives it, and an exception its iteration or lookup raises
 propagates from that call.
 
+Extension functions should not edit the tree being queried. An edit is memory-safe, and steps evaluated after it see the
+edited tree, but node-sets the expression gathered before it are not refreshed: they keep removed nodes and miss added
+ones.
+
 When one expression runs over many nodes or documents -- a scraper looping rows, or one query across a corpus -- compile
 it once with :class:`turbohtml.XPath` instead of re-parsing it on every :meth:`~turbohtml.Node.xpath` call. Bind
 ``smart_strings`` and ``extensions`` at construction, then call the object with a context node and any ``$name``
