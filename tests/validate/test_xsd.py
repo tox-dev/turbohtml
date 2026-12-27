@@ -8662,6 +8662,18 @@ def _edc_schema(content: str, definitions: str = "", attributes: str = "") -> st
             "c",
             id="declared-and-default-type",
         ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="c" type="xs:string"/><xs:group ref="t:a"/><xs:group ref="t:b"/>'
+                "</xs:sequence>",
+                '<xs:group name="a"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence></xs:group>'
+                '<xs:group name="b"><xs:sequence><xs:element name="d" type="xs:int"/></xs:sequence></xs:group>'
+                '<xs:complexType name="p"><xs:sequence><xs:element name="d" type="xs:string"/></xs:sequence>'
+                "</xs:complexType>",
+            ),
+            "c",
+            id="three-tables-of-one-name",
+        ),
     ],
 )
 def test_element_declarations_consistent_refuses_two_types(schema: str, name: str) -> None:
@@ -8794,6 +8806,22 @@ def test_element_declarations_consistent_refuses_two_types(schema: str, name: st
             "<c>1</c>",
             id="text-and-comments",
         ),
+        pytest.param(
+            '<xs:sequence><xs:element ref="t:h"/><xs:element ref="t:h"/></xs:sequence>',
+            '<xs:element name="h"/><xs:element name="c" type="xs:int" substitutionGroup="t:h"/>',
+            "<t:c>1</t:c><t:h/>",
+            id="one-substitution-group-twice",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:group ref="t:g1"/><xs:group ref="t:g2"/></xs:sequence>',
+            '<xs:group name="a"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence></xs:group>'
+            '<xs:group name="b"><xs:sequence><xs:element name="c" type="xs:int" minOccurs="0"/></xs:sequence>'
+            '</xs:group><xs:group name="g1"><xs:sequence><xs:group ref="t:a"/><xs:group ref="t:b"/></xs:sequence>'
+            '</xs:group><xs:group name="g2"><xs:sequence><xs:group ref="t:b"/><xs:group ref="t:a"/></xs:sequence>'
+            "</xs:group>",
+            "<c>1</c><c>2</c><c>3</c>",
+            id="groups-meeting-the-same-groups",
+        ),
     ],
 )
 def test_element_declarations_consistent_accepts(content: str, definitions: str, children: str) -> None:
@@ -8823,26 +8851,137 @@ def test_element_declarations_consistent_tells_many_names_apart() -> None:
     assert check(schema, f"<t:r xmlns:t='urn:t'>{children}</t:r>").valid
 
 
-def test_element_declarations_consistent_compiles_linearly(work_steps: WorkSteps) -> None:
-    def build(count: int) -> Callable[[], XMLSchema]:
-        # every type references the same groups and adds a name the group declares with another type elsewhere
-        types = "".join(
-            f'<xs:complexType name="t{index}"><xs:sequence><xs:group ref="t:g"/><xs:element name="d{index % 7}"'
-            ' type="xs:int"/></xs:sequence></xs:complexType>'
-            for index in range(count)
-        )
-        group = "".join(f'<xs:element name="c{index}" type="xs:int"/>' for index in range(50))
-        return partial(
-            XMLSchema,
-            _edc_schema(
-                '<xs:sequence><xs:element name="c0" type="xs:string"/><xs:element name="d0" type="xs:string"/>'
-                "</xs:sequence>",
-                f'<xs:group name="g"><xs:sequence><xs:group ref="t:h"/></xs:sequence></xs:group><xs:group name="h">'
-                f"<xs:sequence>{group}</xs:sequence></xs:group>{types}",
-            ),
-        )
+def test_element_declarations_consistent_accepts_many_mixes() -> None:
+    assert check(_edc_mixes('<xs:group ref="t:g0"/>'), "<t:r xmlns:t='urn:t'/>").valid
 
-    work_steps.assert_linear(build, (200, 800))
+
+def _edc_mixes(last: str) -> str:
+    # 600 groups each meet a mix of 9 or 10 of 600 groups: more pairs of groups than the pair memo has room for
+    names = [[f'<xs:element name="n{index}_{name}" type="xs:string"/>' for name in range(6)] for index in range(600)]
+    groups = "".join(
+        f'<xs:group name="g{index}"><xs:sequence>{"".join(names[index])}</xs:sequence></xs:group>'
+        for index in range(600)
+    )
+    refs = [f'<xs:group ref="t:g{index}"/>' for index in range(600)]
+
+    def mix(index: int) -> str:
+        # mix m takes every (m % 59 + 1)th group from its own start, so few pairs repeat across mixes
+        picked = (refs[(index * 61 + step * (index % 59 + 1)) % 600] for step in range(9 + index % 2))
+        return f'<xs:group name="m{index}"><xs:choice>{"".join(picked)}</xs:choice></xs:group>'
+
+    mixes = "".join(mix(index) for index in range(600))
+    twins = "".join(f'<xs:element name="n{index}_{name}"/>' for index in range(600) for name in range(6))
+    return _edc_schema(
+        "",
+        f'{groups}{mixes}<xs:group name="w"><xs:choice>{twins}</xs:choice></xs:group><xs:group name="last">'
+        f"<xs:choice>{last}</xs:choice></xs:group>",
+    )
+
+
+def test_element_declarations_consistent_refuses_the_mix_that_disagrees() -> None:
+    with pytest.raises(ValueError, match=r"^elements named 'n0_0' in one content model must have the same named type$"):
+        XMLSchema(_edc_mixes('<xs:group ref="t:g0"/><xs:element name="n0_0" type="xs:int"/>'))
+
+
+def _edc_shared_groups(count: int) -> str:
+    # every type references the same groups and adds a name the group declares with another type elsewhere
+    types = "".join(
+        f'<xs:complexType name="t{index}"><xs:sequence><xs:group ref="t:g"/><xs:element name="d{index % 7}"'
+        ' type="xs:int"/></xs:sequence></xs:complexType>'
+        for index in range(count)
+    )
+    group = "".join(f'<xs:element name="c{index}" type="xs:int"/>' for index in range(50))
+    return _edc_schema(
+        '<xs:sequence><xs:element name="c0" type="xs:string"/><xs:element name="d0" type="xs:string"/></xs:sequence>',
+        f'<xs:group name="g"><xs:sequence><xs:group ref="t:h"/></xs:sequence></xs:group><xs:group name="h">'
+        f"<xs:sequence>{group}</xs:sequence></xs:group>{types}",
+    )
+
+
+def _edc_members(count: int) -> str:
+    # count types each refer to a head whose count members are declared, qualified like them, with another type
+    # elsewhere
+    members = "".join(f'<xs:element name="m{index}" substitutionGroup="t:h"/>' for index in range(count))
+    twins = "".join(f'<xs:element name="m{index}" type="xs:int"/>' for index in range(count))
+    types = "".join(
+        f'<xs:complexType name="t{index}"><xs:sequence><xs:element ref="t:h"/></xs:sequence></xs:complexType>'
+        for index in range(count)
+    )
+    return _edc_schema(
+        "",
+        f'<xs:element name="h"/>{members}<xs:complexType name="w"><xs:choice>{twins}</xs:choice></xs:complexType>'
+        f"{types}",
+        ' elementFormDefault="qualified"',
+    )
+
+
+def _edc_extensions(count: int) -> str:
+    # count types each extend one base of count names, which are declared with another type elsewhere
+    names = "".join(f'<xs:element name="e{index}" type="xs:string" minOccurs="0"/>' for index in range(count))
+    twins = "".join(f'<xs:element name="e{index}" type="xs:int"/>' for index in range(count))
+    types = "".join(
+        f'<xs:complexType name="t{index}"><xs:complexContent><xs:extension base="t:b"><xs:sequence>'
+        '<xs:element name="e0" type="xs:string" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent>'
+        f'</xs:complexType><xs:complexType name="u{index}"><xs:complexContent><xs:extension base="t:t{index}"/>'
+        "</xs:complexContent></xs:complexType>"
+        for index in range(count)
+    )
+    return _edc_schema(
+        "",
+        f'<xs:complexType name="b"><xs:sequence>{names}</xs:sequence></xs:complexType>'
+        f'<xs:complexType name="w"><xs:choice>{twins}</xs:choice></xs:complexType>{types}',
+    )
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(_edc_shared_groups, id="shared-groups"),
+        pytest.param(_edc_members, id="substitution-group-members"),
+        pytest.param(_edc_extensions, id="extensions-of-one-base"),
+    ],
+)
+def test_element_declarations_consistent_compiles_linearly(shape: Callable[[int], str], work_steps: WorkSteps) -> None:
+    # definitions share the tables of what they meet, so growing both the tables and the definitions meeting them stays
+    # linear
+    work_steps.assert_linear(lambda count: partial(XMLSchema, shape(count)), (200, 800))
+
+
+def test_element_declarations_consistent_keeps_no_copy_per_type(peak_bytes: PeakBytes) -> None:
+    # 3000 types meeting a substitution group of 3000 members take no table each: the peak stays near that of the same
+    # schema whose names all have one type, where the check has nothing to keep. The schema is built in the child: a
+    # Windows command line holds about 32,000 characters
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml.validate import XMLSchema\n"
+        "count = range(3000)\n"
+        "members = ''.join(f'<xs:element name=\"m{index}\" substitutionGroup=\"h\"/>' for index in count)\n"
+        "twins = ''.join(f'<xs:element name=\"m{index}\" type=\"{sys.argv[1]}\"/>' for index in count)\n"
+        "types = ''.join(f'<xs:complexType name=\"t{index}\"><xs:sequence><xs:element ref=\"h\"/>'"
+        " '</xs:sequence></xs:complexType>' for index in count)\n"
+        'source = (\'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="h"/>\''
+        " + members + '<xs:complexType name=\"w\"><xs:choice>' + twins + '</xs:choice></xs:complexType>'"
+        " + types + '</xs:schema>')\n"
+        "tracemalloc.start()\nXMLSchema(source)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ("xs:int",)) < peak_bytes(script, ("xs:anyType",)) * 3 // 2
+
+
+def test_element_declarations_consistent_limits_its_work() -> None:
+    # each of 200 groups meets a different 199 of 200 groups of 100 names: every pair is compared once, yet probing
+    # the pairs again costs each group the square of what it references
+    names = [[f'<xs:element name="n{index}_{name}" type="xs:string"/>' for name in range(100)] for index in range(200)]
+    groups = "".join(
+        f'<xs:group name="g{index}"><xs:sequence>{"".join(names[index])}</xs:sequence></xs:group>'
+        for index in range(200)
+    )
+    refs = [f'<xs:group ref="t:g{index}" minOccurs="0"/>' for index in range(200)]
+    mixes = "".join(
+        f'<xs:group name="m{mix}"><xs:choice>{"".join(refs[:mix] + refs[mix + 1 :])}</xs:choice></xs:group>'
+        for mix in range(200)
+    )
+    twins = "".join(f'<xs:element name="n{index}_{name}"/>' for index in range(200) for name in range(100))
+    with pytest.raises(ValueError, match=r"^content models meet element declarations in more than \d+ combinations"):
+        XMLSchema(_edc_schema("", f'{groups}{mixes}<xs:group name="w"><xs:choice>{twins}</xs:choice></xs:group>'))
 
 
 _QNAME_DEFINITIONS: Final[str] = (
