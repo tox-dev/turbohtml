@@ -244,6 +244,23 @@ typedef struct {
     qname base;
     const char *ns; /* XSD_NS or RNG_NS when the name is in that namespace, else NULL */
 } sqname_entry;
+
+/* One name of an xs:list's itemType or an xs:union's memberTypes. */
+typedef struct {
+    const Py_UCS4 *text; /* as written, for the message that refuses it */
+    Py_ssize_t text_len;
+    qname name;
+} sqmember;
+
+/* The QNames in ref, substitutionGroup and an xs:list's itemType or an xs:union's memberTypes, at the sqnames index
+   of their element. Only the compile reads them, but resolving each where it is read walks the ancestors again, so
+   the walk that builds sqnames resolves them as well. */
+typedef struct {
+    qname ref;
+    qname head;
+    sqmember *members;
+    Py_ssize_t member_count;
+} sqref_entry;
 static const sqname_entry *schema_node_entry(const struct th_schema *schema, th_node *node);
 static const qname *schema_node_qname(const struct th_schema *schema, th_node *node);
 
@@ -957,6 +974,8 @@ typedef struct th_schema {
     /* every schema element node's resolved qname, in document order */
     sqname_entry *sqnames;
     Py_ssize_t sqname_count;
+    /* an XSD schema's sqref_entry per sqnames entry, in names_mem: the compile alone reads them */
+    sqref_entry *sqrefs;
     /* each schema element node's sqnames position, by its th_node seq; a parsed schema numbers its nodes uniquely */
     int32_t *sqname_by_seq;
     /* every pattern facet and RELAX NG pattern param in document order, and the distinct ones sorted by text for
@@ -1086,6 +1105,11 @@ static const qname *schema_node_qname(const th_schema *schema, th_node *node) {
     return &schema_node_entry(schema, node)->name;
 }
 
+/* The QNames in a schema element's reference attributes; only an XSD compile builds and reads them. */
+static const sqref_entry *schema_node_refs(const th_schema *schema, th_node *node) {
+    return &schema->sqrefs[schema->sqname_by_seq[node->seq]];
+}
+
 /* The node after `node` in document order, past its descendants, without leaving `root`'s subtree; NULL at its end.
    Schema tree walks step with this and schema_walk_next instead of recursing once per level, so a schema nested up to
    TH_VALIDATE_MAX_DEPTH costs them no C stack. */
@@ -1140,23 +1164,81 @@ static Py_ssize_t ns_scope_enter(th_schema *schema, th_tree *tree, th_node *elem
 static void ns_scope_leave(th_schema *schema, Py_ssize_t mark);
 static qname node_qname_scoped(th_schema *schema, const Py_UCS4 *name, Py_ssize_t name_len, int is_attr);
 
-/* The QName an attribute holds, its prefix resolved in scope at `element`, or an empty qname when the attribute is
-   absent. */
-static qname attr_qname_scoped(th_schema *schema, th_node *element, const char *name, Py_ssize_t name_len) {
-    const th_node_attr *attr = attr_exact(schema->tree, element, name, name_len);
-    if (attr == NULL) {
-        return (qname){NULL, 0, NULL, 0};
+/* The QName an attribute value holds (XSD 1.0 3.15.3), its prefix resolved in the scope the walk has entered. A prefix
+   bound to nothing keeps the whole value as the local part, in no namespace, so it names no component and no
+   built-in. */
+static qname value_qname_scoped(th_schema *schema, const Py_UCS4 *value, Py_ssize_t len) {
+    qname name = node_qname_scoped(schema, value, len, 0);
+    if (name.uri == NULL && name.local != value) {
+        name = (qname){value, len, NULL, 0};
     }
-    return node_qname_scoped(schema, attr->value, attr->value_len, 0);
+    return name;
 }
 
-/* The element's declarations are entered before this runs, so they apply to its own name and attribute values. */
-static void schema_fill_qname(th_schema *schema, th_node *element, Py_ssize_t at) {
-    schema->sqnames[at].node = element;
-    schema->sqnames[at].name = node_qname_scoped(schema, element->text, element->text_len, 0);
-    schema->sqnames[at].type = attr_qname_scoped(schema, element, "type", 4);
-    schema->sqnames[at].base = attr_qname_scoped(schema, element, "base", 4);
-    schema->sqnames[at].ns = schema_ns_of(&schema->sqnames[at].name);
+static int attr_name_is(const char *name, Py_ssize_t len, const char *want) {
+    return (size_t)len == strlen(want) && memcmp(name, want, (size_t)len) == 0;
+}
+
+static int schema_fill_members(th_schema *schema, const th_node_attr *attr, sqref_entry *refs) {
+    const Py_UCS4 *names = attr->value;
+    const Py_ssize_t len = attr->value_len;
+    Py_ssize_t count = 0;
+    for (Py_ssize_t at = 0; at < len; at++) {
+        count += !is_xml_space(names[at]) && (at == 0 || is_xml_space(names[at - 1]));
+    }
+    if (count == 0) {
+        return 0;
+    }
+    refs->members = arena_alloc(&schema->names_mem, (size_t)count * sizeof(sqmember));
+    if (refs->members == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;               /* GCOVR_EXCL_LINE */
+    }
+    for (Py_ssize_t at = 0; at < len; at++) {
+        if (is_xml_space(names[at])) {
+            continue;
+        }
+        Py_ssize_t end = at;
+        while (end < len && !is_xml_space(names[end])) {
+            end++;
+        }
+        refs->members[refs->member_count++] =
+            (sqmember){names + at, end - at, value_qname_scoped(schema, names + at, end - at)};
+        at = end;
+    }
+    return 0;
+}
+
+/* The element's declarations are entered before this runs, so they apply to its own name and attribute values. One
+   pass over the attributes reads every QName-valued one, since an element may carry thousands of declarations. */
+static int schema_fill_qname(th_schema *schema, th_node *element, Py_ssize_t at) {
+    sqname_entry *entry = &schema->sqnames[at];
+    sqref_entry *refs = &schema->sqrefs[at];
+    *entry = (sqname_entry){.node = element, .name = node_qname_scoped(schema, element->text, element->text_len, 0)};
+    entry->ns = schema_ns_of(&entry->name);
+    *refs = (sqref_entry){.members = NULL};
+    const char *members = NULL;
+    if (entry->ns == XSD_NS) {
+        members = u_eq_ascii(entry->name.local, entry->name.local_len, "list")    ? "itemType"
+                  : u_eq_ascii(entry->name.local, entry->name.local_len, "union") ? "memberTypes"
+                                                                                  : NULL;
+    }
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        const th_node_attr *attr = &element->attrs[index];
+        Py_ssize_t alen = 0;
+        const char *abytes = th_attr_name(schema->tree, attr->name_atom, &alen);
+        qname *slot = attr_name_is(abytes, alen, "type")                ? &entry->type
+                      : attr_name_is(abytes, alen, "base")              ? &entry->base
+                      : attr_name_is(abytes, alen, "ref")               ? &refs->ref
+                      : attr_name_is(abytes, alen, "substitutionGroup") ? &refs->head
+                                                                        : NULL;
+        if (slot != NULL) {
+            *slot = value_qname_scoped(schema, attr->value, attr->value_len);
+        } else if (members != NULL && attr_name_is(abytes, alen, members) &&
+                   schema_fill_members(schema, attr, refs) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;                                            /* GCOVR_EXCL_LINE */
+        }
+    }
+    return 0;
 }
 
 /* Index the entries by node seq, so a lookup, made per schema node an instance node visits, costs one load. */
@@ -1177,8 +1259,11 @@ static int schema_build_qname_cache(th_schema *schema) {
     th_node *document = th_tree_document(schema->tree);
     Py_ssize_t count = schema_count_elements(document);
     schema->sqnames = arena_alloc(&schema->mem, (size_t)count * sizeof(sqname_entry));
-    if (schema->sqnames == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return -1;                 /* GCOVR_EXCL_LINE */
+    schema->sqrefs = arena_alloc(&schema->names_mem, (size_t)count * sizeof(sqref_entry));
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (schema->sqnames == NULL || schema->sqrefs == NULL) {
+        /* GCOVR_EXCL_BR_STOP */
+        return -1; /* GCOVR_EXCL_LINE */
     }
     /* the scope mark each open element entered at, so leaving the element unbinds the declarations it made */
     Py_ssize_t local[16];
@@ -1195,7 +1280,10 @@ static int schema_build_qname_cache(th_schema *schema) {
             }
             marks = grown;
             marks[depth++] = ns_scope_enter(schema, schema->tree, node);
-            schema_fill_qname(schema, node, at++);
+            if (schema_fill_qname(schema, node, at++) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                walk_release(marks, local);                  /* GCOVR_EXCL_LINE */
+                return -1;                                   /* GCOVR_EXCL_LINE */
+            }
             if (node->first_child != NULL) {
                 node = node->first_child;
                 continue;
@@ -1680,6 +1768,7 @@ static TH_NOINLINE PyObject *schema_compile(PyObject *module, PyObject *args) {
     }
     int ok = kind == 0 ? xsd_compile(schema) : rng_compile(schema, base_url, include_root);
     arena_free(&schema->names_mem);
+    schema->sqrefs = NULL;
     /* a pattern that exceeds the regex limits sets a ValueError */
     ok = ok && regex_cache_schema(schema, schema->root) == 0;
     schema->tree_ns = NULL;

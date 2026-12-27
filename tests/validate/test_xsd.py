@@ -1060,6 +1060,41 @@ def test_xsd_many_attributes_and_children_scale_linearly(work_steps: WorkSteps) 
     work_steps.assert_linear(build, (250, 1000))
 
 
+@pytest.mark.parametrize(
+    "reference",
+    [
+        pytest.param('<xs:element ref="t:e" minOccurs="0"/>', id="element-ref"),
+        pytest.param('<xs:group ref="t:g" minOccurs="0"/>', id="group-ref"),
+        pytest.param(
+            '<xs:element name="u{index}" minOccurs="0"><xs:simpleType><xs:union memberTypes="t:s xs:int"/>'
+            "</xs:simpleType></xs:element>",
+            id="union-member-types",
+        ),
+        pytest.param(
+            '<xs:element name="l{index}" minOccurs="0"><xs:simpleType><xs:list itemType="t:s"/></xs:simpleType>'
+            "</xs:element>",
+            id="list-item-type",
+        ),
+    ],
+)
+def test_deep_references_compile_linearly(work_steps: WorkSteps, reference: str) -> None:
+    # as many references as levels above them: resolving each by reading its ancestors grows as the square of the count
+    def build(count: int) -> Callable[[], XMLSchema]:
+        opening = "".join(f'<xs:element name="n{index}"><xs:complexType><xs:sequence>' for index in range(count))
+        references = "".join(reference.format(index=index) for index in range(count))
+        return partial(
+            XMLSchema,
+            f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t"><xs:element name="e" type="xs:int"/>'
+            '<xs:group name="g"><xs:sequence><xs:element name="h" type="xs:int"/></xs:sequence></xs:group>'
+            '<xs:simpleType name="s"><xs:restriction base="xs:int"/></xs:simpleType><xs:element name="r">'
+            f"<xs:complexType><xs:sequence>{opening}{references}"
+            f"{'</xs:sequence></xs:complexType></xs:element>' * count}</xs:sequence></xs:complexType></xs:element>"
+            "</xs:schema>",
+        )
+
+    work_steps.assert_linear(build, (30, 120))
+
+
 def test_nested_repeats_of_an_empty_group_scale_linearly(work_steps: WorkSteps) -> None:
     def build(count: int) -> Callable[[], XMLSchema]:
         return partial(XMLSchema, restricted(f'<xs:pattern value="((){{{count}}}a){{{count}}}"/>'))

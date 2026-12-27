@@ -180,18 +180,14 @@ static int xsd_read_occurs(th_tree *tree, th_node *particle, int maximum, int *r
    (the referenced global element for a ref, else the particle itself). */
 static void xsd_element_resolve(th_schema *schema, th_node *particle, edecl *out) {
     th_tree *tree = schema->tree;
-    Py_ssize_t ref_len = 0;
-    const Py_UCS4 *ref = xsd_attr(tree, particle, "ref", &ref_len);
-    if (ref != NULL) {
-        const Py_UCS4 *local, *prefix;
-        Py_ssize_t local_len = 0, prefix_len = 0;
-        split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-        out->local = local;
-        out->local_len = local_len;
+    const qname *ref = &schema_node_refs(schema, particle)->ref;
+    if (ref->local != NULL) {
+        out->local = ref->local;
+        out->local_len = ref->local_len;
         out->uri = schema->target_ns;
         out->uri_len = schema->target_ns_len;
         /* xsd_compile has already rejected an element ref that resolves to nothing */
-        out->decl = named_find(&schema->elements, local, local_len);
+        out->decl = named_find(&schema->elements, ref->local, ref->local_len);
         return;
     }
     Py_ssize_t name_len = 0;
@@ -1275,17 +1271,12 @@ static int xsd_member_push(th_schema *schema, xfacet_entry *entry, th_node *type
 
 /* The built-in datatype a QName names in an xs:list or xs:union, or else DT_STRING with *named set to the simpleType
    it names; a name that resolves to neither is left for xsd_require_members to reject. */
-static int xsd_member_name(th_schema *schema, th_node *node, const Py_UCS4 *name, Py_ssize_t name_len,
-                           th_node **named) {
-    const Py_UCS4 *local, *prefix, *uri;
-    Py_ssize_t local_len = 0, prefix_len = 0, uri_len = 0;
-    split_prefix(name, name_len, &local, &local_len, &prefix, &prefix_len);
-    resolve_ns(schema->tree_ns, node, prefix, prefix_len, &uri, &uri_len);
-    if (is_xsd_uri(uri, uri_len)) {
+static int xsd_member_name(th_schema *schema, const qname *name, th_node **named) {
+    if (is_xsd_uri(name->uri, name->uri_len)) {
         *named = NULL;
-        return xsd_builtin_id(local, local_len);
+        return xsd_builtin_id(name->local, name->local_len);
     }
-    *named = named_find(&schema->simple_types, local, local_len);
+    *named = named_find(&schema->simple_types, name->local, name->local_len);
     return DT_STRING;
 }
 
@@ -1299,20 +1290,13 @@ static Py_ssize_t xsd_name_end(const Py_UCS4 *names, Py_ssize_t len, Py_ssize_t 
 /* The item type of an xs:list or the member types of an xs:union: the names its attribute gives, then its simpleType
    children. */
 static int xsd_gather_members(th_schema *schema, xfacet_entry *entry, th_node *derivation) {
-    Py_ssize_t names_len = 0;
-    const Py_UCS4 *names =
-        xsd_attr(schema->tree, derivation, entry->variety == XSD_LIST ? "itemType" : "memberTypes", &names_len);
-    for (Py_ssize_t at = 0; names != NULL && at < names_len; at++) {
-        if (is_xml_space(names[at])) {
-            continue;
-        }
-        const Py_ssize_t end = xsd_name_end(names, names_len, at);
+    const sqref_entry *refs = schema_node_refs(schema, derivation);
+    for (Py_ssize_t index = 0; index < refs->member_count; index++) {
         th_node *named;
-        const int builtin = xsd_member_name(schema, derivation, names + at, end - at, &named);
+        const int builtin = xsd_member_name(schema, &refs->members[index].name, &named);
         if (xsd_member_push(schema, entry, named, builtin) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;                                            /* GCOVR_EXCL_LINE */
         }
-        at = end;
     }
     for (th_node *child = derivation->first_child; child != NULL; child = child->next_sibling) {
         if (!is_schema_el(schema, child, XSD_NS, "simpleType")) {
@@ -1632,25 +1616,11 @@ static int xsd_require_derivation(th_schema *schema, th_node *node, const qname 
     return -1;
 }
 
-/* The local name of a QName-valued attribute of `node` when it names a component this schema defines (§3.15.3): the
-   prefix, or for none the default namespace when one is declared, resolves in `node`'s scope to the target namespace.
-   NULL for an undeclared prefix or another namespace: the schema reads no other document, xs:import included, so no
-   component there is known. */
-static const Py_UCS4 *xsd_target_local(th_schema *schema, th_node *node, const Py_UCS4 *value, Py_ssize_t value_len,
-                                       Py_ssize_t *local_len) {
-    const Py_UCS4 *local, *prefix, *uri;
-    Py_ssize_t prefix_len = 0, uri_len = 0;
-    split_prefix(value, value_len, &local, local_len, &prefix, &prefix_len);
-    resolve_ns(schema->tree_ns, node, prefix, prefix_len, &uri, &uri_len);
-    const int bound = prefix_len == 0 || uri != NULL;
-    return bound && u_eq_u(uri, uri_len, schema->target_ns, schema->target_ns_len) ? local : NULL;
-}
-
-/* Whether a QName the schema cache resolved from the `value` an attribute holds names something in `uri`: a name
-   whose prefix is undeclared comes back with no namespace, like an unprefixed one, but its local part starts past
-   the prefix. */
-static int xsd_written_in(const qname *written, const Py_UCS4 *value, const Py_UCS4 *uri, Py_ssize_t uri_len) {
-    return (written->uri != NULL || written->local == value) && u_eq_u(written->uri, written->uri_len, uri, uri_len);
+/* Whether a QName the schema cache resolved (§3.15.3) is in the target namespace, where every component this schema
+   defines sits. The schema reads no other document, xs:import included, so no component elsewhere is known; a name
+   with an undeclared prefix stays whole as its local part, which no component has. */
+static int xsd_in_target(const th_schema *schema, const qname *name) {
+    return u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len);
 }
 
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required) {
@@ -1665,9 +1635,8 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
         }
         return 0;
     }
-    Py_ssize_t local_len = 0;
-    const Py_UCS4 *local = xsd_target_local(schema, node, ref, ref_len, &local_len);
-    own->reference = local != NULL ? named_find(table, local, local_len) : NULL;
+    const qname *name = &schema_node_refs(schema, node)->ref;
+    own->reference = xsd_in_target(schema, name) ? named_find(table, name->local, name->local_len) : NULL;
     if (own->reference != NULL) {
         return 0;
     }
@@ -1695,9 +1664,8 @@ static int xsd_require_head(th_schema *schema, th_node *node) {
         PyErr_SetString(PyExc_ValueError, "substitutionGroup is allowed only on a global element declaration");
         return -1;
     }
-    Py_ssize_t local_len = 0;
-    const Py_UCS4 *local = xsd_target_local(schema, node, group, group_len, &local_len);
-    own->head = local != NULL ? named_find(&schema->elements, local, local_len) : NULL;
+    const qname *name = &schema_node_refs(schema, node)->head;
+    own->head = xsd_in_target(schema, name) ? named_find(&schema->elements, name->local, name->local_len) : NULL;
     if (own->head != NULL) {
         return 0;
     }
@@ -1720,7 +1688,7 @@ static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex)
         if (xsd_is_builtin_type(written.local, written.local_len)) {
             return 0;
         }
-    } else if (xsd_written_in(&written, type, schema->target_ns, schema->target_ns_len)) {
+    } else if (xsd_in_target(schema, &written)) {
         xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
         own->complex_type = allow_complex ? named_find(&schema->complex_types, written.local, written.local_len) : NULL;
         own->simple_type = named_find(&schema->simple_types, written.local, written.local_len);
@@ -1734,41 +1702,32 @@ static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex)
     return -1;
 }
 
-/* One name of an xs:list's itemType or an xs:union's memberTypes, resolved in the namespace scope of its element. */
-static int xsd_require_member(th_schema *schema, th_node *node, const Py_UCS4 *name, Py_ssize_t name_len) {
-    const Py_UCS4 *local, *prefix, *uri;
-    Py_ssize_t local_len = 0, prefix_len = 0, uri_len = 0;
-    split_prefix(name, name_len, &local, &local_len, &prefix, &prefix_len);
-    resolve_ns(schema->tree_ns, node, prefix, prefix_len, &uri, &uri_len);
-    const int found = is_xsd_uri(uri, uri_len) ? xsd_is_builtin_type(local, local_len)
-                                               : (prefix_len == 0 || uri != NULL) &&
-                                                     u_eq_u(uri, uri_len, schema->target_ns, schema->target_ns_len) &&
-                                                     named_find(&schema->simple_types, local, local_len) != NULL;
+/* One name of an xs:list's itemType or an xs:union's memberTypes. */
+static int xsd_require_member(th_schema *schema, const sqmember *member) {
+    const qname *name = &member->name;
+    const int found =
+        is_xsd_uri(name->uri, name->uri_len)
+            ? xsd_is_builtin_type(name->local, name->local_len)
+            : xsd_in_target(schema, name) && named_find(&schema->simple_types, name->local, name->local_len) != NULL;
     if (found) {
         return 0;
     }
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "type '%s' does not resolve to a declared type",
-                 name_utf8(name, name_len, buffer, sizeof(buffer)));
+                 name_utf8(member->text, member->text_len, buffer, sizeof(buffer)));
     return -1;
 }
 
 /* A list needs exactly one item type and a union at least one member type, each named by the attribute or given as a
    simpleType child. A value of either is checked against every name, so each must resolve. */
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list) {
-    Py_ssize_t names_len = 0, count = 0;
-    const Py_UCS4 *names = xsd_attr(schema->tree, node, attr, &names_len);
-    for (Py_ssize_t at = 0; names != NULL && at < names_len; at++) {
-        if (is_xml_space(names[at])) {
-            continue;
-        }
-        const Py_ssize_t end = xsd_name_end(names, names_len, at);
-        if (xsd_require_member(schema, node, names + at, end - at) < 0) {
+    const sqref_entry *refs = schema_node_refs(schema, node);
+    for (Py_ssize_t index = 0; index < refs->member_count; index++) {
+        if (xsd_require_member(schema, &refs->members[index]) < 0) {
             return -1;
         }
-        count++;
-        at = end;
     }
+    Py_ssize_t count = refs->member_count;
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         count += is_schema_el(schema, child, XSD_NS, "simpleType");
     }
@@ -1812,7 +1771,7 @@ static int xsd_require_base(th_schema *schema, th_node *node) {
     int found;
     if (is_xsd_uri(uri, uri_len)) {
         found = xsd_is_builtin_type(local, local_len);
-    } else if (!xsd_written_in(&written, base, schema->target_ns, schema->target_ns_len)) {
+    } else if (!xsd_in_target(schema, &written)) {
         found = 0;
     } else if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {
         found = named_find(&schema->simple_types, local, local_len) != NULL;
@@ -2642,14 +2601,10 @@ static void xsd_resolve_decls(th_schema *schema) {
             continue;
         }
         th_node *effective = decl;
-        Py_ssize_t ref_len = 0;
-        const Py_UCS4 *ref = xsd_attr(tree, decl, "ref", &ref_len);
-        if (ref != NULL) {
-            const Py_UCS4 *local, *prefix;
-            Py_ssize_t local_len = 0, prefix_len = 0;
-            split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
+        const qname *ref = &schema_node_refs(schema, decl)->ref;
+        if (ref->local != NULL) {
             /* xsd_compile has already rejected an attribute ref that resolves to nothing */
-            effective = named_find(&schema->attributes, local, local_len);
+            effective = named_find(&schema->attributes, ref->local, ref->local_len);
         }
         own->want = (edecl){.decl = effective};
         own->want.local = xsd_attr(tree, effective, "name", &own->want.local_len);
@@ -4537,15 +4492,8 @@ static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
     if (deriv == NULL) {
         deriv = first_schema_child(schema, content, XSD_NS, "restriction");
     }
-    Py_ssize_t base_len = 0;
-    const Py_UCS4 *base = xsd_attr(schema->tree, deriv, "base", &base_len);
-    if (base == NULL) {
-        return -1;
-    }
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(base, base_len, &local, &local_len, &prefix, &prefix_len);
-    return named_find_index(&schema->complex_types, local, local_len);
+    const qname *base = &schema_node_entry(schema, deriv)->base;
+    return base->local != NULL ? named_find_index(&schema->complex_types, base->local, base->local_len) : -1;
 }
 
 /* The definition the next ref under `frame` names, or -1 once none is left. A type derives from a single base. Group
@@ -4582,15 +4530,10 @@ static Py_ssize_t xsd_chain_next(th_schema *schema, int kind, xchain_frame *fram
         if (level > frame->longest.levels) {
             frame->longest.levels = level;
         }
-        Py_ssize_t ref_len = 0;
-        const Py_UCS4 *ref =
-            is_schema_el(schema, child, XSD_NS, ref_el) ? xsd_attr(schema->tree, child, "ref", &ref_len) : NULL;
-        if (ref != NULL) {
-            const Py_UCS4 *local, *prefix;
-            Py_ssize_t local_len = 0, prefix_len = 0;
-            split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
+        const qname *ref = is_schema_el(schema, child, XSD_NS, ref_el) ? &schema_node_refs(schema, child)->ref : NULL;
+        if (ref != NULL && ref->local != NULL) {
             frame->ref_level = level;
-            return named_find_index(vec, local, local_len);
+            return named_find_index(vec, ref->local, ref->local_len);
         }
     }
     return -1;
@@ -4661,14 +4604,9 @@ static int xsd_check_group_uses(th_schema *schema, const chain_len *state) {
     th_node *root = schema->root;
     int depth = 1;
     for (th_node *node = xsd_walk_depth(root, root, &depth); node != NULL; node = xsd_walk_depth(root, node, &depth)) {
-        Py_ssize_t ref_len = 0;
-        const Py_UCS4 *ref =
-            is_schema_el(schema, node, XSD_NS, "group") ? xsd_attr(schema->tree, node, "ref", &ref_len) : NULL;
-        if (ref != NULL) {
-            const Py_UCS4 *local, *prefix;
-            Py_ssize_t local_len = 0, prefix_len = 0;
-            split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-            Py_ssize_t target = named_find_index(&schema->groups, local, local_len);
+        const qname *ref = is_schema_el(schema, node, XSD_NS, "group") ? &schema_node_refs(schema, node)->ref : NULL;
+        if (ref != NULL && ref->local != NULL) {
+            Py_ssize_t target = named_find_index(&schema->groups, ref->local, ref->local_len);
             if (xsd_chain_too_long(CHAIN_GROUP, (chain_len){0, depth + state[target].levels})) {
                 return -1;
             }
@@ -4755,7 +4693,6 @@ static int xsd_scope_expansion(th_schema *schema, th_node *scope, int *const *me
         } else {
             top->next = child->next_sibling;
             int ref_kind = -1;
-            const char *ref_attr = "ref";
             if (!top->particles && !top->attributes) {
                 if (!xsd_is_particle(schema, child, XSD_PARTICLES, 6)) {
                     continue;
@@ -4796,7 +4733,6 @@ static int xsd_scope_expansion(th_schema *schema, th_node *scope, int *const *me
                 }
                 top->derivation = derivation;
                 ref_kind = CHAIN_TYPE;
-                ref_attr = "base";
                 child = derivation;
             } else {
                 continue;
@@ -4804,15 +4740,11 @@ static int xsd_scope_expansion(th_schema *schema, th_node *scope, int *const *me
             if (ref_kind >= 0) {
                 /* a ref adds what its definition unfolds to, measured once: a measured definition counts itself, so
                    its size is never 0 */
-                Py_ssize_t ref_len = 0;
-                const Py_UCS4 *ref = xsd_attr(schema->tree, child, ref_attr, &ref_len);
-                Py_ssize_t index = -1;
-                if (ref != NULL) {
-                    const Py_UCS4 *local_name, *prefix;
-                    Py_ssize_t local_len = 0, prefix_len = 0;
-                    split_prefix(ref, ref_len, &local_name, &local_len, &prefix, &prefix_len);
-                    index = named_find_index(xsd_chain_vec(schema, ref_kind), local_name, local_len);
-                }
+                const qname *ref = ref_kind == CHAIN_TYPE ? &schema_node_entry(schema, child)->base
+                                                          : &schema_node_refs(schema, child)->ref;
+                const Py_ssize_t index =
+                    ref->local != NULL ? named_find_index(xsd_chain_vec(schema, ref_kind), ref->local, ref->local_len)
+                                       : -1;
                 if (index < 0 || memo[ref_kind][index] != 0) {
                     top->total += push_bias + (index < 0 ? 0 : memo[ref_kind][index]);
                     continue;
