@@ -20,6 +20,8 @@ from fuzz.reference_targets import (
 from fuzz.round_trip_oracles import OutOfScopeError
 from fuzz.stylesheet_targets import stylesheet_observation
 
+from turbohtml.etree import Element
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
@@ -41,6 +43,25 @@ def test_sax_observation_reports_both_event_streams(mocker: MockerFixture) -> No
     mocker.patch("fuzz.dom_targets.iter_events", autospec=True, return_value=iter(()))
     observation = dom_observation(b"x", "dom-sax")
     assert (observation.actual == observation.expected, observation.actual.startswith("((), (")) == (False, True)
+
+
+def test_elementtree_observation_records_the_lxml_round_trip(mocker: MockerFixture) -> None:
+    # the free-threaded builds go without lxml, so stand-ins carry the bridge there
+    mocker.patch("fuzz.dom_targets.to_lxml", autospec=True)
+    mocker.patch("fuzz.dom_targets.from_lxml", autospec=True, return_value=Element("p", {"data": "74657874"}))
+    mocker.patch("fuzz.dom_targets.to_lxml_html", autospec=True, return_value={"data": "74657874"})
+    assert dom_observation(b"text", "dom-elementtree").actual == repr((
+        True,
+        True,
+        True,
+        "prefixtexttail",
+        "prefixtext",
+        "prefixtext",
+        "trailing",
+        None,
+        '<p data="74657874"/>',
+        "74657874",
+    ))
 
 
 def test_rejoin_drops_the_runs_a_joined_run_absorbs() -> None:
