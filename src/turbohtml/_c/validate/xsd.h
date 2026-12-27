@@ -1637,6 +1637,16 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         if (xsd_fixable_facet(local, local_len) && xsd_require_boolean(schema, node, "fixed") < 0) {
             return -1;
         }
+        Py_ssize_t fixed_len = 0;
+        if ((u_eq_ascii(local, local_len, "pattern") || u_eq_ascii(local, local_len, "enumeration")) &&
+            xsd_attr(schema->tree, node, "fixed", &fixed_len) != NULL) {
+            char buffer[16];
+            /* Datatypes 4.3.4 and 4.3.5: neither facet has a {fixed} property, so the schema for schemas prohibits it
+             */
+            PyErr_Format(PyExc_ValueError, "xs:%s takes no fixed attribute",
+                         name_utf8(local, local_len, buffer, sizeof(buffer)));
+            return -1;
+        }
         if (u_eq_ascii(local, local_len, "whiteSpace")) {
             return xsd_require_whitespace(schema, node);
         }

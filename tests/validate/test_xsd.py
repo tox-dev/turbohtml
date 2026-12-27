@@ -2058,6 +2058,23 @@ def test_facet_fixed_compiles(facet: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("facet", "name"),
+    [
+        pytest.param('<xs:pattern value="a+" fixed="true"/>', "pattern", id="pattern-true"),
+        pytest.param('<xs:enumeration value="ab" fixed="false"/>', "enumeration", id="enumeration-false"),
+    ],
+)
+def test_facet_without_fixed_property_refuses_fixed(facet: str, name: str) -> None:
+    # Datatypes 4.3.4 and 4.3.5: neither facet has a {fixed} property, and the schema for schemas prohibits it
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:simpleType><xs:restriction base="xs:string">{facet}'
+        "</xs:restriction></xs:simpleType></xs:element></xs:schema>"
+    )
+    with pytest.raises(ValueError, match=f"^xs:{name} takes no fixed attribute"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
     ("facet", "message"),
     [
         pytest.param('<xs:whiteSpace value="bogus"/>', "not 'bogus'", id="unknown"),
