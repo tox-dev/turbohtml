@@ -8840,17 +8840,49 @@ static int md_line_opens_fence(const Py_UCS4 *data, Py_ssize_t line, Py_ssize_t 
     return md_fence_run(data, line, end, &mark) > 0;
 }
 
+/* Whether the result goes on past the closing fence of the code block the writer fenced at marks[mark], on the fence's
+   line, with text that keeps the fence from closing: anything but more backticks and then spaces and tabs (CommonMark
+   4.5). The text after it would be code up to the next fence. */
+static int md_fence_tailed(PyObject *result, const md_origin *marks, Py_ssize_t mark, Py_ssize_t mark_count) {
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    int kind = PyUnicode_KIND(result);
+    const void *data = PyUnicode_DATA(result);
+    /* as md_unfence_code finds the closing fence */
+    Py_ssize_t past = mark + 1 < mark_count ? marks[mark + 1].at : len;
+    Py_ssize_t at = past;
+    if (marks[mark].id != MD_ORIGIN_FENCE) {
+        Py_ssize_t opener = marks[mark].at - 1;
+        while (PyUnicode_READ(kind, data, opener) != '\n') {
+            TH_WORK_STEP();
+            opener--;
+        }
+        at = past + 1 + (marks[mark].at - opener - 1) - marks[mark].id;
+    }
+    while (at < len && PyUnicode_READ(kind, data, at) == '`') {
+        TH_WORK_STEP();
+        at++;
+    }
+    while (at < len && (PyUnicode_READ(kind, data, at) == ' ' || PyUnicode_READ(kind, data, at) == '\t')) {
+        TH_WORK_STEP();
+        at++;
+    }
+    return at < len && PyUnicode_READ(kind, data, at) != '\n';
+}
+
 /* The result with each code block the writer fenced in its text (MD_ORIGIN_CODE, MD_ORIGIN_FENCE) written as
    md_put_raw_code writes it wherever a converter wrote some of the result before the block and the result's lines may
    hold a line of the block out of the writer's code fence: there the text reads as Markdown, its markup live, and the
-   writer's closing fence opens a fence of its own. Each block is read as the blocks before it are written. A block's
-   marks move to its end, the others with the text. As a new reference, or NULL on failure. */
+   writer's closing fence opens a fence of its own. So is a block whose closing fence the result goes on past on its
+   line (md_fence_tailed). Each block is read as the blocks before it are written. A block's marks move to its end, the
+   others with the text. As a new reference, or NULL on failure. */
 static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin *marks, Py_ssize_t mark_count) {
-    /* the first block after text of the converter's, before which the result is left as it is, unless the output
-       before the result may hold a block open that the result goes on in */
+    /* the first block after text of the converter's, or with text after its closing fence, before which the result is
+       left as it is, unless the output before the result may hold a block open that the result goes on in */
     Py_ssize_t first = 0;
     for (int rewritten = marks[0].at > 0 || ctx->scan.at >= 0;
-         first < mark_count && (marks[first].id >= MD_ORIGIN_EITHER || !rewritten); first++) {
+         first < mark_count &&
+         (marks[first].id >= MD_ORIGIN_EITHER || !(rewritten || md_fence_tailed(result, marks, first, mark_count)));
+         first++) {
         TH_WORK_STEP();
         rewritten |= marks[first].id > MD_ORIGIN_WRITER || marks[first].id == MD_ORIGIN_EITHER;
     }

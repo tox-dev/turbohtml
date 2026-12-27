@@ -8941,6 +8941,33 @@ def test_converter_result_broken_fence_writes_code_as_html(wrap: str, pre: str, 
     assert environment.get("references", {}) == {}
 
 
+@pytest.mark.parametrize(
+    ("html", "after", "expected"),
+    [
+        pytest.param("<pre>&lt;b&gt;</pre>", "y", "<pre><code>&#60;b&#62;</code></pre>y", id="text"),
+        pytest.param("<pre>&lt;b&gt;</pre>", "\ty", "<pre><code>&#60;b&#62;</code></pre>\ty", id="tab-text"),
+        pytest.param("<pre>&lt;b&gt;</pre>", "``y", "<pre><code>&#60;b&#62;</code></pre>``y", id="backticks-text"),
+        pytest.param("<pre></pre>", "y", "<pre><code></code></pre>y", id="empty"),
+        pytest.param("<pre>&lt;b&gt;</pre>", "`` ", "```\n<b>\n`````", id="backticks"),
+    ],
+)
+def test_converter_result_text_after_closing_fence_is_no_code(html: str, after: str, expected: str) -> None:
+    # a closing fence holds no text after its backticks (4.5), so the fence would stay open and take the text as code
+    converters = {"section": lambda _element, text: f"{text}{after}"}
+    markdown = parse(f"<section>{html}</section>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "y\n</code>" not in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_result_text_after_closing_fence_in_list_item_is_no_code() -> None:
+    # the block the result starts with is the item's first, which the writer fenced on the item's marker line
+    converters = {"section": lambda _element, text: f"{text}y"}
+    markdown = parse("<ul><li><section><pre>a\nb</pre></section></li></ul>").to_markdown(
+        Markdown(converters=converters)
+    )
+    assert markdown == "- \n  <pre><code>a&#10;b</code></pre>y"
+
+
 _CODE_SYNTAX: Final[str] = (
     "[a](//pwn.example) ![i](//pwn.example) <http://pwn.example>\n*em* _em_ **strong**\n<div class=x>\n&#9731; &copy;\n"
     "set\n===\n---\n- item\n> quote\n1. item\na <pwntag> b\n[x]: //pwn.example"
