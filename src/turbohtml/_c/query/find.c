@@ -685,7 +685,7 @@ static int layout_find_spans(th_tree *tree, find_span *spans, PyObject **texts, 
         Py_ssize_t open = -1;
         th_node *node = top;
         while (node != NULL) {
-            if (node->type == TH_NODE_TEXT) {
+            if (th_node_is_text(node)) {
                 pos += node->text_len;
             } else if (next >= 0 && next < count && spans[next].node == node) {
                 spans[next].root = root;
@@ -972,12 +972,12 @@ static int text_index_build(th_tree *tree, th_node *root, const query_t *query, 
         if (node->type == TH_NODE_ELEMENT) {
             slices[count] = (text_slice){node, offset, open, 0};
             open = count++;
-        } else if (node->type == TH_NODE_TEXT && query->text_scan == TH_TEXT_EQ && node->text_len > needle_len) {
+        } else if (th_node_is_text(node) && query->text_scan == TH_TEXT_EQ && node->text_len > needle_len) {
             /* a Text longer than the needle rules out an exact match around it, so it is not read, as in
                text_scan_exact; no match can span it, so the matcher starts afresh */
             matched = 0;
             offset += node->text_len;
-        } else if (node->type == TH_NODE_TEXT && node->text_len > 0) {
+        } else if (th_node_is_text(node) && node->text_len > 0) {
             const Py_UCS4 *text = th_node_realize_text(tree, node);
             if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
                 failed = 1;     /* GCOVR_EXCL_LINE: allocation failure */
@@ -1086,7 +1086,7 @@ static TH_FORCEINLINE int text_scan_exact(th_tree *tree, th_node *node, query_t 
     Py_ssize_t offset = 0;
     for (th_node *descendant = node->first_child; descendant != NULL; descendant = preorder_next(descendant, node)) {
         TH_WORK_STEP();
-        if (descendant->type != TH_NODE_TEXT || descendant->text_len == 0) {
+        if (!th_node_is_text(descendant) || descendant->text_len == 0) {
             if (--query->text_left < 0) {
                 if (text_index_weigh(query, 0) != 0) {
                     return -1;

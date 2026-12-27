@@ -205,6 +205,7 @@ struct th_tree {
     int has_xml_ns;
     int has_prefix_decl;   /* an attribute name xmlns:P was ever interned; canonicalization renders such declarations */
     int has_foreign;       /* an SVG or MathML element was made in or copied into the tree; never cleared */
+    int has_cdata;         /* a CDATA section was made in or copied into the tree (node_new); never cleared */
     int has_prefixed_attr; /* an attribute name with a prefix but xml, xlink or xmlns was ever interned: the XML writers
                               leave such a name out where nothing binds its prefix */
     int can_span;          /* input is borrowed and outlives the tree: text nodes may be
@@ -298,6 +299,13 @@ struct th_tree {
        stack_push and the modes need no NULL checks. ctx_atom sits beside scope_atom so th_tree does not grow. */
     th_node *sink;
 };
+
+/* Whether each text node of the XPath data model is a single non-empty Text node: a parse puts no Text beside another
+   and makes none empty, so only a CDATA section or an edit after the parse makes the runs XPath reads as one node. The
+   check is conservative: an edit counts even when it leaves no run behind. */
+static inline int th_tree_text_plain(const th_tree *tree) {
+    return tree->data != NULL && tree->edit_version == 0 && !tree->has_cdata;
+}
 
 static inline void *arena_alloc(th_tree *tree, Py_ssize_t size) {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
@@ -521,6 +529,7 @@ static inline th_node *node_new(th_tree *tree, enum th_node_type type) {
         *node_loc(node) = NULL; /* filled by insert_element when the element has a source tag */
     }
     node->type = (uint8_t)type;
+    tree->has_cdata |= type == TH_NODE_CDATA;
     node->atom = TH_TAG_UNKNOWN;
     node->seq = tree->node_seq++;
     tree->seq_wrapped |= tree->node_seq == 0;

@@ -284,6 +284,11 @@ int xp_single_attribute_atom(const xp_program *prog, struct th_tree *tree, uint3
     return 1;
 }
 
+/* The node tests text() and node() take past enum xp_test on a tree that may hold text runs (th_tree_text_plain), where
+   they have to tell a run's first member from the rest. */
+#define NT_TEXT_RUNS (NT_NS_STAR + 1)
+#define NT_NODE_RUNS (NT_NS_STAR + 2)
+
 /* A step's name test resolved once before the axis walk: the local part (the suffix
    after any "prefix:"), its interned atoms, and the namespace constraint a bound prefix
    adds. With no prefix the test matches by local name in any namespace, as before. */
@@ -299,6 +304,8 @@ typedef struct {
     uint8_t want_ns;    /* enum th_ns an element must carry when has_ns and not unmatchable */
     /* XP_DECLS_*: which attributes the attribute axis leaves out (attribute_declares) */
     uint8_t declarations;
+    /* the step's node test, which node_test_matches switches on: enum xp_test, NT_TEXT_RUNS or NT_NODE_RUNS */
+    uint8_t test;
     xp_name_test_fn name_test;
     void *name_test_ctx;
     const Py_UCS4 *qualified;
@@ -1281,7 +1288,7 @@ static XP_STEP_INLINE int attribute_declares(const struct th_tree *tree, int dec
 
 /* Whether a node satisfies a step's node test on an element-principal axis. */
 static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step, const step_match *match) {
-    switch (step->test) {
+    switch (match->test) {
     case NT_NAME:
         return node->type == TH_NODE_ELEMENT ? element_name_matches(node, match) : 0;
     case NT_STAR:
@@ -1290,6 +1297,10 @@ static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step
         return node->type == TH_NODE_ELEMENT ? element_ns_matches(node, match) : 0;
     case NT_TEXT:
         return node->type == TH_NODE_TEXT;
+    case NT_TEXT_RUNS:
+        return xp_is_text(node) && !xp_text_hidden(node);
+    case NT_NODE_RUNS: /* hidden text is part of the text node its run's first member stands for */
+        return node->type != TH_NODE_DOCTYPE && !xp_text_hidden(node);
     case NT_COMMENT:
         return node->type == TH_NODE_COMMENT;
     case NT_PI: /* a literal names the one target to match: the text up to the split point */
@@ -1370,11 +1381,11 @@ static int apply_descendant_step(xp_nodeset *out, struct th_node *root, const xn
    operations. */
 #define XP_NAMESPACE_EIGHTHS 16
 
-/* The namespace nodes one step's node-set may hold: 64 MiB, the allowance of the evaluation's kept values. Every
-   element has a namespace node per prefix in scope, so a document declaring a few thousand prefixes on its root gives a
-   step over its elements a node-set of elements times prefixes, which no other axis reaches: 150 million items and 2 GB
-   from 217 KB of input. */
-#define XP_NAMESPACE_HELD_ITEMS (((size_t)64 * 1024 * 1024) / sizeof(xp_item))
+/* The namespace nodes one step's node-set may hold: the documented count, 64 MiB of items on a 64-bit build, the
+   allowance of the evaluation's kept values. Every element has a namespace node per prefix in scope, so a document
+   declaring a few thousand prefixes on its root gives a step over its elements a node-set of elements times prefixes,
+   which no other axis reaches: 150 million items and 2 GB from 217 KB of input. */
+#define XP_NAMESPACE_HELD_ITEMS ((size_t)4 * 1024 * 1024)
 
 /* The namespace nodes of element (xp_namespace_count) the node test passes: a name test passes the one whose prefix it
    names, compared as UTF-8. They go to out, or with tally set are only counted there, which holds none of them. A node
@@ -3484,7 +3495,8 @@ static int string_keep(xp_string_scope *scope, th_node_map_entry *entry, const P
     return 1;
 }
 
-static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, struct th_node *node, Py_ssize_t *len) {
+static XP_STEP_INLINE Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, struct th_node *node,
+                                              Py_ssize_t *len) {
     scope->free_node = NULL;
     th_node_map_entry *entry = NULL;
     if (scope->built.capacity != 0) {
@@ -3520,6 +3532,43 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
     return text;
 }
 
+Py_UCS4 *xp_text_string(struct th_tree *tree, struct th_node *node, Py_ssize_t *len) {
+    Py_ssize_t total = 0;
+    for (struct th_node *member = node; member != NULL && xp_is_text(member); member = member->next_sibling) {
+        TH_WORK_STEP();
+        total += member->text_len;
+    }
+    *len = total;
+    Py_UCS4 *text = PyMem_Malloc((size_t)total * sizeof(Py_UCS4));
+    if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t at = 0;
+    for (struct th_node *member = node; member != NULL && xp_is_text(member); member = member->next_sibling) {
+        if (member->text_len == 0) {
+            continue;
+        }
+        const Py_UCS4 *part = th_node_realize_text(tree, member);
+        if (part == NULL) {   /* GCOVR_EXCL_BR_LINE: lazy text OOM */
+            PyMem_Free(text); /* GCOVR_EXCL_LINE */
+            return NULL;      /* GCOVR_EXCL_LINE */
+        }
+        memcpy(text + at, part, (size_t)member->text_len * sizeof(Py_UCS4));
+        at += member->text_len;
+    }
+    return text;
+}
+
+/* Kept out of item_string, so it still inlines element_string for the common element case. */
+static TH_NOINLINE Py_UCS4 *text_run_string(xp_string_scope *scope, struct th_tree *tree, struct th_node *node,
+                                            Py_ssize_t *len) {
+    Py_UCS4 *text = xp_text_string(tree, node, len);
+    if (scope != NULL) {
+        charge_string(scope, 0, *len);
+    }
+    return text;
+}
+
 Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
     if (xp_is_namespace(item.attr)) {
         const char *prefix;
@@ -3541,7 +3590,10 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
         }
         return ucs4_dup(attr_record->value, *len);
     }
-    if (item.node->type == TH_NODE_TEXT || item.node->type == TH_NODE_COMMENT) {
+    if (item.node->type == TH_NODE_TEXT || item.node->type == TH_NODE_COMMENT || item.node->type == TH_NODE_CDATA) {
+        if (item.node->type != TH_NODE_COMMENT && xp_text_is_run(item.node)) {
+            return text_run_string(scope, tree, item.node, len);
+        }
         if (scope != NULL) {
             charge_string(scope, 0, item.node->text_len);
         }
@@ -4551,9 +4603,14 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     match->name_test = ctx->name_test;
     match->name_test_ctx = ctx->name_test_ctx;
     match->strict_no_ns = ctx->strict_no_ns;
+    match->test = step->test;
     if (step->test != NT_NAME && step->test != NT_NS_STAR) {
         if (step->axis == AX_ATTRIBUTE) {
             match->declarations = tree_declarations(ctx->tree);
+        } else if ((step->test == NT_TEXT || (step->axis != AX_SELF && step->test == NT_NODE)) &&
+                   !th_tree_text_plain(ctx->tree)) {
+            /* self::node(), the "." of a predicate, never meets a later run member: a context node is a run's first */
+            match->test = step->test == NT_TEXT ? NT_TEXT_RUNS : NT_NODE_RUNS;
         }
         return 0;
     }
@@ -9018,8 +9075,8 @@ int xp_pattern_match(xp_pattern_walk *walk, xp_item item, xp_extension_fn extens
 
 int xp_eval_object(const xp_program *prog, struct th_tree *tree, struct th_node *context, const xp_bindings *vars,
                    const xp_namespaces *namespaces, xp_result *out, const char **feature) {
-    return eval_at(prog, tree, &(xp_item){context, -1}, NULL, 1, 1, vars, namespaces, NULL, NULL, NULL, NULL, NULL, out,
-                   feature, 0, 1, NULL);
+    return eval_at(prog, tree, &(xp_item){xp_text_head(context), -1}, NULL, 1, 1, vars, namespaces, NULL, NULL, NULL,
+                   NULL, NULL, out, feature, 0, 1, NULL);
 }
 
 int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_node *context, const xp_bindings *vars,
@@ -9031,6 +9088,7 @@ int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_nod
     size_t operations = 0;
 #endif
     xp_root root = {0};
+    context = xp_text_head(context);
     xp_ctx ctx = {
         tree,        context,       -1,   1,    1, feature, vars,  namespaces, extension, extension_ctx, 0, &caches,
         &live,       before_python, NULL, NULL, 0, 0,       &root, NULL,
