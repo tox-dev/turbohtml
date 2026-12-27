@@ -1669,6 +1669,19 @@ def test_wildcard_child_the_model_also_names_costs_one_match(work_steps: WorkSte
 
 
 @pytest.mark.parametrize(
+    ("value", "valid"), [pytest.param("1", True, id="local-type"), pytest.param("true", False, id="global-type")]
+)
+def test_all_member_takes_its_local_declaration_beside_a_global_of_its_name(value: str, *, valid: bool) -> None:
+    # an xs:all model holds element particles only, so a child takes the local declaration, never the global one a
+    # wildcard would
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="c" type="xs:boolean"/><xs:element name="r"><xs:complexType><xs:all>'
+        '<xs:element name="c" type="xs:int"/></xs:all></xs:complexType></xs:element></xs:schema>'
+    )
+    assert check(schema, f"<r><c>{value}</c></r>").valid is valid
+
+
+@pytest.mark.parametrize(
     ("wildcard", "attributes", "valid"),
     [
         pytest.param('<xs:anyAttribute processContents="skip"/>', 'x="1" y="zz"', True, id="skip-admits-any"),
@@ -6695,6 +6708,16 @@ def test_xsd_group_without_ref_outside_a_content_model_compiles(definitions: str
     assert xsd_ok(schema, "<r><a>1</a></r>")
 
 
+def test_xsd_group_without_ref_inside_a_redefined_group_raises() -> None:
+    # xs:redefine exempts the group it defines, not a group particle in that group's model
+    schema = (
+        f'<xs:schema {_XS}><xs:redefine schemaLocation="o.xsd"><xs:group name="h"><xs:sequence><xs:group/>'
+        '</xs:sequence></xs:group></xs:redefine><xs:element name="r"/></xs:schema>'
+    )
+    with pytest.raises(ValueError, match=r"^a group in a content model must have a ref attribute$"):
+        XMLSchema(schema)
+
+
 @pytest.mark.parametrize(
     "definitions",
     [
@@ -8897,6 +8920,50 @@ def _edc_mixes(last: str) -> str:
 def test_element_declarations_consistent_refuses_the_mix_that_disagrees() -> None:
     with pytest.raises(ValueError, match=r"^elements named 'n0_0' in one content model must have the same named type$"):
         XMLSchema(_edc_mixes('<xs:group ref="t:g0"/><xs:element name="n0_0" type="xs:int"/>'))
+
+
+_EDC_TABLE_PATHS: Final[list[pytest.ParameterSet]] = [
+    # one pair of tables costs less than placing their entries, so the pair is compared
+    pytest.param((3, 3), id="pairwise"),
+    # six pairs of four one-entry tables cost more than placing the four entries
+    pytest.param((1, 1, 1, 1), id="scan"),
+    # three pairs cost fewer than fifteen entries, but comparing each costs five, so the entries are placed
+    pytest.param((5, 5, 5), id="scan-past-pair-cost"),
+]
+
+
+@pytest.mark.parametrize("sizes", _EDC_TABLE_PATHS)
+def test_element_declarations_consistent_accepts_tables_on_each_path(sizes: tuple[int, ...]) -> None:
+    schema = _edc_tables(sizes, '<xs:element name="{}" type="xs:int"/>')
+    children = "".join(f"<x{index}>1</x{index}>" for index in range(sum(sizes)))
+    assert check(schema, f"<t:r xmlns:t='urn:t'>{children}</t:r>").valid
+
+
+def _edc_tables(sizes: tuple[int, ...], last: str) -> str:
+    # r meets one table per group; every name is declared with another type in d, so each table holds all its names
+    names = [[f"x{sum(sizes[:group]) + index}" for index in range(size)] for group, size in enumerate(sizes)]
+    ends = [*(_edc_int(members[-1]) for members in names[:-1]), last.format(names[-1][-1])]
+    groups = "".join(
+        f'<xs:group name="g{group}"><xs:sequence>{"".join(map(_edc_int, members[:-1]))}{ends[group]}'
+        "</xs:sequence></xs:group>"
+        for group, members in enumerate(names)
+    )
+    decoys = "".join(f'<xs:element name="{name}" type="xs:string"/>' for members in names for name in members)
+    refs = "".join(f'<xs:group ref="t:g{group}"/>' for group in range(len(sizes)))
+    return _edc_schema(
+        f"<xs:sequence>{refs}</xs:sequence>",
+        f'{groups}<xs:complexType name="d"><xs:sequence>{decoys}</xs:sequence></xs:complexType>',
+    )
+
+
+def _edc_int(name: str) -> str:
+    return f'<xs:element name="{name}" type="xs:int"/>'
+
+
+@pytest.mark.parametrize("sizes", _EDC_TABLE_PATHS)
+def test_element_declarations_consistent_refuses_tables_on_each_path(sizes: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match=r"^elements named 'x0' in one content model must have the same named type$"):
+        XMLSchema(_edc_tables(sizes, '<xs:element name="x0" type="xs:string"/>'))
 
 
 def _edc_shared_groups(count: int) -> str:
