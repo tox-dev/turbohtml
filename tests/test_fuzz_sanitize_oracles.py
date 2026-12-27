@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import random
 from typing import Final
 
 import pytest
 from fuzz.sanitize_oracles import (
+    _apply,  # ruff:ignore[import-private-name]  # one mutagen action, which the timed run draws only now and then
     _css_danger,  # ruff:ignore[import-private-name]  # the CSS reading the css policy oracle runs
     _mutation_detail,  # ruff:ignore[import-private-name]  # the html5lib comparison the mutation oracle runs
     _parse5_requests,  # ruff:ignore[import-private-name]  # the parse5 request each output is sent as
     _parse5_verdict,  # ruff:ignore[import-private-name]  # the confirmed or html5lib-only decision
     _value_repr,  # ruff:ignore[import-private-name]  # how a finding writes its policy
     _violations,  # ruff:ignore[import-private-name]  # the policy check the policy oracle runs
+    _whatwg_allows,  # ruff:ignore[import-private-name]  # no generated URL is sure to be one the URL parser rejects
 )
 
 from turbohtml import ProcessingInstruction, parse_fragment
@@ -88,6 +91,16 @@ def test_node_without_a_dump_line_stays_out_of_the_comparison() -> None:
 
 def test_policy_repr_names_the_disallowed_mode() -> None:
     assert [_value_repr(mode) for mode in OnDisallowed] == [f"OnDisallowed.{mode.name}" for mode in OnDisallowed]
+
+
+def test_url_the_whatwg_parser_rejects_is_safe_either_way() -> None:
+    assert _whatwg_allows("http://[::1", Policy()) is None
+
+
+def test_uri_encode_percent_encodes_the_wrapped_text() -> None:
+    # encodeURIComponent escapes the slash and encodeURI keeps it; either way the space is escaped
+    rng = random.Random(0)  # ruff:ignore[suspicious-non-cryptographic-random-usage]  # a fixed draw, not a secret
+    assert _apply(rng, "uri_encode", "a b/") in {"a%20b%2F", "a%20b/"}
 
 
 def test_style_element_with_dangerous_css_is_a_violation() -> None:

@@ -5,6 +5,7 @@ import json
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the dharma child keeps running for real
 import sys
 from subprocess import CompletedProcess  # ruff:ignore[suspicious-subprocess-import]  # stands in for the parse5 runner
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Protocol
 
 import pytest
@@ -64,6 +65,8 @@ print("<svg><a xlink:href='javascript:alert(1)'>x</a></svg>")
         path.write_text(text, encoding="utf-8")
     mocker.patch("fuzz.sanitize_oracles._ROOT", root)
     mocker.patch("fuzz.sanitize_oracles._DATA", data)
+    # each clock read advances one second, so --minutes sets an iteration count rather than a machine-speed budget
+    mocker.patch("fuzz.sanitize_oracles.time", SimpleNamespace(monotonic=itertools.count().__next__))
     monkeypatch.syspath_prepend(str(tmp_path / "packages"))
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "packages"))
 
@@ -82,7 +85,7 @@ print("<svg><a xlink:href='javascript:alert(1)'>x</a></svg>")
 def test_oracle_run_over_the_seed_corpora_passes(
     oracle: _Oracle, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = oracle("--minutes", "0.02", "--rng-seed", "7")
+    code = oracle("--minutes", "1", "--rng-seed", "7")
     report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
     out = capsys.readouterr().out
     failing = {"mutation", "string-path", "policy", "url-unsafe", "decode"}
@@ -161,7 +164,7 @@ def test_oracle_run_records_url_findings(
         return verdict(decoded, kept=kept, policy=policy) if next(calls) < 4 else "url-strict"
 
     mocker.patch("fuzz.sanitize_oracles._url_verdict", autospec=True, side_effect=strict_after_the_controls)
-    code = oracle("--minutes", "0.005", "--rng-seed", "3")
+    code = oracle("--minutes", "1", "--rng-seed", "3")
     oracles = {entry["oracle"] for entry in json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))}
     capsys.readouterr()
     assert (code, {"decode", "url-strict"} <= oracles) == (1, True)
