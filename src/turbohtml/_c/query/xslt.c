@@ -1043,6 +1043,12 @@ typedef struct {
     Py_ssize_t index;
 } xslt_declared_at;
 
+/* An attribute name of result element `element` that is attribute text copied from an HTML parse. */
+typedef struct {
+    const th_node *element;
+    uint32_t atom;
+} xslt_text_name;
+
 /* The nearest declaration of one prefix at each node a climb for it has passed. carried is the declaration of it in
    scope where drop_redundant_declarations walks a copy, UNBOUND_PREFIX for none, and NULL outside that walk or until
    the walk needs it. */
@@ -1337,6 +1343,9 @@ typedef struct engine {
     /* Whether the run made a result element with an SVG or MathML marker; a copy of one sets th_tree_has_foreign */
     int foreign_out;
     int deferred_names; /* whether a name copied from an HTML parse waits behind DEFERRED_MARK for the output method */
+    xslt_text_name *xlink_text; /* set of xlink:local and xmlns:xlink names html output writes as copied text */
+    size_t xlink_text_count;
+    size_t xlink_text_capacity;
     int rewritable_attrs; /* what rewritable_attrs answers for the source, or -1 before it is asked */
     th_node *result_root; /* the main result's root, whose first element picks the default output method */
     xslt_scope_memo src_scope;
@@ -3244,6 +3253,7 @@ static int written_as_xml(const Py_UCS4 *uri, Py_ssize_t length) {
 }
 
 static Py_UCS4 XLINK_URI[] = U"" XP_XLINK_NS_URI;
+static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k'};
 #define XLINK_URI_LEN ((Py_ssize_t)(sizeof(XLINK_URI) / sizeof(XLINK_URI[0])) - 1)
 
 /* The kind source_namespaced gives an XHTML default namespace, past result_namespace's node kinds. */
@@ -10560,6 +10570,50 @@ static th_node *unwrap_element(th_node *element, th_node *root) {
     return next;
 }
 
+/* The slot of eng->xlink_text, a power-of-two open-addressing table, that holds the name atom of result element
+   `element`, or the empty slot where it would go. The keyed mix spreads the atoms a document numbers in order. */
+static size_t xlink_text_slot(const xslt_text_name *table, size_t capacity, const th_node *element, uint32_t atom) {
+    uint64_t key = (uint64_t)(uintptr_t)element ^ ((uint64_t)atom * UINT64_C(0x9E3779B97F4A7C15));
+    size_t slot = (size_t)th_key_mix(key) & (capacity - 1);
+    while (table[slot].element != NULL && (table[slot].element != element || table[slot].atom != atom)) {
+        TH_WORK_STEP();
+        slot = (slot + 1) & (capacity - 1);
+    }
+    return slot;
+}
+
+/* Records that html output writes the attribute of result element `element` named by atom, an xlink:local or
+   xmlns:xlink name, as attribute text copied from an HTML parse: the html method spells XLink names without reading it
+   as a binding or a name in one. Returns -1 on allocation failure. */
+static int note_xlink_text(engine *eng, const th_node *element, uint32_t atom) {
+    if (eng->xlink_text_count + 1 > eng->xlink_text_capacity / 2) {
+        size_t capacity = eng->xlink_text_capacity == 0 ? 16 : eng->xlink_text_capacity * 2;
+        xslt_text_name *grown = PyMem_Calloc(capacity, sizeof(*grown));
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;       /* GCOVR_EXCL_LINE */
+        }
+        for (size_t index = 0; index < eng->xlink_text_capacity; index++) {
+            const xslt_text_name *name = &eng->xlink_text[index];
+            if (name->element != NULL) {
+                grown[xlink_text_slot(grown, capacity, name->element, name->atom)] = *name;
+            }
+        }
+        PyMem_Free(eng->xlink_text);
+        eng->xlink_text = grown;
+        eng->xlink_text_capacity = capacity;
+    }
+    xslt_text_name *slot = &eng->xlink_text[xlink_text_slot(eng->xlink_text, eng->xlink_text_capacity, element, atom)];
+    eng->xlink_text_count += slot->element == NULL;
+    *slot = (xslt_text_name){element, atom};
+    return 0;
+}
+
+/* Whether the attribute of result element `element` named by atom is attribute text note_xlink_text recorded. */
+static int xlink_text_name(const engine *eng, const th_node *element, uint32_t atom) {
+    return eng->xlink_text_count != 0 &&
+           eng->xlink_text[xlink_text_slot(eng->xlink_text, eng->xlink_text_capacity, element, atom)].element != NULL;
+}
+
 /* Whether rewrite_html_names changes an attribute named name of result element `element`. */
 static int html_name_rewritten(const th_node *element, const char *name, Py_ssize_t name_len, int settle) {
     if (settle) {
@@ -10631,6 +10685,7 @@ static int rewrite_html_names(engine *eng, th_node *element, int method, int set
         Py_ssize_t name_len;
         const char *name = th_attr_name(eng->out_tree, saved[index].name_atom, &name_len);
         char *marked = NULL;
+        int text = 0;
         if (index >= first && html_name_rewritten(element, name, name_len, settle)) {
             if (settle && name_len == 1) {
                 *unwrap = method != OUT_HTML;
@@ -10643,6 +10698,7 @@ static int rewrite_html_names(engine *eng, th_node *element, int method, int set
                                            !copied_xmlns_writable(eng, memo, element))) {
                     continue;
                 }
+                text = (name_len > 6 && memcmp(name, "xlink:", 6) == 0) || name_eq(name, name_len, "xmlns:xlink", 11);
             } else if (method == OUT_XML) {
                 continue;
             } else {
@@ -10661,6 +10717,9 @@ static int rewrite_html_names(engine *eng, th_node *element, int method, int set
         rc = th_node_attr_set(eng->out_tree, element, name, name_len, saved[index].value, saved[index].value_len,
                               saved[index].value != NULL);
         PyMem_Free(marked);
+        if (rc == 0 && text) { /* GCOVR_EXCL_BR_LINE: rc fails only to allocate */
+            rc = note_xlink_text(eng, element, th_attr_lookup(eng->out_tree, name, name_len));
+        }
         if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             break;    /* GCOVR_EXCL_LINE */
         }
@@ -10841,13 +10900,14 @@ enum xlink_action {
     XLINK_SPELL,  /* an XLink attribute, renamed xlink:local */
     XLINK_YIELD,  /* xlink:local text in no namespace, dropped */
     XLINK_REBIND, /* xlink:local in the namespace another binding of xlink gives, moved to a generated prefix */
+    XLINK_SHADOW, /* no attribute: the element declares xlink for XLink, over the binding to the namespace uri gives */
 };
 
 typedef struct {
     th_node *element;
-    Py_ssize_t index;
+    Py_ssize_t index; /* -1 for XLINK_SHADOW */
     enum xlink_action action;
-    const Py_UCS4 *uri; /* for XLINK_REBIND, the namespace the attribute is in */
+    const Py_UCS4 *uri; /* for XLINK_REBIND and XLINK_SHADOW, the namespace the xlink prefix binds in the result */
     Py_ssize_t uri_len;
 } xlink_spelling;
 
@@ -10875,6 +10935,49 @@ static int xlink_spellings_add(xlink_spellings *found, xlink_spelling item) {
     }
     found->items[found->count++] = item;
     return 0;
+}
+
+/* Adds to found the moves for result element `element`, whose XLink attributes the html method writes xlink:local
+   while `bound` binds xlink to another namespace, so an XML reader of the output reads them in XLink: the element
+   declares xlink for XLink, and each other attribute the binding puts in its namespace moves to a generated prefix.
+   Attribute text copied from an HTML parse under an xlink: name found gives no move is in no namespace, which no
+   spelling gives an XML reader, and declaring XLink would put it there, so such an element keeps the binding. moves
+   marks the attributes found already moves, then the ones this adds. Returns -1 on allocation failure. */
+static int shadow_xlink_binding(engine *eng, th_node *element, const th_node_attr *bound, xlink_spellings *found,
+                                size_t first) {
+    unsigned char *moves = PyMem_Calloc((size_t)element->attr_count, 1);
+    if (moves == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    for (size_t index = first; index < found->count; index++) {
+        moves[found->items[index].index] = 1;
+    }
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        TH_WORK_STEP();
+        Py_ssize_t name_len;
+        uint32_t atom = element->attrs[index].name_atom;
+        const char *name = th_attr_name(eng->out_tree, atom, &name_len);
+        if (moves[index] || name_len <= 6 || memcmp(name, "xlink:", 6) != 0) {
+            continue;
+        }
+        if (xlink_text_name(eng, element, atom)) {
+            PyMem_Free(moves);
+            return 0;
+        }
+        moves[index] = 2;
+    }
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        if (moves[index] != 2) {
+            continue;
+        }
+        xlink_spelling item = {element, index, XLINK_REBIND, bound->value, bound->value_len};
+        if (xlink_spellings_add(found, item) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            PyMem_Free(moves);                      /* GCOVR_EXCL_LINE */
+            return -1;                              /* GCOVR_EXCL_LINE */
+        }
+    }
+    PyMem_Free(moves);
+    return xlink_spellings_add(found, (xlink_spelling){element, -1, XLINK_SHADOW, bound->value, bound->value_len});
 }
 
 /* Adds to found each attribute of result element `element` that a prefix other than xlink puts in XLink, then the
@@ -10940,7 +11043,14 @@ static int find_xlink_spellings(engine *eng, th_node *element, xlink_spellings *
             return -1;                              /* GCOVR_EXCL_LINE */
         }
     }
-    return 0;
+    /* an element named with the xlink prefix needs the other binding itself, and xmlns:xlink text the element carries
+       is no binding to take over; an empty one binds nothing */
+    if (xlink_bound == NULL || xlink_bound->value_len == 0 ||
+        ns_binding_matches(xlink_bound, XLINK_URI, XLINK_URI_LEN) || names_with_prefix(element, XLINK_PREFIX, 5) ||
+        xlink_text_name(eng, element, xlink_bound->name_atom)) {
+        return 0;
+    }
+    return shadow_xlink_binding(eng, element, xlink_bound, found, last);
 }
 
 /* Declares a generated ns_N prefix for uri on result element `element`, as attribute_ns_prefix does, spelled into
@@ -10970,7 +11080,9 @@ static int spell_xlink_names(engine *eng, th_node *element, const xlink_spelling
         return -1;                           /* GCOVR_EXCL_LINE */
     }
     for (size_t spell = 0; spell < count; spell++) {
-        by_index[spells[spell].index] = &spells[spell];
+        if (spells[spell].action != XLINK_SHADOW) {
+            by_index[spells[spell].index] = &spells[spell];
+        }
     }
     memcpy(saved, element->attrs, (size_t)attr_count * sizeof(th_node_attr));
     th_node_attrs_clear(eng->out_tree, element);
@@ -11014,6 +11126,55 @@ static int spell_xlink_names(engine *eng, th_node *element, const xlink_spelling
     PyMem_Free(saved);
     PyMem_Free(by_index);
     return rc;
+}
+
+/* Whether result element `element` names itself or an attribute with the xlink prefix. */
+static int uses_xlink_prefix(engine *eng, const th_node *element) {
+    if (names_with_prefix(element, XLINK_PREFIX, 5)) {
+        return 1;
+    }
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(eng->out_tree, element->attrs[index].name_atom, &name_len);
+        if (name_len > 6 && memcmp(name, "xlink:", 6) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Gives back the binding of xlink to uri, which `element` took over for XLink, to each element below it that still
+   names something with xlink under that binding: the nearest such elements declare it again. Returns -1 on allocation
+   failure. */
+static int restore_xlink_binding_below(engine *eng, th_node *element, const Py_UCS4 *uri, Py_ssize_t uri_len) {
+    uint32_t atom = th_attr_lookup(eng->out_tree, "xmlns:xlink", 11);
+    th_node *node = element->first_child;
+    while (node != NULL) {
+        TH_WORK_STEP();
+        int declares = 0;
+        if (node->type == TH_NODE_ELEMENT) {
+            const th_node_attr *own;
+            if (own_attr(eng->out_tree, node, atom, &own) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                                       /* GCOVR_EXCL_LINE */
+            }
+            declares = own != NULL || uses_xlink_prefix(eng, node);
+            if (own == NULL && declares) {
+                int rc = th_node_attr_set(eng->out_tree, node, "xmlns:xlink", 11, uri, uri_len, 1);
+                if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+            }
+        }
+        if (!declares && node->first_child != NULL) {
+            node = node->first_child;
+            continue;
+        }
+        while (node != element && node->next_sibling == NULL) {
+            node = node->parent;
+        }
+        node = node == element ? NULL : node->next_sibling;
+    }
+    return 0;
 }
 
 /* Marks in used the xmlns:prefix declaration, spelled in decl, that some result element makes, when one does: only
@@ -11075,8 +11236,9 @@ static int drop_unused_xlink_prefixes(engine *eng, th_node *root) {
 
 /* HTML's serialization algorithm writes an attribute in XLink as xlink:local whatever prefix the result binds it with,
    so html output renames each attribute another prefix puts in XLink, then drops a generated declaration the renames
-   left unused. Every binding is read before the first rename, which shifts the attributes whose positions the
-   declarations memo holds. Returns -1 with an exception set on allocation failure. */
+   left unused. Where the result binds xlink to another namespace, the renamed element declares xlink for XLink, so an
+   XML reader of the output agrees. Every binding is read before the first rename, which shifts the attributes whose
+   positions the declarations memo holds. Returns -1 with an exception set on allocation failure. */
 static int write_html_xlink_names(engine *eng, th_node *root) {
     if (!declares_other_prefixes(eng)) {
         return 0;
@@ -11098,6 +11260,18 @@ static int write_html_xlink_names(engine *eng, th_node *root) {
         }
         rc = spell_xlink_names(eng, found.items[first].element, found.items + first, end - first);
         first = end;
+    }
+    /* every element below gets the other binding back before any declaration it reads is rebound to XLink, as the
+       rebinding can overwrite that declaration's value in place */
+    for (int rebind = 0; rebind < 2; rebind++) {
+        for (size_t index = 0; index < found.count && rc == 0; index++) { /* GCOVR_EXCL_BR_LINE: rc fails to allocate */
+            const xlink_spelling *item = &found.items[index];
+            if (item->action != XLINK_SHADOW) {
+                continue;
+            }
+            rc = rebind ? th_node_attr_set(eng->out_tree, item->element, "xmlns:xlink", 11, XLINK_URI, XLINK_URI_LEN, 1)
+                        : restore_xlink_binding_below(eng, item->element, item->uri, item->uri_len);
+        }
     }
     PyMem_Free(found.items);
     if (rc == 0 && eng->out_xlink_generated.count != 0) { /* GCOVR_EXCL_BR_LINE: rc fails only to allocate */
@@ -11413,6 +11587,7 @@ static void engine_clear(engine *eng) {
     PyMem_Free(eng->out_bindings);
     PyMem_Free(eng->out_bindings_seen.entries);
     PyMem_Free(eng->out_xlink_generated.entries);
+    PyMem_Free(eng->xlink_text);
     out_scopes_free(&eng->out_scopes);
     PyMem_Free(eng->scoped_lres.entries);
     PyMem_Free(eng->src_namespaced.entries);
@@ -11479,6 +11654,9 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->src_namespaced = (th_node_map){0};
     eng->foreign_out = 0;
     eng->deferred_names = 0;
+    eng->xlink_text = NULL;
+    eng->xlink_text_count = 0;
+    eng->xlink_text_capacity = 0;
     eng->rewritable_attrs = -1;
     eng->result_root = NULL;
     eng->src_scope = (xslt_scope_memo){0};
