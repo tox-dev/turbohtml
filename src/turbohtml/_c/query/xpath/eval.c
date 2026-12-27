@@ -4599,8 +4599,7 @@ static int resolve_step_match(const xp_program *prog, xp_ctx *ctx, const xn *ste
             /* self::node(), the "." of a predicate, never meets a later run member: a context node is a run's first.
                Outside XSLT, whose own functions edit nothing, a function the engine does not implement runs Python,
                which can make a run while the walks this test serves still go on, so the tree being plain now does not
-               settle it; where a built-in calls Python too (3.11, PyPy, free-threaded), xp_compile stops marking
-               extensions at the first such call. */
+               settle it. Only 3.11, PyPy and free-threaded builds have built-ins that call Python. */
             int calls = prog->has_extensions || prog->has_python_calls; /* GCOVR_EXCL_BR_LINE: see above */
             if ((calls && ctx->before_python != NULL) || !th_tree_text_plain(ctx->tree)) {
                 match->test = step->test == NT_TEXT ? NT_TEXT_RUNS : NT_NODE_RUNS;

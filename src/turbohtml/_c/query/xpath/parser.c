@@ -1181,7 +1181,7 @@ xp_program *xp_compile(const Py_UCS4 *src, Py_ssize_t len, char *errbuf, size_t 
 #if PY_VERSION_HEX < 0x030C0000 || defined(PYPY_VERSION) || defined(Py_GIL_DISABLED)
             if (func_name_in(node, PYTHON_FUNCS)) {
                 prog->has_python_calls = 1;
-                break;
+                continue;
             }
 #endif
             if (!xp_builtin(node)) {

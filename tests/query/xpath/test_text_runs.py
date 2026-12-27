@@ -167,6 +167,7 @@ def test_text_left_by_an_edit_reads_as_runs(markup: str, edit: Callable[[Element
         pytest.param("count(//p/text()[grow()])", id="descendant-path"),
         pytest.param("count(//text()[grow()])", id="descendant-text"),
         pytest.param("count(/r/p/node()[grow()])", id="child-node"),
+        pytest.param("count(//text()[lower-case(.) and grow()])", id="after-a-python-built-in"),
     ],
 )
 def test_text_an_extension_adds_mid_query_reads_as_its_run(expression: str) -> None:
