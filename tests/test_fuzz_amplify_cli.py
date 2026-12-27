@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import json
+import os
 import time
 from contextlib import nullcontext
 from functools import partial
@@ -303,11 +304,16 @@ class _InlineProcess(BaseProcess):
         return self._code
 
     def start(self) -> None:
-        # the search worker always leaves through sys.exit, as a spawned process does
+        # the search worker always leaves through sys.exit, as a spawned process does; it points stderr at its log,
+        # which a spawned process gives back on exit, so stderr returns here or Windows keeps the log open and locked
+        stderr = os.dup(2)
         try:
             self.run()
         except SystemExit as exit_:
             self._code = exit_.code if isinstance(exit_.code, int) else 1
+        finally:
+            os.dup2(stderr, 2)
+            os.close(stderr)
 
     def join(self, timeout: float | None = None) -> None:  # ruff:ignore[unused-self, unused-method-parameter]  # BaseProcess.join; the worker already ran
         return

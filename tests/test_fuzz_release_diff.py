@@ -81,13 +81,12 @@ def test_release_worker_restarts_after_dying() -> None:
         )
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in interpreter is a POSIX shell script")
 def test_release_worker_reports_a_worker_that_exited_before_reading(
-    tmp_path: Path,
-) -> None:  # pragma: win32 no cover
-    (python := tmp_path / "python").write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
-    python.chmod(0o755)
-    with Worker(python) as worker:
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (script := tmp_path / "exit.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+    monkeypatch.setattr("fuzz.release_diff._WORKER", script)
+    with Worker(Path(sys.executable)) as worker:
         time.sleep(1)  # simplint: ignore[sleep-in-test]  # Worker exposes no wait; the stand-in must exit first
         assert worker.answer("minify_css", "a{}") == {"crashed": 3}
 
