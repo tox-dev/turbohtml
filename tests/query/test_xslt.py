@@ -3323,31 +3323,57 @@ def test_transform_xhtml_prefix_matches_no_element_of_an_xml_source(source: str)
 
 
 _SPACE_DECLARE: Final[str] = (
-    'xmlns:h="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg" xmlns:b="urn:a" xmlns:x="urn:x" '
-    'xmlns:o="urn:other"'
+    'xmlns:h="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg" '
+    'xmlns:m="http://www.w3.org/1998/Math/MathML" xmlns:b="urn:a" xmlns:x="urn:x" xmlns:o="urn:other"'
 )
 
 
 @pytest.mark.parametrize(
     ("spaces", "expected"),
     [
-        pytest.param('<xsl:strip-space elements="div"/>', "0|2", id="unprefixed-html"),
-        pytest.param('<xsl:strip-space elements="h:div"/>', "0|2", id="xhtml-html"),
-        pytest.param('<xsl:strip-space elements="h:*"/>', "0|2", id="xhtml-wildcard-skips-svg"),
-        pytest.param('<xsl:strip-space elements="s:div"/>', "2|2", id="svg-prefix-skips-html"),
-        pytest.param('<xsl:strip-space elements="g"/>', "2|0", id="unprefixed-svg"),
-        pytest.param('<xsl:strip-space elements="s:g"/>', "2|0", id="svg-prefix-svg"),
-        pytest.param('<xsl:strip-space elements="h:g"/>', "2|2", id="xhtml-skips-svg"),
-        pytest.param('<xsl:strip-space elements="*"/><xsl:preserve-space elements="h:div"/>', "2|0", id="preserve"),
+        pytest.param('<xsl:strip-space elements="div"/>', "0|2|2", id="unprefixed-html"),
+        pytest.param('<xsl:strip-space elements="DIV"/>', "2|2|2", id="unprefixed-keeps-case"),
+        pytest.param('<xsl:strip-space elements="h:div"/>', "0|2|2", id="xhtml-html"),
+        pytest.param('<xsl:strip-space elements="h:*"/>', "0|2|2", id="xhtml-wildcard-skips-foreign"),
+        pytest.param('<xsl:strip-space elements="s:div"/>', "2|2|2", id="svg-prefix-skips-html"),
+        pytest.param('<xsl:strip-space elements="o:div"/>', "2|2|2", id="other-uri-skips-html"),
+        pytest.param('<xsl:strip-space elements="xml:div"/>', "2|2|2", id="xml-prefix-skips-html"),
+        pytest.param('<xsl:strip-space elements="g"/>', "2|0|2", id="unprefixed-svg"),
+        pytest.param('<xsl:strip-space elements="s:g"/>', "2|0|2", id="svg-prefix-svg"),
+        pytest.param('<xsl:strip-space elements="h:g"/>', "2|2|2", id="xhtml-skips-svg"),
+        pytest.param('<xsl:strip-space elements="m:*"/>', "2|2|0", id="mathml-wildcard"),
+        pytest.param('<xsl:strip-space elements="*"/><xsl:preserve-space elements="h:div"/>', "2|0|0", id="preserve"),
     ],
 )
 def test_transform_strip_space_name_tests_on_html_source(spaces: str, expected: str) -> None:
     # XSLT 1.0 3.4 lists NameTests, matched as a template's; HTML elements are in the XHTML namespace
     body = (
         f'{spaces}<xsl:template match="/"><xsl:value-of select="count(//div/text())"/>|'
-        '<xsl:value-of select="count(//s:g/text())"/></xsl:template>'
+        '<xsl:value-of select="count(//s:g/text())"/>|<xsl:value-of select="count(//m:mi/text())"/></xsl:template>'
     )
-    source = turbohtml.parse("<div> <b>x</b> <svg><g> <a/> </g></svg></div>")
+    source = turbohtml.parse("<div> <b>x</b> <svg><g> <a/> </g></svg><math><mi> <b></b> </mi></math></div>")
+    assert Transform(_sheet(body, declare=_SPACE_DECLARE))(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("elements", "expected"),
+    [
+        pytest.param("h:*", "0|0", id="xhtml-wildcard"),
+        pytest.param("x:*", "2|2", id="xml-prefix-of-moved-element"),
+    ],
+)
+def test_transform_strip_space_on_html_source_holding_xml_declarations(elements: str, expected: str) -> None:
+    # an element moved from an XML parse is an HTML element of the HTML tree, as XPath reports it
+    source = turbohtml.parse("<div> <b>x</b> </div>")
+    div = source.select_one("div")
+    moved = turbohtml.parse_xml('<x:e xmlns:x="urn:x" k="1"> <i/> </x:e>').root
+    assert div is not None
+    assert moved is not None
+    div.append(moved)
+    body = (
+        f'<xsl:strip-space elements="{elements}"/><xsl:template match="/">'
+        '<xsl:value-of select="count(//div/text())"/>|<xsl:value-of select="count(//*[@k]/text())"/></xsl:template>'
+    )
     assert Transform(_sheet(body, declare=_SPACE_DECLARE))(source) == expected
 
 
