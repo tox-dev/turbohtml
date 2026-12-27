@@ -1656,7 +1656,7 @@ static int charge_option_text(th_node *option, Py_ssize_t *allowance) {
         return 0;
     }
     for (th_node *child = option->first_child; child != NULL; child = preorder_next(child, option)) {
-        if (child->type == TH_NODE_TEXT) {
+        if (th_node_is_text(child)) {
             if (child->text_len > *allowance) {
                 PyErr_SetString(PyExc_ValueError, "form data exceeds text allowance");
                 return -1;
@@ -1823,7 +1823,7 @@ TH_NODE_API(static, PyObject *, element_form_data, (PyObject * self, PyObject *i
        then never hold more text than the form itself plus that allowance, whatever the source or later edits. */
     Py_ssize_t allowance = 1048576;
     for (th_node *child = node->first_child; child != NULL; child = preorder_next(child, node)) {
-        if (child->type == TH_NODE_TEXT) {
+        if (th_node_is_text(child)) {
             allowance += child->text_len;
         }
     }

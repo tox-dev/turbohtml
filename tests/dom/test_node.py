@@ -1453,11 +1453,12 @@ def test_text_of_a_streamed_text_descendant_matches_a_one_shot_parse() -> None:
 @pytest.mark.parametrize(
     ("node", "expected"),
     [
-        pytest.param(CData("ignored"), "", id="cdata-root"),
-        pytest.param(Element("p", children=[CData("ignored"), Text("visible")]), "visible", id="cdata-child"),
+        pytest.param(CData("kept"), "kept", id="cdata-root"),
+        pytest.param(Element("p", children=[CData("kept "), Text("visible")]), "kept visible", id="cdata-child"),
     ],
 )
-def test_text_ignores_cdata(node: Node, expected: str) -> None:
+def test_text_reads_cdata(node: Node, expected: str) -> None:
+    # the DOM makes a CDATA section a kind of Text, so textContent takes its characters
     assert node.text == expected
 
 
@@ -1471,7 +1472,7 @@ def test_text_subnode_excludes_siblings() -> None:
 
 
 def test_text_ascii_flag_ignores_non_text_data() -> None:
-    root: Final[Element] = Element("p", children=[Comment("😀"), CData("雪"), Text("ascii")])
+    root: Final[Element] = Element("p", children=[Comment("😀"), ProcessingInstruction("t", "雪"), Text("ascii")])
     result: Final[str] = root.text
     assert (result, result.isascii()) == ("ascii", True)
 

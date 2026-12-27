@@ -197,14 +197,14 @@ TH_NODE_API(static, Py_ssize_t, view_length, (PyObject * self), (self), (PyObjec
 }
 
 static PyObject *view_text_run(NodeObject *owner, th_node *node) {
-    if (node == NULL || node->type != TH_NODE_TEXT) {
+    if (node == NULL || !th_node_is_text(node)) {
         return Py_NewRef(Py_None);
     }
     PyObject *result = th_node_text_string(tree_of((PyObject *)owner), node);
     if (result == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return NULL;      /* GCOVR_EXCL_LINE: allocation failure */
     }
-    for (node = node->next_sibling; node != NULL && node->type == TH_NODE_TEXT; node = node->next_sibling) {
+    for (node = node->next_sibling; node != NULL && th_node_is_text(node); node = node->next_sibling) {
         TH_WORK_STEP();
         PyObject *part = th_node_text_string(tree_of((PyObject *)owner), node);
         if (part == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -305,7 +305,7 @@ TH_NODE_API(static, PyObject *, view_text_nodes, (NodeObject * owner, int tail),
     }
     Py_BEGIN_CRITICAL_SECTION(owner->handle);
     th_node *node = tail ? owner->node->next_sibling : owner->node->first_child;
-    for (; node != NULL && node->type == TH_NODE_TEXT; node = node->next_sibling) {
+    for (; node != NULL && th_node_is_text(node); node = node->next_sibling) {
         PyObject *wrapped = node_wrap_locked(state_of((PyObject *)owner), owner->handle, node);
         if (wrapped == NULL || PyList_Append(result, wrapped) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
             Py_XDECREF(wrapped);                                     /* GCOVR_EXCL_LINE: allocation failure */
@@ -1770,7 +1770,7 @@ TH_NODE_API(static, PyObject *, view_collect_text, (PyObject * self, PyObject *f
     th_node *root = owner->node;
     th_node *node = root->first_child;
     while (node != NULL) {
-        if (node->type == TH_NODE_TEXT) {
+        if (th_node_is_text(node)) {
             th_node *previous = node->prev_sibling;
             th_node *selected = previous == NULL ? node->parent : previous;
             int matches = previous == NULL || with_tail;
@@ -1794,7 +1794,7 @@ TH_NODE_API(static, PyObject *, view_collect_text, (PyObject * self, PyObject *f
                 }
                 Py_DECREF(text);
             }
-            while (node->next_sibling != NULL && node->next_sibling->type == TH_NODE_TEXT) {
+            while (node->next_sibling != NULL && th_node_is_text(node->next_sibling)) {
                 node = node->next_sibling;
             }
         } else if (node->type == TH_NODE_ELEMENT && node->first_child != NULL) {
@@ -2218,7 +2218,7 @@ static void view_strip_edit(th_tree *tree, const strip_targets *targets, int wit
         th_node *node = targets->items[at];
         if (with_tail) {
             th_node *tail = node->next_sibling;
-            while (tail != NULL && tail->type == TH_NODE_TEXT) {
+            while (tail != NULL && th_node_is_text(tail)) {
                 th_node *next = tail->next_sibling;
                 th_node_remove_observed(tree, tail);
                 tail = next;
@@ -2475,7 +2475,7 @@ TH_NODE_API(static, PyObject *, view_lxml_text, (PyObject * self, int tail), (se
     Py_BEGIN_CRITICAL_SECTION(owner->handle);
     th_node *node = tail ? owner->node->next_sibling : owner->node->first_child;
     for (; node != NULL && node->type != TH_NODE_ELEMENT; node = node->next_sibling) {
-        if (node->type == TH_NODE_TEXT) {
+        if (th_node_is_text(node)) {
             PyObject *part = th_node_text_string(tree_of((PyObject *)owner), node);
             if (part == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
                 Py_CLEAR(result); /* GCOVR_EXCL_LINE: allocation failure */
@@ -2978,7 +2978,7 @@ static int view_block_tag(uint16_t atom) {
 
 static int view_has_text(th_tree *tree, th_node *parent) {
     for (th_node *child = parent->first_child; child != NULL; child = child->next_sibling) {
-        if (child->type == TH_NODE_TEXT) {
+        if (th_node_is_text(child)) {
             PyObject *text = th_node_text_string(tree, child);
             if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1;      /* GCOVR_EXCL_LINE: allocation failure */
