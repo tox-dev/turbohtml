@@ -125,7 +125,7 @@ quotes or special characters cannot break the query:
 
     ['out']
 
-A variable can also hold a node-set: bind an :class:`~turbohtml.Element` or any iterable of elements (a prior
+A variable can also hold a node-set: bind a :class:`~turbohtml.Node` or any iterable of nodes (a prior
 :meth:`~turbohtml.Node.xpath` result) and feed it back into a later expression instead of re-walking the tree. The
 node-set joins path steps, ``count()``, unions, and predicates like any other node-set:
 
@@ -211,8 +211,8 @@ limits:
 Register your own functions under ``extensions={(namespace, name): callable}`` (use ``None`` for the namespace to call
 the function unprefixed). The callable receives a context whose ``context_node`` is the current element, then the
 evaluated arguments: a node-set arrives as a ``list`` of :class:`~turbohtml.Element`, and a string, number, or boolean
-as the matching Python scalar. Returning a ``str``, number, or ``bool`` produces a scalar; returning an element or an
-iterable of elements produces a node-set that feeds later path steps and predicates, exactly as in ``lxml``. Like every
+as the matching Python scalar. Returning a ``str``, number, or ``bool`` produces a scalar; returning a node or an
+iterable of nodes produces a node-set that feeds later path steps and predicates, exactly as in ``lxml``. Like every
 XPath node-set, it is in document order and holds each node once, whatever order and repeats the function returned:
 
 .. testcode::

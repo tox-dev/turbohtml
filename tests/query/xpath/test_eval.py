@@ -33,9 +33,8 @@ if TYPE_CHECKING:
 
 
 XPathResult: TypeAlias = "Sequence[turbohtml.Node | str | float] | float | bool | str"
-XPathExtensions: TypeAlias = (
-    "dict[tuple[str | None, str], Callable[[SimpleNamespace], str | float | bool | Element | Iterable[Element]]]"
-)
+XPathValue: TypeAlias = "str | float | bool | turbohtml.Node | Iterable[turbohtml.Node]"
+XPathExtensions: TypeAlias = "dict[tuple[str | None, str], Callable[[SimpleNamespace], XPathValue]]"
 
 
 def node_list(result: XPathResult) -> Sequence[turbohtml.Node | str | float]:
@@ -3846,8 +3845,8 @@ def test_extension_node_set_in_document_order(picks: list[int]) -> None:
     document: Final[Document] = _siblings(2400)
     elements: Final[list[Element]] = element_list(document.xpath("//*"))
     nodes: Final[list[Element]] = [elements[index] for index in picks]
-    picked: Final[XPath] = XPath("picked()", extensions={(None, "picked"): lambda _context: nodes})
-    assert picked(document) == _in_document_order(document, nodes)
+    extensions: Final[XPathExtensions] = {(None, "picked"): lambda _context: nodes}
+    assert XPath("picked()", extensions=extensions)(document) == _in_document_order(document, nodes)
 
 
 @pytest.mark.parametrize(
@@ -5511,9 +5510,7 @@ def test_xpath_extension_keeps_removed_callable(evaluate: _Evaluate) -> None:
         return function() is not None
 
     extensions[None, "remove"] = partial(remove)
-    function: Final[ref[Callable[[SimpleNamespace], str | float | bool | Element | Iterable[Element]]]] = ref(
-        extensions[None, "remove"]
-    )
+    function: Final[ref[Callable[[SimpleNamespace], XPathValue]]] = ref(extensions[None, "remove"])
     result: Final[Sequence[turbohtml.Node | str | float] | float] = evaluate(source, "remove()", extensions)
     gc.collect()
     assert (result, function()) == (True, None)

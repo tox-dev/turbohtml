@@ -955,7 +955,7 @@ def tags(result: XPathResult) -> list[str]:
 
 
 XPathResult: TypeAlias = "Sequence[turbohtml.Node | str | float] | float | bool | str"
-ExtensionValue: TypeAlias = "str | float | bool | Element | Iterable[Element]"
+ExtensionValue: TypeAlias = "str | float | bool | turbohtml.Node | Iterable[turbohtml.Node]"
 
 
 def test_move_to_front(compiled_doc: turbohtml.Node) -> None:

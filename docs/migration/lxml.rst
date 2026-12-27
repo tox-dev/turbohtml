@@ -274,7 +274,7 @@ so you iterate :attr:`~turbohtml.Node.children` instead of reading two string fi
       - :class:`~turbohtml.XPath` (``XPath("//a[@href=$u]")(el, u=v)``)
     - - ``el.xpath("$rows/td", rows=el.xpath("//tr"))``
       - :meth:`el.xpath("$rows/td", rows=el.xpath("//tr")) <turbohtml.Node.xpath>` (a ``$name`` variable binds a scalar,
-        an :class:`~turbohtml.Element`, or an iterable of elements; :meth:`~turbohtml.Node.xpath_one` and
+        a :class:`~turbohtml.Node`, or an iterable of nodes; :meth:`~turbohtml.Node.xpath_one` and
         :meth:`~turbohtml.Node.xpath_iter` take the same bindings)
     - - ``el.xpath("//svg:rect", namespaces={"svg": SVG})``
       - :meth:`~turbohtml.Node.xpath` with the same ``namespaces={"svg": SVG}`` (the prefix binds at evaluation time)
@@ -282,7 +282,7 @@ so you iterate :attr:`~turbohtml.Node.children` instead of reading two string fi
       - :meth:`~turbohtml.Node.select`
     - - ``etree.FunctionNamespace(None)["f"] = fn``; ``el.xpath("f(//a)")``
       - :meth:`el.xpath("f(//a)", extensions={(None, "f"): fn}) <turbohtml.Node.xpath>` (the function may return a
-        scalar, an :class:`~turbohtml.Element`, or an iterable of elements)
+        scalar, a :class:`~turbohtml.Node`, or an iterable of nodes)
     - - ``el.getroottree().getpath(el)``
       - :meth:`el.xpath_path() <turbohtml.Element.xpath_path>` (or :meth:`el.css_path() <turbohtml.Element.css_path>`
         for a CSS selector)

@@ -1425,7 +1425,7 @@ def test_lang_below_an_element_with_many_attributes(lang: str, expr: str, expect
 
 
 class _Predicate(Protocol):
-    def __call__(self, context: SimpleNamespace, /) -> str | float | Element | Iterable[Element]: ...
+    def __call__(self, context: SimpleNamespace, /) -> str | float | turbohtml.Node | Iterable[turbohtml.Node]: ...
 
 
 def _noop(_context: SimpleNamespace) -> bool:
@@ -2134,7 +2134,7 @@ def _doubled(_context: SimpleNamespace, nodes: list[Element]) -> list[Element]:
 class _Extension(Protocol):
     def __call__(
         self, context: SimpleNamespace, nodes: list[Element], /
-    ) -> str | float | Element | Iterable[Element]: ...
+    ) -> str | float | turbohtml.Node | Iterable[turbohtml.Node]: ...
 
 
 _OUT_OF_ORDER: Final[dict[tuple[str | None, str], _Extension]] = {

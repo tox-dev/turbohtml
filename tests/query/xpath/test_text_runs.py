@@ -122,13 +122,9 @@ def test_section_from_python_enters_as_its_run(expression: str, expected: str | 
 
     found = root.xpath(
         expression,
-        v=section,  # ty: ignore[invalid-argument-type]  # the stub names Element, the runtime takes any node
-        both=[section, first],  # ty: ignore[invalid-argument-type]  # the same, for an iterable
-        extensions={  # ty: ignore[invalid-argument-type]  # the same, for a result
-            (None, "member"): member,
-            (None, "members"): members,
-            (None, "twice"): twice,
-        },
+        v=section,
+        both=[section, first],
+        extensions={(None, "member"): member, (None, "members"): members, (None, "twice"): twice},
     )
     assert found == expected
 
