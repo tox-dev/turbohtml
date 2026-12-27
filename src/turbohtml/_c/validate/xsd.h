@@ -627,12 +627,10 @@ static int xsd_wild_admits(const th_schema *schema, th_node *wild, const Py_UCS4
     return (target ? rule->target : rule->other) || named_find(&rule->names, uri, uri_len) != NULL;
 }
 
-/* The claim of a child an element particle consumed. An element particle wins a child a wildcard also consumed, as a
-   schema with Unique Particle Attribution lets no wildcard compete with an element particle for one child. */
-static th_node xsd_element_claim;
+/* A local name no element particle has, so the matcher passes a child carrying it to wildcards only. */
+static const Py_UCS4 XSD_NO_PARTICLE_NAME[1] = {' '};
 
-/* The claims of one complex element's children: the wildcard that consumed each child in the match, or
-   xsd_element_claim. */
+/* The claims of one complex element's children: the wildcard that consumed each child in the match. */
 static th_node **xsd_wild_claims(th_schema *schema, size_t count) {
     if (count > schema->wild_claim_cap) {
         size_t capacity, bytes;
@@ -744,7 +742,6 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
             }
             const qname *name = &schema->child_names[pos];
             if (qname_eq(name, &want) || (head->member_count > 0 && xsd_member_find(schema, head, name) != NULL)) {
-                schema->wild_claims[pos] = &xsd_element_claim;
                 posset_add(out, pos + 1);
             }
         }
@@ -766,9 +763,7 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
             }
             const qname *name = &schema->child_names[pos];
             if (xsd_wild_admits(schema, particle, name->uri, name->uri_len)) {
-                if (schema->wild_claims[pos] != &xsd_element_claim) {
-                    schema->wild_claims[pos] = particle;
-                }
+                schema->wild_claims[pos] = particle;
                 posset_add(out, pos + 1);
             }
         }
@@ -1039,7 +1034,6 @@ static void xsd_match_choice(th_schema *schema, const xchild_entry *members, con
         TH_WORK_STEP();
         const Py_ssize_t pos = in->items[index];
         if (pos + 1 < in->size && xsd_choice_takes(schema, choice, &schema->child_names[pos])) {
-            schema->wild_claims[pos] = &xsd_element_claim;
             posset_add(out, pos + 1);
         }
     }
@@ -3766,6 +3760,21 @@ static int xsd_is_mixed(const th_schema *schema, th_node *ctype) {
     return 0;
 }
 
+/* Matches the children against every particle of the content in order, each starting where the one before it
+   stopped; whether all of them match. */
+static int xsd_match_models(th_schema *schema, th_tree *inst, th_node **models, Py_ssize_t nmodels, th_node **children,
+                            posset *start, posset *end) {
+    posset_clear(end);
+    posset_add(end, 0);
+    for (Py_ssize_t index = 0; index < nmodels; index++) {
+        posset spare = *start;
+        *start = *end;
+        *end = spare;
+        xsd_match_occurs(schema, inst, models[index], children, start, end);
+    }
+    return end->member[end->size - 1];
+}
+
 /* Validate an element against its complex type. Its child elements are checked against the content model here and
    queued on the frame; xsd_frame_next hands each one out with the declaration that types it. */
 /* Stands in for the declaration of an element assessed laxly without one (XSD 1.0 §3.3.4): its attributes and children
@@ -4048,15 +4057,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     if (model != NULL) {
         models[nmodels++] = model;
     }
-    posset_add(&end, 0);
-    for (Py_ssize_t index = 0; index < nmodels; index++) { /* each particle starts where the one before it stopped */
-        posset spare = start;
-        start = end;
-        end = spare;
-        xsd_match_occurs(schema, inst, models[index], children, &start, &end);
-    }
-
-    if (!end.member[nchildren]) {
+    if (!xsd_match_models(schema, inst, models, nmodels, children, &start, &end)) {
         report(ctx, instance, "structure", "content of element does not match its content model");
     }
 
@@ -4074,12 +4075,8 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     }
     int sorted = 0, indexed = 0;
     const int by_name = decls.count > XSD_SCAN_LIMIT && nchildren > XSD_SCAN_LIMIT;
+    Py_ssize_t contested = 0;
     for (Py_ssize_t index = 0; index < nchildren; index++) {
-        if (claims[index] != NULL && claims[index] != &xsd_element_claim) {
-            /* a child a wildcard won validates against the global declaration of its name only (§3.4.4) */
-            child_decls[index] = xsd_wild_decl(ctx, children[index], claims[index]);
-            continue;
-        }
         child_decls[index] = NULL;
         if (by_name) {
             child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
@@ -4093,6 +4090,29 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
         }
         if (child_decls[index] == NULL) {
             child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &sorted);
+        }
+        if (claims[index] != NULL && child_decls[index] == NULL) {
+            child_decls[index] = xsd_wild_decl(ctx, children[index], claims[index]);
+        } else if (claims[index] != NULL) {
+            /* the model names this child too: renamed past every element particle, the match tells which took it */
+            names[index].local = XSD_NO_PARTICLE_NAME;
+            names[index].local_len = 1;
+            contested++;
+        }
+    }
+    if (contested > 0) {
+        /* a child a wildcard can take while every element particle passes it validates against the global declaration
+           of its name only (§3.4.4, cvc-assess-elt), not a local declaration of that name */
+        schema->xsd_steps += (int64_t)nchildren * 512;
+        const int wild = xsd_match_models(schema, inst, models, nmodels, children, &start, &end);
+        for (Py_ssize_t index = 0; index < nchildren; index++) {
+            if (names[index].local != XSD_NO_PARTICLE_NAME) {
+                continue;
+            }
+            names[index] = element_qname_scoped(schema, inst, children[index]);
+            if (wild) {
+                child_decls[index] = xsd_wild_decl(ctx, children[index], claims[index]);
+            }
         }
     }
     frame->children = children;
