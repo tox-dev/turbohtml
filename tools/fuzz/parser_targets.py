@@ -145,9 +145,12 @@ def incremental_observation(data: bytes, header: Header = BYTEWISE) -> tuple[str
     else:
         feed_chunks(parser.feed, data, header.max_chunk)
     document: Final[Document] = parser.close()
-    # Byte parsing strips a BOM; text parsing keeps the already-decoded U+FEFF.
-    expected: Final[Document] = parse(
-        source if header.opts & 1 else data, positions=positions, source_locations=locations
+    # Byte parsing strips a BOM; text parsing keeps the already-decoded U+FEFF. The parser decodes bytes with its
+    # encoding argument, so the reference takes the same label instead of sniffing a <meta> or XML declaration.
+    expected: Final[Document] = (
+        parse(source, positions=positions, source_locations=locations)
+        if header.opts & 1
+        else parse(data, encoding="utf-8", positions=positions, source_locations=locations)
     )
     observed: Final[str] = _serialization(document)
     _require("Incremental document differs", condition=observed == expected.serialize())

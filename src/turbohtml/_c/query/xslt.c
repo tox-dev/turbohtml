@@ -1851,11 +1851,11 @@ static void scope_link(engine *eng, Py_ssize_t index) {
     eng->scope_heads[slot] = index + 1;
 }
 
-/* The namespace nodes a run's held selections and bindings may total: 64 MiB of items, what one XPath step may build.
-   Each element has a namespace node per prefix in scope, so one select over a document declaring thousands of
-   prefixes nears that allowance, and each for-each level, xsl:apply-templates level and variable holding such a
-   selection would otherwise hold its own: thirty nested levels held 2 GB. */
-#define XSLT_HELD_NAMESPACES (((size_t)64 * 1024 * 1024) / sizeof(xp_item))
+/* The namespace nodes a run's held selections and bindings may total: what one XPath step may build, the documented
+   count, 64 MiB of items on a 64-bit build. Each element has a namespace node per prefix in scope, so one select over a
+   document declaring thousands of prefixes nears that allowance, and each for-each level, xsl:apply-templates level and
+   variable holding such a selection would otherwise hold its own: thirty nested levels held 2 GB. */
+#define XSLT_HELD_NAMESPACES ((size_t)4 * 1024 * 1024)
 
 static size_t namespace_items(const xp_result *value) {
     size_t count = 0;

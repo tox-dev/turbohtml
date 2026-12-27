@@ -7,13 +7,14 @@ import json
 import sys
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired  # ruff:ignore[suspicious-subprocess-import]  # stands in for a run outliving its deadline
-from types import MappingProxyType
+from types import FunctionType, MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Final
 from zipfile import ZipFile
 
 import pytest
 from coverage import CoverageData
 from fuzz.atheris_header import SEED_HEADER
+from fuzz.atheris_registry import Target
 from fuzz.atheris_targets import public_targets
 from fuzz.cflite import BUILD_IMAGE, RUN_IMAGE
 from fuzz.cflite import main as fuzz_cflite_main
@@ -693,7 +694,8 @@ def test_oss_fuzz_cli_seeds_have_no_failure_header(tmp_path: Path) -> None:
 
 
 if TYPE_CHECKING:
-    from fuzz.atheris_registry import Target
+    from types import CodeType
+
     from pytest_mock import MockType
 
 
@@ -730,6 +732,33 @@ def test_reachability_uses_public_function_source() -> None:
         "microdata": "turbohtml/extract/__init__.py",
         "opengraph": "turbohtml/extract/__init__.py",
     }
+
+
+@pytest.mark.parametrize(
+    ("module", "path"),
+    [
+        pytest.param(("transform.py",), "turbohtml/transform.py", id="module"),
+        pytest.param(("extract", "__init__.py"), "turbohtml/extract/__init__.py", id="subpackage"),
+    ],
+)
+def test_reachability_maps_an_installed_package_to_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: tuple[str, ...], path: str
+) -> None:
+    package: Final[Path] = tmp_path / "site-packages" / "turbohtml"
+    installed: Final[ModuleType] = ModuleType("turbohtml")
+    installed.__path__ = [str(package)]
+    monkeypatch.setitem(sys.modules, "turbohtml", installed)
+    assert [function.path for function in target_functions(_callback_in(package.joinpath(*module)))] == [path]
+
+
+def _callback_in(source: Path) -> Target:
+    code: Final[CodeType] = _seeds.__code__.replace(co_filename=str(source))
+    return Target(name="probe", callback=FunctionType(code, {}), exports=())
+
+
+def test_reachability_rejects_a_function_outside_package_and_checkout() -> None:
+    with pytest.raises(ValueError, match=r"elsewhere\.py lies neither in the turbohtml package"):
+        target_functions(_callback_in(Path(Path.cwd().anchor, "elsewhere.py")))
 
 
 def test_reachability_ignores_protocol_stubs() -> None:
