@@ -22,11 +22,12 @@ if TYPE_CHECKING:
         pytest.param("count(/r/text())", 1.0, id="one-text-node"),
         pytest.param("/r/text()", ["abc"], id="text-run"),
         pytest.param("/r/text() = 'abc'", True, id="compare-run"),
-        pytest.param("count(/r/node())", 6.0, id="node-test"),
+        pytest.param("count(/r/node())", 7.0, id="node-test"),
         pytest.param("/r/s/text()", ["x"], id="lone-section"),
         pytest.param("string(/r/s)", "x", id="lone-section-string-value"),
         pytest.param("/r/t/text()", ["pq"], id="adjacent-sections"),
         pytest.param("count(/r/u/node())", 0.0, id="empty-section-is-no-node"),
+        pytest.param("count(/r/w/node())", 1.0, id="empty-section-before-an-element"),
         pytest.param("/r/v/text()", ["w"], id="run-starting-empty"),
         pytest.param("/r/z/text()", ["y"], id="run-ending-empty"),
         pytest.param("/r/text()[last()]", ["abc"], id="last"),
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
         pytest.param("count(//text())", 5.0, id="descendant"),
         pytest.param("count(/r/s/preceding::text())", 1.0, id="preceding"),
         pytest.param("count(/r/text()/following::text())", 4.0, id="following"),
-        pytest.param("count(/r/text()/following-sibling::node())", 5.0, id="following-sibling"),
+        pytest.param("count(/r/text()/following-sibling::node())", 6.0, id="following-sibling"),
         pytest.param("str:concat(/r/text() | /r/s/text())", "abcx", id="str-concat"),
         pytest.param("str:concat(/r/s)", "x", id="str-concat-element"),
     ],
@@ -46,7 +47,7 @@ def test_cdata_reads_as_text(expression: str, expected: str | float | list[str])
     # character, so <u> has no text node and <v>'s starts at an empty section
     document = parse_xml(
         "<r>a<![CDATA[b]]>c<s><![CDATA[x]]></s><t><![CDATA[p]]><![CDATA[q]]></t>"
-        "<u><![CDATA[]]></u><v><![CDATA[]]>w</v><z>y<![CDATA[]]></z></r>"
+        "<u><![CDATA[]]></u><w><![CDATA[]]><i/></w><v><![CDATA[]]>w</v><z>y<![CDATA[]]></z></r>"
     )
     assert document.xpath(expression, namespaces={"str": "http://exslt.org/strings"}) == expected
 

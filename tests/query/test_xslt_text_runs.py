@@ -90,6 +90,12 @@ def test_transform_copies_a_text_run_as_one_text_node(body: str, expected: str) 
     assert _transform(_MIXED, body, method="xml") == expected
 
 
+def test_transform_copies_a_text_run_under_a_default_namespace() -> None:
+    body = '<xsl:template match="/"><o xmlns="urn:o"><xsl:copy-of select="/r/node()"/></o></xsl:template>'
+    expected = '<o xmlns="urn:o">ab<!--c--></o>'
+    assert _transform("<r>a<![CDATA[b]]><!--c--></r>", body, method="xml") == expected
+
+
 @pytest.mark.parametrize(
     "number",
     [
