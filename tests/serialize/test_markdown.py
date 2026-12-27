@@ -9235,6 +9235,56 @@ def test_converter_result_code_on_run_with_backtick_after_it_in_list_item() -> N
 
 
 @pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<pre>a\n  b</pre>", "```\na\n  b\n```", id="text"),
+        pytest.param("<pre><code class='language-py'>a\n  b</code></pre>", "```py\na\n  b\n```", id="language"),
+        pytest.param("<pre style='white-space:pre-wrap'>a\n  b</pre>", "```\na\n  b\n```", id="styled"),
+        pytest.param("<pre class='x'>a\n  b</pre>", "```\na\n  b\n```", id="unstyled-attribute"),
+    ],
+)
+def test_converter_on_pre_gets_the_code_block(html: str, expected: str) -> None:
+    # laid out as prose the code would lose its whitespace and read as Markdown
+    received: list[str] = []
+    converters = {"pre": lambda _element, text: received.append(text) or text}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+    assert received == [expected]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<h2><pre>a\n  b</pre></h2>", id="heading"),
+        pytest.param("<table><tr><td><pre>a\n  b</pre></td></tr></table>", id="cell"),
+        pytest.param("<a href='u'><pre>a\n  b</pre></a>", id="link-text"),
+    ],
+)
+def test_converter_on_pre_in_a_line_gets_the_code_span(html: str) -> None:
+    # a heading, a cell and link text hold one line, where the writer writes the code block as a code span (6.1)
+    received: list[str] = []
+    parse(html).to_markdown(Markdown(converters={"pre": lambda _element, text: received.append(text) or text}))
+    assert received == ["`a   b`"]
+
+
+@pytest.mark.parametrize(
+    ("html", "wrap", "expected"),
+    [
+        pytest.param("{}", "<div>\n{}", "<div>\n<pre><code>{}</code></pre>", id="html-block"),
+        pytest.param("<ul><li>{}</li></ul>", "<div>\n{}", "- \n  <div>\n  <pre><code>{}</code></pre>", id="list-item"),
+        pytest.param("{}", "> {}", "> <pre><code>{}</code></pre>", id="quote-ends-the-fence"),
+    ],
+)
+def test_converter_on_pre_wrapping_the_code_block_keeps_it_code(html: str, wrap: str, expected: str) -> None:
+    # the result puts the fence where it opens no code, so the code is written as raw HTML that cannot go live
+    converters = {"pre": lambda _element, text: wrap.format(text)}
+    markdown = parse(html.format("<pre>&lt;img src=x onerror=alert(1)&gt;</pre>")).to_markdown(
+        Markdown(converters=converters)
+    )
+    assert markdown == expected.format("&#60;img&#32;src&#61;x&#32;onerror&#61;alert&#40;1&#41;&#62;")
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
     ("html", "wrap", "expected"),
     [
         pytest.param(

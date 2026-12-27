@@ -191,6 +191,10 @@ receives the :class:`~turbohtml.Element` and the already-converted Markdown of i
 for that element. A registered tag's built-in rendering is replaced; every other tag is untouched, and the hook costs
 nothing when the mapping is omitted.
 
+A ``pre`` is the exception: its children are code, which converted as Markdown would lose their whitespace and read as
+markup, so its converter receives the code block the writer writes for the element, fenced, or a code span where a
+heading, a table cell or link text holds it. Returning ``content`` unchanged keeps the built-in rendering.
+
 A converter may change attributes. Adding, removing or moving nodes invalidates the saved positions of nodes and table
 cells, so :meth:`~turbohtml.Node.to_markdown` raises :exc:`RuntimeError` if a converter changes the tree structure or
 its text, including through :meth:`~turbohtml.Element.normalize` or an in-place cleaner such as

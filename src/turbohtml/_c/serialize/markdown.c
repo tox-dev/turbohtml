@@ -4882,6 +4882,8 @@ static Py_UCS4 md_previous_list_marker(md_ctx *ctx);
    built-in rendering replaced, or the walk aborted by an error that leaves
    ctx->failed and a Python exception set), 0 when no converter applies and the
    caller should render the element normally. */
+static void md_render_pre(md_ctx *ctx, th_node *node);
+
 static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     PyObject *tag = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, node->text, node->text_len);
     if (tag == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -4902,11 +4904,12 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     }
     md_converting *saved = PyMem_Malloc(sizeof(md_converting));
     md_frame *frame = NULL;
+    int pre = node->ns == TH_NS_HTML && node->atom == TH_TAG_PRE;
     if (saved != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         /* link text, a heading and a cell hold no block, so there the content flattens as it does unconverted: a
            code block laid out here would put its fence mid-line, where it opens nothing and leaves the code raw */
         int flat = ctx->inline_only || ctx->in_heading || ctx->in_cell;
-        frame = md_push(ctx, node, flat ? MD_WALK_INLINE : MD_WALK_BLOCK, MD_LEAVE_CONVERT);
+        frame = md_push(ctx, node, pre ? MD_WALK_NONE : flat ? MD_WALK_INLINE : MD_WALK_BLOCK, MD_LEAVE_CONVERT);
     }
     if (frame == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(saved); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -5020,6 +5023,15 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
         }
         *saved->scan = ctx->scan;
         ctx->scan.at = -1;
+    }
+    /* a pre's text is code, which laid out as prose would lose its whitespace and read as Markdown, so the converter
+       gets what the writer writes for the element, as code a result goes on to keep only where it holds as code */
+    if (pre && !(node->attr_count > 0 && md_render_whitespace(ctx, node, TH_WS_NORMAL))) {
+        if (ctx->inline_only || ctx->in_heading || ctx->in_cell) {
+            md_emit_code_span(ctx, node, 1);
+        } else {
+            md_render_pre(ctx, node);
+        }
     }
     return 1;
 }
