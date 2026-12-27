@@ -142,9 +142,10 @@ model, plus 65,536 steps and 1 MiB. Nesting and wide models reach it early: 26 n
 (about 30 KB), 20 nested ``maxOccurs="2"`` sequences of 20, about 2,500 optional siblings in one sequence, a choice of
 about 4,000 elements, an ``xs:all`` of about 3,200 members, or about 1,100 optional group references. A model past it
 compiles unchecked, as does every type that uses it as a group or a base, and the check goes on with the other models,
-so a clash elsewhere still fails whether it is defined before or after. Schemas of many models that each spend most of
-their allowance meet a backstop for the whole check, 32 steps and 96 bytes for each element of the schema and 1 KiB for
-each model, plus about a million steps and 4 MiB, past which the rest of the schema compiles unchecked. Documents
+so a clash elsewhere still fails whether it is defined before or after. A backstop for the whole check, 32 steps and 96
+bytes for each element of the schema and 1 KiB for each model, plus about a million steps and 4 MiB, stops it for the
+rest of the schema. Models that each stay inside their allowance still reach it: a clash in a type that follows 15 types
+of 24 nested optional sequences of 20 (434 KB), or 164 types of 8 such levels (1.6 MB), compiles unchecked. Documents
 validate as they would after a passing check.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
