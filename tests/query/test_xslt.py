@@ -14132,7 +14132,11 @@ def test_transform_copied_foreign_element_keeps_its_namespace(
 )
 def test_transform_matches_foreign_element_moved_into_xml_source_by_its_namespace(root: str) -> None:
     source = turbohtml.parse_xml(root)
-    source.xpath_one("/*").append(turbohtml.parse('<svg><a xlink:href="H"/></svg>').xpath_one("//svg"))
+    holder = source.find("r")
+    svg = turbohtml.parse('<svg><a xlink:href="H"/></svg>').find("svg")
+    assert holder is not None
+    assert svg is not None
+    holder.append(svg)
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="//* | //@*"/></xsl:template>'
         '<xsl:template match="s:*">[<xsl:value-of select="namespace-uri()"/>]</xsl:template>'
