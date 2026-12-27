@@ -637,7 +637,12 @@ static int xsd_wild_admits(const th_schema *schema, th_node *wild, const Py_UCS4
     return (target ? rule->target : rule->other) || named_find(&rule->names, uri, uri_len) != NULL;
 }
 
-/* The claims of one complex element's children: the wildcard that consumed each child in the match. */
+/* The claim of a child an element particle consumed. An element particle wins a child a wildcard also consumed, as a
+   schema with Unique Particle Attribution lets no wildcard compete with an element particle for one child. */
+static th_node xsd_element_claim;
+
+/* The claims of one complex element's children: the wildcard that consumed each child in the match, or
+   xsd_element_claim. */
 static th_node **xsd_wild_claims(th_schema *schema, size_t count) {
     if (count > schema->wild_claim_cap) {
         size_t capacity, bytes;
@@ -749,6 +754,7 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
             }
             const qname *name = &schema->child_names[pos];
             if (qname_eq(name, &want) || (head->member_count > 0 && xsd_member_find(schema, head, name) != NULL)) {
+                schema->wild_claims[pos] = &xsd_element_claim;
                 posset_add(out, pos + 1);
             }
         }
@@ -770,7 +776,9 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
             }
             const qname *name = &schema->child_names[pos];
             if (xsd_wild_admits(schema, particle, name->uri, name->uri_len)) {
-                schema->wild_claims[pos] = particle;
+                if (schema->wild_claims[pos] != &xsd_element_claim) {
+                    schema->wild_claims[pos] = particle;
+                }
                 posset_add(out, pos + 1);
             }
         }
@@ -1041,6 +1049,7 @@ static void xsd_match_choice(th_schema *schema, const xchild_entry *members, con
         TH_WORK_STEP();
         const Py_ssize_t pos = in->items[index];
         if (pos + 1 < in->size && xsd_choice_takes(schema, choice, &schema->child_names[pos])) {
+            schema->wild_claims[pos] = &xsd_element_claim;
             posset_add(out, pos + 1);
         }
     }
@@ -4037,6 +4046,11 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     int sorted = 0, indexed = 0;
     const int by_name = decls.count > XSD_SCAN_LIMIT && nchildren > XSD_SCAN_LIMIT;
     for (Py_ssize_t index = 0; index < nchildren; index++) {
+        if (claims[index] != NULL && claims[index] != &xsd_element_claim) {
+            /* a child a wildcard won validates against the global declaration of its name only (§3.4.4) */
+            child_decls[index] = xsd_wild_decl(ctx, children[index], claims[index]);
+            continue;
+        }
         child_decls[index] = NULL;
         if (by_name) {
             child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
@@ -4050,11 +4064,6 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
         }
         if (child_decls[index] == NULL) {
             child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &sorted);
-        }
-    }
-    for (Py_ssize_t index = 0; index < nchildren; index++) {
-        if (child_decls[index] == NULL && claims[index] != NULL) {
-            child_decls[index] = xsd_wild_decl(ctx, children[index], claims[index]);
         }
     }
     frame->children = children;

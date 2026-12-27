@@ -1662,6 +1662,31 @@ def test_wildcard_pair_claims_each_child_once(children: str, *, valid: bool) -> 
 
 
 @pytest.mark.parametrize(
+    ("wildcard", "globals_", "children", "valid"),
+    [
+        pytest.param("lax", "", "<c>1</c><c>a</c>", True, id="lax-without-a-global-declaration"),
+        pytest.param("lax", '<xs:element name="c" type="xs:boolean"/>', "<c>1</c><c>true</c>", True, id="lax-global"),
+        pytest.param("lax", '<xs:element name="c" type="xs:boolean"/>', "<c>1</c><c>2</c>", False, id="lax-global-bad"),
+        pytest.param("strict", "", "<c>1</c><c>1</c>", False, id="strict-without-a-global-declaration"),
+        pytest.param(
+            "strict", '<xs:element name="c" type="xs:boolean"/>', "<c>1</c><c>true</c>", True, id="strict-global"
+        ),
+        pytest.param("lax", "", "<c>a</c><c>1</c>", False, id="element-particle-keeps-its-declaration"),
+    ],
+)
+def test_wildcard_child_takes_the_global_declaration_not_a_local_one(
+    wildcard: str, globals_: str, children: str, *, valid: bool
+) -> None:
+    # XSD 1.0 3.4.4 / 3.10.1: a child the wildcard consumes is assessed against the global declaration of its name,
+    # never against the local declaration of that name the content model holds for its element particle
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence><xs:element name="c" type="xs:int"/>'
+        f'<xs:any processContents="{wildcard}"/></xs:sequence></xs:complexType></xs:element>{globals_}</xs:schema>'
+    )
+    assert check(schema, f"<r>{children}</r>").valid is valid
+
+
+@pytest.mark.parametrize(
     ("wildcard", "attributes", "valid"),
     [
         pytest.param('<xs:anyAttribute processContents="skip"/>', 'x="1" y="zz"', True, id="skip-admits-any"),
