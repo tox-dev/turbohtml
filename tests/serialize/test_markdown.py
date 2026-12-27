@@ -9504,6 +9504,23 @@ def test_converter_span_rewrite_stopping_partway_leaves_every_span(html: str) ->
 
 
 @pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<p><i><code>a</code><mark>b</mark></i> <i>{}</i></p>", "`<code>a</code><b` `{}", id="space"),
+        pytest.param("<p><i><code>a</code><mark>b</mark></i><i>w {}</i></p>", "`<code>a</code><b``w {}", id="text"),
+    ],
+)
+def test_converter_backtick_its_spans_as_html_closed_keeps_later_spans_raw(html: str, expected: str) -> None:
+    # as the converters wrote it, the first result leaves a backtick run open that pairs with a later span's; the later
+    # result's `<`-free text is not rewritten after the `<` of the first, so its span goes raw as on main
+    converters = {"i": lambda _element, text: f"`{text}", "mark": lambda _element, text: f"<{text}` "}
+    code = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
+    markdown = parse(html.format(code)).to_markdown(Markdown(converters=converters))
+    assert markdown == expected.format("<code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code>")
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
     ("html", "converters", "expected"),
     [
         pytest.param(

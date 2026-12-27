@@ -9737,6 +9737,20 @@ static TH_NOINLINE int md_result_own_lt(PyObject *result, PyObject *content, con
     return lt;
 }
 
+/* Whether text leaves a backtick run with no closer, as md_lt_open reads it: 1 or 0, or -1 on failure. */
+static TH_NOINLINE int md_ticks_left_open(PyObject *text) {
+    Py_UCS4 *data = PyUnicode_AsUCS4Copy(text);
+    if (data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        return -1;      /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_ssize_t *open = NULL;
+    int unmatched = 0;
+    Py_ssize_t count = md_lt_open(data, PyUnicode_GET_LENGTH(text), &open, &unmatched);
+    PyMem_Free(open);
+    PyMem_Free(data);
+    return count < 0 ? -1 : unmatched; /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+}
+
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -9944,9 +9958,14 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
        fences are read on the result as the spans leave it. Every later rewrite reads the result as these two leave it:
        the definitions and links escape text a fence line holds none of, and an HTML block's end marker goes on a line
        of its own, after the result was read */
+    int ticks_open = 0;
     if (!ctx->converting && ctx->escape_prose && mark_count > 0) {
         PyObject *unspanned = md_unspan_code(ctx, result, marks, mark_count);
-        if (unspanned == NULL) {                      /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        /* a backtick run the result as the converter wrote it leaves open pairs with a later result's code span as
+           main writes it, so the spans after it go raw as on main, though the spans written as HTML here close it */
+        ticks_open = unspanned != NULL && unspanned != result ? md_ticks_left_open(result) : 0;
+        if (unspanned == NULL || ticks_open < 0) {    /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            Py_XDECREF(unspanned);                    /* GCOVR_EXCL_LINE: allocation-failure path */
             PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
             Py_DECREF(result);                        /* GCOVR_EXCL_LINE: allocation-failure path */
             ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -10138,7 +10157,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->interrupt_blank = 1;
         } else if (ctx->escape_prose) {
             md_note_open_syntax(ctx, result, seen, after_bracket);
-            ctx->code_raw |= unmatched || ((seen & MD_RESULT_LINK) == MD_RESULT_LINK && md_destination_open(result));
+            ctx->code_raw |=
+                unmatched || ticks_open || ((seen & MD_RESULT_LINK) == MD_RESULT_LINK && md_destination_open(result));
         }
         if (list_marker != 0) {
             ctx->list_end_marker = list_marker;
