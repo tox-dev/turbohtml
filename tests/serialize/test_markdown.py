@@ -8955,7 +8955,7 @@ _LIVE_CODE_SYNTAX: Final[re.Pattern[str]] = re.compile(
     """,
     re.VERBOSE,
 )
-_CODE_BLOCK: Final[re.Pattern[str]] = re.compile(r"<pre><code>(.*?)</code></pre>", re.DOTALL)
+_CODE_BLOCK: Final[re.Pattern[str]] = re.compile(r"<pre><code[^>]*>(.*?)</code></pre>", re.DOTALL)
 
 
 @pytest.mark.parametrize(
@@ -9129,6 +9129,10 @@ def test_converter_result_code_after_fence_a_sibling_result_left_open(html: str,
         pytest.param("~~~{}", "~~~\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="tildes"),
         pytest.param("````{}", "````\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="backticks"),
         pytest.param("> ~~~{}", "> ~~~\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="in-quote"),
+        pytest.param("~~~ x{}", "~~~ x\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="tildes-info-string"),
+        pytest.param("~~~\t{}", "~~~\t\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="tildes-tab"),
+        pytest.param("```js {}", "```js \n<pre><code>&#60;b&#62;qx1z</code></pre>", id="backticks-language"),
+        pytest.param("- ```js {}", "- ```js \n<pre><code>&#60;b&#62;qx1z</code></pre>", id="in-list-item"),
     ],
 )
 def test_converter_result_code_after_fence_run_starts_its_own_line(wrap: str, expected: str) -> None:
