@@ -1423,6 +1423,7 @@ static int facet_add(th_schema *schema, facetset *facets, const Py_UCS4 *name, P
         return 0;
     }
     if (u_eq_ascii(name, name_len, "whiteSpace")) {
+        dt_trim_bound(&value, &value_len);
         facets->ws = u_eq_ascii(value, value_len, "replace") ? 1 : (u_eq_ascii(value, value_len, "collapse") ? 2 : 0);
     } else if (u_eq_ascii(name, name_len, "length")) {
         if (facet_limits_at(mem, facets) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */

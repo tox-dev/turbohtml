@@ -120,6 +120,31 @@ type, a list or union that leads back to itself through its item or member types
 pattern costs one check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions
 count too. A nested list or single-member union adds one check.
 
+Compiling an XSD schema raises :class:`ValueError` for a content model that breaks Unique Particle Attribution (XSD 1.0
+section 3.8.6, cos-nonambig): after any run of children, the particle that takes the next one must follow from its
+expanded name alone. Two element particles of one name, an element particle beside a wildcard that admits its namespace,
+and two wildcards that admit a namespace in common fail when one run of children can reach both, and the message names
+the complex type, or the element whose anonymous type it is, and the element. A particle that refers to a substitution
+group head admits the head and every member that may stand in for it, abstract declarations excepted, as XSD 1.0 section
+3.3.6 leaves them out of the substitution group. An extension's first particles meet every place its base can end. A
+group reference stands for the group's own particles, so a group referenced twice in one model adds no second particle.
+A counted particle reads as that many copies of one particle: an ``a`` with ``minOccurs="2" maxOccurs="3"`` followed by
+an optional ``a`` breaks the rule after the second ``a``, while with ``maxOccurs="2"`` it does not. A particle that
+takes no child -- ``maxOccurs="0"``, an empty ``xs:choice``, an ``xs:any`` with ``namespace=""``, a reference to an
+abstract head without members -- competes with nothing, and neither does a particle reached only past one that takes no
+complete run. Validation still matches an abstract element against its reference and reports it as abstract. A group
+definition no content model reaches is not checked, though the anonymous types of its local elements are. The check
+compares what may follow one place of a particle at a time, so it misses a clash that needs two places of one particle
+open after the same children: one group that two references reach after the same children, or a counted particle whose
+rounds can end after different children. Such a model compiles, and validation tries both places. The check has one
+allowance per schema: beyond one record per element, at most 16 steps and 96 bytes of scratch memory for each element of
+the schema, plus 65,536 steps and 1 MiB. Nesting and wide models reach it early: 26 nested optional sequences of 20
+elements (about 30 KB), 20 nested ``maxOccurs="2"`` sequences of 20, about 2,500 optional siblings in one sequence, a
+choice of about 4,000 elements, an ``xs:all`` of about 3,200 members, or about 1,100 optional group references. Once it
+is spent the check stops for the whole schema and the schema compiles: a clash in a content model the check read before
+still fails, one in a model after it, such as a type defined later, does not, and documents validate as they would after
+a passing check.
+
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,
 plus 512 for each child in the models it matches. Exhausting this budget raises :class:`ValueError`. Reduce nested

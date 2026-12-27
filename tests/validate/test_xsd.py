@@ -1063,7 +1063,7 @@ def test_xsd_many_attributes_and_children_scale_linearly(work_steps: WorkSteps) 
 @pytest.mark.parametrize(
     "reference",
     [
-        pytest.param('<xs:element ref="t:e" minOccurs="0"/>', id="element-ref"),
+        pytest.param('<xs:element ref="t:e"/>', id="element-ref"),
         pytest.param('<xs:group ref="t:g" minOccurs="0"/>', id="group-ref"),
         pytest.param(
             '<xs:element name="u{index}" minOccurs="0"><xs:simpleType><xs:union memberTypes="t:s xs:int"/>'
@@ -1542,35 +1542,6 @@ def test_choice() -> None:
     assert not check(schema, "<r><a>x</a><b>y</b></r>").valid
 
 
-_RUN_OF_THREE: Final[str] = (
-    '<xs:sequence><xs:element name="a"/><xs:element name="a"/><xs:element name="a"/></xs:sequence>'
-)
-_RUN_OF_TWO: Final[str] = '<xs:sequence><xs:element name="a"/><xs:element name="a"/></xs:sequence>'
-_ONE: Final[str] = '<xs:element name="a"/>'
-
-
-@pytest.mark.parametrize(
-    ("alternatives", "children", "valid"),
-    [
-        pytest.param(_RUN_OF_THREE + _ONE, "ab", True, id="shorter-alternative-listed-last"),
-        pytest.param(_RUN_OF_THREE + _ONE, "aaab", True, id="longer-alternative-listed-first"),
-        pytest.param(_RUN_OF_THREE + _ONE, "aab", False, id="length-between-the-alternatives"),
-        pytest.param(_RUN_OF_THREE + _ONE, "b", False, id="no-alternative"),
-        pytest.param(_RUN_OF_THREE + _ONE + _RUN_OF_TWO, "aab", True, id="alternative-fills-the-gap"),
-        pytest.param(_RUN_OF_THREE + _ONE + _RUN_OF_TWO, "aaaab", False, id="longer-than-every-alternative"),
-    ],
-)
-def test_choice_alternatives_of_different_lengths(alternatives: str, children: str, *, valid: bool) -> None:
-    # the alternatives stop at child positions that arrive out of order and leave holes between them, and the particle
-    # after the choice must resume from exactly those positions
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence>'
-        f'<xs:choice>{alternatives}</xs:choice><xs:element name="b"/>'
-        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
-    )
-    assert check(schema, f"<r>{''.join(f'<{name}/>' for name in children)}</r>").valid is valid
-
-
 _WILD_DECLARATION: Final[str] = '<xs:element name="b" type="xs:int"/>'
 
 
@@ -1686,15 +1657,68 @@ def test_wildcard_child_takes_the_global_declaration_not_a_local_one(
     assert check(schema, f"<r>{children}</r>").valid is valid
 
 
-def test_wildcard_keeps_a_child_an_element_particle_also_admits() -> None:
-    # without Unique Particle Attribution the optional element and the wildcard both consume the child; the wildcard's
-    # claim applies, so the child is assessed laxly and the document has a valid match
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence>'
-        '<xs:element name="c" type="xs:int" minOccurs="0"/><xs:any processContents="lax" minOccurs="0"/>'
-        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+_SKIP_TWICE: Final[str] = '<xs:any namespace="##targetNamespace" processContents="skip" minOccurs="2" maxOccurs="2"/>'
+
+
+@pytest.mark.parametrize(
+    ("globals_", "model", "children", "message"),
+    [
+        pytest.param(
+            '<xs:element name="e" abstract="true"/>',
+            f'<xs:choice><xs:element ref="t:e"/>{_SKIP_TWICE}</xs:choice>',
+            "<t:e/>",
+            "element 'e' is abstract",
+            id="abstract-head-without-members",
+        ),
+        pytest.param(
+            '<xs:element name="e" type="xs:int" abstract="true"/>',
+            '<xs:choice><xs:element ref="t:e"/><xs:sequence>'
+            '<xs:any namespace="##targetNamespace" processContents="skip"/><xs:element name="z"/></xs:sequence>'
+            "</xs:choice>",
+            "<t:e>x</t:e>",
+            "element 'e' is abstract",
+            id="abstract-head-beside-a-wildcard-that-needs-more",
+        ),
+        pytest.param(
+            '<xs:element name="h" abstract="true"/><xs:element name="m" substitutionGroup="t:h" abstract="true"/>',
+            f'<xs:choice><xs:element ref="t:h"/>{_SKIP_TWICE}</xs:choice>',
+            "<t:m/>",
+            "element 'm' is abstract",
+            id="abstract-member",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" type="xs:int" maxOccurs="2"/>'
+            '</xs:sequence><xs:any namespace="##targetNamespace" processContents="skip" minOccurs="0"/></xs:sequence>',
+            "<t:b>1</t:b><t:b>1</t:b><t:b>1</t:b><t:b>x</t:b>",
+            "value 'x' is not a valid int",
+            id="counted-rounds-before-a-wildcard",
+        ),
+    ],
+)
+def test_wildcard_claim_on_a_path_that_dies_leaves_the_child_to_its_particle(
+    globals_: str, model: str, children: str, message: str
+) -> None:
+    # a wildcard that could take the child on a path the match abandons does not decide how the child is assessed
+    schema = _xsd(
+        f'{globals_}<xs:complexType name="c">{model}</xs:complexType><xs:element name="r" type="t:c"/>',
+        ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified"',
     )
-    assert check(schema, "<r><c>x</c></r>").valid
+    result = check(schema, f'<t:r xmlns:t="urn:t">{children}</t:r>')
+    assert [error.message for error in result.errors] == [message]
+
+
+@pytest.mark.parametrize(
+    ("value", "valid"), [pytest.param("1", True, id="local-type"), pytest.param("true", False, id="global-type")]
+)
+def test_all_member_takes_its_local_declaration_beside_a_global_of_its_name(value: str, *, valid: bool) -> None:
+    # an xs:all model holds element particles only, so a child takes the local declaration, never the global one a
+    # wildcard would
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="c" type="xs:boolean"/><xs:element name="r"><xs:complexType><xs:all>'
+        '<xs:element name="c" type="xs:int"/></xs:all></xs:complexType></xs:element></xs:schema>'
+    )
+    assert check(schema, f"<r><c>{value}</c></r>").valid is valid
 
 
 @pytest.mark.parametrize(
@@ -1751,31 +1775,6 @@ def test_any_attribute_in_target_namespace_finds_no_global_attribute(processing:
         f'<xs:anyAttribute processContents="{processing}"/></xs:complexType></xs:element></xs:schema>'
     )
     assert check(schema, "<t:r xmlns:t='urn:t' x='zz'/>").valid is valid
-
-
-@pytest.mark.parametrize(
-    ("particles", "children", "valid"),
-    [
-        pytest.param(
-            '<xs:any minOccurs="0" processContents="strict"/><xs:element name="b" type="xs:int"/>',
-            "<b>1</b>",
-            True,
-            id="named-element-beside-wildcard",
-        ),
-        pytest.param(
-            '<xs:any minOccurs="0" processContents="strict"/><xs:element name="b" type="xs:int"/>',
-            "<b>x</b>",
-            False,
-            id="named-element-declaration-wins",
-        ),
-    ],
-)
-def test_wildcard_before_named_element(particles: str, children: str, *, valid: bool) -> None:
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence>{particles}</xs:sequence>'
-        "</xs:complexType></xs:element></xs:schema>"
-    )
-    assert check(schema, f"<r>{children}</r>").valid is valid
 
 
 def test_any_attribute_of_base_and_extension_admits_undeclared_attributes() -> None:
@@ -2028,11 +2027,72 @@ def test_abstract_one_makes_an_element_abstract() -> None:
             "mixed must be true, false, 1 or 0, not 'on'",
             id="complex-content-mixed",
         ),
+        pytest.param(
+            '<xs:simpleType name="s"><xs:restriction base="xs:string"><xs:minLength value="1" fixed="yes"/>'
+            "</xs:restriction></xs:simpleType>",
+            "fixed must be true, false, 1 or 0, not 'yes'",
+            id="facet-fixed",
+        ),
     ],
 )
 def test_boolean_schema_attribute_outside_its_lexical_space_is_refused(declaration: str, message: str) -> None:
     with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         XMLSchema(f"<xs:schema {_XS}>{declaration}</xs:schema>")
+
+
+@pytest.mark.parametrize(
+    "facet",
+    [
+        pytest.param('<xs:minLength value="1" fixed=" true "/>', id="collapsed-true"),
+        pytest.param('<xs:maxLength value="3" fixed="0"/>', id="zero"),
+        pytest.param('<o:length xmlns:o="urn:o" fixed="yes"/>', id="foreign-element"),
+    ],
+)
+def test_facet_fixed_compiles(facet: str) -> None:
+    # xs:boolean collapses whitespace and reads 1 and 0; an element of another namespace is no facet
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:simpleType><xs:restriction base="xs:string">{facet}'
+        "</xs:restriction></xs:simpleType></xs:element></xs:schema>"
+    )
+    assert check(schema, "<r>ab</r>").valid
+
+
+@pytest.mark.parametrize(
+    ("facet", "message"),
+    [
+        pytest.param('<xs:whiteSpace value="bogus"/>', "not 'bogus'", id="unknown"),
+        pytest.param('<xs:whiteSpace value="Collapse"/>', "not 'Collapse'", id="case"),
+        pytest.param("<xs:whiteSpace/>", "not ''", id="missing"),
+    ],
+)
+def test_white_space_facet_outside_its_values_is_refused(facet: str, message: str) -> None:
+    # XSD 1.0 Part 2 section 4.3.6.2: value is required and one of preserve, replace or collapse
+    schema = (
+        f'<xs:schema {_XS}><xs:simpleType name="s"><xs:restriction base="xs:string">{facet}</xs:restriction>'
+        "</xs:simpleType></xs:schema>"
+    )
+    with pytest.raises(ValueError, match=f"^whiteSpace must be preserve, replace or collapse, {re.escape(message)}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("facet", "valid"),
+    [
+        pytest.param('<xs:whiteSpace value=" collapse "/>', True, id="collapse-written-with-spaces"),
+        pytest.param('<xs:whiteSpace value="preserve"/>', False, id="preserve"),
+        pytest.param(
+            '<xs:annotation><xs:appinfo><xs:whiteSpace value="bogus"/></xs:appinfo></xs:annotation>',
+            False,
+            id="in-annotation-content",
+        ),
+    ],
+)
+def test_white_space_facet_value_is_read_as_a_token(facet: str, *, valid: bool) -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:simpleType><xs:restriction base="xs:string">{facet}'
+        '<xs:pattern value="a b"/></xs:restriction></xs:simpleType></xs:element></xs:schema>'
+    )
+    assert check(schema, "<r>  a   b </r>").valid is valid
 
 
 def test_boolean_schema_attribute_in_annotation_content_is_ignored() -> None:
@@ -2379,22 +2439,77 @@ def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
     assert not build(1001)()
 
 
-def test_occurrence_minimum_above_maximum_matches_nothing() -> None:
-    schema = XMLSchema(
-        _repeated_schema('<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>')
-    )
-    assert not schema.is_valid(parse_xml("<r><x/></r>"))
+_OCCURS_IN_R: Final[str] = "in the complex type of element 'r'"
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [
+        pytest.param(
+            _repeated_schema('<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>'),
+            f"minOccurs 2 is greater than maxOccurs 1 on sequence {_OCCURS_IN_R}",
+            id="sequence",
+        ),
+        pytest.param(
+            _repeated_schema('<xs:choice minOccurs="3" maxOccurs="2"><xs:element name="x"/></xs:choice>'),
+            f"minOccurs 3 is greater than maxOccurs 2 on choice {_OCCURS_IN_R}",
+            id="choice",
+        ),
+        pytest.param(
+            _repeated_schema('<xs:all minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:all>'),
+            f"minOccurs 2 is greater than maxOccurs 1 on all {_OCCURS_IN_R}",
+            id="all",
+        ),
+        pytest.param(
+            _repeated_schema('<xs:sequence><xs:element name="x" minOccurs="2" maxOccurs="1"/></xs:sequence>'),
+            f"minOccurs 2 is greater than maxOccurs 1 on element 'x' {_OCCURS_IN_R}",
+            id="element",
+        ),
+        pytest.param(
+            _repeated_schema('<xs:sequence><xs:any minOccurs="2" maxOccurs="1"/></xs:sequence>'),
+            f"minOccurs 2 is greater than maxOccurs 1 on wildcard {_OCCURS_IN_R}",
+            id="wildcard",
+        ),
+        pytest.param(
+            _repeated_schema('<xs:sequence><xs:element name="x" maxOccurs="0"/></xs:sequence>'),
+            f"minOccurs 1 is greater than maxOccurs 0 on element 'x' {_OCCURS_IN_R}",
+            id="default-minimum-above-zero",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="e"/><xs:complexType name="t"><xs:sequence>'
+            '<xs:element ref="e" minOccurs="2" maxOccurs="1"/></xs:sequence></xs:complexType></xs:schema>',
+            "minOccurs 2 is greater than maxOccurs 1 on element 'e' in complex type 't'",
+            id="element-reference-in-a-named-type",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:group name="g"><xs:sequence><xs:element name="x"/></xs:sequence></xs:group>'
+            '<xs:group name="h"><xs:sequence><xs:group ref="g" minOccurs="2" maxOccurs="1"/></xs:sequence>'
+            "</xs:group></xs:schema>",
+            "minOccurs 2 is greater than maxOccurs 1 on group reference 'g' in group 'h'",
+            id="group-reference-in-a-group",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="e" minOccurs="2" maxOccurs="1"/></xs:schema>',
+            "minOccurs 2 is greater than maxOccurs 1 on element 'e'",
+            id="global-element",
+        ),
+    ],
+)
+def test_occurrence_minimum_above_maximum_is_refused(schema: str, message: str) -> None:
+    # XSD 1.0 section 3.9.6, p-props-correct 2.1; only minOccurs="0" maxOccurs="0" maps to no particle at all
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(schema)
 
 
 @pytest.mark.parametrize("maximum", [pytest.param("100", id="bounded"), pytest.param("unbounded", id="unbounded")])
 def test_nullable_repeat_preserves_strict_wildcard(maximum: str) -> None:
     schema = XMLSchema(
         _repeated_schema(
-            f'<xs:choice maxOccurs="{maximum}"><xs:any minOccurs="0" processContents="skip"/>'
-            '<xs:any processContents="strict"/></xs:choice>'
+            f'<xs:choice maxOccurs="{maximum}"><xs:any namespace="##local" minOccurs="0" processContents="skip"/>'
+            '<xs:any namespace="##other" processContents="strict"/></xs:choice>'
         )
     )
-    assert not schema.is_valid(parse_xml("<r><x/><y/></r>"))
+    assert not schema.is_valid(parse_xml('<r xmlns:o="urn:o"><x/><o:y/></r>'))
 
 
 def test_nested_ambiguous_repeats_exhaust_document_budget() -> None:
@@ -2438,28 +2553,6 @@ def test_choice_of_elements_scales_linearly(work_steps: WorkSteps, branch: str, 
 
     work_steps.assert_linear(build, (250, 1000))
     assert build(1000)()
-
-
-def test_choice_of_elements_cost_does_not_grow_with_the_member_chain(work_steps: WorkSteps) -> None:
-    # each child is tried at every choice; one 100 heads below the branch costs there what one a head below costs
-    chain = "".join(f'<xs:element name="h{index}" substitutionGroup="h{index - 1}"/>' for index in range(1, 101))
-    document = parse_xml(f"<r>{'<h100/>' * 500}</r>")
-
-    def validate(head: str) -> Callable[[], bool]:
-        choice = (
-            f'<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element ref="{head}"/><xs:element ref="b"/>'
-            "</xs:choice>"
-        )
-        schema: Final[XMLSchema] = XMLSchema(
-            _xsd(
-                f'<xs:element name="h0"/>{chain}<xs:element name="b"/><xs:element name="r"><xs:complexType>'
-                f"<xs:sequence>{choice * 50}</xs:sequence></xs:complexType></xs:element>"
-            )
-        )
-        return partial(schema.is_valid, document)
-
-    work_steps.assert_within(validate("h0"), validate("h99"), factor=1.5)
-    assert validate("h0")()
 
 
 @pytest.mark.parametrize(
@@ -2514,8 +2607,8 @@ def test_choice_of_more_head_branches_than_the_child_has_heads(document: str, *,
 @pytest.mark.parametrize(
     ("bounds", "outcomes"),
     [
-        pytest.param('minOccurs="2" maxOccurs="1"', [False, False, True], id="minimum-past-the-maximum"),
         pytest.param('maxOccurs="2"', [True, True, True], id="repeatable"),
+        pytest.param('minOccurs="2" maxOccurs="3"', [False, True, True], id="counted"),
     ],
 )
 def test_choice_with_a_branch_that_is_not_a_single_element(bounds: str, outcomes: list[bool]) -> None:
@@ -2542,13 +2635,13 @@ def test_sibling_elements_of_a_large_model_find_their_children(last: str, *, val
 
 
 def test_choice_of_elements_charges_each_branch_against_the_budget() -> None:
-    # after the leading repeat any x may end, so each of the 1000 branches is charged every position of the set: 1000
+    # after each x the leading repeat may end, so each x is tried on the choice and charged its 1000 branches: 1000
     # children stay within the budget of 1,000,000 steps plus 512 a child, 3000 exhaust it
-    branches = "".join(f'<xs:element name="e{index}"/>' for index in range(999))
+    branches = "".join(f'<xs:element name="e{index}"/>' for index in range(1000))
     schema = XMLSchema(
         _repeated_schema(
-            '<xs:sequence><xs:element name="x" minOccurs="0" maxOccurs="unbounded"/>'
-            f'<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="x"/>{branches}</xs:choice></xs:sequence>'
+            '<xs:sequence><xs:sequence minOccurs="0" maxOccurs="unbounded"><xs:element name="x" maxOccurs="2"/>'
+            f'</xs:sequence><xs:choice minOccurs="0" maxOccurs="unbounded">{branches}</xs:choice></xs:sequence>'
         )
     )
     assert schema.is_valid(parse_xml(f"<r>{'<x/>' * 1000}</r>"))
@@ -2634,50 +2727,6 @@ def test_position_sets_reused_across_child_counts(peak_bytes: PeakBytes) -> None
     )
 
 
-_A_ELEMENT: Final[str] = '<xs:element name="a"/>'
-_AMBIGUOUS_REPEATS: Final[list[pytest.ParameterSet]] = [
-    pytest.param(
-        f'<xs:sequence maxOccurs="unbounded">{_A_ELEMENT}<xs:element name="a" minOccurs="0"/></xs:sequence>',
-        id="element-then-optional-element",
-    ),
-    pytest.param(
-        f'<xs:choice maxOccurs="unbounded">{_A_ELEMENT}<xs:sequence>{_A_ELEMENT * 2}</xs:sequence></xs:choice>',
-        id="element-or-pair",
-    ),
-    pytest.param(
-        f'<xs:choice maxOccurs="unbounded">{_A_ELEMENT}<xs:sequence>{_A_ELEMENT * 50}</xs:sequence></xs:choice>',
-        id="element-or-run-of-fifty",
-    ),
-]
-
-
-@pytest.mark.parametrize("model", _AMBIGUOUS_REPEATS)
-def test_ambiguous_repeated_particle_scales_linearly(model: str, work_steps: WorkSteps) -> None:
-    def build(count: int) -> Callable[[], ValidationResult]:
-        schema: Final[XMLSchema] = XMLSchema(_repeated_schema(model))
-        return partial(schema.validate, parse_xml(f"<r>{'<a/>' * count}</r>"))
-
-    work_steps.assert_linear(build, (300, 1200))
-
-
-@pytest.mark.parametrize(
-    ("count", "valid"),
-    [
-        pytest.param(1, False, id="one-is-too-few"),
-        pytest.param(2, True, id="two-by-the-run"),
-        pytest.param(3, True, id="three-by-the-run-after-an-empty-prefix"),
-    ],
-)
-def test_optional_prefix_before_repeated_run(count: int, *, valid: bool) -> None:
-    run = '<xs:element name="a" minOccurs="2" maxOccurs="unbounded"/>'
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence>'
-        f'<xs:sequence minOccurs="0" maxOccurs="1">{run}</xs:sequence>{run}'
-        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
-    )
-    assert check(schema, f"<r>{'<a/>' * count}</r>").valid is valid
-
-
 @pytest.mark.parametrize(
     ("count", "valid"),
     [
@@ -2693,6 +2742,9 @@ def test_run_of_at_least_three(count: int, *, valid: bool) -> None:
         "</xs:sequence></xs:complexType></xs:element></xs:schema>"
     )
     assert check(schema, f"<r>{'<a/>' * count}</r>").valid is valid
+
+
+_A_ELEMENT: Final[str] = '<xs:element name="a"/>'
 
 
 def test_nullable_pair_repeated_three_times_rejects_odd_count() -> None:
@@ -2879,12 +2931,6 @@ def test_optional_pair_repeated_twice(count: int, *, valid: bool) -> None:
     assert check(_repeated_schema(model), f"<r>{'<a/>' * count}</r>").valid is valid
 
 
-@pytest.mark.parametrize("count", [0, 1, 3])
-def test_minimum_above_maximum_matches_nothing(count: int) -> None:
-    model = '<xs:sequence minOccurs="3" maxOccurs="2"><xs:element name="a"/></xs:sequence>'
-    assert not check(_repeated_schema(model), f"<r>{'<a/>' * count}</r>").valid
-
-
 def test_all_any_order_and_missing() -> None:
     schema = (
         f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:all>'
@@ -2904,8 +2950,6 @@ _ALL_MEMBERS: Final[str] = (
     '<xs:element name="b"/>'
     '<xs:element ref="t:a"/>'
     '<xs:element name="a" minOccurs="0"/>'
-    '<xs:element name="b"/>'
-    '<xs:element name="long"/>'
     "</xs:all></xs:complexType></xs:element>"
     '<xs:element name="a" type="xs:int"/></xs:schema>'
 )
@@ -2914,25 +2958,14 @@ _ALL_MEMBERS: Final[str] = (
 @pytest.mark.parametrize(
     ("children", "messages"),
     [
-        pytest.param("<long/><a>x</a><t:a>1</t:a><b>x</b>", [], id="any-order-first-declaration-of-a-name"),
+        pytest.param("<long/><a>x</a><t:a>1</t:a><b>x</b>", [], id="any-order"),
         pytest.param("<t:a>x</t:a><b/><long/>", ["value 'x' is not a valid int"], id="namespace-tells-members-apart"),
         pytest.param(
-            "",
-            [
-                "required element 'long' is missing",
-                "required element 'b' is missing",
-                "required element 'a' is missing",
-            ],
-            id="name-declared-twice-is-required-when-either-is",
+            "", ["required element 'b' is missing", "required element 'a' is missing"], id="required-members-missing"
         ),
         pytest.param(
             "<b/><zz/><b/>",
-            [
-                "element 'zz' is not allowed here",
-                "element 'b' is not allowed here",
-                "required element 'long' is missing",
-                "required element 'a' is missing",
-            ],
+            ["element 'zz' is not allowed here", "element 'b' is not allowed here", "required element 'a' is missing"],
             id="repeated-child-is-not-allowed",
         ),
         pytest.param(
@@ -6825,6 +6858,16 @@ def test_xsd_group_without_ref_outside_a_content_model_compiles(definitions: str
     assert xsd_ok(schema, "<r><a>1</a></r>")
 
 
+def test_xsd_group_without_ref_inside_a_redefined_group_raises() -> None:
+    # xs:redefine exempts the group it defines, not a group particle in that group's model
+    schema = (
+        f'<xs:schema {_XS}><xs:redefine schemaLocation="o.xsd"><xs:group name="h"><xs:sequence><xs:group/>'
+        '</xs:sequence></xs:group></xs:redefine><xs:element name="r"/></xs:schema>'
+    )
+    with pytest.raises(ValueError, match=r"^a group in a content model must have a ref attribute$"):
+        XMLSchema(schema)
+
+
 @pytest.mark.parametrize(
     "definitions",
     [
@@ -8431,7 +8474,7 @@ _SHARED_BASE: Final[str] = (
 
 # a content model the schema spells out costs what it says however long it is; only what references add is expansion
 def _wide_literal_model() -> str:
-    leaves = '<xs:element name="x" minOccurs="0"/>' * (_EXPANSION_LIMIT + 1)
+    leaves = "".join(f'<xs:element name="x{index}" minOccurs="0"/>' for index in range(_EXPANSION_LIMIT + 1))
     return (
         f'<xs:schema {_XS}><xs:group name="tail"><xs:sequence><xs:element name="y"/></xs:sequence></xs:group>'
         f'<xs:element name="r"><xs:complexType><xs:sequence>{leaves}'
@@ -8961,11 +9004,11 @@ def test_element_declarations_consistent_refuses_two_types(schema: str, name: st
         pytest.param(
             '<xs:sequence><xs:group ref="t:g1"/><xs:group ref="t:g2"/></xs:sequence>',
             '<xs:group name="a"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence></xs:group>'
-            '<xs:group name="b"><xs:sequence><xs:element name="c" type="xs:int" minOccurs="0"/></xs:sequence>'
+            '<xs:group name="b"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence>'
             '</xs:group><xs:group name="g1"><xs:sequence><xs:group ref="t:a"/><xs:group ref="t:b"/></xs:sequence>'
             '</xs:group><xs:group name="g2"><xs:sequence><xs:group ref="t:b"/><xs:group ref="t:a"/></xs:sequence>'
             "</xs:group>",
-            "<c>1</c><c>2</c><c>3</c>",
+            "<c>1</c><c>2</c><c>3</c><c>4</c>",
             id="groups-meeting-the-same-groups",
         ),
     ],
@@ -9029,6 +9072,50 @@ def test_element_declarations_consistent_refuses_the_mix_that_disagrees() -> Non
         XMLSchema(_edc_mixes('<xs:group ref="t:g0"/><xs:element name="n0_0" type="xs:int"/>'))
 
 
+_EDC_TABLE_PATHS: Final[list[pytest.ParameterSet]] = [
+    # one pair of tables costs less than placing their entries, so the pair is compared
+    pytest.param((3, 3), id="pairwise"),
+    # six pairs of four one-entry tables cost more than placing the four entries
+    pytest.param((1, 1, 1, 1), id="scan"),
+    # three pairs cost fewer than fifteen entries, but comparing each costs five, so the entries are placed
+    pytest.param((5, 5, 5), id="scan-past-pair-cost"),
+]
+
+
+@pytest.mark.parametrize("sizes", _EDC_TABLE_PATHS)
+def test_element_declarations_consistent_accepts_tables_on_each_path(sizes: tuple[int, ...]) -> None:
+    schema = _edc_tables(sizes, '<xs:element name="{}" type="xs:int"/>')
+    children = "".join(f"<x{index}>1</x{index}>" for index in range(sum(sizes)))
+    assert check(schema, f"<t:r xmlns:t='urn:t'>{children}</t:r>").valid
+
+
+def _edc_tables(sizes: tuple[int, ...], last: str) -> str:
+    # r meets one table per group; every name is declared with another type in d, so each table holds all its names
+    names = [[f"x{sum(sizes[:group]) + index}" for index in range(size)] for group, size in enumerate(sizes)]
+    ends = [*(_edc_int(members[-1]) for members in names[:-1]), last.format(names[-1][-1])]
+    groups = "".join(
+        f'<xs:group name="g{group}"><xs:sequence>{"".join(map(_edc_int, members[:-1]))}{ends[group]}'
+        "</xs:sequence></xs:group>"
+        for group, members in enumerate(names)
+    )
+    decoys = "".join(f'<xs:element name="{name}" type="xs:string"/>' for members in names for name in members)
+    refs = "".join(f'<xs:group ref="t:g{group}"/>' for group in range(len(sizes)))
+    return _edc_schema(
+        f"<xs:sequence>{refs}</xs:sequence>",
+        f'{groups}<xs:complexType name="d"><xs:sequence>{decoys}</xs:sequence></xs:complexType>',
+    )
+
+
+def _edc_int(name: str) -> str:
+    return f'<xs:element name="{name}" type="xs:int"/>'
+
+
+@pytest.mark.parametrize("sizes", _EDC_TABLE_PATHS)
+def test_element_declarations_consistent_refuses_tables_on_each_path(sizes: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match=r"^elements named 'x0' in one content model must have the same named type$"):
+        XMLSchema(_edc_tables(sizes, '<xs:element name="x0" type="xs:string"/>'))
+
+
 def _edc_shared_groups(count: int) -> str:
     # every type references the same groups and adds a name the group declares with another type elsewhere
     types = "".join(
@@ -9062,8 +9149,10 @@ def _edc_members(count: int) -> str:
 
 
 def _edc_extensions(count: int) -> str:
-    # count types each extend one base of count names, which are declared with another type elsewhere
-    names = "".join(f'<xs:element name="e{index}" type="xs:string" minOccurs="0"/>' for index in range(count))
+    # count types each extend one base of count names, which are declared with another type elsewhere; the base ends
+    # in a required name, so the e0 an extension adds follows no other e0
+    names = "".join(f'<xs:element name="e{index}" type="xs:string" minOccurs="0"/>' for index in range(count - 1))
+    names += f'<xs:element name="e{count - 1}" type="xs:string"/>'
     twins = "".join(f'<xs:element name="e{index}" type="xs:int"/>' for index in range(count))
     types = "".join(
         f'<xs:complexType name="t{index}"><xs:complexContent><xs:extension base="t:b"><xs:sequence>'
@@ -9128,6 +9217,1147 @@ def test_element_declarations_consistent_limits_its_work() -> None:
     twins = "".join(f'<xs:element name="n{index}_{name}"/>' for index in range(200) for name in range(100))
     with pytest.raises(ValueError, match=r"^content models meet element declarations in more than \d+ combinations"):
         XMLSchema(_edc_schema("", f'{groups}{mixes}<xs:group name="w"><xs:choice>{twins}</xs:choice></xs:group>'))
+
+
+_UPA_HEADS: Final[str] = '<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>'
+_UPA_ELEMENT: Final[str] = "two particles can take element '{}'"
+_UPA_WILDCARD: Final[str] = "a wildcard and an element particle can both take element '{}'"
+_UPA_WILDCARDS: Final[str] = "wildcards of namespace '{}' and '{}' can both take an element of the same namespace"
+_UPA_UNREACHED: Final[str] = '<xs:element name="a" minOccurs="0"/>{}<xs:element name="a"/>'
+_UPA_GROUP_A: Final[str] = '<xs:group name="g"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>'
+_UPA_AMBIGUOUS_GROUP: Final[str] = (
+    '<xs:group name="g"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/></xs:sequence>'
+    "</xs:group>"
+)
+_UPA_OPTIONAL_PROPERTIES: Final[str] = "".join(f'<xs:element name="p{index}" minOccurs="0"/>' for index in range(30))
+_UPA_TWENTY_NAMES: Final[str] = "".join(f'<xs:element name="e{index}"/>' for index in range(20))
+# more members than a content model copies name by name
+
+
+def _upa_large_head(head: str, member: str) -> str:
+    return "".join([
+        f'<xs:element name="{head}"/>',
+        *(f'<xs:element name="{member}{index}" substitutionGroup="{head}"/>' for index in range(40)),
+    ])
+
+
+_UPA_LARGE_HEAD: Final[str] = _upa_large_head("h", "m")
+
+
+def _upa_names(prefix: str, count: int) -> str:
+    return "".join(f'<xs:element name="{prefix}{index}"/>' for index in range(count))
+
+
+def _upa_wide(group: str, extra: str = "", size: int = 33) -> str:
+    # first particles past the 32 a table copies, so a model takes the group's table whole
+    return f'<xs:group name="{group}"><xs:choice>{_upa_names(f"{group}_", size)}{extra}</xs:choice></xs:group>'
+
+
+_UPA_NINE_WIDE: Final[str] = "".join(_upa_wide(f"g{index}") for index in range(9))
+_UPA_NINE_WIDE_REFS: Final[str] = "".join(f'<xs:group ref="g{index}" minOccurs="0"/>' for index in range(9))
+_UPA_SHARED_SMALL: Final[str] = f'<xs:group name="s"><xs:choice>{_upa_names("s", 20)}</xs:choice></xs:group>'
+_UPA_WIDE_MEMBER: Final[str] = _upa_wide("g", '<xs:element ref="m5"/>')
+_UPA_WIDE_SMALL: Final[str] = _upa_wide("g", '<xs:group ref="s"/>')
+_UPA_WIDE_LOCAL: Final[str] = _upa_wide("g", '<xs:any namespace="##local"/>')
+_UPA_WIDE_A: Final[str] = _upa_wide("g1", _A_ELEMENT)
+_UPA_WIDE_ONE_WILDCARD: Final[str] = _upa_wide("g1", '<xs:group ref="w"/>') + _upa_wide("g2", '<xs:group ref="w"/>')
+_UPA_TWENTY_OPTIONAL: Final[str] = "".join(f'<xs:element name="z{index}" minOccurs="0"/>' for index in range(20))
+# 41 groups larger than the 41 names of a large substitution group: once all are tables, the group joins name by name
+_UPA_FORTY_ONE_WIDE: Final[str] = "".join(_upa_wide(f"g{index}", size=42) for index in range(41))
+_UPA_FORTY_ONE_WIDE_REFS: Final[str] = "".join(f'<xs:group ref="g{index}" minOccurs="0"/>' for index in range(41))
+_UPA_SMALL_HEADS: Final[str] = (
+    '<xs:element name="ha"/><xs:element name="ma" substitutionGroup="ha"/>'
+    '<xs:element name="hb"/><xs:element name="mb" substitutionGroup="hb"/>'
+)
+
+
+@pytest.mark.parametrize(
+    ("definitions", "content", "clash"),
+    [
+        pytest.param(
+            "",
+            '<xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="optional-element-then-same-name",
+        ),
+        pytest.param(
+            "",
+            '<xs:choice><xs:element name="a"/><xs:element name="a"/></xs:choice>',
+            _UPA_ELEMENT.format("a"),
+            id="choice-of-one-name",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:element name="a" minOccurs="2" maxOccurs="3"/><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence>",
+            _UPA_ELEMENT.format("a"),
+            id="open-count-then-same-name",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:element name="a" maxOccurs="unbounded"/><xs:element name="a"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="repeat-then-same-name",
+        ),
+        pytest.param(
+            "",
+            f"<xs:sequence><xs:choice><xs:sequence>{_A_ELEMENT * 3}</xs:sequence>{_A_ELEMENT}</xs:choice>"
+            '<xs:element name="b"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="alternatives-start-alike",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="0"><xs:element name="a" minOccurs="2" maxOccurs="unbounded"/>'
+            '</xs:sequence><xs:element name="a" minOccurs="2" maxOccurs="unbounded"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="optional-run-before-run",
+        ),
+        pytest.param(
+            "",
+            f'<xs:sequence maxOccurs="unbounded">{_A_ELEMENT}<xs:element name="a" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="round-ends-beside-next-round",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence maxOccurs="2"><xs:element name="a"/><xs:element name="b" minOccurs="0"/>'
+            '</xs:sequence><xs:element name="b"/></xs:sequence>',
+            _UPA_ELEMENT.format("b"),
+            id="counted-rounds-meet-what-follows",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:choice maxOccurs="unbounded"><xs:element name="a"/><xs:element name="b"/></xs:choice>'
+            '<xs:element name="b"/></xs:sequence>',
+            _UPA_ELEMENT.format("b"),
+            id="loop-meets-what-follows",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:any minOccurs="0" processContents="strict"/><xs:element name="b"/></xs:sequence>',
+            _UPA_WILDCARD.format("b"),
+            id="wildcard-then-element",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:element name="c" minOccurs="0"/><xs:any processContents="lax" minOccurs="0"/>'
+            "</xs:sequence>",
+            _UPA_WILDCARD.format("c"),
+            id="optional-element-then-wildcard",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:element name="a" minOccurs="0"/><xs:any namespace="##local"/></xs:sequence>',
+            _UPA_WILDCARD.format("a"),
+            id="local-wildcard-takes-unqualified-name",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:any namespace="##other" minOccurs="0"/><xs:any namespace="urn:x"/></xs:sequence>',
+            _UPA_WILDCARDS.format("##other", "urn:x"),
+            id="other-wildcard-meets-listed-namespace",
+        ),
+        pytest.param(
+            "",
+            '<xs:choice><xs:any namespace="##local urn:x"/><xs:any namespace="urn:y urn:x"/></xs:choice>',
+            _UPA_WILDCARDS.format("##local urn:x", "urn:y urn:x"),
+            id="lists-share-a-namespace",
+        ),
+        pytest.param(
+            _UPA_HEADS,
+            '<xs:sequence><xs:element ref="h" minOccurs="0"/><xs:element name="m"/></xs:sequence>',
+            _UPA_ELEMENT.format("m"),
+            id="substitution-group-member",
+        ),
+        pytest.param(
+            '<xs:element name="h" abstract="true"/><xs:element name="k" substitutionGroup="h" abstract="true"/>'
+            '<xs:element name="m" substitutionGroup="k"/>',
+            '<xs:sequence><xs:element ref="h" minOccurs="0"/><xs:element name="m"/></xs:sequence>',
+            _UPA_ELEMENT.format("m"),
+            id="member-past-an-abstract-member",
+        ),
+        pytest.param(
+            '<xs:element name="h" abstract="true"/>',
+            _UPA_UNREACHED.format('<xs:element ref="h" minOccurs="0"/>').join(("<xs:sequence>", "</xs:sequence>")),
+            _UPA_ELEMENT.format("a"),
+            id="optional-abstract-head-without-members",
+        ),
+        pytest.param(
+            '<xs:element name="h"/><xs:element name="k" substitutionGroup="h"/>'
+            '<xs:element name="m" substitutionGroup="k"/>',
+            '<xs:choice><xs:element ref="h"/><xs:element name="m"/></xs:choice>',
+            _UPA_ELEMENT.format("m"),
+            id="member-two-heads-down",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>',
+            f'<xs:sequence><xs:group ref="g" minOccurs="0"/>{_A_ELEMENT}</xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="optional-group-then-same-name",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="x"/><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence></xs:group>",
+            f'<xs:sequence><xs:group ref="g"/>{_A_ELEMENT}</xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="group-ends-beside-same-name",
+        ),
+        pytest.param(
+            '<xs:complexType name="b"><xs:sequence><xs:element name="a" minOccurs="0"/></xs:sequence></xs:complexType>',
+            f'<xs:complexContent><xs:extension base="b"><xs:sequence>{_A_ELEMENT}</xs:sequence></xs:extension>'
+            "</xs:complexContent>",
+            _UPA_ELEMENT.format("a"),
+            id="extension-meets-base-end",
+        ),
+        pytest.param(
+            "",
+            '<xs:complexContent><xs:restriction base="xs:anyType"><xs:sequence><xs:element name="a" minOccurs="0"/>'
+            f"{_A_ELEMENT}</xs:sequence></xs:restriction></xs:complexContent>",
+            _UPA_ELEMENT.format("a"),
+            id="restriction",
+        ),
+        pytest.param(
+            "",
+            '<xs:all><xs:element name="b"/><xs:element name="b" minOccurs="0"/></xs:all>',
+            _UPA_ELEMENT.format("b"),
+            id="all-repeats-a-name",
+        ),
+        pytest.param(
+            "",
+            _UPA_UNREACHED.format('<xs:any namespace="" minOccurs="0"/>').join(("<xs:sequence>", "</xs:sequence>")),
+            _UPA_ELEMENT.format("a"),
+            id="optional-wildcard-of-no-namespace",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:choice/></xs:group>',
+            _UPA_UNREACHED.format('<xs:group ref="g" minOccurs="0"/>').join(("<xs:sequence>", "</xs:sequence>")),
+            _UPA_ELEMENT.format("a"),
+            id="optional-group-that-takes-nothing",
+        ),
+        pytest.param(
+            "",
+            '<xs:choice><xs:any/><xs:any namespace="##other"/></xs:choice>',
+            _UPA_WILDCARDS.format("##any", "##other"),
+            id="open-wildcards",
+        ),
+        pytest.param(
+            "",
+            '<xs:choice><xs:any/><xs:any namespace="urn:x"/></xs:choice>',
+            _UPA_WILDCARDS.format("##any", "urn:x"),
+            id="any-beside-listed-namespace",
+        ),
+        pytest.param(
+            _UPA_AMBIGUOUS_GROUP,
+            '<xs:sequence><xs:group ref="g"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="ambiguous-group",
+        ),
+        pytest.param(
+            _UPA_AMBIGUOUS_GROUP,
+            '<xs:sequence><xs:group ref="g" maxOccurs="2"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="ambiguous-group-repeated",
+        ),
+        pytest.param(
+            _UPA_GROUP_A,
+            '<xs:sequence><xs:any namespace="##local" minOccurs="0"/><xs:group ref="g"/></xs:sequence>',
+            _UPA_WILDCARD.format("a"),
+            id="wildcard-then-group",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="x"/><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence></xs:group>",
+            '<xs:sequence><xs:group ref="g"/><xs:any namespace="##local" minOccurs="0"/></xs:sequence>',
+            _UPA_WILDCARD.format("a"),
+            id="group-then-wildcard",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="##local"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:group ref="g" minOccurs="0"/><xs:element name="a"/></xs:sequence>',
+            _UPA_WILDCARD.format("a"),
+            id="group-of-wildcard-then-element",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="x"/><xs:any namespace="##local" minOccurs="0"/>'
+            "</xs:sequence></xs:group>",
+            '<xs:sequence><xs:group ref="g"/><xs:element name="a" minOccurs="0"/></xs:sequence>',
+            _UPA_WILDCARD.format("a"),
+            id="group-ends-in-wildcard-then-element",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="##other"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:any minOccurs="0"/><xs:group ref="g"/></xs:sequence>',
+            _UPA_WILDCARDS.format("##other", "##any"),
+            id="wildcard-then-group-of-wildcard",
+        ),
+        pytest.param(
+            '<xs:group name="g1"><xs:sequence><xs:element name="a"/><xs:element name="x"/></xs:sequence></xs:group>'
+            '<xs:group name="g2"><xs:sequence><xs:element name="a"/><xs:element name="y"/></xs:sequence></xs:group>',
+            '<xs:choice><xs:group ref="g1"/><xs:group ref="g2"/></xs:choice>',
+            _UPA_ELEMENT.format("a"),
+            id="groups-start-alike",
+        ),
+        pytest.param(
+            '<xs:group name="g1"><xs:sequence><xs:any namespace="##other"/></xs:sequence></xs:group>'
+            '<xs:group name="g2"><xs:sequence><xs:any namespace="urn:x"/></xs:sequence></xs:group>',
+            '<xs:choice><xs:group ref="g1"/><xs:group ref="g2"/></xs:choice>',
+            _UPA_WILDCARDS.format("##other", "urn:x"),
+            id="groups-start-with-wildcards-alike",
+        ),
+        pytest.param(
+            '<xs:group name="g1"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>'
+            '<xs:group name="g2"><xs:sequence><xs:any namespace="##local"/></xs:sequence></xs:group>',
+            '<xs:choice><xs:group ref="g1"/><xs:group ref="g2"/></xs:choice>',
+            _UPA_WILDCARD.format("a"),
+            id="group-of-name-beside-group-of-wildcard",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="x"/><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence></xs:group>",
+            '<xs:sequence><xs:group ref="g"/><xs:choice><xs:element name="b"/><xs:element name="c"/>'
+            '<xs:element name="d"/><xs:element name="a"/></xs:choice></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="group-end-meets-wide-state",
+        ),
+        pytest.param(
+            _UPA_LARGE_HEAD,
+            '<xs:choice><xs:element ref="h"/><xs:element ref="h"/></xs:choice>',
+            _UPA_ELEMENT.format("h"),
+            id="large-substitution-group-twice",
+        ),
+        pytest.param(
+            f'{_UPA_LARGE_HEAD}<xs:group name="g"><xs:sequence><xs:element name="m5"/></xs:sequence></xs:group>',
+            '<xs:choice><xs:element ref="h"/><xs:group ref="g"/></xs:choice>',
+            _UPA_ELEMENT.format("m5"),
+            id="group-starts-with-a-member-of-a-large-substitution-group",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="##other"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:any minOccurs="0" maxOccurs="unbounded"/><xs:group ref="g"/></xs:sequence>',
+            _UPA_WILDCARDS.format("##other", "##any"),
+            id="open-wildcard-before-a-group-of-another",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="urn:y urn:x urn:x"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:any namespace="urn:x" maxOccurs="unbounded"/><xs:group ref="g"/></xs:sequence>',
+            _UPA_WILDCARDS.format("urn:y urn:x urn:x", "urn:x"),
+            id="wildcard-before-a-group-of-one-listing-its-namespace",
+        ),
+        pytest.param(
+            _upa_wide("g", _A_ELEMENT),
+            '<xs:sequence><xs:element name="a" minOccurs="0"/><xs:group ref="g"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="element-before-a-wide-group-of-its-name",
+        ),
+        pytest.param(
+            _UPA_NINE_WIDE,
+            f'<xs:choice>{_UPA_NINE_WIDE_REFS}<xs:element name="g8_0"/></xs:choice>',
+            _UPA_ELEMENT.format("g8_0"),
+            id="element-after-nine-wide-groups-one-of-its-name",
+        ),
+        pytest.param(
+            f"{_UPA_LARGE_HEAD}{_UPA_FORTY_ONE_WIDE}",
+            '<xs:sequence><xs:element name="x"/><xs:element ref="h" minOccurs="0"/><xs:element ref="h" minOccurs="0"/>'
+            f"{_UPA_FORTY_ONE_WIDE_REFS}</xs:sequence>",
+            _UPA_ELEMENT.format("h"),
+            id="large-substitution-group-twice-past-many-tables",
+        ),
+        pytest.param(
+            f"{_UPA_LARGE_HEAD}{_UPA_WIDE_MEMBER}",
+            '<xs:choice><xs:element ref="h"/><xs:group ref="g"/></xs:choice>',
+            _UPA_ELEMENT.format("m5"),
+            id="large-substitution-group-then-wide-group-with-a-member",
+        ),
+        pytest.param(
+            f"{_UPA_LARGE_HEAD}{_UPA_WIDE_MEMBER}",
+            '<xs:choice><xs:group ref="g"/><xs:element ref="h"/></xs:choice>',
+            _UPA_ELEMENT.format("m5"),
+            id="wide-group-with-a-member-then-large-substitution-group",
+        ),
+        pytest.param(
+            f"{_UPA_SMALL_HEADS}{_upa_wide('g0')}{_upa_wide('g1')}",
+            '<xs:sequence><xs:element ref="ha" minOccurs="0"/><xs:element ref="ha" minOccurs="0"/>'
+            '<xs:group ref="g0" minOccurs="0"/><xs:group ref="g1" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("ha"),
+            id="small-substitution-group-twice-past-wide-groups",
+        ),
+        pytest.param(
+            '<xs:complexType name="b"><xs:sequence><xs:element name="x"/><xs:element name="a" minOccurs="0"/>'
+            '</xs:sequence></xs:complexType><xs:complexType name="m"><xs:complexContent><xs:extension base="b">'
+            '<xs:sequence><xs:element name="y" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent>'
+            "</xs:complexType>",
+            '<xs:complexContent><xs:extension base="m"><xs:sequence><xs:element name="a"/></xs:sequence>'
+            "</xs:extension></xs:complexContent>",
+            _UPA_ELEMENT.format("a"),
+            id="extension-after-an-extension-that-may-add-nothing",
+        ),
+        pytest.param(
+            f"{_UPA_WIDE_A}{_upa_wide('g2', _A_ELEMENT)}",
+            '<xs:choice><xs:group ref="g1"/><xs:group ref="g2"/></xs:choice>',
+            _UPA_ELEMENT.format("a"),
+            id="wide-groups-sharing-a-name",
+        ),
+    ],
+)
+def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
+    # XSD 1.0 §3.8.6 cos-nonambig: the particle that takes a child follows from the children before it and its name
+    message = f"the content model of complex type 'c' is ambiguous: {clash} (Unique Particle Attribution)"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(_xsd(f'{definitions}<xs:complexType name="c">{content}</xs:complexType>'))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param('<xs:element name="e">{}</xs:element>', id="global-element"),
+        pytest.param(
+            '<xs:complexType name="t"><xs:sequence><xs:element name="e">{}</xs:element></xs:sequence></xs:complexType>',
+            id="local-element",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="e">{}</xs:element></xs:sequence></xs:group>',
+            id="local-element-of-unused-group",
+        ),
+    ],
+)
+def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body: str) -> None:
+    anonymous = '<xs:complexType><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/></xs:sequence>'
+    message = "the content model of the complex type of element 'e' is ambiguous: two particles can take element 'a'"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}"):
+        XMLSchema(_xsd(body.format(f"{anonymous}</xs:complexType>")))
+
+
+@pytest.mark.parametrize(
+    ("definitions", "children"),
+    [
+        pytest.param(
+            '<xs:element name="h" abstract="true"/><xs:element name="m" substitutionGroup="h"/>'
+            '<xs:complexType name="c"><xs:sequence><xs:element ref="h" minOccurs="0"/>'
+            '<xs:element name="h" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<m/>",
+            id="abstract-head-beside-its-name",
+        ),
+        pytest.param(
+            '<xs:element name="h"/><xs:element name="m" substitutionGroup="h" abstract="true"/>'
+            '<xs:complexType name="c"><xs:sequence><xs:element ref="h" minOccurs="0"/><xs:element name="m"/>'
+            "</xs:sequence></xs:complexType>",
+            "<m/>",
+            id="abstract-member-beside-its-name",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="s"/>'
+            f"{_A_ELEMENT}</xs:sequence></xs:complexType>",
+            "<a/><s/><a/>",
+            id="separator-between-optional-and-same-name",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice><xs:sequence><xs:element name="a"/><xs:element name="b"/>'
+            '</xs:sequence><xs:sequence><xs:element name="c"/><xs:element name="d"/></xs:sequence></xs:choice>'
+            "</xs:complexType>",
+            "<c/><d/>",
+            id="alternatives-start-apart",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence maxOccurs="unbounded"><xs:element name="a"/>'
+            '<xs:element name="b" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><b/><a/><a/>",
+            id="repeated-sequence",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:element name="a" minOccurs="2" maxOccurs="2"/>'
+            '<xs:element name="a" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><a/><a/>",
+            id="fixed-count-then-same-name",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence maxOccurs="3"><xs:element name="a" maxOccurs="2"/></xs:sequence>'
+            "</xs:complexType>",
+            "<a/><a/><a/><a/><a/>",
+            id="one-particle-counted-twice",
+        ),
+        pytest.param(
+            '<xs:complexType name="c" mixed="true"><xs:choice minOccurs="0" maxOccurs="unbounded">'
+            '<xs:element name="b"/><xs:element name="i"/><xs:element name="span"/></xs:choice></xs:complexType>',
+            "text<b/>more<i/><b/>",
+            id="mixed-content",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:element name="a"/><xs:element name="b" minOccurs="0"/>'
+            '<xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>'
+            "</xs:complexType>",
+            '<a/><o:x xmlns:o="urn:o"/><o:y xmlns:o="urn:o"/>',
+            id="extensibility-wildcard-at-the-end",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:element name="title"/>'
+            '<xs:element name="meta" minOccurs="0" maxOccurs="unbounded"/>'
+            '<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="p"/><xs:element name="div"/>'
+            '<xs:any namespace="##other" processContents="skip"/></xs:choice></xs:sequence></xs:complexType>',
+            '<title/><meta/><p/><o:svg xmlns:o="urn:o"/><div/>',
+            id="xhtml-like-body",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:element name="title" minOccurs="0"/>'
+            '<xs:choice maxOccurs="unbounded"><xs:element name="para"/><xs:element name="itemizedlist"/></xs:choice>'
+            "</xs:sequence></xs:complexType>",
+            "<para/><itemizedlist/><para/>",
+            id="docbook-like-section",
+        ),
+        pytest.param(
+            f'<xs:complexType name="c"><xs:sequence>{_UPA_OPTIONAL_PROPERTIES}'
+            '<xs:element name="extLst" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<p3/><p17/><extLst/>",
+            id="ooxml-like-properties",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice maxOccurs="unbounded">'
+            '<xs:any namespace="##local" processContents="skip"/>'
+            '<xs:any namespace="##other" processContents="skip"/></xs:choice></xs:complexType>',
+            '<x/><o:y xmlns:o="urn:o"/>',
+            id="local-and-other-wildcards",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="x" minOccurs="0"/></xs:sequence></xs:group>'
+            '<xs:complexType name="c"><xs:sequence><xs:group ref="g"/><xs:group ref="g"/></xs:sequence>'
+            "</xs:complexType>",
+            "<x/><x/>",
+            id="one-group-twice-is-one-particle",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="##other" processContents="skip" minOccurs="0"/>'
+            '</xs:sequence></xs:group><xs:complexType name="c"><xs:sequence><xs:group ref="g"/><xs:group ref="g"/>'
+            "</xs:sequence></xs:complexType>",
+            '<o:x xmlns:o="urn:o"/><o:y xmlns:o="urn:o"/>',
+            id="one-group-twice-is-one-wildcard",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="a" minOccurs="0"/>'
+            f'{_A_ELEMENT}</xs:sequence></xs:group><xs:complexType name="c"><xs:sequence><xs:element name="b"/>'
+            "</xs:sequence></xs:complexType>",
+            "<b/>",
+            id="group-no-type-uses",
+        ),
+        pytest.param(
+            '<xs:complexType name="b"><xs:sequence><xs:element name="a"/><xs:element name="b" minOccurs="0"/>'
+            '</xs:sequence></xs:complexType><xs:complexType name="c"><xs:complexContent><xs:extension base="b">'
+            '<xs:sequence><xs:element name="d" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent>'
+            "</xs:complexType>",
+            "<a/><d/>",
+            id="extension-adds-new-names",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:all><xs:element name="a" minOccurs="0"/><xs:element name="b"/>'
+            '<xs:element name="c" minOccurs="0"/></xs:all></xs:complexType>',
+            "<c/><b/>",
+            id="all-of-distinct-names",
+        ),
+        pytest.param(
+            f"{_upa_large_head('h1', 'p')}{_upa_large_head('h2', 'q')}"
+            '<xs:complexType name="c"><xs:sequence maxOccurs="unbounded"><xs:choice maxOccurs="unbounded">'
+            '<xs:element ref="h1"/><xs:element ref="h2"/></xs:choice></xs:sequence></xs:complexType>',
+            "<p3/><q7/><h1/>",
+            id="nested-loops-of-large-substitution-groups",
+        ),
+        pytest.param(
+            f'{_UPA_LARGE_HEAD}<xs:group name="g"><xs:sequence>'
+            '<xs:element ref="h" minOccurs="0" maxOccurs="unbounded"/>'
+            '<xs:any namespace="##other" processContents="skip" minOccurs="0" maxOccurs="unbounded"/>'
+            '<xs:element name="x" minOccurs="0"/>'
+            '</xs:sequence></xs:group><xs:complexType name="c"><xs:sequence><xs:group ref="g"/>'
+            '<xs:element name="y"/></xs:sequence></xs:complexType>',
+            '<m1/><h/><o:z xmlns:o="urn:o"/><y/>',
+            id="group-ends-in-repeats",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="##other" processContents="skip"/></xs:sequence>'
+            '</xs:group><xs:complexType name="c"><xs:sequence><xs:group ref="g" minOccurs="0"/>'
+            f"{_A_ELEMENT}</xs:sequence></xs:complexType>",
+            "<a/>",
+            id="group-of-other-wildcard-then-element",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="##other" processContents="skip"/></xs:sequence>'
+            '</xs:group><xs:complexType name="c"><xs:choice><xs:group ref="g"/>'
+            '<xs:any namespace="##local" processContents="skip"/></xs:choice></xs:complexType>',
+            "<x/>",
+            id="group-of-other-wildcard-beside-local-wildcard",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence maxOccurs="unbounded"><xs:choice maxOccurs="unbounded">'
+            f'<xs:any namespace="##other" processContents="skip"/>{_A_ELEMENT}</xs:choice></xs:sequence>'
+            "</xs:complexType>",
+            '<a/><o:x xmlns:o="urn:o"/><a/>',
+            id="wildcard-in-nested-loops",
+        ),
+        pytest.param(
+            f'{_UPA_LARGE_HEAD}<xs:group name="g"><xs:sequence><xs:element name="x"/></xs:sequence></xs:group>'
+            '<xs:complexType name="c"><xs:choice><xs:element ref="h"/><xs:group ref="g"/></xs:choice>'
+            "</xs:complexType>",
+            "<m5/>",
+            id="large-substitution-group-beside-group",
+        ),
+        pytest.param(
+            f'{_UPA_LARGE_HEAD}<xs:group name="g"><xs:sequence><xs:element name="x"/></xs:sequence></xs:group>'
+            '<xs:complexType name="c"><xs:choice><xs:group ref="g"/><xs:element ref="h"/></xs:choice>'
+            "</xs:complexType>",
+            "<x/>",
+            id="group-beside-large-substitution-group",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:choice><xs:sequence><xs:element name="x"/><xs:element name="a" minOccurs="0"/>'
+            '</xs:sequence><xs:sequence><xs:element name="b"/><xs:element name="a" minOccurs="0"/></xs:sequence>'
+            '</xs:choice></xs:group><xs:complexType name="c">'
+            '<xs:sequence><xs:group ref="g"/><xs:element name="y"/></xs:sequence></xs:complexType>',
+            "<b/><a/><y/>",
+            id="name-ends-a-group-twice",
+        ),
+        pytest.param(
+            f'<xs:complexType name="c"><xs:sequence><xs:element name="a"/>{_UPA_TWENTY_NAMES}{_A_ELEMENT}'
+            "</xs:sequence></xs:complexType>",
+            f"<a/>{''.join(f'<e{index}/>' for index in range(20))}<a/>",
+            id="wide-model-names-one-name-twice",
+        ),
+        pytest.param(
+            '<xs:group name="g1"><xs:sequence><xs:element name="x" minOccurs="0"/></xs:sequence></xs:group>'
+            '<xs:group name="g2"><xs:sequence><xs:group ref="g1"/></xs:sequence></xs:group>'
+            '<xs:complexType name="c"><xs:choice><xs:group ref="g1"/><xs:group ref="g2"/></xs:choice>'
+            "</xs:complexType>",
+            "<x/>",
+            id="group-and-group-around-it-start-with-one-particle",
+        ),
+        pytest.param(
+            f'{_UPA_LARGE_HEAD}<xs:group name="g"><xs:choice><xs:sequence><xs:element name="x"/>'
+            '<xs:element ref="h" minOccurs="0"/></xs:sequence><xs:sequence><xs:element name="y"/>'
+            '<xs:element ref="h" minOccurs="0"/></xs:sequence></xs:choice></xs:group><xs:complexType name="c">'
+            '<xs:sequence><xs:group ref="g"/><xs:element name="z"/></xs:sequence></xs:complexType>',
+            "<y/><m3/><z/>",
+            id="large-substitution-group-ends-a-group-twice",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="urn:x urn:y" processContents="skip"/></xs:sequence>'
+            '</xs:group><xs:complexType name="c"><xs:sequence>'
+            '<xs:any namespace="urn:a urn:z" processContents="skip" maxOccurs="unbounded"/>'
+            '<xs:group ref="g"/></xs:sequence></xs:complexType>',
+            '<a:z xmlns:a="urn:a"/><x:z xmlns:x="urn:x"/>',
+            id="wildcard-before-a-group-of-one-listing-other-namespaces",
+        ),
+        pytest.param(
+            f'{_UPA_NINE_WIDE}<xs:complexType name="c"><xs:sequence>{_UPA_TWENTY_OPTIONAL}'
+            f"{_UPA_NINE_WIDE_REFS}</xs:sequence></xs:complexType>",
+            "<z3/><g8_0/>",
+            id="element-before-nine-wide-groups",
+        ),
+        pytest.param(
+            f'{_UPA_SHARED_SMALL}<xs:group name="ga"><xs:choice><xs:group ref="s"/>{_upa_names("a", 20)}</xs:choice>'
+            f'</xs:group><xs:group name="gb"><xs:choice><xs:group ref="s"/>{_upa_names("b", 20)}</xs:choice>'
+            '</xs:group><xs:complexType name="c"><xs:choice><xs:group ref="ga"/><xs:group ref="gb"/></xs:choice>'
+            "</xs:complexType>",
+            "<s0/>",
+            id="wide-groups-sharing-a-group",
+        ),
+        pytest.param(
+            f'{_UPA_SHARED_SMALL}{_UPA_WIDE_SMALL}<xs:complexType name="c"><xs:choice>'
+            '<xs:group ref="s"/><xs:group ref="g"/></xs:choice></xs:complexType>',
+            "<s3/>",
+            id="group-beside-a-wide-group-around-it",
+        ),
+        pytest.param(
+            f'{_UPA_SHARED_SMALL}{_UPA_WIDE_SMALL}<xs:complexType name="c"><xs:choice>'
+            '<xs:group ref="g"/><xs:group ref="s"/></xs:choice></xs:complexType>',
+            "<s3/>",
+            id="wide-group-beside-a-group-it-holds",
+        ),
+        pytest.param(
+            f'{_UPA_SMALL_HEADS}<xs:complexType name="c"><xs:choice><xs:element ref="hb"/><xs:element ref="ha"/>'
+            "</xs:choice></xs:complexType>",
+            "<ma/>",
+            id="substitution-groups-apart-in-either-order",
+        ),
+        pytest.param(
+            '<xs:group name="w"><xs:sequence><xs:any namespace="##other" processContents="skip"/></xs:sequence>'
+            f'</xs:group>{_UPA_WIDE_ONE_WILDCARD}<xs:complexType name="c"><xs:choice><xs:group ref="g1"/>'
+            '<xs:group ref="g2"/></xs:choice></xs:complexType>',
+            '<o:x xmlns:o="urn:o"/>',
+            id="wide-groups-sharing-a-wildcard",
+        ),
+        pytest.param(
+            '<xs:element name="e" abstract="true"/><xs:complexType name="c"><xs:sequence>'
+            '<xs:element ref="e" minOccurs="0"/><xs:element ref="e" minOccurs="0"/><xs:element name="z"/>'
+            "</xs:sequence></xs:complexType>",
+            "<z/>",
+            id="abstract-head-without-members-twice",
+        ),
+    ],
+)
+def test_unique_particle_attribution_accepts(definitions: str, children: str) -> None:
+    assert check(_xsd(f'{definitions}<xs:element name="r" type="c"/>'), f"<r>{children}</r>").valid
+
+
+@pytest.mark.parametrize(
+    ("definitions", "children"),
+    [
+        pytest.param(
+            '<xs:element name="_Feature" abstract="true"/><xs:element name="Road" substitutionGroup="t:_Feature"/>'
+            '<xs:element name="River" substitutionGroup="t:_Feature"/><xs:element name="name"/>'
+            '<xs:complexType name="c"><xs:sequence><xs:element ref="t:name" minOccurs="0"/>'
+            '<xs:element name="featureMember" minOccurs="0" maxOccurs="unbounded"><xs:complexType><xs:sequence>'
+            '<xs:element ref="t:_Feature"/></xs:sequence></xs:complexType></xs:element>'
+            '<xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>'
+            "</xs:sequence></xs:complexType>",
+            "<t:name/><t:featureMember><t:Road/></t:featureMember><t:featureMember><t:River/></t:featureMember>",
+            id="gml-like-collection",
+        ),
+        pytest.param(
+            '<xs:element name="h" block="substitution"/><xs:element name="m" substitutionGroup="t:h"/>'
+            '<xs:complexType name="c"><xs:sequence><xs:element ref="t:h" minOccurs="0"/><xs:element name="m"/>'
+            "</xs:sequence></xs:complexType>",
+            "<t:m/>",
+            id="blocked-substitution",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:element name="a" minOccurs="0"/>'
+            '<xs:any namespace="##other" processContents="skip"/></xs:sequence></xs:complexType>',
+            '<t:a/><o:a xmlns:o="urn:o"/>',
+            id="other-wildcard-beside-target-name",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="urn:t" processContents="skip" minOccurs="0"/>'
+            '</xs:sequence></xs:group><xs:complexType name="c"><xs:sequence>'
+            '<xs:any namespace="##local" processContents="skip" minOccurs="0" maxOccurs="unbounded"/>'
+            '<xs:group ref="t:g"/></xs:sequence>'
+            "</xs:complexType>",
+            "<t:q/>",
+            id="wildcard-listing-the-target-namespace",
+        ),
+    ],
+)
+def test_unique_particle_attribution_accepts_in_a_target_namespace(definitions: str, children: str) -> None:
+    schema = _xsd(
+        f'{definitions}<xs:element name="r" type="t:c"/>',
+        ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified"',
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t">{children}</t:r>').valid
+
+
+_UPA_TARGET: Final[str] = ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified"'
+
+
+@pytest.mark.parametrize(
+    ("extra", "wildcard", "clash"),
+    [
+        pytest.param(
+            '<xs:any namespace="##other"/>',
+            'namespace="##other"',
+            _UPA_WILDCARDS.format("##other", "##other"),
+            id="open-beside-open",
+        ),
+        pytest.param(
+            '<xs:any namespace="urn:y urn:x"/>',
+            'namespace="urn:x"',
+            _UPA_WILDCARDS.format("urn:y urn:x", "urn:x"),
+            id="list-beside-list",
+        ),
+        pytest.param(
+            '<xs:any namespace="##local"/>',
+            'namespace="##local"',
+            _UPA_WILDCARDS.format("##local", "##local"),
+            id="local-beside-local",
+        ),
+        pytest.param(
+            '<xs:any namespace="urn:x"/>',
+            'namespace="##other"',
+            _UPA_WILDCARDS.format("urn:x", "##other"),
+            id="open-beside-list",
+        ),
+        pytest.param(
+            '<xs:any namespace="##other"/>',
+            'namespace="urn:q"',
+            _UPA_WILDCARDS.format("##other", "urn:q"),
+            id="list-beside-open",
+        ),
+        pytest.param("", 'namespace="##targetNamespace"', _UPA_WILDCARD.format("g_32"), id="target-beside-names"),
+    ],
+)
+def test_unique_particle_attribution_refuses_a_wildcard_before_a_wide_group(
+    extra: str, wildcard: str, clash: str
+) -> None:
+    message = f"the content model of complex type 'c' is ambiguous: {clash} (Unique Particle Attribution)"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(
+            _xsd(
+                f'{_upa_wide("g", extra)}<xs:complexType name="c"><xs:sequence>'
+                f'<xs:any {wildcard} minOccurs="0" maxOccurs="unbounded"/><xs:group ref="t:g"/></xs:sequence>'
+                "</xs:complexType>",
+                _UPA_TARGET,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "lead", [pytest.param("", id="at-the-start"), pytest.param('<xs:element name="x"/>', id="past-a-required-element")]
+)
+def test_unique_particle_attribution_refuses_a_name_before_a_wide_group_of_its_namespace(lead: str) -> None:
+    schema = _xsd(
+        f'{_UPA_WIDE_LOCAL}<xs:complexType name="c"><xs:sequence>{lead}'
+        '<xs:element name="q" form="unqualified" minOccurs="0"/><xs:group ref="t:g"/></xs:sequence></xs:complexType>',
+        _UPA_TARGET,
+    )
+    message = (
+        f"the content model of complex type 'c' is ambiguous: {_UPA_WILDCARD.format('q')} (Unique Particle Attribution)"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("extra", "wildcard", "children"),
+    [
+        pytest.param(
+            '<xs:any namespace="urn:x urn:y" processContents="skip"/>',
+            'namespace="urn:a urn:z"',
+            '<a:z xmlns:a="urn:a"/><x:z xmlns:x="urn:x"/>',
+            id="lists-apart",
+        ),
+        pytest.param(
+            '<xs:any namespace="##local" processContents="skip"/>',
+            'namespace="##other"',
+            '<o:z xmlns:o="urn:o"/><z/>',
+            id="other-beside-local",
+        ),
+    ],
+)
+def test_unique_particle_attribution_accepts_a_wildcard_before_a_wide_group(
+    extra: str, wildcard: str, children: str
+) -> None:
+    schema = _xsd(
+        f'{_upa_wide("g", extra)}<xs:complexType name="c"><xs:sequence>'
+        f'<xs:any {wildcard} processContents="skip" minOccurs="0" maxOccurs="unbounded"/><xs:group ref="t:g"/>'
+        '</xs:sequence></xs:complexType><xs:element name="r" type="t:c"/>',
+        _UPA_TARGET,
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t">{children}</t:r>').valid
+
+
+def test_unique_particle_attribution_tells_apart_names_that_share_a_hash_slot() -> None:
+    # urn:v1 and urn:v30, and urn:u0 and the names e63 and e250, share slots of a small schema's 64 slot name table
+    wildcards = "".join(
+        f'<xs:any namespace="{uri}" processContents="skip" minOccurs="0"/>' for uri in ("urn:u0", "urn:v1", "urn:v30")
+    )
+    schema = _xsd(
+        f'<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="e250" minOccurs="0"/>{wildcards}'
+        '<xs:element name="e63" minOccurs="0"/></xs:sequence></xs:complexType></xs:element>'
+    )
+    assert check(schema, '<r><e250/><v:x xmlns:v="urn:v30"/><e63/></r>').valid
+
+
+def test_unique_particle_attribution_compares_nested_substitution_groups() -> None:
+    # k and its members stand in for h too, and each group is large enough to be compared as a whole
+    members = "".join(f'<xs:element name="m{index}" substitutionGroup="h"/>' for index in range(40))
+    members += "".join(f'<xs:element name="n{index}" substitutionGroup="k"/>' for index in range(40))
+    with pytest.raises(
+        ValueError, match=r"^the content model of complex type 'c' is ambiguous: two particles can take "
+    ):
+        XMLSchema(
+            _xsd(
+                f'<xs:element name="h"/><xs:element name="k" substitutionGroup="h"/>{members}<xs:complexType name="c">'
+                '<xs:choice><xs:element ref="h"/><xs:element ref="k"/></xs:choice></xs:complexType>'
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("children", "valid"),
+    [
+        pytest.param("<a>1</a><a>x</a>", True, id="second-child-of-the-name-goes-to-the-wildcard"),
+        pytest.param("<a>1</a><a>x</a><b/>", False, id="no-match"),
+    ],
+)
+def test_wildcard_after_element_of_its_name(children: str, *, valid: bool) -> None:
+    # the element and the wildcard never compete for one child, yet the wildcard takes a child the model names
+    schema = _repeated_schema(
+        '<xs:sequence><xs:element name="a" type="xs:int"/><xs:any processContents="lax"/></xs:sequence>'
+    )
+    assert check(schema, f"<r>{children}</r>").valid is valid
+
+
+def test_unique_particle_attribution_names_the_first_type_to_meet_an_ambiguous_base() -> None:
+    # c comes first and checks its base b on the way: the content model of c holds that of b
+    message = "the content model of complex type 'c' is ambiguous: two particles can take element 'a'"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}"):
+        XMLSchema(
+            _xsd(
+                '<xs:complexType name="c"><xs:complexContent><xs:extension base="b"><xs:sequence>'
+                '<xs:element name="x"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>'
+                '<xs:complexType name="b"><xs:sequence><xs:element name="a" minOccurs="0"/>'
+                f"{_A_ELEMENT}</xs:sequence></xs:complexType>"
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("definitions", "content", "children", "valid"),
+    [
+        pytest.param(
+            "",
+            '<xs:element name="a" minOccurs="0" maxOccurs="0"/><xs:element name="a"/>',
+            "",
+            False,
+            id="particle-never-occurs",
+        ),
+        pytest.param(
+            "", _UPA_UNREACHED.format('<xs:any namespace=""/>'), "<a/>", False, id="past-a-wildcard-of-no-namespace"
+        ),
+        pytest.param("", _UPA_UNREACHED.format("<xs:choice/>"), "<a/>", False, id="past-an-empty-choice"),
+        pytest.param(
+            '<xs:element name="h" abstract="true"/>',
+            _UPA_UNREACHED.format('<xs:element ref="h"/>'),
+            "<a/>",
+            False,
+            id="past-an-abstract-head-without-members",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:choice/></xs:group>',
+            _UPA_UNREACHED.format('<xs:group ref="g"/>'),
+            "<a/>",
+            False,
+            id="past-a-group-that-takes-nothing",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/></xs:sequence>'
+            "</xs:group>",
+            '<xs:choice/><xs:group ref="g"/>',
+            "<a/>",
+            False,
+            id="ambiguous-group-never-reached",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:choice><xs:element name="x"/><xs:sequence maxOccurs="2">'
+            '<xs:element name="a" minOccurs="0"/><xs:choice/></xs:sequence></xs:choice></xs:group>',
+            '<xs:group ref="g"/><xs:element name="a"/>',
+            "<x/><a/>",
+            True,
+            id="round-that-never-ends",
+        ),
+    ],
+)
+def test_unique_particle_attribution_skips_particles_never_reached(
+    definitions: str, content: str, children: str, *, valid: bool
+) -> None:
+    # a particle that takes no child, and one only reached past a particle that takes no sequence, compete with no other
+    schema = _xsd(
+        f'{definitions}<xs:complexType name="c"><xs:sequence>{content}</xs:sequence></xs:complexType>'
+        '<xs:element name="r" type="c"/>'
+    )
+    assert check(schema, f"<r>{children}</r>").valid is valid
+
+
+def test_unique_particle_attribution_skips_an_extension_of_a_base_that_takes_nothing() -> None:
+    schema = _xsd(
+        '<xs:complexType name="b"><xs:choice/></xs:complexType><xs:complexType name="c"><xs:complexContent>'
+        '<xs:extension base="b"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/>'
+        '</xs:sequence></xs:extension></xs:complexContent></xs:complexType><xs:element name="r" type="c"/>'
+    )
+    assert not check(schema, "<r><a/></r>").valid
+
+
+def _upa_optional_names(count: int) -> str:
+    return "".join(f'<xs:element name="e{index}" minOccurs="0"/>' for index in range(count))
+
+
+def _upa_wildcards(count: int, prefix: str) -> str:
+    return "".join(f'<xs:any namespace="urn:{prefix}{index}" minOccurs="0"/>' for index in range(count))
+
+
+def _upa_heads(count: int, members: int) -> str:
+    refs = "".join(f'<xs:element ref="h{index}"/>' for index in range(count))
+    heads = "".join(
+        f'<xs:element name="h{index}"/><xs:element name="m{index}_{member}" substitutionGroup="h{index}"/>'
+        if member == 0
+        else f'<xs:element name="m{index}_{member}" substitutionGroup="h{index}"/>'
+        for index in range(count)
+        for member in range(members)
+    )
+    return _xsd(
+        f'<xs:element name="r"><xs:complexType><xs:choice maxOccurs="unbounded">{refs}</xs:choice></xs:complexType>'
+        f"</xs:element>{heads}"
+    )
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(
+            lambda count: _repeated_schema(
+                f"<xs:sequence>{_upa_optional_names(count)}"
+                '<xs:any namespace="##other" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>'
+            ),
+            id="optional-names-then-wildcard",
+        ),
+        pytest.param(
+            lambda count: _repeated_schema(
+                "".join([
+                    "<xs:sequence>",
+                    *(
+                        f'<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="a{index}"/>'
+                        f'<xs:element name="b{index}"/></xs:choice>'
+                        for index in range(count)
+                    ),
+                    "</xs:sequence>",
+                ])
+            ),
+            id="repeated-choices",
+        ),
+        pytest.param(lambda count: _upa_heads(count, 2), id="choice-of-small-substitution-groups"),
+        pytest.param(lambda count: _upa_heads(count, 40), id="choice-of-large-substitution-groups"),
+        pytest.param(
+            lambda count: _xsd(
+                "".join([
+                    f'<xs:group name="g"><xs:sequence>{_upa_optional_names(count)}</xs:sequence></xs:group>',
+                    *(
+                        f'<xs:complexType name="t{index}"><xs:sequence><xs:element name="s"/><xs:group ref="g"/>'
+                        '<xs:element name="z" minOccurs="0"/></xs:sequence></xs:complexType>'
+                        for index in range(count)
+                    ),
+                ])
+            ),
+            id="group-every-type-uses",
+        ),
+        pytest.param(
+            lambda count: _xsd(
+                f'<xs:complexType name="c"><xs:sequence>{_upa_wildcards(count, "n")}</xs:sequence></xs:complexType>'
+            ),
+            id="wildcards-of-distinct-namespaces",
+        ),
+        pytest.param(
+            lambda count: _xsd(
+                f'<xs:group name="g"><xs:sequence>{_upa_wildcards(count, "n")}</xs:sequence></xs:group>'
+                f'<xs:complexType name="c"><xs:sequence>{_upa_wildcards(count, "m")}<xs:group ref="g"/></xs:sequence>'
+                "</xs:complexType>"
+            ),
+            id="wildcards-before-a-group-of-wildcards",
+        ),
+    ],
+)
+def test_unique_particle_attribution_compiles_linearly(shape: Callable[[int], str], work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(lambda count: partial(XMLSchema, shape(count)), (200, 800))
+
+
+def test_unique_particle_attribution_keeps_no_copy_per_type(peak_bytes: PeakBytes) -> None:
+    # 3000 types reach the end of one group of 300 optional names: each meets the group's one table, not a copy of
+    # it, so the peak stays near that of a group of one name
+    script: Final[str] = (
+        "import sys, tracemalloc\nfrom turbohtml.validate import XMLSchema\n"
+        "names = ''.join(f'<xs:element name=\"e{index}\" minOccurs=\"0\"/>' for index in range(int(sys.argv[1])))\n"
+        "types = ''.join(f'<xs:complexType name=\"t{index}\"><xs:sequence><xs:element name=\"s\"/>'"
+        ' \'<xs:group ref="g"/><xs:element name="z" minOccurs="0"/></xs:sequence></xs:complexType>\''
+        " for index in range(3000))\n"
+        'source = (\'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:group name="g"><xs:sequence>\''
+        " + names + '</xs:sequence></xs:group>' + types + '</xs:schema>')\n"
+        "tracemalloc.start()\nXMLSchema(source)\nprint(tracemalloc.get_traced_memory()[1])\n"
+    )
+    assert peak_bytes(script, ("300",)) < peak_bytes(script, ("1",)) * 3 // 2
+
+
+_UPA_TABLE_RUN: Final[str] = "".join([
+    *(f'<xs:element name="x{index}" minOccurs="0"/>' for index in range(50)),
+    *(f'<xs:group ref="t{group}" minOccurs="0"/>' for group in range(64)),
+])
+_UPA_CLASH: Final[str] = (
+    '<xs:complexType name="clash"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/>'
+    '</xs:sequence></xs:complexType><xs:element name="r" type="clash"/>'
+)
+
+
+def _upa_nested(depth: int) -> str:
+    # each level copies the first particles of the levels inside it, as all of them may come first
+    model = '<xs:element name="leaf" minOccurs="0"/>'
+    for level in range(depth):
+        names = "".join(f'<xs:element name="x{level}_{index}" minOccurs="0"/>' for index in range(20))
+        model = f'<xs:sequence minOccurs="0">{names}{model}</xs:sequence>'
+    return model
+
+
+def _upa_abstract_chain(width: int) -> str:
+    # each head's table reads the substitution group below it, the chain of heads under it included, while its abstract
+    # members add no entry
+    heads = "".join(
+        f'<xs:element name="h{level}" abstract="true" substitutionGroup="h{level - 1}"/>' for level in range(1, 99)
+    )
+    members = "".join(
+        f'<xs:element name="m{level}_{index}" abstract="true" substitutionGroup="h{level}"/>'
+        for level in range(99)
+        for index in range(width)
+    )
+    references = "".join(f'<xs:element ref="h{level}"/>' for level in range(99))
+    return (
+        f'<xs:element name="h0" abstract="true"/>{heads}{members}<xs:complexType name="heads"><xs:choice>{references}'
+        "</xs:choice></xs:complexType>"
+    )
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        pytest.param(_upa_abstract_chain(1), id="steps"),
+        pytest.param(f'<xs:complexType name="deep">{_upa_nested(10)}</xs:complexType>', id="memory"),
+    ],
+)
+def test_unique_particle_attribution_checks_within_its_allowance(definitions: str) -> None:
+    with pytest.raises(ValueError, match="is ambiguous: two particles can take element 'a'"):
+        XMLSchema(_xsd(f"{definitions}{_UPA_CLASH}"))
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        pytest.param(_upa_abstract_chain(20), id="steps"),
+        pytest.param(f'<xs:complexType name="deep">{_upa_nested(390)}</xs:complexType>', id="memory"),
+        pytest.param(
+            '<xs:complexType name="deep"><xs:group ref="g"/></xs:complexType>'
+            f'<xs:group name="g"><xs:sequence>{_upa_nested(390)}</xs:sequence></xs:group>',
+            id="memory-in-a-group-after-its-type",
+        ),
+        pytest.param(
+            '<xs:complexType name="deep"><xs:complexContent><xs:extension base="b"/></xs:complexContent>'
+            f'</xs:complexType><xs:complexType name="b">{_upa_nested(390)}</xs:complexType>',
+            id="memory-in-a-base-after-its-type",
+        ),
+        pytest.param(
+            "".join([
+                *(
+                    f'<xs:group name="t{group}"><xs:choice>{_upa_names(f"n{group}_", 65)}</xs:choice></xs:group>'
+                    for group in range(64)
+                ),
+                *(
+                    f'<xs:group name="h{group}"><xs:choice>{_upa_names("x", 50)}</xs:choice></xs:group>'
+                    for group in range(400)
+                ),
+                *(
+                    f'<xs:group name="g{index}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>'
+                    f'<xs:complexType name="c{index}"><xs:group ref="g{index}"/></xs:complexType>'
+                    for index in range(200)
+                ),
+            ]),
+            id="memory-in-groups-of-tables",
+        ),
+    ],
+)
+def test_unique_particle_attribution_gives_up_past_its_allowance(definitions: str) -> None:
+    # the check spends its allowance on the models before the clash and stops, so the schema compiles as if it passed;
+    # in the groups of tables, 64 optional references to groups of 65 names stay tables, as each is larger than the
+    # tables before it, so each of the 50 optional names before them is looked up in the 400 groups that list all 50
+    schema = XMLSchema(_xsd(f"{definitions}{_UPA_CLASH}"))
+    assert schema.validate(parse_xml("<r><a/></r>")).valid
+    assert schema.validate(parse_xml("<r><a/><a/></r>")).valid
+    assert not schema.validate(parse_xml("<r><a/><a/><a/></r>")).valid
+
+
+def test_unique_particle_attribution_gives_up_in_linear_time(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda depth: partial(XMLSchema, _xsd(f'<xs:complexType name="deep">{_upa_nested(depth)}</xs:complexType>')),
+        (90, 360),
+    )
 
 
 _QNAME_DEFINITIONS: Final[str] = (
@@ -9539,7 +10769,7 @@ _ANNOTATED_GROUP: Final[str] = (
         pytest.param(_ANNOTATED_GROUP.format(model="choice"), "<r/>", False, id="annotated-choice-needs-child"),
         pytest.param(
             f'<xs:schema {_XS}><xs:group name="g"><xs:choice><xs:element name="a"/>'
-            '<xs:any minOccurs="0"><xs:group ref="g"/></xs:any></xs:choice></xs:group>'
+            '<xs:any namespace="##other" minOccurs="0"><xs:group ref="g"/></xs:any></xs:choice></xs:group>'
             '<xs:element name="r"><xs:complexType><xs:group ref="g"/></xs:complexType></xs:element></xs:schema>',
             "<r/>",
             True,
@@ -9600,7 +10830,7 @@ _ANNOTATED_GROUP: Final[str] = (
             False,
             id="references-shared-through-a-base-type-undeclared",
         ),
-        pytest.param(_wide_literal_model(), '<r a="1"><x/><y/></r>', True, id="long-literal-model-is-not-expansion"),
+        pytest.param(_wide_literal_model(), '<r a="1"><x0/><y/></r>', True, id="long-literal-model-is-not-expansion"),
         # a reference under a non-particle is not followed, so it neither nests the chain nor closes a cycle
         pytest.param(
             _group_chain(7, reverse=False, nesting=60, wrapper="xs:annotation"),

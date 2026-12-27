@@ -669,9 +669,6 @@ static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle
     const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
     int min = own->minimum;
     const int max = own->maximum;
-    if (max >= 0 && min > max) {
-        return;
-    }
     posset cur = posset_alloc(schema, in->size);
     posset next = posset_alloc(schema, in->size);
     if (!cur.member || !next.member) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
@@ -1054,7 +1051,7 @@ static int xsd_index_choices(th_schema *schema) {
         size_t at = 0;
         for (; at < entry->particle_count; at++) {
             const xnode *branch = entry->particles[at].own;
-            if (entry->particles[at].kind != XSD_ELEMENT || branch->maximum != 1 || branch->minimum > 1) {
+            if (entry->particles[at].kind != XSD_ELEMENT || branch->maximum != 1) {
                 break;
             }
             optional |= branch->minimum == 0;
@@ -1474,6 +1471,41 @@ static int xsd_cache_facets(th_schema *schema, th_node *root) {
     return 0;
 }
 
+/* Names a particle and the complexType or group definition it sits in for an error, from attributes alone: the
+   records of the definitions are not built yet. */
+static void xsd_name_particle(th_schema *schema, th_node *node, int kind, char *buffer, size_t size) {
+    static const char *const groups[] = {"sequence", "choice", "all"};
+    char name[200], outer[200], where[260] = "";
+    Py_ssize_t len = 0;
+    const Py_UCS4 *own = kind == XSD_ELEMENT ? xsd_attr(schema->tree, node, "name", &len) : NULL;
+    if (own == NULL) {
+        own = xsd_attr(schema->tree, node, "ref", &len);
+    }
+    for (th_node *up = node->parent; up != schema->root && where[0] == '\0'; up = up->parent) {
+        const int up_kind = xsd_xnode(schema, schema_node_qname(schema, up))->kind;
+        Py_ssize_t up_len = 0;
+        const Py_UCS4 *up_name = xsd_attr(schema->tree, up, "name", &up_len);
+        if (up_kind == XSD_COMPLEX_TYPE && up_name != NULL) {
+            snprintf(where, sizeof(where), " in complex type '%s'", name_utf8(up_name, up_len, outer, sizeof(outer)));
+        } else if (up_kind == XSD_COMPLEX_TYPE) {
+            up_name = xsd_attr(schema->tree, up->parent, "name", &up_len);
+            snprintf(where, sizeof(where), " in the complex type of element '%s'",
+                     name_utf8(up_name, up_len, outer, sizeof(outer)));
+        } else if (up_kind == XSD_GROUP) {
+            snprintf(where, sizeof(where), " in group '%s'", name_utf8(up_name, up_len, outer, sizeof(outer)));
+        }
+    }
+    if (kind == XSD_ELEMENT) {
+        snprintf(buffer, size, "element '%s'%s", name_utf8(own, len, name, sizeof(name)), where);
+    } else if (kind == XSD_GROUP) {
+        snprintf(buffer, size, "group reference '%s'%s", name_utf8(own, len, name, sizeof(name)), where);
+    } else if (kind == XSD_ANY) {
+        snprintf(buffer, size, "wildcard%s", where);
+    } else {
+        snprintf(buffer, size, "%s%s", groups[kind - XSD_SEQUENCE], where);
+    }
+}
+
 /* Classify node once and enter it under its parent, whose record the walk passes in: the walk reaches a parent before
    its children. Returns node's record, or NULL with an exception set. */
 static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *parent) {
@@ -1492,6 +1524,14 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     if (kind >= XSD_SEQUENCE && kind <= XSD_ANY) {
         if (xsd_read_occurs(schema->tree, node, 0, &own->minimum) < 0 ||
             xsd_read_occurs(schema->tree, node, 1, &own->maximum) < 0) {
+            return NULL;
+        }
+        /* p-props-correct 2.1 (XSD 1.0 section 3.9.6): only minOccurs="0" with maxOccurs="0" makes no particle */
+        if (own->maximum >= 0 && own->minimum > own->maximum) {
+            char particle[512];
+            xsd_name_particle(schema, node, kind, particle, sizeof(particle));
+            PyErr_Format(PyExc_ValueError, "minOccurs %d is greater than maxOccurs %d on %s", own->minimum,
+                         own->maximum, particle);
             return NULL;
         }
     }
@@ -1530,6 +1570,7 @@ static int xsd_require_head(th_schema *schema, th_node *node);
 static int xsd_require_derivation(th_schema *schema, th_node *node, const qname *name);
 static int xsd_require_attr_group_ref(th_schema *schema, th_node *node);
 static int xsd_require_boolean(th_schema *schema, th_node *node, const char *attr);
+static int xsd_require_whitespace(th_schema *schema, th_node *node);
 static int xsd_in_annotation(th_schema *schema, th_node *node);
 static int xsd_is_definition(th_schema *schema, th_node *node);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
@@ -1565,6 +1606,20 @@ static int xsd_check_all_slot(th_schema *schema, th_node *node) {
     return -1;
 }
 
+/* Whether a facet carries the fixed attribute, which the schema for schemas types as xs:boolean; xs:pattern and
+   xs:enumeration have none. */
+static int xsd_fixable_facet(const Py_UCS4 *local, Py_ssize_t local_len) {
+    static const char *const facets[] = {"length",       "minLength",     "maxLength",    "whiteSpace",
+                                         "minInclusive", "maxInclusive",  "minExclusive", "maxExclusive",
+                                         "totalDigits",  "fractionDigits"};
+    for (size_t index = 0; index < sizeof(facets) / sizeof(facets[0]); index++) {
+        if (u_eq_ascii(local, local_len, facets[index])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* A dangling reference or an unenforced identity constraint would let validation accept documents the schema forbids,
    so both are compile errors, as in libxml2 (src-resolve), Xerces and xmlschema. */
 static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, int kind) {
@@ -1578,6 +1633,12 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
                          "identity constraint xs:%s is not supported; remove it or enforce it outside the schema",
                          name_utf8(local, local_len, buffer, sizeof(buffer)));
             return -1;
+        }
+        if (xsd_fixable_facet(local, local_len) && xsd_require_boolean(schema, node, "fixed") < 0) {
+            return -1;
+        }
+        if (u_eq_ascii(local, local_len, "whiteSpace")) {
+            return xsd_require_whitespace(schema, node);
         }
         if (u_eq_ascii(local, local_len, "list")) {
             return xsd_require_members(schema, node, "itemType", 1);
@@ -1663,8 +1724,8 @@ static int xsd_in_annotation(th_schema *schema, th_node *node) {
     return 0;
 }
 
-/* The schema for schemas types abstract, nillable and mixed as xs:boolean, whose lexical space is true, false, 1 and 0
-   after whitespace collapses; xsd_attr_true reads them so. Annotation content is free. */
+/* The schema for schemas types abstract, nillable, mixed and a facet's fixed as xs:boolean, whose lexical space is
+   true, false, 1 and 0 after whitespace collapses; xsd_attr_true reads them so. Annotation content is free. */
 static int xsd_require_boolean(th_schema *schema, th_node *node, const char *attr) {
     Py_ssize_t len = 0;
     const Py_UCS4 *value = xsd_attr(schema->tree, node, attr, &len);
@@ -1680,6 +1741,28 @@ static int xsd_require_boolean(th_schema *schema, th_node *node, const char *att
     }
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "%s must be true, false, 1 or 0, not '%s'", attr,
+                 name_utf8(written, written_len, buffer, sizeof(buffer)));
+    return -1;
+}
+
+/* The value of a whiteSpace facet, which it needs, is preserve, replace or collapse (XSD 1.0 Part 2 section 4.3.6.2),
+   an NMTOKEN, so whitespace around it is no part of it. */
+static int xsd_require_whitespace(th_schema *schema, th_node *node) {
+    static const Py_UCS4 nothing[1] = {0};
+    Py_ssize_t len = 0;
+    const Py_UCS4 *value = xsd_attr(schema->tree, node, "value", &len);
+    if (value == NULL) {
+        value = nothing;
+    }
+    const Py_UCS4 *written = value;
+    const Py_ssize_t written_len = len;
+    dt_trim_bound(&value, &len);
+    if (u_eq_ascii(value, len, "preserve") || u_eq_ascii(value, len, "replace") || u_eq_ascii(value, len, "collapse") ||
+        xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    char buffer[256];
+    PyErr_Format(PyExc_ValueError, "whiteSpace must be preserve, replace or collapse, not '%s'",
                  name_utf8(written, written_len, buffer, sizeof(buffer)));
     return -1;
 }
@@ -4448,6 +4531,11 @@ typedef struct {
    what the check spent before it, so the allowance is checked once per definition. */
 #define TH_XSD_MAX_CONSISTENT_STEPS(nodes) (((int64_t)1 << 20) + (int64_t)(nodes) * 32)
 
+/* The attribution check's allowance. Past it the check gives up and the schema compiles unchecked, so it stays small: a
+   model nested hundreds of levels deep would need a step and a copied first particle per level for each particle. */
+#define TH_XSD_UPA_STEPS(nodes) (((int64_t)1 << 16) + (int64_t)(nodes) * 16)
+#define TH_XSD_UPA_BYTES(nodes) (((int64_t)1 << 20) + (int64_t)(nodes) * 96)
+
 typedef struct {
     arena mem;         /* everything the check builds, freed when it ends */
     xedc_entry *names; /* each expanded name with the first declaration found in own; name turns to its index once a
@@ -5026,6 +5114,1661 @@ static int xsd_check_consistent(th_schema *schema) {
     return result;
 }
 
+/* ---- Unique Particle Attribution ---- */
+
+/* XSD 1.0 §3.8.6 Unique Particle Attribution (cos-nonambig): after any prefix of a sequence of children, the particle
+   that takes the next child must follow from the child's name alone. The check follows Appendix H: a content model is
+   read as a Glushkov automaton whose states are the particles that took the last child, and no state may lead by one
+   name to two different particles. A counted particle is read as unrolled into copies, and copies of one particle are
+   that particle, so `(a{2,3}, a?)` is ambiguous after the second `a` while `(a{2}, a?)` is not. An element particle
+   takes its declaration's name and, for a global one, the names of the substitution group members that may stand in
+   for it; a wildcard takes the names of its namespaces.
+
+   Each state is checked as the walk builds it, right to left: what may follow a particle is the start of what follows
+   it, and the names already there sit in one table with an undo log, so a sequence of optional particles costs one
+   probe per particle rather than one per pair. A group definition and an extended type are walked once: a reference
+   uses their start and their tail, the particles that may meet the end of the definition, kept as shared tables. */
+
+enum { XUPA_ELEMENT = 1, XUPA_WILD, XUPA_TABLE, XUPA_END, XUPA_LIMIT, XUPA_LINK, XUPA_URI, XUPA_SHOWN };
+
+/* What a clash names: the element two particles can take, or the two wildcards that can take one namespace. */
+typedef struct {
+    const edecl *name;
+    th_node *wilds[2];
+} xupa_clash;
+
+/* Tables smaller than this are copied into the one a definition builds and join a state as their entries; larger ones
+   are shared by reference. */
+#define XUPA_SHARED_TABLE 32
+/* Up to this many tables visible, an element name is looked up in each; past it, in the tables that hold the name. */
+#define XUPA_SCANNED_TABLES 8
+
+/* The chains that index a state's wildcards by what two wildcards may share: one for open wildcards, one per namespace
+   an element name sits in, one for closed wildcards that list a namespace outside the target one. A namespace such a
+   wildcard lists is linked into the hash slot chain of element names, as an XUPA_URI entry, and a table the state took,
+   whole or as its entries, into a chain of its own, as the table's entry or an XUPA_SHOWN entry. */
+enum {
+    XUPA_OPEN_LINK,
+    XUPA_SPACE_LINK,
+    XUPA_LISTED_LINK = XUPA_SPACE_LINK + 2,
+    XUPA_TABLE_SPACE_LINK, /* tables holding a wildcard that admits each namespace an element name sits in */
+    XUPA_WILD_TABLE_LINK = XUPA_TABLE_SPACE_LINK + 2, /* tables holding a wildcard */
+    XUPA_LINKS
+};
+
+/* A name a table holds and the particle that takes it; NULL in a substitution group's table, whose names belong to
+   the element particle that refers to the head. */
+typedef struct {
+    uint64_t hash;
+    const edecl *name;
+    th_node *particle;
+} xupa_entry;
+
+/* A namespace that closed wildcards of a table list, and two of them: a wildcard asks whether another lists it. */
+typedef struct {
+    uint64_t hash;
+    const named_node *uri;
+    th_node *wilds[2];
+} xupa_uri;
+
+/* Names and wildcards that may meet in one state, sorted by hash and shared by reference. */
+typedef struct {
+    const xupa_entry *items;
+    Py_ssize_t count;
+    th_node *const *wilds;
+    Py_ssize_t wild_count;
+    const edecl *spaced[2]; /* a name it holds in no namespace and one in the target namespace, else NULL */
+    int id;
+    const xnode *head; /* the head of a substitution group's table */
+    /* two of its open wildcards, two that admit each namespace an element name sits in, two closed ones that list a
+       namespace outside the target one, and the namespaces those list: a wildcard meets the table if one that is not
+       itself shares one with it */
+    th_node *open[2], *spaced_wilds[2][2], *listed[2];
+    const xupa_uri *uris;
+    Py_ssize_t uri_count;
+} xupa_table;
+
+/* What a content model may take next: an element particle by its name, a wildcard, or a table of names, whose particle
+   is `particle` when set and each entry's own otherwise. */
+typedef struct {
+    int kind;
+    th_node *particle;
+    const edecl *name;
+    uint64_t hash;
+    const xupa_table *table;
+} xupa_item;
+
+/* The particles a particle may start with, once computed. */
+typedef struct {
+    const xupa_item *items;
+    Py_ssize_t count;
+    int nullable; /* it may take nothing */
+    int empty;    /* its term may take nothing, whatever its minOccurs */
+    int done;
+    int complete; /* its term takes some sequence of children: an empty xs:choice takes none, not even the empty one */
+    int passable; /* the particle takes some sequence, so what follows it can be reached */
+} xupa_first;
+
+/* What a reference to a group definition, or an extension of a type, needs of it. */
+typedef struct {
+    const xupa_item *first, *tail;
+    Py_ssize_t first_count, tail_count;
+    int nullable, passable;
+    int conflict; /* a state inside it is ambiguous: the kind of the clash, else 0 */
+    xupa_clash clash;
+    int built;
+    int frozen; /* first and tail are built: a type's are only once an extension names it as its base */
+} xupa_summary;
+
+/* An entry of the state under construction, with the entry its chain had before it: the same hash slot for a name, the
+   previous wildcard, table or name of the namespace. */
+typedef struct {
+    xupa_item item;
+    Py_ssize_t prev, space_prev;
+    size_t slot;
+    const named_node *uri; /* the namespace a link of a listed namespace stands for */
+    Py_ssize_t tables;     /* the tables taken whole up to and with this entry */
+} xupa_log;
+
+/* Two tables compared: whether they share a name, and whether they share one under different particles. */
+typedef struct {
+    const xupa_table *low, *high;
+    const edecl *shared; /* a name both hold, else NULL */
+    unsigned char seen, differ;
+} xupa_pair;
+
+/* A model group the walk is inside: the child it is at and how to undo what it added. */
+typedef struct {
+    th_node *node;
+    Py_ssize_t index, mark, floor;
+    Py_ssize_t start; /* the children past one that takes no sequence are never reached, so the walk starts before */
+    Py_ssize_t inner; /* the floor the child being walked started from */
+} xupa_frame;
+
+/* A table that holds a name and the entry it holds it in, chained by the name's hash slot: the tables an element name
+   meets are found without visiting every table visible. */
+typedef struct xupa_holder {
+    const xupa_table *table;
+    const xupa_entry *entry;
+    struct xupa_holder *next;
+} xupa_holder;
+
+typedef struct {
+    arena mem;                 /* everything the check builds, freed when it ends */
+    th_node *subject;          /* the complexType under check, which an error names */
+    xupa_first *firsts;        /* by xnodes index */
+    xupa_summary *summaries;   /* group definitions and complexTypes, by xnodes index */
+    const xupa_table **groups; /* a head's substitution group, by xnodes index */
+    xnode **forest;            /* the global elements by their place in the substitution group forest */
+    xupa_log *log;
+    Py_ssize_t top, cap, floor;
+    Py_ssize_t *slots;
+    size_t slot_cap;
+    xupa_holder **holders; /* by hash slot, the tables a state may take whole */
+    Py_ssize_t table_top, space_top[2];
+    Py_ssize_t links[XUPA_LINKS]; /* the latest link of each chain of wildcards and of tables holding them */
+    Py_ssize_t *shown;            /* the latest entry that took each table, whole or as its entries, by table id */
+    Py_ssize_t shown_cap;
+    unsigned char *marks; /* wildcards a table under construction holds already, by xnodes index */
+    xupa_item *tail;
+    Py_ssize_t tail_count, tail_cap;
+    xupa_frame *frames; /* the walk's model groups */
+    Py_ssize_t frame_cap;
+    xupa_frame *trail; /* the particles whose first items are being computed */
+    Py_ssize_t trail_cap;
+    int recording; /* the walk of a definition gathers its tail */
+    xupa_pair *pairs;
+    size_t pair_cap, pair_count;
+    th_node **pending; /* complexTypes of local declarations, checked after the walk that met them */
+    Py_ssize_t pending_count;
+    int conflict;
+    xupa_clash clash;
+    int tables;
+    int64_t steps;
+    int64_t bytes; /* left to take from the arena */
+    int overspent; /* the check gave up: the allowance ran out before it could tell */
+} xupa_state;
+
+static const edecl XUPA_NO_NAME = {NULL, 0, NULL, 0, NULL};
+/* The particle of a table entry whose name several particles take. */
+static th_node XUPA_MANY;
+
+static void *xsd_upa_alloc(xupa_state *state, size_t size) {
+    if (state->overspent || (int64_t)size > state->bytes) {
+        state->overspent = 1;
+        return NULL;
+    }
+    state->bytes -= (int64_t)size;
+    void *out = arena_alloc(&state->mem, size);
+    if (out == NULL) {    /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+    }
+    return out;
+}
+
+/* Grows an array of the state's arena to hold `need` items, at least doubling. */
+static int xsd_upa_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size) {
+    if (need <= *cap) {
+        return 0;
+    }
+    const Py_ssize_t next = Py_MAX(Py_MAX(*cap * 2, need), 64);
+    void *grown = xsd_upa_alloc(state, (size_t)next * size);
+    if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    if (*cap > 0) {
+        memcpy(grown, *items, (size_t)*cap * size);
+    }
+    *items = grown;
+    *cap = next;
+    return 0;
+}
+
+static void xsd_upa_spend(xupa_state *state, int64_t cost) {
+    TH_WORK_STEPS_ADD(cost);
+    state->steps -= cost;
+}
+
+static size_t xsd_upa_index(const th_schema *schema, th_node *node) {
+    return (size_t)(xsd_xnode(schema, schema_node_qname(schema, node)) - schema->xnodes);
+}
+
+static uint64_t xsd_upa_hash(const edecl *name) {
+    const uint64_t space = name->uri_len > 0 ? named_hash(name->uri, name->uri_len) : 0;
+    return named_hash(name->local, name->local_len) ^ (space * UINT64_C(0x9E3779B97F4A7C15));
+}
+
+static int xsd_upa_same(const edecl *left, const edecl *right) {
+    return u_eq_u(left->local, left->local_len, right->local, right->local_len) &
+           u_eq_u(left->uri, left->uri_len, right->uri, right->uri_len);
+}
+
+/* An element's names sit in no namespace or in the target one, the only two a wildcard is asked about. */
+static int xsd_upa_space(const edecl *name) {
+    return name->uri_len > 0;
+}
+
+static int xsd_upa_admits(const th_schema *schema, th_node *wild, int space) {
+    return space ? xsd_wild_admits(schema, wild, schema->target_ns, schema->target_ns_len)
+                 : xsd_wild_admits(schema, wild, NULL, 0);
+}
+
+/* The namespaces a closed wildcard lists; NULL for an open one, which admits each of them but the target one. */
+static const named_vec *xsd_upa_uris(const th_schema *schema, th_node *wild) {
+    const xwild *rule = xsd_xnode(schema, schema_node_qname(schema, wild))->wild;
+    return rule == NULL || rule->other ? NULL : &rule->names;
+}
+
+/* Whether a listed namespace is one that only the wildcards listing it and the open ones admit: the target one is
+   asked about as the namespace of an element name. */
+static int xsd_upa_foreign(const th_schema *schema, const named_node *uri) {
+    return !u_eq_u(uri->name, uri->len, schema->target_ns, schema->target_ns_len);
+}
+
+/* The one of two wildcards a table keeps that is not `wild`, or NULL. */
+static th_node *xsd_upa_other(th_node *const *pair, th_node *wild) {
+    return pair[0] != wild ? pair[0] : pair[1];
+}
+
+static void xsd_upa_keep(th_node **pair, th_node *wild) {
+    if (pair[0] == NULL) {
+        pair[0] = wild;
+    } else if (pair[0] != wild && pair[1] == NULL) {
+        pair[1] = wild;
+    }
+}
+
+/* The later of two links, -1 standing for none. */
+static Py_ssize_t xsd_upa_later(Py_ssize_t left, Py_ssize_t right) {
+    return left > right ? left : right;
+}
+
+/* The latest visible link of a chain, or -1. */
+static Py_ssize_t xsd_upa_link(const xupa_state *state, size_t chain) {
+    return state->links[chain] >= state->floor ? state->links[chain] : -1;
+}
+
+/* The latest visible link of a wildcard listing `uri`, or -1: its hash slot chains the names and namespaces that share
+   it. */
+static Py_ssize_t xsd_upa_uri_link(xupa_state *state, const named_node *uri, uint64_t hash) {
+    Py_ssize_t at = state->slots[hash & (state->slot_cap - 1)];
+    while (at >= state->floor && (state->log[at].item.kind != XUPA_URI ||
+                                  !u_eq_u(state->log[at].uri->name, state->log[at].uri->len, uri->name, uri->len))) {
+        xsd_upa_spend(state, 1);
+        at = state->log[at].prev;
+    }
+    return at >= state->floor ? at : -1;
+}
+
+/* Records the first clash the walk meets; the caller unwinds with -1. */
+static int xsd_upa_clash(xupa_state *state, int kind, const edecl *name) {
+    state->conflict = kind;
+    state->clash = (xupa_clash){name, {NULL, NULL}};
+    return -1;
+}
+
+static int xsd_upa_wilds_clash(xupa_state *state, th_node *wild, th_node *met) {
+    state->conflict = XUPA_WILD;
+    state->clash = (xupa_clash){&XUPA_NO_NAME, {wild, met}};
+    return -1;
+}
+
+/* The entry of `name` in `table`, or NULL. */
+static const xupa_entry *xsd_upa_find(xupa_state *state, const xupa_table *table, const edecl *name, uint64_t hash) {
+    Py_ssize_t low = 0, high = table->count;
+    while (low < high) {
+        const Py_ssize_t middle = low + (high - low) / 2;
+        if (table->items[middle].hash < hash) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    xsd_upa_spend(state, 1);
+    /* GCOVR_EXCL_BR_START: two names whose 64-bit hashes agree cannot be forced */
+    while (low < table->count && table->items[low].hash == hash && !xsd_upa_same(table->items[low].name, name)) {
+        low++; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    return low < table->count && table->items[low].hash == hash ? &table->items[low] : NULL;
+}
+
+/* The entry of `uri` among the namespaces a table's wildcards list, or NULL. */
+static const xupa_uri *xsd_upa_find_uri(xupa_state *state, const xupa_table *table, const named_node *uri,
+                                        uint64_t hash) {
+    Py_ssize_t low = 0, high = table->uri_count;
+    while (low < high) {
+        const Py_ssize_t middle = low + (high - low) / 2;
+        if (table->uris[middle].hash < hash) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    xsd_upa_spend(state, 1);
+    /* GCOVR_EXCL_BR_START: two namespaces whose 64-bit hashes agree cannot be forced */
+    while (low < table->uri_count && table->uris[low].hash == hash &&
+           !u_eq_u(table->uris[low].uri->name, table->uris[low].uri->len, uri->name, uri->len)) {
+        low++; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    return low < table->uri_count && table->uris[low].hash == hash ? &table->uris[low] : NULL;
+}
+
+/* Whether a visible wildcard or table admits a name of `space`. */
+static int xsd_upa_wilds_take(xupa_state *state, int space) {
+    return xsd_upa_link(state, XUPA_SPACE_LINK + space) >= 0 || xsd_upa_link(state, XUPA_TABLE_SPACE_LINK + space) >= 0;
+}
+
+/* The particle that takes a table entry's name: the element particle that owns the table, else the entry's own. */
+static th_node *xsd_upa_taker(const xupa_entry *entry, th_node *owner) {
+    return owner != NULL ? owner : entry->particle;
+}
+
+/* The tables visible in the state, taken whole. */
+static Py_ssize_t xsd_upa_visible_tables(const xupa_state *state) {
+    if (state->top <= state->floor) {
+        return 0;
+    }
+    return state->log[state->top - 1].tables - (state->floor > 0 ? state->log[state->floor - 1].tables : 0);
+}
+
+/* The entry of `name` in a visible table and the log entry of the table, or NULL: each visible table is probed while
+   they are few, else the tables that hold the name are. */
+static const xupa_entry *xsd_upa_held(xupa_state *state, const edecl *name, uint64_t hash, Py_ssize_t *taken) {
+    if (xsd_upa_visible_tables(state) <= XUPA_SCANNED_TABLES) {
+        for (Py_ssize_t at = state->table_top; at >= state->floor; at = state->log[at].prev) {
+            const xupa_entry *entry = xsd_upa_find(state, state->log[at].item.table, name, hash);
+            if (entry != NULL) {
+                *taken = at;
+                return entry;
+            }
+        }
+        return NULL;
+    }
+    for (const xupa_holder *holder = state->holders[hash & (state->slot_cap - 1)]; holder != NULL;
+         holder = holder->next) {
+        xsd_upa_spend(state, 1);
+        const Py_ssize_t id = holder->table->id;
+        const Py_ssize_t at = id < state->shown_cap ? state->shown[id] : -1;
+        if (at >= state->floor && state->log[at].item.kind == XUPA_TABLE && xsd_upa_same(holder->entry->name, name)) {
+            *taken = at;
+            return holder->entry;
+        }
+    }
+    return NULL;
+}
+
+/* The visible element item of `name`, or -1: its hash slot chains the names and namespaces that share it. */
+static Py_ssize_t xsd_upa_named(xupa_state *state, const edecl *name, uint64_t hash) {
+    Py_ssize_t at = state->slots[hash & (state->slot_cap - 1)];
+    while (at >= state->floor &&
+           (state->log[at].item.kind != XUPA_ELEMENT || !xsd_upa_same(state->log[at].item.name, name))) {
+        xsd_upa_spend(state, 1);
+        at = state->log[at].prev;
+    }
+    return at >= state->floor ? at : -1;
+}
+
+/* Checks that an element particle's name meets no other particle in the state: 1 when the state holds the particle
+   already, 0 when it may join, -1 on a clash. A particle a visible table holds is held already: a group the state
+   reaches twice. */
+static int xsd_upa_query_element(xupa_state *state, const edecl *name, uint64_t hash, th_node *particle) {
+    const Py_ssize_t at = xsd_upa_named(state, name, hash);
+    if (at >= 0) {
+        return state->log[at].item.particle == particle ? 1 : xsd_upa_clash(state, XUPA_ELEMENT, name);
+    }
+    Py_ssize_t taken = -1;
+    const xupa_entry *entry = xsd_upa_held(state, name, hash, &taken);
+    if (entry != NULL) {
+        return xsd_upa_taker(entry, state->log[taken].item.particle) == particle
+                   ? 1
+                   : xsd_upa_clash(state, XUPA_ELEMENT, name);
+    }
+    return xsd_upa_wilds_take(state, xsd_upa_space(name)) ? xsd_upa_clash(state, XUPA_WILD, name) : 0;
+}
+
+/* A visible name of `space`, or NULL. */
+static const edecl *xsd_upa_space_name(xupa_state *state, int space) {
+    if (state->space_top[space] >= state->floor) {
+        return state->log[state->space_top[space]].item.name;
+    }
+    for (Py_ssize_t at = state->table_top; at >= state->floor; at = state->log[at].prev) {
+        xsd_upa_spend(state, 1);
+        if (state->log[at].item.table->spaced[space] != NULL) {
+            return state->log[at].item.table->spaced[space];
+        }
+    }
+    return NULL;
+}
+
+/* Checks that a wildcard meets no element particle and no other wildcard in the state, as an element is checked. Two
+   wildcards meet when both are open, both admit the namespace of an element name, one is open and the other lists a
+   namespace outside the target one, or both list such a namespace; the state chains its wildcards by each, so the
+   check costs a probe per chain and per namespace the wildcard lists, not one per wildcard. */
+static int xsd_upa_query_wild(xupa_state *state, const th_schema *schema, th_node *wild) {
+    const named_vec *uris = xsd_upa_uris(schema, wild);
+    int admits[2], lists = 0;
+    /* the latest wildcard that is this one or meets it: the state holds this one when it comes last */
+    Py_ssize_t latest =
+        uris == NULL ? xsd_upa_later(xsd_upa_link(state, XUPA_OPEN_LINK), xsd_upa_link(state, XUPA_LISTED_LINK)) : -1;
+    for (int space = 0; space < 2; space++) {
+        admits[space] = xsd_upa_admits(schema, wild, space);
+        if (admits[space]) {
+            latest = xsd_upa_later(latest, xsd_upa_link(state, XUPA_SPACE_LINK + space));
+        }
+    }
+    for (Py_ssize_t index = 0; uris != NULL && index < uris->len; index++) {
+        const named_node *uri = &uris->items[index];
+        xsd_upa_spend(state, 1);
+        if (xsd_upa_foreign(schema, uri)) {
+            lists = 1;
+            latest = xsd_upa_later(latest, xsd_upa_uri_link(state, uri, named_hash(uri->name, uri->len)));
+        }
+    }
+    if (lists) {
+        latest = xsd_upa_later(latest, xsd_upa_link(state, XUPA_OPEN_LINK));
+    }
+    if (latest >= 0) {
+        th_node *met = state->log[latest].item.particle;
+        return met == wild ? 1 : xsd_upa_wilds_clash(state, wild, met);
+    }
+    for (int space = 0; space < 2; space++) {
+        const edecl *name = admits[space] ? xsd_upa_space_name(state, space) : NULL;
+        if (name != NULL) {
+            return xsd_upa_clash(state, XUPA_WILD, name);
+        }
+    }
+    for (Py_ssize_t at = state->links[XUPA_WILD_TABLE_LINK]; at >= state->floor; at = state->log[at].prev) {
+        const xupa_table *table = state->log[at].item.table;
+        xsd_upa_spend(state, 1);
+        /* a group's wildcard reached through two references is one particle */
+        th_node *met = uris == NULL ? xsd_upa_other(table->open, wild) : NULL;
+        if (met == NULL) {
+            met = uris == NULL ? table->listed[0] : (lists ? table->open[0] : NULL);
+        }
+        for (int space = 0; met == NULL && space < 2; space++) {
+            met = admits[space] ? xsd_upa_other(table->spaced_wilds[space], wild) : NULL;
+        }
+        for (Py_ssize_t index = 0; met == NULL && uris != NULL && index < uris->len; index++) {
+            const named_node *uri = &uris->items[index];
+            const xupa_uri *entry = xsd_upa_find_uri(state, table, uri, named_hash(uri->name, uri->len));
+            met = entry != NULL ? xsd_upa_other(entry->wilds, wild) : NULL;
+        }
+        if (met != NULL) {
+            return xsd_upa_wilds_clash(state, wild, met);
+        }
+    }
+    return 0;
+}
+
+/* Where the memo holds two tables, low by id first, or the empty slot they take. */
+static size_t xsd_upa_pair_at(xupa_state *state, const xupa_table *low, const xupa_table *high) {
+    size_t slot =
+        (size_t)(((uint64_t)low->id * UINT64_C(0x9E3779B97F4A7C15)) ^ (uint64_t)high->id) & (state->pair_cap - 1);
+    while (state->pairs[slot].low != NULL && (state->pairs[slot].low != low || state->pairs[slot].high != high)) {
+        xsd_upa_spend(state, 1);
+        slot = (slot + 1) & (state->pair_cap - 1);
+    }
+    return slot;
+}
+
+/* The memo slot of two tables; the memo doubles once half full. NULL when out of memory. */
+static xupa_pair *xsd_upa_slot(xupa_state *state, const xupa_table *left, const xupa_table *right) {
+    if ((state->pair_count + 1) * 2 > state->pair_cap) {
+        const xupa_pair *old = state->pairs;
+        const size_t old_cap = state->pair_cap;
+        xupa_pair *grown = xsd_upa_alloc(state, old_cap * 2 * sizeof(xupa_pair));
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return NULL;     /* GCOVR_EXCL_LINE */
+        }
+        memset(grown, 0, old_cap * 2 * sizeof(xupa_pair));
+        state->pairs = grown;
+        state->pair_cap = old_cap * 2;
+        for (size_t index = 0; index < old_cap; index++) {
+            if (old[index].low != NULL) {
+                state->pairs[xsd_upa_pair_at(state, old[index].low, old[index].high)] = old[index];
+            }
+        }
+    }
+    const xupa_table *low = left->id < right->id ? left : right, *high = low == left ? right : left;
+    const size_t slot = xsd_upa_pair_at(state, low, high);
+    if (state->pairs[slot].low == NULL) {
+        state->pair_count++;
+        state->pairs[slot] = (xupa_pair){low, high, NULL, 0, 0};
+    }
+    return &state->pairs[slot];
+}
+
+/* Compares the names of two tables once per pair: a name they share, else NULL, and in *differ whether one they share
+   is taken by different particles, looking each entry of the smaller up in the larger. Entries of a substitution
+   group's table compare as one particle, which the caller tells apart; the wildcards of a table are checked one by
+   one. */
+static const edecl *xsd_upa_compare(xupa_state *state, const xupa_table *left, const xupa_table *right, int *differ) {
+    *differ = 0;
+    if (left->head != NULL && right->head != NULL &&
+        (left->head->leave <= right->head->enter || right->head->leave <= left->head->enter)) {
+        /* a substitution group holds the global elements below its head in the forest: heads apart hold none alike */
+        return NULL;
+    }
+    xupa_pair *pair = xsd_upa_slot(state, left, right);
+    if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable; the check fails with it */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    if (pair->seen) {
+        *differ = pair->differ;
+        return pair->shared;
+    }
+    const xupa_table *small = left->count < right->count ? left : right, *large = small == left ? right : left;
+    const edecl *shared = NULL;
+    for (Py_ssize_t index = 0; index < small->count; index++) {
+        const xupa_entry *entry = &small->items[index];
+        const xupa_entry *found = xsd_upa_find(state, large, entry->name, entry->hash);
+        if (found != NULL) {
+            shared = entry->name;
+            *differ |= found->particle != entry->particle;
+        }
+    }
+    *pair = (xupa_pair){pair->low, pair->high, shared, 1, (unsigned char)*differ};
+    return shared;
+}
+
+/* Checks that the names and wildcards of a table, taken by `owner` when set, meet no other particle in the state, as
+   an element is checked. */
+static int xsd_upa_query_table(xupa_state *state, const th_schema *schema, const xupa_table *table, th_node *owner) {
+    for (Py_ssize_t at = state->table_top; at >= state->floor; at = state->log[at].prev) {
+        const xupa_item *seen = &state->log[at].item;
+        if (seen->table == table) {
+            return seen->particle == owner ? 1 : xsd_upa_clash(state, XUPA_ELEMENT, &table->head->want);
+        }
+        int differ = 0;
+        const edecl *shared = xsd_upa_compare(state, table, seen->table, &differ);
+        if (shared != NULL && (owner != NULL || seen->particle != NULL || differ)) {
+            return xsd_upa_clash(state, XUPA_ELEMENT, shared);
+        }
+    }
+    /* the names visible against the table, or the table's against the visible names, whichever are fewer */
+    if (state->top - state->floor <= table->count) {
+        for (Py_ssize_t at = state->floor; at < state->top; at++) {
+            const xupa_item *seen = &state->log[at].item;
+            const xupa_entry *entry =
+                seen->kind == XUPA_ELEMENT ? xsd_upa_find(state, table, seen->name, seen->hash) : NULL;
+            if (entry != NULL && xsd_upa_taker(entry, owner) != seen->particle) {
+                return xsd_upa_clash(state, XUPA_ELEMENT, seen->name);
+            }
+        }
+    } else {
+        for (Py_ssize_t index = 0; index < table->count; index++) {
+            const xupa_entry *entry = &table->items[index];
+            const Py_ssize_t at = xsd_upa_named(state, entry->name, entry->hash);
+            if (at >= 0 && state->log[at].item.particle != xsd_upa_taker(entry, owner)) {
+                return xsd_upa_clash(state, XUPA_ELEMENT, entry->name);
+            }
+        }
+    }
+    for (int space = 0; space < 2; space++) {
+        if (table->spaced[space] != NULL && xsd_upa_wilds_take(state, space)) {
+            return xsd_upa_clash(state, XUPA_WILD, table->spaced[space]);
+        }
+    }
+    for (Py_ssize_t index = 0; index < table->wild_count; index++) {
+        if (xsd_upa_query_wild(state, schema, table->wilds[index]) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int xsd_upa_query(xupa_state *state, const th_schema *schema, const xupa_item *item) {
+    if (item->kind == XUPA_ELEMENT) {
+        return xsd_upa_query_element(state, item->name, item->hash, item->particle);
+    }
+    if (item->kind == XUPA_WILD) {
+        return xsd_upa_query_wild(state, schema, item->particle);
+    }
+    return xsd_upa_query_table(state, schema, item->table, item->particle);
+}
+
+/* Adds items the end of the definition is visible beside to its tail; out of memory, the arena tells the check. */
+static void xsd_upa_record(xupa_state *state, const xupa_item *items, Py_ssize_t count) {
+    if (!state->recording || state->floor > 0 || count == 0) {
+        return;
+    }
+    const Py_ssize_t need = state->tail_count + count;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_grow(state, (void **)&state->tail, &state->tail_cap, need, sizeof(xupa_item)) < 0) {
+        return; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    memcpy(state->tail + state->tail_count, items, (size_t)count * sizeof(xupa_item));
+    state->tail_count = need;
+}
+
+/* The latest entry of the chain a link of `kind` joins at `slot`. */
+static Py_ssize_t *xsd_upa_head(xupa_state *state, int kind, size_t slot) {
+    return kind == XUPA_URI ? &state->slots[slot] : kind == XUPA_SHOWN ? &state->shown[slot] : &state->links[slot];
+}
+
+/* Links a particle the state took into a chain; the log has room. */
+static void xsd_upa_chain(xupa_state *state, int kind, size_t slot, th_node *particle, const named_node *uri) {
+    xsd_upa_spend(state, 1);
+    Py_ssize_t *head = xsd_upa_head(state, kind, slot);
+    state->log[state->top] =
+        (xupa_log){{kind, particle, NULL, 0, NULL}, *head, -1, slot, uri, state->log[state->top - 1].tables};
+    *head = state->top++;
+}
+
+/* Makes room for table `id` among the tables the state took; -1 when out of memory. */
+static int xsd_upa_show(xupa_state *state, Py_ssize_t id) {
+    const Py_ssize_t cap = state->shown_cap;
+    if (id < cap) {
+        return 0;
+    }
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_grow(state, (void **)&state->shown, &state->shown_cap, id + 1, sizeof(Py_ssize_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    for (Py_ssize_t index = cap; index < state->shown_cap; index++) {
+        state->shown[index] = -1;
+    }
+    return 0;
+}
+
+/* Links a table the state took whole into the chains of tables holding wildcards. */
+static void xsd_upa_chain_table(xupa_state *state, size_t chain, const xupa_table *table) {
+    xsd_upa_chain(state, XUPA_LINK, chain, NULL, NULL);
+    state->log[state->top - 1].item.table = table;
+}
+
+/* Adds an item to the state, unchecked; an item the end of the definition is visible beside joins its tail. A
+   wildcard is linked into each chain a wildcard that meets it shares, and a table into the chains of its wildcards. */
+static int xsd_upa_place(xupa_state *state, const th_schema *schema, const xupa_item *item) {
+    const named_vec *uris = item->kind == XUPA_WILD ? xsd_upa_uris(schema, item->particle) : NULL;
+    const Py_ssize_t links = item->kind == XUPA_WILD ? XUPA_LINKS + (uris != NULL ? uris->len : 0) : XUPA_LINKS;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1 + links, sizeof(xupa_log)) < 0 ||
+        (item->kind == XUPA_TABLE && xsd_upa_show(state, item->table->id) < 0)) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    xsd_upa_spend(state, 1);
+    xupa_log *entry = &state->log[state->top];
+    *entry = (xupa_log){*item, -1, -1, 0, NULL, (state->top > 0 ? entry[-1].tables : 0) + (item->kind == XUPA_TABLE)};
+    if (item->kind == XUPA_ELEMENT) {
+        entry->slot = item->hash & (state->slot_cap - 1);
+        entry->prev = state->slots[entry->slot];
+        state->slots[entry->slot] = state->top;
+        const int space = xsd_upa_space(item->name);
+        entry->space_prev = state->space_top[space];
+        state->space_top[space] = state->top;
+    } else if (item->kind == XUPA_TABLE) {
+        entry->prev = state->table_top;
+        state->table_top = state->top;
+        entry->space_prev = state->shown[item->table->id];
+        state->shown[item->table->id] = state->top;
+    }
+    state->top++;
+    xsd_upa_record(state, item, item->kind != XUPA_END);
+    if (item->kind == XUPA_TABLE) {
+        for (int space = 0; space < 2; space++) {
+            if (item->table->spaced_wilds[space][0] != NULL) {
+                xsd_upa_chain_table(state, XUPA_TABLE_SPACE_LINK + (size_t)space, item->table);
+            }
+        }
+        if (item->table->wild_count > 0) {
+            xsd_upa_chain_table(state, XUPA_WILD_TABLE_LINK, item->table);
+        }
+    }
+    if (item->kind != XUPA_WILD) {
+        return 0;
+    }
+    if (uris == NULL) {
+        xsd_upa_chain(state, XUPA_LINK, XUPA_OPEN_LINK, item->particle, NULL);
+    }
+    for (int space = 0; space < 2; space++) {
+        if (xsd_upa_admits(schema, item->particle, space)) {
+            xsd_upa_chain(state, XUPA_LINK, XUPA_SPACE_LINK + (size_t)space, item->particle, NULL);
+        }
+    }
+    int lists = 0;
+    for (Py_ssize_t index = 0; uris != NULL && index < uris->len; index++) {
+        const named_node *uri = &uris->items[index];
+        if (xsd_upa_foreign(schema, uri)) {
+            lists = 1;
+            const size_t slot = named_hash(uri->name, uri->len) & (state->slot_cap - 1);
+            xsd_upa_chain(state, XUPA_URI, slot, item->particle, uri);
+        }
+    }
+    if (lists) {
+        xsd_upa_chain(state, XUPA_LINK, XUPA_LISTED_LINK, item->particle, NULL);
+    }
+    return 0;
+}
+
+/* Whether a table joins the state as its entries: a small table of a definition always, as its entries cost no more
+   to check than the table, and any table no larger than the number of tables visible, which it would be compared with
+   one by one. A table that stays whole is larger than each table visible before it, so the tables a query meets are
+   few next to the names they hold. */
+static int xsd_upa_spreads(const xupa_state *state, const xupa_table *table) {
+    const Py_ssize_t size = table->count + table->wild_count;
+    if (table->head == NULL && size <= XUPA_SHARED_TABLE) {
+        return 1;
+    }
+    return xsd_upa_visible_tables(state) >= size;
+}
+
+static int xsd_upa_push(xupa_state *state, const th_schema *schema, const xupa_item *item);
+
+static int xsd_upa_push_entries(xupa_state *state, const th_schema *schema, const xupa_table *table, th_node *owner) {
+    for (Py_ssize_t index = 0; index < table->count; index++) {
+        const xupa_entry *entry = &table->items[index];
+        const xupa_item element = {XUPA_ELEMENT, xsd_upa_taker(entry, owner), entry->name, entry->hash, NULL};
+        if (xsd_upa_push(state, schema, &element) < 0) {
+            return -1;
+        }
+    }
+    for (Py_ssize_t index = 0; index < table->wild_count; index++) {
+        const xupa_item wild = {XUPA_WILD, table->wilds[index], NULL, 0, NULL};
+        if (xsd_upa_push(state, schema, &wild) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Checks an item against the state and adds it, unless the state already holds it. Each check costs at most the state
+   it meets, so stopping once the allowance is spent bounds the walk. */
+static int xsd_upa_push(xupa_state *state, const th_schema *schema, const xupa_item *item) {
+    if (state->steps < 0) {
+        return xsd_upa_clash(state, XUPA_LIMIT, &XUPA_NO_NAME);
+    }
+    if (item->kind == XUPA_TABLE && xsd_upa_spreads(state, item->table)) {
+        /* a table the state took as its entries is held already, as a table it took whole is */
+        const Py_ssize_t id = item->table->id;
+        if (xsd_upa_show(state, id) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;                     /* GCOVR_EXCL_LINE */
+        }
+        if (state->shown[id] >= state->floor && state->log[state->shown[id]].item.particle == item->particle) {
+            return 0;
+        }
+        if (xsd_upa_push_entries(state, schema, item->table, item->particle) < 0) {
+            return -1;
+        }
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1, sizeof(xupa_log)) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        xsd_upa_chain(state, XUPA_SHOWN, (size_t)id, item->particle, NULL);
+        return 0;
+    }
+    const int found = xsd_upa_query(state, schema, item);
+    return found != 0 ? Py_MIN(found, 0) : xsd_upa_place(state, schema, item);
+}
+
+static int xsd_upa_push_all(xupa_state *state, const th_schema *schema, const xupa_item *items, Py_ssize_t count) {
+    for (Py_ssize_t index = 0; index < count; index++) {
+        if (xsd_upa_push(state, schema, &items[index]) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Takes the state back to `mark` entries. */
+static void xsd_upa_undo(xupa_state *state, Py_ssize_t mark) {
+    while (state->top > mark) {
+        const xupa_log *entry = &state->log[--state->top];
+        if (entry->item.kind == XUPA_ELEMENT) {
+            state->slots[entry->slot] = entry->prev;
+            state->space_top[xsd_upa_space(entry->item.name)] = entry->space_prev;
+        } else if (entry->item.kind >= XUPA_LINK) {
+            *xsd_upa_head(state, entry->item.kind, entry->slot) = entry->prev;
+        } else if (entry->item.kind == XUPA_TABLE) {
+            state->table_top = entry->prev;
+            state->shown[entry->item.table->id] = entry->space_prev;
+        }
+    }
+}
+
+static int xsd_upa_entry_order(const void *left, const void *right) {
+    const xupa_entry *first = left, *second = right;
+    if (first->hash != second->hash) {
+        return first->hash < second->hash ? -1 : 1;
+    }
+    return (first->particle > second->particle) - (first->particle < second->particle);
+}
+
+/* The items as a definition keeps them: its own elements, wildcards and small tables merged into one new table, and the
+   large tables it reaches shared. NULL with an exception when out of memory. */
+/* Chains each name of a table to the table, for the element names a state takes beside it; -1 when out of memory. */
+static int xsd_upa_hold(xupa_state *state, const xupa_table *table) {
+    xupa_holder *holders = xsd_upa_alloc(state, (size_t)(table->count + 1) * sizeof(xupa_holder));
+    if (holders == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;         /* GCOVR_EXCL_LINE */
+    }
+    xsd_upa_spend(state, table->count);
+    for (Py_ssize_t index = 0; index < table->count; index++) {
+        xupa_holder **slot = &state->holders[table->items[index].hash & (state->slot_cap - 1)];
+        holders[index] = (xupa_holder){table, &table->items[index], *slot};
+        *slot = &holders[index];
+    }
+    return 0;
+}
+
+static int xsd_upa_kept_order(const void *left, const void *right) {
+    const xupa_item *first = left, *second = right;
+    if (first->table != second->table) {
+        return first->table->id < second->table->id ? -1 : 1;
+    }
+    return (first->particle > second->particle) - (first->particle < second->particle);
+}
+
+static int xsd_upa_uri_order(const void *left, const void *right) {
+    const xupa_uri *first = left, *second = right;
+    return (first->hash > second->hash) - (first->hash < second->hash);
+}
+
+/* Indexes a table's wildcards as the state indexes its own: two per chain, and the namespaces they list sorted by hash
+   with two wildcards for each. */
+static int xsd_upa_index_table(xupa_state *state, const th_schema *schema, xupa_table *table) {
+    Py_ssize_t count = 0;
+    for (Py_ssize_t index = 0; index < table->wild_count; index++) {
+        const named_vec *uris = xsd_upa_uris(schema, table->wilds[index]);
+        count += uris != NULL ? uris->len : 0;
+    }
+    xupa_uri *entries = xsd_upa_alloc(state, (size_t)(count + 1) * sizeof(xupa_uri));
+    if (entries == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;         /* GCOVR_EXCL_LINE */
+    }
+    xsd_upa_spend(state, count);
+    Py_ssize_t filled = 0;
+    for (Py_ssize_t index = 0; index < table->wild_count; index++) {
+        th_node *wild = table->wilds[index];
+        const named_vec *uris = xsd_upa_uris(schema, wild);
+        if (uris == NULL) {
+            xsd_upa_keep(table->open, wild);
+        }
+        for (int space = 0; space < 2; space++) {
+            if (xsd_upa_admits(schema, wild, space)) {
+                xsd_upa_keep(table->spaced_wilds[space], wild);
+            }
+        }
+        const Py_ssize_t before = filled;
+        for (Py_ssize_t at = 0; uris != NULL && at < uris->len; at++) {
+            if (xsd_upa_foreign(schema, &uris->items[at])) {
+                const named_node *uri = &uris->items[at];
+                entries[filled++] = (xupa_uri){named_hash(uri->name, uri->len), uri, {wild, NULL}};
+            }
+        }
+        if (filled > before) {
+            xsd_upa_keep(table->listed, wild);
+        }
+    }
+    qsort(entries, (size_t)filled, sizeof(xupa_uri), xsd_upa_uri_order);
+    Py_ssize_t unique = 0;
+    for (Py_ssize_t index = 0; index < filled; index++) {
+        xupa_uri *last = unique > 0 ? &entries[unique - 1] : NULL;
+        /* GCOVR_EXCL_BR_START: two namespaces whose 64-bit hashes agree cannot be forced */
+        if (last != NULL && last->hash == entries[index].hash &&
+            u_eq_u(last->uri->name, last->uri->len, entries[index].uri->name, entries[index].uri->len)) {
+            /* GCOVR_EXCL_BR_STOP */
+            xsd_upa_keep(last->wilds, entries[index].wilds[0]);
+        } else {
+            entries[unique++] = entries[index];
+        }
+    }
+    table->uris = entries;
+    table->uri_count = unique;
+    return 0;
+}
+
+static xupa_item *xsd_upa_freeze(xupa_state *state, const th_schema *schema, const xupa_item *items, Py_ssize_t count,
+                                 Py_ssize_t *out_count) {
+    Py_ssize_t names = 0, wilds = 0, kept = 0;
+    for (Py_ssize_t index = 0; index < count; index++) {
+        const xupa_item *item = &items[index];
+        if (item->kind == XUPA_TABLE && item->table->count + item->table->wild_count > XUPA_SHARED_TABLE) {
+            kept++;
+        } else if (item->kind == XUPA_TABLE) {
+            names += item->table->count;
+            wilds += item->table->wild_count;
+        } else {
+            names += item->kind == XUPA_ELEMENT;
+            wilds += item->kind == XUPA_WILD;
+        }
+    }
+    xsd_upa_spend(state, count + names + wilds);
+    xupa_item *out = xsd_upa_alloc(state, (size_t)(kept + 1) * sizeof(xupa_item));
+    xupa_entry *entries = xsd_upa_alloc(state, (size_t)(names + 1) * sizeof(xupa_entry));
+    th_node **wild_items = xsd_upa_alloc(state, (size_t)(wilds + 1) * sizeof(th_node *));
+    xupa_table *table = xsd_upa_alloc(state, sizeof(xupa_table));
+    if (out == NULL || entries == NULL || wild_items == NULL || table == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+        return NULL;                                                             /* GCOVR_EXCL_LINE */
+    }
+    *table = (xupa_table){.items = entries, .wilds = wild_items, .id = state->tables++};
+    Py_ssize_t at = 0;
+    for (Py_ssize_t index = 0; index < count; index++) {
+        const xupa_item *item = &items[index];
+        if (item->kind == XUPA_TABLE && item->table->count + item->table->wild_count > XUPA_SHARED_TABLE) {
+            out[at++] = *item;
+            continue;
+        }
+        if (item->kind == XUPA_TABLE) {
+            /* a table this small is another definition's, whose entries name their particles */
+            for (Py_ssize_t entry = 0; entry < item->table->count; entry++) {
+                entries[table->count++] = item->table->items[entry];
+            }
+            for (Py_ssize_t wild = 0; wild < item->table->wild_count; wild++) {
+                wild_items[table->wild_count++] = item->table->wilds[wild];
+            }
+        } else if (item->kind == XUPA_ELEMENT) {
+            entries[table->count++] = (xupa_entry){item->hash, item->name, item->particle};
+        } else {
+            wild_items[table->wild_count++] = item->particle;
+        }
+    }
+    qsort(entries, (size_t)table->count, sizeof(xupa_entry), xsd_upa_entry_order);
+    /* a name reaches the end under several particles in a group like (a | (b, a?)): one entry stands for them all,
+       taken by a particle no other is */
+    Py_ssize_t unique = 0;
+    for (Py_ssize_t index = 0; index < table->count; index++) {
+        xupa_entry *last = unique > 0 ? &entries[unique - 1] : NULL;
+        if (last == NULL || !xsd_upa_same(last->name, entries[index].name)) {
+            entries[unique++] = entries[index];
+            table->spaced[xsd_upa_space(entries[index].name)] = entries[index].name;
+        } else if (last->particle != entries[index].particle) {
+            last->particle = &XUPA_MANY;
+        }
+    }
+    table->count = unique;
+    Py_ssize_t distinct = 0;
+    for (Py_ssize_t index = 0; index < table->wild_count; index++) {
+        unsigned char *mark = &state->marks[xsd_upa_index(schema, wild_items[index])];
+        if (!*mark) {
+            *mark = 1;
+            wild_items[distinct++] = wild_items[index];
+        }
+    }
+    for (Py_ssize_t index = 0; index < distinct; index++) {
+        state->marks[xsd_upa_index(schema, wild_items[index])] = 0;
+    }
+    table->wild_count = distinct;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_index_table(state, schema, table) < 0 || xsd_upa_hold(state, table) < 0) {
+        return NULL; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    /* a large table several particles reach is kept once */
+    qsort(out, (size_t)at, sizeof(xupa_item), xsd_upa_kept_order);
+    Py_ssize_t kept_unique = 0;
+    for (Py_ssize_t index = 0; index < at; index++) {
+        if (kept_unique == 0 || out[kept_unique - 1].table != out[index].table ||
+            out[kept_unique - 1].particle != out[index].particle) {
+            out[kept_unique++] = out[index];
+        }
+    }
+    at = kept_unique;
+    if (table->count + table->wild_count > 0) {
+        out[at++] = (xupa_item){XUPA_TABLE, NULL, NULL, 0, table};
+    }
+    *out_count = at;
+    return out;
+}
+
+/* The table of a head's substitution group: the head and every global element that may stand in for it, abstract ones
+   excepted (§3.3.6, cos-equiv-class), the order the substitution group forest numbered them in. Built once per head.
+   An abstract head without members leaves the table empty. */
+static const xupa_table *xsd_upa_group_table(th_schema *schema, xupa_state *state, const xnode *head) {
+    const size_t at = (size_t)(head - schema->xnodes);
+    if (state->groups[at] != NULL) {
+        return state->groups[at];
+    }
+    Py_ssize_t count = !head->abstract;
+    for (int clock = head->enter + 1; clock < head->leave; clock++) {
+        const xnode *member = state->forest[clock];
+        count += member != NULL && !member->abstract && xsd_member_of(schema, member, head);
+    }
+    xsd_upa_spend(state, head->leave - head->enter);
+    xupa_entry *entries = xsd_upa_alloc(state, (size_t)(count + 1) * sizeof(xupa_entry));
+    xupa_table *table = xsd_upa_alloc(state, sizeof(xupa_table));
+    if (entries == NULL || table == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return NULL;                        /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t filled = 0;
+    if (!head->abstract) {
+        entries[filled++] = (xupa_entry){xsd_upa_hash(&head->want), &head->want, NULL};
+    }
+    for (int clock = head->enter + 1; clock < head->leave; clock++) {
+        const xnode *member = state->forest[clock];
+        if (member != NULL && !member->abstract && xsd_member_of(schema, member, head)) {
+            entries[filled++] = (xupa_entry){xsd_upa_hash(&member->want), &member->want, NULL};
+        }
+    }
+    qsort(entries, (size_t)count, sizeof(xupa_entry), xsd_upa_entry_order);
+    *table = (xupa_table){.items = entries, .count = count, .id = state->tables++, .head = head};
+    /* the members of a head are global, so all share its namespace */
+    table->spaced[xsd_upa_space(&head->want)] = count > 0 ? &head->want : NULL;
+    if (xsd_upa_hold(state, table) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return NULL;                      /* GCOVR_EXCL_LINE */
+    }
+    state->groups[at] = table;
+    return table;
+}
+
+/* Whether a particle can take anything at all: maxOccurs="0" makes it no component. */
+static int xsd_upa_occurs(const xnode *own) {
+    return own->maximum != 0;
+}
+
+/* Whether a particle repeats with its count left open after a round: the next round and what follows the particle then
+   meet in one state. With a fixed count of a term that cannot be empty, the rounds are counted and never meet the
+   end. */
+static int xsd_upa_open_count(const xnode *own, int empty) {
+    return own->maximum < 0 || own->maximum > own->minimum || empty;
+}
+
+static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state, th_node *definition, int frozen);
+
+/* The first items of a particle inside the definition the walk is in, computed once per particle with every particle
+   below it, on an explicit stack. NULL when out of memory. */
+static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_node *particle) {
+    xupa_first *memo = &state->firsts[xsd_upa_index(schema, particle)];
+    if (memo->done) {
+        return memo;
+    }
+    Py_ssize_t depth = 0;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, 1, sizeof(xupa_frame)) < 0) {
+        return NULL; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    state->trail[depth++] = (xupa_frame){particle, 0, 0, 0, 0, 0};
+    while (depth > 0) {
+        xupa_frame *frame = &state->trail[depth - 1];
+        const xnode *own = xsd_xnode(schema, schema_node_qname(schema, frame->node));
+        xupa_first *first = &state->firsts[own - schema->xnodes];
+        const xchild_entry *members = xsd_child_entry(schema, frame->node);
+        const int group = own->kind == XSD_SEQUENCE || own->kind == XSD_CHOICE || own->kind == XSD_ALL;
+        if (group && xsd_upa_occurs(own) && frame->index < (Py_ssize_t)members->particle_count) {
+            /* a particle has one parent, and the first call of a definition reaches every particle under its root */
+            th_node *child = members->particles[frame->index++].node;
+            /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+            if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, depth + 1, sizeof(xupa_frame)) < 0) {
+                return NULL; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            state->trail[depth++] = (xupa_frame){child, 0, 0, 0, 0, 0};
+            continue;
+        }
+        depth--;
+        if (!xsd_upa_occurs(own)) {
+            *first = (xupa_first){NULL, 0, own->maximum == 0, own->maximum == 0, 1, 0, own->maximum == 0};
+            continue;
+        }
+        if (own->kind == XSD_ELEMENT) {
+            const xnode *head = xsd_xnode(schema, schema_node_qname(schema, own->want.decl));
+            const int grouped = own->want.decl != frame->node && (head->member_count > 0 || head->abstract);
+            const xupa_table *table = grouped ? xsd_upa_group_table(schema, state, head) : NULL;
+            if (grouped && table == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return NULL;                /* GCOVR_EXCL_LINE */
+            }
+            /* a small group joins the state name by name, so a choice of many heads costs a probe per name rather
+               than a comparison per pair of heads */
+            const Py_ssize_t count = table == NULL ? 1 : table->count <= XUPA_SHARED_TABLE ? table->count : 1;
+            xupa_item *items = xsd_upa_alloc(state, (size_t)(count + 1) * sizeof(xupa_item));
+            if (items == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return NULL;     /* GCOVR_EXCL_LINE */
+            }
+            if (table == NULL) {
+                items[0] = (xupa_item){XUPA_ELEMENT, frame->node, &own->want, xsd_upa_hash(&own->want), NULL};
+            } else if (table->count > XUPA_SHARED_TABLE) {
+                items[0] = (xupa_item){XUPA_TABLE, frame->node, NULL, 0, table};
+            } else {
+                xsd_upa_spend(state, count);
+                for (Py_ssize_t index = 0; index < count; index++) {
+                    const xupa_entry *entry = &table->items[index];
+                    items[index] = (xupa_item){XUPA_ELEMENT, frame->node, entry->name, entry->hash, NULL};
+                }
+            }
+            /* a head that is abstract and has no member that may stand in for it takes no child */
+            const int some = count > 0;
+            *first = (xupa_first){items, count, own->minimum == 0, 0, 1, some, some || own->minimum == 0};
+            continue;
+        }
+        if (own->kind == XSD_ANY) {
+            /* namespace="" lists no namespace: the wildcard takes no child */
+            const int some = own->wild == NULL || own->wild->other || own->wild->local || own->wild->target ||
+                             own->wild->names.len > 0;
+            xupa_item *item = xsd_upa_alloc(state, sizeof(xupa_item));
+            if (item == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return NULL;    /* GCOVR_EXCL_LINE */
+            }
+            *item = (xupa_item){XUPA_WILD, frame->node, NULL, 0, NULL};
+            *first = (xupa_first){item, some, own->minimum == 0, 0, 1, some, some || own->minimum == 0};
+            continue;
+        }
+        if (own->kind == XSD_GROUP) {
+            /* a group's own clash counts where the walk reaches a reference to it */
+            const xupa_summary *summary = xsd_upa_summary(schema, state, xsd_group_target(schema, frame->node), 1);
+            *first = (xupa_first){summary->first,
+                                  summary->first_count,
+                                  summary->nullable || own->minimum == 0,
+                                  summary->nullable,
+                                  1,
+                                  summary->passable,
+                                  summary->passable || own->minimum == 0};
+            continue;
+        }
+        /* a model group: a sequence starts with its children up to the first that cannot be empty, a choice and an all
+           with any child */
+        Py_ssize_t count = 0;
+        int empty = own->kind == XSD_SEQUENCE || own->kind == XSD_ALL;
+        int complete = empty;
+        int open = 1;
+        for (size_t index = 0; index < members->particle_count; index++) {
+            const xupa_first *child = &state->firsts[xsd_upa_index(schema, members->particles[index].node)];
+            if (open) {
+                count += child->count;
+            }
+            if (own->kind == XSD_CHOICE) {
+                empty |= child->nullable;
+                complete |= child->passable;
+            } else {
+                empty &= child->nullable;
+                complete &= child->passable;
+                open &= own->kind == XSD_ALL || child->nullable;
+            }
+        }
+        xupa_item *items = xsd_upa_alloc(state, (size_t)(count + 1) * sizeof(xupa_item));
+        if (items == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return NULL;     /* GCOVR_EXCL_LINE */
+        }
+        xsd_upa_spend(state, count + (int64_t)members->particle_count);
+        Py_ssize_t filled = 0;
+        for (size_t index = 0; index < members->particle_count; index++) {
+            const xupa_first *child = &state->firsts[xsd_upa_index(schema, members->particles[index].node)];
+            if (child->count > 0) {
+                memcpy(items + filled, child->items, (size_t)child->count * sizeof(xupa_item));
+                filled += child->count;
+            }
+            if (own->kind == XSD_SEQUENCE && !child->nullable) {
+                break;
+            }
+        }
+        *first =
+            (xupa_first){items, filled, empty || own->minimum == 0, empty, 1, complete, complete || own->minimum == 0};
+    }
+    return memo;
+}
+
+/* Checks each state inside a group reference: its tail meets what follows the reference. */
+static int xsd_upa_reference(th_schema *schema, xupa_state *state, th_node *particle) {
+    const xupa_summary *summary = xsd_upa_summary(schema, state, xsd_group_target(schema, particle), 1);
+    if (summary->conflict != 0) {
+        state->conflict = summary->conflict;
+        state->clash = summary->clash;
+        return -1;
+    }
+    for (Py_ssize_t index = 0; index < summary->tail_count; index++) {
+        if (xsd_upa_query(state, schema, &summary->tail[index]) < 0) {
+            return -1;
+        }
+    }
+    xsd_upa_record(state, summary->tail, summary->tail_count);
+    return 0;
+}
+
+/* Enters a particle: what may follow each of its rounds is its first items as well, beside what follows it when the
+   count stays open. 1 when the walk goes into its children, 0 when it is done, -1 on a clash. */
+static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle, xupa_frame *frame) {
+    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
+    *frame = (xupa_frame){particle, 0, state->top, state->floor, 0, state->floor};
+    if (!xsd_upa_occurs(own)) {
+        return 0;
+    }
+    const xupa_first *first = xsd_upa_first(schema, state, particle);
+    if (first == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    if (own->kind == XSD_SEQUENCE) {
+        /* the walk goes last to first and starts at the first child that takes no sequence, or the last child */
+        const xchild_entry *members = xsd_child_entry(schema, particle);
+        const Py_ssize_t count = (Py_ssize_t)members->particle_count;
+        Py_ssize_t limit = 0;
+        while (limit < count && state->firsts[xsd_upa_index(schema, members->particles[limit].node)].passable) {
+            limit++;
+        }
+        frame->index = frame->start = limit < count ? count - 1 - limit : 0;
+    }
+    if ((own->maximum < 0 || own->maximum > 1) && first->complete) {
+        if (!xsd_upa_open_count(own, first->empty)) {
+            state->floor = state->top;
+        }
+        if (xsd_upa_push_all(state, schema, first->items, first->count) < 0) {
+            return -1;
+        }
+        state->floor = frame->floor;
+    }
+    if (own->kind == XSD_GROUP) {
+        return xsd_upa_reference(schema, state, particle) < 0 ? -1 : 0;
+    }
+    if (own->kind == XSD_ALL) {
+        /* an xs:all is a whole content model, followed by its end alone; the members left once the required ones are
+           in may meet the end, and the definition's start checks the members against each other */
+        const xchild_entry *members = xsd_child_entry(schema, particle);
+        for (size_t index = 0; index < members->particle_count; index++) {
+            const xupa_first *first = xsd_upa_first(schema, state, members->particles[index].node);
+            if (first == NULL) { /* GCOVR_EXCL_BR_LINE: an xs:all holds element particles only */
+                return -1;       /* GCOVR_EXCL_LINE */
+            }
+            xsd_upa_record(state, first->items, first->nullable ? first->count : 0);
+        }
+        return 0;
+    }
+    return own->kind == XSD_SEQUENCE || own->kind == XSD_CHOICE;
+}
+
+/* Checks every state inside the particles under `root`, whose state on entry holds what follows it, on an explicit
+   stack: a sequence's children are walked last to first, each adding its first items to what may follow the one
+   before it, and hiding what came before unless it may be empty. */
+static int xsd_upa_walk(th_schema *schema, xupa_state *state, th_node *root) {
+    Py_ssize_t depth = 0;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, 1, sizeof(xupa_frame)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    int entered = xsd_upa_enter(schema, state, root, &state->frames[0]);
+    if (entered <= 0) {
+        xsd_upa_undo(state, state->frames[0].mark);
+        state->floor = state->frames[0].floor;
+        return entered;
+    }
+    depth = 1;
+    while (depth > 0) {
+        xupa_frame *frame = &state->frames[depth - 1];
+        const xchild_entry *members = xsd_child_entry(schema, frame->node);
+        const Py_ssize_t count = (Py_ssize_t)members->particle_count;
+        const int sequence = xsd_xnode(schema, schema_node_qname(schema, frame->node))->kind == XSD_SEQUENCE;
+        state->floor = frame->inner;
+        if (frame->index > frame->start && sequence) {
+            /* the child just walked may follow the one before it */
+            const xupa_first *first = xsd_upa_first(schema, state, members->particles[count - frame->index].node);
+            if (first == NULL) { /* GCOVR_EXCL_BR_LINE: the walk of the child computed it */
+                return -1;       /* GCOVR_EXCL_LINE */
+            }
+            if (frame->index < count) {
+                if (!first->nullable) {
+                    state->floor = state->top;
+                }
+                if (xsd_upa_push_all(state, schema, first->items, first->count) < 0) {
+                    return -1;
+                }
+            }
+        }
+        if (frame->index == count) {
+            xsd_upa_undo(state, frame->mark);
+            state->floor = frame->floor;
+            depth--;
+            continue;
+        }
+        th_node *child = members->particles[sequence ? count - 1 - frame->index : frame->index].node;
+        frame->index++;
+        frame->inner = state->floor;
+        const xupa_first *first = xsd_upa_first(schema, state, child);
+        if (first == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;       /* GCOVR_EXCL_LINE */
+        }
+        if (!first->passable) {
+            /* a child that takes no sequence leads nowhere: what follows its parent is never reached from inside it */
+            state->floor = state->top;
+        }
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, depth + 1, sizeof(xupa_frame)) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        entered = xsd_upa_enter(schema, state, child, &state->frames[depth]);
+        if (entered < 0) {
+            return -1;
+        }
+        if (entered > 0) {
+            depth++;
+        } else {
+            xsd_upa_undo(state, state->frames[depth].mark);
+        }
+    }
+    return 0;
+}
+
+/* Checks a definition's own particles from a state holding only the end, then the state the definition starts in;
+   leaves its first items in *first and the items its tail gathered in state->tail. */
+static int xsd_upa_definition(th_schema *schema, xupa_state *state, th_node *root, const xupa_first **first) {
+    static const xupa_item end = {XUPA_END, NULL, NULL, 0, NULL};
+    xsd_upa_undo(state, 0);
+    state->floor = 0;
+    state->tail_count = 0;
+    state->recording = 1;
+    if (xsd_upa_place(state, schema, &end) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;                                /* GCOVR_EXCL_LINE */
+    }
+    if (xsd_upa_walk(schema, state, root) < 0) {
+        state->recording = 0;
+        return -1;
+    }
+    *first = xsd_upa_first(schema, state, root);
+    if (*first == NULL) { /* GCOVR_EXCL_BR_LINE: the walk computed it */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    if (!(*first)->nullable) {
+        state->floor = state->top;
+    }
+    const int result = xsd_upa_push_all(state, schema, (*first)->items, (*first)->count);
+    state->floor = 0;
+    state->recording = 0;
+    xsd_upa_undo(state, 0);
+    return result;
+}
+
+/* Builds the summaries of the group definitions a definition's particles refer to, and queues the complexTypes of its
+   local declarations, before its own walk takes the state. */
+static int xsd_upa_prepare(th_schema *schema, xupa_state *state, th_node *root) {
+    int descend = XEDC_MODEL_GROUPS[xsd_edc_kind(schema, root)];
+    th_node *node = root;
+    while (node != NULL) {
+        const int kind = xsd_edc_kind(schema, node);
+        xsd_upa_spend(state, 1);
+        if (kind == XSD_GROUP) {
+            if (xsd_upa_summary(schema, state, xsd_group_target(schema, node), 1) == NULL) {
+                return -1;
+            }
+        } else if (kind == XSD_ELEMENT) {
+            th_node *anonymous = xsd_child(schema, node, XSD_COMPLEX_TYPE);
+            if (anonymous != NULL) {
+                state->pending[state->pending_count++] = anonymous;
+            }
+        }
+        if (node == root) {
+            node = descend ? root->first_child : NULL;
+            continue;
+        }
+        descend = XEDC_MODEL_GROUPS[kind];
+        node = xsd_edc_next(root, node, descend);
+    }
+    return 0;
+}
+
+/* Where a definition's particles are, and the type an extension adds them to. */
+static th_node *xsd_upa_model(th_schema *schema, th_node *definition, th_node **base) {
+    if (xsd_xnode(schema, schema_node_qname(schema, definition))->kind == XSD_GROUP) {
+        return xsd_child_entry(schema, definition)->model_group;
+    }
+    return xsd_content_model(schema, xsd_edc_root(schema, definition, base));
+}
+
+/* Keeps the clash the walk met in the summary; -1 when the walk overspent instead. */
+static int xsd_upa_keep_clash(xupa_state *state, xupa_summary *summary) {
+    if (state->conflict == XUPA_LIMIT) {
+        state->overspent = 1;
+        return -1;
+    }
+    summary->conflict = state->conflict;
+    summary->clash = state->clash;
+    return 0;
+}
+
+/* The summary of a group definition or complexType, built once, and its first and tail tables when `frozen` asks for
+   them: a type that no extension names as its base needs none, so a type checked before an extension names it is walked
+   a second time. A group's clash is kept for the types that use it, as a group no type uses is no content model, and a
+   summary that keeps a clash needs no tables. NULL when the check overspends, with an exception when memory runs out.
+ */
+static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state, th_node *definition, int frozen) {
+    xupa_summary *summary = &state->summaries[xsd_upa_index(schema, definition)];
+    if (summary->built && (summary->frozen || summary->conflict != 0)) {
+        return summary;
+    }
+    *summary = (xupa_summary){.nullable = 1, .passable = 1, .built = 1};
+    th_node *base = NULL;
+    th_node *model = xsd_upa_model(schema, definition, &base);
+    const xupa_summary *inherited = NULL;
+    if (base != NULL && (inherited = xsd_upa_summary(schema, state, base, 1)) == NULL) {
+        return NULL;
+    }
+    if (inherited != NULL && inherited->conflict != 0) {
+        summary->conflict = inherited->conflict;
+        summary->clash = inherited->clash;
+        return summary;
+    }
+    if (model != NULL && xsd_upa_prepare(schema, state, model) < 0) {
+        return NULL;
+    }
+    /* past a base that takes no sequence, the extension's own particles are never reached */
+    const int reached = inherited == NULL || inherited->passable;
+    const xupa_first *first = NULL;
+    state->conflict = 0;
+    if (model != NULL && reached && xsd_upa_definition(schema, state, model, &first) < 0) {
+        if (state->conflict == 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return NULL;            /* GCOVR_EXCL_LINE */
+        }
+        return xsd_upa_keep_clash(state, summary) < 0 ? NULL : summary;
+    }
+    /* the type's content is the base's then its own: it starts as the base does, or as its own part does where the
+       base may be empty, and it ends as its own part does, or as the base does where its own part may be empty */
+    const Py_ssize_t first_count = first != NULL ? first->count : 0, tail_count = first != NULL ? state->tail_count : 0;
+    const Py_ssize_t base_first = inherited != NULL ? inherited->first_count : 0;
+    const Py_ssize_t base_tail = inherited != NULL ? inherited->tail_count : 0;
+    const int nullable = first == NULL || first->nullable;
+    if (inherited != NULL && first_count > 0) {
+        /* the base's content runs first: the extension's start meets each state the base can end in */
+        xsd_upa_undo(state, 0);
+        state->floor = 0;
+        for (Py_ssize_t index = 0; index < base_tail; index++) {
+            const int placed = xsd_upa_place(state, schema, &inherited->tail[index]);
+            if (placed < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return NULL;  /* GCOVR_EXCL_LINE */
+            }
+        }
+        for (Py_ssize_t index = 0; index < first_count; index++) {
+            if (xsd_upa_query(state, schema, &first->items[index]) < 0) {
+                xsd_upa_undo(state, 0);
+                summary->conflict = state->conflict;
+                summary->clash = state->clash;
+                return summary;
+            }
+        }
+        xsd_upa_undo(state, 0);
+    }
+    summary->nullable = nullable && (inherited == NULL || inherited->nullable);
+    summary->passable = reached && (first == NULL || first->passable);
+    if (!frozen) {
+        return summary;
+    }
+    xupa_item *start = xsd_upa_alloc(state, (size_t)(first_count + base_first + 1) * sizeof(xupa_item));
+    xupa_item *end = xsd_upa_alloc(state, (size_t)(tail_count + base_tail + 1) * sizeof(xupa_item));
+    if (start == NULL || end == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return NULL;                    /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t start_count = 0, end_count = tail_count;
+    if (tail_count > 0) {
+        memcpy(end, state->tail, (size_t)tail_count * sizeof(xupa_item));
+    }
+    if (inherited != NULL) {
+        if (base_first > 0) {
+            memcpy(start, inherited->first, (size_t)base_first * sizeof(xupa_item));
+        }
+        start_count = base_first;
+        if (nullable && base_tail > 0) {
+            memcpy(end + end_count, inherited->tail, (size_t)base_tail * sizeof(xupa_item));
+            end_count += base_tail;
+        }
+    }
+    if ((inherited == NULL || inherited->nullable) && first_count > 0) {
+        memcpy(start + start_count, first->items, (size_t)first_count * sizeof(xupa_item));
+        start_count += first_count;
+    }
+    summary->frozen = 1;
+    summary->first = xsd_upa_freeze(state, schema, start, start_count, &summary->first_count);
+    summary->tail = xsd_upa_freeze(state, schema, end, end_count, &summary->tail_count);
+    if (summary->first == NULL || summary->tail == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return NULL;                                       /* GCOVR_EXCL_LINE */
+    }
+    return summary;
+}
+
+/* How an error names a complexType: by its name, or by the element whose anonymous type it is. */
+/* A wildcard's namespace attribute as written, ##any when it has none. */
+static const char *xsd_upa_wild_spec(th_schema *schema, th_node *wild, char *buffer, size_t size) {
+    Py_ssize_t len = 0;
+    const Py_UCS4 *spec = xsd_attr(schema->tree, wild, "namespace", &len);
+    if (spec == NULL) {
+        snprintf(buffer, size, "##any");
+        return buffer;
+    }
+    return name_utf8(spec, len, buffer, size);
+}
+
+static const char *xsd_upa_subject(th_schema *schema, th_node *type, char *buffer, size_t size) {
+    char name[200];
+    Py_ssize_t len = 0;
+    const Py_UCS4 *own = xsd_attr(schema->tree, type, "name", &len);
+    if (own != NULL) {
+        snprintf(buffer, size, "complex type '%s'", name_utf8(own, len, name, sizeof(name)));
+    } else {
+        const edecl *element = &xsd_xnode(schema, schema_node_qname(schema, type->parent))->want;
+        snprintf(buffer, size, "the complex type of element '%s'",
+                 name_utf8(element->local, element->local_len, name, sizeof(name)));
+    }
+    return buffer;
+}
+
+/* Checks a complexType's content: its own particles, the groups they use, and the base content an extension follows. */
+static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
+    state->subject = type;
+    const xupa_summary *summary = xsd_upa_summary(schema, state, type, 0);
+    /* past the allowance the check stops: a walk that overspent may have read a refused allocation as no clash */
+    if (summary == NULL || state->overspent) {
+        return -1;
+    }
+    if (summary->conflict == 0) {
+        return 0;
+    }
+    char subject[256], name[200];
+    const edecl *clashed = summary->clash.name;
+    const char *shown = name_utf8(clashed->local, clashed->local_len, name, sizeof(name));
+    if (summary->conflict == XUPA_ELEMENT) {
+        PyErr_Format(PyExc_ValueError,
+                     "the content model of %s is ambiguous: two particles can take element '%s' (Unique Particle "
+                     "Attribution)",
+                     xsd_upa_subject(schema, type, subject, sizeof(subject)), shown);
+    } else if (clashed != &XUPA_NO_NAME) {
+        PyErr_Format(PyExc_ValueError,
+                     "the content model of %s is ambiguous: a wildcard and an element particle can both take element "
+                     "'%s' (Unique Particle Attribution)",
+                     xsd_upa_subject(schema, type, subject, sizeof(subject)), shown);
+    } else {
+        /* document order names them, whichever the walk met first */
+        th_node *const *wilds = summary->clash.wilds;
+        const int later = wilds[0]->seq > wilds[1]->seq;
+        char first[200], second[200];
+        PyErr_Format(PyExc_ValueError,
+                     "the content model of %s is ambiguous: wildcards of namespace '%s' and '%s' can both take an "
+                     "element of the same namespace (Unique Particle Attribution)",
+                     xsd_upa_subject(schema, type, subject, sizeof(subject)),
+                     xsd_upa_wild_spec(schema, wilds[later], first, sizeof(first)),
+                     xsd_upa_wild_spec(schema, wilds[!later], second, sizeof(second)));
+    }
+    return -1;
+}
+
+static int xsd_upa_check(th_schema *schema, xupa_state *state) {
+    const size_t nodes = (size_t)schema->sqname_count;
+    state->steps = TH_XSD_UPA_STEPS(nodes);
+    state->bytes = INT64_MAX; /* the arrays of one entry per node stay outside the allowance */
+    state->slot_cap = 64;
+    while (state->slot_cap < nodes) {
+        state->slot_cap *= 2;
+    }
+    state->pair_cap = 64; /* the memo of compared tables doubles as it fills */
+    int clocks = 1;
+    for (Py_ssize_t index = 0; index < schema->elements.len; index++) {
+        const xnode *global = xsd_xnode(schema, schema_node_qname(schema, schema->elements.items[index].node));
+        clocks = Py_MAX(clocks, global->leave + 1);
+    }
+    state->firsts = xsd_upa_alloc(state, nodes * sizeof(xupa_first));
+    state->summaries = xsd_upa_alloc(state, nodes * sizeof(xupa_summary));
+    state->groups = xsd_upa_alloc(state, nodes * sizeof(const xupa_table *));
+    state->pending = xsd_upa_alloc(state, nodes * sizeof(th_node *));
+    state->slots = xsd_upa_alloc(state, state->slot_cap * sizeof(Py_ssize_t));
+    state->holders = xsd_upa_alloc(state, state->slot_cap * sizeof(xupa_holder *));
+    state->marks = xsd_upa_alloc(state, nodes);
+    state->pairs = xsd_upa_alloc(state, state->pair_cap * sizeof(xupa_pair));
+    state->forest = xsd_upa_alloc(state, (size_t)clocks * sizeof(xnode *));
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (!state->firsts || !state->summaries || !state->groups || !state->pending || !state->slots || !state->holders ||
+        !state->marks || !state->pairs || !state->forest) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    state->bytes = TH_XSD_UPA_BYTES(nodes);
+    memset(state->firsts, 0, nodes * sizeof(xupa_first));
+    memset(state->summaries, 0, nodes * sizeof(xupa_summary));
+    memset(state->groups, 0, nodes * sizeof(const xupa_table *));
+    memset(state->pairs, 0, state->pair_cap * sizeof(xupa_pair));
+    memset(state->forest, 0, (size_t)clocks * sizeof(xnode *));
+    memset(state->marks, 0, nodes);
+    memset(state->holders, 0, state->slot_cap * sizeof(xupa_holder *));
+    for (size_t slot = 0; slot < state->slot_cap; slot++) {
+        state->slots[slot] = -1;
+    }
+    for (int chain = 0; chain < XUPA_LINKS; chain++) {
+        state->links[chain] = -1;
+    }
+    state->table_top = state->space_top[0] = state->space_top[1] = -1;
+    for (Py_ssize_t index = 0; index < schema->elements.len; index++) {
+        xnode *global = xsd_xnode(schema, schema_node_qname(schema, schema->elements.items[index].node));
+        state->forest[global->enter] = global;
+    }
+    for (th_node *child = schema->root->first_child; child != NULL; child = child->next_sibling) {
+        const int kind = xsd_edc_kind(schema, child);
+        if (kind == XSD_GROUP) {
+            /* an unused group is no content model, but the complexTypes of its local declarations are */
+            if (xsd_upa_summary(schema, state, child, 1) == NULL) {
+                return -1;
+            }
+            continue;
+        }
+        th_node *type = kind == XSD_ELEMENT        ? xsd_child(schema, child, XSD_COMPLEX_TYPE)
+                        : kind == XSD_COMPLEX_TYPE ? child
+                                                   : NULL;
+        if (type != NULL && xsd_upa_type(schema, state, type) < 0) {
+            return -1;
+        }
+    }
+    while (state->pending_count > 0) {
+        if (xsd_upa_type(schema, state, state->pending[--state->pending_count]) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Checks Unique Particle Attribution on the content model of every complexType of the schema, once the types and
+   substitution groups are built; keeps nothing once it ends. */
+static int xsd_check_unique_particles(th_schema *schema) {
+    xupa_state state = {0};
+    int result = xsd_upa_check(schema, &state);
+    if (state.overspent) {
+        result = 0;
+    }
+    if (state.mem.no_memory) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable; the allocation raised it */
+        result = -1;           /* GCOVR_EXCL_LINE */
+    }
+    arena_free(&state.mem);
+    return result;
+}
+
 /* ---- compile & entry ---- */
 
 enum { CHAIN_GROUP, CHAIN_ATTRGROUP, CHAIN_TYPE };
@@ -5151,6 +6894,9 @@ static int xsd_compile(th_schema *schema) {
         return 0;
     }
     if (xsd_check_consistent(schema) < 0) {
+        return 0;
+    }
+    if (xsd_check_unique_particles(schema) < 0) {
         return 0;
     }
     if (xsd_index_choices(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
