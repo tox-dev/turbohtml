@@ -669,9 +669,6 @@ static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle
     const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
     int min = own->minimum;
     const int max = own->maximum;
-    if (max >= 0 && min > max) {
-        return;
-    }
     posset cur = posset_alloc(schema, in->size);
     posset next = posset_alloc(schema, in->size);
     if (!cur.member || !next.member) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
@@ -1054,7 +1051,7 @@ static int xsd_index_choices(th_schema *schema) {
         size_t at = 0;
         for (; at < entry->particle_count; at++) {
             const xnode *branch = entry->particles[at].own;
-            if (entry->particles[at].kind != XSD_ELEMENT || branch->maximum != 1 || branch->minimum > 1) {
+            if (entry->particles[at].kind != XSD_ELEMENT || branch->maximum != 1) {
                 break;
             }
             optional |= branch->minimum == 0;
@@ -1492,6 +1489,11 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     if (kind >= XSD_SEQUENCE && kind <= XSD_ANY) {
         if (xsd_read_occurs(schema->tree, node, 0, &own->minimum) < 0 ||
             xsd_read_occurs(schema->tree, node, 1, &own->maximum) < 0) {
+            return NULL;
+        }
+        /* p-props-correct 2.1 (XSD 1.0 section 3.9.6): only minOccurs="0" with maxOccurs="0" makes no particle */
+        if (own->maximum >= 0 && own->minimum > own->maximum) {
+            PyErr_Format(PyExc_ValueError, "minOccurs %d is greater than maxOccurs %d", own->minimum, own->maximum);
             return NULL;
         }
     }
@@ -6080,10 +6082,9 @@ static const xupa_table *xsd_upa_group_table(th_schema *schema, xupa_state *stat
     return table;
 }
 
-/* Whether a particle can take anything at all: maxOccurs="0" makes it no component, and a minOccurs above maxOccurs
-   leaves the matcher no way through it. */
+/* Whether a particle can take anything at all: maxOccurs="0" makes it no component. */
 static int xsd_upa_occurs(const xnode *own) {
-    return own->maximum != 0 && (own->maximum < 0 || own->minimum <= own->maximum);
+    return own->maximum != 0;
 }
 
 /* Whether a particle repeats with its count left open after a round: the next round and what follows the particle then

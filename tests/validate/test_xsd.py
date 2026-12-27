@@ -2401,11 +2401,35 @@ def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
     assert not build(1001)()
 
 
-def test_occurrence_minimum_above_maximum_matches_nothing() -> None:
-    schema = XMLSchema(
-        _repeated_schema('<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>')
-    )
-    assert not schema.is_valid(parse_xml("<r><x/></r>"))
+@pytest.mark.parametrize(
+    ("particle", "message"),
+    [
+        pytest.param(
+            '<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>',
+            "minOccurs 2 is greater than maxOccurs 1",
+            id="sequence",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element name="x" minOccurs="2" maxOccurs="1"/></xs:sequence>',
+            "minOccurs 2 is greater than maxOccurs 1",
+            id="element",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:any minOccurs="2" maxOccurs="1"/></xs:sequence>',
+            "minOccurs 2 is greater than maxOccurs 1",
+            id="wildcard",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element name="x" maxOccurs="0"/></xs:sequence>',
+            "minOccurs 1 is greater than maxOccurs 0",
+            id="default-minimum-above-zero",
+        ),
+    ],
+)
+def test_occurrence_minimum_above_maximum_is_refused(particle: str, message: str) -> None:
+    # XSD 1.0 section 3.9.6, p-props-correct 2.1; only minOccurs="0" maxOccurs="0" maps to no particle at all
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        XMLSchema(_repeated_schema(particle))
 
 
 @pytest.mark.parametrize("maximum", [pytest.param("100", id="bounded"), pytest.param("unbounded", id="unbounded")])
@@ -2514,8 +2538,8 @@ def test_choice_of_more_head_branches_than_the_child_has_heads(document: str, *,
 @pytest.mark.parametrize(
     ("bounds", "outcomes"),
     [
-        pytest.param('minOccurs="2" maxOccurs="1"', [False, False, True], id="minimum-past-the-maximum"),
         pytest.param('maxOccurs="2"', [True, True, True], id="repeatable"),
+        pytest.param('minOccurs="2" maxOccurs="3"', [False, True, True], id="counted"),
     ],
 )
 def test_choice_with_a_branch_that_is_not_a_single_element(bounds: str, outcomes: list[bool]) -> None:
@@ -2836,12 +2860,6 @@ def test_optional_element_repeated_within_occurs(occurs: str, count: int, *, val
 def test_optional_pair_repeated_twice(count: int, *, valid: bool) -> None:
     model = f'<xs:sequence minOccurs="2" maxOccurs="2">{_OPTIONAL_PAIR}</xs:sequence>'
     assert check(_repeated_schema(model), f"<r>{'<a/>' * count}</r>").valid is valid
-
-
-@pytest.mark.parametrize("count", [0, 1, 3])
-def test_minimum_above_maximum_matches_nothing(count: int) -> None:
-    model = '<xs:sequence minOccurs="3" maxOccurs="2"><xs:element name="a"/></xs:sequence>'
-    assert not check(_repeated_schema(model), f"<r>{'<a/>' * count}</r>").valid
 
 
 def test_all_any_order_and_missing() -> None:
@@ -10009,14 +10027,11 @@ def test_unique_particle_attribution_names_the_first_type_to_meet_an_ambiguous_b
     ("definitions", "content", "children", "valid"),
     [
         pytest.param(
-            "", '<xs:element name="a" maxOccurs="0"/><xs:element name="a"/>', "", False, id="particle-never-occurs"
-        ),
-        pytest.param(
             "",
-            '<xs:element name="a" minOccurs="2" maxOccurs="1"/><xs:element name="a"/>',
+            '<xs:element name="a" minOccurs="0" maxOccurs="0"/><xs:element name="a"/>',
             "",
             False,
-            id="count-without-a-way",
+            id="particle-never-occurs",
         ),
         pytest.param(
             "", _UPA_UNREACHED.format('<xs:any namespace=""/>'), "<a/>", False, id="past-a-wildcard-of-no-namespace"
@@ -10035,13 +10050,6 @@ def test_unique_particle_attribution_names_the_first_type_to_meet_an_ambiguous_b
             "<a/>",
             False,
             id="past-a-group-that-takes-nothing",
-        ),
-        pytest.param(
-            "",
-            _UPA_UNREACHED.format('<xs:element name="b" minOccurs="2" maxOccurs="1"/>'),
-            "",
-            False,
-            id="past-a-count-without-a-way",
         ),
         pytest.param(
             '<xs:group name="g"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/></xs:sequence>'

@@ -130,16 +130,15 @@ group head admits the head and every member that may stand in for it, abstract d
 group reference stands for the group's own particles, so a group referenced twice in one model adds no second particle.
 A counted particle reads as that many copies of one particle: an ``a`` with ``minOccurs="2" maxOccurs="3"`` followed by
 an optional ``a`` breaks the rule after the second ``a``, while with ``maxOccurs="2"`` it does not. A particle that
-takes no child -- ``maxOccurs="0"``, a ``minOccurs`` above ``maxOccurs``, an empty ``xs:choice``, an ``xs:any`` with
-``namespace=""``, a reference to an abstract head without members -- competes with nothing, and neither does a particle
-reached only past one that takes no complete run. Validation still matches an abstract element against its reference and
-reports it as abstract. A group definition no content model reaches is not checked, though the anonymous types of its
-local elements are. The check compares what may follow one place of a particle at a time, so it misses a clash that
-needs two places of one particle open after the same children: one group that two references reach after the same
-children, or a counted particle whose rounds can end after different children. Such a model compiles, and validation
-tries both places. Past about 32 steps for each element of the schema plus a million, the check raises
-:class:`ValueError` with ``content models need more than N steps to check that each element has one particle to take
-it``.
+takes no child -- ``maxOccurs="0"``, an empty ``xs:choice``, an ``xs:any`` with ``namespace=""``, a reference to an
+abstract head without members -- competes with nothing, and neither does a particle reached only past one that takes no
+complete run. Validation still matches an abstract element against its reference and reports it as abstract. A group
+definition no content model reaches is not checked, though the anonymous types of its local elements are. The check
+compares what may follow one place of a particle at a time, so it misses a clash that needs two places of one particle
+open after the same children: one group that two references reach after the same children, or a counted particle whose
+rounds can end after different children. Such a model compiles, and validation tries both places. Past about 32 steps
+for each element of the schema plus a million, the check raises :class:`ValueError` with ``content models need more than
+N steps to check that each element has one particle to take it``.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,
