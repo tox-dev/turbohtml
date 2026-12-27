@@ -3360,13 +3360,7 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
         if (match_set_add(seen, src, decl->name_atom) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory");               /* GCOVR_EXCL_LINE */
         }
-        /* an HTML parse's xmlns attribute declares nothing (source_namespaced), nor does a foreign element's
-           xmlns:xlink binding another URI than XLink, where adjust foreign attributes keeps the element's xlink:
-           attributes */
-        if (decl->value_len == 0 || (name_len == 9 && memcmp(name, "xmlns:xml", 9) == 0) || (verbatim && node == src) ||
-            (!th_tree_is_xml(eng->src_tree) &&
-             (name_len == 5 || (node->ns != TH_NS_HTML && name_eq(name, name_len, "xmlns:xlink", 11) &&
-                                !ucs4_ascii_eq(decl->value, decl->value_len, XP_XLINK_NS_URI))))) {
+        if (decl->value_len == 0 || (name_len == 9 && memcmp(name, "xmlns:xml", 9) == 0) || (verbatim && node == src)) {
             continue;
         }
         if (cache != NULL) {
@@ -3397,8 +3391,12 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
 /* Writes the namespace nodes of source element `src` onto its copy, which is appended to out_parent. The namespace
    nodes of a copied element are every declaration in scope at it. When the output parent is inside the copy of the
    source's parent, that copy's scope already holds the inherited ones, so only the element's own declarations are
-   checked; otherwise each declaring ancestor is walked. */
+   checked; otherwise each declaring ancestor is walked. An HTML parse declares nothing: its xmlns attributes are
+   ordinary ones, and its elements have the xml namespace node alone. */
 static int copy_namespaces(engine *eng, th_node *out_parent, th_node *copy, th_node *src, int verbatim) {
+    if (!th_tree_is_xml(eng->src_tree)) {
+        return 0;
+    }
     match_set seen = {0};
     int rc = 0;
     if (eng->out_src != NULL && eng->out_src == src->parent) {

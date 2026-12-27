@@ -13580,6 +13580,27 @@ def test_transform_html_method_drops_copied_xmlns_off_html_elements(body: str, e
     assert Transform(sheet)(page) == f"<html>{expected}</html>"
 
 
+@pytest.mark.parametrize(
+    "copy",
+    [
+        pytest.param('<xsl:copy-of select="//p | //g"/>', id="deep"),
+        pytest.param('<xsl:for-each select="//p | //g"><xsl:copy/></xsl:for-each>', id="shallow"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        pytest.param("xml", f'<o><p/><g xmlns="{_SVG_URI}"/></o>', id="xml"),
+        pytest.param("html", "<o><p></p><g></g></o>", id="html"),
+    ],
+)
+def test_transform_copy_takes_no_namespace_from_html_ancestors(copy: str, method: str, expected: str) -> None:
+    # an HTML parse gives its elements the xml namespace node alone: an ancestor's xmlns:* attribute declares nothing
+    page = turbohtml.parse('<div xmlns:foo="urn:f"><p></p></div><svg xmlns:bar="urn:b" xmlns:xlink="urn:o"><g/></svg>')
+    sheet = _sheet(f'<xsl:template match="/"><o>{copy}</o></xsl:template>', method=method)
+    assert Transform(sheet)(page) == expected
+
+
 _XLINK_URI: Final[str] = "http://www.w3.org/1999/xlink"
 _PLAIN_XLINK: Final[str] = '<svg><g xlink:href="#a" k="1">t</g></svg><p>q</p>'
 _OTHER_XLINK: Final[str] = '<svg xmlns:xlink="urn:o"><g xlink:href="#a" k="1">t</g></svg>'
