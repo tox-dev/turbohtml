@@ -1564,6 +1564,20 @@ static int xsd_check_all_slot(th_schema *schema, th_node *node) {
     return -1;
 }
 
+/* Whether a facet carries the fixed attribute, which the schema for schemas types as xs:boolean; xs:pattern and
+   xs:enumeration have none. */
+static int xsd_fixable_facet(const Py_UCS4 *local, Py_ssize_t local_len) {
+    static const char *const facets[] = {"length",       "minLength",     "maxLength",    "whiteSpace",
+                                         "minInclusive", "maxInclusive",  "minExclusive", "maxExclusive",
+                                         "totalDigits",  "fractionDigits"};
+    for (size_t index = 0; index < sizeof(facets) / sizeof(facets[0]); index++) {
+        if (u_eq_ascii(local, local_len, facets[index])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* A dangling reference or an unenforced identity constraint would let validation accept documents the schema forbids,
    so both are compile errors, as in libxml2 (src-resolve), Xerces and xmlschema. */
 static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, int kind) {
@@ -1576,6 +1590,9 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
             PyErr_Format(PyExc_ValueError,
                          "identity constraint xs:%s is not supported; remove it or enforce it outside the schema",
                          name_utf8(local, local_len, buffer, sizeof(buffer)));
+            return -1;
+        }
+        if (xsd_fixable_facet(local, local_len) && xsd_require_boolean(schema, node, "fixed") < 0) {
             return -1;
         }
         if (u_eq_ascii(local, local_len, "list")) {
@@ -1662,8 +1679,8 @@ static int xsd_in_annotation(th_schema *schema, th_node *node) {
     return 0;
 }
 
-/* The schema for schemas types abstract, nillable and mixed as xs:boolean, whose lexical space is true, false, 1 and 0
-   after whitespace collapses; xsd_attr_true reads them so. Annotation content is free. */
+/* The schema for schemas types abstract, nillable, mixed and a facet's fixed as xs:boolean, whose lexical space is
+   true, false, 1 and 0 after whitespace collapses; xsd_attr_true reads them so. Annotation content is free. */
 static int xsd_require_boolean(th_schema *schema, th_node *node, const char *attr) {
     Py_ssize_t len = 0;
     const Py_UCS4 *value = xsd_attr(schema->tree, node, attr, &len);

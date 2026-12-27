@@ -1987,11 +1987,34 @@ def test_abstract_one_makes_an_element_abstract() -> None:
             "mixed must be true, false, 1 or 0, not 'on'",
             id="complex-content-mixed",
         ),
+        pytest.param(
+            '<xs:simpleType name="s"><xs:restriction base="xs:string"><xs:minLength value="1" fixed="yes"/>'
+            "</xs:restriction></xs:simpleType>",
+            "fixed must be true, false, 1 or 0, not 'yes'",
+            id="facet-fixed",
+        ),
     ],
 )
 def test_boolean_schema_attribute_outside_its_lexical_space_is_refused(declaration: str, message: str) -> None:
     with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         XMLSchema(f"<xs:schema {_XS}>{declaration}</xs:schema>")
+
+
+@pytest.mark.parametrize(
+    "facet",
+    [
+        pytest.param('<xs:minLength value="1" fixed=" true "/>', id="collapsed-true"),
+        pytest.param('<xs:maxLength value="3" fixed="0"/>', id="zero"),
+        pytest.param('<o:length xmlns:o="urn:o" fixed="yes"/>', id="foreign-element"),
+    ],
+)
+def test_facet_fixed_compiles(facet: str) -> None:
+    # xs:boolean collapses whitespace and reads 1 and 0; an element of another namespace is no facet
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:simpleType><xs:restriction base="xs:string">{facet}'
+        "</xs:restriction></xs:simpleType></xs:element></xs:schema>"
+    )
+    assert check(schema, "<r>ab</r>").valid
 
 
 def test_boolean_schema_attribute_in_annotation_content_is_ignored() -> None:
