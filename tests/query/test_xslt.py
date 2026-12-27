@@ -14475,9 +14475,15 @@ _XLINK_FOO: Final[str] = "<xsl:copy-of select=\"//p/@*[name() = 'xlink:foo']\"/>
         ),
         pytest.param(
             f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g>{_XLINK_FOO}{_XLINK_GEN}<h>{_XLINK_FOO}</h></g></svg>',
-            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g xlink:foo="F" xlink:href="G" xmlns:xlink="{_XLINK_URI}">'
-            '<h xlink:foo="F"></h></g></svg>',
-            id="xlink-text-keeps-its-name",
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g xlink:foo="F" xlink:href="G"><h xlink:foo="F"></h></g>'
+            "</svg>",
+            id="xlink-text-keeps-the-binding",
+        ),
+        pytest.param(
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g>{_XLINK_GEN}<h>{_XLINK_FOO}</h></g></svg>',
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g xlink:href="G" xmlns:xlink="{_XLINK_URI}">'
+            '<h xlink:foo="F" xmlns:xlink="urn:o"></h></g></svg>',
+            id="xlink-text-below-gets-the-binding-back",
         ),
         pytest.param(
             f"<xsl:for-each select=\"//p\"><xsl:copy><xsl:copy-of select=\"@*[name() = 'xmlns:xlink'] | @k\"/>"
@@ -14496,7 +14502,7 @@ _XLINK_FOO: Final[str] = "<xsl:copy-of select=\"//p/@*[name() = 'xlink:foo']\"/>
             + f"<g><xsl:copy-of select=\"//p/@*[starts-with(name(), 'xlink:')]\"/>{_XLINK_GEN}</g>" * 5
             + "</svg>",
             f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">'
-            + f'<g xlink:foo="F" xlink:a="A" xlink:href="G" xmlns:xlink="{_XLINK_URI}"></g>' * 5
+            + '<g xlink:foo="F" xlink:a="A" xlink:href="G"></g>' * 5
             + "</svg>",
             id="xlink-texts-of-several-elements",
         ),
@@ -14514,11 +14520,33 @@ _XLINK_FOO: Final[str] = "<xsl:copy-of select=\"//p/@*[name() = 'xlink:foo']\"/>
     ],
 )
 def test_transform_html_method_xlink_binding_beside_html_attribute_text(body: str, expected: str) -> None:
-    # attribute text copied from an HTML parse is in no namespace, so taking xlink over for XLink moves none of it and
-    # takes over no xmlns:xlink text the element carries
+    # attribute text copied from an HTML parse is in no namespace, which declaring xlink for XLink would put it out of
+    # for an XML reader, so an element carrying such text keeps the binding, and one below gets it back
     page = turbohtml.parse('<p xmlns:xlink="urn:o" xlink:foo="F" k="1" xlink:a="A"></p><i xmlns:xlink=""></i>')
     sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="html")
     assert Transform(sheet)(page) == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(f"<g><xsl:copy-of select=\"//p/@*\"/>{_XLINK_GEN}</g>", id="on-the-element"),
+        pytest.param(f"<g>{_XLINK_GEN}<h><xsl:copy-of select=\"//p/@*\"/></h></g>", id="below-the-element"),
+    ],
+)
+def test_transform_html_method_xlink_text_scales_linearly(work_steps: WorkSteps, body: str) -> None:
+    sheet = Transform(
+        _sheet(
+            f'<xsl:template match="/"><svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">{body}</svg></xsl:template>',
+            method="html",
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        names = " ".join(f'xlink:a{index}="{index}"' for index in range(size))
+        return partial(sheet, turbohtml.parse(f"<p {names}></p>"))
+
+    work_steps.assert_linear(build, (100, 400))
 
 
 def test_transform_html_method_xlink_names_scale_linearly(work_steps: WorkSteps) -> None:
