@@ -8232,6 +8232,7 @@ typedef struct {
     Py_ssize_t at; /* where the next line to read starts */
     int tabbed;    /* the lines land at a column off a tab stop, so a tab in them stops elsewhere than md_scan reads */
     int code;      /* read for md_label_fenced */
+    int item; /* for md_label_fenced, how the writer's list item the lines go on in starts (md_writer_item_start) */
     md_scan scan[MD_LABEL_READINGS];
 } md_label_reading;
 
@@ -8492,6 +8493,55 @@ static int md_label_opens(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len
     return md_reading_line(reading, data, end, ctx->result_tag);
 }
 
+/* How the list item starts that a result goes on in from the output's last line, from head on, which holds markers
+   alone, as an item that starts with a blank line ends at the next one (CommonMark 5.2): 2 where that line holds the
+   item's marker, so the result's first line is the item's first; 1 where the line before it holds the marker and
+   nothing after it; -1 where blank lines come between the two, so the item has ended and the lines the writer goes on
+   with under its prefix are out of it; else 0. The look back stops after MD_PARAGRAPH_LOOK characters, and then it is
+   -1. */
+static int md_writer_item_start(const md_ctx *ctx, Py_ssize_t head) {
+    const Py_UCS4 *out = ctx->out.data;
+    Py_ssize_t last = ctx->out.len;
+    while (last > head && out[last - 1] == ' ') {
+        TH_WORK_STEP();
+        last--;
+    }
+    /* the line is as wide as the writer's prefix, so it is the prefix or the line of the marker the prefix is for */
+    if (last > head && out[last - 1] != '>') {
+        return 2;
+    }
+    /* the writer puts one space after a block quote marker and two or more for a list item */
+    if (ctx->out.len - last < 2) {
+        return 0;
+    }
+    Py_ssize_t column = md_columns(out, head, ctx->out.len);
+    Py_ssize_t stop = head > MD_PARAGRAPH_LOOK ? head - MD_PARAGRAPH_LOOK : 0;
+    int blank = 0; /* a line of markers alone comes between the line read and head */
+    for (Py_ssize_t end = head; end > stop; blank = 1) {
+        Py_ssize_t line = end - 1;
+        int markers = 1; /* the line holds whitespace and block quote markers alone */
+        while (line > stop && out[line - 1] != '\n') {
+            TH_WORK_STEP();
+            line--;
+            markers &= out[line] == ' ' || out[line] == '\t' || out[line] == '>';
+        }
+        if (!markers) {
+            last = end - 1;
+            while (out[last - 1] == ' ') {
+                TH_WORK_STEP();
+                last--;
+            }
+            static const char item_marks[] = "-+*.)";
+            Py_UCS4 marker = out[last - 1];
+            int opens = marker < 0x80 && memchr(item_marks, (int)marker, sizeof(item_marks) - 1) != NULL &&
+                        md_head_start(out, last) == line && md_columns(out, line, last) + 1 == column;
+            return !opens ? 0 : blank ? -1 : 1;
+        }
+        end = line;
+    }
+    return -1;
+}
+
 /* Read the lines of data, a result the writer puts at the end of out, that start before stop, for md_label_fenced. */
 static void md_fence_reading_to(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, Py_ssize_t stop,
                                 md_label_reading *reading) {
@@ -8500,6 +8550,11 @@ static void md_fence_reading_to(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize
         Py_ssize_t later = md_columns(ctx->prefix.data, 0, ctx->prefix.len);
         if ((head >= 0 && (md_columns(ctx->out.data, head, ctx->out.len) != later || md_item_widened(ctx, data))) ||
             !md_writer_unblocked(ctx)) {
+            reading->count = -1;
+            return;
+        }
+        reading->item = head >= 0 ? md_writer_item_start(ctx, head) : 0;
+        if (reading->item < 0) {
             reading->count = -1;
             return;
         }
@@ -8521,6 +8576,16 @@ static void md_fence_reading_to(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize
         while (end < len && data[end] != '\n') {
             TH_WORK_STEP();
             end++;
+        }
+        if (reading->item > 0) {
+            Py_ssize_t text = reading->at;
+            while (text < end && (data[text] == ' ' || data[text] == '\t')) {
+                TH_WORK_STEP();
+                text++;
+            }
+            /* a blank line after the writer's list item's blank first line leaves the item */
+            reading->count = reading->item == 1 && text == end ? -1 : reading->count;
+            reading->item = text == end ? reading->item - 1 : 0;
         }
         md_reading_line(reading, data, end, ctx->result_tag);
     }

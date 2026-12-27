@@ -9257,6 +9257,154 @@ _PWN_CODE_AS_HTML: Final[str] = (
 
 
 @pytest.mark.parametrize(
+    ("wrap", "expected"),
+    [
+        pytest.param(
+            "\n\n  {}",
+            f"- \n  \n  \n    {_PWN_CODE_AS_HTML}",
+            id="indented-past-blank-line",
+        ),
+        pytest.param(
+            "\n\n{}",
+            f"- \n  \n  \n  {_PWN_CODE_AS_HTML}",
+            id="past-blank-line",
+        ),
+    ],
+)
+def test_converter_result_code_after_empty_list_item_writes_code_as_html(wrap: str, expected: str) -> None:
+    # a list item that starts with a blank line ends at the next one, which leaves the writer's lines out of the item
+    converters = {"span": lambda _element, text: wrap.format(text)}
+    markdown = parse(f"<ul><li><span>{_PWN_CODE}</span></li></ul>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    environment: dict[str, dict[str, str]] = {}
+    assert "<pwntag" not in MarkdownIt("commonmark").render(markdown, environment)
+    assert environment.get("references", {}) == {}
+
+
+@pytest.mark.parametrize(
+    ("html", "before", "wrap", "expected"),
+    [
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\n",
+            "\n\n{}",
+            f"- \n  \n  \n  {_PWN_CODE_AS_HTML}",
+            id="blank-after-marker-line",
+        ),
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\n",
+            "\t\n{}",
+            f"- \n  \t\n  {_PWN_CODE_AS_HTML}",
+            id="tab-line-after-marker-line",
+        ),
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\n\n",
+            "x{}",
+            f"- \n  \n  x<pre><code >{_PWN_CODE_AS_HTML.removeprefix('<pre><code>')}",
+            id="blank-before-result",
+        ),
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\n\t\n",
+            "x{}",
+            f"- \n  \t\n  x<pre><code >{_PWN_CODE_AS_HTML.removeprefix('<pre><code>')}",
+            id="tab-line-before-result",
+        ),
+        pytest.param(
+            f"<blockquote><ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul></blockquote>",
+            "\n",
+            "\n\n{}",
+            f"> - \n>   \n>   \n>   {_PWN_CODE_AS_HTML}",
+            id="in-quote",
+        ),
+        pytest.param(
+            f"<ol><li><a>q</a><span>{_PWN_CODE}</span></li></ol>",
+            "\n",
+            "\n\n{}",
+            f"1. \n   \n   \n   {_PWN_CODE_AS_HTML}",
+            id="ordered",
+        ),
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "x\n" + "\n" * 400,
+            "x{}",
+            "- x\n" + "  \n" * 400 + f"  x<pre><code >{_PWN_CODE_AS_HTML.removeprefix('<pre><code>')}",
+            id="blank-lines-past-look-back",
+        ),
+    ],
+)
+def test_converter_result_code_after_empty_list_item_line_writes_code_as_html(
+    html: str, before: str, wrap: str, expected: str
+) -> None:
+    # an earlier result may leave the item's marker line empty, so a blank line after it ends the item
+    converters = {"a": _returns(before), "span": lambda _element, text: wrap.format(text)}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    environment: dict[str, dict[str, str]] = {}
+    assert "<pwntag" not in MarkdownIt("commonmark").render(markdown, environment)
+    assert environment.get("references", {}) == {}
+
+
+@pytest.mark.parametrize(
+    ("html", "before", "wrap", "expected"),
+    [
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\n",
+            "x\n\n{}",
+            "- \n  x\n  \n  ```\n  [x]: //pwn.example\n  <pwntag>\n  ```",
+            id="content-after-marker-line",
+        ),
+        pytest.param(
+            f"<ul><li>x<a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\n",
+            "\n\n{}",
+            "- x\n  \n  \n  ```\n  [x]: //pwn.example\n  <pwntag>\n  ```",
+            id="content-on-marker-line",
+        ),
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\n",
+            " x\n\n{}",
+            "- \n   x\n  \n  ```\n  [x]: //pwn.example\n  <pwntag>\n  ```",
+            id="indented-content-after-marker-line",
+        ),
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "x -\n",
+            "\n\n{}",
+            "- x -\n  \n  \n  ```\n  [x]: //pwn.example\n  <pwntag>\n  ```",
+            id="marker-after-content",
+        ),
+        pytest.param(
+            f"<ul><li><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\u00e9\n",
+            "\n\n{}",
+            "- \u00e9\n  \n  \n  ```\n  [x]: //pwn.example\n  <pwntag>\n  ```",
+            id="non-ascii-content",
+        ),
+        pytest.param(
+            f"<ul><li><ul><li></li></ul><a>q</a><span>{_PWN_CODE}</span></li></ul>",
+            "\n",
+            "\n\n{}",
+            "- \n  - \n\n  \n  \n  \n  ```\n  [x]: //pwn.example\n  <pwntag>\n  ```",
+            id="nested-item",
+        ),
+    ],
+)
+def test_converter_result_code_in_list_item_with_content_stays_fenced(
+    html: str, before: str, wrap: str, expected: str
+) -> None:
+    # an item that holds content before the blank line goes on past it, so its fence holds the code as written
+    converters = {"a": _returns(before), "span": lambda _element, text: wrap.format(text)}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "<pwntag" not in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
     ("pre", "code"),
     [
         pytest.param('<pre><code class="language-py">a\nb</code></pre>', Markdown.Code(), id="class"),
