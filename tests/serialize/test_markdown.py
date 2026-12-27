@@ -9334,6 +9334,41 @@ def test_converter_text_that_cannot_break_a_code_span_keeps_it(wrap: str, expect
     assert parse("<p><u><code>&lt;b&gt;</code></u></p>").to_markdown(Markdown(converters=converters)) == expected
 
 
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param("{}", {"b": lambda _element, text: f"``` {text}"}, "``` <!--`--><code>x</code>", id="top-level"),
+        pytest.param(
+            "<article>{}</article>",
+            {"b": lambda _element, text: f"``` {text}", "article": lambda _element, text: text},
+            "``` <!--`--><code>x</code>",
+            id="in-converted-element",
+        ),
+        pytest.param(
+            "<blockquote>{}</blockquote>",
+            {"b": lambda _element, text: f"```w {text}"},
+            "> ```w <!--`--><code>x</code>\n>",
+            id="quote",
+        ),
+        pytest.param(
+            "{}", {"b": lambda _element, text: f"   ```{text}"}, "   ```<!--`--><code>x</code>", id="indented-opener"
+        ),
+        pytest.param(
+            "{}", {"b": lambda _element, text: f"a ```\n`{text}"}, "a ```\n`<code>x</code>", id="run-on-earlier-line"
+        ),
+    ],
+)
+def test_converter_fence_opener_before_a_span_written_as_html_stays_text(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # the span's own backticks were what kept the converter's backtick run from opening a code fence (CommonMark 4.5),
+    # which would then take the next code block's opening fence as its end and leave that code to read as HTML
+    code = "<pre>&lt;img src=x onerror=alert(1)&gt;</pre>"
+    markdown = parse(html.format(f"<p><b><code>x</code></b></p>{code}")).to_markdown(Markdown(converters=converters))
+    assert markdown.startswith(expected)
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
 def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSteps) -> None:
     # one pass over the result reads the converters' text before each span, however many spans it holds
     converters = {"u": lambda _element, text: f"`{text}", "i": lambda _element, text: f"{text}`"}
