@@ -57,7 +57,10 @@ real SVG and MathML namespace for foreign content (``lxml`` leaves it empty). HT
 so an unprefixed name test keeps matching them. ``xml:lang`` still counts where it is in the XML namespace: on an SVG or
 MathML element it overrides ``lang``, and an XML tree reads only ``xml:lang``, as XPath 1.0 specifies. On a
 :func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and ``namespace-uri()`` returns the URI the
-declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``.
+declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``. An SVG or MathML element moved there from an
+HTML parse keeps the namespace the parser gave it, as does an adjusted attribute on it such as ``xlink:href``: name
+tests, ``namespace-uri()`` and XSLT patterns read the one the XML serializer declares for it, whatever the declarations
+around it bind. HTML elements below it still read the declarations in scope.
 
 A :func:`~turbohtml.parse_xml` tree keeps each ``xmlns`` and ``xmlns:prefix`` declaration in
 :attr:`~turbohtml.Element.attrs` (see :doc:`/explanation/xml`), but the attribute axis leaves them out, as XPath 1.0

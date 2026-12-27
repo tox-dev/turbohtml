@@ -69,6 +69,7 @@ def doc() -> turbohtml.Node:
 
 _SVG: Final[str] = "http://www.w3.org/2000/svg"
 _MATHML: Final[str] = "http://www.w3.org/1998/Math/MathML"
+_XLINK: Final[str] = "http://www.w3.org/1999/xlink"
 
 
 @pytest.fixture
@@ -1906,6 +1907,62 @@ def test_xml_namespace_attribute_test_on_html_tree_matches_foreign_elements_only
     assert document.xpath("//@xml:lang") == ["it"]
 
 
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        pytest.param("//@x:href", ["s", "m"], id="xlink-name"),
+        pytest.param("//@x:*", ["s", "T", "m"], id="xlink-wildcard"),
+        pytest.param("//*[@x:href]/@x:title", ["T"], id="xlink-predicate"),
+        pytest.param(f"//@x:{'z' * 130}", [], id="xlink-overlong-local-name"),
+        pytest.param("//@xml:foo", [], id="xml-name-the-table-leaves-out"),
+        pytest.param("//@xml:*", ["it"], id="xml-wildcard-leaves-out-unlisted-names"),
+    ],
+)
+def test_adjusted_foreign_attribute_name_tests(expr: str, expected: list[str]) -> None:
+    # HTML's "adjust foreign attributes" puts the attributes it lists on SVG and MathML elements in XLink or the XML
+    # namespace; the same spelling elsewhere, or a name it does not list, stays in no namespace
+    document = parse(
+        '<p xlink:href="h" xml:lang="de">t</p><svg xml:lang="it" xml:foo="f">'
+        '<a xlink:href="s" xlink:title="T" xlink:foo="F" foo:href="B"/></svg><math><mi xlink:href="m"/></math>'
+    )
+    assert document.xpath(expr, namespaces={"x": _XLINK}) == expected
+
+
+@pytest.mark.parametrize("expr", [pytest.param("//@x:href", id="name"), pytest.param("//@x:*", id="wildcard")])
+def test_xlink_attribute_test_on_xml_tree_without_declarations(expr: str) -> None:
+    # only an edit gives an XML tree a prefixed name no declaration binds, and that binds the prefix to nothing
+    document = parse_xml("<r/>")
+    one(document, "/r").attrs["xlink:href"] = "a"
+    assert document.xpath(expr, namespaces={"x": _XLINK}) == []
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        pytest.param("<r/>", id="no-declarations"),
+        pytest.param('<r xmlns="urn:d"/>', id="default-namespace"),
+        pytest.param('<r xmlns:q="urn:q"/>', id="other-declaration"),
+    ],
+)
+def test_foreign_element_moved_into_xml_tree_keeps_its_namespace(root: str) -> None:
+    # the XML serializer declares the namespace an HTML parse gave an SVG or MathML element and its adjusted
+    # attributes wherever the element moves, so XPath reads the same one rather than the declarations around it
+    document = parse_xml(root)
+    page = parse('<svg><a xlink:href="H"/></svg><math><mi/></math>')
+    one(document, "/*").append(one(page, "//svg"))
+    one(document, "/*").append(one(page, "//math"))
+    namespaces = {"s": _SVG, "m": _MATHML, "x": _XLINK}
+    found = [
+        document.xpath("namespace-uri(/*/*[1])"),
+        document.xpath("namespace-uri(/*/*[2])"),
+        document.xpath("namespace-uri(//@*)"),
+        document.xpath("count(//s:a | //m:mi)", namespaces=namespaces),
+        document.xpath("count(//@x:href)", namespaces=namespaces),
+        document.xpath("count(//@x:*)", namespaces=namespaces),
+    ]
+    assert found == [_SVG, _MATHML, _XLINK, 2.0, 1.0, 1.0]
+
+
 _NS_WILDCARD_MARKUP: Final[str] = (
     '<r xmlns:n="urn:n" xmlns:m="urn:m"><n:a n:x="1" m:y="2" z="3" xml:lang="en"/><m:b/>'
     '<n:c><d xmlns="urn:n"/></n:c><e/></r>'
@@ -1936,6 +1993,7 @@ def test_xml_namespace_wildcard_selects_elements(expr: str, expected: list[str])
         pytest.param(parse_xml, _NS_WILDCARD_MARKUP, "//@xml:*", ["en"], id="xml-namespace"),
         pytest.param(parse_xml, _NS_WILDCARD_MARKUP, "//*/namespace::n:*", [], id="namespace-nodes-have-no-namespace"),
         pytest.param(parse_xml, "<r xml:lang='en' a='1'/>", "//@xml:*", ["en"], id="xml-tree-without-declarations"),
+        pytest.param(parse_xml, "<r width='1' xml:lang='en'/>", "//@xml:*", ["en"], id="xml-tree-longer-other-name"),
         pytest.param(parse_xml, "<r xml:lang='en' a='1'/>", "//@n:*", [], id="no-declarations-other-namespace"),
         pytest.param(
             parse, '<p xml:lang="de" a="1">x</p><svg xml:lang="it" width="2"></svg>', "//@xml:*", ["it"], id="html"
@@ -2619,13 +2677,14 @@ def test_xml_name_test_resolves_many_prefixes() -> None:
 
 
 def test_xml_name_test_matches_a_foreign_element_moved_into_a_namespaced_xml_tree() -> None:
-    # a foreign element carries no declaration of its own, so it is in no namespace here, as a plain XML tree has it
+    # a foreign element keeps the namespace the HTML parse gave it, which the XML serializer declares, so only a name
+    # test in that namespace matches it (XPath 1.0 section 2.3)
     document = parse_xml('<r xmlns:q="urn:q"/>')
     svg = parse("<svg><rect/></svg>").select_one("svg")
     assert svg is not None
     one(document, "/r").append(svg)
-    assert tags(document.xpath("//rect")) == ["rect"]
-    assert tags(document.xpath("//svg")) == ["svg"]
+    found = [tags(document.xpath(expr, namespaces={"s": _SVG})) for expr in ("//rect", "//s:rect", "//s:svg")]
+    assert found == [[], ["rect"], ["svg"]]
 
 
 def test_xml_name_test_resolves_a_prefix_declared_after_many_attributes() -> None:

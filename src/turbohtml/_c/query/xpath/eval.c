@@ -300,6 +300,7 @@ typedef struct {
     int has_ns;         /* the test carried a namespace prefix */
     int ns_unmatchable; /* the bound URI names no namespace an HTML tree's elements carry */
     int xml_ns;         /* the prefix binds the XML namespace (xml:lang, xml:space) */
+    int xlink_ns;       /* the prefix binds XLink, which only an HTML tree's adjusted foreign attributes are in */
     int foreign_only;   /* an attribute test that only a foreign element of an HTML tree can satisfy */
     uint8_t want_ns;    /* enum th_ns an element must carry when has_ns and not unmatchable */
     /* XP_DECLS_*: which attributes the attribute axis leaves out (attribute_declares) */
@@ -716,7 +717,14 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
     const char *local = colon == NULL ? qname : colon + 1;
     Py_ssize_t local_len = qname_len - (local - qname);
     uint32_t ns = NS_NONE;
-    if (colon == NULL) {
+    if (node->ns != TH_NS_HTML) {
+        /* an SVG or MathML element an HTML parse made keeps that namespace, which the serializer declares for it */
+        const char *uri = node->ns == TH_NS_SVG ? XP_SVG_NS_URI : XP_MATHML_NS_URI;
+        ns = ns_intern(index, uri, (Py_ssize_t)strlen(uri));
+        if (ns == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+    } else if (colon == NULL) {
         ns = ns_default_id(index);
     } else {
         if (ns_prefixed_id(index, tree, qname, colon - qname, &ns) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -760,6 +768,14 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
             int status = ns_prefixed_id(index, tree, name, attr_colon - name, &pair.ns);
             if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1;    /* GCOVR_EXCL_LINE */
+            }
+            /* and so does an attribute HTML's adjust foreign attributes put in a namespace no declaration binds */
+            const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(name, name_len) : NULL;
+            if (pair.ns == NS_UNBOUND && adjusted != NULL) {
+                pair.ns = ns_intern(index, adjusted, (Py_ssize_t)strlen(adjusted));
+                if (pair.ns == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;      /* GCOVR_EXCL_LINE */
+                }
             }
         }
         pair.local = ns_intern(index, attr_local, attr_local_len);
@@ -1219,7 +1235,8 @@ static int element_ns_matches(struct th_node *node, const step_match *match) {
 }
 
 /* prefix:* on an attribute: an XML tree with declarations reads its index; otherwise, as for a prefixed name test, only
-   an xml:-prefixed attribute is in a namespace, and only on an XML tree or a foreign element. */
+   an xml:-prefixed attribute of an XML tree is in the XML namespace, and only an adjusted attribute of a foreign
+   element an HTML parse made is in XLink, or in an HTML tree in either. */
 static int attribute_ns_matches(struct th_tree *tree, struct th_node *node, Py_ssize_t attr, const step_match *match) {
     if (match->name_test != NULL) {
         return match->name_test(match->name_test_ctx, node, attr, match->qualified, match->qualified_len);
@@ -1231,13 +1248,17 @@ static int attribute_ns_matches(struct th_tree *tree, struct th_node *node, Py_s
         }
         return pair->ns == match->want_ns_id;
     }
-    if (!match->xml_ns || (match->foreign_only && node->ns == TH_NS_HTML)) {
+    if (!(match->xml_ns || match->xlink_ns) || (match->foreign_only && node->ns == TH_NS_HTML)) {
         return 0;
     }
     th_node_attr *attrs;
     th_node_attributes(node, &attrs);
     Py_ssize_t name_len = 0;
     const char *name = th_attr_name(tree, attrs[attr].name_atom, &name_len);
+    if (match->foreign_only) {
+        const char *uri = xp_adjusted_attr_uri(name, name_len);
+        return uri != NULL && strcmp(uri, match->xlink_ns ? XP_XLINK_NS_URI : XP_XML_NS_URI) == 0;
+    }
     return name_len > 4 && memcmp(name, "xml:", 4) == 0;
 }
 
@@ -1453,8 +1474,9 @@ static XP_STEP_INLINE int apply_step(xp_nodeset *out, struct th_node *ctx, enum 
         /* A namespace declaration is no attribute node (attribute_declares). node() and * both match every other
            attribute; a name test matches by atom; a
            prefixed name test matches only an xml:-prefixed attribute in the XML
-           namespace, which an XML tree or a foreign element carries (the HTML parser
-           leaves xml:lang on an HTML element in no namespace); text()/comment()/
+           namespace, which an XML tree carries, or an adjusted foreign attribute in
+           the XML namespace or XLink (the HTML parser leaves xml:lang and xlink:href
+           on an HTML element in no namespace); text()/comment()/
            processing-instruction() match no attribute. A non-element context node
            carries no attribute storage, so the axis yields nothing. */
         th_node_attr *attrs;
@@ -4558,6 +4580,9 @@ static int resolve_step_ns(xp_ctx *ctx, const Py_UCS4 *prefix, Py_ssize_t prefix
         match->want_ns = TH_NS_SVG;
     } else if (ucs4_eq_ascii(uri, uri_len, XP_MATHML_NS_URI, sizeof(XP_MATHML_NS_URI) - 1)) {
         match->want_ns = TH_NS_MATHML;
+    } else if (ucs4_eq_ascii(uri, uri_len, XP_XLINK_NS_URI, sizeof(XP_XLINK_NS_URI) - 1)) {
+        match->ns_unmatchable = 1;
+        match->xlink_ns = 1;
     } else if (uri_len == 0) {
         match->want_ns = TH_NS_HTML;
     } else {
@@ -4566,14 +4591,29 @@ static int resolve_step_ns(xp_ctx *ctx, const Py_UCS4 *prefix, Py_ssize_t prefix
     return 0;
 }
 
-/* The atom of an XML-namespace attribute: both trees store it under its xml:-prefixed name. Out of line, so the name
-   buffer stays out of the frame each location path keeps on the stack while its predicates recurse. */
-static TH_NOINLINE uint32_t resolve_xml_attr_atom(struct th_tree *tree, const Py_UCS4 *local, Py_ssize_t local_len) {
-    Py_UCS4 qualified[128] = {'x', 'm', 'l', ':'};
-    uint32_t atom = UINT32_MAX;
-    if (local_len < (Py_ssize_t)(sizeof(qualified) / sizeof(qualified[0])) - 4) {
-        memcpy(qualified + 4, local, (size_t)local_len * sizeof(Py_UCS4));
-        atom = resolve_attr_atom(tree, qualified, local_len + 4);
+/* The atom of an attribute in the XML namespace, or with xlink set in XLink: both trees store an XML-namespace
+   attribute under its xml:-prefixed name, and an XLink one under xlink:. An HTML parse puts in those namespaces only
+   the names HTML's "adjust foreign attributes" lists, so any other name a tree holds with the prefix gives UINT32_MAX,
+   save an xml: name of an XML tree. In an XML tree without declarations, which binds no prefix to XLink, only a foreign
+   element an HTML parse made, moved there, carries one. Out of line, so the name buffer stays out of the frame each
+   location path keeps on the stack while its predicates recurse. */
+static TH_NOINLINE uint32_t resolve_adjusted_attr_atom(struct th_tree *tree, int xlink, const Py_UCS4 *local,
+                                                       Py_ssize_t local_len) {
+    const char *prefix = xlink ? "xlink:" : "xml:";
+    Py_ssize_t prefix_len = (Py_ssize_t)strlen(prefix);
+    Py_UCS4 qualified[128];
+    if (local_len >= (Py_ssize_t)(sizeof(qualified) / sizeof(qualified[0])) - prefix_len) {
+        return UINT32_MAX;
+    }
+    for (Py_ssize_t index = 0; index < prefix_len; index++) {
+        qualified[index] = (Py_UCS4)prefix[index];
+    }
+    memcpy(qualified + prefix_len, local, (size_t)local_len * sizeof(Py_UCS4));
+    uint32_t atom = resolve_attr_atom(tree, qualified, prefix_len + local_len);
+    if (atom != UINT32_MAX && (xlink || !th_tree_is_xml(tree))) {
+        Py_ssize_t name_len = 0;
+        const char *name = th_attr_name(tree, atom, &name_len);
+        atom = xp_adjusted_attr_uri(name, name_len) != NULL ? atom : UINT32_MAX;
     }
     return atom;
 }
@@ -4639,9 +4679,9 @@ static int resolve_step_match(const xp_program *prog, xp_ctx *ctx, const xn *ste
             }
         }
     }
-    if (step->axis == AX_ATTRIBUTE && match->xml_ns) {
-        match->attr_atom = resolve_xml_attr_atom(ctx->tree, match->local, match->local_len);
-        match->foreign_only = !th_tree_is_xml(ctx->tree);
+    if (step->axis == AX_ATTRIBUTE && (match->xml_ns || match->xlink_ns)) {
+        match->attr_atom = resolve_adjusted_attr_atom(ctx->tree, match->xlink_ns, match->local, match->local_len);
+        match->foreign_only = match->xlink_ns || !th_tree_is_xml(ctx->tree);
     } else if (step->axis == AX_ATTRIBUTE) {
         /* a prefix that binds any other namespace names no attribute a tree carries */
         if (!match->has_ns) {
@@ -8982,7 +9022,7 @@ static xp_ctx walk_context(xp_pattern_walk *walk, xp_item item, xp_extension_fn 
         1,
         feature,
         NULL,
-        NULL,
+        walk->prog->bound.len > 0 ? &walk->prog->bound : NULL,
         extension,
         extension_ctx,
         1,

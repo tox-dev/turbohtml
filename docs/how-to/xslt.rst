@@ -107,6 +107,10 @@ or for a processing instruction a PITarget (not ``xml`` in any case). An attribu
 an attribute with a ``namespace`` may use the ``xmlns`` prefix. The transform leaves out a node with any other name and
 keeps an element's content in its place.
 
+Only an edit gives a :func:`~turbohtml.parse_xml` document an element or attribute whose prefix no declaration binds,
+such as ``element.attrs["p:x"] = "1"``. It has no namespace to declare, so ``xml`` output leaves it out the same way,
+keeping an element's content in its place; ``html`` output writes the name as it is.
+
 An ``xsl:element`` puts the element in the namespace its ``namespace`` attribute gives and declares that namespace in
 the output; the prefix of its name is only a hint. Without a ``namespace`` attribute, the element takes the namespace
 the stylesheet binds to the name's prefix, or to the default namespace when the name has no prefix, and a prefix the
@@ -145,6 +149,12 @@ On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` sel
 result element it is copied onto keeps its namespace. XML output cannot hold an attribute by that name without declaring
 a namespace, so the ``xml`` method leaves it out, and so does the default method when it writes XML. The ``html`` method
 writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element.
+
+The ``html`` method names an attribute in XLink ``xlink:`` plus its local name, as HTML's serialization algorithm does,
+even where the result binds it with another prefix such as a generated ``ns_1``. Attribute text in no namespace copied
+from an HTML parse under that name gives way to it. An attribute the ``xlink`` prefix binds to another namespace moves
+to a generated prefix, declared on its element, so both attributes stay. The ``xml`` method keeps the prefix the result
+binds.
 
 *********************
  Import a stylesheet

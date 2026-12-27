@@ -3184,22 +3184,77 @@ def test_transform_unused_undeclared_prefix_rule_still_raises(source: str) -> No
 
 
 @pytest.mark.parametrize("count", [pytest.param(15, id="fifteen-rules"), pytest.param(16, id="sixteen-rules")])
-def test_transform_prefixed_name_rule_raises_on_html_source_beside_named_rules(count: int) -> None:
+def test_transform_undeclared_prefix_rule_raises_on_html_source_beside_named_rules(count: int) -> None:
     padding = "".join(f'<xsl:template match="zz{index}"/>' for index in range(count - 1))
-    sheet = _sheet(f'{padding}<xsl:template match="p:a">A</xsl:template>', declare='xmlns:p="urn:p"')
+    sheet = _sheet(f'{padding}<xsl:template match="p:a">A</xsl:template>')
     with pytest.raises(ValueError, match="undefined namespace prefix"):
         Transform(sheet)(turbohtml.parse("<p>x</p>"))
 
 
 @pytest.mark.parametrize("pattern", [pytest.param("zzz[p:b]", id="predicate"), pytest.param("zzz/p:b", id="path")])
-def test_transform_prefixed_step_under_a_name_raises_on_html_source(pattern: str) -> None:
+def test_transform_undeclared_prefix_step_under_a_name_raises_on_html_source(pattern: str) -> None:
     padding = "".join(f'<xsl:template match="zz{index}"/>' for index in range(20))
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="r/x"/></xsl:template>'
         f'{padding}<xsl:template match="{pattern}">Z</xsl:template><xsl:template match="x">X</xsl:template>'
     )
     with pytest.raises(ValueError, match="undefined namespace prefix"):
-        Transform(_sheet(body, declare='xmlns:p="urn:p"'))(turbohtml.parse("<r><x/><zzz/></r>"))
+        Transform(_sheet(body))(turbohtml.parse("<r><x/><zzz/></r>"))
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//*"/></xsl:template>'
+            '<xsl:template match="s:circle">C</xsl:template><xsl:template match="m:mi">M</xsl:template>'
+            '<xsl:template match="*"/>',
+            "CM",
+            id="match-svg-and-mathml",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+            '<xsl:template match="@x:href">[<xsl:value-of select="."/>]</xsl:template><xsl:template match="@*"/>',
+            "[#t]",
+            id="match-adjusted-xlink-attribute",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:value-of select="//@x:href"/></xsl:template>',
+            "#t",
+            id="select-adjusted-xlink-attribute",
+        ),
+        pytest.param(
+            '<xsl:key name="k" match="s:circle" use="@r"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', '1'))\"/></xsl:template>",
+            "1",
+            id="key",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="//*[local-name() = \'circle\']">'
+            '<xsl:number level="any" count="s:circle" from="s:svg"/></xsl:for-each></xsl:template>',
+            "1",
+            id="number-walking-back",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//*"/></xsl:template>'
+            '<xsl:template match="h:p">P</xsl:template><xsl:template match="*"/>',
+            "",
+            id="xhtml-matches-no-html-element",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:value-of select="count(//h:p)"/></xsl:template>',
+            "0",
+            id="xhtml-selects-no-html-element",
+        ),
+    ],
+)
+def test_transform_stylesheet_prefixes_resolve_on_html_source(body: str, expected: str) -> None:
+    # XSLT 1.0 section 5.2: a pattern's prefixes take the namespaces in scope on the instruction, whatever the source
+    declare = f'xmlns:s="{_SVG_URI}" xmlns:m="{_MATHML_URI}" xmlns:x="{_XLINK_URI}" xmlns:h="{_XHTML}"'
+    page = turbohtml.parse(
+        '<div><svg><circle r="1"/><a xlink:href="#t"/></svg><math><mi>x</mi></math><p xlink:href="h">t</p></div>'
+    )
+    assert Transform(_sheet(body, declare=declare))(page) == expected
 
 
 def test_transform_mode_isolates_templates() -> None:
@@ -13792,6 +13847,22 @@ def test_transform_copied_xml_attribute_with_undeclared_prefix_is_left_out() -> 
     assert Transform(sheet)(page) == "<o/>"
 
 
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [pytest.param("xml", "<o><z/></o>", id="xml"), pytest.param("html", "<o><q:y><z></z></q:y></o>", id="html")],
+)
+def test_transform_copied_xml_element_with_undeclared_prefix(method: str, expected: str) -> None:
+    # XML output leaves the element out and keeps its content, as it does for an element name that is not a QName
+    page = turbohtml.parse_xml("<bag/>")
+    child = turbohtml.Element("q:y")
+    child.append(turbohtml.Element("z"))
+    bag = page.find("bag")
+    assert bag is not None
+    bag.append(child)
+    sheet = _sheet('<xsl:template match="/"><o><xsl:copy-of select="//bag/*"/></o></xsl:template>', method=method)
+    assert Transform(sheet)(page) == expected
+
+
 def test_transform_copied_html_document_element_keeps_html_method() -> None:
     page = turbohtml.parse('<html xmlns="urn:p"><body><p>t</p></body></html>')
     sheet = _sheet('<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>', method="")
@@ -14011,6 +14082,177 @@ def test_transform_html_method_copied_text_leaves_result_names_alone(
     sheet = _sheet(f'<xsl:template match="/">{frame.format(literal)}</xsl:template>', method=method)
     page = turbohtml.parse('<div foo:z="SRC" xmlns:foo="urn:evilF" xmlns="urn:evilX" xlink:href="SRC" k="1"></div>')
     assert Transform(sheet)(page) == frame.format(expected)
+
+
+@pytest.mark.parametrize("method", ["html", "xml"])
+@pytest.mark.parametrize(
+    ("parent", "declared"),
+    [
+        pytest.param(f'svg xmlns="{_SVG_URI}"', "", id="under-svg-default"),
+        pytest.param('r xmlns="urn:lit"', f' xmlns="{_SVG_URI}"', id="under-other-default"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("copy", "copied"),
+    [
+        pytest.param(
+            '<xsl:for-each select="//*[local-name() = \'g\']"><xsl:copy><xsl:copy-of select="@*"/>x</xsl:copy>'
+            "</xsl:for-each>",
+            '<g{declared} k="1">x</g>',
+            id="shallow",
+        ),
+        pytest.param(
+            "<xsl:copy-of select=\"//*[local-name() = 'g']\"/>",
+            '<g k="1"{declared}>{circle}<foreignObject><p xmlns="">x</p></foreignObject></g>',
+            id="deep",
+        ),
+        pytest.param(
+            '<xsl:copy-of select="$held"/>',
+            '<g k="1"{declared}>{circle}<foreignObject><p xmlns="">x</p></foreignObject></g>',
+            id="fragment",
+        ),
+    ],
+)
+def test_transform_copied_foreign_element_keeps_its_namespace(
+    method: str, parent: str, declared: str, copy: str, copied: str
+) -> None:
+    # an SVG element copied from an HTML parse under a default namespace carries xmlns="" for the HTML elements below
+    # it; both methods declare SVG on it where the default in scope is another namespace and the empty default on those
+    # elements, so an XML reader of html output places them as of xml output
+    page = turbohtml.parse('<svg><g k="1"><circle/><foreignObject><p>x</p></foreignObject></g></svg>')
+    tag = parent.split(maxsplit=1)[0]
+    held = '<xsl:variable name="held"><xsl:copy-of select="//*[local-name() = \'g\']"/></xsl:variable>'
+    sheet = _sheet(f'{held}<xsl:template match="/"><{parent}>{copy}</{tag}></xsl:template>', method=method)
+    circle = {"html": "<circle></circle>", "xml": "<circle/>"}[method]
+    assert Transform(sheet)(page) == f"<{parent}>{copied.format(declared=declared, circle=circle)}</{tag}>"
+
+
+@pytest.mark.parametrize(
+    "root", [pytest.param("<r/>", id="no-declarations"), pytest.param('<r xmlns="urn:d"/>', id="default")]
+)
+def test_transform_matches_foreign_element_moved_into_xml_source_by_its_namespace(root: str) -> None:
+    source = turbohtml.parse_xml(root)
+    holder = source.find("r")
+    svg = turbohtml.parse('<svg><a xlink:href="H"/></svg>').find("svg")
+    assert holder is not None
+    assert svg is not None
+    holder.append(svg)
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//* | //@*"/></xsl:template>'
+        '<xsl:template match="s:*">[<xsl:value-of select="namespace-uri()"/>]</xsl:template>'
+        '<xsl:template match="@x:href">(<xsl:value-of select="namespace-uri()"/>)</xsl:template>'
+        '<xsl:template match="*|@*">?</xsl:template>'
+    )
+    sheet = _sheet(body, declare=f'xmlns:s="{_SVG_URI}" xmlns:x="{_XLINK_URI}"')
+    assert Transform(sheet)(source) == f"?[{_SVG_URI}][{_SVG_URI}]({_XLINK_URI})"
+
+
+def test_transform_html_method_declares_no_namespace_on_copied_foreign_element_outside_defaults() -> None:
+    page = turbohtml.parse('<svg><g k="1"><foreignObject><p>x</p></foreignObject></g></svg>')
+    body = "<r><xsl:copy-of select=\"//*[local-name() = 'g']\"/></r>"
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    assert Transform(sheet)(page) == '<r><g k="1"><foreignObject><p>x</p></foreignObject></g></r>'
+
+
+@pytest.mark.parametrize(
+    ("body", "html", "xml"),
+    [
+        pytest.param(
+            f'<p><xsl:copy-of select="//div/@*"/><xsl:attribute name="xlink:href" namespace="{_XLINK_URI}">LIT'
+            "</xsl:attribute></p>",
+            f'<p zz="2" foo:z="F" k="1" xmlns:ns_1="{_XLINK_URI}" xlink:href="LIT"></p>',
+            f'<p zz="2" k="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="LIT"/>',
+            id="xlink-attribute-after-copied-text",
+        ),
+        pytest.param(
+            f'<p><xsl:attribute name="xlink:href" namespace="{_XLINK_URI}">LIT</xsl:attribute>'
+            '<xsl:copy-of select="//div/@*"/></p>',
+            f'<p xmlns:ns_1="{_XLINK_URI}" xlink:href="LIT" zz="2" foo:z="F" k="1"></p>',
+            f'<p xmlns:ns_1="{_XLINK_URI}" ns_1:href="LIT" zz="2" k="1"/>',
+            id="xlink-attribute-before-copied-text",
+        ),
+        pytest.param(
+            '<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1"><xsl:copy-of select="//svg/*/@*"/></p>',
+            f'<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xmlns:ns_1="{_XLINK_URI}"'
+            ' xlink:href="S"></p>',
+            f'<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="S"/>',
+            id="copied-xlink-attribute-where-xlink-binds-another-namespace",
+        ),
+        pytest.param(
+            f'<p xmlns:q="{_XLINK_URI}" q:href="L" q:title="T"><i q:role="R"/></p>',
+            f'<p xmlns:q="{_XLINK_URI}" xlink:href="L" xlink:title="T"><i xlink:role="R"></i></p>',
+            f'<p xmlns:q="{_XLINK_URI}" q:href="L" q:title="T"><i q:role="R"/></p>',
+            id="literal-attributes-in-xlink",
+        ),
+        pytest.param(
+            f'<p xmlns:xlink="urn:o" xlink:href="O" xlink:role="R" k="1"><xsl:attribute name="q:href"'
+            f' namespace="{_XLINK_URI}">L</xsl:attribute><xsl:attribute name="q:role" namespace="{_XLINK_URI}">G'
+            "</xsl:attribute></p>",
+            f'<p xmlns:xlink="urn:o" xmlns:ns_2="urn:o" ns_2:href="O" ns_2:role="R" k="1" xmlns:ns_1="{_XLINK_URI}"'
+            ' xlink:href="L" xlink:role="G"></p>',
+            f'<p xmlns:xlink="urn:o" xlink:href="O" xlink:role="R" k="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"'
+            ' ns_1:role="G"/>',
+            id="attributes-xlink-binds-another-namespace-move-to-a-generated-prefix",
+        ),
+        pytest.param(
+            f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xlink:href="O"><xsl:attribute name="q:href"'
+            f' namespace="{_XLINK_URI}">L</xsl:attribute></p></o>',
+            f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xmlns:ns_3="urn:o" ns_3:href="O" xmlns:ns_1="{_XLINK_URI}"'
+            ' xlink:href="L"></p></o>',
+            f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xlink:href="O" xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"/>'
+            "</o>",
+            id="generated-prefix-skips-one-the-result-declares",
+        ),
+    ],
+)
+def test_transform_html_method_writes_xlink_attributes_as_xlink(body: str, html: str, xml: str) -> None:
+    # HTML's serialization algorithm names an attribute in XLink xlink:local whatever prefix binds it, and the result's
+    # own attribute outranks attribute text copied from an HTML parse under that name; XML output keeps the binding
+    page = turbohtml.parse('<div xlink:href="SRC" zz="2" foo:z="F" k="1"></div><svg><a xlink:href="S"/></svg>')
+    outputs = [
+        Transform(_sheet(f'<xsl:template match="/">{body}</xsl:template>', method=method))(page)
+        for method in ("html", "xml")
+    ]
+    assert outputs == [html, xml]
+
+
+def test_transform_html_method_xlink_names_scale_linearly(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy>'
+            "</xsl:template>",
+            method="html",
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        names = " ".join(f'a:h{index}="1" xlink:h{index}="2"' for index in range(size))
+        return partial(sheet, turbohtml.parse_xml(f'<r xmlns:a="{_XLINK_URI}" xmlns:xlink="urn:o" {names}/>'))
+
+    work_steps.assert_linear(build, (100, 400))
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        pytest.param("xml", f'<g xmlns:xlink="{_XLINK_URI}" xlink:href="GEN"{{rest}}/>', id="xml"),
+        pytest.param("html", '<g xlink:href="GEN"{rest}></g>', id="html"),
+    ],
+)
+@pytest.mark.parametrize("count", [pytest.param(0, id="few-attributes"), pytest.param(40, id="many-attributes")])
+def test_transform_attribute_replaces_copied_xlink_attribute_of_the_same_name(
+    method: str, expected: str, count: int
+) -> None:
+    # XSLT 1.0 7.1.3: an attribute added with the expanded-name of one the element has replaces it, and xlink:href
+    # copied from an HTML parse is in XLink even where no declaration binds xlink
+    rest = "".join(f' a{index}="{index}"' for index in range(count))
+    page = turbohtml.parse(f'<svg><a xlink:href="SRC"{rest}/></svg>')
+    body = (
+        f'<svg xmlns="{_SVG_URI}"><g><xsl:copy-of select="//*[local-name() = \'a\']/@*"/>'
+        f'<xsl:attribute name="q:href" namespace="{_XLINK_URI}">GEN</xsl:attribute></g></svg>'
+    )
+    result = Transform(_sheet(f'<xsl:template match="/">{body}</xsl:template>', method=method))(page)
+    assert result == f'<svg xmlns="{_SVG_URI}">{expected.format(rest=rest)}</svg>'
 
 
 @pytest.mark.parametrize(("method", "child"), [("xml", "<c/>"), ("html", "<c></c>")])
