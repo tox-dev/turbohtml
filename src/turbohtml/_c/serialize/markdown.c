@@ -8828,6 +8828,16 @@ static void md_reading_past_block(md_label_reading *reading, Py_ssize_t fence) {
     }
 }
 
+/* Whether the line of data from line to end may open a code fence: one past whitespace and container markers. */
+static int md_line_opens_fence(const Py_UCS4 *data, Py_ssize_t line, Py_ssize_t end) {
+    while (line < end && md_line_lead(data[line])) {
+        TH_WORK_STEP();
+        line++;
+    }
+    Py_UCS4 mark;
+    return md_fence_run(data, line, end, &mark) > 0;
+}
+
 /* The result with each code block the writer fenced in its text (MD_ORIGIN_CODE, MD_ORIGIN_FENCE) written as
    md_put_raw_code writes it wherever a converter wrote some of the result before the block and the result's lines may
    hold a line of the block out of the writer's code fence: there the text reads as Markdown, its markup live, and the
@@ -8977,9 +8987,10 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
         } else {
             sbuf_put_run(&text, data, start);
         }
-        /* after a run of backticks or tildes the block would go into the info string of the fence the run opens, so it
-           starts a line of its own, under the writer's prefix */
-        int run = start > line && (data[start - 1] == '`' || data[start - 1] == '~');
+        /* after a run of backticks or tildes, or on a line that opens a code fence, the block would go into the info
+           string of the fence, so it starts a line of its own, under the writer's prefix */
+        int run = start > line &&
+                  (data[start - 1] == '`' || data[start - 1] == '~' || md_line_opens_fence(data, line, start));
         if (run) {
             sbuf_putc(&text, '\n');
             sbuf_put_run(&text, &data[opener + 1], skip);
@@ -9196,6 +9207,14 @@ done:
         PyMem_Free(data);
     }
     return closed;
+}
+
+/* Keep the origin of the text from emitted on, a result converter call own returned that may leave a block open,
+   where no origin was kept yet: the parent's result is read for the blocks after it (md_unfence_code). */
+static TH_NOINLINE void md_trace_open_result(md_ctx *ctx, Py_ssize_t emitted, Py_ssize_t own) {
+    md_add_origin(ctx, emitted, own);
+    md_add_origin(ctx, ctx->out.len, MD_ORIGIN_WRITER);
+    ctx->tracing = 1;
 }
 
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
@@ -9570,6 +9589,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         closed &= heads == starts || md_result_closed(ctx, result, seen, 1);
         if (!closed) {
             md_scan_start(ctx);
+            if (ctx->converting && !traced) {
+                md_trace_open_result(ctx, emitted, own);
+            }
         }
     }
     ctx->scan.risky |= ctx->scan.at >= 0 && seen & (MD_RESULT_TICK | MD_RESULT_TILDE | MD_RESULT_LT);
