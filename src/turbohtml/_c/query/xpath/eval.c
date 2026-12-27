@@ -717,7 +717,14 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
     const char *local = colon == NULL ? qname : colon + 1;
     Py_ssize_t local_len = qname_len - (local - qname);
     uint32_t ns = NS_NONE;
-    if (colon == NULL) {
+    if (node->ns != TH_NS_HTML) {
+        /* an SVG or MathML element an HTML parse made keeps that namespace, which the serializer declares for it */
+        const char *uri = node->ns == TH_NS_SVG ? XP_SVG_NS_URI : XP_MATHML_NS_URI;
+        ns = ns_intern(index, uri, (Py_ssize_t)strlen(uri));
+        if (ns == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+    } else if (colon == NULL) {
         ns = ns_default_id(index);
     } else {
         if (ns_prefixed_id(index, tree, qname, colon - qname, &ns) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -761,6 +768,14 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
             int status = ns_prefixed_id(index, tree, name, attr_colon - name, &pair.ns);
             if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 return -1;    /* GCOVR_EXCL_LINE */
+            }
+            /* and so does an attribute HTML's adjust foreign attributes put in a namespace no declaration binds */
+            const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(name, name_len) : NULL;
+            if (pair.ns == NS_UNBOUND && adjusted != NULL) {
+                pair.ns = ns_intern(index, adjusted, (Py_ssize_t)strlen(adjusted));
+                if (pair.ns == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;      /* GCOVR_EXCL_LINE */
+                }
             }
         }
         pair.local = ns_intern(index, attr_local, attr_local_len);
@@ -1220,8 +1235,8 @@ static int element_ns_matches(struct th_node *node, const step_match *match) {
 }
 
 /* prefix:* on an attribute: an XML tree with declarations reads its index; otherwise, as for a prefixed name test, only
-   an xml:-prefixed attribute of an XML tree is in a namespace, and in an HTML tree only an adjusted foreign attribute,
-   in the XML namespace or XLink. */
+   an xml:-prefixed attribute of an XML tree is in the XML namespace, and only an adjusted attribute of a foreign
+   element an HTML parse made is in XLink, or in an HTML tree in either. */
 static int attribute_ns_matches(struct th_tree *tree, struct th_node *node, Py_ssize_t attr, const step_match *match) {
     if (match->name_test != NULL) {
         return match->name_test(match->name_test_ctx, node, attr, match->qualified, match->qualified_len);
@@ -1244,7 +1259,7 @@ static int attribute_ns_matches(struct th_tree *tree, struct th_node *node, Py_s
         const char *uri = xp_adjusted_attr_uri(name, name_len);
         return uri != NULL && strcmp(uri, match->xlink_ns ? XP_XLINK_NS_URI : XP_XML_NS_URI) == 0;
     }
-    return match->xml_ns && name_len > 4 && memcmp(name, "xml:", 4) == 0;
+    return name_len > 4 && memcmp(name, "xml:", 4) == 0;
 }
 
 /* XPath 1.0 section 5.3 makes no attribute node of an attribute that declares a namespace. In an XML tree that is every
@@ -4589,17 +4604,17 @@ static int resolve_step_ns(xp_ctx *ctx, const Py_UCS4 *prefix, Py_ssize_t prefix
 }
 
 /* The atom of an attribute in the XML namespace, or with xlink set in XLink: both trees store an XML-namespace
-   attribute under its xml:-prefixed name, and an HTML tree an XLink one under xlink:. An HTML tree puts in those
-   namespaces only the names HTML's "adjust foreign attributes" lists, so any other name it holds with the prefix gives
-   UINT32_MAX, as does XLink on an XML tree without declarations, which binds no prefix to it. Out of line, so the name
-   buffer stays out of the frame each location path keeps on the stack while its predicates recurse. */
+   attribute under its xml:-prefixed name, and an XLink one under xlink:. An HTML parse puts in those namespaces only
+   the names HTML's "adjust foreign attributes" lists, so any other name a tree holds with the prefix gives UINT32_MAX,
+   save an xml: name of an XML tree. In an XML tree without declarations, which binds no prefix to XLink, only a foreign
+   element an HTML parse made, moved there, carries one. Out of line, so the name buffer stays out of the frame each
+   location path keeps on the stack while its predicates recurse. */
 static TH_NOINLINE uint32_t resolve_adjusted_attr_atom(struct th_tree *tree, int xlink, const Py_UCS4 *local,
                                                        Py_ssize_t local_len) {
     const char *prefix = xlink ? "xlink:" : "xml:";
     Py_ssize_t prefix_len = (Py_ssize_t)strlen(prefix);
     Py_UCS4 qualified[128];
-    if ((xlink && th_tree_is_xml(tree)) ||
-        local_len >= (Py_ssize_t)(sizeof(qualified) / sizeof(qualified[0])) - prefix_len) {
+    if (local_len >= (Py_ssize_t)(sizeof(qualified) / sizeof(qualified[0])) - prefix_len) {
         return UINT32_MAX;
     }
     for (Py_ssize_t index = 0; index < prefix_len; index++) {
@@ -4607,7 +4622,7 @@ static TH_NOINLINE uint32_t resolve_adjusted_attr_atom(struct th_tree *tree, int
     }
     memcpy(qualified + prefix_len, local, (size_t)local_len * sizeof(Py_UCS4));
     uint32_t atom = resolve_attr_atom(tree, qualified, prefix_len + local_len);
-    if (atom != UINT32_MAX && !th_tree_is_xml(tree)) {
+    if (atom != UINT32_MAX && (xlink || !th_tree_is_xml(tree))) {
         Py_ssize_t name_len = 0;
         const char *name = th_attr_name(tree, atom, &name_len);
         atom = xp_adjusted_attr_uri(name, name_len) != NULL ? atom : UINT32_MAX;
@@ -4673,7 +4688,7 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     }
     if (step->axis == AX_ATTRIBUTE && (match->xml_ns || match->xlink_ns)) {
         match->attr_atom = resolve_adjusted_attr_atom(ctx->tree, match->xlink_ns, match->local, match->local_len);
-        match->foreign_only = !th_tree_is_xml(ctx->tree);
+        match->foreign_only = match->xlink_ns || !th_tree_is_xml(ctx->tree);
     } else if (step->axis == AX_ATTRIBUTE) {
         /* a prefix that binds any other namespace names no attribute a tree carries */
         if (!match->has_ns) {

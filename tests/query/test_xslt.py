@@ -14111,6 +14111,22 @@ def test_transform_copied_foreign_element_keeps_its_namespace(
     assert Transform(sheet)(page) == f"<{parent}>{copied.format(declared=declared, circle=circle)}</{tag}>"
 
 
+@pytest.mark.parametrize(
+    "root", [pytest.param("<r/>", id="no-declarations"), pytest.param('<r xmlns="urn:d"/>', id="default")]
+)
+def test_transform_matches_foreign_element_moved_into_xml_source_by_its_namespace(root: str) -> None:
+    source = turbohtml.parse_xml(root)
+    source.xpath_one("/*").append(turbohtml.parse('<svg><a xlink:href="H"/></svg>').xpath_one("//svg"))
+    body = (
+        '<xsl:template match="/"><xsl:apply-templates select="//* | //@*"/></xsl:template>'
+        '<xsl:template match="s:*">[<xsl:value-of select="namespace-uri()"/>]</xsl:template>'
+        '<xsl:template match="@x:href">(<xsl:value-of select="namespace-uri()"/>)</xsl:template>'
+        '<xsl:template match="*|@*">?</xsl:template>'
+    )
+    sheet = _sheet(body, declare=f'xmlns:s="{_SVG_URI}" xmlns:x="{_XLINK_URI}"')
+    assert Transform(sheet)(source) == f"?[{_SVG_URI}][{_SVG_URI}]({_XLINK_URI})"
+
+
 def test_transform_html_method_declares_no_namespace_on_copied_foreign_element_outside_defaults() -> None:
     page = turbohtml.parse('<svg><g k="1"><foreignObject><p>x</p></foreignObject></g></svg>')
     body = "<r><xsl:copy-of select=\"//*[local-name() = 'g']\"/></r>"

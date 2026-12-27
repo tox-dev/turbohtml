@@ -1928,6 +1928,33 @@ def test_xlink_attribute_test_on_xml_tree_without_declarations(expr: str) -> Non
     assert document.xpath(expr, namespaces={"x": _XLINK}) == []
 
 
+@pytest.mark.parametrize(
+    "root",
+    [
+        pytest.param("<r/>", id="no-declarations"),
+        pytest.param('<r xmlns="urn:d"/>', id="default-namespace"),
+        pytest.param('<r xmlns:q="urn:q"/>', id="other-declaration"),
+    ],
+)
+def test_foreign_element_moved_into_xml_tree_keeps_its_namespace(root: str) -> None:
+    # the XML serializer declares the namespace an HTML parse gave an SVG or MathML element and its adjusted
+    # attributes wherever the element moves, so XPath reads the same one rather than the declarations around it
+    document = parse_xml(root)
+    page = parse('<svg><a xlink:href="H"/></svg><math><mi/></math>')
+    one(document, "/*").append(one(page, "//svg"))
+    one(document, "/*").append(one(page, "//math"))
+    namespaces = {"s": _SVG, "m": _MATHML, "x": _XLINK}
+    found = [
+        document.xpath("namespace-uri(/*/*[1])"),
+        document.xpath("namespace-uri(/*/*[2])"),
+        document.xpath("namespace-uri(//@*)"),
+        document.xpath("count(//s:a | //m:mi)", namespaces=namespaces),
+        document.xpath("count(//@x:href)", namespaces=namespaces),
+        document.xpath("count(//@x:*)", namespaces=namespaces),
+    ]
+    assert found == [_SVG, _MATHML, _XLINK, 2.0, 1.0, 1.0]
+
+
 _NS_WILDCARD_MARKUP: Final[str] = (
     '<r xmlns:n="urn:n" xmlns:m="urn:m"><n:a n:x="1" m:y="2" z="3" xml:lang="en"/><m:b/>'
     '<n:c><d xmlns="urn:n"/></n:c><e/></r>'
@@ -2642,13 +2669,14 @@ def test_xml_name_test_resolves_many_prefixes() -> None:
 
 
 def test_xml_name_test_matches_a_foreign_element_moved_into_a_namespaced_xml_tree() -> None:
-    # a foreign element carries no declaration of its own, so it is in no namespace here, as a plain XML tree has it
+    # a foreign element keeps the namespace the HTML parse gave it, which the XML serializer declares, so only a name
+    # test in that namespace matches it (XPath 1.0 section 2.3)
     document = parse_xml('<r xmlns:q="urn:q"/>')
     svg = parse("<svg><rect/></svg>").select_one("svg")
     assert svg is not None
     one(document, "/r").append(svg)
-    assert tags(document.xpath("//rect")) == ["rect"]
-    assert tags(document.xpath("//svg")) == ["svg"]
+    found = [tags(document.xpath(expr, namespaces={"s": _SVG})) for expr in ("//rect", "//s:rect", "//s:svg")]
+    assert found == [[], ["rect"], ["svg"]]
 
 
 def test_xml_name_test_resolves_a_prefix_declared_after_many_attributes() -> None:

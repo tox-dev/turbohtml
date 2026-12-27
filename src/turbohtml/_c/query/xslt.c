@@ -6551,6 +6551,11 @@ static int pattern_name_test(void *context, th_node *node, Py_ssize_t attr, cons
             PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
             return -1;        /* GCOVR_EXCL_LINE */
         }
+        /* HTML's adjust foreign attributes put it in a namespace, which it keeps in the XML tree it moved to */
+        const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(source, source_len) : NULL;
+        if (declared == NULL && adjusted != NULL) {
+            return ucs4_ascii_eq(wanted_uri, wanted_uri_len, adjusted);
+        }
         return declared != NULL && declared->value != NULL && declared->value_len == wanted_uri_len &&
                (wanted_uri_len == 0 ||
                 memcmp(declared->value, wanted_uri, (size_t)wanted_uri_len * sizeof(Py_UCS4)) == 0);
