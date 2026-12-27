@@ -9351,12 +9351,15 @@ def test_converter_text_that_cannot_break_a_code_span_keeps_it(wrap: str, expect
             "``` `x`",
             id="in-converted-element",
         ),
-        pytest.param("<blockquote>{}</blockquote>", {"b": lambda _element, text: f"```w {text}"}, "> ```w `x`", id="quote"),
+        pytest.param(
+            "<blockquote>{}</blockquote>", {"b": lambda _element, text: f"```w {text}"}, "> ```w `x`", id="quote"
+        ),
         pytest.param("{}", {"b": lambda _element, text: f"   ```{text}"}, "   ````x`", id="indented-opener"),
         pytest.param("{}", {"b": lambda _element, text: f"~~~ `{text}"}, "~~~ ``x`", id="tilde-opener"),
         pytest.param(
             "{}", {"b": lambda _element, text: f"a ```\n`{text}"}, "a ```\n`<code>x</code>", id="run-on-earlier-line"
         ),
+        pytest.param("{}", {"b": lambda _element, text: f"é ```{text}"}, "é ```<code>x</code>", id="run-after-text"),
     ],
 )
 def test_converter_fence_opener_before_a_span_keeps_the_span(
@@ -9388,7 +9391,9 @@ def test_converter_fence_opener_before_a_span_keeps_the_span(
             id="quote",
         ),
         pytest.param(
-            "<ul><li><p><code>x</code> {}</p></li></ul>", {"p": lambda _element, text: f"<!-- ``` {text}"}, id="list-item"
+            "<ul><li><p><code>x</code> {}</p></li></ul>",
+            {"p": lambda _element, text: f"<!-- ``` {text}"},
+            id="list-item",
         ),
     ],
 )
@@ -9457,11 +9462,26 @@ def test_converter_block_after_a_backtick_left_open_writes_its_span_as_the_line_
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
-def test_converter_fencing_a_pre_keeps_the_spans_in_its_fence() -> None:
-    # inside the converter's fence a span shows as written, where its code as HTML would show character references
-    converters = {"pre": lambda _element, text: f"```py\n{text}\n```"}
-    markdown = parse('<pre><code>a</code> "#b <code>c</code></pre>').to_markdown(Markdown(converters=converters))
-    assert markdown == '```py\n`a` "#b `c`\n```'
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            '<pre><code>a</code> "#b <code>c</code></pre>',
+            {"pre": lambda _element, text: f"```py\n{text}\n```"},
+            '```py\n`a` "#b `c`\n```',
+            id="own-fence",
+        ),
+        pytest.param(
+            "<p><b>x</b> <i><code>y</code></i></p>",
+            {"b": lambda _element, text: f"~~~\n{text}", "i": lambda _element, text: f"`{text}"},
+            "~~~\nx ``y`",
+            id="earlier-result-fence",
+        ),
+    ],
+)
+def test_converter_fence_keeps_the_spans_in_it(html: str, converters: dict[str, Converter], expected: str) -> None:
+    # inside a converter's fence a span shows as written, where its code as HTML would show character references
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
 
 
 @pytest.mark.parametrize(

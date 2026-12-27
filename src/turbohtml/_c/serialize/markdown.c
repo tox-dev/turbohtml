@@ -9018,10 +9018,9 @@ static void md_fence_lead_step(md_fence_lead *read, Py_UCS4 character) {
     int mark = character == '`' || character == '~';
     read->head = mark && character == read->last ? read->head : read->lead;
     read->run = mark && character == read->last ? read->run + 1 : mark;
+    static const char markers[] = " \t>-*+.)0123456789";
     read->lead = character == '\n' ||
-                 (read->lead && (character == ' ' || character == '\t' || character == '>' || character == '-' ||
-                                 character == '*' || character == '+' || character == '.' || character == ')' ||
-                                 (character >= '0' && character <= '9')));
+                 (read->lead && character < 128 && memchr(markers, (int)character, sizeof markers - 1) != NULL);
     read->fence |= read->run >= 3 && read->head;
     read->last = character;
 }
