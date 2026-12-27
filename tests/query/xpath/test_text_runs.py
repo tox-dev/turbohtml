@@ -52,7 +52,9 @@ def test_cdata_reads_as_text(expression: str, expected: str | float | list[str])
 
 
 def test_text_run_is_one_smart_string() -> None:
-    (text,) = parse_xml("<r>a<![CDATA[b]]>c</r>").xpath("/r/text()", smart_strings=True)
+    result = parse_xml("<r>a<![CDATA[b]]>c</r>").xpath("/r/text()", smart_strings=True)
+    assert isinstance(result, list)
+    (text,) = result
     assert isinstance(text, XPathString)
     parent = text.getparent()
     assert isinstance(parent, Element)
