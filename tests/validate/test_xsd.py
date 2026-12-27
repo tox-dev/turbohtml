@@ -7,6 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from timeit import repeat
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -1059,6 +1060,41 @@ def test_xsd_many_attributes_and_children_scale_linearly(work_steps: WorkSteps) 
     work_steps.assert_linear(build, (250, 1000))
 
 
+@pytest.mark.parametrize(
+    "reference",
+    [
+        pytest.param('<xs:element ref="t:e" minOccurs="0"/>', id="element-ref"),
+        pytest.param('<xs:group ref="t:g" minOccurs="0"/>', id="group-ref"),
+        pytest.param(
+            '<xs:element name="u{index}" minOccurs="0"><xs:simpleType><xs:union memberTypes="t:s xs:int"/>'
+            "</xs:simpleType></xs:element>",
+            id="union-member-types",
+        ),
+        pytest.param(
+            '<xs:element name="l{index}" minOccurs="0"><xs:simpleType><xs:list itemType="t:s"/></xs:simpleType>'
+            "</xs:element>",
+            id="list-item-type",
+        ),
+    ],
+)
+def test_deep_references_compile_linearly(work_steps: WorkSteps, reference: str) -> None:
+    # as many references as levels above them: resolving each by reading its ancestors grows as the square of the count
+    def build(count: int) -> Callable[[], XMLSchema]:
+        opening = "".join(f'<xs:element name="n{index}"><xs:complexType><xs:sequence>' for index in range(count))
+        references = "".join(reference.format(index=index) for index in range(count))
+        return partial(
+            XMLSchema,
+            f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t"><xs:element name="e" type="xs:int"/>'
+            '<xs:group name="g"><xs:sequence><xs:element name="h" type="xs:int"/></xs:sequence></xs:group>'
+            '<xs:simpleType name="s"><xs:restriction base="xs:int"/></xs:simpleType><xs:element name="r">'
+            f"<xs:complexType><xs:sequence>{opening}{references}"
+            f"{'</xs:sequence></xs:complexType></xs:element>' * count}</xs:sequence></xs:complexType></xs:element>"
+            "</xs:schema>",
+        )
+
+    work_steps.assert_linear(build, (30, 120))
+
+
 def test_nested_repeats_of_an_empty_group_scale_linearly(work_steps: WorkSteps) -> None:
     def build(count: int) -> Callable[[], XMLSchema]:
         return partial(XMLSchema, restricted(f'<xs:pattern value="((){{{count}}}a){{{count}}}"/>'))
@@ -1777,6 +1813,15 @@ def test_prefixed_attribute_follows_any_attribute_namespace_and_processing(
             False,
             id="form-unqualified-rejects-prefixed",
         ),
+        pytest.param(
+            '<xs:attribute name="l" type="xs:int" form=" qualified&#9;"/>', "t:l='12'", True, id="form-collapsed"
+        ),
+        pytest.param(
+            '<xs:attribute name="l" type="xs:int" form=" qualified&#9;"/>',
+            "l='12'",
+            False,
+            id="form-collapsed-rejects-bare",
+        ),
     ],
 )
 def test_declared_prefixed_attribute_is_validated(declaration: str, attribute: str, *, valid: bool) -> None:
@@ -1792,6 +1837,101 @@ def test_attribute_form_default_qualifies_local_declarations() -> None:
         f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:t="urn:t" attributeFormDefault="qualified">'
         '<xs:element name="r"><xs:complexType><xs:sequence/><xs:attribute name="l" type="xs:int"/>'
         "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, "<t:r xmlns:t='urn:t' t:l='12'/>").valid
+    assert not check(schema, "<t:r xmlns:t='urn:t' l='12'/>").valid
+
+
+@pytest.mark.parametrize(
+    ("default", "form", "child", "valid"),
+    [
+        pytest.param("unqualified", "qualified", "<t:c>1</t:c>", True, id="qualified-over-unqualified-default"),
+        pytest.param("unqualified", "qualified", "<c>1</c>", False, id="qualified-rejects-unqualified-child"),
+        pytest.param("qualified", "unqualified", "<c>1</c>", True, id="unqualified-over-qualified-default"),
+        pytest.param("qualified", "unqualified", "<t:c>1</t:c>", False, id="unqualified-rejects-qualified-child"),
+        pytest.param("qualified", "qualified", "<t:c>1</t:c>", True, id="qualified-as-the-default"),
+        pytest.param("unqualified", "unqualified", "<c>1</c>", True, id="unqualified-as-the-default"),
+        pytest.param("unqualified", " qualified&#10;", "<t:c>1</t:c>", True, id="collapsed-qualified"),
+        pytest.param("unqualified", " qualified&#10;", "<c>1</c>", False, id="collapsed-qualified-rejects"),
+        pytest.param("qualified", "&#9;unqualified ", "<c>1</c>", True, id="collapsed-unqualified"),
+        pytest.param("qualified", "&#9;unqualified ", "<t:c>1</t:c>", False, id="collapsed-unqualified-rejects"),
+    ],
+)
+def test_local_element_form_overrides_the_default(default: str, form: str, child: str, *, valid: bool) -> None:
+    # XSD 1.0 3.3.2: a local element declaration's form, else elementFormDefault, decides its target namespace
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="{default}">'
+        f'<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="c" type="xs:int" form="{form}"/>'
+        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, f"<t:r xmlns:t='urn:t'>{child}</t:r>").valid is valid
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param('<xs:sequence><xs:element name="l" type="xs:int" form="{form}"/></xs:sequence>', id="element"),
+        pytest.param('<xs:sequence/><xs:attribute name="l" type="xs:int" form="{form}"/>', id="attribute"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("form", "shown"),
+    [
+        pytest.param("QUALIFIED", "QUALIFIED", id="case"),
+        pytest.param("", "", id="empty"),
+        pytest.param("qualified unqualified", "qualified unqualified", id="two-tokens"),
+        pytest.param("qualified&#160;", "qualified\u00a0", id="non-xml-space"),
+    ],
+)
+def test_form_outside_its_values_is_refused(content: str, form: str, shown: str) -> None:
+    with pytest.raises(ValueError, match=f"^form must be qualified or unqualified, not '{shown}'$"):
+        XMLSchema(
+            f'<xs:schema {_XS} targetNamespace="urn:t"><xs:element name="r"><xs:complexType>'
+            f"{content.format(form=form)}</xs:complexType></xs:element></xs:schema>"
+        )
+
+
+@pytest.mark.parametrize(
+    ("declarations", "content", "kind"),
+    [
+        pytest.param(
+            '<xs:element name="g" type="xs:int" form="qualified"/>', "<xs:sequence/>", "element", id="global-element"
+        ),
+        pytest.param(
+            '<xs:attribute name="a" type="xs:int" form="unqualified"/>',
+            "<xs:sequence/>",
+            "attribute",
+            id="global-attribute",
+        ),
+        pytest.param(
+            '<xs:element name="g" type="xs:int"/>',
+            '<xs:sequence><xs:element ref="t:g" form="qualified"/></xs:sequence>',
+            "element",
+            id="element-ref",
+        ),
+        pytest.param(
+            '<xs:attribute name="a" type="xs:int"/>',
+            '<xs:sequence/><xs:attribute ref="t:a" form="qualified"/>',
+            "attribute",
+            id="attribute-ref",
+        ),
+    ],
+)
+def test_form_outside_a_local_declaration_is_refused(declarations: str, content: str, kind: str) -> None:
+    # the schema for schemas gives a global declaration no form, and src-element.2.2 and src-attribute.3.2 forbid it
+    # beside ref
+    with pytest.raises(ValueError, match=f"^form is allowed only on a local {kind} declaration$"):
+        XMLSchema(
+            f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t">{declarations}<xs:element name="r">'
+            f"<xs:complexType>{content}</xs:complexType></xs:element></xs:schema>"
+        )
+
+
+def test_form_on_an_attribute_group_member_qualifies_it() -> None:
+    schema = (
+        f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t"><xs:attributeGroup name="g">'
+        '<xs:attribute name="l" type="xs:int" form="qualified"/></xs:attributeGroup><xs:element name="r">'
+        '<xs:complexType><xs:sequence/><xs:attributeGroup ref="t:g"/></xs:complexType></xs:element></xs:schema>'
     )
     assert check(schema, "<t:r xmlns:t='urn:t' t:l='12'/>").valid
     assert not check(schema, "<t:r xmlns:t='urn:t' l='12'/>").valid
@@ -8265,6 +8405,165 @@ def test_schema_rejected_at_compile(schema: str, message: str) -> None:
         XMLSchema(schema)
 
 
+_QNAME_DEFINITIONS: Final[str] = (
+    '<xs:element name="e"/><xs:attribute name="a"/><xs:group name="g"><xs:sequence><xs:element name="x"/>'
+    '</xs:sequence></xs:group><xs:attributeGroup name="ag"><xs:attribute name="b"/></xs:attributeGroup>'
+    '<xs:simpleType name="S"><xs:restriction base="xs:int"/></xs:simpleType><xs:complexType name="C"/>'
+)
+_QNAME_USES: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
+    "element-ref": (
+        (
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="{prefix}e{suffix}"/></xs:sequence>'
+            "</xs:complexType></xs:element>"
+        ),
+        "element reference '{prefix}e' does not resolve to a declared element",
+    ),
+    "attribute-ref": (
+        '<xs:element name="r"><xs:complexType><xs:attribute ref="{prefix}a{suffix}"/></xs:complexType></xs:element>',
+        "attribute reference '{prefix}a' does not resolve to a declared attribute",
+    ),
+    "group-ref": (
+        '<xs:element name="r"><xs:complexType><xs:group ref="{prefix}g{suffix}"/></xs:complexType></xs:element>',
+        "group reference '{prefix}g' does not resolve to a declared group",
+    ),
+    "attribute-group-ref": (
+        (
+            '<xs:element name="r"><xs:complexType><xs:attributeGroup ref="{prefix}ag{suffix}"/></xs:complexType>'
+            "</xs:element>"
+        ),
+        "attribute group reference '{prefix}ag' does not resolve to a declared attribute group",
+    ),
+    "element-simple-type": (
+        '<xs:element name="r" type="{prefix}S{suffix}"/>',
+        "type '{prefix}S' does not resolve to a declared type",
+    ),
+    "element-complex-type": (
+        '<xs:element name="r" type="{prefix}C{suffix}"/>',
+        "type '{prefix}C' does not resolve to a declared type",
+    ),
+    "attribute-type": (
+        (
+            '<xs:element name="r"><xs:complexType><xs:attribute name="v" type="{prefix}S{suffix}"/></xs:complexType>'
+            "</xs:element>"
+        ),
+        "type '{prefix}S' does not resolve to a declared type",
+    ),
+    "simple-type-base": (
+        '<xs:element name="r"><xs:simpleType><xs:restriction base="{prefix}S{suffix}"/></xs:simpleType></xs:element>',
+        "base type '{prefix}S' does not resolve to a declared type",
+    ),
+    "complex-content-base": (
+        (
+            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="{prefix}C{suffix}"/>'
+            "</xs:complexContent></xs:complexType></xs:element>"
+        ),
+        "base type '{prefix}C' does not resolve to a declared type",
+    ),
+    "simple-content-base": (
+        (
+            '<xs:element name="r"><xs:complexType><xs:simpleContent><xs:extension base="{prefix}S{suffix}"/>'
+            "</xs:simpleContent></xs:complexType></xs:element>"
+        ),
+        "base type '{prefix}S' does not resolve to a declared type",
+    ),
+    "list-item-type": (
+        '<xs:element name="r"><xs:simpleType><xs:list itemType="{prefix}S{suffix}"/></xs:simpleType></xs:element>',
+        "type '{prefix}S' does not resolve to a declared type",
+    ),
+    "union-member-type": (
+        (
+            '<xs:element name="r"><xs:simpleType><xs:union memberTypes="xs:int {prefix}S{suffix}"/></xs:simpleType>'
+            "</xs:element>"
+        ),
+        "type '{prefix}S' does not resolve to a declared type",
+    ),
+    "substitution-group": (
+        '<xs:element name="h" substitutionGroup="{prefix}e{suffix}"/>',
+        "substitution group head '{prefix}e' does not resolve to a declared element",
+    ),
+})
+
+
+@pytest.mark.parametrize("use", list(_QNAME_USES))
+@pytest.mark.parametrize(
+    ("bindings", "imports", "prefix"),
+    [
+        pytest.param('targetNamespace="urn:t" xmlns:o="urn:o"', "", "o:", id="prefix-of-another-namespace"),
+        pytest.param(
+            'targetNamespace="urn:t" xmlns:o="urn:o"', '<xs:import namespace="urn:o"/>', "o:", id="imported-namespace"
+        ),
+        pytest.param('targetNamespace="urn:t"', "", "n:", id="undeclared-prefix"),
+        pytest.param('targetNamespace="urn:t" xmlns:t="urn:t"', "", "", id="unprefixed-without-default-namespace"),
+        pytest.param('xmlns="urn:o"', "", "", id="unprefixed-in-another-default-namespace"),
+        pytest.param("", "", "xs:", id="prefix-of-the-schema-namespace"),
+        pytest.param('targetNamespace="urn:t" xmlns="urn:t"', "", ":", id="empty-prefix"),
+    ],
+)
+def test_qname_reference_outside_the_target_namespace_is_refused(
+    use: str, bindings: str, imports: str, prefix: str
+) -> None:
+    # XSD 1.0 3.15.3: a QName names a component by namespace and local name, and the schema defines components only
+    # in its target namespace; it reads no other document, xs:import included
+    body, message = _QNAME_USES[use]
+    with pytest.raises(ValueError, match=re.escape(message.format(prefix=prefix))):
+        XMLSchema(
+            f"<xs:schema {_XS} {bindings}>{imports}{_QNAME_DEFINITIONS}{body.format(prefix=prefix, suffix='')}"
+            "</xs:schema>"
+        )
+
+
+@pytest.mark.parametrize("use", list(_QNAME_USES))
+@pytest.mark.parametrize(
+    ("bindings", "prefix"),
+    [
+        pytest.param('targetNamespace="urn:t" xmlns:t="urn:t"', "t:", id="prefix-of-the-target-namespace"),
+        pytest.param('targetNamespace="urn:t" xmlns="urn:t"', "", id="default-namespace-is-the-target"),
+        pytest.param("", "", id="no-target-namespace"),
+    ],
+)
+def test_qname_reference_in_the_target_namespace_resolves(use: str, bindings: str, prefix: str) -> None:
+    body, _ = _QNAME_USES[use]
+    assert XMLSchema(
+        f"<xs:schema {_XS} {bindings}>{_QNAME_DEFINITIONS}{body.format(prefix=prefix, suffix='')}</xs:schema>"
+    )
+
+
+@pytest.mark.parametrize("use", list(_QNAME_USES))
+def test_qname_reference_collapses_whitespace(use: str) -> None:
+    # xs:QName collapses whitespace, so the spaces, tabs and line breaks around a reference are no part of it
+    body, _ = _QNAME_USES[use]
+    reference = body.format(prefix=" &#9;t:", suffix="&#10;&#13; ")
+    assert XMLSchema(
+        f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:t="urn:t">{_QNAME_DEFINITIONS}{reference}</xs:schema>'
+    )
+
+
+def test_qname_reference_resolves_in_the_scope_of_its_element() -> None:
+    # a prefix declared on the referring element binds there, not on the schema element
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:p="urn:o"><xs:element name="e" type="xs:int"/>'
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element xmlns:p="urn:t" ref="p:e"/></xs:sequence>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r xmlns="urn:t"><e>1</e></r>').valid
+    assert not check(schema, '<r xmlns="urn:t"><e>x</e></r>').valid
+
+
+@pytest.mark.parametrize(
+    ("derivation", "valid", "invalid"),
+    [
+        pytest.param('<xs:list id="l" itemType="xs:int"/>', "1 2", "1 x", id="list"),
+        pytest.param('<xs:union id="u" memberTypes="xs:int xs:boolean"/>', "true", "x", id="union"),
+    ],
+)
+def test_member_types_resolve_beside_other_attributes(derivation: str, valid: str, invalid: str) -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:simpleType>{derivation}</xs:simpleType></xs:element></xs:schema>'
+    )
+    assert check(schema, f"<r>{valid}</r>").valid
+    assert not check(schema, f"<r>{invalid}</r>").valid
+
+
 _ANY_TYPE_EXTENSION: Final[str] = (
     f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:complexContent>'
     '<xs:extension base="xs:anyType"><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>'
@@ -8716,21 +9015,24 @@ def test_ordinary_patterns_fit_the_step_budget(pattern: str, value: str, *, vali
 @pytest.mark.parametrize("padding", [pytest.param(0, id="few-attributes"), pytest.param(40, id="many-attributes")])
 def test_xsd_type_prefixes_resolve_below_many_attributes(padding: int) -> None:
     # b is the XSD namespace only where an element redeclares it; elsewhere b:int names the string type declared here
+    # in the target namespace
     pad: Final[str] = _padding(padding)
     xsd: Final[str] = 'xmlns:b="http://www.w3.org/2001/XMLSchema"'
     schema: Final[XMLSchema] = XMLSchema(
-        f'<xs:schema {pad} {_XS} xmlns:b="urn:t">'
+        f'<xs:schema {pad} {_XS} xmlns:b="urn:t" targetNamespace="urn:t">'
         '<xs:simpleType name="int"><xs:restriction base="xs:string"/></xs:simpleType>'
         f'<xs:simpleType name="small"><xs:restriction base="b:int" {pad} {xsd}>'
         '<xs:maxInclusive value="5"/></xs:restriction></xs:simpleType>'
         '<xs:element name="r"><xs:complexType><xs:sequence>'
         f'<xs:element name="c" type="b:int" {pad} {xsd}/><xs:element name="d" type="b:int"/>'
-        '<xs:element name="s" type="small"/></xs:sequence>'
+        '<xs:element name="s" type="b:small"/></xs:sequence>'
         f'<xs:attribute name="e" type="b:int" {pad} {xsd}/><xs:attribute name="f" type="b:int"/>'
         "</xs:complexType></xs:element></xs:schema>"
     )
-    assert schema.validate(parse_xml('<r e="1" f="x"><c>1</c><d>x</d><s>3</s></r>')).valid
-    result: Final[ValidationResult] = schema.validate(parse_xml('<r e="x" f="x"><c>x</c><d>x</d><s>7</s></r>'))
+    assert schema.validate(parse_xml('<t:r xmlns:t="urn:t" e="1" f="x"><c>1</c><d>x</d><s>3</s></t:r>')).valid
+    result: Final[ValidationResult] = schema.validate(
+        parse_xml('<t:r xmlns:t="urn:t" e="x" f="x"><c>x</c><d>x</d><s>7</s></t:r>')
+    )
     assert len(result.errors) == 3
 
 

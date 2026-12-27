@@ -97,11 +97,14 @@ the files read so far.
 Compiling an XSD schema raises :class:`ValueError` for a reference that does not resolve -- an ``xs:element``,
 ``xs:group``, ``xs:attribute``, or ``xs:attributeGroup`` ``ref``, an element or attribute ``type``, an extension or
 restriction ``base``, or an ``xs:list`` ``itemType`` or ``xs:union`` ``memberTypes`` name whose QName names no built-in
-or declared component -- and the message names the unresolved QName. The same error covers a reference cycle among
-``xs:group`` refs, ``xs:attributeGroup`` refs, complex-type derivations, or simple-type restrictions, and any chain of
-the first three longer than 100 hops. It also covers ``xs:group`` refs that, with each referenced group put in place of
-its ref, nest the schema 400 levels or deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``, and
-base-type references expand to more than 20,000 particles and attribute declarations. The same error covers a
+or declared component -- and the message names the unresolved QName. The QName resolves in its element's namespace
+scope, an unprefixed one in the default namespace if one is declared. Built-in types are in the XML Schema namespace and
+declared components in the target namespace. The compiler reads no other schema document, ``xs:import`` included, so a
+name in any other namespace, or with an undeclared prefix, does not resolve. The same error covers a reference cycle
+among ``xs:group`` refs, ``xs:attributeGroup`` refs, complex-type derivations, or simple-type restrictions, and any
+chain of the first three longer than 100 hops. It also covers ``xs:group`` refs that, with each referenced group put in
+place of its ref, nest the schema 400 levels or deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``,
+and base-type references expand to more than 20,000 particles and attribute declarations. The same error covers a
 ``substitutionGroup`` whose QName names no global element of the target namespace, sits on a local declaration, closes a
 cycle or chains more than 100 heads, a member whose type does not derive from its head's type within the head's
 ``final``, and a type derived from a base, or used in an ``xs:list`` or ``xs:union``, by a method the base's ``final``
