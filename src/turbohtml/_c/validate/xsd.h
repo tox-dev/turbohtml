@@ -630,11 +630,12 @@ static int xsd_wild_admits(const th_schema *schema, th_node *wild, const Py_UCS4
 /* A local name no element particle has, so the matcher passes a child carrying it to wildcards only. */
 static const Py_UCS4 XSD_NO_PARTICLE_NAME[1] = {' '};
 
-/* The claims of one complex element's children: the wildcard that consumed each child in the match. */
+/* The claims of one complex element's children: the wildcard that consumed each child in the match, and in
+   schema->element_claims the declaration an element particle took it with. */
 static th_node **xsd_wild_claims(th_schema *schema, size_t count) {
     if (count > schema->wild_claim_cap) {
         size_t capacity, bytes;
-        const int fits = th_grow_cap(count, schema->wild_claim_cap, 8, sizeof(th_node *), &capacity, &bytes);
+        const int fits = th_grow_cap(count, schema->wild_claim_cap, 8, 2 * sizeof(th_node *), &capacity, &bytes);
         if (!fits) {     /* GCOVR_EXCL_BR_LINE: allocation size overflow */
             return NULL; /* GCOVR_EXCL_LINE */
         }
@@ -643,9 +644,11 @@ static th_node **xsd_wild_claims(th_schema *schema, size_t count) {
             return NULL;     /* GCOVR_EXCL_LINE */
         }
         schema->wild_claims = grown;
+        schema->element_claims = grown + capacity;
         schema->wild_claim_cap = capacity;
     }
     memset(schema->wild_claims, 0, count * sizeof(th_node *));
+    memset(schema->element_claims, 0, count * sizeof(th_node *));
     return schema->wild_claims;
 }
 
@@ -709,6 +712,16 @@ static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle
     posset_free(schema, &cur);
 }
 
+/* Records that an element particle took the child at `pos` with `decl`. With the Unique Particle Attribution check
+   passed, every particle that takes a child after the children before it is the one particle that may (Structures
+   3.8.6), so a later claim names the same declaration; an abstract declaration takes no child (3.3.6) and yields to one
+   that can, which validates the child instead of the first declaration of its name. */
+static void xsd_claim_element(th_schema *schema, Py_ssize_t pos, th_node *decl) {
+    if (schema->element_claims[pos] == NULL || !xsd_xnode(schema, schema_node_qname(schema, decl))->abstract) {
+        schema->element_claims[pos] = decl;
+    }
+}
+
 static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
                            posset *out) {
     posset_clear(out);
@@ -738,7 +751,11 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
                 continue;
             }
             const qname *name = &schema->child_names[pos];
-            if (qname_eq(name, &want) || (head->member_count > 0 && xsd_member_find(schema, head, name) != NULL)) {
+            th_node *decl = qname_eq(name, &want)    ? want.decl
+                            : head->member_count > 0 ? xsd_member_find(schema, head, name)
+                                                     : NULL;
+            if (decl != NULL) {
+                xsd_claim_element(schema, pos, decl);
                 posset_add(out, pos + 1);
             }
         }
@@ -959,8 +976,8 @@ static int xsd_branch_sort(const void *left, const void *right) {
     return xsd_branch_order(left, right, 1);
 }
 
-/* Whether a branch of the choice expects `key`'s name, and with by_decl set, declares it as key->decl. */
-static int xsd_choice_has(const xchoice *choice, const edecl *key, int by_decl) {
+/* The branch of the choice that expects `key`'s name, and with by_decl set, declares it as key->decl, or NULL. */
+static const edecl *xsd_choice_has(const xchoice *choice, const edecl *key, int by_decl) {
     Py_ssize_t low = 0, high = choice->count;
     while (low < high) {
         const Py_ssize_t middle = low + (high - low) / 2;
@@ -970,22 +987,32 @@ static int xsd_choice_has(const xchoice *choice, const edecl *key, int by_decl) 
             high = middle;
         }
     }
-    return low < choice->count && xsd_branch_order(&choice->branches[low], key, by_decl) == 0;
+    return low < choice->count && xsd_branch_order(&choice->branches[low], key, by_decl) == 0 ? &choice->branches[low]
+                                                                                              : NULL;
 }
 
-/* Whether a branch of the choice takes a child named `name`: one expects the name, or declares a head of the
-   substitution group of the global element of that name, and that element may stand in for it. */
-static int xsd_choice_takes(th_schema *schema, const xchoice *choice, const qname *name) {
+/* The declaration a branch of the choice takes a child named `name` with, or NULL: the branch's own when it expects the
+   name, else the global element of that name when a branch declares a head of its substitution group it may stand in
+   for. */
+static th_node *xsd_choice_takes(th_schema *schema, const xchoice *choice, const qname *name) {
     const edecl key = {name->uri, name->uri_len, name->local, name->local_len, NULL};
-    if (xsd_choice_has(choice, &key, 0)) {
-        return 1;
+    const edecl *branch = xsd_choice_has(choice, &key, 0);
+    if (branch != NULL) {
+        /* the branches of one name sit together; an abstract one yields to one that can take the child (3.3.6) */
+        for (const edecl *other = branch; other < choice->branches + choice->count && edecl_order(other, &key) == 0;
+             other++) {
+            if (!xsd_xnode(schema, schema_node_qname(schema, other->decl))->abstract) {
+                return other->decl;
+            }
+        }
+        return branch->decl;
     }
     if (choice->head_count == 0 || !u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
-        return 0;
+        return NULL;
     }
     th_node *global = named_find(&schema->elements, name->local, name->local_len);
     if (global == NULL) {
-        return 0;
+        return NULL;
     }
     const xnode *child = xsd_xnode(schema, schema_node_qname(schema, global));
     /* Walk the child's chain, a search of the branches per head, or test each head a branch declares: whichever costs
@@ -994,21 +1021,21 @@ static int xsd_choice_takes(th_schema *schema, const xchoice *choice, const qnam
         for (Py_ssize_t index = 0; index < choice->head_count; index++) {
             TH_WORK_STEP();
             if (xsd_member_of(schema, child, choice->heads[index])) {
-                return 1;
+                return global;
             }
         }
-        return 0;
+        return NULL;
     }
     int up = 1;
     for (th_node *head = child->head; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
         TH_WORK_STEP();
         if (xsd_stands_in(schema, child, up) &&
-            xsd_choice_has(choice, &xsd_xnode(schema, schema_node_qname(schema, head))->want, 1)) {
-            return 1;
+            xsd_choice_has(choice, &xsd_xnode(schema, schema_node_qname(schema, head))->want, 1) != NULL) {
+            return global;
         }
         up++;
     }
-    return 0;
+    return NULL;
 }
 
 /* xsd_match_once on a choice xsd_index_choices indexed: the positions after a child some branch takes, and with an
@@ -1030,7 +1057,9 @@ static void xsd_match_choice(th_schema *schema, const xchild_entry *members, con
     for (Py_ssize_t index = 0; index < in->count; index++) {
         TH_WORK_STEP();
         const Py_ssize_t pos = in->items[index];
-        if (pos + 1 < in->size && xsd_choice_takes(schema, choice, &schema->child_names[pos])) {
+        th_node *decl = pos + 1 < in->size ? xsd_choice_takes(schema, choice, &schema->child_names[pos]) : NULL;
+        if (decl != NULL) {
+            xsd_claim_element(schema, pos, decl);
             posset_add(out, pos + 1);
         }
     }
@@ -4181,15 +4210,14 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     const int by_name = decls.count > XSD_SCAN_LIMIT && nchildren > XSD_SCAN_LIMIT;
     Py_ssize_t contested = 0;
     for (Py_ssize_t index = 0; index < nchildren; index++) {
-        child_decls[index] = NULL;
-        if (by_name) {
+        /* the particle that took the child names its declaration; a child no particle took falls back to its name */
+        child_decls[index] = schema->element_claims[index];
+        if (child_decls[index] == NULL && by_name) {
             child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
-        } else {
-            for (Py_ssize_t decl = 0; decl < decls.count; decl++) {
-                if (qname_eq(&names[index], &decls.items[decl])) {
-                    child_decls[index] = decls.items[decl].decl;
-                    break;
-                }
+        }
+        for (Py_ssize_t decl = 0; child_decls[index] == NULL && !by_name && decl < decls.count; decl++) {
+            if (qname_eq(&names[index], &decls.items[decl])) {
+                child_decls[index] = decls.items[decl].decl;
             }
         }
         if (child_decls[index] == NULL) {

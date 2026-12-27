@@ -1001,6 +1001,8 @@ typedef struct th_schema {
     int64_t xsd_steps;
     th_node **wild_claims;
     size_t wild_claim_cap;
+    /* and the declaration an element particle took each child with, as the content model's particle names it */
+    th_node **element_claims;
     /* the resolved names of the children of the complex element a validate() call matches, by position */
     qname *child_names;
     /* XSD name lookup list of one validate() call, refilled for each element, and the index over it that an element

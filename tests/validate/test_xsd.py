@@ -1709,6 +1709,37 @@ def test_wildcard_claim_on_a_path_that_dies_leaves_the_child_to_its_particle(
 
 
 @pytest.mark.parametrize(
+    ("globals_", "model", "children"),
+    [
+        pytest.param(
+            '<xs:element name="a" type="xs:string" abstract="true"/>',
+            '<xs:choice><xs:element ref="a"/><xs:element name="a" type="xs:string"/></xs:choice>',
+            "<a>x</a>",
+            id="indexed-choice-abstract-global-first",
+        ),
+        pytest.param(
+            '<xs:element name="a" type="xs:string" abstract="true"/>',
+            '<xs:sequence><xs:element ref="a" minOccurs="0"/><xs:element name="a" type="xs:string"/></xs:sequence>',
+            "<a>x</a>",
+            id="sequence-abstract-global-first",
+        ),
+        pytest.param(
+            '<xs:element name="a" type="xs:int"/>',
+            '<xs:sequence><xs:element ref="a" minOccurs="0"/><xs:element name="b"/>'
+            '<xs:element name="a" type="xs:int" nillable="true"/></xs:sequence>',
+            '<b/><a xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"/>',
+            id="later-local-nillable",
+        ),
+    ],
+)
+def test_child_takes_the_declaration_of_the_particle_that_takes_it(globals_: str, model: str, children: str) -> None:
+    # Structures 3.4.4 (cvc-elt via Element Locally Valid): the particle the content model attributes the child to names
+    # its declaration, not the first declaration of its name; an abstract one takes no child (3.3.6)
+    schema = f'<xs:schema {_XS}>{globals_}<xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element>'
+    assert check(f"{schema}</xs:schema>", f"<r>{children}</r>").valid
+
+
+@pytest.mark.parametrize(
     ("value", "valid"), [pytest.param("1", True, id="local-type"), pytest.param("true", False, id="global-type")]
 )
 def test_all_member_takes_its_local_declaration_beside_a_global_of_its_name(value: str, *, valid: bool) -> None:
