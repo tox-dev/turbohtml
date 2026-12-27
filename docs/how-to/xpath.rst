@@ -242,6 +242,11 @@ Already-selected attributes retain their names and values across callbacks; late
 unions keep the first selected value for each owner and attribute name. The order in which an extension function is
 called across context nodes is unspecified and may change between releases, so do not rely on it.
 
+``extensions`` takes any :class:`~collections.abc.Mapping`. A ``dict`` is read each time a function is called, so a
+function removed from it mid-query is no longer found. Any other mapping is copied once, when
+:meth:`~turbohtml.Node.xpath` or :class:`~turbohtml.XPath` receives it, and an exception its iteration or lookup raises
+propagates from that call.
+
 When one expression runs over many nodes or documents -- a scraper looping rows, or one query across a corpus -- compile
 it once with :class:`turbohtml.XPath` instead of re-parsing it on every :meth:`~turbohtml.Node.xpath` call. Bind
 ``smart_strings`` and ``extensions`` at construction, then call the object with a context node and any ``$name``
