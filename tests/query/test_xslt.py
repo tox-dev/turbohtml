@@ -13728,3 +13728,25 @@ def test_transform_copied_html_document_element_keeps_html_method() -> None:
     sheet = _sheet('<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>', method="")
     expected = '<html xmlns="urn:p"><head><meta charset="UTF-8"></head><body><p>t</p></body></html>'
     assert Transform(sheet)(page) == expected
+
+
+_FOREIGN_PAGE: Final[str] = '<svg><circle r="1"></circle></svg><math><mi>x</mi></math>'
+_FOREIGN_XML: Final[str] = f'<svg xmlns="{_SVG_URI}"><circle r="1"/></svg><math xmlns="{_MATHML_URI}"><mi>x</mi></math>'
+
+
+@pytest.mark.parametrize(
+    ("page", "select", "expected"),
+    [
+        pytest.param(
+            f"<template>{_FOREIGN_PAGE}</template>",
+            "//template",
+            f"<r><template>{_FOREIGN_XML}</template></r>",
+            id="template-content",
+        ),
+        pytest.param(_FOREIGN_PAGE, "/", f"<r><html><head/><body>{_FOREIGN_XML}</body></html></r>", id="document"),
+    ],
+)
+def test_transform_copied_foreign_elements_keep_their_namespace(page: str, select: str, expected: str) -> None:
+    # the parser puts svg and math in SVG and MathML wherever they sit, also in a template's content
+    sheet = _sheet(f'<xsl:template match="/"><r><xsl:copy-of select="{select}"/></r></xsl:template>', method="xml")
+    assert Transform(sheet)(turbohtml.parse(page)) == expected

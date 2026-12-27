@@ -10181,8 +10181,12 @@ static int settle_default_namespaces(engine *eng, th_node *root) {
                 node = node->first_child;
                 continue;
             }
+        } else if (node->first_child != NULL) {
+            /* a copied document node, or a template's content, is written in place: its children take the scope */
+            node = node->first_child;
+            continue;
         }
-        /* leave each element whose subtree is done; a non-element has no frame and no children */
+        /* leave each element whose subtree is done; a non-element has no frame */
         for (;;) {
             if (node->type == TH_NODE_ELEMENT) {
                 const settle_frame *done = &frames[--depth];
