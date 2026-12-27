@@ -2105,6 +2105,11 @@ static int xpath_append_result_node(xpath_ext_ctx *ec, PyObject *obj, xp_nodeset
     if (xpath_check_result_owner(ec, obj) < 0) {
         return -1;
     }
+    /* the XPath data model has no node for a document type declaration (XPath 1.0 section 5) */
+    if (((NodeObject *)obj)->node->type == TH_NODE_DOCTYPE) {
+        PyErr_SetString(PyExc_ValueError, "xpath extension returned a doctype, which is not an XPath node");
+        return -1;
+    }
     /* a later member of a text run is the run's text node, which its first member stands for */
     th_node *node = xp_text_head(((NodeObject *)obj)->node);
     if (xpath_capture_owner(ec, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -2466,6 +2471,11 @@ static int xpath_push_element(PyObject *obj, module_state *state, PyObject *refe
     NodeObject *element = (NodeObject *)obj;
     if (!node_owned_by(element, reference_handle)) {
         PyErr_SetString(PyExc_ValueError, "xpath variable refers to a node from a different tree");
+        return -1;
+    }
+    /* the XPath data model has no node for a document type declaration (XPath 1.0 section 5) */
+    if (element->node->type == TH_NODE_DOCTYPE) {
+        PyErr_SetString(PyExc_ValueError, "xpath variable refers to a doctype, which is not an XPath node");
         return -1;
     }
     /* a later member of a text run is the run's text node, which its first member stands for */

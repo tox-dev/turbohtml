@@ -235,7 +235,8 @@ XPath node-set, it is in document order and holds each node once, whatever order
     ['a', 'b']
 
 Every element in a returned node-set must belong to the document being queried; returning one from another parse raises
-``ValueError``. So does a node-set variable whose iterable moves the context node into another tree while it is read.
+``ValueError``. So does a node-set variable whose iterable moves the context node into another tree while it is read,
+and a :class:`~turbohtml.Doctype` in a variable or a returned node-set, since the XPath data model has no doctype node.
 Already-selected attributes retain their names and values across callbacks; later selections see current values, and
 unions keep the first selected value for each owner and attribute name. The order in which an extension function is
 called across context nodes is unspecified and may change between releases, so do not rely on it.

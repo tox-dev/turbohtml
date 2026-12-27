@@ -4852,6 +4852,33 @@ def test_node_set_variable_rejects_bad_node_sets(
 
 
 @pytest.mark.parametrize(
+    ("evaluate", "match"),
+    [
+        pytest.param(lambda document, doctype: document.xpath("$v", v=doctype), "variable", id="variable"),
+        pytest.param(lambda document, _doctype: document.xpath("$v", v=document.children), "variable", id="variable-set"),
+        pytest.param(
+            lambda document, doctype: document.xpath("dt()", extensions={(None, "dt"): lambda _context: doctype}),
+            "extension",
+            id="extension",
+        ),
+        pytest.param(
+            lambda document, _doctype: document.xpath(
+                "dt()", extensions={(None, "dt"): lambda _context: document.children}
+            ),
+            "extension",
+            id="extension-set",
+        ),
+    ],
+)
+def test_doctype_from_python_is_no_xpath_node(evaluate: Callable[[Document, Doctype], object], match: str) -> None:
+    document: Final[Document] = parse("<!DOCTYPE html><p>")
+    doctype: Final[turbohtml.Node] = document.children[0]
+    assert isinstance(doctype, Doctype)
+    with pytest.raises(ValueError, match=rf"^xpath {match} .* a doctype, which is not an XPath node$"):
+        evaluate(document, doctype)
+
+
+@pytest.mark.parametrize(
     "evaluate",
     [
         pytest.param(lambda node, items: node.xpath("$items/text()", items=items), id="node-xpath"),
