@@ -647,6 +647,8 @@ typedef struct {
     Py_ssize_t break_end;   /* ...and where it ended, -1 when there is none */
     md_scan scan;
     Py_ssize_t top_line; /* where the last top-level block after a blank line starts in out */
+    Py_ssize_t held_to;  /* how far md_in_result_fence read the line the reading stands at, or -1... */
+    int held;            /* ...and whether a fence a result left open holds that line */
 } md_ctx;
 
 /* The output changed before its end, or another buffer took its place: what the label walks read is gone. */
@@ -876,6 +878,9 @@ static int md_html_block_start(const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t
 static int md_html_space(Py_UCS4 ch);
 static int md_scan_pipe(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end);
 static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end);
+static void md_scan_to(md_ctx *ctx, Py_ssize_t stop);
+static int md_scan_match(md_scan *scan, const Py_UCS4 *data, Py_ssize_t end, Py_ssize_t last, Py_ssize_t *pos,
+                         Py_ssize_t *col);
 static int md_scan_plain(Py_UCS4 ch);
 static int md_scan_delimiter(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end);
 static void md_link_cross(md_link *link, const sbuf *out, const sbuf *prefix, int in_cell);
@@ -3342,6 +3347,40 @@ static void md_add_span_origin(md_ctx *ctx, Py_ssize_t at, th_node *node, int bl
     ctx->tracing = 1;
 }
 
+/* Whether the end of the output sits in a code fence that a converter's result left open (md_scan_start) on a line
+   before the one it is on, which that line keeps open: a span written there is the fence's text, and a backtick run
+   left open before the fence pairs with nothing in it. A span on the line that opens the fence is its info string, and
+   one on a line that leaves the fence's container may pair with a run earlier on that line. A table cell writes to a
+   buffer of its own, which the reading does not cover. */
+static int md_in_result_fence(md_ctx *ctx) {
+    if (ctx->converting || ctx->in_cell || ctx->scan.at < 0) {
+        return 0;
+    }
+    const Py_UCS4 *data = ctx->out.data;
+    /* the line's start and its container markers decide, and a span after them keeps the line from closing the fence or
+       reading as a table's delimiter row, so the answer holds for the rest of the line */
+    int known = ctx->held_to >= ctx->scan.at;
+    Py_ssize_t stop = known ? ctx->held_to : ctx->scan.at;
+    Py_ssize_t line = ctx->out.len;
+    while (line > stop && data[line - 1] != '\n') {
+        TH_WORK_STEP();
+        line--;
+    }
+    ctx->held_to = ctx->out.len;
+    if (known && line == stop) {
+        return ctx->held;
+    }
+    /* the lines before this one are whole, so the reading takes them once; of this one only the container markers
+       count, which a reader matches the same once the line is whole */
+    md_scan_to(ctx, line);
+    md_scan *scan = &ctx->scan;
+    Py_ssize_t pos = line;
+    Py_ssize_t col = 0;
+    ctx->held = scan->fence != 0 && !scan->lost &&
+                md_scan_match(scan, data, ctx->out.len, ctx->out.len, &pos, &col) == scan->depth && !scan->lost;
+    return ctx->held;
+}
+
 /* Write an element's text as a code span. block marks a code block written inline,
    whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
@@ -3376,8 +3415,9 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
     Py_ssize_t colon = -1;
     int label = md_code_ends_link_label(ctx, content.data, len, &colon);
     Py_ssize_t start = ctx->out.len; /* past a waiting span the call above settled */
+    int raw = ctx->code_raw && !md_in_result_fence(ctx);
     /* a converted element's text lands where its converter puts it, so it cannot wait for its line to end */
-    if ((start > 0 && ctx->out.data[start - 1] == '`') || ctx->code_raw || (label && ctx->converting) ||
+    if ((start > 0 && ctx->out.data[start - 1] == '`') || raw || (label && ctx->converting) ||
         md_code_ends_label(ctx, content.data, len)) {
         /* a backtick fence opener that a result left as the line's head takes the text after it as its info string,
            which holds a backtick in the fenced form; a comment holding one keeps the raw form from opening the fence */
@@ -3391,7 +3431,7 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         }
         sbuf_puts(&ctx->out, "<code>");
         for (Py_ssize_t index = 0; index < len; index++) {
-            if (content.data[index] == '`' && ctx->code_raw) {
+            if (content.data[index] == '`' && raw) {
                 md_puts8(&ctx->out, "&#96;"); /* a backslash is literal in an open run, so `\`` would end it */
                 continue;
             }
@@ -7996,6 +8036,7 @@ static Py_ssize_t md_result_origins(PyObject *result, PyObject *content, const m
 static void md_scan_start(md_ctx *ctx) {
     if (ctx->scan.at < 0) {
         ctx->scan = (md_scan){.at = ctx->converting ? 0 : ctx->top_line, .lazy = -1};
+        ctx->held_to = -1;
     }
 }
 
@@ -9063,8 +9104,14 @@ static int md_unspan_raw(const md_ctx *ctx, const Py_UCS4 *data, const md_origin
         TH_WORK_STEP();
         last = marks[mark].id <= MD_ORIGIN_SPAN ? mark : last;
     }
+    /* the line the result goes on, which line_start, read only for wrapping, may not have reached */
+    Py_ssize_t line = ctx->out.len;
+    while (line > 0 && ctx->out.data[line - 1] != '\n') {
+        TH_WORK_STEP();
+        line--;
+    }
     md_fence_lead read = {.lead = 1};
-    for (Py_ssize_t index = ctx->line_start; index < ctx->out.len; index++) {
+    for (Py_ssize_t index = line; index < ctx->out.len; index++) {
         TH_WORK_STEP();
         md_fence_lead_step(&read, ctx->out.data[index]);
     }
@@ -12816,6 +12863,7 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.tag_line = -1;
     ctx.code_end = -1;
     ctx.fence_tail = -1;
+    ctx.held_to = -1;
     ctx.scan.at = -1;
     /* a few short targets repeat in clones before any rendered text funds the budget */
     ctx.clone_budget = TH_CLONE_ALLOWANCE;

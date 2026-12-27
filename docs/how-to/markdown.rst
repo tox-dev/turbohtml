@@ -288,14 +288,17 @@ The writer's own code spans would end such a construct too, with their backtick 
 result whose backtick run has no closer, or whose link destination is still open, a code element is written as raw
 ``<code>`` HTML instead, its backticks as ``&#96;``. That holds past the result's block too, when the next block starts
 on the line after it with no blank line between, as in a tight list item or with ``block_spacing="single"``: the
-paragraph the result left going takes that line in. A result that starts with a backtick right after a code span the
-writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart. A code span the writer put in
-a converted element becomes ``<code>`` HTML too, its code as character references, when the converters' text may break
-it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code block written as
-such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a run of three
-backticks or tildes that may open a code fence stays a span, since without its backticks the run might open one, and so
-do the spans inside such a fence. So does a span after a ``<`` in a converter's result, which may have opened raw HTML
-that the ``>`` of ``<code>`` would end.
+paragraph the result left going takes that line in. A code span on a later line that a code fence from an earlier result
+holds stays a span, since the fence shows it as text and the open backtick run does not reach into it; in a converted
+element or a table cell, which may land elsewhere, it stays HTML. A result that starts with a backtick right after a
+code span the writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart. A code span the
+writer put in a converted element becomes ``<code>`` HTML too, its code as character references, when the converters'
+text may break it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code
+block written as such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a
+run of three backticks or tildes that may open a code fence stays a span, since without its backticks the run might open
+one, and so do the spans inside such a fence. So does a span after a ``<`` in a converter's result, which may have
+opened raw HTML that the ``>`` of ``<code>`` would end. Only a run on the line the result ends on keeps a span, so a
+code block the writer fenced earlier in the document does not.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level
