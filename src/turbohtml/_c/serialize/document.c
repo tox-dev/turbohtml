@@ -2990,38 +2990,38 @@ int th_node_doctype_ids(th_node *node, const Py_UCS4 **public_id, Py_ssize_t *pu
     return 1;
 }
 
-static size_t collect_text(sbuf *out, th_tree *tree, th_node *root, uint8_t also) {
+static size_t collect_text(sbuf *out, th_tree *tree, th_node *root) {
     size_t walked = 0;
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
         TH_WORK_STEP();
         walked++;
-        if (node->type == TH_NODE_TEXT || node->type == also) {
+        if (th_node_is_text(node)) {
             sbuf_put_ucs4(out, need_text(tree, node), node->text_len);
         }
     }
     return walked;
 }
 
-Py_UCS4 *th_node_string_value(th_tree *tree, th_node *node, Py_ssize_t *out_len, size_t *walked) {
+Py_UCS4 *th_node_text_walked(th_tree *tree, th_node *node, Py_ssize_t *out_len, size_t *walked) {
     sbuf out = {0};
-    *walked = collect_text(&out, tree, node, TH_NODE_CDATA);
+    *walked = 0;
+    if (th_node_is_text(node)) {
+        sbuf_put_ucs4(&out, need_text(tree, node), node->text_len);
+    } else {
+        *walked = collect_text(&out, tree, node);
+    }
     return sbuf_finish(&out, out_len);
 }
 
 Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
-    sbuf out = {0};
-    if (node->type == TH_NODE_TEXT) {
-        sbuf_put_ucs4(&out, need_text(tree, node), node->text_len);
-    } else {
-        (void)collect_text(&out, tree, node, TH_NODE_TEXT);
-    }
-    return sbuf_finish(&out, out_len);
+    size_t walked;
+    return th_node_text_walked(tree, node, out_len, &walked);
 }
 
 Py_UCS4 *th_node_child_text(th_tree *tree, th_node *node, Py_ssize_t *out_len) {
     sbuf out = {0};
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
-        if (child->type == TH_NODE_TEXT) {
+        if (th_node_is_text(child)) {
             sbuf_put_ucs4(&out, need_text(tree, child), child->text_len);
         }
     }
@@ -3115,7 +3115,7 @@ static PyObject *snapshot_text_string(th_tree *tree, th_node *root, th_node *fir
     sbuf snapshot = {0};
     Py_UCS4 bits = 0;
     for (th_node *node = first; node != NULL; node = preorder_next(node, root)) {
-        if (node->type != TH_NODE_TEXT || node->text_len == 0) {
+        if (!th_node_is_text(node) || node->text_len == 0) {
             continue;
         }
         const Py_UCS4 *text = need_text(tree, node);
@@ -3249,10 +3249,10 @@ static PyObject *single_text_string(th_tree *tree, th_node *node) {
 }
 
 PyObject *th_node_text_string(th_tree *tree, th_node *root) {
-    th_node *first = root->type == TH_NODE_TEXT ? root : root->first_child;
+    th_node *first = th_node_is_text(root) ? root : root->first_child;
     th_node *only = NULL;
     for (th_node *node = first; node != NULL; node = preorder_next(node, root)) {
-        if (node->type == TH_NODE_TEXT && node->text_len > 0) {
+        if (th_node_is_text(node) && node->text_len > 0) {
             if (only != NULL) {
                 return snapshot_text_string(tree, root, only);
             }
@@ -3271,7 +3271,7 @@ PyObject *th_node_text_string(th_tree *tree, th_node *root) {
 static int collect_text_into(th_tree *tree, th_node *root, Py_UCS4 *buf, Py_ssize_t *out_len) {
     Py_ssize_t pos = 0;
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
-        if (node->type == TH_NODE_TEXT) {
+        if (th_node_is_text(node)) {
             const Py_UCS4 *text = need_text(tree, node);
             if (text == NULL && node->text_len > 0) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
                 return -1;                            /* GCOVR_EXCL_LINE: allocation failure */

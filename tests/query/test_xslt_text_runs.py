@@ -137,3 +137,8 @@ def test_strip_space_tests_the_whole_run() -> None:
 )
 def test_stylesheet_reads_cdata_as_text(content: str, expected: str) -> None:
     assert _transform("<r/>", f'<xsl:template match="/">{content}</xsl:template>') == expected
+
+
+def test_attribute_value_keeps_a_copied_section() -> None:
+    body = '<xsl:template match="/"><o><xsl:attribute name="a"><xsl:copy-of select="/r"/></xsl:attribute></o></xsl:template>'
+    assert _transform("<r>a<s><![CDATA[b]]></s></r>", body, method="xml") == '<o a="ab"/>'

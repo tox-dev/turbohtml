@@ -3501,7 +3501,7 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
         }
     }
     size_t walked;
-    Py_UCS4 *text = th_node_string_value(tree, node, len, &walked);
+    Py_UCS4 *text = th_node_text_walked(tree, node, len, &walked);
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
         return NULL;    /* GCOVR_EXCL_LINE */
     }
@@ -3588,7 +3588,7 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
         return element_string(scope, tree, item.node, len);
     }
     size_t walked;
-    return th_node_string_value(tree, item.node, len, &walked);
+    return th_node_text_walked(tree, item.node, len, &walked);
 }
 
 /* Clinger's fast path: a digit run whose mantissa fits 2^53 with at most 22 digits after the point is
