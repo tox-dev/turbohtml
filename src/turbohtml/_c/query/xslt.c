@@ -10125,6 +10125,29 @@ static int html_name_rewritten(const th_node *element, const char *name, Py_ssiz
     return kind == HTML_ATTR_XMLNS || kind == HTML_ATTR_COLON;
 }
 
+/* Clears the atom in saved, a copy of the attributes of result element `element`, of each name from first on that waits
+   behind DEFERRED_MARK and prints as a name the element carries unmarked: a declaration or an attribute the result made
+   outranks attribute text copied from an HTML parse, which would otherwise replace it in html output. Returns -1 on
+   allocation failure. */
+static int drop_clashing_names(engine *eng, th_node *element, th_node_attr *saved, Py_ssize_t first) {
+    for (Py_ssize_t index = first; index < element->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(eng->out_tree, saved[index].name_atom, &name_len);
+        if (name_len < 2 || name[0] != DEFERRED_MARK) {
+            continue;
+        }
+        const th_node_attr *own;
+        uint32_t atom = th_attr_lookup(eng->out_tree, name + 1, name_len - 1);
+        if (own_attr(eng->out_tree, element, atom, &own) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                          /* GCOVR_EXCL_LINE */
+        }
+        if (own != NULL) {
+            saved[index].name_atom = TH_ATTR_UNKNOWN;
+        }
+    }
+    return 0;
+}
+
 /* Rewrites the attributes of result element `element` in their order. Placing a copy from an HTML parse (settle 0), it
    drops each name XML output cannot write when `method` is xml, and otherwise puts DEFERRED_MARK before it. Settling
    (settle 1), it takes each mark off, keeping the name only where the html method writes it, and sets *unwrap when XML
@@ -10151,9 +10174,16 @@ static int rewrite_html_names(engine *eng, th_node *element, int method, int set
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
     memcpy(saved, element->attrs, (size_t)count * sizeof(th_node_attr));
+    if (settle && method == OUT_HTML && drop_clashing_names(eng, element, saved, first) < 0) { /* GCOVR_EXCL_BR_LINE */
+        PyMem_Free(saved);                                                                     /* GCOVR_EXCL_LINE */
+        return fail(eng, "out of memory");                                                     /* GCOVR_EXCL_LINE */
+    }
     th_node_attrs_clear(eng->out_tree, element);
     int rc = 0;
     for (Py_ssize_t index = 0; index < count; index++) {
+        if (saved[index].name_atom == TH_ATTR_UNKNOWN) {
+            continue;
+        }
         Py_ssize_t name_len;
         const char *name = th_attr_name(eng->out_tree, saved[index].name_atom, &name_len);
         char *marked = NULL;

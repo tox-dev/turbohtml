@@ -13977,6 +13977,41 @@ def test_transform_html_method_writes_copied_xmlns_where_it_declares_nothing(
     assert Transform(sheet)(turbohtml.parse(page)) == expected
 
 
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        pytest.param(
+            '<p xmlns:foo="urn:lit" foo:z="LIT"><xsl:copy-of select="//div/@*"/><foo:c/></p>',
+            '<p xmlns:foo="urn:lit" foo:z="LIT" xmlns="urn:evilX" xlink:href="SRC" k="1"><foo:c></foo:c></p>',
+            id="prefix-declaration-and-attribute",
+        ),
+        pytest.param(
+            f'<w xmlns="{_XHTML}"><xsl:copy-of select="//div/@*"/><c/></w>',
+            f'<w xmlns="{_XHTML}" foo:z="SRC" xmlns:foo="urn:evilF" xlink:href="SRC" k="1"><c></c></w>',
+            id="default-declaration",
+        ),
+        pytest.param(
+            f'<p xmlns:xlink="{_XLINK_URI}" xlink:href="LIT"><xsl:copy-of select="//div/@*"/></p>',
+            f'<p xmlns:xlink="{_XLINK_URI}" xlink:href="LIT" foo:z="SRC" xmlns:foo="urn:evilF"'
+            ' xmlns="urn:evilX" k="1"></p>',
+            id="xlink-attribute",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("method", "frame"),
+    [pytest.param("html", "{}", id="html"), pytest.param("", "<html><body>{}</body></html>", id="default-method")],
+)
+def test_transform_html_method_copied_text_leaves_result_names_alone(
+    literal: str, expected: str, method: str, frame: str
+) -> None:
+    # attribute text copied from an HTML parse declares nothing, so it never replaces a declaration or an attribute the
+    # result element carries under the same printed name
+    sheet = _sheet(f'<xsl:template match="/">{frame.format(literal)}</xsl:template>', method=method)
+    page = turbohtml.parse('<div foo:z="SRC" xmlns:foo="urn:evilF" xmlns="urn:evilX" xlink:href="SRC" k="1"></div>')
+    assert Transform(sheet)(page) == frame.format(expected)
+
+
 @pytest.mark.parametrize(("method", "child"), [("xml", "<c/>"), ("html", "<c></c>")])
 @pytest.mark.parametrize(
     ("instruction", "expected"),
