@@ -15,13 +15,12 @@ from __future__ import annotations
 
 __lazy_modules__ = [
     "itertools",
-    "xml.sax.saxutils",
     f"{__spec__.parent}._html",  # ty: ignore[missing-union-attribute]  # imported modules have a spec
 ]
 
 from itertools import starmap
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple
-from xml.sax.saxutils import quoteattr
 
 from ._html import Element, Node, schema_compile, schema_validate
 
@@ -176,7 +175,7 @@ def _with_ancestor_namespaces(element: Element) -> str:
         for name, value in ancestor.attrs.items():
             if _declares_namespace(name) and name not in declared and isinstance(value, str):
                 declared.add(name)
-                inherited.append(f" {name}={quoteattr(value)}")
+                inherited.append(f' {name}="{value.translate(_ATTRIBUTE_ESCAPES)}"')
         ancestor = ancestor.parent
     text = element.serialize()
     cut = len(element.tag) + 1
@@ -185,6 +184,12 @@ def _with_ancestor_namespaces(element: Element) -> str:
 
 def _declares_namespace(name: str) -> bool:
     return name == "xmlns" or name.startswith("xmlns:")
+
+
+# a parser normalizes a literal tab, line feed or carriage return in an attribute value to a space
+_ATTRIBUTE_ESCAPES: Final[MappingProxyType[int, str]] = MappingProxyType(
+    str.maketrans({"&": "&amp;", "<": "&lt;", '"': "&quot;", "\t": "&#9;", "\n": "&#10;", "\r": "&#13;"})
+)
 
 
 class RelaxNG(_Schema):
