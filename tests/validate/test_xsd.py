@@ -10263,10 +10263,33 @@ _UPA_TABLE_RUN: Final[str] = "".join([
     *(f'<xs:element name="x{index}" minOccurs="0"/>' for index in range(50)),
     *(f'<xs:group ref="t{group}" minOccurs="0"/>' for group in range(64)),
 ])
+_UPA_CLASH_RUN: Final[str] = '<xs:element name="a" minOccurs="0"/><xs:element name="a"/>'
 _UPA_CLASH: Final[str] = (
-    '<xs:complexType name="clash"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/>'
-    '</xs:sequence></xs:complexType><xs:element name="r" type="clash"/>'
+    f'<xs:complexType name="clash"><xs:sequence>{_UPA_CLASH_RUN}</xs:sequence></xs:complexType>'
+    '<xs:element name="r" type="clash"/>'
 )
+
+
+def _upa_big(kind: str, *, large: bool, clash: str = "") -> str:
+    # a model within its allowance when small and past it when large, as a type, a group after its type, a base after
+    # its type, or a run of wide groups whose tables it compares pair by pair; the walk meets a clash leading it last
+    if kind == "pairs":
+        return _upa_pairs(64 if large else 16, clash)
+    model = f"<xs:sequence>{clash}{_upa_nested(390 if large else 10)}</xs:sequence>"
+    return {
+        "nested": f'<xs:complexType name="big">{model}</xs:complexType>',
+        "group": '<xs:complexType name="big"><xs:group ref="g"/></xs:complexType>'
+        f'<xs:group name="g">{model}</xs:group>',
+        "base": '<xs:complexType name="big"><xs:complexContent><xs:extension base="b"/></xs:complexContent>'
+        f'</xs:complexType><xs:complexType name="b">{model}</xs:complexType>',
+    }[kind]
+
+
+def _upa_pairs(groups: int, clash: str) -> str:
+    # each of the optional wide groups meets the tables of those after it, one comparison of 65 names per pair
+    wide = "".join(_upa_wide(f"t{group}", size=65) for group in range(groups))
+    references = "".join(f'<xs:group ref="t{group}" minOccurs="0"/>' for group in range(groups))
+    return f'{wide}<xs:complexType name="big"><xs:sequence>{clash}{references}</xs:sequence></xs:complexType>'
 
 
 def _upa_nested(depth: int) -> str:
@@ -10278,57 +10301,92 @@ def _upa_nested(depth: int) -> str:
     return model
 
 
-def _upa_abstract_chain(width: int) -> str:
-    # each head's table reads the substitution group below it, the chain of heads under it included, while its abstract
-    # members add no entry
-    heads = "".join(
-        f'<xs:element name="h{level}" abstract="true" substitutionGroup="h{level - 1}"/>' for level in range(1, 99)
-    )
-    members = "".join(
-        f'<xs:element name="m{level}_{index}" abstract="true" substitutionGroup="h{level}"/>'
-        for level in range(99)
-        for index in range(width)
-    )
-    references = "".join(f'<xs:element ref="h{level}"/>' for level in range(99))
-    return (
-        f'<xs:element name="h0" abstract="true"/>{heads}{members}<xs:complexType name="heads"><xs:choice>{references}'
-        "</xs:choice></xs:complexType>"
-    )
+_UPA_BIG_KINDS: Final[tuple[str, ...]] = ("nested", "pairs", "group", "base")
 
 
 @pytest.mark.parametrize(
     "definitions",
+    [pytest.param(_upa_big(kind, large=False, clash=_UPA_CLASH_RUN), id=kind) for kind in _UPA_BIG_KINDS],
+)
+def test_unique_particle_attribution_checks_a_model_within_its_allowance(definitions: str) -> None:
+    with pytest.raises(ValueError, match=r"^the content model of complex type 'big' is ambiguous"):
+        XMLSchema(_xsd(definitions))
+
+
+@pytest.mark.parametrize(
+    ("definitions", "children"),
     [
-        pytest.param(_upa_abstract_chain(1), id="steps"),
-        pytest.param(f'<xs:complexType name="deep">{_upa_nested(10)}</xs:complexType>', id="memory"),
+        pytest.param(_upa_big(kind, large=True, clash=_UPA_CLASH_RUN), children, id=kind)
+        for kind, children in zip(
+            _UPA_BIG_KINDS, ("<a/><leaf/>", "<a/><t0_0/>", "<a/><leaf/>", "<a/><leaf/>"), strict=False
+        )
     ],
 )
-def test_unique_particle_attribution_checks_within_its_allowance(definitions: str) -> None:
-    with pytest.raises(ValueError, match="is ambiguous: two particles can take element 'a'"):
-        XMLSchema(_xsd(f"{definitions}{_UPA_CLASH}"))
+def test_unique_particle_attribution_compiles_a_model_past_its_allowance_unchecked(
+    definitions: str, children: str
+) -> None:
+    # a type over a group or base past its allowance cannot be checked either
+    schema = XMLSchema(_xsd(f'{definitions}<xs:element name="r" type="big"/>'))
+    assert schema.validate(parse_xml(f"<r>{children}</r>")).valid
 
 
 @pytest.mark.parametrize(
     "definitions",
     [
-        pytest.param(_upa_abstract_chain(20), id="steps"),
-        pytest.param(f'<xs:complexType name="deep">{_upa_nested(390)}</xs:complexType>', id="memory"),
+        *(
+            pytest.param(f"{_UPA_CLASH}{_upa_big(kind, large=True)}", id=f"{kind}-clash-first")
+            for kind in _UPA_BIG_KINDS
+        ),
+        *(
+            pytest.param(f"{_upa_big(kind, large=True)}{_UPA_CLASH}", id=f"{kind}-clash-last")
+            for kind in _UPA_BIG_KINDS
+        ),
+    ],
+)
+def test_unique_particle_attribution_checks_the_models_beside_one_past_its_allowance(definitions: str) -> None:
+    with pytest.raises(ValueError, match=r"^the content model of complex type 'clash' is ambiguous"):
+        XMLSchema(_xsd(definitions))
+
+
+_UPA_ABSTRACT_CHAIN: Final[str] = "".join([
+    # each head's table reads the substitution group below it, the chain of heads under it included, while its 1,000
+    # abstract members each add no entry
+    '<xs:element name="h0" abstract="true"/>',
+    *(f'<xs:element name="h{level}" abstract="true" substitutionGroup="h{level - 1}"/>' for level in range(1, 99)),
+    *(
+        f'<xs:element name="m{level}_{index}" abstract="true" substitutionGroup="h{level}"/>'
+        for level in range(99)
+        for index in range(1000)
+    ),
+])
+# the walk meets the optional particle after the references, so it finds the check already spent
+_UPA_HEAD_REFERENCES: Final[str] = (
+    '<xs:sequence><xs:element name="z" minOccurs="0"/><xs:choice>'
+    f"{''.join(f'<xs:element ref={chr(34)}h{level}{chr(34)}/>' for level in range(99))}</xs:choice></xs:sequence>"
+)
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
         pytest.param(
-            '<xs:complexType name="deep"><xs:group ref="g"/></xs:complexType>'
-            f'<xs:group name="g"><xs:sequence>{_upa_nested(390)}</xs:sequence></xs:group>',
-            id="memory-in-a-group-after-its-type",
+            f'{_UPA_ABSTRACT_CHAIN}<xs:complexType name="heads">{_UPA_HEAD_REFERENCES}</xs:complexType>',
+            id="substitution-group-tables",
         ),
         pytest.param(
-            '<xs:complexType name="deep"><xs:complexContent><xs:extension base="b"/></xs:complexContent>'
-            f'</xs:complexType><xs:complexType name="b">{_upa_nested(390)}</xs:complexType>',
-            id="memory-in-a-base-after-its-type",
+            f'{_UPA_ABSTRACT_CHAIN}<xs:complexType name="heads"><xs:group ref="g"/></xs:complexType><xs:group name="g">'
+            f"{_UPA_HEAD_REFERENCES}</xs:group>",
+            id="substitution-group-tables-in-a-group-after-its-type",
+        ),
+        pytest.param(
+            f'{_UPA_ABSTRACT_CHAIN}<xs:complexType name="heads"><xs:complexContent><xs:extension base="b"/>'
+            f'</xs:complexContent></xs:complexType><xs:complexType name="b">{_UPA_HEAD_REFERENCES}'
+            "</xs:complexType>",
+            id="substitution-group-tables-in-a-base-after-its-type",
         ),
         pytest.param(
             "".join([
-                *(
-                    f'<xs:group name="t{group}"><xs:choice>{_upa_names(f"n{group}_", 65)}</xs:choice></xs:group>'
-                    for group in range(64)
-                ),
+                *(_upa_wide(f"t{group}", size=65) for group in range(64)),
                 *(
                     f'<xs:group name="h{group}"><xs:choice>{_upa_names("x", 50)}</xs:choice></xs:group>'
                     for group in range(400)
@@ -10339,25 +10397,35 @@ def test_unique_particle_attribution_checks_within_its_allowance(definitions: st
                     for index in range(200)
                 ),
             ]),
-            id="memory-in-groups-of-tables",
+            id="groups-of-tables",
         ),
     ],
 )
-def test_unique_particle_attribution_gives_up_past_its_allowance(definitions: str) -> None:
-    # the check spends its allowance on the models before the clash and stops, so the schema compiles as if it passed;
-    # in the groups of tables, 64 optional references to groups of 65 names stay tables, as each is larger than the
-    # tables before it, so each of the 50 optional names before them is looked up in the 400 groups that list all 50
+def test_unique_particle_attribution_stops_past_the_schema_allowance(definitions: str) -> None:
+    # models each within their own allowance can still add up past the whole check's, which stops it for the models
+    # after: here the tables of substitution groups the models share, or 200 groups that each look 50 names up in the
+    # 400 groups that list them
     schema = XMLSchema(_xsd(f"{definitions}{_UPA_CLASH}"))
     assert schema.validate(parse_xml("<r><a/></r>")).valid
     assert schema.validate(parse_xml("<r><a/><a/></r>")).valid
     assert not schema.validate(parse_xml("<r><a/><a/><a/></r>")).valid
 
 
-def test_unique_particle_attribution_gives_up_in_linear_time(work_steps: WorkSteps) -> None:
+def test_unique_particle_attribution_gives_up_on_a_model_in_linear_time(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(
         lambda depth: partial(XMLSchema, _xsd(f'<xs:complexType name="deep">{_upa_nested(depth)}</xs:complexType>')),
         (90, 360),
     )
+
+
+def test_unique_particle_attribution_gives_up_on_many_models_in_linear_time(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], XMLSchema]:
+        types = "".join(
+            f'<xs:complexType name="deep{index}">{_upa_nested(40)}</xs:complexType>' for index in range(count)
+        )
+        return partial(XMLSchema, _xsd(types))
+
+    work_steps.assert_linear(build, (10, 40))
 
 
 _QNAME_DEFINITIONS: Final[str] = (

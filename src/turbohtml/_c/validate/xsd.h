@@ -4531,10 +4531,17 @@ typedef struct {
    what the check spent before it, so the allowance is checked once per definition. */
 #define TH_XSD_MAX_CONSISTENT_STEPS(nodes) (((int64_t)1 << 20) + (int64_t)(nodes) * 32)
 
-/* The attribution check's allowance. Past it the check gives up and the schema compiles unchecked, so it stays small: a
-   model nested hundreds of levels deep would need a step and a copied first particle per level for each particle. */
-#define TH_XSD_UPA_STEPS(nodes) (((int64_t)1 << 16) + (int64_t)(nodes) * 16)
-#define TH_XSD_UPA_BYTES(nodes) (((int64_t)1 << 20) + (int64_t)(nodes) * 96)
+/* The attribution check's allowance for one group definition or complexType, from the particles of its own model. A
+   model past it compiles unchecked and the check goes on with the next, so it stays small: a model nested many levels
+   deep needs a step and a copied first particle per level for each particle in it. */
+#define TH_XSD_UPA_MODEL_STEPS(particles) (((int64_t)1 << 16) + (int64_t)(particles) * 16)
+#define TH_XSD_UPA_MODEL_BYTES(particles) (((int64_t)1 << 20) + (int64_t)(particles) * 96)
+/* What the whole check may spend, a backstop for schemas of many models that each spend their own allowance: past it
+   the check stops for the rest of the schema. Its fixed part is a few models' worth, so one model past its own
+   allowance leaves the rest of the schema checked, and each model it builds adds what a small model needs to it. */
+#define TH_XSD_UPA_STEPS(nodes) (((int64_t)1 << 20) + (int64_t)(nodes) * 32)
+#define TH_XSD_UPA_BYTES(nodes) (((int64_t)1 << 22) + (int64_t)(nodes) * 96)
+#define XUPA_MODEL_SHARE 1024
 
 typedef struct {
     arena mem;         /* everything the check builds, freed when it ends */
@@ -5217,7 +5224,8 @@ typedef struct {
     int conflict; /* a state inside it is ambiguous: the kind of the clash, else 0 */
     xupa_clash clash;
     int built;
-    int frozen; /* first and tail are built: a type's are only once an extension names it as its base */
+    int frozen;    /* first and tail are built: a type's are only once an extension names it as its base */
+    int unchecked; /* it, or a group or base it uses, ran out of its allowance, so it compiles unchecked */
 } xupa_summary;
 
 /* An entry of the state under construction, with the entry its chain had before it: the same hash slot for a name, the
@@ -5284,21 +5292,46 @@ typedef struct {
     int conflict;
     xupa_clash clash;
     int tables;
-    int64_t steps;
-    int64_t bytes; /* left to take from the arena */
-    int overspent; /* the check gave up: the allowance ran out before it could tell */
+    int64_t steps, bytes;             /* left to the model being checked */
+    int64_t total_steps, total_bytes; /* left to the whole check */
+    int model_overspent;              /* the model being checked ran out of its allowance */
+    int overspent;                    /* the whole check ran out of its allowance and stops */
 } xupa_state;
+
+/* The allowance of a model whose particles are not counted yet. */
+#define XUPA_UNCOUNTED (INT64_MAX / 4)
 
 static const edecl XUPA_NO_NAME = {NULL, 0, NULL, 0, NULL};
 /* The particle of a table entry whose name several particles take. */
 static th_node XUPA_MANY;
 
-static void *xsd_upa_alloc(xupa_state *state, size_t size) {
-    if (state->overspent || (int64_t)size > state->bytes) {
+/* Who pays for an allocation: the model being checked and the whole check, only the whole check for what the first
+   model to need it builds for all, or no one for the growth of an array its entries paid for ahead. */
+enum { XUPA_MODEL, XUPA_SHARED, XUPA_PREPAID };
+
+/* Charges `size` bytes to `payer`. A charge past an allowance refuses nothing, so the walk stays sound, and the next
+   allocation the allowance refuses marks it spent. */
+static void xsd_upa_charge(xupa_state *state, int64_t size, int payer) {
+    if (payer == XUPA_MODEL) {
+        state->bytes -= size;
+    }
+    if (payer != XUPA_PREPAID) {
+        state->total_bytes -= size;
+    }
+}
+
+/* Takes `size` bytes from the arena for `payer`; NULL when the model or the whole check has too little of its
+   allowance left, which marks it spent. */
+static void *xsd_upa_take(xupa_state *state, size_t size, int payer) {
+    if (payer == XUPA_MODEL && (int64_t)size > state->bytes) {
+        state->model_overspent = 1;
+        return NULL;
+    }
+    if (payer != XUPA_PREPAID && (int64_t)size > state->total_bytes) {
         state->overspent = 1;
         return NULL;
     }
-    state->bytes -= (int64_t)size;
+    xsd_upa_charge(state, (int64_t)size, payer);
     void *out = arena_alloc(&state->mem, size);
     if (out == NULL) {    /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
@@ -5306,13 +5339,17 @@ static void *xsd_upa_alloc(xupa_state *state, size_t size) {
     return out;
 }
 
+static void *xsd_upa_alloc(xupa_state *state, size_t size) {
+    return xsd_upa_take(state, size, XUPA_MODEL);
+}
+
 /* Grows an array of the state's arena to hold `need` items, at least doubling. */
-static int xsd_upa_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size) {
+static int xsd_upa_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size, int payer) {
     if (need <= *cap) {
         return 0;
     }
     const Py_ssize_t next = Py_MAX(Py_MAX(*cap * 2, need), 64);
-    void *grown = xsd_upa_alloc(state, (size_t)next * size);
+    void *grown = xsd_upa_take(state, (size_t)next * size, payer);
     if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;       /* GCOVR_EXCL_LINE */
     }
@@ -5327,6 +5364,7 @@ static int xsd_upa_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssi
 static void xsd_upa_spend(xupa_state *state, int64_t cost) {
     TH_WORK_STEPS_ADD(cost);
     state->steps -= cost;
+    state->total_steps -= cost;
 }
 
 static size_t xsd_upa_index(const th_schema *schema, th_node *node) {
@@ -5618,7 +5656,7 @@ static xupa_pair *xsd_upa_slot(xupa_state *state, const xupa_table *left, const 
     if ((state->pair_count + 1) * 2 > state->pair_cap) {
         const xupa_pair *old = state->pairs;
         const size_t old_cap = state->pair_cap;
-        xupa_pair *grown = xsd_upa_alloc(state, old_cap * 2 * sizeof(xupa_pair));
+        xupa_pair *grown = xsd_upa_take(state, old_cap * 2 * sizeof(xupa_pair), XUPA_PREPAID);
         if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return NULL;     /* GCOVR_EXCL_LINE */
         }
@@ -5634,6 +5672,8 @@ static xupa_pair *xsd_upa_slot(xupa_state *state, const xupa_table *left, const 
     const xupa_table *low = left->id < right->id ? left : right, *high = low == left ? right : left;
     const size_t slot = xsd_upa_pair_at(state, low, high);
     if (state->pairs[slot].low == NULL) {
+        /* the memo grows to fewer than four slots per pair, and the arena keeps each array it grew from */
+        xsd_upa_charge(state, 8 * (int64_t)sizeof(xupa_pair), XUPA_MODEL);
         state->pair_count++;
         state->pairs[slot] = (xupa_pair){low, high, NULL, 0, 0};
     }
@@ -5736,7 +5776,7 @@ static void xsd_upa_record(xupa_state *state, const xupa_item *items, Py_ssize_t
     }
     const Py_ssize_t need = state->tail_count + count;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->tail, &state->tail_cap, need, sizeof(xupa_item)) < 0) {
+    if (xsd_upa_grow(state, (void **)&state->tail, &state->tail_cap, need, sizeof(xupa_item), XUPA_MODEL) < 0) {
         return; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -5765,7 +5805,7 @@ static int xsd_upa_show(xupa_state *state, Py_ssize_t id) {
         return 0;
     }
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->shown, &state->shown_cap, id + 1, sizeof(Py_ssize_t)) < 0) {
+    if (xsd_upa_grow(state, (void **)&state->shown, &state->shown_cap, id + 1, sizeof(Py_ssize_t), XUPA_PREPAID) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -5787,7 +5827,8 @@ static int xsd_upa_place(xupa_state *state, const th_schema *schema, const xupa_
     const named_vec *uris = item->kind == XUPA_WILD ? xsd_upa_uris(schema, item->particle) : NULL;
     const Py_ssize_t links = item->kind == XUPA_WILD ? XUPA_LINKS + (uris != NULL ? uris->len : 0) : XUPA_LINKS;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1 + links, sizeof(xupa_log)) < 0 ||
+    if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1 + links, sizeof(xupa_log), XUPA_MODEL) <
+            0 ||
         (item->kind == XUPA_TABLE && xsd_upa_show(state, item->table->id) < 0)) {
         return -1; /* GCOVR_EXCL_LINE */
     }
@@ -5880,7 +5921,7 @@ static int xsd_upa_push_entries(xupa_state *state, const th_schema *schema, cons
 /* Checks an item against the state and adds it, unless the state already holds it. Each check costs at most the state
    it meets, so stopping once the allowance is spent bounds the walk. */
 static int xsd_upa_push(xupa_state *state, const th_schema *schema, const xupa_item *item) {
-    if (state->steps < 0) {
+    if (state->steps < 0 || state->total_steps < 0) {
         return xsd_upa_clash(state, XUPA_LIMIT, &XUPA_NO_NAME);
     }
     if (item->kind == XUPA_TABLE && xsd_upa_spreads(state, item->table)) {
@@ -5896,7 +5937,7 @@ static int xsd_upa_push(xupa_state *state, const th_schema *schema, const xupa_i
             return -1;
         }
         /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-        if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1, sizeof(xupa_log)) < 0) {
+        if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1, sizeof(xupa_log), XUPA_MODEL) < 0) {
             return -1; /* GCOVR_EXCL_LINE */
         }
         /* GCOVR_EXCL_BR_STOP */
@@ -6048,6 +6089,8 @@ static xupa_item *xsd_upa_freeze(xupa_state *state, const th_schema *schema, con
         return NULL;                                                             /* GCOVR_EXCL_LINE */
     }
     *table = (xupa_table){.items = entries, .wilds = wild_items, .id = state->tables++};
+    /* the tables a state shows grow to fewer than two slots per table, and the arena keeps each array it grew from */
+    xsd_upa_charge(state, 4 * (int64_t)sizeof(Py_ssize_t), XUPA_MODEL);
     Py_ssize_t at = 0;
     for (Py_ssize_t index = 0; index < count; index++) {
         const xupa_item *item = &items[index];
@@ -6130,9 +6173,11 @@ static const xupa_table *xsd_upa_group_table(th_schema *schema, xupa_state *stat
         const xnode *member = state->forest[clock];
         count += member != NULL && !member->abstract && xsd_member_of(schema, member, head);
     }
-    xsd_upa_spend(state, head->leave - head->enter);
-    xupa_entry *entries = xsd_upa_alloc(state, (size_t)(count + 1) * sizeof(xupa_entry));
-    xupa_table *table = xsd_upa_alloc(state, sizeof(xupa_table));
+    /* the first model to meet the head builds its table for all, so only the whole check pays for it */
+    TH_WORK_STEPS_ADD(head->leave - head->enter);
+    state->total_steps -= head->leave - head->enter;
+    xupa_entry *entries = xsd_upa_take(state, (size_t)(count + 1) * sizeof(xupa_entry), XUPA_SHARED);
+    xupa_table *table = xsd_upa_take(state, sizeof(xupa_table), XUPA_SHARED);
     if (entries == NULL || table == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return NULL;                        /* GCOVR_EXCL_LINE */
     }
@@ -6148,6 +6193,7 @@ static const xupa_table *xsd_upa_group_table(th_schema *schema, xupa_state *stat
     }
     qsort(entries, (size_t)count, sizeof(xupa_entry), xsd_upa_entry_order);
     *table = (xupa_table){.items = entries, .count = count, .id = state->tables++, .head = head};
+    xsd_upa_charge(state, 4 * (int64_t)sizeof(Py_ssize_t), XUPA_SHARED);
     /* the members of a head are global, so all share its namespace */
     table->spaced[xsd_upa_space(&head->want)] = count > 0 ? &head->want : NULL;
     if (xsd_upa_hold(state, table) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
@@ -6180,7 +6226,7 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
     }
     Py_ssize_t depth = 0;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, 1, sizeof(xupa_frame)) < 0) {
+    if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, 1, sizeof(xupa_frame), XUPA_MODEL) < 0) {
         return NULL; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -6195,7 +6241,8 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
             /* a particle has one parent, and the first call of a definition reaches every particle under its root */
             th_node *child = members->particles[frame->index++].node;
             /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-            if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, depth + 1, sizeof(xupa_frame)) < 0) {
+            if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, depth + 1, sizeof(xupa_frame),
+                             XUPA_MODEL) < 0) {
                 return NULL; /* GCOVR_EXCL_LINE */
             }
             /* GCOVR_EXCL_BR_STOP */
@@ -6376,7 +6423,7 @@ static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle
 static int xsd_upa_walk(th_schema *schema, xupa_state *state, th_node *root) {
     Py_ssize_t depth = 0;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, 1, sizeof(xupa_frame)) < 0) {
+    if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, 1, sizeof(xupa_frame), XUPA_MODEL) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -6426,7 +6473,8 @@ static int xsd_upa_walk(th_schema *schema, xupa_state *state, th_node *root) {
             state->floor = state->top;
         }
         /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-        if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, depth + 1, sizeof(xupa_frame)) < 0) {
+        if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, depth + 1, sizeof(xupa_frame), XUPA_MODEL) <
+            0) {
             return -1; /* GCOVR_EXCL_LINE */
         }
         /* GCOVR_EXCL_BR_STOP */
@@ -6473,15 +6521,18 @@ static int xsd_upa_definition(th_schema *schema, xupa_state *state, th_node *roo
 }
 
 /* Builds the summaries of the group definitions a definition's particles refer to, and queues the complexTypes of its
-   local declarations, before its own walk takes the state. */
-static int xsd_upa_prepare(th_schema *schema, xupa_state *state, th_node *root) {
+   local declarations, before its own walk takes the state; counts its particles into *particles. -1 when a group it
+   refers to compiles unchecked. */
+static int xsd_upa_prepare(th_schema *schema, xupa_state *state, th_node *root, Py_ssize_t *particles) {
     int descend = XEDC_MODEL_GROUPS[xsd_edc_kind(schema, root)];
     th_node *node = root;
     while (node != NULL) {
         const int kind = xsd_edc_kind(schema, node);
         xsd_upa_spend(state, 1);
+        ++*particles;
         if (kind == XSD_GROUP) {
-            if (xsd_upa_summary(schema, state, xsd_group_target(schema, node), 1) == NULL) {
+            const xupa_summary *group = xsd_upa_summary(schema, state, xsd_group_target(schema, node), 1);
+            if (group == NULL || group->unchecked) {
                 return -1;
             }
         } else if (kind == XSD_ELEMENT) {
@@ -6511,7 +6562,11 @@ static th_node *xsd_upa_model(th_schema *schema, th_node *definition, th_node **
 /* Keeps the clash the walk met in the summary; -1 when the walk overspent instead. */
 static int xsd_upa_keep_clash(xupa_state *state, xupa_summary *summary) {
     if (state->conflict == XUPA_LIMIT) {
-        state->overspent = 1;
+        if (state->steps < 0) {
+            state->model_overspent = 1;
+        } else {
+            state->overspent = 1;
+        }
         return -1;
     }
     summary->conflict = state->conflict;
@@ -6519,21 +6574,16 @@ static int xsd_upa_keep_clash(xupa_state *state, xupa_summary *summary) {
     return 0;
 }
 
-/* The summary of a group definition or complexType, built once, and its first and tail tables when `frozen` asks for
-   them: a type that no extension names as its base needs none, so a type checked before an extension names it is walked
-   a second time. A group's clash is kept for the types that use it, as a group no type uses is no content model, and a
-   summary that keeps a clash needs no tables. NULL when the check overspends, with an exception when memory runs out.
- */
-static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state, th_node *definition, int frozen) {
-    xupa_summary *summary = &state->summaries[xsd_upa_index(schema, definition)];
-    if (summary->built && (summary->frozen || summary->conflict != 0)) {
-        return summary;
-    }
+/* Builds the summary `xsd_upa_summary` keeps for a definition, within the allowance of the definition's own particles.
+   NULL when it, or a group or base it uses, runs out of its allowance, or when the whole check does, with an exception
+   when memory runs out. */
+static const xupa_summary *xsd_upa_build(th_schema *schema, xupa_state *state, th_node *definition, int frozen,
+                                         xupa_summary *summary) {
     *summary = (xupa_summary){.nullable = 1, .passable = 1, .built = 1};
     th_node *base = NULL;
     th_node *model = xsd_upa_model(schema, definition, &base);
     const xupa_summary *inherited = NULL;
-    if (base != NULL && (inherited = xsd_upa_summary(schema, state, base, 1)) == NULL) {
+    if (base != NULL && ((inherited = xsd_upa_summary(schema, state, base, 1)) == NULL || inherited->unchecked)) {
         return NULL;
     }
     if (inherited != NULL && inherited->conflict != 0) {
@@ -6541,9 +6591,12 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
         summary->clash = inherited->clash;
         return summary;
     }
-    if (model != NULL && xsd_upa_prepare(schema, state, model) < 0) {
+    Py_ssize_t particles = 0;
+    if (model != NULL && xsd_upa_prepare(schema, state, model, &particles) < 0) {
         return NULL;
     }
+    state->steps = TH_XSD_UPA_MODEL_STEPS(particles) - (XUPA_UNCOUNTED - state->steps);
+    state->bytes = TH_XSD_UPA_MODEL_BYTES(particles) - (XUPA_UNCOUNTED - state->bytes);
     /* past a base that takes no sequence, the extension's own particles are never reached */
     const int reached = inherited == NULL || inherited->passable;
     const xupa_first *first = NULL;
@@ -6617,6 +6670,36 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
     return summary;
 }
 
+/* The summary of a group definition or complexType, built once, and its first and tail tables when `frozen` asks for
+   them: a type that no extension names as its base needs none, so a type checked before an extension names it is walked
+   a second time. A group's clash is kept for the types that use it, as a group no type uses is no content model, and a
+   summary that keeps a clash needs no tables. Each build has an allowance of its own, so a model past it compiles
+   unchecked without taking the check from the models after it. NULL when the whole check overspends, with an exception
+   when memory runs out. */
+static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state, th_node *definition, int frozen) {
+    xupa_summary *summary = &state->summaries[xsd_upa_index(schema, definition)];
+    if (summary->built && (summary->frozen || summary->conflict != 0 || summary->unchecked)) {
+        return summary;
+    }
+    const int64_t steps = state->steps, bytes = state->bytes;
+    const int model_overspent = state->model_overspent;
+    state->steps = state->bytes = XUPA_UNCOUNTED;
+    state->model_overspent = 0;
+    state->total_bytes += XUPA_MODEL_SHARE;
+    const xupa_summary *built = xsd_upa_build(schema, state, definition, frozen, summary);
+    /* a walk past its allowance may have read a refused allocation as no clash, so what it found proves nothing */
+    if (state->overspent) {
+        built = NULL;
+    } else if (!state->mem.no_memory && (built == NULL || state->model_overspent)) { /* GCOVR_EXCL_BR_LINE: OOM */
+        *summary = (xupa_summary){.built = 1, .unchecked = 1};
+        built = summary;
+    }
+    state->steps = steps;
+    state->bytes = bytes;
+    state->model_overspent = model_overspent;
+    return built;
+}
+
 /* How an error names a complexType: by its name, or by the element whose anonymous type it is. */
 /* A wildcard's namespace attribute as written, ##any when it has none. */
 static const char *xsd_upa_wild_spec(th_schema *schema, th_node *wild, char *buffer, size_t size) {
@@ -6647,8 +6730,7 @@ static const char *xsd_upa_subject(th_schema *schema, th_node *type, char *buffe
 static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
     state->subject = type;
     const xupa_summary *summary = xsd_upa_summary(schema, state, type, 0);
-    /* past the allowance the check stops: a walk that overspent may have read a refused allocation as no clash */
-    if (summary == NULL || state->overspent) {
+    if (summary == NULL) {
         return -1;
     }
     if (summary->conflict == 0) {
@@ -6684,8 +6766,9 @@ static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
 
 static int xsd_upa_check(th_schema *schema, xupa_state *state) {
     const size_t nodes = (size_t)schema->sqname_count;
-    state->steps = TH_XSD_UPA_STEPS(nodes);
-    state->bytes = INT64_MAX; /* the arrays of one entry per node stay outside the allowance */
+    state->steps = state->bytes = XUPA_UNCOUNTED;
+    state->total_steps = TH_XSD_UPA_STEPS(nodes);
+    state->total_bytes = INT64_MAX; /* the arrays of one entry per node stay outside the allowance */
     state->slot_cap = 64;
     while (state->slot_cap < nodes) {
         state->slot_cap *= 2;
@@ -6711,7 +6794,7 @@ static int xsd_upa_check(th_schema *schema, xupa_state *state) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
-    state->bytes = TH_XSD_UPA_BYTES(nodes);
+    state->total_bytes = TH_XSD_UPA_BYTES(nodes);
     memset(state->firsts, 0, nodes * sizeof(xupa_first));
     memset(state->summaries, 0, nodes * sizeof(xupa_summary));
     memset(state->groups, 0, nodes * sizeof(const xupa_table *));
