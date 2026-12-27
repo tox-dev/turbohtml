@@ -95,8 +95,17 @@ def _methods(cls: type) -> Iterator[FunctionType]:
 
 
 def _module_path(code: CodeType) -> str:
-    path: Final[str] = Path(code.co_filename).resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix()
-    return path.removeprefix("src/").removeprefix("tools/")
+    # coverage data names turbohtml's files by their place in the package, which also holds for a wheel installed
+    # outside the checkout, as packagers test it
+    path: Final[Path] = Path(code.co_filename).resolve()
+    package: Final[Path] = Path(importlib.import_module("turbohtml").__path__[0]).resolve()
+    if path.is_relative_to(package):
+        return f"turbohtml/{path.relative_to(package).as_posix()}"
+    checkout: Final[Path] = Path(__file__).resolve().parents[2]
+    if path.is_relative_to(checkout):
+        return path.relative_to(checkout).as_posix().removeprefix("src/").removeprefix("tools/")
+    msg = f"{path} lies neither in the turbohtml package at {package} nor in the checkout at {checkout}"
+    raise ValueError(msg)
 
 
 def _lines(code: CodeType) -> frozenset[int]:

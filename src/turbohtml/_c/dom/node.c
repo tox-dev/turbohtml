@@ -584,7 +584,7 @@ static PyObject *string_walker_next(PyObject *self) {
     while (walker->current != NULL) {
         th_node *node = walker->current;
         walker->current = preorder_next(node, walker->root);
-        if (node->type != TH_NODE_TEXT) {
+        if (!th_node_is_text(node)) {
             continue;
         }
         Py_ssize_t len;
@@ -1792,10 +1792,10 @@ static PyGetSetDef node_getset[] = {
      "an iterator over nodes after this one in document order, excluding its descendants", NULL},
     {"preceding", node_get_preceding, NULL,
      "an iterator over nodes before this one in document order, nearest first, excluding its ancestors", NULL},
-    {"strings", node_get_strings, NULL, "an iterator over the text of every Text descendant", NULL},
+    {"strings", node_get_strings, NULL, "an iterator over the text of every Text and CDATA descendant", NULL},
     {"stripped_strings", node_get_stripped_strings, NULL,
      "strings with surrounding whitespace removed and blank runs skipped", NULL},
-    {"text", node_get_text, NULL, "the concatenated character data of every Text descendant", NULL},
+    {"text", node_get_text, NULL, "the concatenated character data of every Text and CDATA descendant", NULL},
     {"html", node_get_html, NULL, "the HTML serialization of this node and its subtree", NULL},
     {"inner_html", node_get_inner_html, NULL, "the HTML serialization of this node's children", NULL},
     {"inner_xml", node_get_inner_xml, NULL, "the well-formed XML/XHTML serialization of this node's children", NULL},

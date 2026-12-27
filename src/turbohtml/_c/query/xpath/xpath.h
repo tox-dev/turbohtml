@@ -74,6 +74,56 @@ static inline Py_ssize_t xp_namespace_ordinal(Py_ssize_t attr) {
     return (-2 - attr) / 2;
 }
 
+/* XPath 1.0 section 5.7 reads a CDATA section as character data, never has two text nodes side by side and has no text
+   node without a character, so a run of adjacent text and CDATA siblings holding a character is one text node. Its
+   first member stands for it: the axes yield that member alone, and its string-value (xp_text_string) holds the whole
+   run. */
+static inline int xp_is_text(const struct th_node *node) {
+    return node->type == TH_NODE_TEXT || node->type == TH_NODE_CDATA;
+}
+
+static inline int xp_text_continues(const struct th_node *node) {
+    return xp_is_text(node) && node->prev_sibling != NULL && xp_is_text(node->prev_sibling);
+}
+
+static inline int xp_text_is_run(const struct th_node *node) {
+    return node->next_sibling != NULL && xp_is_text(node->next_sibling);
+}
+
+/* Whether node and the run members after it hold no character. */
+static inline int xp_text_empty(const struct th_node *node) {
+    for (; node != NULL && xp_is_text(node); node = node->next_sibling) {
+        if (node->text_len != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Whether node is text that no node of the data model stands for: a later member of a run, or a run without a
+   character. */
+static inline int xp_text_hidden(const struct th_node *node) {
+    return xp_is_text(node) && (xp_text_continues(node) || (node->text_len == 0 && xp_text_empty(node)));
+}
+
+/* Whether a node of the data model stands for a child: neither a doctype, which XPath 1.0 has no node type for, nor
+   hidden text. */
+static inline int xp_child_is_node(const struct th_node *node) {
+    return node->type != TH_NODE_DOCTYPE && !xp_text_hidden(node);
+}
+
+/* The first member of the run node belongs to, or node when it is not text. */
+static inline struct th_node *xp_text_head(struct th_node *node) {
+    while (xp_text_continues(node)) {
+        node = node->prev_sibling;
+    }
+    return node;
+}
+
+/* The string-value of the text node whose first member is node: the run's characters joined, PyMem-allocated with the
+   length in *len, NULL out of memory. */
+Py_UCS4 *xp_text_string(struct th_tree *tree, struct th_node *node, Py_ssize_t *len);
+
 /* xp_item_rank of an element's first attribute, above the ranks of its namespace nodes. */
 #define XP_ATTRIBUTE_RANK (PY_SSIZE_T_MAX / 2)
 

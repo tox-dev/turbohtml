@@ -1908,7 +1908,7 @@ static TH_NOINLINE th_node *concat_chain_text(th_node *node) {
         }
         node = node->first_child;
     }
-    return node->type == TH_NODE_TEXT ? node : NULL;
+    return node->type == TH_NODE_TEXT && !xp_text_is_run(node) ? node : NULL;
 }
 
 static inline int concat_text_view(th_tree *tree, th_node *node, const Py_UCS4 **part, Py_ssize_t *len) {
@@ -1935,7 +1935,7 @@ static int concat_item_view(th_tree *tree, xp_item item, const Py_UCS4 **part, P
             node->first_child->type == TH_NODE_TEXT) {
             node = node->first_child;
         }
-        if (node->type == TH_NODE_TEXT || node->type == TH_NODE_COMMENT) {
+        if ((node->type == TH_NODE_TEXT && !xp_text_is_run(node)) || node->type == TH_NODE_COMMENT) {
             return concat_text_view(tree, node, part, len);
         }
         th_node *leaf = concat_chain_text(node);
@@ -2034,7 +2034,7 @@ static inline int concat_item_chars(th_tree *tree, xp_item item, const void **ch
         if (leaf == NULL) {
             return 0;
         }
-    } else if (leaf->type != TH_NODE_TEXT && leaf->type != TH_NODE_COMMENT) {
+    } else if ((leaf->type != TH_NODE_TEXT || xp_text_is_run(leaf)) && leaf->type != TH_NODE_COMMENT) {
         return 0;
     }
     *len = leaf->text_len;

@@ -214,6 +214,12 @@ static inline uint32_t th_node_values_seq(const th_node *node) {
     return node->attr_values_shared ? node->values_seq : node->seq;
 }
 
+/* Whether node is character data the DOM reads as text: a Text node, or a CDATA section, which the DOM makes a kind of
+   Text, so textContent and the text accessors take its characters. */
+static inline int th_node_is_text(const th_node *node) {
+    return node->type == TH_NODE_TEXT || node->type == TH_NODE_CDATA;
+}
+
 /* The next node of a pre-order walk bounded to root's subtree, or NULL once the walk is done. */
 static inline th_node *preorder_next(th_node *current, th_node *root) {
     if (current->first_child != NULL) {
@@ -900,12 +906,12 @@ int th_node_text_is_blank(th_tree *tree, th_node *node);
    *out_len receives the length; returns NULL on allocation failure. */
 Py_UCS4 *th_node_data(th_tree *tree, th_node *node, Py_ssize_t *out_len);
 
-/* The concatenated character data of every Text descendant of node, in document
-   order. PyMem-allocated; *out_len receives the length. NULL on failure. */
+/* The concatenated character data of every Text and CDATA descendant of node (th_node_is_text), in document
+   order: the DOM text content. PyMem-allocated; *out_len receives the length. NULL on failure. */
 Py_UCS4 *th_node_text(th_tree *tree, th_node *node, Py_ssize_t *out_len);
 /* th_node_text that also stores in *walked how many descendants it visited, so a caller can charge the walk. */
 Py_UCS4 *th_node_text_walked(th_tree *tree, th_node *node, Py_ssize_t *out_len, size_t *walked);
-/* The concatenated character data of node's Text children only, in order (the
+/* The concatenated character data of node's Text and CDATA children only, in order (the
    DOM "child text content"). Every Text node has one parent, so reading it for
    each element of a walk stays linear, where th_node_text on nested elements
    reads the innermost text once per ancestor. */

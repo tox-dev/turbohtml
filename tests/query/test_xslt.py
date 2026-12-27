@@ -4091,11 +4091,14 @@ def test_transform_key_use_builds_the_key_it_calls() -> None:
 
 
 def test_transform_key_use_chain_is_depth_limited() -> None:
-    # PyPy's recursion limit answers the key chain before the 400-level cap does
+    # PyPy's recursion limit answers the key chain before the 400-level cap does. CPython on musl ignores the thread's
+    # real stack and budgets a fixed one, 1 MB in the python:alpine images, which the chain's ~3 kB per level fills
+    # before the cap, whatever stack the test gives the thread
     message: Final[str] = (
         "maximum recursion depth exceeded while applying an XSLT stylesheet"
         if sys.implementation.name == "pypy"
-        else "building an xsl:key exceeds the nesting limit of 400 levels"
+        else r"building an xsl:key exceeds the nesting limit of 400 levels"
+        r"|Stack overflow \(used \d+ kB\) while applying an XSLT stylesheet"
     )
     with pytest.raises(RecursionError, match=message):
         _run("<r><a>x</a></r>", _key_chain(400 + 2) + _KEY_LOOKUP)
@@ -12388,15 +12391,16 @@ def test_key_attribute_values_set_after_parsing_have_allowance() -> None:
         sheet(source)
 
 
-def test_key_entries_that_form_no_runs_have_allowance() -> None:
-    # every other following sibling files each item under a value apart from its neighbours', 2.9 million runs
+def test_key_entries_that_form_no_runs_have_allowance(pointer_scale: int) -> None:
+    # every other following sibling files each item under a value apart from its neighbours', 2.9 million runs on a
+    # 64-bit build, where a run costs the bytes of four characters, and two on a 32-bit build
     sheet = Transform(
         _sheet(
             '<xsl:key name="k" match="i" use="following-sibling::i[position() mod 2 = 1]/@a"/>'
             "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'v7'))\"/></xsl:template>"
         )
     )
-    source = parse_xml(_valued_items(3400))
+    source = parse_xml(_valued_items(3400 * pointer_scale))
     with pytest.raises(ValueError, match="key values exceed the allowance"):
         sheet(source)
 
@@ -13880,6 +13884,13 @@ def test_transform_copied_html_names_with_a_colon_nest() -> None:
     sheet = _sheet('<xsl:template match="/"><r><xsl:copy-of select="//body/*"/></r></xsl:template>', method="xml")
     page = turbohtml.parse("<a:b><c:d><i>t</i></c:d>u<e:f></e:f></a:b>")
     assert Transform(sheet)(page) == "<r><i>t</i>u</r>"
+
+
+def test_transform_copied_html_name_with_a_colon_keeps_its_text_run_once() -> None:
+    # text beside CDATA is one XPath text node, copied whole from its first part
+    sheet = _sheet('<xsl:template match="/"><r><xsl:copy-of select="//svg/*"/></r></xsl:template>', method="xml")
+    page = turbohtml.parse("<svg><foo:bar>a<![CDATA[b]]>c<g/>d</foo:bar></svg>")
+    assert Transform(sheet)(page) == f'<r>abc<g xmlns="{_SVG_URI}"/>d</r>'
 
 
 _NAMES_PAGE: Final[str] = '<div class="c" ab="1" xmlnsq="2" xmlns="u" xmlns:p="v" p:x="3">t</div>'

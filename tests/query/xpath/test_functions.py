@@ -3392,7 +3392,6 @@ def test_regex_cache_bounds_what_its_programs_hold_together(
 @pytest.mark.parametrize(
     ("markup", "argument", "count"),
     [
-        pytest.param("<p>" * 4000, "//*", 1100, id="nodes"),
         pytest.param(f"<p>{'x' * 100000}", "string(/)", 200, id="string"),
         pytest.param(f"<p>{'x' * 8_500_000}", "string(/)", 3, id="three-strings"),
         pytest.param(f"<p>{'x' * 20_000}", "/", 10_000, id="node-string"),
@@ -3403,6 +3402,13 @@ def test_xpath_function_arguments_share_memory_allowance(markup: str, argument: 
     expression = f"concat({','.join([argument] * count)})"
     with pytest.raises(ValueError, match="64 MiB"):
         turbohtml.parse(markup).xpath(expression)
+
+
+def test_xpath_function_node_set_arguments_share_memory_allowance(pointer_scale: int) -> None:
+    # a held node-set argument is charged its items' bytes, which a 32-bit build halves
+    expression = f"concat({','.join(['//*'] * 1100)})"
+    with pytest.raises(ValueError, match="64 MiB"):
+        turbohtml.parse("<p>" * 4000 * pointer_scale).xpath(expression)
 
 
 def test_xpath_concat_many_short_arguments() -> None:
