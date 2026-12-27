@@ -2841,7 +2841,7 @@ def test_converter_html_block_in_a_container_leaves_no_live_tag(host: str, text:
     [
         pytest.param("- <x-a>\n<pre>", "- <x-a>\n<pre>\n</pre>", id="block-after-an-item"),
         pytest.param("a\n</x-a>\n<pre>", "a\n</x-a>\n<pre>\n</pre>", id="block-after-a-tag-that-cannot-interrupt"),
-        pytest.param("> <!--\n<pre>", "> <!--\n<pre>\n</pre>-->", id="either-block-may-be-open"),
+        pytest.param("> <!--\n<pre>", "> <!--\n<pre>\n</pre><!-->", id="either-block-may-be-open"),
         pytest.param("- <div><img title='\nx", "- <div><img title=''>\nx", id="tag-closed-where-the-block-may-end"),
         pytest.param(
             "<div title='\n\n<div title='\n\n<pre>",
@@ -2854,6 +2854,39 @@ def test_converter_html_block_a_container_may_end_gets_its_end(result: str, expe
     converters: dict[str, Converter] = {"u": lambda _element, _text: result}
     markdown = parse("<p><u>a</u>&lt;b onclick=alert(1)&gt;</p>").to_markdown(Markdown(converters=converters))
     assert markdown == f"{expected}\n\n\\<b onclick=alert(1)>"
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<section>s</section><p>z</p>",
+            {"section": lambda _element, text: f"> <!--{text}"},
+            "> <!--s\n<!-->\n\nz",
+            id="quote",
+        ),
+        pytest.param(
+            "<section>s</section><p>z</p>",
+            {"section": lambda _element, text: f"- <!--{text}"},
+            "- <!--s\n<!-->\n\nz",
+            id="list-item",
+        ),
+        pytest.param(
+            "<blockquote><article><h6>s</h6><p>z</p></article></blockquote>",
+            {"article": lambda _element, text: f"> {text}", "h6": lambda _element, text: f"<!--{text}"},
+            "> > <!--s\n> <!-->\n> \n> z",
+            id="quote-around-the-result",
+        ),
+    ],
+)
+def test_converter_comment_left_open_in_a_container_gets_an_empty_comment(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # the writer's line that ends the comment lies outside the container the comment opened in, which a reader ends
+    # there, leaving the comment open in the HTML; an empty comment there is an HTML block that ends it (4.6)
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert parse(MarkdownIt("commonmark").render(markdown)).select("p")[-1].text == "z"
 
 
 @pytest.mark.parametrize(
