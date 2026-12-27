@@ -933,10 +933,14 @@ typedef struct {
 
 /* One xsl:strip-space / xsl:preserve-space element-name token (section 3.4). strip marks
    the default action; specificity and precedence resolve a name that both sets cover, with
-   higher import precedence, then higher specificity, winning. */
+   higher import precedence, then higher specificity, winning. A NameTest other than "*" is a match pattern, prog, so it
+   matches by expanded name as a template's does; a token that is no NameTest has neither and matches nothing. */
 typedef struct {
     const Py_UCS4 *name;
     Py_ssize_t name_len;
+    const xp_program *prog;
+    th_node *instruction; /* the xsl:strip-space or xsl:preserve-space element, whose declarations bind prog */
+    int any;
     int strip;
     double specificity;
     int precedence;
@@ -1267,6 +1271,7 @@ typedef struct engine {
     xslt_space *spaces;
     Py_ssize_t nspaces;
     Py_ssize_t spaces_cap;
+    match_set *space_sets; /* per run, the elements each spaces entry's prog matches */
     xslt_nsalias *aliases;
     Py_ssize_t naliases;
     Py_ssize_t aliases_cap;
@@ -9905,6 +9910,18 @@ static int parse_space(engine *eng, th_node *element, int strip) {
         xslt_space *entry = &eng->spaces[eng->nspaces++];
         entry->name = list + start;
         entry->name_len = index - start;
+        entry->any = entry->name_len == 1 && entry->name[0] == '*';
+        entry->instruction = element;
+        entry->prog = NULL;
+        int prefixed_wildcard = entry->name_len >= 3 && entry->name[entry->name_len - 1] == '*' &&
+                                xml_is_ncname(entry->name, entry->name_len - 2) &&
+                                entry->name[entry->name_len - 2] == ':';
+        if (!entry->any && (prefixed_wildcard || xml_is_qname(entry->name, entry->name_len))) {
+            entry->prog = compile_pattern(eng, element, entry->name, entry->name_len);
+            if (entry->prog == NULL) {
+                return -1;
+            }
+        }
         entry->strip = strip;
         entry->specificity = space_specificity(entry->name, entry->name_len);
         entry->precedence = eng->precedence;
@@ -11235,6 +11252,12 @@ static PyObject *serialize_markup(engine *eng, th_node *root) {
 /* ---- engine lifecycle ----------------------------------------------------- */
 
 static void engine_clear(engine *eng) {
+    if (eng->space_sets != NULL) {
+        for (Py_ssize_t index = 0; index < eng->nspaces; index++) {
+            match_set_free(&eng->space_sets[index]);
+        }
+        PyMem_Free(eng->space_sets);
+    }
     xp_id_cache_clear(&eng->src_ids);
     xp_lang_memo_free(eng->src_langs);
     xp_name_memo_free(eng->src_names);
@@ -11669,15 +11692,7 @@ static int element_strips_space(const engine *eng, const th_node *element) {
     double best_specificity = 0;
     for (Py_ssize_t index = 0; index < eng->nspaces; index++) {
         const xslt_space *entry = &eng->spaces[index];
-        /* A prefixed wildcard "ns:*" matches any element whose QName carries that prefix. */
-        int prefixed_wildcard =
-            entry->name_len >= 2 && entry->name[entry->name_len - 1] == '*' && entry->name[entry->name_len - 2] == ':';
-        int matches = (entry->name_len == 1 && entry->name[0] == '*') ||
-                      (prefixed_wildcard && element->text_len >= entry->name_len - 1 &&
-                       memcmp(entry->name, element->text, (size_t)(entry->name_len - 1) * sizeof(Py_UCS4)) == 0) ||
-                      (!prefixed_wildcard && entry->name_len == element->text_len &&
-                       memcmp(entry->name, element->text, (size_t)element->text_len * sizeof(Py_UCS4)) == 0);
-        if (!matches) {
+        if (!entry->any && !match_set_has(&eng->space_sets[index], element, -1)) {
             continue;
         }
         int better;
@@ -11696,6 +11711,56 @@ static int element_strips_space(const engine *eng, const th_node *element) {
         }
     }
     return best_strip;
+}
+
+/* Evaluate each strip/preserve NameTest as a template's match pattern over the source, before stripping changes it,
+   with caches of its own that the stripped tree does not reuse. Returns 0, or -1 with the error set. */
+static int space_sets_build(engine *eng) {
+    eng->space_sets = PyMem_Calloc((size_t)eng->nspaces, sizeof(match_set));
+    if (eng->space_sets == NULL) {         /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    int xml = th_tree_is_xml(eng->src_tree);
+    for (Py_ssize_t index = 0; index < eng->nspaces; index++) {
+        const xslt_space *entry = &eng->spaces[index];
+        if (entry->prog == NULL) {
+            continue;
+        }
+        xp_result matched;
+        const char *feature = NULL;
+        xslt_pattern_scope scope = {.eng = eng, .instruction = entry->instruction};
+        xp_lang_memo *langs = NULL;
+        xp_caches *order = NULL;
+        xp_name_memo *names = NULL;
+        int status = xml ? xp_eval_pattern_at(entry->prog, eng->src_tree, eng->src_root, NULL, NULL,
+                                              pattern_callback_needed(eng, entry->prog) ? pattern_name_test : NULL,
+                                              &scope, &matched, &feature)
+                         : xp_eval_at(entry->prog, eng->src_tree, &(xp_item){eng->src_root, -1}, eng->src_root, 1, 1,
+                                      NULL, NULL, NULL, NULL, &langs, NULL, &order, &matched, &feature, &names);
+        xp_lang_memo_free(langs);
+        xp_shared_caches_free(order);
+        xp_name_memo_free(names);
+        if (status < 0) {
+            /* a NameTest spends no operations, so only an undeclared prefix fails here, and it raised */
+            if (!PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE */
+                PyErr_Format(PyExc_ValueError, "xslt: strip-space pattern error (%s)", feature); /* GCOVR_EXCL_LINE */
+            }
+            return fail_py(eng);
+        }
+        if (match_set_reserve(&eng->space_sets[index], (size_t)matched.nodes.len) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            xp_result_free(&matched);                                                    /* GCOVR_EXCL_LINE */
+            return fail(eng, "out of memory");                                           /* GCOVR_EXCL_LINE */
+        }
+        for (Py_ssize_t item = 0; item < matched.nodes.len; item++) {
+            if (match_set_add(&eng->space_sets[index], matched.nodes.items[item].node, -1) <
+                0) {                               /* GCOVR_EXCL_BR_LINE */
+                xp_result_free(&matched);          /* GCOVR_EXCL_LINE: alloc */
+                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+            }
+        }
+        xp_result_free(&matched);
+    }
+    return 0;
 }
 
 /* Whether whitespace-only text in element is preserved: xml:space="preserve" turns it on and xml:space="default" off,
@@ -12285,14 +12350,19 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
     eng->cur_attr = -1;
     eng->ctx_pos = 1;
     eng->ctx_size = 1;
+    size_t *outer_sink = xp_operation_sink(&eng->xpath_eighths);
+    if (eng->nspaces > 0 && space_sets_build(eng) < 0) {
+        xp_operation_sink(outer_sink);
+        return NULL;
+    }
     /* Whitespace stripping runs on the source tree before any query sees it; the detached
        nodes are restored below so the caller's tree survives the transform unchanged. */
     if (eng->nspaces > 0 && strip_walk(eng, eng->src_root, 0) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        xp_operation_sink(outer_sink);                               /* GCOVR_EXCL_LINE */
         strip_restore(eng);                                          /* GCOVR_EXCL_LINE */
         return NULL;                                                 /* GCOVR_EXCL_LINE */
     }
     PyObject *result = NULL;
-    size_t *outer_sink = xp_operation_sink(&eng->xpath_eighths);
     int rc = bind_globals(eng, params);
     if (rc == 0) {
         rc = eng->simplified ? instantiate_root(eng, sheet_root, out_root)

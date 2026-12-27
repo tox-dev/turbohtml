@@ -3322,6 +3322,69 @@ def test_transform_xhtml_prefix_matches_no_element_of_an_xml_source(source: str)
     assert Transform(_sheet(body, declare=f'xmlns:h="{_XHTML}"'))(turbohtml.parse_xml(source)) == "00"
 
 
+_SPACE_DECLARE: Final[str] = (
+    'xmlns:h="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg" xmlns:b="urn:a" xmlns:x="urn:x" '
+    'xmlns:o="urn:other"'
+)
+
+
+@pytest.mark.parametrize(
+    ("spaces", "expected"),
+    [
+        pytest.param('<xsl:strip-space elements="div"/>', "0|2", id="unprefixed-html"),
+        pytest.param('<xsl:strip-space elements="h:div"/>', "0|2", id="xhtml-html"),
+        pytest.param('<xsl:strip-space elements="h:*"/>', "0|2", id="xhtml-wildcard-skips-svg"),
+        pytest.param('<xsl:strip-space elements="s:div"/>', "2|2", id="svg-prefix-skips-html"),
+        pytest.param('<xsl:strip-space elements="g"/>', "2|0", id="unprefixed-svg"),
+        pytest.param('<xsl:strip-space elements="s:g"/>', "2|0", id="svg-prefix-svg"),
+        pytest.param('<xsl:strip-space elements="h:g"/>', "2|2", id="xhtml-skips-svg"),
+        pytest.param('<xsl:strip-space elements="*"/><xsl:preserve-space elements="h:div"/>', "2|0", id="preserve"),
+    ],
+)
+def test_transform_strip_space_name_tests_on_html_source(spaces: str, expected: str) -> None:
+    # XSLT 1.0 3.4 lists NameTests, matched as a template's; HTML elements are in the XHTML namespace
+    body = (
+        f'{spaces}<xsl:template match="/"><xsl:value-of select="count(//div/text())"/>|'
+        '<xsl:value-of select="count(//s:g/text())"/></xsl:template>'
+    )
+    source = turbohtml.parse("<div> <b>x</b> <svg><g> <a/> </g></svg></div>")
+    assert Transform(_sheet(body, declare=_SPACE_DECLARE))(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "elements", "expected"),
+    [
+        pytest.param('<r xmlns="urn:x"><p> <i/> </p></r>', "p", "2", id="unprefixed-skips-default-namespace"),
+        pytest.param('<r xmlns="urn:x"><p> <i/> </p></r>', "x:p", "0", id="prefix-matches-default-namespace"),
+        pytest.param('<r xmlns:a="urn:a"><a:p> <i/> </a:p></r>', "b:p", "0", id="other-prefix-same-uri"),
+        pytest.param('<r xmlns:a="urn:a"><a:p> <i/> </a:p></r>', "b:*", "0", id="other-prefix-wildcard"),
+        pytest.param('<r xmlns:o="urn:a"><o:p> <i/> </o:p></r>', "o:p", "2", id="same-prefix-other-uri"),
+        pytest.param('<r xmlns:o="urn:a"><o:p> <i/> </o:p></r>', "o:*", "2", id="same-prefix-other-uri-wildcard"),
+        pytest.param("<r><p> <i/> </p></r>", "p", "0", id="no-namespace"),
+        pytest.param("<r><p> <i/> </p></r>", "h:p", "2", id="xhtml-skips-no-namespace"),
+    ],
+)
+def test_transform_strip_space_name_tests_on_xml_source(source: str, elements: str, expected: str) -> None:
+    body = (
+        f'<xsl:strip-space elements="{elements}"/>'
+        '<xsl:template match="/"><xsl:value-of select="count(/*/*/text())"/></xsl:template>'
+    )
+    assert Transform(_sheet(body, declare=_SPACE_DECLARE))(turbohtml.parse_xml(source)) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(turbohtml.parse_xml("<r><p> <i/> </p></r>"), id="xml"),
+        pytest.param(turbohtml.parse("<p> <i></i> </p>"), id="html"),
+    ],
+)
+def test_transform_strip_space_undeclared_prefix_raises(source: turbohtml.Node) -> None:
+    body = '<xsl:strip-space elements="n:*"/><xsl:template match="/">x</xsl:template>'
+    with pytest.raises(ValueError, match="undefined namespace prefix"):
+        Transform(_sheet(body))(source)
+
+
 def test_transform_copies_html_element_unchanged_beside_xhtml_queries() -> None:
     body = '<xsl:template match="/"><xsl:copy-of select="//h:p"/></xsl:template>'
     sheet = _sheet(body, method="xml", declare=f'xmlns:h="{_XHTML}"')
@@ -6107,8 +6170,8 @@ def test_transform_xml_space_keeps_stylesheet_whitespace(declare: str, template:
 
 def test_transform_strip_space_prefixed_wildcard() -> None:
     body = '<xsl:strip-space elements="n:*"/><xsl:template match="/"><xsl:apply-templates/></xsl:template>'
-    result = _run('<doc><n:p xmlns:n="urn:n"> <b>x</b> </n:p></doc>', body)
-    assert result == "x"
+    sheet = _sheet(body, declare='xmlns:n="urn:n"')
+    assert Transform(sheet)(turbohtml.parse_xml('<doc><n:p xmlns:n="urn:n"> <b>x</b> </n:p></doc>')) == "x"
 
 
 def test_transform_strip_space_leaves_source_tree_unchanged() -> None:

@@ -113,9 +113,11 @@ keeping an element's content in its place; ``html`` output writes the name as it
 
 On an HTML source, ``namespace-uri()`` reports ``http://www.w3.org/1999/xhtml`` for an HTML element, and a stylesheet
 prefix bound to that URI matches HTML elements in ``match``, ``select``, ``xsl:key`` and ``xsl:number`` patterns.
-Unprefixed patterns match them as before. Output is unchanged: ``xsl:copy`` and ``xsl:copy-of`` write a copied HTML
-element without a namespace declaration. An ``xsl:element`` given ``namespace="{namespace-uri()}"`` puts the new element
-in the XHTML namespace and declares it.
+Unprefixed patterns match them as before. The ``elements`` of ``xsl:strip-space`` and ``xsl:preserve-space`` are
+NameTests matched the same way, by expanded name, so ``h:div`` names HTML ``div`` elements and, on a
+:func:`~turbohtml.parse_xml` source, ``b:p`` names ``<a:p>`` when both prefixes bind one URI. Output is unchanged:
+``xsl:copy`` and ``xsl:copy-of`` write a copied HTML element without a namespace declaration. An ``xsl:element`` given
+``namespace="{namespace-uri()}"`` puts the new element in the XHTML namespace and declares it.
 
 An ``xsl:element`` puts the element in the namespace its ``namespace`` attribute gives and declares that namespace in
 the output; the prefix of its name is only a hint. Without a ``namespace`` attribute, the element takes the namespace
