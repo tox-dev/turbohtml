@@ -136,14 +136,16 @@ complete run. Validation still matches an abstract element against its reference
 definition no content model reaches is not checked, though the anonymous types of its local elements are. The check
 compares what may follow one place of a particle at a time, so it misses a clash that needs two places of one particle
 open after the same children: one group that two references reach after the same children, or a counted particle whose
-rounds can end after different children. Such a model compiles, and validation tries both places. The check has one
-allowance per schema: beyond one record per element, at most 16 steps and 96 bytes of scratch memory for each element of
-the schema, plus 65,536 steps and 1 MiB. Nesting and wide models reach it early: 26 nested optional sequences of 20
-elements (about 30 KB), 20 nested ``maxOccurs="2"`` sequences of 20, about 2,500 optional siblings in one sequence, a
-choice of about 4,000 elements, an ``xs:all`` of about 3,200 members, or about 1,100 optional group references. Once it
-is spent the check stops for the whole schema and the schema compiles: a clash in a content model the check read before
-still fails, one in a model after it, such as a type defined later, does not, and documents validate as they would after
-a passing check.
+rounds can end after different children. Such a model compiles, and validation tries both places. Each group definition
+and complex type has an allowance of its own: 16 steps and 96 bytes of scratch memory for each particle of its own
+model, plus 65,536 steps and 1 MiB. Nesting and wide models reach it early: 26 nested optional sequences of 20 elements
+(about 30 KB), 20 nested ``maxOccurs="2"`` sequences of 20, about 2,500 optional siblings in one sequence, a choice of
+about 4,000 elements, an ``xs:all`` of about 3,200 members, or about 1,100 optional group references. A model past it
+compiles unchecked, as does every type that uses it as a group or a base, and the check goes on with the other models,
+so a clash elsewhere still fails whether it is defined before or after. Schemas of many models that each spend most of
+their allowance meet a backstop for the whole check, 32 steps and 96 bytes for each element of the schema and 1 KiB for
+each model, plus about a million steps and 4 MiB, past which the rest of the schema compiles unchecked. Documents
+validate as they would after a passing check.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,

@@ -41,15 +41,21 @@ the square of the schema. The attribution check reads a content model as the Glu
 state is the set of particles that may take the next child, and no state may hold two particles that admit one expanded
 name. It builds the states right to left in one hash table with an undo log, so a run of optional particles costs a
 probe per particle rather than one per pair, and it reads a group or an extended base once, keeping the particles it
-starts with and those it can end with for every reference. Unlike the consistency check, it gives up rather than fail.
-The allowance is per schema: beyond one record per element, the check spends at most 16 steps and 96 bytes of scratch
-memory for each element of the whole schema, plus a fixed 65,536 steps and 1 MiB. Nesting and wide models use it up
-fast. 26 nested optional sequences of 20 elements each (about 30 KB of schema) exhaust it, as do 20 nested
-``maxOccurs="2"`` sequences of 20, about 2,500 optional elements in one sequence, a choice of about 4,000 elements, an
-``xs:all`` of about 3,200 members, or about 1,100 optional group references in a row. From that point the check stops
-for the rest of the schema: the schema compiles, and a clash in any content model the check had not reached yet, such as
-a type defined after the large one, is not reported. Validating a document never relies on the check, so such a schema
-validates as it would without it, but it is no longer refused when two of its particles can take the same child.
+starts with and those it can end with for every reference. Unlike the consistency check, it gives up rather than fail,
+one content model at a time. Each group definition and complex type may spend 16 steps and 96 bytes of scratch memory
+for each particle of its own model, plus a fixed 65,536 steps and 1 MiB. Nesting and wide models use that up fast: 26
+nested optional sequences of 20 elements each (about 30 KB of schema) exhaust it, as do 20 nested ``maxOccurs="2"``
+sequences of 20, about 2,500 optional elements in one sequence, a choice of about 4,000 elements, an ``xs:all`` of about
+3,200 members, or about 1,100 optional group references in a row. Such a model compiles unchecked, and so does every
+type that uses it as a group or a base, since the check cannot tell what follows them; the check goes on with the next
+model, so a clash elsewhere in the schema still fails wherever it is defined. A model's cost follows its own particles,
+but not only them: looking a name up past eight group tables walks every table that lists the name, so it grows with the
+other groups of the schema, and what an earlier model already worked out, such as a substitution group's members or
+whether two references clash, is not paid for again. The whole check also has a backstop of 32 steps and 96 bytes for
+each element of the schema and 1 KiB for each model, plus about a million steps and 4 MiB, for schemas of many models
+that each spend most of their own allowance; past it the check stops for the rest of the schema. Validating a document
+never relies on the check, so an unchecked model validates as it would without it, but it is no longer refused when two
+of its particles can take the same child.
 
 **RELAX NG** is a pattern algebra -- ``element``, ``attribute``, ``group``, ``choice``, ``interleave``, ``oneOrMore``,
 ``text``, ``data``, ``value``, ``list``, and ``ref`` -- and it is validated by James Clark's *derivative* algorithm
