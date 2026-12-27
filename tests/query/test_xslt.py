@@ -12365,15 +12365,16 @@ def test_key_attribute_values_set_after_parsing_have_allowance() -> None:
         sheet(source)
 
 
-def test_key_entries_that_form_no_runs_have_allowance() -> None:
-    # every other following sibling files each item under a value apart from its neighbours', 2.9 million runs
+def test_key_entries_that_form_no_runs_have_allowance(pointer_scale: int) -> None:
+    # every other following sibling files each item under a value apart from its neighbours', 2.9 million runs on a
+    # 64-bit build, where a run costs the bytes of four characters, and two on a 32-bit build
     sheet = Transform(
         _sheet(
             '<xsl:key name="k" match="i" use="following-sibling::i[position() mod 2 = 1]/@a"/>'
             "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'v7'))\"/></xsl:template>"
         )
     )
-    source = parse_xml(_valued_items(3400))
+    source = parse_xml(_valued_items(3400 * pointer_scale))
     with pytest.raises(ValueError, match="key values exceed the allowance"):
         sheet(source)
 

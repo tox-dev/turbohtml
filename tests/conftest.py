@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import struct
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # runs a fixed argv in a child interpreter
 import sys
 import sysconfig
@@ -71,6 +72,13 @@ def query_memo_limit() -> Iterator[int]:
 
 
 _QUERY_MEMO_LIMITS: Final[MappingProxyType[bool, int]] = MappingProxyType({False: 1 << 21, True: 1 << 15})
+
+
+@pytest.fixture(scope="session")
+def pointer_scale() -> int:
+    # Limits charged in bytes hold entries of pointers and sizes, so a 32-bit build fits twice the entries of a 64-bit
+    # one: multiplying an input's entries by this crosses such a limit on both
+    return 8 // struct.calcsize("P")
 
 
 def pytest_collection_finish() -> None:
