@@ -1686,6 +1686,17 @@ def test_wildcard_child_takes_the_global_declaration_not_a_local_one(
     assert check(schema, f"<r>{children}</r>").valid is valid
 
 
+def test_element_particle_keeps_a_child_a_wildcard_also_admits() -> None:
+    # without Unique Particle Attribution the optional element and the wildcard both consume the child; the element
+    # particle's declaration applies
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence>'
+        '<xs:element name="c" type="xs:int" minOccurs="0"/><xs:any processContents="lax" minOccurs="0"/>'
+        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    assert not check(schema, "<r><c>x</c></r>").valid
+
+
 @pytest.mark.parametrize(
     ("wildcard", "attributes", "valid"),
     [
