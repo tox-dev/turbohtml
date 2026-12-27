@@ -833,6 +833,9 @@ typedef struct xall_entry {
     xall_member **by_name;  /* the first member of each name, the one a child matches, sorted by name */
     xall_member **required; /* those of by_name a valid instance contains, in document order */
     Py_ssize_t name_count, required_count;
+    xall_member **heads; /* those of by_name that declare a substitution group head with members */
+    Py_ssize_t head_count;
+    int search_steps; /* the probes a search of by_name takes, one more than log2 of name_count */
 } xall_entry;
 
 static int xsd_text_order(const Py_UCS4 *left, Py_ssize_t left_len, const Py_UCS4 *right, Py_ssize_t right_len) {
@@ -889,8 +892,11 @@ static TH_NOINLINE int xsd_record_all(th_schema *schema, th_node *all) {
     group->members = arena_alloc(&schema->mem, (count + 1) * sizeof(xall_member));
     group->by_name = arena_alloc(&schema->mem, (count + 1) * sizeof(xall_member *));
     group->required = arena_alloc(&schema->mem, (count + 1) * sizeof(xall_member *));
+    group->heads = arena_alloc(&schema->mem, (count + 1) * sizeof(xall_member *));
+    group->head_count = 0;
+    group->search_steps = 1;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (group->members == NULL || group->by_name == NULL || group->required == NULL) {
+    if (group->members == NULL || group->by_name == NULL || group->required == NULL || group->heads == NULL) {
         /* GCOVR_EXCL_BR_STOP */
         return -1; /* GCOVR_EXCL_LINE */
     }
@@ -922,7 +928,22 @@ static TH_NOINLINE int xsd_record_all(th_schema *schema, th_node *all) {
             group->required[group->required_count++] = &group->members[index];
         }
     }
+    for (Py_ssize_t probes = group->name_count; probes > 1; probes >>= 1) {
+        group->search_steps++;
+    }
     return 0;
+}
+
+/* Lists the members of each xs:all group that head a substitution group, once xsd_build_members counted them. */
+static void xsd_index_all_heads(th_schema *schema) {
+    for (size_t index = 0; index < schema->all_count; index++) {
+        xall_entry *group = &schema->all_entries[index];
+        for (Py_ssize_t at = 0; at < group->name_count; at++) {
+            if (xsd_xnode(schema, schema_node_qname(schema, group->by_name[at]->want.decl))->member_count > 0) {
+                group->heads[group->head_count++] = group->by_name[at];
+            }
+        }
+    }
 }
 
 static int xsd_all_order(const void *left, const void *right) {
@@ -1162,6 +1183,19 @@ static const xall_member *xsd_all_substitute(th_schema *schema, const xall_entry
         return NULL;
     }
     const xnode *child = xsd_xnode(schema, schema_node_qname(schema, global));
+    /* test each head a member declares, or walk the child's chain with a search per head: whichever costs less, so a
+       long chain costs no more than the heads the group declares */
+    if ((Py_ssize_t)child->heads * group->search_steps >= group->head_count) {
+        for (Py_ssize_t index = 0; index < group->head_count; index++) {
+            TH_WORK_STEP();
+            const xall_member *member = group->heads[index];
+            if (xsd_member_of(schema, child, xsd_xnode(schema, schema_node_qname(schema, member->want.decl)))) {
+                *decl = global;
+                return member;
+            }
+        }
+        return NULL;
+    }
     int up = 1;
     for (th_node *head = child->head; head != NULL; head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
         TH_WORK_STEP();
@@ -7035,6 +7069,7 @@ static int xsd_compile(th_schema *schema) {
     if (xsd_index_choices(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return 0;                        /* GCOVR_EXCL_LINE */
     }
+    xsd_index_all_heads(schema);
     if (schema->all_count > 1) {
         qsort(schema->all_entries, schema->all_count, sizeof(xall_entry), xsd_all_order);
     }

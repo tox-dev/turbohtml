@@ -1095,6 +1095,43 @@ def test_deep_references_compile_linearly(work_steps: WorkSteps, reference: str)
     work_steps.assert_linear(build, (30, 120))
 
 
+@pytest.mark.parametrize(
+    ("model", "wrap"),
+    [
+        pytest.param('<xs:sequence><xs:element ref="h0" maxOccurs="unbounded"/></xs:sequence>', "{}", id="sequence"),
+        pytest.param(
+            '<xs:choice maxOccurs="unbounded"><xs:element ref="h0"/><xs:element name="z"/></xs:choice>',
+            "{}",
+            id="choice",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element name="w" maxOccurs="unbounded"><xs:complexType><xs:all><xs:element ref="h0"/>'
+            "</xs:all></xs:complexType></xs:element></xs:sequence>",
+            "<w>{}</w>",
+            id="all",
+        ),
+    ],
+)
+def test_substitution_members_validate_in_steps_independent_of_chain_depth(
+    work_steps: WorkSteps, model: str, wrap: str
+) -> None:
+    # as many children as heads in the chain the deepest member stands in through: a lookup per child walking the chain
+    # grows as the square of the count
+    def build(count: int) -> Callable[[], ValidationResult]:
+        members = "".join(
+            f'<xs:element name="h{index}" substitutionGroup="h{index - 1}"/>' for index in range(1, count)
+        )
+        heads = f'<xs:element name="h0"/>{members}'
+        schema: Final[XMLSchema] = XMLSchema(
+            f'<xs:schema {_XS}>{heads}<xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element>'
+            "</xs:schema>"
+        )
+        return partial(schema.validate, parse_xml(f"<r>{wrap.format(f'<h{count - 1}/>') * count}</r>"))
+
+    assert build(20)().valid
+    work_steps.assert_linear(build, (20, 80))
+
+
 def test_nested_repeats_of_an_empty_group_scale_linearly(work_steps: WorkSteps) -> None:
     def build(count: int) -> Callable[[], XMLSchema]:
         return partial(XMLSchema, restricted(f'<xs:pattern value="((){{{count}}}a){{{count}}}"/>'))
