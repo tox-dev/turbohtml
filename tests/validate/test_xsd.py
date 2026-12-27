@@ -8413,54 +8413,73 @@ _QNAME_DEFINITIONS: Final[str] = (
 _QNAME_USES: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
     "element-ref": (
         (
-            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="{}e"/></xs:sequence>'
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="{prefix}e{suffix}"/></xs:sequence>'
             "</xs:complexType></xs:element>"
         ),
-        "element reference '{}e' does not resolve to a declared element",
+        "element reference '{prefix}e' does not resolve to a declared element",
     ),
     "attribute-ref": (
-        '<xs:element name="r"><xs:complexType><xs:attribute ref="{}a"/></xs:complexType></xs:element>',
-        "attribute reference '{}a' does not resolve to a declared attribute",
+        '<xs:element name="r"><xs:complexType><xs:attribute ref="{prefix}a{suffix}"/></xs:complexType></xs:element>',
+        "attribute reference '{prefix}a' does not resolve to a declared attribute",
     ),
     "group-ref": (
-        '<xs:element name="r"><xs:complexType><xs:group ref="{}g"/></xs:complexType></xs:element>',
-        "group reference '{}g' does not resolve to a declared group",
+        '<xs:element name="r"><xs:complexType><xs:group ref="{prefix}g{suffix}"/></xs:complexType></xs:element>',
+        "group reference '{prefix}g' does not resolve to a declared group",
     ),
     "attribute-group-ref": (
-        '<xs:element name="r"><xs:complexType><xs:attributeGroup ref="{}ag"/></xs:complexType></xs:element>',
-        "attribute group reference '{}ag' does not resolve to a declared attribute group",
+        (
+            '<xs:element name="r"><xs:complexType><xs:attributeGroup ref="{prefix}ag{suffix}"/></xs:complexType>'
+            "</xs:element>"
+        ),
+        "attribute group reference '{prefix}ag' does not resolve to a declared attribute group",
     ),
-    "element-simple-type": ('<xs:element name="r" type="{}S"/>', "type '{}S' does not resolve to a declared type"),
-    "element-complex-type": ('<xs:element name="r" type="{}C"/>', "type '{}C' does not resolve to a declared type"),
+    "element-simple-type": (
+        '<xs:element name="r" type="{prefix}S{suffix}"/>',
+        "type '{prefix}S' does not resolve to a declared type",
+    ),
+    "element-complex-type": (
+        '<xs:element name="r" type="{prefix}C{suffix}"/>',
+        "type '{prefix}C' does not resolve to a declared type",
+    ),
     "attribute-type": (
-        '<xs:element name="r"><xs:complexType><xs:attribute name="v" type="{}S"/></xs:complexType></xs:element>',
-        "type '{}S' does not resolve to a declared type",
+        (
+            '<xs:element name="r"><xs:complexType><xs:attribute name="v" type="{prefix}S{suffix}"/></xs:complexType>'
+            "</xs:element>"
+        ),
+        "type '{prefix}S' does not resolve to a declared type",
     ),
     "simple-type-base": (
-        '<xs:element name="r"><xs:simpleType><xs:restriction base="{}S"/></xs:simpleType></xs:element>',
-        "base type '{}S' does not resolve to a declared type",
+        '<xs:element name="r"><xs:simpleType><xs:restriction base="{prefix}S{suffix}"/></xs:simpleType></xs:element>',
+        "base type '{prefix}S' does not resolve to a declared type",
     ),
     "complex-content-base": (
         (
-            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="{}C"/>'
+            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="{prefix}C{suffix}"/>'
             "</xs:complexContent></xs:complexType></xs:element>"
         ),
-        "base type '{}C' does not resolve to a declared type",
+        "base type '{prefix}C' does not resolve to a declared type",
     ),
     "simple-content-base": (
         (
-            '<xs:element name="r"><xs:complexType><xs:simpleContent><xs:extension base="{}S"/>'
+            '<xs:element name="r"><xs:complexType><xs:simpleContent><xs:extension base="{prefix}S{suffix}"/>'
             "</xs:simpleContent></xs:complexType></xs:element>"
         ),
-        "base type '{}S' does not resolve to a declared type",
+        "base type '{prefix}S' does not resolve to a declared type",
     ),
     "list-item-type": (
-        '<xs:element name="r"><xs:simpleType><xs:list itemType="{}S"/></xs:simpleType></xs:element>',
-        "type '{}S' does not resolve to a declared type",
+        '<xs:element name="r"><xs:simpleType><xs:list itemType="{prefix}S{suffix}"/></xs:simpleType></xs:element>',
+        "type '{prefix}S' does not resolve to a declared type",
     ),
     "union-member-type": (
-        '<xs:element name="r"><xs:simpleType><xs:union memberTypes="xs:int {}S"/></xs:simpleType></xs:element>',
-        "type '{}S' does not resolve to a declared type",
+        (
+            '<xs:element name="r"><xs:simpleType><xs:union memberTypes="xs:int {prefix}S{suffix}"/></xs:simpleType>'
+            "</xs:element>"
+        ),
+        "type '{prefix}S' does not resolve to a declared type",
+    ),
+    "substitution-group": (
+        '<xs:element name="h" substitutionGroup="{prefix}e{suffix}"/>',
+        "substitution group head '{prefix}e' does not resolve to a declared element",
     ),
 })
 
@@ -8477,6 +8496,7 @@ _QNAME_USES: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
         pytest.param('targetNamespace="urn:t" xmlns:t="urn:t"', "", "", id="unprefixed-without-default-namespace"),
         pytest.param('xmlns="urn:o"', "", "", id="unprefixed-in-another-default-namespace"),
         pytest.param("", "", "xs:", id="prefix-of-the-schema-namespace"),
+        pytest.param('targetNamespace="urn:t" xmlns="urn:t"', "", ":", id="empty-prefix"),
     ],
 )
 def test_qname_reference_outside_the_target_namespace_is_refused(
@@ -8485,8 +8505,11 @@ def test_qname_reference_outside_the_target_namespace_is_refused(
     # XSD 1.0 3.15.3: a QName names a component by namespace and local name, and the schema defines components only
     # in its target namespace; it reads no other document, xs:import included
     body, message = _QNAME_USES[use]
-    with pytest.raises(ValueError, match=re.escape(message.format(prefix))):
-        XMLSchema(f"<xs:schema {_XS} {bindings}>{imports}{_QNAME_DEFINITIONS}{body.format(prefix)}</xs:schema>")
+    with pytest.raises(ValueError, match=re.escape(message.format(prefix=prefix))):
+        XMLSchema(
+            f"<xs:schema {_XS} {bindings}>{imports}{_QNAME_DEFINITIONS}{body.format(prefix=prefix, suffix='')}"
+            "</xs:schema>"
+        )
 
 
 @pytest.mark.parametrize("use", list(_QNAME_USES))
@@ -8500,7 +8523,19 @@ def test_qname_reference_outside_the_target_namespace_is_refused(
 )
 def test_qname_reference_in_the_target_namespace_resolves(use: str, bindings: str, prefix: str) -> None:
     body, _ = _QNAME_USES[use]
-    assert XMLSchema(f"<xs:schema {_XS} {bindings}>{_QNAME_DEFINITIONS}{body.format(prefix)}</xs:schema>")
+    assert XMLSchema(
+        f"<xs:schema {_XS} {bindings}>{_QNAME_DEFINITIONS}{body.format(prefix=prefix, suffix='')}</xs:schema>"
+    )
+
+
+@pytest.mark.parametrize("use", list(_QNAME_USES))
+def test_qname_reference_collapses_whitespace(use: str) -> None:
+    # xs:QName collapses whitespace, so the spaces, tabs and line breaks around a reference are no part of it
+    body, _ = _QNAME_USES[use]
+    reference = body.format(prefix=" &#9;t:", suffix="&#10;&#13; ")
+    assert XMLSchema(
+        f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:t="urn:t">{_QNAME_DEFINITIONS}{reference}</xs:schema>'
+    )
 
 
 def test_qname_reference_resolves_in_the_scope_of_its_element() -> None:

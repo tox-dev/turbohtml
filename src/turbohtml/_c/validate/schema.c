@@ -1164,12 +1164,19 @@ static Py_ssize_t ns_scope_enter(th_schema *schema, th_tree *tree, th_node *elem
 static void ns_scope_leave(th_schema *schema, Py_ssize_t mark);
 static qname node_qname_scoped(th_schema *schema, const Py_UCS4 *name, Py_ssize_t name_len, int is_attr);
 
-/* The QName an attribute value holds (XSD 1.0 3.15.3), its prefix resolved in the scope the walk has entered. A prefix
-   bound to nothing keeps the whole value as the local part, in no namespace, so it names no component and no
-   built-in. */
+/* The QName an attribute value holds (XSD 1.0 3.15.3), its prefix resolved in the scope the walk has entered. xs:QName
+   collapses whitespace, so the value is trimmed first. An empty prefix, or one bound to nothing, keeps the whole value
+   as the local part, in no namespace, so it names no component and no built-in. */
 static qname value_qname_scoped(th_schema *schema, const Py_UCS4 *value, Py_ssize_t len) {
+    while (len > 0 && is_xml_space(value[len - 1])) {
+        len--;
+    }
+    while (len > 0 && is_xml_space(*value)) {
+        value++;
+        len--;
+    }
     qname name = node_qname_scoped(schema, value, len, 0);
-    if (name.uri == NULL && name.local != value) {
+    if (name.local != value && (name.uri == NULL || name.local == value + 1)) {
         name = (qname){value, len, NULL, 0};
     }
     return name;
