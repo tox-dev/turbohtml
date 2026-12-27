@@ -14286,3 +14286,54 @@ def test_link_code_label_steps_grow_linearly(
     markup: Callable[[int], str], options: Markdown, work_steps: WorkSteps
 ) -> None:
     work_steps.assert_linear(lambda n: partial(parse(markup(n)).to_markdown, options), (500, 2000))
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "document", "expected"),
+    [
+        pytest.param(
+            "<ul><li><h2>a</h2><p>{}</p></li></ul>",
+            {"h2": lambda _element, text: f"`{text}"},
+            Markdown.Document(),
+            "- `a\n  {}",
+            id="tight-item-paragraph",
+        ),
+        pytest.param(
+            "<ul><li><h2>a</h2>{} l</li></ul>",
+            {"h2": lambda _element, text: f"`{text}"},
+            Markdown.Document(),
+            "- `a\n  {} l",
+            id="tight-item-text",
+        ),
+        pytest.param(
+            "<ul><li><h2>a</h2><div>{}</div></li></ul>",
+            {"h2": lambda _element, text: f"`{text}", "div": lambda _element, text: text},
+            Markdown.Document(),
+            "- `a\n  {}",
+            id="tight-item-converted-block",
+        ),
+        pytest.param(
+            "<ul><li><pre>a</pre>{} l</li></ul>",
+            {"pre": lambda _element, text: f"<x>{text}`"},
+            Markdown.Document(),
+            "- \n  <x><pre><code>a</code></pre>`\n  {} l",
+            id="tight-item-pre",
+        ),
+        pytest.param(
+            "<h2>a</h2><p>{}</p>",
+            {"h2": lambda _element, text: f"`{text}"},
+            Markdown.Document(block_spacing="single"),
+            "`a\n{}",
+            id="single-spacing",
+        ),
+    ],
+)
+def test_converter_backtick_left_open_before_a_block_on_the_next_line_keeps_its_spans_raw(
+    html: str, converters: Mapping[str, Converter], document: Markdown.Document, expected: str
+) -> None:
+    # with only a line ending before the next block, the paragraph the result left going takes that block's line in,
+    # and a code span there would pair its opening backtick with the one the result left open
+    code = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
+    markdown = parse(html.format(code)).to_markdown(Markdown(converters=converters, document=document))
+    assert markdown == expected.format("<code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code>")
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")

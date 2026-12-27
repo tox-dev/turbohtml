@@ -284,7 +284,9 @@ because a backslash is literal inside a code span and would not stop it closing.
 when the text after it would complete a character reference. Each replacement renders the same as the plain character.
 The writer's own code spans would end such a construct too, with their backtick fence or a ``)`` they hold, so after a
 result whose backtick run has no closer, or whose link destination is still open, a code element is written as raw
-``<code>`` HTML instead, its backticks as ``&#96;``. A result that starts with a backtick right after a code span the
+``<code>`` HTML instead, its backticks as ``&#96;``. That holds past the result's block too, when the next block
+starts on the line after it with no blank line between, as in a tight list item or with ``block_spacing="single"``: the
+paragraph the result left going takes that line in. A result that starts with a backtick right after a code span the
 writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart. A code span the writer put in
 a converted element becomes ``<code>`` HTML too, its code as character references, when the converters' text may break
 it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code block written as
