@@ -9063,8 +9063,14 @@ static int md_unspan_raw(const md_ctx *ctx, const Py_UCS4 *data, const md_origin
         TH_WORK_STEP();
         last = marks[mark].id <= MD_ORIGIN_SPAN ? mark : last;
     }
+    /* the line the result goes on, which line_start, read only for wrapping, may not have reached */
+    Py_ssize_t line = ctx->out.len;
+    while (line > 0 && ctx->out.data[line - 1] != '\n') {
+        TH_WORK_STEP();
+        line--;
+    }
     md_fence_lead read = {.lead = 1};
-    for (Py_ssize_t index = ctx->line_start; index < ctx->out.len; index++) {
+    for (Py_ssize_t index = line; index < ctx->out.len; index++) {
         TH_WORK_STEP();
         md_fence_lead_step(&read, ctx->out.data[index]);
     }

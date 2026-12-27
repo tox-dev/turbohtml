@@ -14358,3 +14358,21 @@ def test_converter_backtick_left_open_before_a_block_on_the_next_line_keeps_its_
     markdown = parse(html.format(code)).to_markdown(Markdown(converters=converters, document=document))
     assert markdown == expected.format("<code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code>")
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        pytest.param("<pre>a</pre>", "```\na\n```\n\n{}", id="code-block"),
+        pytest.param("<pre>~~~\n````</pre>", "`````\n~~~\n````\n`````\n\n{}", id="code-block-of-fence-runs"),
+        pytest.param("<pre>a</pre><p>b</p>", "```\na\n```\n\nb`\n\n{}", id="code-block-then-paragraph"),
+        pytest.param("<pre>a</pre><ul><li>b</li></ul>", "```\na\n```\n\n- b\n\n{}", id="code-block-then-list"),
+    ],
+)
+def test_converter_backtick_after_a_span_past_a_writer_code_block_rewrites_it(before: str, expected: str) -> None:
+    # the line a result goes on is read for a fence-opening run, and the code block's fence lines are not that line
+    converters = {"p": lambda _element, text: f"{text}`"}
+    html = f"{before}<p><code>&lt;img src=x onerror=alert(1)&gt;</code></p>"
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected.format("<code>&#60;img&#32;src&#61;x&#32;onerror&#61;alert&#40;1&#41;&#62;</code>`")
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
