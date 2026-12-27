@@ -1657,15 +1657,55 @@ def test_wildcard_child_takes_the_global_declaration_not_a_local_one(
     assert check(schema, f"<r>{children}</r>").valid is valid
 
 
-def test_wildcard_child_the_model_also_names_costs_one_match(work_steps: WorkSteps) -> None:
-    # Unique Particle Attribution leaves the wildcard the only particle that can take these children, so naming them in
-    # the model costs no second match to find out which particle took them
-    schema = XMLSchema(
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence><xs:element name="a"/>'
-        '<xs:any processContents="skip" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>'
+_SKIP_TWICE: Final[str] = '<xs:any namespace="##targetNamespace" processContents="skip" minOccurs="2" maxOccurs="2"/>'
+
+
+@pytest.mark.parametrize(
+    ("globals_", "model", "children", "message"),
+    [
+        pytest.param(
+            '<xs:element name="e" abstract="true"/>',
+            f'<xs:choice><xs:element ref="t:e"/>{_SKIP_TWICE}</xs:choice>',
+            "<t:e/>",
+            "element 'e' is abstract",
+            id="abstract-head-without-members",
+        ),
+        pytest.param(
+            '<xs:element name="e" type="xs:int" abstract="true"/>',
+            '<xs:choice><xs:element ref="t:e"/><xs:sequence>'
+            '<xs:any namespace="##targetNamespace" processContents="skip"/><xs:element name="z"/></xs:sequence>'
+            "</xs:choice>",
+            "<t:e>x</t:e>",
+            "element 'e' is abstract",
+            id="abstract-head-beside-a-wildcard-that-needs-more",
+        ),
+        pytest.param(
+            '<xs:element name="h" abstract="true"/><xs:element name="m" substitutionGroup="t:h" abstract="true"/>',
+            f'<xs:choice><xs:element ref="t:h"/>{_SKIP_TWICE}</xs:choice>',
+            "<t:m/>",
+            "element 'm' is abstract",
+            id="abstract-member",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" type="xs:int" maxOccurs="2"/>'
+            '</xs:sequence><xs:any namespace="##targetNamespace" processContents="skip" minOccurs="0"/></xs:sequence>',
+            "<t:b>1</t:b><t:b>1</t:b><t:b>1</t:b><t:b>x</t:b>",
+            "value 'x' is not a valid int",
+            id="counted-rounds-before-a-wildcard",
+        ),
+    ],
+)
+def test_wildcard_claim_on_a_path_that_dies_leaves_the_child_to_its_particle(
+    globals_: str, model: str, children: str, message: str
+) -> None:
+    # a wildcard that could take the child on a path the match abandons does not decide how the child is assessed
+    schema = _xsd(
+        f'{globals_}<xs:complexType name="c">{model}</xs:complexType><xs:element name="r" type="t:c"/>',
+        ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified"',
     )
-    named, unnamed = (parse_xml(f"<r><a/>{child * 2000}</r>") for child in ("<a/>", "<b/>"))
-    work_steps.assert_within(partial(schema.validate, named), partial(schema.validate, unnamed), factor=1.1)
+    result = check(schema, f'<t:r xmlns:t="urn:t">{children}</t:r>')
+    assert [error.message for error in result.errors] == [message]
 
 
 @pytest.mark.parametrize(
