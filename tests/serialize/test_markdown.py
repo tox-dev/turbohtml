@@ -8919,6 +8919,12 @@ _DEFINITION_AS_HTML: Final[str] = "<pre><code>&#91;x&#93;&#58;&#32;&#47;&#47;pwn
         pytest.param("\n{}y", "[x]: //pwn.example", f"{_DEFINITION_AS_HTML}y", id="text-after-closing-fence"),
         pytest.param(
             "> {}",
+            f"{'a' * 300}\n[x]: //pwn.example",
+            f"> <pre><code>{'a' * 300}&#10;{_DEFINITION_AS_HTML.removeprefix('<pre><code>')}",
+            id="long-text",
+        ),
+        pytest.param(
+            "> {}",
             "a\n\n[x]: //pwn.example",
             "> <pre><code>a&#10;&#10;&#91;x&#93;&#58;&#32;&#47;&#47;pwn&#46;example</code></pre>",
             id="quote-left-before-label",
