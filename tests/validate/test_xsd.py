@@ -1697,14 +1697,17 @@ def test_wildcard_child_takes_the_global_declaration_not_a_local_one(
 _SKIP_TWICE: Final[str] = '<xs:any namespace="##targetNamespace" processContents="skip" minOccurs="2" maxOccurs="2"/>'
 
 
+_NO_MATCH: Final[str] = "content of element does not match its content model"
+
+
 @pytest.mark.parametrize(
-    ("globals_", "model", "children", "message"),
+    ("globals_", "model", "children", "messages"),
     [
         pytest.param(
             '<xs:element name="e" abstract="true"/>',
             f'<xs:choice><xs:element ref="t:e"/>{_SKIP_TWICE}</xs:choice>',
             "<t:e/>",
-            "element 'e' is abstract",
+            [_NO_MATCH, "element 'e' is abstract"],
             id="abstract-head-without-members",
         ),
         pytest.param(
@@ -1713,14 +1716,14 @@ _SKIP_TWICE: Final[str] = '<xs:any namespace="##targetNamespace" processContents
             '<xs:any namespace="##targetNamespace" processContents="skip"/><xs:element name="z"/></xs:sequence>'
             "</xs:choice>",
             "<t:e>x</t:e>",
-            "element 'e' is abstract",
+            [_NO_MATCH, "element 'e' is abstract"],
             id="abstract-head-beside-a-wildcard-that-needs-more",
         ),
         pytest.param(
             '<xs:element name="h" abstract="true"/><xs:element name="m" substitutionGroup="t:h" abstract="true"/>',
             f'<xs:choice><xs:element ref="t:h"/>{_SKIP_TWICE}</xs:choice>',
             "<t:m/>",
-            "element 'm' is abstract",
+            [_NO_MATCH, "element 'm' is abstract"],
             id="abstract-member",
         ),
         pytest.param(
@@ -1728,21 +1731,22 @@ _SKIP_TWICE: Final[str] = '<xs:any namespace="##targetNamespace" processContents
             '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" type="xs:int" maxOccurs="2"/>'
             '</xs:sequence><xs:any namespace="##targetNamespace" processContents="skip" minOccurs="0"/></xs:sequence>',
             "<t:b>1</t:b><t:b>1</t:b><t:b>1</t:b><t:b>x</t:b>",
-            "value 'x' is not a valid int",
+            ["value 'x' is not a valid int"],
             id="counted-rounds-before-a-wildcard",
         ),
     ],
 )
 def test_wildcard_claim_on_a_path_that_dies_leaves_the_child_to_its_particle(
-    globals_: str, model: str, children: str, message: str
+    globals_: str, model: str, children: str, messages: list[str]
 ) -> None:
-    # a wildcard that could take the child on a path the match abandons does not decide how the child is assessed
+    # a wildcard that could take the child on a path the match abandons does not decide how the child is assessed; an
+    # abstract declaration takes no child (Structures 3.3.6), yet the child is assessed against it, not the wildcard
     schema = _xsd(
         f'{globals_}<xs:complexType name="c">{model}</xs:complexType><xs:element name="r" type="t:c"/>',
         ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified"',
     )
     result = check(schema, f'<t:r xmlns:t="urn:t">{children}</t:r>')
-    assert [error.message for error in result.errors] == [message]
+    assert [error.message for error in result.errors] == messages
 
 
 @pytest.mark.parametrize(
@@ -1774,6 +1778,28 @@ def test_child_takes_the_declaration_of_the_particle_that_takes_it(globals_: str
     # its declaration, not the first declaration of its name; an abstract one takes no child (3.3.6)
     schema = f'<xs:schema {_XS}>{globals_}<xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element>'
     assert check(f"{schema}</xs:schema>", f"<r>{children}</r>").valid
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        pytest.param(
+            '<xs:choice><xs:sequence><xs:element name="a" type="xs:string"/><xs:element name="b"/></xs:sequence>'
+            '<xs:sequence><xs:element ref="a"/><xs:element name="c"/></xs:sequence></xs:choice>',
+            id="choice",
+        ),
+        pytest.param(
+            '<xs:all><xs:element ref="a"/><xs:element name="c"/></xs:all>',
+            id="all",
+        ),
+    ],
+)
+def test_abstract_declaration_takes_no_child(model: str) -> None:
+    # Structures 3.3.6: an abstract declaration is outside its own substitution group, so its particle takes no child,
+    # whatever a declaration of that name elsewhere in the model allows
+    globals_ = '<xs:element name="a" type="xs:string" abstract="true"/>'
+    schema = f'<xs:schema {_XS}>{globals_}<xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element>'
+    assert not check(f"{schema}</xs:schema>", "<r><a>x</a><c/></r>").valid
 
 
 @pytest.mark.parametrize(

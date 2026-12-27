@@ -733,12 +733,10 @@ static void xsd_match_occurs(th_schema *schema, th_tree *inst, th_node *particle
 
 /* Records that an element particle took the child at `pos` with `decl`. With the Unique Particle Attribution check
    passed, every particle that takes a child after the children before it is the one particle that may (Structures
-   3.8.6), so a later claim names the same declaration; an abstract declaration takes no child (3.3.6) and yields to one
-   that can, which validates the child instead of the first declaration of its name. */
+   3.8.6), so a later claim names the same declaration, which validates the child instead of the first declaration of
+   its name. The matcher reads the model as that check does: an abstract declaration takes no child (3.3.6). */
 static void xsd_claim_element(th_schema *schema, Py_ssize_t pos, th_node *decl) {
-    if (schema->element_claims[pos] == NULL || !xsd_xnode(schema, schema_node_qname(schema, decl))->abstract) {
-        schema->element_claims[pos] = decl;
-    }
+    schema->element_claims[pos] = decl;
 }
 
 static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, th_node **children, const posset *in,
@@ -770,9 +768,9 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
                 continue;
             }
             const qname *name = &schema->child_names[pos];
-            th_node *decl = qname_eq(name, &want)    ? want.decl
-                            : head->member_count > 0 ? xsd_member_find(schema, head, name)
-                                                     : NULL;
+            th_node *decl = qname_eq(name, &want) && !head->abstract ? want.decl
+                            : head->member_count > 0                 ? xsd_member_find(schema, head, name)
+                                                                     : NULL;
             if (decl != NULL) {
                 xsd_claim_element(schema, pos, decl);
                 posset_add(out, pos + 1);
@@ -1036,22 +1034,18 @@ static const edecl *xsd_choice_has(const xchoice *choice, const edecl *key, int 
    for. */
 static th_node *xsd_choice_takes(th_schema *schema, const xchoice *choice, const qname *name) {
     const edecl key = {name->uri, name->uri_len, name->local, name->local_len, NULL};
+    /* the branches of one name sit together; an abstract one takes no child (3.3.6) */
     const edecl *branch = xsd_choice_has(choice, &key, 0);
-    if (branch != NULL) {
-        /* the branches of one name sit together; an abstract one yields to one that can take the child (3.3.6) */
-        for (const edecl *other = branch; other < choice->branches + choice->count && edecl_order(other, &key) == 0;
-             other++) {
-            if (!xsd_xnode(schema, schema_node_qname(schema, other->decl))->abstract) {
-                return other->decl;
-            }
+    for (; branch != NULL && branch < choice->branches + choice->count && edecl_order(branch, &key) == 0; branch++) {
+        if (!xsd_xnode(schema, schema_node_qname(schema, branch->decl))->abstract) {
+            return branch->decl;
         }
-        return branch->decl;
     }
     if (choice->head_count == 0 || !u_eq_u(name->uri, name->uri_len, schema->target_ns, schema->target_ns_len)) {
         return NULL;
     }
     th_node *global = named_find(&schema->elements, name->local, name->local_len);
-    if (global == NULL) {
+    if (global == NULL || xsd_xnode(schema, schema_node_qname(schema, global))->abstract) {
         return NULL;
     }
     const xnode *child = xsd_xnode(schema, schema_node_qname(schema, global));
@@ -1198,7 +1192,7 @@ static const xall_member *xsd_all_substitute(th_schema *schema, const xall_entry
         return NULL;
     }
     th_node *global = named_find(&schema->elements, name->local, name->local_len);
-    if (global == NULL) {
+    if (global == NULL || xsd_xnode(schema, schema_node_qname(schema, global))->abstract) {
         return NULL;
     }
     const xnode *child = xsd_xnode(schema, schema_node_qname(schema, global));
@@ -1249,6 +1243,10 @@ static void xsd_all_match(valctx *ctx, xsd_frame *frame, th_node *all, th_node *
         TH_WORK_STEP();
         const qname *name = &schema->child_names[index];
         matched[index] = xsd_all_find(group, name);
+        if (matched[index] != NULL &&
+            xsd_xnode(schema, schema_node_qname(schema, matched[index]->want.decl))->abstract) {
+            matched[index] = NULL; /* an abstract declaration takes no child (3.3.6) */
+        }
         decls[index] = matched[index] != NULL ? matched[index]->want.decl : NULL;
         if (matched[index] == NULL) {
             matched[index] = xsd_all_substitute(schema, group, name, &decls[index]);
@@ -3646,7 +3644,8 @@ static th_node *xsd_member_find(const th_schema *schema, const xnode *head, cons
     if (global == NULL) {
         return NULL;
     }
-    return xsd_member_of(schema, xsd_xnode(schema, schema_node_qname(schema, global)), head) ? global : NULL;
+    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, global));
+    return !own->abstract && xsd_member_of(schema, own, head) ? global : NULL;
 }
 
 /* Whether the global element `own` records may stand in for `head`: head's span holds exactly the elements whose chain
