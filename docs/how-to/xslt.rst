@@ -206,8 +206,8 @@ and ``xsl:sort`` keys of a call share an allowance of 10 Mi characters plus the 
 the call raises ``ValueError``. Every element of a :func:`~turbohtml.parse_xml` tree has a namespace node per prefix in
 scope, so a document that declares thousands of prefixes on its root makes ``//*/namespace::*`` far larger than the
 document. The node-sets that enclosing ``xsl:for-each`` and ``xsl:apply-templates`` instructions and the variables and
-parameters in scope hold may together keep about four million namespace nodes (64 MiB). Past that the call raises
-``ValueError``.
+parameters in scope hold may together keep 4,194,304 namespace nodes (64 MiB on a 64-bit build). Past that the call
+raises ``ValueError``.
 
 An untrusted stylesheet can name local files. The resolver rejects an ``href`` that maps to a UNC path
 (``\\host\share\...`` or ``file:////host/share/...``), which on Windows reaches a remote host over SMB. Local paths
