@@ -147,8 +147,10 @@ a namespace, so the ``xml`` method leaves it out, and so does the default method
 writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element.
 
 The ``html`` method names an attribute in XLink ``xlink:`` plus its local name, as HTML's serialization algorithm does,
-even where the result binds it with another prefix such as a generated ``ns_1``. Attribute text copied from an HTML
-parse under that name gives way to it. The ``xml`` method keeps the prefix the result binds.
+even where the result binds it with another prefix such as a generated ``ns_1``. Attribute text in no namespace copied
+from an HTML parse under that name gives way to it. An attribute the ``xlink`` prefix binds to another namespace moves
+to a generated prefix, declared on its element, so both attributes stay. The ``xml`` method keeps the prefix the result
+binds.
 
 *********************
  Import a stylesheet

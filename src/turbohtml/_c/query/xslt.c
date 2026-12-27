@@ -10399,9 +10399,19 @@ static int declares_other_prefixes(engine *eng) {
     return 0;
 }
 
+/* What the html method does with an attribute of a result element whose XLink attributes another prefix names. */
+enum xlink_action {
+    XLINK_SPELL,  /* an XLink attribute, renamed xlink:local */
+    XLINK_YIELD,  /* xlink:local text in no namespace, dropped */
+    XLINK_REBIND, /* xlink:local in the namespace another binding of xlink gives, moved to a generated prefix */
+};
+
 typedef struct {
     th_node *element;
     Py_ssize_t index;
+    enum xlink_action action;
+    const Py_UCS4 *uri; /* for XLINK_REBIND, the namespace the attribute is in */
+    Py_ssize_t uri_len;
 } xlink_spelling;
 
 typedef struct {
@@ -10410,10 +10420,35 @@ typedef struct {
     size_t capacity;
 } xlink_spellings;
 
-/* Adds to found each attribute of result element `element` that a prefix other than xlink puts in XLink. Returns -1 on
-   allocation failure. */
+static int xlink_spellings_add(xlink_spellings *found, xlink_spelling item) {
+    if (found->count == found->capacity) {
+        size_t capacity;
+        size_t bytes;
+        /* GCOVR_EXCL_BR_START: allocation failure */
+        if (!th_grow_cap(found->count + 1, found->capacity, 8, sizeof(*found->items), &capacity, &bytes)) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        xlink_spelling *grown = PyMem_Realloc(found->items, bytes);
+        if (grown == NULL) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        found->items = grown;
+        found->capacity = capacity;
+    }
+    found->items[found->count++] = item;
+    return 0;
+}
+
+/* Adds to found each attribute of result element `element` that a prefix other than xlink puts in XLink, then the
+   attribute the element already names xlink:local for each of their locals. Copied attribute text in no namespace gives
+   way, as a name the result made outranks copied text; an attribute the xlink prefix binds to another namespace keeps
+   its namespace under a generated prefix. Each name is looked up once, so the cost grows with the attributes. Returns
+   -1 on allocation failure. */
 static int find_xlink_spellings(engine *eng, th_node *element, xlink_spellings *found) {
+    size_t first = found->count;
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        TH_WORK_STEP();
         if (element->attrs[index].name_atom < TH_ATTR__DYNAMIC_BASE) {
             continue;
         }
@@ -10430,78 +10465,117 @@ static int find_xlink_spellings(engine *eng, th_node *element, xlink_spellings *
         if (declared == NULL || !ns_binding_matches(declared, XLINK_URI, XLINK_URI_LEN)) {
             continue;
         }
-        if (found->count == found->capacity) {
-            size_t capacity;
-            size_t bytes;
-            /* GCOVR_EXCL_BR_START: allocation failure */
-            if (!th_grow_cap(found->count + 1, found->capacity, 8, sizeof(*found->items), &capacity, &bytes)) {
-                return -1; /* GCOVR_EXCL_LINE */
-            }
-            xlink_spelling *grown = PyMem_Realloc(found->items, bytes);
-            if (grown == NULL) {
-                return -1; /* GCOVR_EXCL_LINE */
-            }
-            /* GCOVR_EXCL_BR_STOP */
-            found->items = grown;
-            found->capacity = capacity;
+        xlink_spelling item = {element, index, XLINK_SPELL, NULL, 0};
+        if (xlink_spellings_add(found, item) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                              /* GCOVR_EXCL_LINE */
         }
-        found->items[found->count++] = (xlink_spelling){element, index};
+    }
+    size_t last = found->count;
+    const th_node_attr *xlink_bound = NULL;
+    if (first < last && output_prefix_binding(eng, element, "xlink", 5, &xlink_bound) < 0) { /* GCOVR_EXCL_BR_LINE */
+        return -1;                                                                           /* GCOVR_EXCL_LINE */
+    }
+    for (size_t spell = first; spell < last; spell++) {
+        TH_WORK_STEP();
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(eng->out_tree, element->attrs[found->items[spell].index].name_atom, &name_len);
+        const char *colon = memchr(name, ':', (size_t)name_len);
+        Py_ssize_t local_len = name_len - (colon - name) - 1;
+        char *spelled = PyMem_Malloc((size_t)local_len + 7);
+        if (spelled == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;         /* GCOVR_EXCL_LINE */
+        }
+        int spelled_len = snprintf(spelled, (size_t)local_len + 7, "xlink:%.*s", (int)local_len, colon + 1);
+        const th_node_attr *same;
+        int rc = own_attr(eng->out_tree, element, th_attr_lookup(eng->out_tree, spelled, spelled_len), &same);
+        PyMem_Free(spelled);
+        if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        if (same == NULL) {
+            continue;
+        }
+        xlink_spelling item = {element, same - element->attrs, XLINK_YIELD, NULL, 0};
+        if (xlink_bound != NULL) {
+            item = (xlink_spelling){element, item.index, XLINK_REBIND, xlink_bound->value, xlink_bound->value_len};
+        }
+        if (xlink_spellings_add(found, item) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                              /* GCOVR_EXCL_LINE */
+        }
     }
     return 0;
 }
 
-/* Whether attribute name `name` is the local part, after its prefix, of one of the count attributes of saved that
-   spells lists. */
-static int spelled_local(engine *eng, const th_node_attr *saved, const xlink_spelling *spells, size_t count,
-                         const char *name, Py_ssize_t name_len) {
-    for (size_t spell = 0; spell < count; spell++) {
-        Py_ssize_t other_len;
-        const char *other = th_attr_name(eng->out_tree, saved[spells[spell].index].name_atom, &other_len);
-        const char *colon = memchr(other, ':', (size_t)other_len);
-        if (name_eq(colon + 1, other_len - (colon - other) - 1, name, name_len)) {
-            return 1;
-        }
-    }
-    return 0;
+/* Declares a generated ns_N prefix for uri on result element `element`, as attribute_ns_prefix does, spelled into
+   prefix. Returns its length, or -1 on allocation failure. */
+static int declare_generated_prefix(engine *eng, th_node *element, const Py_UCS4 *uri, Py_ssize_t uri_len,
+                                    char prefix[32]) {
+    char decl[40];
+    int made;
+    int decl_len;
+    do {
+        made = snprintf(prefix, 32, "ns_%d", ++eng->ns_counter);
+        decl_len = snprintf(decl, sizeof(decl), "xmlns:%s", prefix);
+    } while (th_attr_lookup(eng->out_tree, decl, decl_len) != UINT32_MAX);
+    int rc = th_node_attr_set(eng->out_tree, element, decl, decl_len, uri, uri_len, 1);
+    return rc < 0 ? -1 : made; /* GCOVR_EXCL_BR_LINE: alloc */
 }
 
-/* Renames the count attributes of result element `element` that spells lists, in order, to xlink:local. An attribute
-   the element carries under that name in another namespace or none, such as attribute text copied from an HTML parse,
-   gives way, as a name the result made outranks copied text. Returns -1 on allocation failure. */
+/* Rewrites the attributes of result element `element`, in order, as the count entries of spells for it ask. Returns -1
+   on allocation failure. */
 static int spell_xlink_names(engine *eng, th_node *element, const xlink_spelling *spells, size_t count) {
     Py_ssize_t attr_count = element->attr_count;
     th_node_attr *saved = PyMem_Malloc((size_t)attr_count * sizeof(th_node_attr));
-    if (saved == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
-        return -1;       /* GCOVR_EXCL_LINE */
+    const xlink_spelling **by_index = PyMem_Calloc((size_t)attr_count, sizeof(*by_index));
+    if (saved == NULL || by_index == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+        PyMem_Free(saved);                   /* GCOVR_EXCL_LINE */
+        PyMem_Free(by_index);                /* GCOVR_EXCL_LINE */
+        return -1;                           /* GCOVR_EXCL_LINE */
+    }
+    for (size_t spell = 0; spell < count; spell++) {
+        by_index[spells[spell].index] = &spells[spell];
     }
     memcpy(saved, element->attrs, (size_t)attr_count * sizeof(th_node_attr));
     th_node_attrs_clear(eng->out_tree, element);
-    size_t next = 0;
+    char generated[32];
+    int generated_len = 0;
     int rc = 0;
     for (Py_ssize_t index = 0; index < attr_count && rc == 0; index++) { /* GCOVR_EXCL_BR_LINE: rc fails to allocate */
+        TH_WORK_STEP();
+        const xlink_spelling *spell = by_index[index];
+        if (spell != NULL && spell->action == XLINK_YIELD) {
+            continue;
+        }
         Py_ssize_t name_len;
         const char *name = th_attr_name(eng->out_tree, saved[index].name_atom, &name_len);
-        char *spelled = NULL;
-        if (next < count && spells[next].index == index) {
-            next++;
+        char *renamed = NULL;
+        if (spell != NULL) {
+            if (spell->action == XLINK_REBIND && generated_len == 0) {
+                generated_len = declare_generated_prefix(eng, element, spell->uri, spell->uri_len, generated);
+                if (generated_len < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                    rc = -1;             /* GCOVR_EXCL_LINE */
+                    break;               /* GCOVR_EXCL_LINE */
+                }
+            }
+            const char *prefix = spell->action == XLINK_SPELL ? "xlink" : generated;
+            int prefix_len = spell->action == XLINK_SPELL ? 5 : generated_len;
             const char *colon = memchr(name, ':', (size_t)name_len);
             Py_ssize_t local_len = name_len - (colon - name) - 1;
-            spelled = PyMem_Malloc((size_t)local_len + 7);
-            if (spelled == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+            size_t size = (size_t)prefix_len + (size_t)local_len + 2;
+            renamed = PyMem_Malloc(size);
+            if (renamed == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
                 rc = -1;           /* GCOVR_EXCL_LINE */
                 break;             /* GCOVR_EXCL_LINE */
             }
-            name_len = snprintf(spelled, (size_t)local_len + 7, "xlink:%.*s", (int)local_len, colon + 1);
-            name = spelled;
-        } else if (name_len > 6 && memcmp(name, "xlink:", 6) == 0 &&
-                   spelled_local(eng, saved, spells, count, name + 6, name_len - 6)) {
-            continue;
+            name_len = snprintf(renamed, size, "%.*s:%.*s", prefix_len, prefix, (int)local_len, colon + 1);
+            name = renamed;
         }
         rc = th_node_attr_set(eng->out_tree, element, name, name_len, saved[index].value, saved[index].value_len,
                               saved[index].value != NULL);
-        PyMem_Free(spelled);
+        PyMem_Free(renamed);
     }
     PyMem_Free(saved);
+    PyMem_Free(by_index);
     return rc;
 }
 

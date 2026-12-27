@@ -14136,6 +14136,25 @@ def test_transform_html_method_keeps_copied_foreign_element_in_its_namespace(
             f'<p xmlns:q="{_XLINK_URI}" q:href="L" q:title="T"><i q:role="R"/></p>',
             id="literal-attributes-in-xlink",
         ),
+        pytest.param(
+            f'<p xmlns:xlink="urn:o" xlink:href="O" xlink:role="R" k="1"><xsl:attribute name="q:href"'
+            f' namespace="{_XLINK_URI}">L</xsl:attribute><xsl:attribute name="q:role" namespace="{_XLINK_URI}">G'
+            "</xsl:attribute></p>",
+            f'<p xmlns:xlink="urn:o" xmlns:ns_2="urn:o" ns_2:href="O" ns_2:role="R" k="1" xmlns:ns_1="{_XLINK_URI}"'
+            ' xlink:href="L" xlink:role="G"></p>',
+            f'<p xmlns:xlink="urn:o" xlink:href="O" xlink:role="R" k="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"'
+            ' ns_1:role="G"/>',
+            id="attributes-xlink-binds-another-namespace-move-to-a-generated-prefix",
+        ),
+        pytest.param(
+            f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xlink:href="O"><xsl:attribute name="q:href"'
+            f' namespace="{_XLINK_URI}">L</xsl:attribute></p></o>',
+            f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xmlns:ns_3="urn:o" ns_3:href="O" xmlns:ns_1="{_XLINK_URI}"'
+            ' xlink:href="L"></p></o>',
+            f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xlink:href="O" xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"/>'
+            "</o>",
+            id="generated-prefix-skips-one-the-result-declares",
+        ),
     ],
 )
 def test_transform_html_method_writes_xlink_attributes_as_xlink(body: str, html: str, xml: str) -> None:
@@ -14147,6 +14166,22 @@ def test_transform_html_method_writes_xlink_attributes_as_xlink(body: str, html:
         for method in ("html", "xml")
     ]
     assert outputs == [html, xml]
+
+
+def test_transform_html_method_xlink_names_scale_linearly(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet(
+            '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy>'
+            "</xsl:template>",
+            method="html",
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        names = " ".join(f'a:h{index}="1" xlink:h{index}="2"' for index in range(size))
+        return partial(sheet, turbohtml.parse_xml(f'<r xmlns:a="{_XLINK_URI}" xmlns:xlink="urn:o" {names}/>'))
+
+    work_steps.assert_linear(build, (100, 400))
 
 
 @pytest.mark.parametrize(("method", "child"), [("xml", "<c/>"), ("html", "<c></c>")])
