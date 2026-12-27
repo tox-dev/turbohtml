@@ -4855,7 +4855,9 @@ def test_node_set_variable_rejects_bad_node_sets(
     ("evaluate", "match"),
     [
         pytest.param(lambda document, doctype: document.xpath("$v", v=doctype), "variable", id="variable"),
-        pytest.param(lambda document, _doctype: document.xpath("$v", v=document.children), "variable", id="variable-set"),
+        pytest.param(
+            lambda document, _doctype: document.xpath("$v", v=document.children), "variable", id="variable-set"
+        ),
         pytest.param(
             lambda document, doctype: document.xpath("dt()", extensions={(None, "dt"): lambda _context: doctype}),
             "extension",
