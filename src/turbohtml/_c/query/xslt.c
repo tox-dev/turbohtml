@@ -193,6 +193,9 @@ static int ucs4_has_prefix(const Py_UCS4 *src, Py_ssize_t len, const char *kw) {
     return 1;
 }
 
+/* The longest ns_N prefix the generators can spell: ns_ and the digits of an int. */
+#define GENERATED_PREFIX_MAX 14
+
 static int ucs4_ascii_eq(const Py_UCS4 *src, Py_ssize_t len, const char *kw) {
     Py_ssize_t index = 0;
     for (; index < len && kw[index] != '\0'; index++) {
@@ -1300,7 +1303,8 @@ typedef struct engine {
     xslt_out_binding *out_bindings; /* xmlns:prefix attributes of large result elements, by URI */
     size_t out_bindings_cap;
     size_t out_bindings_len;
-    th_node_map out_bindings_seen; /* large result element to the attributes recorded from it, plus one */
+    th_node_map out_bindings_seen;   /* large result element to the attributes recorded from it, plus one */
+    th_node_map out_xlink_generated; /* result element to the generated xmlns:ns_N binding XLink on it, plus one */
     xslt_out_scopes out_scopes;
     th_node_map scoped_lres;  /* literal result elements whose namespace nodes out_scopes answers for, to 1 */
     th_node_map instructions; /* stylesheet element to its enum xsl_instr, plus one, set once at compile time */
@@ -4844,6 +4848,13 @@ static int attribute_ns_prefix(engine *eng, th_node *out_parent, const Py_UCS4 *
     if (th_node_attr_set(eng->out_tree, out_parent, decl, decl_len, nsuri, nsuri_len, 1) < 0) { /* GCOVR_EXCL_BR_LINE */
         return fail(eng, "out of memory");                                                      /* GCOVR_EXCL_LINE */
     }
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (ucs4_ascii_eq(nsuri, nsuri_len, XP_XLINK_NS_URI) &&
+        th_node_map_insert(&eng->out_xlink_generated, out_parent,
+                           (Py_ssize_t)th_attr_lookup(eng->out_tree, decl, decl_len) + 1) < 0) {
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
     *prefix = generated;
     *prefix_len = made;
     return 0;
@@ -7741,6 +7752,7 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     size_t output_bindings_cap = eng->out_bindings_cap;
     size_t output_bindings_len = eng->out_bindings_len;
     th_node_map output_bindings_seen = eng->out_bindings_seen;
+    th_node_map output_xlink_generated = eng->out_xlink_generated;
     xslt_declarations output_declarations = eng->out_declarations;
     xslt_out_scopes output_scopes = eng->out_scopes;
     eng->out_tree = fragment_tree;
@@ -7749,11 +7761,13 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     eng->out_bindings_cap = 0;
     eng->out_bindings_len = 0;
     eng->out_bindings_seen = (th_node_map){0};
+    eng->out_xlink_generated = (th_node_map){0};
     eng->out_declarations = (xslt_declarations){0};
     int instantiated = instantiate_under(eng, declaration, fragment, 0, NULL);
     eng->xpath_eighths += th_tree_arena_used(fragment_tree) - eng->out_charged; /* the body's last instruction */
     PyMem_Free(eng->out_bindings);
     PyMem_Free(eng->out_bindings_seen.entries);
+    PyMem_Free(eng->out_xlink_generated.entries);
     declarations_free(&eng->out_declarations);
     out_scopes_free(&eng->out_scopes);
     eng->out_tree = output_tree;
@@ -7765,6 +7779,7 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     eng->out_bindings_cap = output_bindings_cap;
     eng->out_bindings_len = output_bindings_len;
     eng->out_bindings_seen = output_bindings_seen;
+    eng->out_xlink_generated = output_xlink_generated;
     eng->out_declarations = output_declarations;
     if (instantiated < 0) {
         th_tree_free(fragment_tree);
@@ -10904,10 +10919,67 @@ static int spell_xlink_names(engine *eng, th_node *element, const xlink_spelling
     return rc;
 }
 
+/* Marks in used the xmlns:prefix declaration, spelled in decl, that some result element makes, when one does: only
+   such a declaration can bind the prefix. */
+static void mark_prefix_used(engine *eng, unsigned char *used, uint32_t count, const char *decl, Py_ssize_t decl_len) {
+    uint32_t slot = th_attr_lookup(eng->out_tree, decl, decl_len) - TH_ATTR__DYNAMIC_BASE;
+    if (slot < count) { /* a miss or a static atom wraps past count */
+        used[slot] = 1;
+    }
+}
+
+/* Drops each xmlns:ns_N declaration attribute_ns_prefix made for XLink where no name in the result tree under root
+   uses its prefix once the renames to xlink:local are done. A generated prefix is ASCII and short, so a longer prefix,
+   or one with another character, cannot be one. Declarations of the same prefix are not told apart, which keeps one
+   another uses. Returns -1 on allocation failure. */
+static int drop_unused_xlink_prefixes(engine *eng, th_node *root) {
+    uint32_t count = th_tree_attr_generation(eng->out_tree);
+    unsigned char *used = PyMem_Calloc(count, 1);
+    if (used == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    char decl[6 + GENERATED_PREFIX_MAX] = "xmlns:";
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        TH_WORK_STEP();
+        if (node->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        Py_ssize_t len = 0;
+        for (; len < GENERATED_PREFIX_MAX && len < node->text_len && node->text[len] < 0x80 && node->text[len] != ':';
+             len++) {
+            decl[6 + len] = (char)node->text[len];
+        }
+        if (len < node->text_len && node->text[len] == ':') {
+            mark_prefix_used(eng, used, count, decl, 6 + len);
+        }
+        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+            Py_ssize_t name_len;
+            const char *name = th_attr_name(eng->out_tree, node->attrs[index].name_atom, &name_len);
+            const char *colon = memchr(name, ':', (size_t)name_len);
+            if (colon != NULL && colon - name <= GENERATED_PREFIX_MAX) {
+                memcpy(decl + 6, name, (size_t)(colon - name));
+                mark_prefix_used(eng, used, count, decl, 6 + (colon - name));
+            }
+        }
+    }
+    th_node_map *generated = &eng->out_xlink_generated;
+    for (size_t slot = 0; slot < generated->capacity; slot++) {
+        const th_node *element = generated->entries[slot].node;
+        uint32_t atom = (uint32_t)(generated->entries[slot].value - 1);
+        if (element != NULL && !used[atom - TH_ATTR__DYNAMIC_BASE]) {
+            Py_ssize_t name_len;
+            const char *name = th_attr_name(eng->out_tree, atom, &name_len);
+            th_node_attr_del(eng->out_tree, (th_node *)element, name, name_len);
+        }
+    }
+    PyMem_Free(used);
+    return 0;
+}
+
 /* HTML's serialization algorithm writes an attribute in XLink as xlink:local whatever prefix the result binds it with,
-   so html output renames each attribute another prefix puts in XLink. Every binding is read before the first rename,
-   which shifts the attributes whose positions the declarations memo holds. Returns -1 with an exception set on
-   allocation failure. */
+   so html output renames each attribute another prefix puts in XLink, then drops a generated declaration the renames
+   left unused. Every binding is read before the first rename, which shifts the attributes whose positions the
+   declarations memo holds. Returns -1 with an exception set on allocation failure. */
 static int write_html_xlink_names(engine *eng, th_node *root) {
     if (!declares_other_prefixes(eng)) {
         return 0;
@@ -10931,6 +11003,9 @@ static int write_html_xlink_names(engine *eng, th_node *root) {
         first = end;
     }
     PyMem_Free(found.items);
+    if (rc == 0 && eng->out_xlink_generated.count != 0) { /* GCOVR_EXCL_BR_LINE: rc fails only to allocate */
+        rc = drop_unused_xlink_prefixes(eng, root);
+    }
     if (rc < 0) {         /* GCOVR_EXCL_BR_LINE: alloc */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
     }
@@ -11234,6 +11309,7 @@ static void engine_clear(engine *eng) {
     PyMem_Free(eng->ns_decls);
     PyMem_Free(eng->out_bindings);
     PyMem_Free(eng->out_bindings_seen.entries);
+    PyMem_Free(eng->out_xlink_generated.entries);
     out_scopes_free(&eng->out_scopes);
     PyMem_Free(eng->scoped_lres.entries);
     PyMem_Free(eng->src_namespaced.entries);
@@ -11309,6 +11385,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->out_bindings_cap = 0;
     eng->out_bindings_len = 0;
     eng->out_bindings_seen = (th_node_map){0};
+    eng->out_xlink_generated = (th_node_map){0};
     eng->out_scopes = (xslt_out_scopes){0};
     eng->scoped_lres = (th_node_map){0};
     eng->gen_counter = 0;

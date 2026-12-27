@@ -14178,21 +14178,20 @@ def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_defa
         pytest.param(
             f'<p><xsl:copy-of select="//div/@*"/><xsl:attribute name="xlink:href" namespace="{_XLINK_URI}">LIT'
             "</xsl:attribute></p>",
-            f'<p zz="2" foo:z="F" k="1" xmlns:ns_1="{_XLINK_URI}" xlink:href="LIT"></p>',
+            '<p zz="2" foo:z="F" k="1" xlink:href="LIT"></p>',
             f'<p zz="2" k="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="LIT"/>',
             id="xlink-attribute-after-copied-text",
         ),
         pytest.param(
             f'<p><xsl:attribute name="xlink:href" namespace="{_XLINK_URI}">LIT</xsl:attribute>'
             '<xsl:copy-of select="//div/@*"/></p>',
-            f'<p xmlns:ns_1="{_XLINK_URI}" xlink:href="LIT" zz="2" foo:z="F" k="1"></p>',
+            '<p xlink:href="LIT" zz="2" foo:z="F" k="1"></p>',
             f'<p xmlns:ns_1="{_XLINK_URI}" ns_1:href="LIT" zz="2" k="1"/>',
             id="xlink-attribute-before-copied-text",
         ),
         pytest.param(
             '<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1"><xsl:copy-of select="//svg/*/@*"/></p>',
-            f'<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xmlns:ns_1="{_XLINK_URI}"'
-            ' xlink:href="S"></p>',
+            '<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xlink:href="S"></p>',
             f'<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="S"/>',
             id="copied-xlink-attribute-where-xlink-binds-another-namespace",
         ),
@@ -14206,8 +14205,8 @@ def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_defa
             f'<p xmlns:xlink="urn:o" xlink:href="O" xlink:role="R" k="1"><xsl:attribute name="q:href"'
             f' namespace="{_XLINK_URI}">L</xsl:attribute><xsl:attribute name="q:role" namespace="{_XLINK_URI}">G'
             "</xsl:attribute></p>",
-            f'<p xmlns:xlink="urn:o" xmlns:ns_2="urn:o" ns_2:href="O" ns_2:role="R" k="1" xmlns:ns_1="{_XLINK_URI}"'
-            ' xlink:href="L" xlink:role="G"></p>',
+            '<p xmlns:xlink="urn:o" xmlns:ns_2="urn:o" ns_2:href="O" ns_2:role="R" k="1" xlink:href="L" xlink:role="G">'
+            "</p>",
             f'<p xmlns:xlink="urn:o" xlink:href="O" xlink:role="R" k="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"'
             ' ns_1:role="G"/>',
             id="attributes-xlink-binds-another-namespace-move-to-a-generated-prefix",
@@ -14215,11 +14214,21 @@ def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_defa
         pytest.param(
             f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xlink:href="O"><xsl:attribute name="q:href"'
             f' namespace="{_XLINK_URI}">L</xsl:attribute></p></o>',
-            f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xmlns:ns_3="urn:o" ns_3:href="O" xmlns:ns_1="{_XLINK_URI}"'
-            ' xlink:href="L"></p></o>',
+            '<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xmlns:ns_3="urn:o" ns_3:href="O" xlink:href="L"></p></o>',
             f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xlink:href="O" xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"/>'
             "</o>",
             id="generated-prefix-skips-one-the-result-declares",
+        ),
+        pytest.param(
+            f'<p><xsl:attribute name="q:href" namespace="{_XLINK_URI}">L</xsl:attribute>'
+            f'<xsl:element name="ns_1:x" namespace="{_XLINK_URI}"/>'
+            '<prefix_beyond_ns:y xmlns:prefix_beyond_ns="urn:l" prefix_beyond_ns:a="1"/><é:z xmlns:é="urn:e"/></p>',
+            f'<p xmlns:ns_1="{_XLINK_URI}" xlink:href="L"><ns_1:x></ns_1:x><prefix_beyond_ns:y'
+            ' xmlns:prefix_beyond_ns="urn:l" prefix_beyond_ns:a="1"></prefix_beyond_ns:y>'
+            '<é:z xmlns:é="urn:e"></é:z></p>',
+            f'<p xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"><ns_1:x/><prefix_beyond_ns:y xmlns:prefix_beyond_ns="urn:l"'
+            ' prefix_beyond_ns:a="1"/><é:z xmlns:é="urn:e"/></p>',
+            id="generated-prefix-an-element-name-uses",
         ),
     ],
 )
