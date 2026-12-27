@@ -4,13 +4,16 @@ from typing import Final
 
 import pytest
 from fuzz.sanitize_oracles import (
+    _css_danger,  # ruff:ignore[import-private-name]  # the CSS reading the css policy oracle runs
     _mutation_detail,  # ruff:ignore[import-private-name]  # the html5lib comparison the mutation oracle runs
     _parse5_requests,  # ruff:ignore[import-private-name]  # the parse5 request each output is sent as
     _parse5_verdict,  # ruff:ignore[import-private-name]  # the confirmed or html5lib-only decision
+    _value_repr,  # ruff:ignore[import-private-name]  # how a finding writes its policy
+    _violations,  # ruff:ignore[import-private-name]  # the policy check the policy oracle runs
 )
 
-from turbohtml import parse_fragment
-from turbohtml.clean import Policy, sanitize_node
+from turbohtml import ProcessingInstruction, parse_fragment
+from turbohtml.clean import OnDisallowed, Policy, sanitize_node
 
 _TABLE_ROWS: Final[Policy] = Policy(tags=frozenset({"table", "tr", "td"}))
 _TABLE_CELLS: Final[Policy] = Policy(tags=frozenset({"table", "td"}))
@@ -46,11 +49,49 @@ def test_reparse_matches_the_sanitized_tree(markup: str, policy: Policy) -> None
             id="attributed-wrapper",
         ),
         pytest.param("&#13;", "\r", Policy(), id="raw-carriage-return"),
+        pytest.param("<b>a</b>", "<b>a</b><!--c-->", Policy(), id="extra-comment"),
     ],
 )
 def test_divergence_from_the_sanitized_tree_is_reported(markup: str, serialized: str, policy: Policy) -> None:
     tree = sanitize_node(parse_fragment(markup, "div", positions=False), policy)
     assert _mutation_detail(tree, serialized, policy) is not None
+
+
+@pytest.mark.parametrize(
+    ("css", "danger"),
+    [
+        pytest.param("a{b:image-set(url('javascript:x'))}", True, id="nested-function-url"),
+        pytest.param("@media screen{a{b:url(javascript:x)}}", True, id="rule-inside-at-rule"),
+        pytest.param("@media screen{}a{b:c}", False, id="inert-at-rule-then-rule"),
+        pytest.param("@font-face{src:url(javascript:x)}", True, id="declaration-inside-at-rule"),
+    ],
+)
+def test_css_danger_reads_nested_values_and_at_rules(
+    css: str,
+    danger: bool,  # ruff:ignore[boolean-annotated-positional-parameter]  # a pytest parametrize value, not a call site
+) -> None:
+    assert _css_danger(css) is danger
+
+
+def test_template_content_dumps_under_its_template() -> None:
+    # html5lib's minidom builder keeps a template's children in place, with no content fragment line
+    tree = parse_fragment("<template><p>x</p></template>", "div", positions=False)
+    assert _mutation_detail(tree, tree.inner_html, Policy()) == "turbohtml @content != html5lib <p>"
+
+
+def test_node_without_a_dump_line_stays_out_of_the_comparison() -> None:
+    tree = parse_fragment("<b>x</b>", "div", positions=False)
+    tree.append(ProcessingInstruction("target", "data"))
+    assert _mutation_detail(tree, "<b>x</b>", Policy()) is None
+
+
+def test_policy_repr_names_the_disallowed_mode() -> None:
+    assert [_value_repr(mode) for mode in OnDisallowed] == [f"OnDisallowed.{mode.name}" for mode in OnDisallowed]
+
+
+def test_style_element_with_dangerous_css_is_a_violation() -> None:
+    policy = Policy(tags=frozenset({"style"}))
+    assert "dangerous css in html:style" in _violations("<style>a{b:url(javascript:x)}</style>", policy)
 
 
 @pytest.mark.parametrize(

@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import gc
 import json
 import time
 from contextlib import nullcontext
 from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Final
 
 import pytest
 from amplify_seam import SeamProcess, build_probe, charging, linear_cost, quadratic_cost
-from fuzz.amplify import TARGETS, Bound, Shape, Target, main, score
+from fuzz import amplify
+from fuzz.amplify import TARGETS, Bound, Shape, Target, alphabet, load_regressions, main, score
+
+from turbohtml import HTMLParseError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture
 
@@ -29,9 +34,18 @@ def clock(mocker: MockerFixture) -> list[float]:
 
 @pytest.fixture
 def controls(mocker: MockerFixture, clock: list[float]) -> None:
-    # main's blind-scorer gate times these two before every run; a clock they do not advance would never end a sample
-    mocker.patch("fuzz.amplify._quadratic_control", autospec=True, side_effect=charging(clock, quadratic_cost))
-    mocker.patch("fuzz.amplify._linear_control", autospec=True, side_effect=charging(clock, linear_cost))
+    # main's blind-scorer gate times these two before every run; a clock they do not advance would never end a sample,
+    # so each still runs its own loop and then charges the fake clock
+    for name, cost in (("_quadratic_control", quadratic_cost), ("_linear_control", linear_cost)):
+        mocker.patch(f"fuzz.amplify.{name}", autospec=True, side_effect=_charged(getattr(amplify, name), clock, cost))
+
+
+def _charged(control: Callable[[str], None], clock: list[float], cost: Callable[[int], float]) -> Callable[[str], None]:
+    def run(text: str) -> None:
+        control(text)
+        clock[0] += cost(len(text))
+
+    return run
 
 
 @pytest.fixture
@@ -168,6 +182,174 @@ def test_seam_process_installs_the_probe_and_clock_in_the_worker(tmp_path: Path)
 
     SeamProcess(kind="quadratic", marker=tmp_path / "marker", target=observe, args=()).run()
     assert observed == [pytest.approx(quadratic_cost(1024))]
+
+
+@pytest.mark.parametrize(
+    ("costs", "blind"),
+    [
+        pytest.param((linear_cost, linear_cost), "a quadratic control scored growth", id="quadratic-hidden"),
+        pytest.param((quadratic_cost, quadratic_cost), "a linear control scored growth", id="linear-inflated"),
+    ],
+)
+def test_main_refuses_a_blind_scorer(
+    mocker: MockerFixture,
+    clock: list[float],
+    capsys: pytest.CaptureFixture[str],
+    costs: tuple[Callable[[int], float], Callable[[int], float]],
+    blind: str,
+) -> None:
+    mocker.patch("fuzz.amplify._quadratic_control", autospec=True, side_effect=charging(clock, costs[0]))
+    mocker.patch("fuzz.amplify._linear_control", autospec=True, side_effect=charging(clock, costs[1]))
+    code = main(["search", "--shapes", "1"])
+    assert (code, capsys.readouterr().err.startswith(f"BLIND SCORER: {blind} ")) == (2, True)
+
+
+@pytest.mark.usefixtures("controls")
+def test_regressions_note_a_call_cut_short(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], install_probe: Callable[[Callable[[list[float]], Target]], None]
+) -> None:
+    install_probe(lambda clock: Target(run=charging(clock, _constant_cost), sources=()))
+    code = main(["regressions", "--file", str(_rows(tmp_path, "probe", {"kind": "repeat", "left": "ab"}))])
+    first = capsys.readouterr().out.splitlines()[0]
+    # a call past the limit at the first size leaves no doubling to grow over, which counts as super-linear
+    assert (code, first.endswith(": super-linear, cut short by a call over 0.5 s")) == (1, True)
+
+
+def _constant_cost(_size: int) -> float:
+    return 1.0
+
+
+def test_score_keeps_a_paused_collector_paused(clock: list[float]) -> None:
+    gc.disable()
+    try:
+        score(charging(clock, linear_cost), _SHAPE)
+        paused = not gc.isenabled()
+    finally:
+        gc.enable()
+    assert paused is True
+
+
+_COMMITTED: Final[Path] = Path(__file__).parents[1] / "tools" / "fuzz" / "amplify_regressions.json"
+
+
+@pytest.mark.parametrize("name", sorted(TARGETS))
+def test_every_target_scores_a_shape_of_its_own_literals(clock: list[float], name: str) -> None:
+    run = TARGETS[name].run
+
+    def charged(text: str) -> str | None:
+        clock[0] += 0.001
+        return run(text)
+
+    def direct(text: str) -> int | None:
+        try:
+            output = run(text)
+        except (ValueError, HTMLParseError, RecursionError):
+            return None
+        return None if output is None else len(output)
+
+    shape, base = _sample(name)
+    result = score(charged, shape, base)
+    assert (result.too_long, result.outputs) == (False, tuple(direct(shape.render(base << step)) for step in range(4)))
+
+
+def _sample(name: str) -> tuple[Shape, int]:
+    # The committed regression row for the target, or a shape of its first literals when it has none.
+    row = next((row for row in load_regressions(_COMMITTED) if row.target == name), None)
+    if row is None:
+        return Shape(kind="repeat", left="".join(alphabet(TARGETS[name].sources)[:4])), 256
+    return row.shape, row.base
+
+
+@pytest.mark.usefixtures("controls")
+@pytest.mark.parametrize(
+    ("target", "records"),
+    [
+        pytest.param(
+            lambda clock: Target(run=charging(clock, quadratic_cost), sources=("url/*.c",)),
+            {"super-linear"},
+            id="super-linear",
+        ),
+        pytest.param(
+            lambda clock: Target(run=_tenfold(clock), sources=("url/*.c",), bound=Bound(slope=2.0, offset=0)),
+            {"output"},
+            id="output",
+        ),
+        pytest.param(
+            lambda clock: Target(run=charging(clock, linear_cost), sources=("url/*.c",)), set[str](), id="linear"
+        ),
+    ],
+)
+def test_search_worker_records_each_finding(
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    install_probe: Callable[[Callable[[list[float]], Target]], None],
+    target: Callable[[list[float]], Target],
+    records: set[str],
+) -> None:
+    install_probe(target)
+    code = main(["search", "--shapes", "40", "--target", "probe", "--crash-dir", str(tmp_path)], process=_InlineProcess)
+    found = {json.loads(path.read_text(encoding="utf-8"))["finding"] for path in tmp_path.glob("crash-*.json")}
+    summary = [line.split(",")[0] for line in capfd.readouterr().out.splitlines() if line.startswith("search: ")]
+    assert (code, found, summary) == (len(records), records, ["search: 40 shapes over 1 targets"])
+
+
+class _InlineProcess:
+    # Run the search worker in this process instead of a spawned one, keeping its exit code
+    def __init__(self, *, target: Callable[..., None], args: tuple[object, ...]) -> None:
+        self._target = target
+        self._args = args
+        self.exitcode: int | None = None
+
+    def start(self) -> None:
+        try:
+            self._target(*self._args)
+        except SystemExit as exit_:
+            self.exitcode = exit_.code if isinstance(exit_.code, int) else 1
+
+    def join(self) -> None:  # ruff:ignore[unused-self]  # the multiprocessing.Process call search makes
+        return
+
+
+@pytest.mark.usefixtures("controls")
+def test_search_trims_each_drawn_piece_to_the_limit(
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    install_probe: Callable[[Callable[[list[float]], Target]], None],
+) -> None:
+    mocker.patch("fuzz.amplify.alphabet", autospec=True, return_value=("x" * 32,))
+    install_probe(lambda clock: Target(run=charging(clock, quadratic_cost), sources=()))
+    main(["search", "--shapes", "20", "--target", "probe", "--crash-dir", str(tmp_path)], process=_InlineProcess)
+    shapes = [json.loads(path.read_text(encoding="utf-8"))["shape"] for path in tmp_path.glob("crash-*.json")]
+    pieces = {len(shape[field].encode()) for shape in shapes for field in ("left", "middle", "right", "head", "tail")}
+    capfd.readouterr()
+    # identical draws share one record, so only the longest piece is pinned
+    assert max(pieces) == 128
+
+
+@pytest.mark.usefixtures("controls")
+def test_search_stops_after_an_abort_that_spent_the_budget(
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    install_probe: Callable[[Callable[[list[float]], Target]], None],
+) -> None:
+    now = [0.0]
+    # only the search's own clock moves, so the thread_time clock and other threads keep theirs
+    mocker.patch("fuzz.amplify.time", SimpleNamespace(monotonic=lambda: now[0], thread_time=time.thread_time))
+
+    def hang(_text: str) -> None:
+        now[0] += 3600
+        raise SystemExit(1)
+
+    install_probe(lambda _clock: Target(run=hang, sources=("url/*.c",)))
+    code = main(["search", "--minutes", "1", "--target", "probe", "--crash-dir", str(tmp_path)], process=_InlineProcess)
+    records = [json.loads(path.read_text(encoding="utf-8")) for path in tmp_path.glob("crash-*.json")]
+    assert (code, [(record["finding"], record["exitcode"]) for record in records], capfd.readouterr().err) == (
+        1,
+        [("abort", 1)],
+        "",
+    )
 
 
 def test_crash_once_probe_exits_on_its_first_call_only(tmp_path: Path) -> None:
