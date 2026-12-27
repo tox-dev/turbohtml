@@ -14384,7 +14384,8 @@ def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_defa
         ),
         pytest.param(
             '<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1"><xsl:copy-of select="//svg/*/@*"/></p>',
-            f'<p xmlns:xlink="{_XLINK_URI}" xmlns:q="urn:q" xmlns:ns_2="urn:other" ns_2:t="o" q:a="1" xlink:href="S"></p>',
+            f'<p xmlns:xlink="{_XLINK_URI}" xmlns:q="urn:q" xmlns:ns_2="urn:other" ns_2:t="o" q:a="1"'
+            ' xlink:href="S"></p>',
             f'<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="S"/>',
             id="copied-xlink-attribute-where-xlink-binds-another-namespace",
         ),
@@ -14461,6 +14462,8 @@ def test_transform_html_method_xlink_names_rebind_xlink_where_another_binding_is
 
 
 _XLINK_GEN: Final[str] = f'<xsl:attribute name="q:href" namespace="{_XLINK_URI}">G</xsl:attribute>'
+_XLINK_TEXT_COPY: Final[str] = f"<g><xsl:copy-of select=\"//p/@*[starts-with(name(), 'xlink:')]\"/>{_XLINK_GEN}</g>"
+_XLINK_TEXT_KEPT: Final[str] = '<g xlink:foo="F" xlink:a="A" xlink:href="G"></g>'
 _XLINK_FOO: Final[str] = "<xsl:copy-of select=\"//p/@*[name() = 'xlink:foo']\"/>"
 
 
@@ -14468,7 +14471,7 @@ _XLINK_FOO: Final[str] = "<xsl:copy-of select=\"//p/@*[name() = 'xlink:foo']\"/>
     ("body", "expected"),
     [
         pytest.param(
-            f"<xsl:for-each select=\"//p\"><xsl:copy><xsl:copy-of select=\"@*[name() != 'xlink:a']\"/>{_XLINK_GEN}"
+            f'<xsl:for-each select="//p"><xsl:copy><xsl:copy-of select="@*[name() != \'xlink:a\']"/>{_XLINK_GEN}'
             "</xsl:copy></xsl:for-each>",
             '<p xmlns:xlink="urn:o" xlink:foo="F" k="1" xlink:href="G"></p>',
             id="xmlns-xlink-text-on-the-element-is-kept",
@@ -14486,7 +14489,7 @@ _XLINK_FOO: Final[str] = "<xsl:copy-of select=\"//p/@*[name() = 'xlink:foo']\"/>
             id="xlink-text-below-gets-the-binding-back",
         ),
         pytest.param(
-            f"<xsl:for-each select=\"//p\"><xsl:copy><xsl:copy-of select=\"@*[name() = 'xmlns:xlink'] | @k\"/>"
+            f'<xsl:for-each select="//p"><xsl:copy><xsl:copy-of select="@*[name() = \'xmlns:xlink\'] | @k"/>'
             f"<b>{_XLINK_GEN}</b></xsl:copy></xsl:for-each>",
             f'<p xmlns:xlink="urn:o" k="1"><b xlink:href="G" xmlns:xlink="{_XLINK_URI}"></b></p>',
             id="xmlns-xlink-text-on-an-ancestor",
@@ -14498,12 +14501,8 @@ _XLINK_FOO: Final[str] = "<xsl:copy-of select=\"//p/@*[name() = 'xlink:foo']\"/>
             id="empty-xmlns-xlink-text-binds-nothing",
         ),
         pytest.param(
-            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">'
-            + f"<g><xsl:copy-of select=\"//p/@*[starts-with(name(), 'xlink:')]\"/>{_XLINK_GEN}</g>" * 5
-            + "</svg>",
-            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">'
-            + '<g xlink:foo="F" xlink:a="A" xlink:href="G"></g>' * 5
-            + "</svg>",
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">{_XLINK_TEXT_COPY * 5}</svg>',
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">{_XLINK_TEXT_KEPT * 5}</svg>',
             id="xlink-texts-of-several-elements",
         ),
         pytest.param(
@@ -14530,8 +14529,8 @@ def test_transform_html_method_xlink_binding_beside_html_attribute_text(body: st
 @pytest.mark.parametrize(
     "body",
     [
-        pytest.param(f"<g><xsl:copy-of select=\"//p/@*\"/>{_XLINK_GEN}</g>", id="on-the-element"),
-        pytest.param(f"<g>{_XLINK_GEN}<h><xsl:copy-of select=\"//p/@*\"/></h></g>", id="below-the-element"),
+        pytest.param(f'<g><xsl:copy-of select="//p/@*"/>{_XLINK_GEN}</g>', id="on-the-element"),
+        pytest.param(f'<g>{_XLINK_GEN}<h><xsl:copy-of select="//p/@*"/></h></g>', id="below-the-element"),
     ],
 )
 def test_transform_html_method_xlink_text_scales_linearly(work_steps: WorkSteps, body: str) -> None:
