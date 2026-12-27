@@ -107,6 +107,10 @@ or for a processing instruction a PITarget (not ``xml`` in any case). An attribu
 an attribute with a ``namespace`` may use the ``xmlns`` prefix. The transform leaves out a node with any other name and
 keeps an element's content in its place.
 
+Only an edit gives a :func:`~turbohtml.parse_xml` document an element or attribute whose prefix no declaration binds,
+such as ``element.attrs["p:x"] = "1"``. It has no namespace to declare, so ``xml`` output leaves it out the same way,
+keeping an element's content in its place; ``html`` output writes the name as it is.
+
 An ``xsl:element`` puts the element in the namespace its ``namespace`` attribute gives and declares that namespace in
 the output; the prefix of its name is only a hint. Without a ``namespace`` attribute, the element takes the namespace
 the stylesheet binds to the name's prefix, or to the default namespace when the name has no prefix, and a prefix the

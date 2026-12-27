@@ -13847,6 +13847,22 @@ def test_transform_copied_xml_attribute_with_undeclared_prefix_is_left_out() -> 
     assert Transform(sheet)(page) == "<o/>"
 
 
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [pytest.param("xml", "<o><z/></o>", id="xml"), pytest.param("html", "<o><q:y><z></z></q:y></o>", id="html")],
+)
+def test_transform_copied_xml_element_with_undeclared_prefix(method: str, expected: str) -> None:
+    # XML output leaves the element out and keeps its content, as it does for an element name that is not a QName
+    page = turbohtml.parse_xml("<bag/>")
+    child = turbohtml.Element("q:y")
+    child.append(turbohtml.Element("z"))
+    bag = page.find("bag")
+    assert bag is not None
+    bag.append(child)
+    sheet = _sheet('<xsl:template match="/"><o><xsl:copy-of select="//bag/*"/></o></xsl:template>', method=method)
+    assert Transform(sheet)(page) == expected
+
+
 def test_transform_copied_html_document_element_keeps_html_method() -> None:
     page = turbohtml.parse('<html xmlns="urn:p"><body><p>t</p></body></html>')
     sheet = _sheet('<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>', method="")
