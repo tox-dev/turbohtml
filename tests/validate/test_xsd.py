@@ -1799,6 +1799,27 @@ def test_attribute_form_default_qualifies_local_declarations() -> None:
 
 
 @pytest.mark.parametrize(
+    ("default", "form", "child", "valid"),
+    [
+        pytest.param("unqualified", "qualified", "<t:c>1</t:c>", True, id="qualified-over-unqualified-default"),
+        pytest.param("unqualified", "qualified", "<c>1</c>", False, id="qualified-rejects-unqualified-child"),
+        pytest.param("qualified", "unqualified", "<c>1</c>", True, id="unqualified-over-qualified-default"),
+        pytest.param("qualified", "unqualified", "<t:c>1</t:c>", False, id="unqualified-rejects-qualified-child"),
+        pytest.param("qualified", "qualified", "<t:c>1</t:c>", True, id="qualified-as-the-default"),
+        pytest.param("unqualified", "unqualified", "<c>1</c>", True, id="unqualified-as-the-default"),
+    ],
+)
+def test_local_element_form_overrides_the_default(default: str, form: str, child: str, *, valid: bool) -> None:
+    # XSD 1.0 3.3.2: a local element declaration's form, else elementFormDefault, decides its target namespace
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="{default}">'
+        f'<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="c" type="xs:int" form="{form}"/>'
+        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, f"<t:r xmlns:t='urn:t'>{child}</t:r>").valid is valid
+
+
+@pytest.mark.parametrize(
     ("attribute", "valid"),
     [
         pytest.param("t:g='12'", True, id="wildcard-declaration-valid"),

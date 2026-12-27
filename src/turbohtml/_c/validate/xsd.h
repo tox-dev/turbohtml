@@ -199,9 +199,12 @@ static void xsd_element_resolve(th_schema *schema, th_node *particle, edecl *out
     out->local = name;
     out->local_len = name_len;
     out->decl = particle;
-    /* an element particle always has a parent (its model group or the schema) */
+    /* an element particle always has a parent (its model group or the schema); a local one's form attribute, else the
+       schema's elementFormDefault, says whether its name is in the target namespace (XSD 1.0 3.3.2) */
     int global = is_schema_el(schema, particle->parent, XSD_NS, "schema");
-    if (global || schema->element_qualified) {
+    Py_ssize_t form_len = 0;
+    const Py_UCS4 *form = global ? NULL : xsd_attr(tree, particle, "form", &form_len);
+    if (global || (form != NULL ? u_eq_ascii(form, form_len, "qualified") : schema->element_qualified)) {
         out->uri = schema->target_ns;
         out->uri_len = schema->target_ns_len;
     } else {
