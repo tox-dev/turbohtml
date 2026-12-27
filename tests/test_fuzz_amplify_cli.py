@@ -5,6 +5,7 @@ import json
 import time
 from contextlib import nullcontext
 from functools import partial
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Final
@@ -293,20 +294,22 @@ def test_search_worker_records_each_finding(
     assert (code, found, summary) == (len(records), records, ["search: 40 shapes over 1 targets"])
 
 
-class _InlineProcess:
+class _InlineProcess(BaseProcess):
     # Run the search worker in this process instead of a spawned one, keeping its exit code
-    def __init__(self, *, target: Callable[..., None], args: tuple[object, ...]) -> None:
-        self._target = target
-        self._args = args
-        self.exitcode: int | None = None
+    _code: int | None = None
+
+    @property
+    def exitcode(self) -> int | None:
+        return self._code
 
     def start(self) -> None:
+        # the search worker always leaves through sys.exit, as a spawned process does
         try:
-            self._target(*self._args)
+            self.run()
         except SystemExit as exit_:
-            self.exitcode = exit_.code if isinstance(exit_.code, int) else 1
+            self._code = exit_.code if isinstance(exit_.code, int) else 1
 
-    def join(self) -> None:  # ruff:ignore[unused-self]  # the multiprocessing.Process call search makes
+    def join(self, timeout: float | None = None) -> None:  # ruff:ignore[unused-self, unused-method-parameter]  # BaseProcess.join; the worker already ran
         return
 
 
