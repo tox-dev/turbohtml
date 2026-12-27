@@ -87,11 +87,11 @@ removing the default, plus the implicit ``xml`` namespace. ``name()`` of a names
 default namespace) and its string value the URI. An HTML tree holds only ``xml``.
 
 Every element below a root that declares many prefixes has a namespace node per prefix, so ``//*/namespace::*`` can
-select far more nodes than the document has. A step holds at most 4,194,304 namespace nodes (64 MiB), and past that the
-evaluation raises :class:`ValueError`. A path that ends in a ``namespace::`` step without a predicate holds no more than
-one element's namespace nodes when ``count()`` counts it, an existence test such as ``boolean()`` or a predicate checks
-it, or ``string()``, ``number()``, ``string-length()``, ``normalize-space()``, ``name()``, ``local-name()`` or
-``namespace-uri()`` reads its first node, so the cap does not apply there.
+select far more nodes than the document has. A step holds at most 4,194,304 namespace nodes (64 MiB on a 64-bit build),
+and past that the evaluation raises :class:`ValueError`. A path that ends in a ``namespace::`` step without a predicate
+holds no more than one element's namespace nodes when ``count()`` counts it, an existence test such as ``boolean()`` or
+a predicate checks it, or ``string()``, ``number()``, ``string-length()``, ``normalize-space()``, ``name()``,
+``local-name()`` or ``namespace-uri()`` reads its first node, so the cap does not apply there.
 
 To select foreign content by namespace, bind each prefix to a URI through ``namespaces`` (the same argument ``lxml``
 takes). A prefixed name test then matches an element whose namespace equals the bound URI and whose local name equals

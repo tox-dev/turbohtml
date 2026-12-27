@@ -3404,11 +3404,12 @@ def test_query_closest_flat_xml_tags_avoid_memo_allocation() -> None:
     assert peak < 1024 * 1024
 
 
-def test_select_bounds_nth_count_maps_before_direct_fallback() -> None:
+def test_select_bounds_nth_count_maps_before_direct_fallback(pointer_scale: int) -> None:
+    # a count map entry is a node pointer and its index, so a 32-bit build needs twice the siblings to fill the memo
     code = (
         "from turbohtml import parse\n"
         "from turbohtml.query import Query\n"
-        "document = parse('<p>' * 7999 + '<p>x')\n"
+        f"document = parse('<p>' * {8000 * pointer_scale - 1} + '<p>x')\n"
         "selector = ':nth-child(1 of :has(a))' + ',:nth-child(2 of *)' * 1200\n"
         "missing = ':nth-child(1 of :has(a))' + ',:nth-child(999999 of *)' * 1200\n"
         "nodes = document.select('p')\n"

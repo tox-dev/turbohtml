@@ -1733,16 +1733,16 @@ def test_rdfa_limits_expanded_type_records(scope: str, term: str) -> None:
         parse(f'<b {scope} typeof="{names}">').rdfa()
 
 
-def test_rdfa_limits_type_records_repeated_by_dom_copies() -> None:
+def test_rdfa_limits_type_records_repeated_by_dom_copies(pointer_scale: int) -> None:
     # copies within one tree share the typeof value and add no input, so each reuses the cached expansion and charges
-    # its records again
+    # its records again, a pointer each
     types = " ".join(f"t{index}" for index in range(800))
     document = parse(f'<b typeof="{types}"></b>')
     body = document.select_one("body")
     assert body is not None
     span = Range(body, 0)
     span.set_end(body, 1)
-    body.extend(span.clone_contents() for _ in range(6000))
+    body.extend(span.clone_contents() for _ in range(6000 * pointer_scale))
     with pytest.raises(MemoryError, match="allowance"):
         document.rdfa()
 
