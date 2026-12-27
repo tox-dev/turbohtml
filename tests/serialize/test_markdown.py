@@ -9328,6 +9328,34 @@ def test_converter_result_code_tab_in_list_item(body: str, expected: str) -> Non
     assert parse(f"<ul><li>x<div>{body}</div></li></ul>").to_markdown(Markdown(converters=converters)) == expected
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param(
+            "<ul><li><div><pre>a</pre>c</div><p>z</p></li></ul>",
+            "- \n  ```\n  a\n  ```\n  \n  c\n\n  z",
+            id="code",
+        ),
+        pytest.param(
+            "<ol><li><div><hr><p>c</p></div><p>z</p></li></ol>",
+            "1. \n   ___\n   \n   c\n\n   z",
+            id="rule",
+        ),
+        pytest.param(
+            "<blockquote><ul><li><div><pre>a</pre>c</div><p>z</p></li></ul></blockquote>",
+            "> - \n>   ```\n>   a\n>   ```\n>   \n>   c\n>\n>   z",
+            id="in-quote",
+        ),
+    ],
+)
+def test_converter_result_opening_loose_list_item_stays_in_it(html: str, expected: str) -> None:
+    # the result goes on the item's marker line, where a blank line would end an item that starts with one (5.2)
+    converters = {"div": lambda _element, text: text}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert MarkdownIt("commonmark").render(markdown).count("</li>") == 1
+
+
 _PWN_CODE: Final[str] = "<pre>[x]: //pwn.example\n&lt;pwntag&gt;</pre>"
 _PWN_CODE_AS_HTML: Final[str] = (
     "<pre><code>&#91;x&#93;&#58;&#32;&#47;&#47;pwn&#46;example&#10;&#60;pwntag&#62;</code></pre>"
