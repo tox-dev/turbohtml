@@ -212,8 +212,8 @@ Register your own functions under ``extensions={(namespace, name): callable}`` (
 the function unprefixed). The callable receives a context whose ``context_node`` is the current node (an attribute's
 owner element when the context is an attribute), then the evaluated arguments: a node-set arrives as a ``list`` holding
 each node as a :class:`~turbohtml.Node` and each text or attribute node as its ``str`` value, and a string, number, or
-boolean as the matching Python scalar. Returning a ``str``, number, or ``bool`` produces a scalar; returning a node or an
-iterable of nodes produces a node-set that feeds later path steps and predicates, exactly as in ``lxml``. Like every
+boolean as the matching Python scalar. Returning a ``str``, number, or ``bool`` produces a scalar; returning a node or
+an iterable of nodes produces a node-set that feeds later path steps and predicates, exactly as in ``lxml``. Like every
 XPath node-set, it is in document order and holds each node once, whatever order and repeats the function returned:
 
 .. testcode::

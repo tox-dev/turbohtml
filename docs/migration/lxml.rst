@@ -69,8 +69,8 @@ What turbohtml adds
 - A WHATWG-conformant parse: malformed input lands in the same tree a browser builds, where libxml2's HTML parser does
   not follow the HTML5 tree-construction algorithm.
 - One node API. XPath, CSS, and the ``find``/``find_all`` grammar are methods on every node rather than three separate
-  extension entry points, and a callable or ``extensions=`` mapping that returns a :class:`~turbohtml.Node` is
-  marshaled straight back into the evaluator's node-set.
+  extension entry points, and a callable or ``extensions=`` mapping that returns a :class:`~turbohtml.Node` is marshaled
+  straight back into the evaluator's node-set.
 - Built-in EXSLT. The ``re:``, ``set:``, ``str:``, ``math:``, and ``date:`` namespaces dispatch in the compiled-C XPath
   engine with no per-call registration; lxml has to register ``libexslt`` and re-resolve the namespace map on each
   evaluation.
