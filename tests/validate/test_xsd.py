@@ -2074,6 +2074,30 @@ def test_facet_without_fixed_property_refuses_fixed(facet: str, name: str) -> No
         XMLSchema(schema)
 
 
+_COLLAPSING: Final[str] = (
+    '<xs:simpleType name="b"><xs:restriction base="xs:string"><xs:whiteSpace value="collapse"/></xs:restriction>'
+    "</xs:simpleType>"
+)
+
+
+@pytest.mark.parametrize(
+    ("types", "base"),
+    [
+        pytest.param(_COLLAPSING, "b", id="one-level"),
+        pytest.param(
+            f'{_COLLAPSING}<xs:simpleType name="m"><xs:restriction base="b"/></xs:simpleType>', "m", id="two-levels"
+        ),
+    ],
+)
+def test_restriction_keeps_white_space_of_its_base(types: str, base: str) -> None:
+    # Datatypes 4.1.5: a restriction's {facets} are its base's, so whiteSpace comes from the base it does not restate
+    schema = (
+        f'<xs:schema {_XS}>{types}<xs:element name="r"><xs:simpleType><xs:restriction base="{base}">'
+        '<xs:enumeration value="a b"/></xs:restriction></xs:simpleType></xs:element></xs:schema>'
+    )
+    assert check(schema, "<r>  a   b </r>").valid
+
+
 @pytest.mark.parametrize(
     ("facet", "message"),
     [

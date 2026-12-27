@@ -2174,16 +2174,20 @@ typedef struct {
     int base_id; /* the built-in type reached so far */
     int stage;   /* 0 before the named base, 1 before the inline type, 2 before the derivation's own facets */
     int took;    /* the last stage pushed the derivation it folds, whose result the next stage takes */
+    int folded;  /* an atomic derivation of the schema was folded under this one; `facets` holds its whiteSpace */
 } xfacet_frame;
 
-/* Fold a derivation's own facets into `facets` once its base and inline type are folded; the built-in type reached. */
-static int xsd_fold_own(arena *mem, const xfacet_entry *entry, int base_id, facetset *facets, xfacet_fold *fold) {
+/* Fold a derivation's own facets into `facets` once its base and inline type are folded; the built-in type reached.
+   Over a built-in base the whiteSpace starts as the built-in's, over a derivation of the schema as that one's
+   (Datatypes 4.1.5: a restriction's facets are its base's, with its own replacing them). */
+static int xsd_fold_own(arena *mem, const xfacet_entry *entry, int base_id, int folded, facetset *facets,
+                        xfacet_fold *fold) {
     const facetset *own = entry->own;
     if (base_id < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;     /* GCOVR_EXCL_LINE */
     }
     facets->base_id = base_id;
-    if (!entry->keeps_ws) {
+    if (!entry->keeps_ws && !folded) {
         facets->ws = dt_default_ws(base_id);
     }
     if (facet_inherit(mem, facets, own) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
@@ -2211,7 +2215,7 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
     xfacet_frame local[16];
     xfacet_frame *stack = local;
     Py_ssize_t depth = 1, cap = 16;
-    stack[0] = (xfacet_frame){root, 0, 0, 0, 0};
+    stack[0] = (xfacet_frame){root, 0, 0, 0, 0, 0};
     int result = 0;
     while (depth > 0) {
         xfacet_frame *top = &stack[depth - 1];
@@ -2239,7 +2243,7 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
         } else if (top->stage == 1) {
             next = entry->inner;
         } else {
-            result = xsd_fold_own(mem, entry, top->base_id, facets, fold);
+            result = xsd_fold_own(mem, entry, top->base_id, top->folded, facets, fold);
             if (result < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
                 break;        /* GCOVR_EXCL_LINE */
             }
@@ -2248,6 +2252,8 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
         }
         top->stage++;
         if (next != NULL) {
+            /* a list or union states no whiteSpace of its own */
+            top->folded |= next->own != NULL;
             xfacet_frame *grown = walk_reserve(stack, local, depth, &cap, sizeof(xfacet_frame));
             if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 result = -1;     /* GCOVR_EXCL_LINE */
@@ -2255,7 +2261,7 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
             }
             stack = grown;
             stack[depth - 1].took = 1;
-            stack[depth] = (xfacet_frame){next, stack[depth - 1].depth + 1, 0, 0, 0};
+            stack[depth] = (xfacet_frame){next, stack[depth - 1].depth + 1, 0, 0, 0, 0};
             depth++;
         }
     }
