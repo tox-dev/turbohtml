@@ -212,7 +212,8 @@ Register your own functions under ``extensions={(namespace, name): callable}`` (
 the function unprefixed). The callable receives a context whose ``context_node`` is the current element, then the
 evaluated arguments: a node-set arrives as a ``list`` of :class:`~turbohtml.Element`, and a string, number, or boolean
 as the matching Python scalar. Returning a ``str``, number, or ``bool`` produces a scalar; returning an element or an
-iterable of elements produces a node-set that feeds later path steps and predicates, exactly as in ``lxml``:
+iterable of elements produces a node-set that feeds later path steps and predicates, exactly as in ``lxml``. Like every
+XPath node-set, it is in document order and holds each node once, whatever order and repeats the function returned:
 
 .. testcode::
 
@@ -290,8 +291,7 @@ read from document data can request.
 element's string-value is the text of all its descendants, so a member inside another member repeats text, and a set of
 nested elements such as ``//div`` holds the innermost text once for each level. One call may gather 2,621,440 characters
 (10 MiB) of such repeated text before it raises :exc:`ValueError`. Members that do not contain one another spend none of
-it. A node-set an extension function returns out of document order spends it on every member from the first one out of
-place.
+it.
 
 ``str:tokenize`` and ``str:split`` are not built in: they would have to synthesize token nodes, and the engine's
 node-sets only reference nodes that already exist in the tree. Likewise ``date:`` reads an explicit date string rather

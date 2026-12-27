@@ -2160,7 +2160,6 @@ _OUT_OF_ORDER: Final[dict[tuple[str | None, str], _Extension]] = {
         pytest.param("str:concat(reversed(//a))", False, id="out-of-order"),
         pytest.param("str:concat(rotated(//a))", False, id="out-of-order-later"),
         pytest.param("str:concat(reversed(//a | //b))", False, id="out-of-order-from-the-last-node"),
-        pytest.param("string-join(repeated(//a), '')", False, id="same-member-again"),
     ],
 )
 def test_gathering_nested_members_is_bounded_per_call(expression: str, *, numbered: bool) -> None:
@@ -2197,6 +2196,7 @@ def test_sum_of_valueless_attributes_is_nan() -> None:
         pytest.param("count(id(//a))", False, 0.0, id="id"),
         pytest.param("count(set:distinct(//a))", True, 3.0, id="set-distinct"),
         pytest.param("string-length(str:concat(reversed(//a)))", False, 3_000_000.0, id="out-of-order"),
+        pytest.param("string-length(string-join(repeated(//a), ''))", False, 1_000_000.0, id="same-member-again"),
     ],
 )
 def test_gathering_nested_members_within_the_allowance(expression: str, *, numbered: bool, expected: float) -> None:
@@ -2276,29 +2276,15 @@ def test_gathering_members_that_repeat_nothing_is_not_limited(markup: str, expre
         pytest.param("string-length(string-join(//a, ''))", 6_000_000.0, id="string-join"),
         pytest.param("count(id(//a))", 0.0, id="id"),
         pytest.param("string-length(str:concat(//a | //@k))", 6_000_006.0, id="attributes-between"),
-        pytest.param("string-length(str:concat(doubled(//a)))", 7_000_000.0, id="same-member-again"),
+        pytest.param("string-length(str:concat(doubled(//a)))", 6_000_000.0, id="same-member-again"),
+        pytest.param("string-length(str:concat(swapped(//a)))", 6_000_000.0, id="out-of-order-first"),
+        pytest.param("string-length(str:concat(turned(//a)))", 6_000_000.0, id="out-of-order-after-ranking"),
     ],
 )
 def test_gathering_members_ranked_in_order_is_not_limited(expression: str, expected: float) -> None:
-    assert _apart(6).xpath(expression, extensions=_OUT_OF_ORDER) == expected
-
-
-def _apart(count: int, *, depth: int = 1000, text: str = "x" * 1_000_000) -> Document:
     # every <a> ends its own chain, so placing one after another climbs further than a sort of the set may walk
-    chain: Final[str] = f"{'<c>' * depth}<a k='v'>{text}</a>{'</c>' * depth}"
-    return parse_xml(f"<r>{chain * count}</r>")
-
-
-@pytest.mark.parametrize(
-    "expression",
-    [
-        pytest.param("str:concat(swapped(//a))", id="out-of-order-first"),
-        pytest.param("str:concat(turned(//a))", id="out-of-order-after-ranking"),
-    ],
-)
-def test_gathering_members_ranked_out_of_order_is_bounded(expression: str) -> None:
-    with pytest.raises(ValueError, match="repeat more than 2621440 characters"):
-        _apart(6).xpath(expression, extensions=_OUT_OF_ORDER)
+    chain: Final[str] = f"{'<c>' * 1000}<a k='v'>{'x' * 1_000_000}</a>{'</c>' * 1000}"
+    assert parse_xml(f"<r>{chain * 6}</r>").xpath(expression, extensions=_OUT_OF_ORDER) == expected
 
 
 @pytest.mark.parametrize(

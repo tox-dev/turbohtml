@@ -1068,79 +1068,26 @@ static int id_index_select(const xp_id_index *index, const xp_id_token *slots, s
     return rc;
 }
 
-/* Whether the member at index lies past the subtree of top, which the walk left at end: the place of the next member
-   of a set in document order that is not inside top; -1 with MemoryError. It is mostly a few nodes on, so look ahead
-   before comparing its position with that of the member before it, since that climbs from both. Looking as far as the
-   deepest climb keeps the cost of the two in step where the tree is deep and the members lie far apart. The
-   comparisons share the budget a sort of the set has, and once they spend it the set is ranked once, as the sort
-   does, which settles the rest. */
-static int gather_follows(xp_gather *seen, th_node *end, Py_ssize_t index) {
-    if (seen->settled > 0) {
-        return index < seen->settled;
-    }
-    th_node *node = seen->set->items[index].node;
-    th_node *ahead = preorder_next(end, NULL);
-    for (Py_ssize_t steps = 0; ahead != NULL && ahead != node && steps < seen->reach; steps++) {
-        TH_WORK_STEP();
-        ahead = preorder_next(ahead, NULL);
-    }
-    if (ahead == NULL || ahead == node) {
-        return ahead == node;
-    }
-    Py_ssize_t depth = 0;
-    for (th_node *parent = node->parent; parent != NULL; parent = parent->parent) {
-        TH_WORK_STEP();
-        depth++;
-    }
-    if (depth > seen->reach) {
-        seen->reach = depth;
-    }
-    int order = xp_node_order(seen->caches, seen->set->items[seen->last].node, node, &seen->budget);
-    if (order != XP_ORDER_UNKNOWN) {
-        return order < 0;
-    }
-    seen->settled = xp_first_out_of_order(seen->caches, seen->set, seen->last);
-    if (seen->settled < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;           /* GCOVR_EXCL_LINE */
-    }
-    return index < seen->settled;
-}
-
 /* Whether an earlier member's string-value already holds the text of the member at index, as it does for a member
-   inside it; -1 with MemoryError. An element's string-value is the text of its whole subtree, so the values of nested
-   elements add up to the depth times the text, and the document chooses both: the callers charge what repeats to the
-   call's allowance. A node-set is in document order, so the members inside one follow it directly, and one walk of its
-   subtree, which reading its string-value makes as well, meets them all. The result of an extension function keeps the
-   order the function gave it; from the first member out of place on, every member counts as repeating. */
+   inside it. An element's string-value is the text of its whole subtree, so the values of nested elements add up to
+   the depth times the text, and the document chooses both: the callers charge what repeats to the call's allowance.
+   A node-set is in document order without repeats, so the members inside one follow it directly, and one walk of its
+   subtree, which reading its string-value makes as well, meets them all; a member the walk does not meet starts the
+   next subtree. */
 static int gather_repeats(xp_gather *seen, Py_ssize_t index) {
-    if (seen->unordered) {
-        return 1;
-    }
     xp_item item = seen->set->items[index];
     if (item.attr != -1) {
         return 0; /* no element's string-value holds an attribute or a namespace node */
     }
-    th_node *end = seen->at;
     while (seen->at != NULL && seen->at != item.node) {
         TH_WORK_STEP();
-        end = seen->at;
         seen->at = preorder_next(seen->at, seen->top);
     }
     if (seen->at != NULL) {
-        seen->last = index;
         return item.node->type != TH_NODE_COMMENT && item.node->type != TH_NODE_PI; /* nor a comment or PI */
-    }
-    int follows = end == NULL ? 1 : gather_follows(seen, end, index);
-    if (follows < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        return -1;     /* GCOVR_EXCL_LINE */
-    }
-    if (!follows) {
-        seen->unordered = 1;
-        return 1;
     }
     seen->top = item.node;
     seen->at = item.node;
-    seen->last = index;
     return 0;
 }
 
@@ -1153,18 +1100,14 @@ static int gather_repeats(xp_gather *seen, Py_ssize_t index) {
 static TH_NOINLINE int charge_repeated(xp_gather *seen, xp_ctx *ctx, const xp_nodeset *set, const xp_nodeset *kept,
                                        Py_ssize_t index, Py_ssize_t len, int start) {
     if (start) {
-        *seen = (xp_gather){.caches = ctx->caches, .set = set, .budget = xp_order_budget(set->len), .kept = kept};
+        *seen = (xp_gather){.set = set, .kept = kept};
     }
     struct th_tree *tree = ctx->tree;
     for (; seen->next <= index; seen->next++) {
         xp_item item = seen->set->items[seen->next];
         int counted = seen->kept == NULL || seen->kept_at < seen->kept->len;
         seen->kept_at += counted;
-        int repeats = gather_repeats(seen, seen->next);
-        if (repeats < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-            return -1;     /* GCOVR_EXCL_LINE */
-        }
-        if (!repeats) {
+        if (!gather_repeats(seen, seen->next)) {
             continue;
         }
         Py_ssize_t each = len;
@@ -2954,6 +2897,14 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             xp_string_forget();
             rc = ctx->extension(ctx->extension_ctx, (xp_item){ctx->node, ctx->attr}, fn->str, fn->str_len, args, argc,
                                 out);
+        }
+        /* a node-set has no order or repeats of its own (XPath 1.0 section 1), and a function may return a node, or two
+           members of one text run, more than once */
+        if (rc == 0 && out->kind == XP_NODESET && out->nodes.len > 1) {
+            if (xp_sort_unique(ctx->caches, &out->nodes) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                xp_result_free(out);                            /* GCOVR_EXCL_LINE */
+                rc = -1;                                        /* GCOVR_EXCL_LINE */
+            } /* GCOVR_EXCL_LINE: brace of the never-taken allocation-failure branch */
         }
         if (rc == -2) {
             rc = raise_unknown_function(fn);

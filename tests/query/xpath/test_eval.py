@@ -3835,6 +3835,22 @@ def _in_document_order(document: turbohtml.Node, nodes: Iterable[turbohtml.Node]
 
 
 @pytest.mark.parametrize(
+    "picks",
+    [
+        pytest.param([1500, 4, 1500], id="repeated-out-of-order"),
+        pytest.param([2397, 900, 2397, 900], id="pairs-repeated"),
+        pytest.param([4, 4], id="one-node-twice"),
+    ],
+)
+def test_extension_node_set_in_document_order(picks: list[int]) -> None:
+    document: Final[Document] = _siblings(2400)
+    elements: Final[list[Element]] = element_list(document.xpath("//*"))
+    nodes: Final[list[Element]] = [elements[index] for index in picks]
+    picked: Final[XPath] = XPath("picked()", extensions={(None, "picked"): lambda _context: nodes})
+    assert picked(document) == _in_document_order(document, nodes)
+
+
+@pytest.mark.parametrize(
     ("build", "expression", "selects"),
     [
         pytest.param(partial(_siblings, 2400), "$v | $w", lambda node: [node], id="siblings"),

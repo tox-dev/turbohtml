@@ -100,21 +100,35 @@ def test_section_inside_a_run_evaluates_as_the_run(expression: str, expected: st
         pytest.param("count($both)", 1.0, id="variable-deduplicated"),
         pytest.param("string(member())", "abcd", id="extension-string-value"),
         pytest.param("count(member() | text())", 2.0, id="extension-union"),
+        pytest.param("count(members())", 1.0, id="extension-deduplicated"),
+        pytest.param("count(twice())", 2.0, id="extension-repeating-a-node"),
+        pytest.param("string(twice())", "d", id="extension-in-document-order"),
     ],
 )
 def test_section_from_python_enters_as_its_run(expression: str, expected: str | float | list[str]) -> None:
-    root = parse_xml("<r>a<![CDATA[b]]>c<![CDATA[d]]><e/>f</r>").root
+    root = parse_xml("<r>a<![CDATA[b]]>c<![CDATA[d]]><e>d</e><e>abc</e>f</r>").root
     assert isinstance(root, Element)
     first, section = root.children[0], root.children[1]
+    later, earlier = root.children[5], root.children[4]
 
     def member(_context: SimpleNamespace) -> list[Node]:
         return [section]
+
+    def members(_context: SimpleNamespace) -> list[Node]:
+        return [section, first, section]
+
+    def twice(_context: SimpleNamespace) -> list[Node]:
+        return [later, earlier, later]
 
     found = root.xpath(
         expression,
         v=section,  # ty: ignore[invalid-argument-type]  # the stub names Element, the runtime takes any node
         both=[section, first],  # ty: ignore[invalid-argument-type]  # the same, for an iterable
-        extensions={(None, "member"): member},  # ty: ignore[invalid-argument-type]  # the same, for a result
+        extensions={  # ty: ignore[invalid-argument-type]  # the same, for a result
+            (None, "member"): member,
+            (None, "members"): members,
+            (None, "twice"): twice,
+        },
     )
     assert found == expected
 
