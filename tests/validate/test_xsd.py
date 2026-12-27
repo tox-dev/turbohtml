@@ -10259,56 +10259,105 @@ def test_unique_particle_attribution_keeps_no_copy_per_type(peak_bytes: PeakByte
     assert peak_bytes(script, ("300",)) < peak_bytes(script, ("1",)) * 3 // 2
 
 
-def _upa_group_names(prefix: str, count: int) -> str:
-    return "".join(f'<xs:element name="{prefix}{name}"/>' for name in range(count))
-
-
-_UPA_TABLES: Final[str] = "".join([
-    *(
-        f'<xs:group name="t{group}"><xs:choice>{_upa_group_names(f"n{group}_", 65)}</xs:choice></xs:group>'
-        for group in range(64)
-    ),
-    *(
-        f'<xs:group name="h{group}"><xs:choice>{_upa_group_names("x", 50)}</xs:choice></xs:group>'
-        for group in range(400)
-    ),
-])
 _UPA_TABLE_RUN: Final[str] = "".join([
     *(f'<xs:element name="x{index}" minOccurs="0"/>' for index in range(50)),
     *(f'<xs:group ref="t{group}" minOccurs="0"/>' for group in range(64)),
 ])
+_UPA_CLASH: Final[str] = (
+    '<xs:complexType name="clash"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/>'
+    '</xs:sequence></xs:complexType><xs:element name="r" type="clash"/>'
+)
+
+
+def _upa_nested(depth: int) -> str:
+    # each level copies the first particles of the levels inside it, as all of them may come first
+    model = '<xs:element name="leaf" minOccurs="0"/>'
+    for level in range(depth):
+        names = "".join(f'<xs:element name="x{level}_{index}" minOccurs="0"/>' for index in range(20))
+        model = f'<xs:sequence minOccurs="0">{names}{model}</xs:sequence>'
+    return model
+
+
+def _upa_abstract_chain(width: int) -> str:
+    # each head's table reads the substitution group below it, the chain of heads under it included, while its abstract
+    # members add no entry
+    heads = "".join(
+        f'<xs:element name="h{level}" abstract="true" substitutionGroup="h{level - 1}"/>' for level in range(1, 99)
+    )
+    members = "".join(
+        f'<xs:element name="m{level}_{index}" abstract="true" substitutionGroup="h{level}"/>'
+        for level in range(99)
+        for index in range(width)
+    )
+    references = "".join(f'<xs:element ref="h{level}"/>' for level in range(99))
+    return (
+        f'<xs:element name="h0" abstract="true"/>{heads}{members}<xs:complexType name="heads"><xs:choice>{references}'
+        "</xs:choice></xs:complexType>"
+    )
 
 
 @pytest.mark.parametrize(
-    "definition",
+    "definitions",
     [
+        pytest.param(_upa_abstract_chain(1), id="steps"),
+        pytest.param(f'<xs:complexType name="deep">{_upa_nested(10)}</xs:complexType>', id="memory"),
+    ],
+)
+def test_unique_particle_attribution_checks_within_its_allowance(definitions: str) -> None:
+    with pytest.raises(ValueError, match="is ambiguous: two particles can take element 'a'"):
+        XMLSchema(_xsd(f"{definitions}{_UPA_CLASH}"))
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        pytest.param(_upa_abstract_chain(20), id="steps"),
+        pytest.param(f'<xs:complexType name="deep">{_upa_nested(390)}</xs:complexType>', id="memory"),
         pytest.param(
-            f'<xs:complexType name="c{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:complexType>', id="type"
+            '<xs:complexType name="deep"><xs:group ref="g"/></xs:complexType>'
+            f'<xs:group name="g"><xs:sequence>{_upa_nested(390)}</xs:sequence></xs:group>',
+            id="memory-in-a-group-after-its-type",
         ),
         pytest.param(
-            f'<xs:group name="g{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>'
-            '<xs:complexType name="c{0}"><xs:group ref="g{0}"/></xs:complexType>',
-            id="group-before-its-type",
+            '<xs:complexType name="deep"><xs:complexContent><xs:extension base="b"/></xs:complexContent>'
+            f'</xs:complexType><xs:complexType name="b">{_upa_nested(390)}</xs:complexType>',
+            id="memory-in-a-base-after-its-type",
         ),
         pytest.param(
-            '<xs:complexType name="c{0}"><xs:group ref="g{0}"/></xs:complexType>'
-            f'<xs:group name="g{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>',
-            id="type-before-its-group",
-        ),
-        pytest.param(
-            '<xs:complexType name="c{0}"><xs:complexContent><xs:extension base="b{0}"/></xs:complexContent>'
-            f'</xs:complexType><xs:complexType name="b{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence>'
-            "</xs:complexType>",
-            id="type-before-its-base",
+            "".join([
+                *(
+                    f'<xs:group name="t{group}"><xs:choice>{_upa_names(f"n{group}_", 65)}</xs:choice></xs:group>'
+                    for group in range(64)
+                ),
+                *(
+                    f'<xs:group name="h{group}"><xs:choice>{_upa_names("x", 50)}</xs:choice></xs:group>'
+                    for group in range(400)
+                ),
+                *(
+                    f'<xs:group name="g{index}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>'
+                    f'<xs:complexType name="c{index}"><xs:group ref="g{index}"/></xs:complexType>'
+                    for index in range(200)
+                ),
+            ]),
+            id="memory-in-groups-of-tables",
         ),
     ],
 )
-def test_unique_particle_attribution_limits_its_work(definition: str) -> None:
-    # 64 optional references to groups of 65 names stay tables, as each is larger than the tables before it, so each of
-    # the 50 optional names before them is looked up in the tables that hold its name: the 400 groups that list all 50
-    definitions = "".join(definition.format(index) for index in range(200))
-    with pytest.raises(ValueError, match=r"^content models need more than \d+ steps to check that each element has"):
-        XMLSchema(_xsd(f"{_UPA_TABLES}{definitions}"))
+def test_unique_particle_attribution_gives_up_past_its_allowance(definitions: str) -> None:
+    # the check spends its allowance on the models before the clash and stops, so the schema compiles as if it passed;
+    # in the groups of tables, 64 optional references to groups of 65 names stay tables, as each is larger than the
+    # tables before it, so each of the 50 optional names before them is looked up in the 400 groups that list all 50
+    schema = XMLSchema(_xsd(f"{definitions}{_UPA_CLASH}"))
+    assert schema.validate(parse_xml("<r><a/></r>")).valid
+    assert schema.validate(parse_xml("<r><a/><a/></r>")).valid
+    assert not schema.validate(parse_xml("<r><a/><a/><a/></r>")).valid
+
+
+def test_unique_particle_attribution_gives_up_in_linear_time(work_steps: WorkSteps) -> None:
+    work_steps.assert_linear(
+        lambda depth: partial(XMLSchema, _xsd(f'<xs:complexType name="deep">{_upa_nested(depth)}</xs:complexType>')),
+        (90, 360),
+    )
 
 
 _QNAME_DEFINITIONS: Final[str] = (

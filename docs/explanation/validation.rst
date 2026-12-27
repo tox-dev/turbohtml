@@ -41,7 +41,12 @@ the square of the schema. The attribution check reads a content model as the Glu
 state is the set of particles that may take the next child, and no state may hold two particles that admit one expanded
 name. It builds the states right to left in one hash table with an undo log, so a run of optional particles costs a
 probe per particle rather than one per pair, and it reads a group or an extended base once, keeping the particles it
-starts with and those it can end with for every reference. It spends the same allowance as the consistency check.
+starts with and those it can end with for every reference. Unlike the consistency check, it gives up rather than fail:
+beyond one record per element, it may spend 16 steps and 96 bytes of scratch memory for each element of the schema, plus
+a fixed 65,536 steps and 1 MiB. A model nested hundreds of levels deep, or one sequence or choice of tens of thousands
+of particles, can cross that allowance; the check then stops, and the schema compiles as if the models it had not
+reached had passed. Validating a document never relies on the check, so such a schema validates as it would without it,
+but it is no longer refused when two of its particles can take the same child.
 
 **RELAX NG** is a pattern algebra -- ``element``, ``attribute``, ``group``, ``choice``, ``interleave``, ``oneOrMore``,
 ``text``, ``data``, ``value``, ``list``, and ``ref`` -- and it is validated by James Clark's *derivative* algorithm

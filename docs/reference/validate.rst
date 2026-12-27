@@ -136,9 +136,11 @@ complete run. Validation still matches an abstract element against its reference
 definition no content model reaches is not checked, though the anonymous types of its local elements are. The check
 compares what may follow one place of a particle at a time, so it misses a clash that needs two places of one particle
 open after the same children: one group that two references reach after the same children, or a counted particle whose
-rounds can end after different children. Such a model compiles, and validation tries both places. Past about 32 steps
-for each element of the schema plus a million, the check raises :class:`ValueError` with ``content models need more than
-N steps to check that each element has one particle to take it``.
+rounds can end after different children. Such a model compiles, and validation tries both places. Beyond one record per
+element, the check spends at most 16 steps and 96 bytes of scratch memory for each element of the schema, plus 65,536
+steps and 1 MiB. Past that, as for models nested hundreds of levels deep or a single model of tens of thousands of
+particles, it stops and the schema compiles: a clash in a model the check read before stopping still fails, one in a
+model after it does not, and documents validate as they would after a passing check.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,
