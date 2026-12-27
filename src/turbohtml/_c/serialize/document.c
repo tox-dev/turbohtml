@@ -2992,10 +2992,22 @@ int th_node_doctype_ids(th_node *node, const Py_UCS4 **public_id, Py_ssize_t *pu
 
 static size_t collect_text(sbuf *out, th_tree *tree, th_node *root) {
     size_t walked = 0;
+    if (tree->has_cdata) {
+        for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
+            TH_WORK_STEP();
+            walked++;
+            if (th_node_is_text(node)) {
+                sbuf_put_ucs4(out, need_text(tree, node), node->text_len);
+            }
+        }
+        return walked;
+    }
+    /* a tree that never held a CDATA section tests each node for the one type; XSLT's cdata-section-elements retypes
+       result text without node_new, but only on the way to the serializer, which reads no text through here */
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
         TH_WORK_STEP();
         walked++;
-        if (th_node_is_text(node)) {
+        if (node->type == TH_NODE_TEXT) {
             sbuf_put_ucs4(out, need_text(tree, node), node->text_len);
         }
     }

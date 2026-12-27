@@ -284,6 +284,11 @@ int xp_single_attribute_atom(const xp_program *prog, struct th_tree *tree, uint3
     return 1;
 }
 
+/* The node tests text() and node() take past enum xp_test on a tree that may hold text runs (th_tree_text_plain), where
+   they have to tell a run's first member from the rest. */
+#define NT_TEXT_RUNS (NT_NS_STAR + 1)
+#define NT_NODE_RUNS (NT_NS_STAR + 2)
+
 /* A step's name test resolved once before the axis walk: the local part (the suffix
    after any "prefix:"), its interned atoms, and the namespace constraint a bound prefix
    adds. With no prefix the test matches by local name in any namespace, as before. */
@@ -299,6 +304,8 @@ typedef struct {
     uint8_t want_ns;    /* enum th_ns an element must carry when has_ns and not unmatchable */
     /* XP_DECLS_*: which attributes the attribute axis leaves out (attribute_declares) */
     uint8_t declarations;
+    /* the step's node test, which node_test_matches switches on: enum xp_test, NT_TEXT_RUNS or NT_NODE_RUNS */
+    uint8_t test;
     xp_name_test_fn name_test;
     void *name_test_ctx;
     const Py_UCS4 *qualified;
@@ -1281,7 +1288,7 @@ static XP_STEP_INLINE int attribute_declares(const struct th_tree *tree, int dec
 
 /* Whether a node satisfies a step's node test on an element-principal axis. */
 static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step, const step_match *match) {
-    switch (step->test) {
+    switch (match->test) {
     case NT_NAME:
         return node->type == TH_NODE_ELEMENT ? element_name_matches(node, match) : 0;
     case NT_STAR:
@@ -1289,15 +1296,19 @@ static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step
     case NT_NS_STAR:
         return node->type == TH_NODE_ELEMENT ? element_ns_matches(node, match) : 0;
     case NT_TEXT:
+        return node->type == TH_NODE_TEXT;
+    case NT_TEXT_RUNS:
         return xp_is_text(node) && !xp_text_hidden(node);
+    case NT_NODE_RUNS: /* hidden text is part of the text node its run's first member stands for */
+        return node->type != TH_NODE_DOCTYPE && !xp_text_hidden(node);
     case NT_COMMENT:
         return node->type == TH_NODE_COMMENT;
     case NT_PI: /* a literal names the one target to match: the text up to the split point */
         return node->type == TH_NODE_PI &&
                (step->str == NULL || (node->attr_count == step->str_len &&
                                       memcmp(node->text, step->str, (size_t)step->str_len * sizeof(Py_UCS4)) == 0));
-    default: /* NT_NODE: every node but a doctype, which XPath 1.0 has no node type for, and hidden text */
-        return node->type != TH_NODE_DOCTYPE && !xp_text_hidden(node);
+    default: /* NT_NODE: every node but a doctype, which XPath 1.0 has no node type for */
+        return node->type != TH_NODE_DOCTYPE;
     }
 }
 
@@ -3484,7 +3495,8 @@ static int string_keep(xp_string_scope *scope, th_node_map_entry *entry, const P
     return 1;
 }
 
-static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, struct th_node *node, Py_ssize_t *len) {
+static XP_STEP_INLINE Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, struct th_node *node,
+                                              Py_ssize_t *len) {
     scope->free_node = NULL;
     th_node_map_entry *entry = NULL;
     if (scope->built.capacity != 0) {
@@ -3547,6 +3559,16 @@ Py_UCS4 *xp_text_string(struct th_tree *tree, struct th_node *node, Py_ssize_t *
     return text;
 }
 
+/* Kept out of item_string, so it still inlines element_string for the common element case. */
+static TH_NOINLINE Py_UCS4 *text_run_string(xp_string_scope *scope, struct th_tree *tree, struct th_node *node,
+                                            Py_ssize_t *len) {
+    Py_UCS4 *text = xp_text_string(tree, node, len);
+    if (scope != NULL) {
+        charge_string(scope, 0, *len);
+    }
+    return text;
+}
+
 Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
     if (xp_is_namespace(item.attr)) {
         const char *prefix;
@@ -3568,13 +3590,14 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
         }
         return ucs4_dup(attr_record->value, *len);
     }
-    if (xp_is_text(item.node) || item.node->type == TH_NODE_COMMENT) {
-        Py_UCS4 *text = xp_is_text(item.node) && xp_text_is_run(item.node) ? xp_text_string(tree, item.node, len)
-                                                                           : th_node_data(tree, item.node, len);
-        if (scope != NULL) {
-            charge_string(scope, 0, *len);
+    if (item.node->type == TH_NODE_TEXT || item.node->type == TH_NODE_COMMENT || item.node->type == TH_NODE_CDATA) {
+        if (item.node->type != TH_NODE_COMMENT && xp_text_is_run(item.node)) {
+            return text_run_string(scope, tree, item.node, len);
         }
-        return text;
+        if (scope != NULL) {
+            charge_string(scope, 0, item.node->text_len);
+        }
+        return th_node_data(tree, item.node, len);
     }
     if (item.node->type == TH_NODE_PI) { /* the data after the target and the space that splits them */
         Py_ssize_t start = item.node->attr_count + 1;
@@ -3584,11 +3607,7 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
         }
         return ucs4_dup(item.node->text + start, *len);
     }
-    if (scope != NULL) {
-        return element_string(scope, tree, item.node, len);
-    }
-    size_t walked;
-    return th_node_text_walked(tree, item.node, len, &walked);
+    return scope != NULL ? element_string(scope, tree, item.node, len) : th_node_text(tree, item.node, len);
 }
 
 /* Clinger's fast path: a digit run whose mantissa fits 2^53 with at most 22 digits after the point is
@@ -4584,9 +4603,14 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     match->name_test = ctx->name_test;
     match->name_test_ctx = ctx->name_test_ctx;
     match->strict_no_ns = ctx->strict_no_ns;
+    match->test = step->test;
     if (step->test != NT_NAME && step->test != NT_NS_STAR) {
         if (step->axis == AX_ATTRIBUTE) {
             match->declarations = tree_declarations(ctx->tree);
+        } else if ((step->test == NT_TEXT || (step->axis != AX_SELF && step->test == NT_NODE)) &&
+                   !th_tree_text_plain(ctx->tree)) {
+            /* self::node(), the "." of a predicate, never meets a later run member: a context node is a run's first */
+            match->test = step->test == NT_TEXT ? NT_TEXT_RUNS : NT_NODE_RUNS;
         }
         return 0;
     }

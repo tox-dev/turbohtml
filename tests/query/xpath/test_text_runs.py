@@ -4,9 +4,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from turbohtml import CData, Element, XPathString, parse_xml
+from turbohtml import CData, Element, Text, XPathString, parse_xml
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from types import SimpleNamespace
 
     from turbohtml import Node
@@ -111,3 +112,34 @@ def test_section_from_python_enters_as_its_run(expression: str, expected: str | 
 
     found = root.xpath(expression, v=section, both=[section, first], extensions={(None, "member"): member})
     assert found == expected
+
+
+def _strip_italics(root: Element) -> None:
+    root.strip_tags("i")
+
+
+def _append_text(root: Element) -> None:
+    root.append(Text("d"))
+
+
+def _empty_first_text(root: Element) -> None:
+    first = root.children[0]
+    assert isinstance(first, Text)
+    first.data = ""
+
+
+@pytest.mark.parametrize(
+    ("markup", "edit", "expected"),
+    [
+        pytest.param("<r>a<i>b</i>c</r>", _strip_italics, ["abc"], id="unwrapped-element"),
+        pytest.param("<r>a<i/>c</r>", _append_text, ["a", "cd"], id="appended-text"),
+        pytest.param("<r>a<i/>c</r>", _empty_first_text, ["c"], id="emptied-text"),
+    ],
+)
+def test_text_left_by_an_edit_reads_as_runs(markup: str, edit: Callable[[Element], None], expected: list[str]) -> None:
+    # a parse makes no runs, so the evaluator skips the run checks only until the tree is edited
+    root = parse_xml(markup).root
+    assert isinstance(root, Element)
+    assert root.xpath("string(text()[2])") == "c"
+    edit(root)
+    assert (root.xpath("text()"), root.xpath("count(node()) - count(*)")) == (expected, float(len(expected)))

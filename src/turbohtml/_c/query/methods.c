@@ -1571,7 +1571,9 @@ static PyObject *xpath_item_to_py(module_state *state, PyObject *handle, th_tree
         return attr->value == NULL ? PyUnicode_New(0, 0) : ucs4_to_str(attr->value, attr->value_len);
     }
     if (xp_is_text(item.node)) {
-        return str_from_accessor(xp_text_is_run(item.node) ? xp_text_string : th_node_data, tree, item.node);
+        /* two calls, so each inlines its accessor */
+        return xp_text_is_run(item.node) ? str_from_accessor(xp_text_string, tree, item.node)
+                                         : str_from_accessor(th_node_data, tree, item.node);
     }
     return node_wrap(state, handle, item.node);
 }
