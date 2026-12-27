@@ -613,6 +613,7 @@ typedef struct {
     Py_ssize_t fence_tail;      /* where a backtick fence opener a result wrote ends, whose info string text joins */
     int raw_lost;               /* a result left a fence or HTML block open, which a later result's line may end */
     int result_tag;             /* a result holds a `<` at a line's head, which may have left an HTML block open */
+    int result_lt;              /* a result holds a `<`, which may have left raw HTML open */
     int html_nested;   /* a result wrote a container marker at the head of a line, which its lines may sit in */
     int g_bold;        /* google_doc: a CSS font-weight bold is in force from an ancestor */
     int g_italic;      /* google_doc: a CSS font-style italic is in force from an ancestor */
@@ -9030,8 +9031,8 @@ static void md_fence_lead_step(md_fence_lead *read, Py_UCS4 character) {
    after whose closing run it writes a span raw, so without such text (span_doubt) no span needs it. Marks move with the
    text. As a new reference, or NULL on failure. */
 static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks, Py_ssize_t mark_count) {
-    /* an earlier result may have left a code fence open where the result goes */
-    if (!ctx->span_doubt || ctx->scan.at >= 0) {
+    /* an earlier result may have left raw HTML or a code fence open where the result goes */
+    if (!ctx->span_doubt || ctx->scan.at >= 0 || ctx->result_lt) {
         return Py_NewRef(result);
     }
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
@@ -9042,9 +9043,10 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
     }
     sbuf text = {0}; /* from the first span rewritten on, the result as rewritten up to copied */
     Py_ssize_t copied = 0;
-    /* past a run of three backticks or tildes, a span may sit in a code fence, where its code would show as character
-       references, or on the fence's opening line, which taking the span's backticks off the line may let open
-       (CommonMark 4.5). From there on the spans are left as the writer wrote them */
+    /* past a `<` of the converters, a span may sit in a comment, a processing instruction, a declaration, a tag or an
+       HTML block, which the `>` of its HTML would end early; past a run of three backticks or tildes, in a code fence
+       or on its opening line, which taking the span's backticks off the line may let open (CommonMark 4.5). From
+       there on the spans are left as the writer wrote them */
     int raw = 0;
     md_fence_lead read = {.lead = 1};
     for (Py_ssize_t index = ctx->line_start; index < ctx->out.len; index++) {
@@ -9056,6 +9058,7 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
     for (Py_ssize_t index = 0; index < marks[0].at; index++) {
         TH_WORK_STEP();
         ticked |= data[index] == '`';
+        raw |= data[index] == '<';
     }
     for (Py_ssize_t mark = 0; mark < mark_count; mark++) {
         TH_WORK_STEP();
@@ -9066,6 +9069,7 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         for (Py_ssize_t index = at; (id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER) && index < past; index++) {
             TH_WORK_STEP();
             ticked |= data[index] == '`';
+            raw |= data[index] == '<';
         }
         for (; scanned < at; scanned++) {
             TH_WORK_STEP();
@@ -9134,6 +9138,29 @@ static void md_unfence_check(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t 
         }
         if (reading.count > 0 && !held) {
             abort();
+        }
+    }
+}
+
+/* Abort when a code span the writer wrote as HTML in the result as its rewrites leave it may sit in raw HTML a
+   converter opened: a comment, processing instruction, declaration, tag or HTML block, which its `>` would end early.
+   Each needs a `<` of the converters before it, in the result or in an earlier one. */
+static void md_unspan_check(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, const md_origin *marks,
+                            Py_ssize_t mark_count) {
+    int lt = ctx->result_lt;
+    for (Py_ssize_t index = 0; index < marks[0].at; index++) {
+        lt |= data[index] == '<';
+    }
+    for (Py_ssize_t mark = 0; mark < mark_count; mark++) {
+        Py_ssize_t at = marks[mark].at;
+        Py_ssize_t id = marks[mark].id;
+        Py_ssize_t past = mark + 1 < mark_count ? marks[mark + 1].at : len;
+        int html = at < len && (data[at] == '<' || (data[at] == '\\' && at + 1 < len && data[at + 1] == '<'));
+        if (id <= MD_ORIGIN_SPAN && lt && html) {
+            abort();
+        }
+        for (Py_ssize_t index = at; (id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER) && index < past; index++) {
+            lt |= data[index] == '<';
         }
     }
 }
@@ -9830,9 +9857,12 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         result = unfenced;
 #ifdef MD_CHECK_PASSES
         Py_UCS4 check_room[MD_STACK_TEXT];
-        Py_UCS4 *check = ctx->code_traced ? md_ucs4(result, check_room) : NULL;
-        if (check != NULL) {
+        Py_UCS4 *check = md_ucs4(result, check_room);
+        if (check != NULL && ctx->code_traced) {
             md_unfence_check(ctx, check, len, marks, mark_count);
+        }
+        if (check != NULL) {
+            md_unspan_check(ctx, check, len, marks, mark_count);
         }
         if (check != check_room) {
             PyMem_Free(check);
@@ -10035,6 +10065,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->scan.risky |= ctx->scan.at >= 0 && seen & (MD_RESULT_TICK | MD_RESULT_TILDE | MD_RESULT_LT);
     /* a result in a converter's text is read again as part of the result that text goes into */
     ctx->result_tag |= !ctx->converting && (seen & MD_RESULT_LT) && !ctx->result_tag && md_result_tag_head(result);
+    ctx->result_lt |= !ctx->converting && (seen & MD_RESULT_LT);
     PyMem_Free(open);
     Py_DECREF(result);
 }

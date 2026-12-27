@@ -287,7 +287,8 @@ a converted element becomes ``<code>`` HTML too, its code as character reference
 it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code block written as
 such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a run of three
 backticks or tildes that may open a code fence stays a span, since without its backticks the run might open one, and so
-do the spans inside such a fence.
+do the spans inside such a fence. So does a span after a ``<`` in a converter's result, which may have opened raw HTML
+that the ``>`` of ``<code>`` would end.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level

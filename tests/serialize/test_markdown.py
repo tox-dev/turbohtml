@@ -9402,6 +9402,39 @@ def test_converter_comment_around_a_backtick_run_and_a_span_keeps_the_text_in_it
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<h2><code>x</code> {}</h2>",
+            {"h2": lambda _element, text: f"<?`{text}"},
+            "<?``x` \\<img src=x onerror=alert(1)>\n?>",
+            id="processing-instruction",
+        ),
+        pytest.param(
+            "<p><code>x</code> {}</p>",
+            {"p": lambda _element, text: f"<!X `{text}"},
+            "<!X ``x` \\<img src=x onerror=alert(1)>",
+            id="declaration",
+        ),
+        pytest.param(
+            "<p><b>x</b> <i><code>y</code></i> {}</p>",
+            {"b": lambda _element, text: f"<?{text}", "i": lambda _element, text: f"`{text}"},
+            "<?x\n?>\n\n``y` \\<img src=x onerror=alert(1)>",
+            id="earlier-result",
+        ),
+    ],
+)
+def test_converter_raw_html_before_a_span_keeps_the_span(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # a browser ends a processing instruction or a declaration at the first `>`, which the span's HTML would hold, and
+    # reads the escaped text after it as HTML, where a backslash escapes nothing
+    markdown = parse(html.format("&lt;img src=x onerror=alert(1)&gt;")).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
 def test_converter_fencing_a_pre_keeps_the_spans_in_its_fence() -> None:
     # inside the converter's fence a span shows as written, where its code as HTML would show character references
     converters = {"pre": lambda _element, text: f"```py\n{text}\n```"}
