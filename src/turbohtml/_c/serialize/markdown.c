@@ -107,6 +107,13 @@ typedef struct {
     Py_ssize_t end;
 } md_code_span;
 
+/* The element a code span the writer put in a converted element came from, which writes its code again where the
+   span may not hold (md_unspan_code); block marks a code block written inline. */
+typedef struct {
+    th_node *node;
+    int block;
+} md_span_source;
+
 /* An emphasis/strikethrough marker or a link's opening bracket whose run is deferred
    until the first visible character of its content, so a leading inner space lands
    outside the marker (`a<b> x</b>` -> `a **x**`, never the invalid `a** x**`). The
@@ -351,6 +358,11 @@ typedef struct {
 
 enum { MD_ORIGIN_CODE = -3, MD_ORIGIN_FENCE = -2, MD_ORIGIN_EITHER = -1, MD_ORIGIN_WRITER = 0 };
 
+/* A code span the writer put in a converted element, from its opening backtick run on, takes an origin from this one
+   down, MD_ORIGIN_SPAN less the origin indexing its element in span_sources; it reads as the writer's text, and lies
+   far below the negated length of any code fence. */
+#define MD_ORIGIN_SPAN (PY_SSIZE_T_MIN / 2)
+
 /* The part of an sbuf the writer uses. It fills its buffers through sbuf_reserve and the append helpers, which
    touch these fields alone, and calls none of the HTML serializers' clone, raw text or text-only helpers that keep the
    rest, so on every buffer here the rest stays as {0} set it, and saving this part saves the buffer. */
@@ -543,6 +555,9 @@ typedef struct {
        output held one open where it starts, or a result there holds a `(`. Text before that is no link's, and text
        with no origin recorded reads as the writer's, which can only add escapes */
     int tracing;
+    md_span_source *span_sources; /* the elements of the code spans written in converted elements (MD_ORIGIN_SPAN) */
+    Py_ssize_t span_source_count;
+    Py_ssize_t span_source_cap;
     md_code_span *code_spans;  /* the code spans written in the current cell, in output order */
     Py_ssize_t code_span_base; /* spans below it belong to the output a converter set aside */
     Py_ssize_t code_span_count;
@@ -3277,6 +3292,31 @@ static void md_settle_label(md_ctx *ctx, int when) {
     ctx->line_number_checked = ctx->line_number_start - 1;
 }
 
+/* Record that a code span of node's starts at out offset at in a converted element (MD_ORIGIN_SPAN), where the results
+   around it may break it, so origins are traced from here on. */
+static void md_add_span_origin(md_ctx *ctx, Py_ssize_t at, th_node *node, int block) {
+    if (ctx->span_source_count == ctx->span_source_cap) {
+        size_t cap;
+        size_t bytes;
+        int grew = th_grow_cap((size_t)(ctx->span_source_count + 1), (size_t)ctx->span_source_cap, 8,
+                               sizeof(md_span_source), &cap, &bytes);
+        if (!grew) {             /* GCOVR_EXCL_BR_LINE: size overflow needs a length no allocation could hold */
+            ctx->out.failed = 1; /* GCOVR_EXCL_LINE: size-overflow path, unreachable from a test */
+            return;              /* GCOVR_EXCL_LINE: size-overflow path, unreachable from a test */
+        }
+        md_span_source *grown = PyMem_Realloc(ctx->span_sources, bytes);
+        if (grown == NULL) {     /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            ctx->out.failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;              /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        ctx->span_sources = grown;
+        ctx->span_source_cap = (Py_ssize_t)cap;
+    }
+    md_add_origin(ctx, at, MD_ORIGIN_SPAN - ctx->span_source_count);
+    ctx->span_sources[ctx->span_source_count++] = (md_span_source){node, block};
+    ctx->tracing = 1;
+}
+
 /* Write an element's text as a code span. block marks a code block written inline,
    whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
@@ -3338,6 +3378,9 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         sbuf_puts(&ctx->out, "</code>");
     } else {
         Py_ssize_t fence = md_max_backtick_run(content.data, len) + 1;
+        if (ctx->converting) {
+            md_add_span_origin(ctx, start, node, block);
+        }
         /* a reader strips one space from each end of content that both starts and ends with
            one (CommonMark 6.1), so such content, like content edged with a backtick, gets
            one more on each side */
@@ -3358,6 +3401,9 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
             sbuf_putc(&ctx->out, '`');
         }
         ctx->code_end = ctx->out.len;
+        if (ctx->converting) {
+            md_add_origin(ctx, ctx->out.len, MD_ORIGIN_WRITER);
+        }
         if (label) {
             ctx->label = (md_label_span){start, text, text + len, text + colon, ctx->out.len};
         }
@@ -8914,6 +8960,114 @@ static int md_fence_tailed(PyObject *result, const md_origin *marks, Py_ssize_t 
     return at < len && PyUnicode_READ(kind, data, at) != '\n';
 }
 
+/* Whether origin id marks text rather than a code block the writer fenced. */
+static inline int md_origin_text(Py_ssize_t id) {
+    return id >= MD_ORIGIN_EITHER || id <= MD_ORIGIN_SPAN;
+}
+
+/* The code of the element source names as inline HTML: a `<code>` element holding it as character references, which
+   no Markdown reads into, and a line break of a code block as `<br>`, the one way a line of a heading or a table cell
+   can show it. */
+static void md_put_span_code(md_ctx *ctx, sbuf *out, const md_span_source *source) {
+    sbuf content = {0};
+    md_collect_code_text(ctx->tree, source->node, &content, source->block ? '\n' : ' ');
+    Py_ssize_t len = md_code_newlines(content.data, content.len);
+    /* the span was written, so only an allocation failure leaves no code */
+    if (source->block && len > 0 && content.data[len - 1] == '\n') { /* GCOVR_EXCL_BR_LINE: unforceable */
+        len--;
+    }
+    out->failed |= content.failed;
+    sbuf_puts(out, "<code>");
+    for (Py_ssize_t index = 0; index < len; index++) {
+        TH_WORK_STEP();
+        Py_UCS4 character = content.data[index];
+        if (character == '\n' && source->block) {
+            sbuf_puts(out, "<br>");
+        } else if (is_space(character) || md_is_ascii_punct(character)) {
+            sbuf_puts(out, "&#");
+            md_put_decimal(out, character);
+            sbuf_putc(out, ';');
+        } else {
+            sbuf_putc(out, character);
+        }
+    }
+    sbuf_puts(out, "</code>");
+    PyMem_Free(content.data);
+}
+
+/* The result with each code span the writer put in a converted element (MD_ORIGIN_SPAN) that the converters' text may
+   break written as md_put_span_code writes it: a backtick of theirs before the span may open a span that the span's
+   own run closes, or that a run in its code does, or lengthen its opening run, and a backtick right after it, or an
+   odd run of backslashes right before it, changes the run that ends or opens it. Any of them leaves the code to read as
+   Markdown, its markup live. The writer's own text holds a backtick only escaped, in a code fence or in a code span,
+   after whose closing run it writes a span raw. Marks move with the text. As a new reference, or NULL on failure. */
+static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks, Py_ssize_t mark_count) {
+    Py_ssize_t first = 0;
+    while (first < mark_count && marks[first].id > MD_ORIGIN_SPAN) {
+        TH_WORK_STEP();
+        first++;
+    }
+    if (first == mark_count) {
+        return Py_NewRef(result);
+    }
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_UCS4 room[MD_STACK_TEXT];
+    Py_UCS4 *data = md_ucs4(result, room);
+    if (data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    sbuf text = {0}; /* from the first span rewritten on, the result as rewritten up to copied */
+    Py_ssize_t copied = 0;
+    int ticked = 0; /* the converters' text so far holds a backtick, from the text before the first mark on */
+    for (Py_ssize_t index = 0; !ticked && index < marks[0].at; index++) {
+        TH_WORK_STEP();
+        ticked = data[index] == '`';
+    }
+    for (Py_ssize_t mark = 0; mark < mark_count; mark++) {
+        TH_WORK_STEP();
+        Py_ssize_t at = marks[mark].at;
+        Py_ssize_t id = marks[mark].id;
+        Py_ssize_t past = mark + 1 < mark_count ? marks[mark + 1].at : len;
+        marks[mark].at += text.len - copied;
+        for (Py_ssize_t index = at; !ticked && (id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER) && index < past;
+             index++) {
+            TH_WORK_STEP();
+            ticked = data[index] == '`';
+        }
+        if (id > MD_ORIGIN_SPAN) {
+            continue;
+        }
+        Py_ssize_t slashes = 0;
+        while (slashes < at && data[at - 1 - slashes] == '\\') {
+            TH_WORK_STEP();
+            slashes++;
+        }
+        if (!ticked && slashes % 2 == 0 && (past == len || data[past] != '`')) {
+            continue;
+        }
+        sbuf_put_run(&text, &data[copied], at - copied);
+        if (slashes % 2 == 1) {
+            sbuf_putc(&text, '\\'); /* the converter's backslash would escape the `<`; paired, it shows as written */
+        }
+        md_put_span_code(ctx, &text, &ctx->span_sources[MD_ORIGIN_SPAN - id]);
+        copied = past;
+    }
+    PyObject *written = NULL;
+    if (copied == 0) {
+        written = Py_NewRef(result);
+    } else {
+        sbuf_put_run(&text, &data[copied], len - copied);
+        if (!text.failed) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            written = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, text.data, text.len);
+        }
+    }
+    PyMem_Free(text.data);
+    if (data != room) {
+        PyMem_Free(data);
+    }
+    return written;
+}
+
 /* The result with each code block the writer fenced in its text (MD_ORIGIN_CODE, MD_ORIGIN_FENCE) written as
    md_put_raw_code writes it wherever a converter wrote some of the result before the block and the result's lines may
    hold a line of the block out of the writer's code fence: there the text reads as Markdown, its markup live, and the
@@ -8926,7 +9080,7 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
     Py_ssize_t first = 0;
     for (int rewritten = marks[0].at > 0 || ctx->scan.at >= 0;
          first < mark_count &&
-         (marks[first].id >= MD_ORIGIN_EITHER || !(rewritten || md_fence_tailed(result, marks, first, mark_count)));
+         (md_origin_text(marks[first].id) || !(rewritten || md_fence_tailed(result, marks, first, mark_count)));
          first++) {
         TH_WORK_STEP();
         rewritten |= marks[first].id > MD_ORIGIN_WRITER || marks[first].id == MD_ORIGIN_EITHER;
@@ -8952,7 +9106,7 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
     for (Py_ssize_t mark = first; mark < mark_count; mark++) {
         TH_WORK_STEP();
         Py_ssize_t code = marks[mark].at;
-        if (marks[mark].id >= MD_ORIGIN_EITHER) {
+        if (md_origin_text(marks[mark].id)) {
             marks[mark].at += shift;
             continue;
         }
@@ -9485,12 +9639,20 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
             return;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        if (unfenced != result) {
-            seen = md_result_chars(unfenced);
-            len = PyUnicode_GET_LENGTH(unfenced);
+        PyObject *unspanned = md_unspan_code(ctx, unfenced, marks, mark_count);
+        Py_DECREF(unfenced);
+        if (unspanned == NULL) {                      /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
+            Py_DECREF(result);                        /* GCOVR_EXCL_LINE: allocation-failure path */
+            ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        if (unspanned != result) {
+            seen = md_result_chars(unspanned);
+            len = PyUnicode_GET_LENGTH(unspanned);
         }
         Py_DECREF(result);
-        result = unfenced;
+        result = unspanned;
     }
     int has_tag = (seen & MD_RESULT_LT) != 0;
     int has_run = (seen & MD_RESULT_TICK) != 0;
@@ -12324,6 +12486,7 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     PyMem_Free(ctx.prefix.data);
     PyMem_Free(ctx.refs);
     PyMem_Free(ctx.code_spans);
+    PyMem_Free(ctx.span_sources);
     PyMem_Free(ctx.origins);
     if (ctx.failed) {
         PyMem_Free(ctx.out.data);

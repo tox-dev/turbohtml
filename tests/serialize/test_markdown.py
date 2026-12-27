@@ -9235,6 +9235,106 @@ def test_converter_result_code_on_run_with_backtick_after_it_in_list_item() -> N
 
 
 @pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<h2><section><pre>&lt;b&gt;\nc</pre></section></h2>",
+            {"section": lambda _element, text: f"{text}`"},
+            "## \n\n<code>&#60;b&#62;<br>c</code>`",
+            id="heading-code-block",
+        ),
+        pytest.param(
+            "<table><tr><td><section><pre>&lt;b&gt;\nc</pre></section></td></tr></table>",
+            {"section": lambda _element, text: f"{text}`"},
+            "| <code>&#60;b&#62;<br>c</code>` |\n| --- |",
+            id="cell-code-block",
+        ),
+        pytest.param(
+            "<p><u><code>a\nb</code></u></p>",
+            {"u": lambda _element, text: f"{text}`"},
+            "<code>a&#10;b</code>`",
+            id="backtick-after",
+        ),
+        pytest.param(
+            "<p><u><code>&lt;b&gt;</code></u></p>",
+            {"u": lambda _element, text: f"`{text}"},
+            "`<code>&#60;b&#62;</code>",
+            id="backtick-before",
+        ),
+        pytest.param(
+            "<p><u><code>&lt;b&gt;</code></u></p>",
+            {"u": lambda _element, text: f"`x {text}"},
+            "`x <code>&#60;b&#62;</code>",
+            id="backtick-earlier",
+        ),
+        pytest.param(
+            "<p><u><code>&lt;b&gt;</code></u></p>",
+            {"u": lambda _element, text: f"\\{text}"},
+            "\\\\<code>&#60;b&#62;</code>",
+            id="backslash-before",
+        ),
+        pytest.param(
+            "<p><a href='u'><u><code>&lt;b&gt;</code></u></a></p>",
+            {"u": lambda _element, text: f"{text}`"},
+            "[<code>&#60;b&#62;</code>`](u)",
+            id="link-text",
+        ),
+        pytest.param(
+            "<p><u><i><code>&lt;b&gt;</code></i></u></p>",
+            {"u": lambda _element, text: text, "i": lambda _element, text: f"`{text}"},
+            "`<code>&#60;b&#62;</code>",
+            id="nested-result",
+        ),
+        pytest.param(
+            "<p><u><code>&lt;b&gt;</code> <code>c</code></u></p>",
+            {"u": lambda _element, text: f"{text}`"},
+            "`<b>` <code>c</code>`",
+            id="second-span",
+        ),
+        pytest.param(
+            "<p><u><code>&lt;b&gt;</code> <s>x</s> <code>c</code></u></p>",
+            {"u": lambda _element, text: f"{text}`", "s": lambda _element, text: text * 2},
+            "`<b>` xx <code>c</code>`",
+            id="after-text-found-twice",
+        ),
+        pytest.param(
+            "<h2><section><pre>&lt;b&gt;\n</pre></section></h2>",
+            {"section": lambda _element, text: f"{text}`"},
+            "## \n\n<code>&#60;b&#62;</code>`",
+            id="code-block-final-line-break",
+        ),
+        pytest.param(
+            "<p><u><code>&lt;b&gt;</code></u></p>",
+            {"u": lambda _element, text: f"`{text}{'x' * 256}"},
+            f"`<code>&#60;b&#62;</code>{'x' * 256}",
+            id="long-result",
+        ),
+    ],
+)
+def test_converter_text_that_may_break_a_code_span_gets_inline_html(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # a backtick or backslash of the converter's may pair with or change the span's backtick run, which would leave the
+    # code to read as Markdown; inline HTML holds it whatever text is around it
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("b")
+
+
+@pytest.mark.parametrize(
+    ("wrap", "expected"),
+    [
+        pytest.param("**{}**", "**`<b>`**", id="no-backtick"),
+        pytest.param("\\\\{}", "\\\\`<b>`", id="escaped-backslash-before"),
+        pytest.param("{} `x`", "`<b>` `x`", id="backtick-later"),
+    ],
+)
+def test_converter_text_that_cannot_break_a_code_span_keeps_it(wrap: str, expected: str) -> None:
+    converters = {"u": lambda _element, text: wrap.format(text)}
+    assert parse("<p><u><code>&lt;b&gt;</code></u></p>").to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
     ("html", "expected"),
     [
         pytest.param("<pre>a\n  b</pre>", "```\na\n  b\n```", id="text"),

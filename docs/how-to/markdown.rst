@@ -281,7 +281,10 @@ when the text after it would complete a character reference. Each replacement re
 The writer's own code spans would end such a construct too, with their backtick fence or a ``)`` they hold, so after a
 result whose backtick run has no closer, or whose link destination is still open, a code element is written as raw
 ``<code>`` HTML instead, its backticks as ``&#96;``. A result that starts with a backtick right after a code span the
-writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart.
+writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart. A code span the writer put in
+a converted element becomes ``<code>`` HTML too, its code as character references, when the converters' text may break
+it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code block written as
+such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level
