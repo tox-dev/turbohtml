@@ -2068,6 +2068,22 @@ def test_atheris_parser_incremental_bom_respects_input_type(opts: int, serialize
     assert observed == serialized
 
 
+@pytest.mark.parametrize(
+    ("data", "serialized"),
+    [
+        pytest.param(b"<\x00?\x00x\x00", "<html><head></head><body>&lt;?x</body></html>", id="utf-16le-declaration"),
+        pytest.param(
+            '<meta charset="windows-1250"><p>é</p>'.encode(),
+            '<html><head><meta charset="windows-1250"></head><body><p>é</p></body></html>',
+            id="meta-charset",
+        ),
+    ],
+)
+def test_atheris_parser_incremental_bytes_ignore_declared_encoding(data: bytes, serialized: str) -> None:
+    observed, _ = incremental_observation(data)
+    assert observed == serialized
+
+
 def test_atheris_parser_fragment_output() -> None:
     assert fragment_observation(b"<p>x&amp;y</p>") == "<div><p>x&amp;y</p></div>"
 
