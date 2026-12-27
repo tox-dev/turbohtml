@@ -11847,9 +11847,9 @@ static int space_sets_build(engine *eng) {
         xp_result matched;
         const char *feature = NULL;
         xslt_pattern_scope scope = {.eng = eng, .instruction = entry->instruction};
-        int status = xp_eval_pattern_at(entry->prog, eng->src_tree, eng->src_root, NULL, NULL,
-                                        pattern_callback_needed(eng, entry->prog) ? pattern_name_test : NULL, &scope,
-                                        &matched, &feature);
+        /* a source with declarations names xmlns attributes, so pattern_callback_needed always holds */
+        int status = xp_eval_pattern_at(entry->prog, eng->src_tree, eng->src_root, NULL, NULL, pattern_name_test,
+                                        &scope, &matched, &feature);
         /* GCOVR_EXCL_START: every prefix is bound, checked above, and a NameTest spends no operations, so only
            allocation fails */
         if (status < 0) {
