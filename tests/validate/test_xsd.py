@@ -8605,6 +8605,7 @@ def test_qname_reference_outside_the_target_namespace_is_refused(
         pytest.param('targetNamespace="urn:t" xmlns:t="urn:t"', "t:", id="prefix-of-the-target-namespace"),
         pytest.param('targetNamespace="urn:t" xmlns="urn:t"', "", id="default-namespace-is-the-target"),
         pytest.param("", "", id="no-target-namespace"),
+        pytest.param('targetNamespace="http://www.w3.org/2001/XMLSchema"', "xs:", id="schema-namespace-is-the-target"),
     ],
 )
 def test_qname_reference_in_the_target_namespace_resolves(use: str, bindings: str, prefix: str) -> None:
@@ -8622,6 +8623,113 @@ def test_qname_reference_collapses_whitespace(use: str) -> None:
     assert XMLSchema(
         f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:t="urn:t">{_QNAME_DEFINITIONS}{reference}</xs:schema>'
     )
+
+
+_XSD_TARGET: Final[str] = f'<xs:schema {_XS} targetNamespace="http://www.w3.org/2001/XMLSchema">'
+
+
+@pytest.mark.parametrize(
+    ("declarations", "valid", "invalid"),
+    [
+        pytest.param('<xs:element name="r" type="xs:S"/>', "<xs:r {xs}>2</xs:r>", "<xs:r {xs}>5</xs:r>", id="type"),
+        pytest.param(
+            '<xs:element name="r" type="xs:int"/>', "<xs:r {xs}>5</xs:r>", "<xs:r {xs}>x</xs:r>", id="built-in"
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:attribute name="a" type="xs:S"/></xs:complexType></xs:element>',
+            '<xs:r {xs} a="2"/>',
+            '<xs:r {xs} a="5"/>',
+            id="attribute-type",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:simpleType><xs:restriction base="xs:S"><xs:minInclusive value="2"/>'
+            "</xs:restriction></xs:simpleType></xs:element>",
+            "<xs:r {xs}>2</xs:r>",
+            "<xs:r {xs}>5</xs:r>",
+            id="simple-base",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:simpleType><xs:list itemType="xs:S"/></xs:simpleType></xs:element>',
+            "<xs:r {xs}>1 2</xs:r>",
+            "<xs:r {xs}>1 5</xs:r>",
+            id="list",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:simpleType><xs:union memberTypes="xs:S xs:boolean"/></xs:simpleType>'
+            "</xs:element>",
+            "<xs:r {xs}>true</xs:r>",
+            "<xs:r {xs}>5</xs:r>",
+            id="union",
+        ),
+        pytest.param(
+            '<xs:complexType name="C"><xs:simpleContent><xs:extension base="xs:S"><xs:attribute name="a"/>'
+            '</xs:extension></xs:simpleContent></xs:complexType><xs:element name="r"><xs:complexType>'
+            '<xs:simpleContent><xs:restriction base="xs:C"><xs:minInclusive value="2"/></xs:restriction>'
+            "</xs:simpleContent></xs:complexType></xs:element>",
+            '<xs:r {xs} a="x">2</xs:r>',
+            "<xs:r {xs}>1</xs:r>",
+            id="simple-content-base",
+        ),
+        pytest.param(
+            '<xs:complexType name="B"><xs:sequence><xs:element name="a" type="xs:S"/></xs:sequence></xs:complexType>'
+            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="xs:B"><xs:sequence>'
+            '<xs:element name="b"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType></xs:element>',
+            "<xs:r {xs}><a>1</a><b/></xs:r>",
+            "<xs:r {xs}><b/></xs:r>",
+            id="complex-content-base",
+        ),
+        pytest.param(
+            '<xs:element name="r" type="xs:int"/>',
+            '<xs:r {xs} {xsi} xsi:type="xs:S">2</xs:r>',
+            '<xs:r {xs} {xsi} xsi:type="xs:S">5</xs:r>',
+            id="xsi-type",
+        ),
+        pytest.param(
+            '<xs:element name="h" type="xs:int"/><xs:element name="m" type="xs:S" substitutionGroup="xs:h"/>'
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="xs:h"/></xs:sequence>'
+            "</xs:complexType></xs:element>",
+            "<xs:r {xs}><xs:m>2</xs:m></xs:r>",
+            "<xs:r {xs}><xs:m>5</xs:m></xs:r>",
+            id="substitution-group",
+        ),
+    ],
+)
+def test_schema_namespace_as_target_resolves_its_own_types(declarations: str, valid: str, invalid: str) -> None:
+    # XSD 1.0 3.15.3: a QName in the XML Schema namespace names a built-in type or, with that namespace as the target,
+    # one of the schema's own
+    schema = (
+        f'{_XSD_TARGET}<xs:simpleType name="S"><xs:restriction base="xs:int"><xs:maxInclusive value="3"/>'
+        f"</xs:restriction></xs:simpleType>{declarations}</xs:schema>"
+    )
+    assert check(schema, valid.format(xs=_XS, xsi=_XSI)).valid
+    assert not check(schema, invalid.format(xs=_XS, xsi=_XSI)).valid
+
+
+@pytest.mark.parametrize(
+    ("definition", "message"),
+    [
+        pytest.param(
+            '<xs:simpleType name="int"><xs:restriction base="xs:string"/></xs:simpleType>',
+            "simpleType 'int' redefines a built-in type of the XML Schema namespace",
+            id="simple-type",
+        ),
+        pytest.param(
+            '<xs:complexType name="anyType"/>',
+            "complexType 'anyType' redefines a built-in type of the XML Schema namespace",
+            id="complex-type",
+        ),
+        pytest.param(
+            '<xs:element name="r" type="xs:Missing"/>',
+            "type 'xs:Missing' does not resolve to a declared type",
+            id="undefined-type",
+        ),
+    ],
+)
+def test_schema_namespace_as_target_refused_at_compile(definition: str, message: str) -> None:
+    # the built-in types are in every schema (3.14.7), so a type of the same name is a second definition
+    # (sch-props-correct.2); a name neither the schema nor the built-ins define stays unresolved
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(f"{_XSD_TARGET}{definition}</xs:schema>")
 
 
 def test_qname_reference_resolves_in_the_scope_of_its_element() -> None:

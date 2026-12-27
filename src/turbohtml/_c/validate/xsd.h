@@ -1283,10 +1283,19 @@ static int xsd_member_push(th_schema *schema, xfacet_entry *entry, th_node *type
     return 0;
 }
 
+static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t local_len);
+
+/* Whether a type QName that resolved names a built-in type. The built-in types are in the XML Schema namespace, and so
+   are the schema's own when that is its target namespace; xsd_compile refuses one sharing a built-in's name. */
+static int xsd_names_builtin(const th_schema *schema, const qname *name) {
+    return is_xsd_uri(name->uri, name->uri_len) &&
+           (!schema->xsd_target || xsd_is_builtin_type(name->local, name->local_len));
+}
+
 /* The built-in datatype a QName names in an xs:list or xs:union, or else DT_STRING with *named set to the simpleType
    it names; a name that resolves to neither is left for xsd_require_members to reject. */
 static int xsd_member_name(th_schema *schema, const qname *name, th_node **named) {
-    if (is_xsd_uri(name->uri, name->uri_len)) {
+    if (xsd_names_builtin(schema, name)) {
         *named = NULL;
         return xsd_builtin_id(name->local, name->local_len);
     }
@@ -1353,9 +1362,9 @@ static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content
     const Py_UCS4 *base = xsd_attr(tree, derivation, "base", &base_len);
     if (base != NULL) {
         const qname written = schema_node_entry(schema, derivation)->base;
-        const Py_UCS4 *local = written.local, *uri = written.uri;
-        Py_ssize_t local_len = written.local_len, uri_len = written.uri_len;
-        if (is_xsd_uri(uri, uri_len)) {
+        const Py_UCS4 *local = written.local;
+        Py_ssize_t local_len = written.local_len;
+        if (xsd_names_builtin(schema, &written)) {
             entry->base_id = xsd_builtin_id(local, local_len);
         } else {
             entry->base_id = DT_STRING;
@@ -1528,7 +1537,6 @@ static int xsd_require_head(th_schema *schema, th_node *node);
 static int xsd_require_derivation(th_schema *schema, th_node *node, const qname *name);
 static int xsd_require_attr_group_ref(th_schema *schema, th_node *node);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
-static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t local_len);
 static int xsd_require_base(th_schema *schema, th_node *node);
 
 /* The content model of a complexType, or of the complexContent extension or restriction that holds one. */
@@ -1755,7 +1763,7 @@ static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex)
         return 0;
     }
     const qname written = schema_node_entry(schema, node)->type;
-    if (is_xsd_uri(written.uri, written.uri_len)) {
+    if (xsd_names_builtin(schema, &written)) {
         if (xsd_is_builtin_type(written.local, written.local_len)) {
             return 0;
         }
@@ -1777,7 +1785,7 @@ static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex)
 static int xsd_require_member(th_schema *schema, const sqmember *member) {
     const qname *name = &member->name;
     const int found =
-        is_xsd_uri(name->uri, name->uri_len)
+        xsd_names_builtin(schema, name)
             ? xsd_is_builtin_type(name->local, name->local_len)
             : xsd_in_target(schema, name) && named_find(&schema->simple_types, name->local, name->local_len) != NULL;
     if (found) {
@@ -1836,11 +1844,11 @@ static int xsd_require_base(th_schema *schema, th_node *node) {
         return 0;
     }
     const qname written = schema_node_entry(schema, node)->base;
-    const Py_UCS4 *local = written.local, *uri = written.uri;
-    Py_ssize_t local_len = written.local_len, uri_len = written.uri_len;
+    const Py_UCS4 *local = written.local;
+    Py_ssize_t local_len = written.local_len;
     th_node *parent = node->parent;
     int found;
-    if (is_xsd_uri(uri, uri_len)) {
+    if (xsd_names_builtin(schema, &written)) {
         found = xsd_is_builtin_type(local, local_len);
     } else if (!xsd_in_target(schema, &written)) {
         found = 0;
@@ -2581,10 +2589,8 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
     th_node *named = NULL;
     if (type != NULL) {
         const qname written = schema_node_entry(schema, effective)->type;
-        const Py_UCS4 *local = written.local, *uri = written.uri;
-        Py_ssize_t local_len = written.local_len, uri_len = written.uri_len;
-        if (is_xsd_uri(uri, uri_len)) {
-            base_id = xsd_builtin_id(local, local_len);
+        if (xsd_names_builtin(schema, &written)) {
+            base_id = xsd_builtin_id(written.local, written.local_len);
         } else {
             named = xsd_xnode(schema, schema_node_qname(schema, effective))->simple_type;
         }
@@ -3035,7 +3041,7 @@ static unsigned char xsd_attr_true(th_tree *tree, th_node *node, const char *nam
 /* The type a resolved QName names among the built-in types and the complex and simple types of the schema; -1 for
    none. */
 static int xsd_type_id(th_schema *schema, const qname *name) {
-    if (is_xsd_uri(name->uri, name->uri_len)) {
+    if (xsd_names_builtin(schema, name)) {
         const int builtin = dt_lookup(name->local, name->local_len);
         if (builtin != DT_UNKNOWN) {
             return builtin;
@@ -4365,6 +4371,7 @@ static int xsd_compile(th_schema *schema) {
     const Py_UCS4 *ns = xsd_attr(tree, schema->root, "targetNamespace", &ns_len);
     schema->target_ns = ns;
     schema->target_ns_len = ns == NULL ? 0 : ns_len;
+    schema->xsd_target = is_xsd_uri(ns, ns_len);
     schema->element_qualified = xsd_form_default(schema, "elementFormDefault");
     if (schema->element_qualified < 0) {
         return 0;
@@ -4406,6 +4413,15 @@ static int xsd_compile(th_schema *schema) {
         }
         if (name == NULL || name_len == 0) {
             PyErr_Format(PyExc_ValueError, "global %s requires a name", kind);
+            return 0;
+        }
+        /* the built-in types are in every schema (§3.14.7), so a type of the same name and namespace is a second
+           definition of it (sch-props-correct.2) */
+        if (schema->xsd_target && (bucket == &schema->complex_types || bucket == &schema->simple_types) &&
+            xsd_is_builtin_type(name, name_len)) {
+            char buffer[256];
+            PyErr_Format(PyExc_ValueError, "%s '%s' redefines a built-in type of the XML Schema namespace", kind,
+                         name_utf8(name, name_len, buffer, sizeof(buffer)));
             return 0;
         }
         named_push(schema, bucket, name, name_len, child);
