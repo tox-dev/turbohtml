@@ -1657,6 +1657,17 @@ def test_wildcard_child_takes_the_global_declaration_not_a_local_one(
     assert check(schema, f"<r>{children}</r>").valid is valid
 
 
+def test_wildcard_child_the_model_also_names_costs_one_match(work_steps: WorkSteps) -> None:
+    # Unique Particle Attribution leaves the wildcard the only particle that can take these children, so naming them in
+    # the model costs no second match to find out which particle took them
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence><xs:element name="a"/>'
+        '<xs:any processContents="skip" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>'
+    )
+    named, unnamed = (parse_xml(f"<r><a/>{child * 2000}</r>") for child in ("<a/>", "<b/>"))
+    work_steps.assert_within(partial(schema.validate, named), partial(schema.validate, unnamed), factor=1.1)
+
+
 @pytest.mark.parametrize(
     ("wildcard", "attributes", "valid"),
     [
