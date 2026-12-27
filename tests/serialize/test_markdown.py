@@ -9470,7 +9470,9 @@ def test_converter_block_after_a_backtick_left_open_writes_its_span_as_the_line_
             "`<code>&#60;b&#62;</code>`x `<code>{}</code>",
             id="in-earlier-code",
         ),
-        pytest.param("<p><s><a>&lt;</a><a>x</a></s> <a>{}</a></p>", "`\\<`x `<code>{}</code>", id="escaped-by-the-writer"),
+        pytest.param(
+            "<p><s><a>&lt;</a><a>x</a></s> <a>{}</a></p>", "`\\<`x `<code>{}</code>", id="escaped-by-the-writer"
+        ),
         pytest.param("<p><s><a>x</a> &lt;<a>x</a></s> <a>{}</a></p>", "`x \\<`x `<code>{}</code>", id="handed-back"),
     ],
 )
@@ -9613,6 +9615,7 @@ def test_converter_on_pre_putting_its_text_in_raw_html_gets_the_code_as_html(
         pytest.param("<pre><img src=a alt=x></pre>", "<pre><code></code></pre>", id="no-code-text"),
         pytest.param("<pre> <code>a&lt;b</code></pre>", "<pre><code>&#32;a&#60;b</code></pre>", id="space-before-code"),
         pytest.param("<pre><code>a&lt;b</code>\n</pre>", "<pre><code>a&#60;b</code></pre>", id="line-break-after-code"),
+        pytest.param(f"<pre>{'a' * 300}</pre>", f"<pre><code>{'a' * 300}</code></pre>", id="long-code"),
     ],
 )
 def test_converter_on_pre_in_raw_html_gets_the_code_as_the_writer_reads_it(html: str, expected: str) -> None:

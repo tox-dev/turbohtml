@@ -9592,7 +9592,7 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
     Py_ssize_t size = PyUnicode_GET_LENGTH(content);
     Py_ssize_t found = result == content ? 0 : PyUnicode_Find(result, content, 0, len, 1);
     /* a converter's text that holds the pre's text twice leaves which one it was handed unknown */
-    Py_ssize_t again = found >= 0 && found + 1 + size <= len ? PyUnicode_Find(result, content, found + 1, len, 1) : -1;
+    Py_ssize_t again = found + 1 + size <= len ? PyUnicode_Find(result, content, found + 1, len, 1) : -1;
     if (found < -1 || again < -1) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;                /* GCOVR_EXCL_LINE: allocation-failure path */
     }
@@ -9646,7 +9646,8 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
     Py_ssize_t tail = len - found - size;
     if (memcmp(written.data, data, (size_t)found * sizeof(Py_UCS4)) != 0 ||
         memcmp(&written.data[written.len - tail], &data[found + size], (size_t)tail * sizeof(Py_UCS4)) != 0 ||
-        (md_tok_state(written.data, written.len).state == MD_TOK_TEXT && md_tok_state(data, len).state != MD_TOK_TEXT)) {
+        (md_tok_state(written.data, written.len).state == MD_TOK_TEXT &&
+         md_tok_state(data, len).state != MD_TOK_TEXT)) {
         abort();
     }
 #endif
