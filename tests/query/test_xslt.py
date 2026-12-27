@@ -13548,6 +13548,38 @@ def test_transform_copied_html_element_keeps_no_namespace(body: str, expected: s
     assert _CANON_PATTERN.sub("", Transform(sheet)(page)) == expected
 
 
+@pytest.mark.parametrize("method", ["html", ""])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(f"<svg>{_COPY_XMLNS}t</svg>", '<svg k="1">t</svg>', id="svg-literal"),
+        pytest.param(f"<math>{_COPY_XMLNS}t</math>", '<math k="1">t</math>', id="mathml-literal"),
+        pytest.param(
+            f'<s:svg xmlns:s="{_SVG_URI}">{_COPY_XMLNS}t</s:svg>',
+            f'<s:svg xmlns:s="{_SVG_URI}" k="1">t</s:svg>',
+            id="prefixed-svg-literal",
+        ),
+        pytest.param(f"<svg><g>{_COPY_XMLNS}</g></svg>", '<svg><g k="1"></g></svg>', id="in-svg-literal"),
+        pytest.param(
+            f'<f xmlns="urn:o"><g>{_COPY_XMLNS}</g></f>',
+            '<f xmlns="urn:o"><g k="1"></g></f>',
+            id="in-namespaced-literal",
+        ),
+        pytest.param(
+            '<f xmlns="urn:o"><xsl:copy-of select="//x"/></f>',
+            '<f xmlns="urn:o"><x k="1" xmlns=""></x></f>',
+            id="deep-copy-in-namespaced-literal",
+        ),
+        pytest.param('<xsl:copy-of select="//svg"/>', "<svg></svg>", id="deep-copy-of-svg"),
+    ],
+)
+def test_transform_html_method_drops_copied_xmlns_off_html_elements(body: str, expected: str, method: str) -> None:
+    # an HTML parser puts svg and math in their own namespaces, and an XML reader takes xmlns as a declaration
+    page = turbohtml.parse('<x xmlns="urn:p" k="1"></x><svg xmlns="urn:e"></svg>')
+    sheet = _sheet(f'<xsl:template match="/"><html>{body}</html></xsl:template>', method=method)
+    assert Transform(sheet)(page) == f"<html>{expected}</html>"
+
+
 def test_transform_copied_html_document_element_keeps_html_method() -> None:
     page = turbohtml.parse('<html xmlns="urn:p"><body><p>t</p></body></html>')
     sheet = _sheet('<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>', method="")

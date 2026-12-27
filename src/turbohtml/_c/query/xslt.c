@@ -3835,7 +3835,9 @@ static int mark_copied_void_names(engine *eng, th_node *copy) {
     return 0;
 }
 
-static int place_copied_xmlns(engine *eng, th_node *root);
+static int result_known_xml(engine *eng);
+static int copied_xmlns_writable(engine *eng, const th_node *element);
+static int place_copied_xmlns(engine *eng, th_node *root, int known_xml);
 
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
@@ -3851,13 +3853,15 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
-    /* before the copy joins the result, whose method its xmlns attribute could otherwise settle */
-    if (number_has_namespaces(eng) && !th_tree_is_xml(eng->src_tree)) {
-        if (place_copied_xmlns(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                           /* GCOVR_EXCL_LINE */
+    int html_xmlns = number_has_namespaces(eng) && !th_tree_is_xml(eng->src_tree);
+    /* read before the copy joins the result, whose method its xmlns attributes could otherwise settle */
+    int known_xml = html_xmlns && result_known_xml(eng);
+    th_node_append_child(out_parent, copy);
+    if (html_xmlns) {
+        if (place_copied_xmlns(eng, copy, known_xml) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                      /* GCOVR_EXCL_LINE */
         }
     }
-    th_node_append_child(out_parent, copy);
     if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
         if (copy_namespaces(eng, out_parent, copy, item.node, 1) < 0) {
             return -1;
@@ -8103,8 +8107,6 @@ static int output_prefix_binding(engine *eng, th_node *element, const char *pref
     return output_binding_atom(eng, element, atom, declared);
 }
 
-static int result_known_xml(engine *eng);
-
 /* The name an xmlns attribute copied from an HTML parse waits under while the default output method is unsettled. No
    attribute name holds a space, so nothing reads it as a namespace declaration. */
 #define COPIED_XMLNS " xmlns"
@@ -8122,9 +8124,10 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
     const char *colon = memchr(name, ':', (size_t)name_len);
     char *renamed = NULL;
     /* Only an HTML parse yields an attribute named xmlns, which there declares nothing. XML output cannot write it
-       without moving out_parent into its value, so it is dropped wherever the result is XML. */
+       without moving out_parent into its value, so it is dropped wherever the result is XML, and the html method keeps
+       it only where copied_xmlns_writable allows. */
     int copied_xmlns = name_len == 5 && memcmp(name, "xmlns", 5) == 0;
-    if (copied_xmlns && result_known_xml(eng)) {
+    if (copied_xmlns && (result_known_xml(eng) || (eng->method_seen && !copied_xmlns_writable(eng, out_parent)))) {
         return 0;
     }
     if (is_xmlns_name(name, name_len)) {
@@ -9839,20 +9842,37 @@ static void auto_select_method(engine *eng) {
     }
 }
 
-/* Treats each xmlns attribute in root, a deep copy from an HTML parse, as copy_attribute treats one copied alone. */
-static int place_copied_xmlns(engine *eng, th_node *root) {
-    int known_xml = result_known_xml(eng);
-    if (eng->method_seen && !known_xml) {
+/* Whether the html method writes an xmlns attribute copied from an HTML parse onto result element `element` as the
+   plain attribute it was. Only an HTML element keeps it: one in no namespace, or XHTML's, that an HTML parser of the
+   output leaves in the HTML namespace. On any other element it reads as a namespace declaration, or sits on an element
+   that parser puts in SVG or MathML. An ancestor's xmlns attribute counts as the declaration it is to an XML reader. */
+static int copied_xmlns_writable(engine *eng, const th_node *element) {
+    if (name_is_prefixed(element->text, element->text_len)) {
         return 0;
     }
+    for (const th_node *node = element; node != NULL && node->type == TH_NODE_ELEMENT; node = node->parent) {
+        if (node->ns != TH_NS_HTML || node->atom == TH_TAG_SVG || node->atom == TH_TAG_MATH) {
+            return 0;
+        }
+        const th_node_attr *declared = node == element ? NULL : xmlns_decl(eng->out_tree, node);
+        if (declared != NULL && written_as_xml(declared->value, declared->value_len)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Treats each xmlns attribute in root, a deep copy from an HTML parse, as copy_attribute treats one copied alone, with
+   known_xml read before the copy joined the result. */
+static int place_copied_xmlns(engine *eng, th_node *root, int known_xml) {
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
         Py_ssize_t index = th_node_attr_find(eng->out_tree, node, "xmlns", 5);
-        if (index < 0) {
+        if (index < 0 || (eng->method_seen && !known_xml && copied_xmlns_writable(eng, node))) {
             continue;
         }
         const th_node_attr copied = node->attrs[index];
         th_node_attr_del_at(eng->out_tree, node, index);
-        if (known_xml) {
+        if (eng->method_seen || known_xml) {
             continue;
         }
         int rc = th_node_attr_set(eng->out_tree, node, COPIED_XMLNS, sizeof(COPIED_XMLNS) - 1, copied.value,
@@ -9866,7 +9886,8 @@ static int place_copied_xmlns(engine *eng, th_node *root) {
 }
 
 /* Settles the xmlns attributes copied while the default method had not picked a method: XML output leaves them out, as
-   copy_attribute does once the method is known, and html output writes them, after the element's other attributes. */
+   copy_attribute does once the method is known, and html output writes them, after the element's other attributes, on
+   the elements copied_xmlns_writable allows. */
 static int settle_copied_xmlns(engine *eng, th_node *root) {
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
         Py_ssize_t index = th_node_attr_find(eng->out_tree, node, COPIED_XMLNS, sizeof(COPIED_XMLNS) - 1);
@@ -9875,7 +9896,7 @@ static int settle_copied_xmlns(engine *eng, th_node *root) {
         }
         const th_node_attr copied = node->attrs[index];
         th_node_attr_del_at(eng->out_tree, node, index);
-        if (eng->output_method != OUT_HTML) {
+        if (eng->output_method != OUT_HTML || !copied_xmlns_writable(eng, node)) {
             continue;
         }
         int rc = th_node_attr_set(eng->out_tree, node, "xmlns", 5, copied.value, copied.value_len, 1);
