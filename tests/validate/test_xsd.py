@@ -2131,6 +2131,169 @@ def test_restriction_keeping_a_fixed_facet_compiles(types: str) -> None:
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', "<r>4</r>").valid
 
 
+@pytest.mark.parametrize(
+    ("base", "base_facets", "facets", "facet"),
+    [
+        pytest.param(
+            "xs:string",
+            '<xs:whiteSpace value="collapse"/>',
+            '<xs:whiteSpace value="replace"/>',
+            "whiteSpace",
+            id="white-space-replace-under-collapse",
+        ),
+        pytest.param(
+            "xs:string",
+            '<xs:whiteSpace value="replace"/>',
+            '<xs:whiteSpace value="preserve"/>',
+            "whiteSpace",
+            id="white-space-preserve-under-replace",
+        ),
+        pytest.param("xs:token", "", '<xs:whiteSpace value="preserve"/>', "whiteSpace", id="white-space-built-in"),
+        pytest.param("xs:string", '<xs:length value="5"/>', '<xs:length value="2"/>', "length", id="length"),
+        pytest.param(
+            "xs:string", '<xs:maxLength value="3"/>', '<xs:length value="4"/>', "length", id="length-past-max-length"
+        ),
+        pytest.param(
+            "xs:string", '<xs:minLength value="5"/>', '<xs:minLength value="2"/>', "minLength", id="min-length-lowered"
+        ),
+        pytest.param(
+            "xs:string",
+            '<xs:maxLength value="3"/>',
+            '<xs:minLength value="4"/>',
+            "minLength",
+            id="min-length-past-max-length",
+        ),
+        pytest.param(
+            "xs:string", '<xs:maxLength value="5"/>', '<xs:maxLength value="9"/>', "maxLength", id="max-length-raised"
+        ),
+        pytest.param(
+            "xs:string",
+            '<xs:length value="5"/>',
+            '<xs:maxLength value="4"/>',
+            "maxLength",
+            id="max-length-under-length",
+        ),
+        pytest.param(
+            "xs:int",
+            '<xs:maxInclusive value="5"/>',
+            '<xs:maxInclusive value="9"/>',
+            "maxInclusive",
+            id="max-inclusive-raised",
+        ),
+        pytest.param(
+            "xs:int",
+            '<xs:maxExclusive value="5"/>',
+            '<xs:maxInclusive value="5"/>',
+            "maxInclusive",
+            id="max-inclusive-at-max-exclusive",
+        ),
+        pytest.param(
+            "xs:decimal",
+            '<xs:minInclusive value="5"/>',
+            '<xs:minInclusive value="2.5"/>',
+            "minInclusive",
+            id="min-inclusive-lowered",
+        ),
+        pytest.param(
+            "xs:int",
+            '<xs:maxInclusive value="5"/>',
+            '<xs:minInclusive value="6"/>',
+            "minInclusive",
+            id="min-inclusive-past-max-inclusive",
+        ),
+        pytest.param(
+            "xs:double",
+            '<xs:minExclusive value="1e3"/>',
+            '<xs:minExclusive value="10"/>',
+            "minExclusive",
+            id="min-exclusive-lowered",
+        ),
+        pytest.param(
+            "xs:date",
+            '<xs:maxInclusive value="2000-01-01Z"/>',
+            '<xs:maxExclusive value="2001-01-01Z"/>',
+            "maxExclusive",
+            id="max-exclusive-past-max-inclusive",
+        ),
+        pytest.param(
+            "xs:decimal",
+            '<xs:totalDigits value="5"/>',
+            '<xs:totalDigits value="9"/>',
+            "totalDigits",
+            id="total-digits-raised",
+        ),
+        pytest.param(
+            "xs:decimal",
+            '<xs:fractionDigits value="2"/>',
+            '<xs:fractionDigits value="4"/>',
+            "fractionDigits",
+            id="fraction-digits-raised",
+        ),
+        pytest.param(
+            "xs:decimal",
+            '<xs:totalDigits value="3"/>',
+            '<xs:fractionDigits value="4"/>',
+            "fractionDigits",
+            id="fraction-digits-past-total-digits",
+        ),
+    ],
+)
+def test_restriction_widening_its_base_is_refused(base: str, base_facets: str, facets: str, facet: str) -> None:
+    # Datatypes 4.3.1.4-4.3.12.4: each facet of a restriction narrows the value space of its base, never widens it
+    types = _restricts("b", base, base_facets) + _restricts("d", "b", facets)
+    with pytest.raises(ValueError, match=f"^simple type 'd' gives {facet} a value its base type does not allow$"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("base", "base_facets", "facets", "value"),
+    [
+        pytest.param(
+            "xs:string",
+            '<xs:whiteSpace value="replace"/>',
+            '<xs:whiteSpace value="collapse"/>',
+            "a",
+            id="white-space-collapse-under-replace",
+        ),
+        pytest.param(
+            "xs:string",
+            '<xs:minLength value="1"/><xs:maxLength value="5"/>',
+            '<xs:length value="3"/>',
+            "abc",
+            id="length-between",
+        ),
+        pytest.param(
+            "xs:int", '<xs:maxExclusive value="9"/>', '<xs:maxExclusive value="9"/>', "8", id="max-exclusive-kept"
+        ),
+        pytest.param(
+            "xs:int",
+            '<xs:minInclusive value="1"/>',
+            '<xs:minExclusive value="1"/>',
+            "2",
+            id="min-exclusive-at-min-inclusive",
+        ),
+        pytest.param(
+            "xs:date",
+            '<xs:maxInclusive value="2000-01-01Z"/>',
+            '<xs:maxInclusive value="2000-01-01"/>',
+            "1999-01-01",
+            id="unordered-dates",
+        ),
+        pytest.param(
+            "xs:decimal",
+            '<xs:totalDigits value="5"/>',
+            '<xs:fractionDigits value="2"/>',
+            "1.5",
+            id="fraction-digits-under-total-digits",
+        ),
+    ],
+)
+def test_restriction_narrowing_its_base_compiles(base: str, base_facets: str, facets: str, value: str) -> None:
+    # a timezone within fourteen hours leaves the two dates unordered (Datatypes 3.2.9.4), so neither bound widens
+    types = _restricts("b", base, base_facets) + _restricts("d", "b", facets)
+    assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
+
+
 _COLLAPSING: Final[str] = (
     '<xs:simpleType name="b"><xs:restriction base="xs:string"><xs:whiteSpace value="collapse"/></xs:restriction>'
     "</xs:simpleType>"
@@ -7317,27 +7480,27 @@ def _variety(derivation: str, declarations: str = "") -> XMLSchema:
 @pytest.mark.parametrize(
     ("base", "facet", "restated", "value"),
     [
-        pytest.param("xs:string", '<xs:length value="4"/>', '<xs:length value="2"/>', "ab", id="length"),
-        pytest.param("xs:string", '<xs:minLength value="3"/>', '<xs:minLength value="1"/>', "ab", id="min-length"),
-        pytest.param("xs:string", '<xs:maxLength value="1"/>', '<xs:maxLength value="2"/>', "ab", id="max-length"),
-        pytest.param("xs:int", '<xs:minInclusive value="8"/>', '<xs:minInclusive value="7"/>', "7", id="min-inclusive"),
-        pytest.param("xs:int", '<xs:maxInclusive value="6"/>', '<xs:maxInclusive value="7"/>', "7", id="max-inclusive"),
-        pytest.param("xs:int", '<xs:minExclusive value="7"/>', '<xs:minExclusive value="6"/>', "7", id="min-exclusive"),
-        pytest.param("xs:int", '<xs:maxExclusive value="7"/>', '<xs:maxExclusive value="8"/>', "7", id="max-exclusive"),
+        pytest.param("xs:string", '<xs:maxLength value="4"/>', '<xs:length value="2"/>', "abc", id="length"),
+        pytest.param("xs:string", '<xs:minLength value="1"/>', '<xs:minLength value="3"/>', "ab", id="min-length"),
+        pytest.param("xs:string", '<xs:maxLength value="2"/>', '<xs:maxLength value="1"/>', "ab", id="max-length"),
+        pytest.param("xs:int", '<xs:minInclusive value="7"/>', '<xs:minInclusive value="8"/>', "7", id="min-inclusive"),
+        pytest.param("xs:int", '<xs:maxInclusive value="7"/>', '<xs:maxInclusive value="6"/>', "7", id="max-inclusive"),
+        pytest.param("xs:int", '<xs:minExclusive value="6"/>', '<xs:minExclusive value="7"/>', "7", id="min-exclusive"),
+        pytest.param("xs:int", '<xs:maxExclusive value="8"/>', '<xs:maxExclusive value="7"/>', "7", id="max-exclusive"),
         pytest.param(
             "xs:date",
-            '<xs:minInclusive value="2024-05-02"/>',
             '<xs:minInclusive value="2024-05-01"/>',
+            '<xs:minInclusive value="2024-05-02"/>',
             "2024-05-01",
             id="date-bound",
         ),
         pytest.param(
-            "xs:decimal", '<xs:totalDigits value="1"/>', '<xs:totalDigits value="2"/>', "3.5", id="total-digits"
+            "xs:decimal", '<xs:totalDigits value="2"/>', '<xs:totalDigits value="1"/>', "3.5", id="total-digits"
         ),
         pytest.param(
             "xs:decimal",
-            '<xs:fractionDigits value="0"/>',
             '<xs:fractionDigits value="1"/>',
+            '<xs:fractionDigits value="0"/>',
             "3.5",
             id="fraction-digits",
         ),
@@ -7346,7 +7509,7 @@ def _variety(derivation: str, declarations: str = "") -> XMLSchema:
 def test_compiled_facet_scalar_inheritance(
     facet_schema: Callable[[str], XMLSchema], base: str, facet: str, restated: str, value: str
 ) -> None:
-    # a derived type keeps each facet its base states until it states that facet itself
+    # a derived type keeps each facet its base states until it states that facet itself, narrower (Datatypes 4.3.x.4)
     schema: Final[XMLSchema] = facet_schema(
         f'<xs:simpleType name="root"><xs:restriction base="{base}">{facet}</xs:restriction></xs:simpleType>'
         '<xs:simpleType name="middle"><xs:restriction base="root"/></xs:simpleType>'
@@ -7355,8 +7518,8 @@ def test_compiled_facet_scalar_inheritance(
         '<xs:element name="kept" type="kept"/><xs:element name="restated" type="restated"/>'
     )
     assert [schema.validate(parse_xml(f"<{name}>{value}</{name}>")).valid for name in ("kept", "restated")] == [
-        False,
         True,
+        False,
     ]
 
 

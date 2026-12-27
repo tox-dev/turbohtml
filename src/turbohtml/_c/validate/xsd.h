@@ -7636,8 +7636,64 @@ static int xsd_facet_same(int id, const facetset *left, const facetset *right, i
     }
 }
 
-/* A derivation keeps each facet its base fixes at the base's value (Datatypes 4.3.1-4.3.12, {fixed}). Runs once the
-   facets are folded, so each side reads as its whole chain does. */
+/* Which comparisons of a derivation's bound against its base's break the facets' valid-restriction rules (Datatypes
+   4.3.7.4-4.3.10.4), by RANGE_ slot of the derivation's bound and then of the base's: bit 0 when below, bit 1 when
+   equal, bit 2 when above. */
+static const unsigned char XSD_BOUND_RULES[RANGE_COUNT][RANGE_COUNT] = {
+    [RANGE_MIN_INCLUSIVE] = {1, 4, 3, 6},
+    [RANGE_MAX_INCLUSIVE] = {1, 4, 3, 6},
+    [RANGE_MIN_EXCLUSIVE] = {1, 4, 1, 6},
+    [RANGE_MAX_EXCLUSIVE] = {3, 4, 3, 4},
+};
+
+/* The facet a derivation states that leaves the value space of its base instead of narrowing it, as an index of
+   FACET_FIX_NAMES, or -1 when each narrows it (Datatypes 4.3.1.4-4.3.3.4, 4.3.6.4-4.3.12.4, length-minLength-maxLength
+   and fractionDigits-totalDigits). A bound the base type's order does not place against the base's breaks no rule. */
+static int xsd_widened_facet(const facetset *own, const facetset *facets, const facetset *base) {
+    const facet_limits *mine = facets->limits, *theirs = base->limits;
+    if (own->ws >= 0 && facets->ws < base->ws) {
+        return 3;
+    }
+    if (own->has_length && ((base->has_length && mine->length != theirs->length) ||
+                            (base->has_min_length && mine->length < theirs->min_length) ||
+                            (base->has_max_length && mine->length > theirs->max_length))) {
+        return 0;
+    }
+    if (own->has_min_length && ((base->has_min_length && mine->min_length < theirs->min_length) ||
+                                (base->has_max_length && mine->min_length > theirs->max_length) ||
+                                (base->has_length && mine->min_length > theirs->length))) {
+        return 1;
+    }
+    if (own->has_max_length && ((base->has_max_length && mine->max_length > theirs->max_length) ||
+                                (base->has_min_length && mine->max_length < theirs->min_length) ||
+                                (base->has_length && mine->max_length < theirs->length))) {
+        return 2;
+    }
+    const int own_bounds[] = {own->has_min_inclusive, own->has_max_inclusive, own->has_min_exclusive,
+                              own->has_max_exclusive};
+    const int base_bounds[] = {base->has_min_inclusive, base->has_max_inclusive, base->has_min_exclusive,
+                               base->has_max_exclusive};
+    for (int slot = 0; slot < RANGE_COUNT; slot++) {
+        for (int other = 0; own_bounds[slot] && other < RANGE_COUNT; other++) {
+            const int order = base_bounds[other] ? facet_bound_cmp(facets->base_id, facets, slot, base, other) : 2;
+            if (order != 2 && (XSD_BOUND_RULES[slot][other] >> (order + 1) & 1)) {
+                return 4 + slot;
+            }
+        }
+    }
+    if (own->has_total_digits && ((base->has_total_digits && mine->total_digits > theirs->total_digits) ||
+                                  (base->has_fraction_digits && mine->total_digits < theirs->fraction_digits))) {
+        return 8;
+    }
+    if (own->has_fraction_digits && ((base->has_fraction_digits && mine->fraction_digits > theirs->fraction_digits) ||
+                                     (base->has_total_digits && mine->fraction_digits > theirs->total_digits))) {
+        return 9;
+    }
+    return -1;
+}
+
+/* A derivation keeps each facet its base fixes at the base's value (Datatypes 4.3.1-4.3.12, {fixed}) and narrows the
+   rest. Runs once the facets are folded, so each side reads as its whole chain does. */
 static int xsd_check_restrictions(th_schema *schema) {
     for (size_t index = 0; index < schema->facet_count; index++) {
         const xfacet_entry *entry = &schema->facet_entries[index];
@@ -7656,6 +7712,13 @@ static int xsd_check_restrictions(th_schema *schema) {
                              xsd_facet_subject(schema, entry->node, subject, sizeof(subject)), FACET_FIX_NAMES[facet]);
                 return -1;
             }
+        }
+        const int widened = xsd_widened_facet(entry->own, &entry->facets, base);
+        if (widened >= 0) {
+            char subject[256];
+            PyErr_Format(PyExc_ValueError, "%s gives %s a value its base type does not allow",
+                         xsd_facet_subject(schema, entry->node, subject, sizeof(subject)), FACET_FIX_NAMES[widened]);
+            return -1;
         }
     }
     return 0;
