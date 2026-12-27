@@ -14068,11 +14068,12 @@ def test_transform_html_method_copied_text_leaves_result_names_alone(
     assert Transform(sheet)(page) == frame.format(expected)
 
 
+@pytest.mark.parametrize("method", ["html", "xml"])
 @pytest.mark.parametrize(
-    "parent",
+    ("parent", "declared"),
     [
-        pytest.param(f'svg xmlns="{_SVG_URI}"', id="under-svg-default"),
-        pytest.param('r xmlns="urn:lit"', id="under-other"),
+        pytest.param(f'svg xmlns="{_SVG_URI}"', "", id="under-svg-default"),
+        pytest.param('r xmlns="urn:lit"', f' xmlns="{_SVG_URI}"', id="under-other-default"),
     ],
 )
 @pytest.mark.parametrize(
@@ -14081,29 +14082,40 @@ def test_transform_html_method_copied_text_leaves_result_names_alone(
         pytest.param(
             '<xsl:for-each select="//*[local-name() = \'g\']"><xsl:copy><xsl:copy-of select="@*"/>x</xsl:copy>'
             "</xsl:for-each>",
-            f'<g xmlns="{_SVG_URI}" k="1">x</g>',
+            '<g{declared} k="1">x</g>',
             id="shallow",
         ),
         pytest.param(
             "<xsl:copy-of select=\"//*[local-name() = 'g']\"/>",
-            f'<g k="1" xmlns="{_SVG_URI}"><circle></circle></g>',
+            '<g k="1"{declared}>{circle}<foreignObject><p xmlns="">x</p></foreignObject></g>',
             id="deep",
         ),
         pytest.param(
-            '<xsl:copy-of select="$held"/>', f'<g k="1" xmlns="{_SVG_URI}"><circle></circle></g>', id="fragment"
+            '<xsl:copy-of select="$held"/>',
+            '<g k="1"{declared}>{circle}<foreignObject><p xmlns="">x</p></foreignObject></g>',
+            id="fragment",
         ),
     ],
 )
-def test_transform_html_method_keeps_copied_foreign_element_in_its_namespace(
-    parent: str, copy: str, copied: str
+def test_transform_copied_foreign_element_keeps_its_namespace(
+    method: str, parent: str, declared: str, copy: str, copied: str
 ) -> None:
-    # an SVG element copied from an HTML parse under a default namespace is declared in SVG, as XML output declares it,
-    # never given the xmlns="" that would take it out of SVG for an XML reader
-    page = turbohtml.parse('<svg><g k="1"><circle/></g></svg>')
+    # an SVG element copied from an HTML parse under a default namespace carries xmlns="" for the HTML elements below
+    # it; both methods declare SVG on it where the default in scope is another namespace and the empty default on those
+    # elements, so an XML reader of html output places them as of xml output
+    page = turbohtml.parse('<svg><g k="1"><circle/><foreignObject><p>x</p></foreignObject></g></svg>')
     tag = parent.split(maxsplit=1)[0]
     held = '<xsl:variable name="held"><xsl:copy-of select="//*[local-name() = \'g\']"/></xsl:variable>'
-    sheet = _sheet(f'{held}<xsl:template match="/"><{parent}>{copy}</{tag}></xsl:template>', method="html")
-    assert Transform(sheet)(page) == f"<{parent}>{copied}</{tag}>"
+    sheet = _sheet(f'{held}<xsl:template match="/"><{parent}>{copy}</{tag}></xsl:template>', method=method)
+    circle = {"html": "<circle></circle>", "xml": "<circle/>"}[method]
+    assert Transform(sheet)(page) == f"<{parent}>{copied.format(declared=declared, circle=circle)}</{tag}>"
+
+
+def test_transform_html_method_declares_no_namespace_on_copied_foreign_element_outside_defaults() -> None:
+    page = turbohtml.parse('<svg><g k="1"><foreignObject><p>x</p></foreignObject></g></svg>')
+    body = "<r><xsl:copy-of select=\"//*[local-name() = 'g']\"/></r>"
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    assert Transform(sheet)(page) == '<r><g k="1"><foreignObject><p>x</p></foreignObject></g></r>'
 
 
 @pytest.mark.parametrize(
