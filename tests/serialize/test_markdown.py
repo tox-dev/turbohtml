@@ -9703,6 +9703,27 @@ def test_converter_on_pre_putting_its_text_where_html_reads_text_keeps_it_prose(
     assert "color" not in "".join(element.text for element in rendered.select("style, script, textarea"))
 
 
+@pytest.mark.parametrize(
+    ("opener", "expected"),
+    [
+        pytest.param("<textarea>x</textarea x>", "<textarea>x</textarea x></textarea>", id="textarea-attribute"),
+        pytest.param("<textarea>x</textarea/>", "<textarea>x</textarea/></textarea>", id="textarea-slash"),
+        pytest.param("<textarea>x</TEXTAREA x>", "<textarea>x</TEXTAREA x></textarea>", id="textarea-upper"),
+        pytest.param("<title>x</title x>", "<title>x</title x></title>", id="title"),
+        pytest.param("<style>x</style x>", "<style>x</style x></style>", id="style"),
+        pytest.param("<textarea>x</textarea\t>", "<textarea>x</textarea\t>", id="textarea-space"),
+    ],
+)
+def test_converter_on_pre_after_an_end_tag_with_more_than_its_name_closes_the_element(
+    opener: str, expected: str
+) -> None:
+    # a browser ends the element at that end tag, but CommonMark's inline HTML (6.6) reads it for text, and a reader
+    # that starts no HTML block on the opener leaves the element open over the rest of the document
+    converters = {"pre": lambda _element, text: f"{opener}{text}"}
+    markdown = parse("<pre>&lt;b&gt;</pre><p>c</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{expected}<pre><code>&#60;b&#62;</code></pre>\n\nc"
+
+
 def test_converter_on_foreign_element_putting_its_text_after_a_tag_keeps_it_prose() -> None:
     # only an HTML pre holds code; a foreign element's text stays the escaped prose it was handed
     converters = {"svg": lambda _element, text: f"<i>{text}"}
@@ -14286,3 +14307,54 @@ def test_link_code_label_steps_grow_linearly(
     markup: Callable[[int], str], options: Markdown, work_steps: WorkSteps
 ) -> None:
     work_steps.assert_linear(lambda n: partial(parse(markup(n)).to_markdown, options), (500, 2000))
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "document", "expected"),
+    [
+        pytest.param(
+            "<ul><li><h2>a</h2><p>{}</p></li></ul>",
+            {"h2": lambda _element, text: f"`{text}"},
+            Markdown.Document(),
+            "- `a\n  {}",
+            id="tight-item-paragraph",
+        ),
+        pytest.param(
+            "<ul><li><h2>a</h2>{} l</li></ul>",
+            {"h2": lambda _element, text: f"`{text}"},
+            Markdown.Document(),
+            "- `a\n  {} l",
+            id="tight-item-text",
+        ),
+        pytest.param(
+            "<ul><li><h2>a</h2><div>{}</div></li></ul>",
+            {"h2": lambda _element, text: f"`{text}", "div": lambda _element, text: text},
+            Markdown.Document(),
+            "- `a\n  {}",
+            id="tight-item-converted-block",
+        ),
+        pytest.param(
+            "<ul><li><pre>a</pre>{} l</li></ul>",
+            {"pre": lambda _element, text: f"<x>{text}`"},
+            Markdown.Document(),
+            "- \n  <x><pre><code>a</code></pre>`\n  {} l",
+            id="tight-item-pre",
+        ),
+        pytest.param(
+            "<h2>a</h2><p>{}</p>",
+            {"h2": lambda _element, text: f"`{text}"},
+            Markdown.Document(block_spacing="single"),
+            "`a\n{}",
+            id="single-spacing",
+        ),
+    ],
+)
+def test_converter_backtick_left_open_before_a_block_on_the_next_line_keeps_its_spans_raw(
+    html: str, converters: Mapping[str, Converter], document: Markdown.Document, expected: str
+) -> None:
+    # with only a line ending before the next block, the paragraph the result left going takes that block's line in,
+    # and a code span there would pair its opening backtick with the one the result left open
+    code = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
+    markdown = parse(html.format(code)).to_markdown(Markdown(converters=converters, document=document))
+    assert markdown == expected.format("<code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code>")
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")

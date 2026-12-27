@@ -1074,6 +1074,20 @@ enum { MD_SETTLE_LINE, MD_SETTLE_BLOCK, MD_SETTLE_FORCE, MD_SETTLE_SPAN };
 
 static void md_settle_label(md_ctx *ctx, int when);
 
+/* Whether the next block line of a started block gets a blank line before it: a list item starts with at most one
+   blank line (CommonMark 5.2), and a marker line with nothing after it already is one; an HTML block ends at a blank
+   line alone (4.6), so one follows it in a tight item and under single spacing too. */
+static int md_blank_before(md_ctx *ctx, int loose) {
+    return ((ctx->pending_loose || loose) && !ctx->tight && !ctx->opt->block_spacing_single && !ctx->item_marker) ||
+           ctx->interrupt_blank || md_after_table(ctx) || md_line_opens_html(ctx);
+}
+
+/* Whether a block element's result would go on the line after the output's with no blank line between, where a
+   paragraph a converter's result left going takes it in (md_block_line). */
+static int md_block_runs_on(md_ctx *ctx) {
+    return (ctx->line_has_content || (ctx->started && !ctx->suppress_break)) && !md_blank_before(ctx, 1);
+}
+
 static void md_start_line(md_ctx *ctx, int loose) {
     if (ctx->label.start >= 0) {
         md_settle_label(ctx, MD_SETTLE_BLOCK);
@@ -1085,13 +1099,8 @@ static void md_start_line(md_ctx *ctx, int loose) {
     ctx->html_head = -1; /* the line ends, and the trim below may cut the output back past where it was recorded */
     ctx->code_end = -1;
     ctx->fence_tail = -1;
-    if (ctx->started || !md_lead_continues(ctx)) {
-        /* a converted element's first line is the line its result goes on, which a backtick run an earlier result
-           left open still pairs on, so the code spans in it stay raw */
-        int raw = ctx->code_raw && !ctx->started;
-        md_close_open_syntax(ctx);
-        ctx->code_raw = raw;
-    }
+    int started = ctx->started;
+    int ends = started || !md_lead_continues(ctx);
     if (!ctx->started) {
         ctx->started = 1;
         md_write_prefix(ctx);
@@ -1114,11 +1123,8 @@ static void md_start_line(md_ctx *ctx, int loose) {
         if (ctx->scan.at >= 0) {
             md_scan_close(ctx);
         }
-        /* a list item starts with at most one blank line (CommonMark 5.2), and a marker
-           line with nothing after it already is one; an HTML block ends at a blank line
-           alone (4.6), so one follows it in a tight item and under single spacing too */
-        if (((ctx->pending_loose || loose) && !ctx->tight && !ctx->opt->block_spacing_single && !ctx->item_marker) ||
-            ctx->interrupt_blank || md_after_table(ctx) || md_line_opens_html(ctx)) {
+        int blank = md_blank_before(ctx, loose);
+        if (blank) {
             sbuf_putc(&ctx->out, '\n');
             md_write_blank_prefix(ctx);
             ctx->title_open = 0; /* a title does not run past a blank line */
@@ -1129,9 +1135,19 @@ static void md_start_line(md_ctx *ctx, int loose) {
                 ctx->top_line = ctx->out.len + 1;
             }
         }
+        /* past a line ending alone, a paragraph a converter's result left going takes the next block's line in, and
+           with it the backtick run or link destination the result left open */
+        ends = blank;
         sbuf_putc(&ctx->out, '\n');
         md_write_prefix(ctx);
         ctx->line_has_content = 0;
+    }
+    if (ends) {
+        /* a converted element's first line is the line its result goes on, which a backtick run an earlier result
+           left open still pairs on, so the code spans in it stay raw */
+        int raw = ctx->code_raw && !started;
+        md_close_open_syntax(ctx);
+        ctx->code_raw = raw;
     }
     ctx->interrupt_blank = 0;
     ctx->item_marker = 0;
@@ -5024,9 +5040,11 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     };
     /* an inline element's result lands where the element sits, after any opener still pending there, which may be in
        the middle of a line; a block element's result starts a line of its own (md_emit_converted) */
-    int lead_in = !(node->ns == TH_NS_HTML && is_md_block(node->atom)) &&
-                  (ctx->line_has_content || (ctx->pending != NULL && !ctx->pending->emitted) || md_lead_continues(ctx));
+    int block = node->ns == TH_NS_HTML && is_md_block(node->atom);
+    int lead_in =
+        !block && (ctx->line_has_content || (ctx->pending != NULL && !ctx->pending->emitted) || md_lead_continues(ctx));
     int lead_bracket = md_after_bracket(ctx);
+    int runs_on = block && md_block_runs_on(ctx);
     ctx->list_end_marker = md_previous_list_marker(ctx);
     ctx->code_span_base = ctx->code_span_count;
     md_buffer_set(&ctx->out, (md_buffer){0});
@@ -5058,8 +5076,8 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->html_head = -1;
     ctx->lead_in = lead_in;
     /* a block element's result goes past the end of the paragraph a result left a backtick run open in, outside a
-       table cell, which holds it on the cell's line */
-    ctx->code_raw &= ctx->in_cell || !(node->ns == TH_NS_HTML && is_md_block(node->atom));
+       table cell, which holds it on the cell's line, and unless it goes on the next line, which the paragraph takes */
+    ctx->code_raw &= ctx->in_cell || !block || runs_on;
     ctx->lead_bracket = lead_bracket;
     ctx->lead_scan = 0;
     ctx->result_end = -1;
@@ -5521,10 +5539,11 @@ enum {
 
 typedef struct {
     int state;
-    int start;     /* the tag being read is a start tag */
-    int text;      /* the MD_HTML_TEXT_NAMES entry it names, or -1 */
-    int dashes;    /* in a comment, how many `-` came last */
-    Py_UCS4 quote; /* the quote of a quoted value */
+    int start;      /* the tag being read is a start tag */
+    int text;       /* the MD_HTML_TEXT_NAMES entry it names, or -1 */
+    int dashes;     /* in a comment, how many `-` came last */
+    unsigned loose; /* bit n: an end tag with more than spaces before its `>` ended the text of entry n */
+    Py_UCS4 quote;  /* the quote of a quoted value */
     Py_ssize_t name;
 } md_tok;
 
@@ -5650,6 +5669,12 @@ static void md_tok_line(md_tok *tok, const Py_UCS4 *data, Py_ssize_t at, Py_ssiz
             break;
         default: /* MD_TOK_TEXT */
             if (md_tok_text_ends(tok, data, at, end)) {
+                Py_ssize_t after = at + 2 + (Py_ssize_t)strlen(MD_HTML_TEXT_NAMES[tok->text]);
+                while (after < end && md_tok_space(data[after])) {
+                    TH_WORK_STEP();
+                    after++;
+                }
+                tok->loose |= (unsigned)(after == end || data[after] != '>') << tok->text;
                 tok->state = MD_TOK_END_LT;
                 at++;
             }
@@ -9643,7 +9668,8 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
     if (raw && data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;           /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    if (!raw || md_tok_state(data, found).state != MD_TOK_DATA) {
+    md_tok read = raw ? md_tok_state(data, found) : (md_tok){.state = MD_TOK_TEXT};
+    if (read.state != MD_TOK_DATA) {
         if (data != room) {
             PyMem_Free(data);
         }
@@ -9661,6 +9687,15 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
     const Py_UCS4 *lang = md_pre_language(ctx, node, code, &lang_len);
     sbuf written = {0};
     sbuf_put_run(&written, data, found);
+    /* a reader that takes an end tag only as `</name>` with spaces before the `>`, as CommonMark's inline HTML does
+       (6.6), reads the one that ended the element for text and leaves the element open over the rest of the document */
+    for (int index = 0; index < (int)(sizeof(MD_HTML_TEXT_NAMES) / sizeof(char *)); index++) {
+        if (read.loose >> index & 1U) {
+            sbuf_puts(&written, "</");
+            sbuf_puts(&written, MD_HTML_TEXT_NAMES[index]);
+            sbuf_putc(&written, '>');
+        }
+    }
     md_put_raw_code(&written, text.data, end, 0, lang, lang_len, NULL, 0);
     sbuf_put_run(&written, &data[found + size], len - found - size);
     PyObject *replaced = NULL;
