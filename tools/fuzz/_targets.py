@@ -388,5 +388,10 @@ def _mutate(rng: random.Random, seed: bytes) -> bytes:
     return bytes(out)
 
 
+__all__ = [
+    "main",
+]
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

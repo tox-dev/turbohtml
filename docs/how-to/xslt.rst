@@ -162,9 +162,12 @@ writes it as it is, and it does not stop the default method from choosing ``html
 
 The ``html`` method names an attribute in XLink ``xlink:`` plus its local name, as HTML's serialization algorithm does,
 even where the result binds it with another prefix such as a generated ``ns_1``. Attribute text in no namespace copied
-from an HTML parse under that name gives way to it. An attribute the ``xlink`` prefix binds to another namespace moves
-to a generated prefix, declared on its element, so both attributes stay. The ``xml`` method keeps the prefix the result
-binds.
+from an HTML parse under that name gives way to it. Where the result binds ``xlink`` to another namespace, the element
+declares ``xmlns:xlink`` for XLink, so an XML reader of the output agrees. Each attribute that binding puts in its own
+namespace moves to a generated prefix declared on the element, and an element below that still names one with ``xlink:``
+declares the other binding again. Attribute text copied from an HTML parse under an ``xlink:`` name is in no namespace,
+which no XML spelling gives, so an element that carries such text keeps the other binding, as does an element whose own
+name uses ``xlink:``. The ``xml`` method keeps the prefix the result binds.
 
 *********************
  Import a stylesheet

@@ -28,7 +28,6 @@ import collections
 import faulthandler
 import gc
 import hashlib
-import itertools
 import json
 import math
 import multiprocessing
@@ -211,8 +210,8 @@ class Shape:
         budget = size - _width(self.head + middle + self.tail)
         lefts: list[str] = []
         rights: list[str] = []
-        for index in itertools.count():
-            left, right = self._unit(index)
+        while True:
+            left, right = self._unit(len(lefts))
             if (budget := budget - _width(left) - _width(right)) < 0:
                 break
             lefts.append(left)

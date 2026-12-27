@@ -14384,7 +14384,8 @@ def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_defa
         ),
         pytest.param(
             '<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1"><xsl:copy-of select="//svg/*/@*"/></p>',
-            '<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xlink:href="S"></p>',
+            f'<p xmlns:xlink="{_XLINK_URI}" xmlns:q="urn:q" xmlns:ns_2="urn:other" ns_2:t="o" q:a="1"'
+            ' xlink:href="S"></p>',
             f'<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="S"/>',
             id="copied-xlink-attribute-where-xlink-binds-another-namespace",
         ),
@@ -14398,8 +14399,8 @@ def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_defa
             f'<p xmlns:xlink="urn:o" xlink:href="O" xlink:role="R" k="1"><xsl:attribute name="q:href"'
             f' namespace="{_XLINK_URI}">L</xsl:attribute><xsl:attribute name="q:role" namespace="{_XLINK_URI}">G'
             "</xsl:attribute></p>",
-            '<p xmlns:xlink="urn:o" xmlns:ns_2="urn:o" ns_2:href="O" ns_2:role="R" k="1" xlink:href="L" xlink:role="G">'
-            "</p>",
+            f'<p xmlns:xlink="{_XLINK_URI}" xmlns:ns_2="urn:o" ns_2:href="O" ns_2:role="R" k="1" xlink:href="L"'
+            ' xlink:role="G"></p>',
             f'<p xmlns:xlink="urn:o" xlink:href="O" xlink:role="R" k="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"'
             ' ns_1:role="G"/>',
             id="attributes-xlink-binds-another-namespace-move-to-a-generated-prefix",
@@ -14407,7 +14408,8 @@ def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_defa
         pytest.param(
             f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xlink:href="O"><xsl:attribute name="q:href"'
             f' namespace="{_XLINK_URI}">L</xsl:attribute></p></o>',
-            '<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xmlns:ns_3="urn:o" ns_3:href="O" xlink:href="L"></p></o>',
+            f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="{_XLINK_URI}" xmlns:ns_3="urn:o" ns_3:href="O" xlink:href="L"></p>'
+            "</o>",
             f'<o xmlns:ns_2="urn:z"><p xmlns:xlink="urn:o" xlink:href="O" xmlns:ns_1="{_XLINK_URI}" ns_1:href="L"/>'
             "</o>",
             id="generated-prefix-skips-one-the-result-declares",
@@ -14434,6 +14436,116 @@ def test_transform_html_method_writes_xlink_attributes_as_xlink(body: str, html:
         for method in ("html", "xml")
     ]
     assert outputs == [html, xml]
+
+
+def test_transform_html_method_xlink_names_rebind_xlink_where_another_binding_is_in_scope() -> None:
+    # an XML reader of html output reads xlink:href in the namespace the nearest xmlns:xlink gives, so an element whose
+    # XLink attribute is written xlink:href declares xlink for XLink, and a literal below it that names its attribute
+    # under the outer binding gets that binding back
+    xlink = f'<xsl:attribute name="q:href" namespace="{_XLINK_URI}">GEN</xsl:attribute>'
+    body = (
+        f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g xlink:href="A">{xlink}<g xlink:href="B">{xlink}</g>'
+        '<h xlink:title="T"/>x<k a="1" long-name="2"><m/></k><xlink:e/><n xmlns:xlink="urn:p" xlink:k="N"/></g></svg>'
+    )
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    output = Transform(sheet)(turbohtml.parse("<p></p>"))
+    assert output == (
+        f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g xmlns:ns_3="urn:o" ns_3:href="A" xlink:href="GEN"'
+        f' xmlns:xlink="{_XLINK_URI}"><g xmlns:ns_4="urn:o" ns_4:href="B" xlink:href="GEN" xmlns:xlink="{_XLINK_URI}">'
+        '</g><h xlink:title="T" xmlns:xlink="urn:o"></h>x<k a="1" long-name="2"><m></m></k>'
+        '<xlink:e xmlns:xlink="urn:o"></xlink:e><n xmlns:xlink="urn:p" xlink:k="N"></n></g></svg>'
+    )
+    read = parse_xml(output)
+    names = {value: read.xpath(f"namespace-uri(//@*[. = '{value}'])") for value in ("A", "B", "GEN", "T", "N")}
+    assert names == {"A": "urn:o", "B": "urn:o", "GEN": _XLINK_URI, "T": "urn:o", "N": "urn:p"}
+    assert read.xpath("namespace-uri(//*[local-name() = 'e'])") == "urn:o"
+
+
+_XLINK_GEN: Final[str] = f'<xsl:attribute name="q:href" namespace="{_XLINK_URI}">G</xsl:attribute>'
+_XLINK_TEXT_COPY: Final[str] = f"<g><xsl:copy-of select=\"//p/@*[starts-with(name(), 'xlink:')]\"/>{_XLINK_GEN}</g>"
+_XLINK_TEXT_KEPT: Final[str] = '<g xlink:foo="F" xlink:a="A" xlink:href="G"></g>'
+_XLINK_FOO: Final[str] = "<xsl:copy-of select=\"//p/@*[name() = 'xlink:foo']\"/>"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            f'<xsl:for-each select="//p"><xsl:copy><xsl:copy-of select="@*[name() != \'xlink:a\']"/>{_XLINK_GEN}'
+            "</xsl:copy></xsl:for-each>",
+            '<p xmlns:xlink="urn:o" xlink:foo="F" k="1" xlink:href="G"></p>',
+            id="xmlns-xlink-text-on-the-element-is-kept",
+        ),
+        pytest.param(
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g>{_XLINK_FOO}{_XLINK_GEN}<h>{_XLINK_FOO}</h></g></svg>',
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g xlink:foo="F" xlink:href="G"><h xlink:foo="F"></h></g>'
+            "</svg>",
+            id="xlink-text-keeps-the-binding",
+        ),
+        pytest.param(
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g>{_XLINK_GEN}<h>{_XLINK_FOO}</h></g></svg>',
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><g xlink:href="G" xmlns:xlink="{_XLINK_URI}">'
+            '<h xlink:foo="F" xmlns:xlink="urn:o"></h></g></svg>',
+            id="xlink-text-below-gets-the-binding-back",
+        ),
+        pytest.param(
+            f'<xsl:for-each select="//p"><xsl:copy><xsl:copy-of select="@*[name() = \'xmlns:xlink\'] | @k"/>'
+            f"<b>{_XLINK_GEN}</b></xsl:copy></xsl:for-each>",
+            f'<p xmlns:xlink="urn:o" k="1"><b xlink:href="G" xmlns:xlink="{_XLINK_URI}"></b></p>',
+            id="xmlns-xlink-text-on-an-ancestor",
+        ),
+        pytest.param(
+            f'<xsl:for-each select="//i"><xsl:copy><xsl:copy-of select="@*"/><b>{_XLINK_GEN}</b></xsl:copy>'
+            "</xsl:for-each>",
+            '<i xmlns:xlink=""><b xlink:href="G"></b></i>',
+            id="empty-xmlns-xlink-text-binds-nothing",
+        ),
+        pytest.param(
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">{_XLINK_TEXT_COPY * 5}</svg>',
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">{_XLINK_TEXT_KEPT * 5}</svg>',
+            id="xlink-texts-of-several-elements",
+        ),
+        pytest.param(
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><xlink:e xlink:href="O">{_XLINK_GEN}</xlink:e></svg>',
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o"><xlink:e xmlns:ns_2="urn:o" ns_2:href="O" xlink:href="G">'
+            "</xlink:e></svg>",
+            id="element-named-with-xlink-keeps-the-binding",
+        ),
+        pytest.param(
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="{_XLINK_URI}"><g>{_XLINK_GEN}</g></svg>',
+            f'<svg xmlns="{_SVG_URI}" xmlns:xlink="{_XLINK_URI}"><g xlink:href="G"></g></svg>',
+            id="xlink-bound-to-xlink-needs-nothing",
+        ),
+    ],
+)
+def test_transform_html_method_xlink_binding_beside_html_attribute_text(body: str, expected: str) -> None:
+    # attribute text copied from an HTML parse is in no namespace, which declaring xlink for XLink would put it out of
+    # for an XML reader, so an element carrying such text keeps the binding, and one below gets it back
+    page = turbohtml.parse('<p xmlns:xlink="urn:o" xlink:foo="F" k="1" xlink:a="A"></p><i xmlns:xlink=""></i>')
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    assert Transform(sheet)(page) == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(f'<g><xsl:copy-of select="//p/@*"/>{_XLINK_GEN}</g>', id="on-the-element"),
+        pytest.param(f'<g>{_XLINK_GEN}<h><xsl:copy-of select="//p/@*"/></h></g>', id="below-the-element"),
+    ],
+)
+def test_transform_html_method_xlink_text_scales_linearly(work_steps: WorkSteps, body: str) -> None:
+    sheet = Transform(
+        _sheet(
+            f'<xsl:template match="/"><svg xmlns="{_SVG_URI}" xmlns:xlink="urn:o">{body}</svg></xsl:template>',
+            method="html",
+        )
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        names = " ".join(f'xlink:a{index}="{index}"' for index in range(size))
+        return partial(sheet, turbohtml.parse(f"<p {names}></p>"))
+
+    work_steps.assert_linear(build, (100, 400))
 
 
 def test_transform_html_method_xlink_names_scale_linearly(work_steps: WorkSteps) -> None:
