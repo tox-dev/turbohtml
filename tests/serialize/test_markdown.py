@@ -8949,6 +8949,7 @@ def test_converter_result_broken_fence_writes_code_as_html(wrap: str, pre: str, 
         pytest.param("<pre>&lt;b&gt;</pre>", "``y", "<pre><code>&#60;b&#62;</code></pre>``y", id="backticks-text"),
         pytest.param("<pre></pre>", "y", "<pre><code></code></pre>y", id="empty"),
         pytest.param("<pre>&lt;b&gt;</pre>", "`` ", "```\n<b>\n`````", id="backticks"),
+        pytest.param("<pre></pre>", "", "```\n```", id="empty-alone"),
     ],
 )
 def test_converter_result_text_after_closing_fence_is_no_code(html: str, after: str, expected: str) -> None:
@@ -9168,6 +9169,68 @@ def test_converter_result_code_after_fence_run_starts_its_own_line(wrap: str, ex
     markdown = parse("<section><pre>&lt;b&gt;qx1z</pre></section>").to_markdown(Markdown(converters=converters))
     assert markdown == expected
     assert "qx1z" in "".join(_CODE_BLOCK.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+@pytest.mark.parametrize(
+    ("wrap", "expected"),
+    [
+        pytest.param("```x{}`", "```x<pre><code >&#60;b&#62;qx1z</code></pre>`", id="info-string"),
+        pytest.param("```{}`", "```<pre><code >&#60;b&#62;qx1z</code></pre>`", id="run-alone"),
+        pytest.param("> ```x{}`", "> ```x<pre><code >&#60;b&#62;qx1z</code></pre>`", id="in-quote"),
+        pytest.param("    ```x{}`", "    ```x\n<pre><code>&#60;b&#62;qx1z</code></pre>`", id="indented-code"),
+        pytest.param("-\t```x{}`", "-\t```x\n<pre><code>&#60;b&#62;qx1z</code></pre>`", id="tab-after-marker"),
+        pytest.param("``{}", "``\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="code-span-run"),
+        pytest.param("~~{}", "~~\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="tilde-run"),
+    ],
+)
+def test_converter_result_code_on_run_with_backtick_after_it(wrap: str, expected: str) -> None:
+    # a backtick fence's info string holds no backtick (4.5), so the line opens no fence with the block on it, as it
+    # would with the block on a line of its own; indented four columns the run is code, which the block leaves
+    converters = {"section": lambda _element, text: wrap.format(text)}
+    markdown = parse("<section><pre>&lt;b&gt;qx1z</pre></section>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "qx1z</code></pre>" in MarkdownIt("commonmark").render(markdown)
+
+
+def test_converter_result_code_on_run_with_backtick_after_it_in_list_item() -> None:
+    # the item's prefix puts the run off a tab stop, which matters only where a tab comes before it
+    converters = {"section": lambda _element, text: f"```x{text}`"}
+    html = "<ol><li><p>a</p><section><pre>&lt;b&gt;qx1z</pre></section></li></ol>"
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == "1. a\n   ```x<pre><code >&#60;b&#62;qx1z</code></pre>`"
+    assert "qx1z</code></pre>" in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
+    ("html", "wrap", "expected"),
+    [
+        pytest.param(
+            "<section><pre>a</pre></section>",
+            "```\n\n```x{}`",
+            "```\n\n```x\n<pre><code>a</code></pre>`",
+            id="in-open-fence",
+        ),
+        pytest.param(
+            "<ol><li><p>a</p><section><pre>a</pre></section></li></ol>",
+            "\t```x{}`",
+            "1. a\n   \t```x\n   <pre><code>a</code></pre>`",
+            id="tab-off-stop",
+        ),
+        pytest.param(
+            "<ol><li><p>a</p><section><pre>a</pre></section></li></ol>",
+            "\tq\n```x{}`",
+            "1. a\n   \tq\n   ```x\n   <pre><code>a</code></pre>`",
+            id="tab-off-stop-before",
+        ),
+    ],
+)
+def test_converter_result_code_on_run_the_reading_cannot_keep_starts_its_own_line(
+    html: str, wrap: str, expected: str
+) -> None:
+    # a fence the line is in, or a tab whose stop moves with the prefix, leaves the line's opening run as code or as
+    # an opening fence, which the block would join
+    converters = {"section": lambda _element, text: wrap.format(text)}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
 
 
 @pytest.mark.parametrize(
