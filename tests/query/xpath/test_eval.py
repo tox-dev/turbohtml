@@ -31,11 +31,19 @@ if TYPE_CHECKING:
     from traced_bytes import PeakBytes
     from work_steps import WorkSteps
 
+    # how user code annotates what it binds: each member must pass where the stubs take extensions or variables
+    NodeExtensions: TypeAlias = (
+        dict[tuple[str | None, str], Callable[[SimpleNamespace], Element]]
+        | dict[tuple[str | None, str], Callable[[SimpleNamespace], list[Element]]]
+        | dict[tuple[str | None, str], Callable[[SimpleNamespace], turbohtml.Node]]
+        | dict[tuple[str | None, str], Callable[[SimpleNamespace], Iterable[turbohtml.Node]]]
+    )
+    NodeVariable: TypeAlias = Element | list[Element] | turbohtml.Node | Iterable[turbohtml.Node]
+
 
 XPathResult: TypeAlias = "Sequence[turbohtml.Node | str | float] | float | bool | str"
-XPathExtensions: TypeAlias = (
-    "dict[tuple[str | None, str], Callable[[SimpleNamespace], str | float | bool | Element | Iterable[Element]]]"
-)
+XPathValue: TypeAlias = "str | float | bool | turbohtml.Node | Iterable[turbohtml.Node]"
+XPathExtensions: TypeAlias = "dict[tuple[str | None, str], Callable[[SimpleNamespace], XPathValue]]"
 
 
 def node_list(result: XPathResult) -> Sequence[turbohtml.Node | str | float]:
@@ -3894,6 +3902,54 @@ def _in_document_order(document: turbohtml.Node, nodes: Iterable[turbohtml.Node]
 
 
 @pytest.mark.parametrize(
+    "picks",
+    [
+        pytest.param([1500, 4, 1500], id="repeated-out-of-order"),
+        pytest.param([2397, 900, 2397, 900], id="pairs-repeated"),
+        pytest.param([4, 4], id="one-node-twice"),
+    ],
+)
+def test_extension_node_set_in_document_order(picks: list[int]) -> None:
+    document: Final[Document] = _siblings(2400)
+    elements: Final[list[Element]] = element_list(document.xpath("//*"))
+    nodes: Final[list[Element]] = [elements[index] for index in picks]
+    extensions: Final[XPathExtensions] = {(None, "picked"): lambda _context: nodes}
+    assert XPath("picked()", extensions=extensions)(document) == _in_document_order(document, nodes)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda node: {(None, "f"): lambda _context: node}, id="node"),
+        pytest.param(lambda node: {(None, "f"): lambda _context: [node]}, id="node-list"),
+    ],
+)
+def test_extensions_annotated_with_any_node_return(build: Callable[[Element], NodeExtensions]) -> None:
+    document: Final[Document] = parse_xml("<r><a/><b/></r>")
+    extensions: Final[NodeExtensions] = build(element_list(document.xpath("//a"))[0])
+    assert document.xpath("name(f())", extensions=extensions) == "a"
+    assert list(document.xpath_iter("name(f())", extensions=extensions)) == ["a"]
+    assert document.xpath_one("name(f())", extensions=extensions) == "a"
+    assert XPath("name(f())", extensions=extensions)(document) == "a"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda node: node, id="node"),
+        pytest.param(lambda node: [node], id="node-list"),
+    ],
+)
+def test_variables_annotated_with_any_node(build: Callable[[Element], NodeVariable]) -> None:
+    document: Final[Document] = parse_xml("<r><a/><b/></r>")
+    value: Final[NodeVariable] = build(element_list(document.xpath("//a"))[0])
+    assert document.xpath("name($v)", v=value) == "a"
+    assert list(document.xpath_iter("name($v)", v=value)) == ["a"]
+    assert document.xpath_one("name($v)", v=value) == "a"
+    assert XPath("name($v)")(document, v=value) == "a"
+
+
+@pytest.mark.parametrize(
     ("build", "expression", "selects"),
     [
         pytest.param(partial(_siblings, 2400), "$v | $w", lambda node: [node], id="siblings"),
@@ -4678,12 +4734,12 @@ def test_unbound_variable_same_length_different_name(variable_doc: turbohtml.Nod
 
 
 def test_unsupported_variable_type(variable_doc: turbohtml.Node) -> None:
-    with pytest.raises(TypeError, match="an iterable of elements"):
+    with pytest.raises(TypeError, match="an iterable of nodes"):
         variable_doc.xpath("//p[@id=$x]", x=[1, 2])  # ty: ignore[invalid-argument-type]  # ints are not elements
 
 
 def test_unsupported_type_after_a_valid_binding_frees_the_partial(variable_doc: turbohtml.Node) -> None:
-    with pytest.raises(TypeError, match="an iterable of elements"):
+    with pytest.raises(TypeError, match="an iterable of nodes"):
         variable_doc.xpath("$good", good="x", bad=[1])  # ty: ignore[invalid-argument-type]  # the second binding is unsupported
 
 
@@ -4750,7 +4806,7 @@ def test_python_elements_at_each_xpath_entry(
 def test_python_values_of_another_type_at_each_xpath_entry_raise(
     value: bytes | dict[str, int] | None, entry: Callable[[Document, _PythonValue], XPathResult]
 ) -> None:
-    with pytest.raises(TypeError, match="must be str, int, float, bool, an element, or an iterable of elements"):
+    with pytest.raises(TypeError, match="must be str, int, float, bool, a node, or an iterable of nodes"):
         entry(parse_xml("<r/>"), value)
 
 
@@ -4896,6 +4952,35 @@ def test_node_set_variable_rejects_bad_node_sets(
 
 
 @pytest.mark.parametrize(
+    ("evaluate", "match"),
+    [
+        pytest.param(lambda document, doctype: document.xpath("$v", v=doctype), "variable", id="variable"),
+        pytest.param(
+            lambda document, _doctype: document.xpath("$v", v=document.children), "variable", id="variable-set"
+        ),
+        pytest.param(
+            lambda document, doctype: document.xpath("dt()", extensions={(None, "dt"): lambda _context: doctype}),
+            "extension",
+            id="extension",
+        ),
+        pytest.param(
+            lambda document, _doctype: document.xpath(
+                "dt()", extensions={(None, "dt"): lambda _context: document.children}
+            ),
+            "extension",
+            id="extension-set",
+        ),
+    ],
+)
+def test_doctype_from_python_is_no_xpath_node(evaluate: Callable[[Document, Doctype], object], match: str) -> None:
+    document: Final[Document] = parse("<!DOCTYPE html><p>")
+    doctype: Final[turbohtml.Node] = document.children[0]
+    assert isinstance(doctype, Doctype)
+    with pytest.raises(ValueError, match=rf"^xpath {match} .* a doctype, which is not an XPath node$"):
+        evaluate(document, doctype)
+
+
+@pytest.mark.parametrize(
     "evaluate",
     [
         pytest.param(lambda node, items: node.xpath("$items/text()", items=items), id="node-xpath"),
@@ -4929,7 +5014,7 @@ def test_node_set_variable_iterable_moving_the_context_node_to_another_tree(
 def test_node_set_variable_rejects_unsupported_values(
     variable_doc: turbohtml.Node, make_items: Callable[[turbohtml.Node], object]
 ) -> None:
-    with pytest.raises(TypeError, match="an iterable of elements"):
+    with pytest.raises(TypeError, match="an iterable of nodes"):
         variable_doc.xpath("$items", items=make_items(variable_doc))  # ty: ignore[invalid-argument-type]  # deliberately wrong value type
 
 
@@ -5554,9 +5639,7 @@ def test_xpath_extension_keeps_removed_callable(evaluate: _Evaluate) -> None:
         return function() is not None
 
     extensions[None, "remove"] = partial(remove)
-    function: Final[ref[Callable[[SimpleNamespace], str | float | bool | Element | Iterable[Element]]]] = ref(
-        extensions[None, "remove"]
-    )
+    function: Final[ref[Callable[[SimpleNamespace], XPathValue]]] = ref(extensions[None, "remove"])
     result: Final[Sequence[turbohtml.Node | str | float] | float] = evaluate(source, "remove()", extensions)
     gc.collect()
     assert (result, function()) == (True, None)

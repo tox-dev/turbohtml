@@ -28,9 +28,14 @@ The compiler resolves each reference up front and raises :class:`ValueError` for
 ``itemType``, or ``memberTypes`` that names no component, for a cycle through ``group``, ``attributeGroup``, or
 complex-type derivation, for an identity constraint the validator does not enforce, for an ``xs:all`` group outside a
 complex type's content model, for an ``xs:all`` that occurs more than once, and for an extension that adds particles to
-an ``xs:all`` content model, and for an ``xs:group`` whose ``xs:all``, ``xs:sequence``, or ``xs:choice`` declares
-``minOccurs`` or ``maxOccurs``. A schema with such a gap fails to compile, so it cannot accept a document it was written
-to reject.
+an ``xs:all`` content model, for an ``xs:group`` whose ``xs:all``, ``xs:sequence``, or ``xs:choice`` declares
+``minOccurs`` or ``maxOccurs``, and for a content model that gives elements of one name different types, counting its
+groups, its extension base, and substitution group members (Element Declarations Consistent). A schema with such a gap
+fails to compile, so it cannot accept a document it was written to reject. The consistency check shares one table of
+names per group, type and substitution group, and compares two tables once however many content models meet both, so its
+cost grows with the schema. Content models that each meet many tables in a mix of their own can still multiply that
+cost, so the check stops with a :class:`ValueError` once it has spent about 32 steps for each element of the schema,
+plus a fixed million, instead of compiling in time that grows with the square of the schema.
 
 **RELAX NG** is a pattern algebra -- ``element``, ``attribute``, ``group``, ``choice``, ``interleave``, ``oneOrMore``,
 ``text``, ``data``, ``value``, ``list``, and ``ref`` -- and it is validated by James Clark's *derivative* algorithm

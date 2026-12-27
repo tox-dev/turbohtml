@@ -100,21 +100,31 @@ def test_section_inside_a_run_evaluates_as_the_run(expression: str, expected: st
         pytest.param("count($both)", 1.0, id="variable-deduplicated"),
         pytest.param("string(member())", "abcd", id="extension-string-value"),
         pytest.param("count(member() | text())", 2.0, id="extension-union"),
+        pytest.param("count(members())", 1.0, id="extension-deduplicated"),
+        pytest.param("count(twice())", 2.0, id="extension-repeating-a-node"),
+        pytest.param("string(twice())", "d", id="extension-in-document-order"),
     ],
 )
 def test_section_from_python_enters_as_its_run(expression: str, expected: str | float | list[str]) -> None:
-    root = parse_xml("<r>a<![CDATA[b]]>c<![CDATA[d]]><e/>f</r>").root
+    root = parse_xml("<r>a<![CDATA[b]]>c<![CDATA[d]]><e>d</e><e>abc</e>f</r>").root
     assert isinstance(root, Element)
     first, section = root.children[0], root.children[1]
+    later, earlier = root.children[5], root.children[4]
 
     def member(_context: SimpleNamespace) -> list[Node]:
         return [section]
 
+    def members(_context: SimpleNamespace) -> list[Node]:
+        return [section, first, section]
+
+    def twice(_context: SimpleNamespace) -> list[Node]:
+        return [later, earlier, later]
+
     found = root.xpath(
         expression,
-        v=section,  # ty: ignore[invalid-argument-type]  # the stub names Element, the runtime takes any node
-        both=[section, first],  # ty: ignore[invalid-argument-type]  # the same, for an iterable
-        extensions={(None, "member"): member},  # ty: ignore[invalid-argument-type]  # the same, for a result
+        v=section,
+        both=[section, first],
+        extensions={(None, "member"): member, (None, "members"): members, (None, "twice"): twice},
     )
     assert found == expected
 
@@ -148,3 +158,29 @@ def test_text_left_by_an_edit_reads_as_runs(markup: str, edit: Callable[[Element
     assert root.xpath("string(text()[2])") == "c"
     edit(root)
     assert (root.xpath("text()"), root.xpath("count(node()) - count(*)")) == (expected, float(len(expected)))
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(/r/p/text()[grow()])", id="child-text"),
+        pytest.param("count(//p/text()[grow()])", id="descendant-path"),
+        pytest.param("count(//text()[grow()])", id="descendant-text"),
+        pytest.param("count(/r/p/node()[grow()])", id="child-node"),
+        pytest.param("count(//text()[lower-case(.) and grow()])", id="after-a-python-built-in"),
+    ],
+)
+def test_text_an_extension_adds_mid_query_reads_as_its_run(expression: str) -> None:
+    # the second <p> gains a text node beside its own while the predicate tests the first <p>'s text, so the step
+    # chose its text test on a tree with no runs, then walks one
+    document = parse_xml("<r><p>a</p><p>b</p></r>")
+    later = document.xpath_one("/r/p[2]")
+    assert isinstance(later, Element)
+    pending: list[Text] = [Text("c")]
+
+    def grow(_context: SimpleNamespace) -> bool:
+        later.extend(pending)
+        pending.clear()
+        return True
+
+    assert document.xpath(expression, extensions={(None, "grow"): grow}) == pytest.approx(2.0)

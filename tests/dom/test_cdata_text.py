@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import CData, Element, Html, parse_xml
+from turbohtml import CData, Element, Html, Text, parse_xml
 from turbohtml.etree import ElementView, strip_elements
 
 if TYPE_CHECKING:
@@ -72,3 +72,16 @@ def test_section_built_in_the_dom_reads_as_text() -> None:
     assert isinstance(root, Element)
     root.append(CData("b"))
     assert (root.text, list(root.strings)) == ("ab", ["a", "b"])
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: parse_xml("<r>a<![CDATA[]]>b<![CDATA[]]></r>").root, id="parsed"),
+        pytest.param(lambda: Element("r", children=[Text("a"), CData(""), Text("b"), CData("")]), id="built"),
+    ],
+)
+def test_strings_skip_an_empty_section(build: Callable[[], Element | None]) -> None:
+    root = build()
+    assert isinstance(root, Element)
+    assert list(root.strings) == ["a", "b"]

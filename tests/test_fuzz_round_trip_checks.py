@@ -56,6 +56,7 @@ from fuzz.css_custom_oracles import (
 from fuzz.dom_targets import DomObservation, dom_observation, dom_targets
 from fuzz.encoding_structure_generators import encoding_grammar
 from fuzz.generation_targets import encoding_observation, generation_targets
+from fuzz.html5lib_reference import html5lib_parser, parse_reference
 from fuzz.html_structure_generators import html_grammar_complete
 from fuzz.idna_nfc_oracles import (
     UnsupportedIdnaNfcCaseError,
@@ -185,6 +186,7 @@ from turbohtml.migration.stdlib import HTMLParser
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from typing import TypedDict
+    from xml.etree import ElementTree as ET
 
     import lxml.etree
     from fuzz.atheris_corpora import CorpusEntry, CorpusManifest
@@ -1016,6 +1018,93 @@ def test_encoding_oracle_matches_the_reference_past_the_tree_depth_cap(mocker: M
     data: Final[bytes] = (f">{'<div>' * 509}\x01\x00<table><tr><ud>a<=d>c<td>d").encode()
     assert encoding_observation(data) == ">\x01a<=d>cd"
     assert parse_reference.call_count == 1
+
+
+def test_reference_clears_table_body_past_foreign_html() -> None:
+    mathml: Final[str] = "{http://www.w3.org/1998/Math/MathML}"
+    reference: Final[ET.Element | None] = parse_reference("<table><tbody><math><html></table>")
+    assert reference is not None
+    body: Final[ET.Element | None] = reference.find("body")
+    assert body is not None
+    assert [(child.tag, [nested.tag for nested in child]) for child in body] == [
+        (f"{mathml}math", [f"{mathml}html"]),
+        ("table", ["tbody"]),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param("<table><a>1<p>2</a>3</table>", "123", id="adoption-foster-parented"),
+        pytest.param("<a><b><i><u><s><div>x</a>y", "xy", id="adoption-drops-fourth-formatting"),
+        pytest.param("<b><table><td></b><i></table>x", "x", id="adoption-out-of-scope"),
+        pytest.param("<a>a<table><a>b</table>c</a>", "abc", id="adoption-nested-anchor"),
+        pytest.param("<p><b></p></b>x", "x", id="adoption-closed-formatting"),
+        pytest.param("<a><svg><tr><input></a>", "", id="adoption-foreign-block"),
+        pytest.param("<div><a><b><div><div><div><div><div><div><div><div></a>", "", id="adoption-many-blocks"),
+        pytest.param("<x><y></x>z", "z", id="end-tag-pops-to-match"),
+        pytest.param("<head><template><li><p>x</template>", "x", id="head-template-implied-ends"),
+        pytest.param("<template><template>x</template></template>", "x", id="nested-template"),
+        pytest.param("<template><a>x</template><b>", "x", id="template-clears-formatting"),
+        pytest.param("<template><select><option>x", "x", id="template-select-option"),
+        pytest.param("<template><col>x", "", id="template-column"),
+        pytest.param("<template><tr><table>x", "x", id="template-row-table"),
+        pytest.param("<template><tr></tr></table>x", "x", id="template-body-table-end"),
+        pytest.param("<template><tr></tr><caption>x", "x", id="template-body-caption"),
+        pytest.param("<template><td></td></tr>x", "x", id="template-row-end-without-row"),
+        pytest.param("<template><tbody></table>x", "x", id="template-tbody-table-end"),
+        pytest.param("<template></table>x", "x", id="template-table-end"),
+        pytest.param("<template><body>x</template>", "x", id="template-body"),
+        pytest.param("<template><frameset>x</template>", "x", id="template-frameset"),
+        pytest.param("<table><colgroup></template></table>", "", id="colgroup-template-end"),
+        pytest.param("<table><colgroup> x <col></table>", "x  ", id="colgroup-mixed-text"),
+        pytest.param("<select>a<select>b", "ab", id="select-in-select"),
+        pytest.param("<select>a</select>b</select>c", "abc", id="select-end-without-select"),
+        pytest.param("<option>a<option>b", "ab", id="option-outside-select"),
+        pytest.param("<table><tbody><td>x</td><th>y<caption>z</table>", "xyz", id="table-body-cells"),
+        pytest.param("<table>a<!DOCTYPE html>b</table>", "ab", id="table-text-doctype"),
+        pytest.param("<table> <tr> </table>", "  ", id="table-whitespace"),
+        pytest.param("<table><div> </table>", " ", id="table-whitespace-in-fostered"),
+        pytest.param("<table><table>", "", id="table-in-table"),
+        pytest.param("<table><td><pre>\nx</table>", "x", id="cell-pre-newline"),
+        pytest.param("<frameset></frameset> a b", "  ", id="after-frameset-whitespace"),
+        pytest.param("<div><frameset>", "", id="frameset-not-ok"),
+        pytest.param("<body><body a=1>", "", id="second-body"),
+        pytest.param("<p><li>x", "x", id="list-item-closes-p"),
+        pytest.param("<li><div><li>x", "x", id="list-item-past-div"),
+        pytest.param("<svg></br>x", "x", id="foreign-br-end"),
+        pytest.param("<math><mi></p>x", "x", id="foreign-p-end"),
+        pytest.param("<math><annotation-xml encoding=text/html></p>x", "x", id="integration-point-p-end"),
+    ],
+)
+def test_encoding_oracle_agrees_with_the_reference_corrections(markup: str, expected: str) -> None:
+    assert encoding_observation(markup.encode()) == expected
+
+
+def test_reference_fragment_keeps_html5lib_reset() -> None:
+    fragment: Final[ET.Element] = html5lib_parser(namespaceHTMLElements=False).parseFragment("<td>x", container="tr")
+    assert [(child.tag, child.text) for child in fragment] == [("td", "x")]
+
+
+def test_encoding_oracle_skips_an_html5lib_assert(mocker: MockerFixture) -> None:
+    # elementInScope asserts on a target that is neither a name nor a node, inside html5lib's own tree builder
+    mocker.patch.object(
+        html5lib.HTMLParser, "parse", autospec=True, side_effect=lambda parser, _markup: parser.tree.elementInScope(0)
+    )
+    assert encoding_observation(b"<p>kept</p>") == "kept"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(AssertionError("correction"), id="assert-outside-html5lib"),
+        pytest.param(IndexError("pop from empty list"), id="other-exception"),
+    ],
+)
+def test_encoding_oracle_raises_other_reference_failures(error: Exception, mocker: MockerFixture) -> None:
+    mocker.patch.object(html5lib.HTMLParser, "parse", autospec=True, side_effect=error)
+    with pytest.raises(type(error), match=str(error)):
+        encoding_observation(b"<p>kept</p>")
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,9 @@ import gc
 import re
 import sys
 import threading
+from collections import ChainMap
+from functools import partial
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias, assert_type, cast
 
 import pytest
@@ -13,7 +16,7 @@ from turbohtml import Document, Element, XPath, XPathString, parse, parse_xml
 from turbohtml.query import Query, select
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from types import SimpleNamespace
 
 
@@ -955,7 +958,10 @@ def tags(result: XPathResult) -> list[str]:
 
 
 XPathResult: TypeAlias = "Sequence[turbohtml.Node | str | float] | float | bool | str"
-ExtensionValue: TypeAlias = "str | float | bool | Element | Iterable[Element]"
+ExtensionValue: TypeAlias = "str | float | bool | turbohtml.Node | Iterable[turbohtml.Node]"
+ExtensionItems: TypeAlias = "dict[tuple[str | None, str], Callable[[SimpleNamespace], ExtensionValue]]"
+ExtensionMapping: TypeAlias = "Mapping[tuple[str | None, str], Callable[[SimpleNamespace], ExtensionValue]]"
+_NotMapping: TypeAlias = "str | list[tuple[tuple[None, str], Callable[[SimpleNamespace], str]]]"
 
 
 def test_move_to_front(compiled_doc: turbohtml.Node) -> None:
@@ -1161,9 +1167,178 @@ def test_extension_returning_a_non_scalar_is_a_type_error(extension_doc: turboht
         extension_doc.xpath("bad()", extensions={(None, "bad"): lambda _context: [1, 2]})  # ty: ignore[invalid-argument-type]  # non-scalar return on purpose
 
 
-def test_extensions_must_be_a_dict(extension_doc: turbohtml.Node) -> None:
-    with pytest.raises(TypeError, match="extensions must be a dict"):
-        extension_doc.xpath("//a", extensions="not a dict")  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+@pytest.mark.parametrize(
+    "evaluate",
+    [
+        pytest.param(lambda node, extensions: node.xpath("//a", extensions=extensions), id="xpath"),
+        pytest.param(lambda node, extensions: XPath("//a", extensions=extensions)(node), id="compiled"),
+    ],
+)
+@pytest.mark.parametrize(
+    "extensions",
+    [
+        pytest.param("not a mapping", id="str"),
+        pytest.param([((None, "f"), context_tag)], id="pairs"),
+    ],
+)
+def test_extensions_must_be_a_mapping(
+    extension_doc: turbohtml.Node,
+    evaluate: Callable[[turbohtml.Node, _NotMapping], XPathResult],
+    extensions: _NotMapping,
+) -> None:
+    with pytest.raises(TypeError, match=r"^xpath extensions must be a mapping of \(namespace, name\) -> callable$"):
+        evaluate(extension_doc, extensions)
+
+
+class _Extensions(ChainMap[tuple[str | None, str], "Callable[[SimpleNamespace], ExtensionValue]"]):
+    pass
+
+
+class _MappingError(Exception):
+    pass
+
+
+class _FailingIteration(_Extensions):
+    def __iter__(self) -> Iterator[tuple[str | None, str]]:
+        raise _MappingError
+
+
+class _FailingLookup(_Extensions):
+    def __getitem__(self, key: tuple[str | None, str]) -> Callable[[SimpleNamespace], ExtensionValue]:
+        raise _MappingError
+
+
+class _FailingTypeCheck:
+    @property
+    def __class__(self) -> type:  # isinstance reads __class__, so the Mapping check raises
+        raise _MappingError
+
+
+_EVALUATIONS: Final[list[pytest.ParameterSet]] = [
+    pytest.param(lambda node, extensions: node.xpath("f()", extensions=extensions), id="xpath"),
+    pytest.param(lambda node, extensions: next(node.xpath_iter("f()", extensions=extensions)), id="xpath_iter"),
+    pytest.param(lambda node, extensions: node.xpath_one("f()", extensions=extensions), id="xpath_one"),
+    pytest.param(lambda node, extensions: XPath("f()", extensions=extensions)(node), id="compiled"),
+]
+
+
+@pytest.mark.parametrize("evaluate", _EVALUATIONS)
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(MappingProxyType, id="mapping-proxy"),
+        pytest.param(_Extensions, id="chain-map-subclass"),
+    ],
+)
+def test_extensions_take_any_mapping(
+    extension_doc: turbohtml.Node,
+    evaluate: Callable[[turbohtml.Node, ExtensionMapping], XPathResult],
+    wrap: Callable[[ExtensionItems], ExtensionMapping],
+) -> None:
+    assert evaluate(extension_doc, wrap({(None, "f"): lambda _context: 4.0})) == pytest.approx(4.0)
+
+
+@pytest.mark.parametrize("evaluate", _EVALUATIONS)
+def test_extensions_empty_mapping_binds_nothing(
+    extension_doc: turbohtml.Node,
+    evaluate: Callable[[turbohtml.Node, ExtensionMapping], XPathResult],
+) -> None:
+    with pytest.raises(ValueError, match=r"^xpath: unknown function 'f'$"):
+        evaluate(extension_doc, _Extensions({}))
+
+
+@pytest.mark.parametrize("evaluate", _EVALUATIONS)
+@pytest.mark.parametrize(
+    "extensions",
+    [
+        pytest.param(_FailingIteration({(None, "f"): lambda _context: 4.0}), id="iteration"),
+        pytest.param(_FailingLookup({(None, "f"): lambda _context: 4.0}), id="lookup"),
+        pytest.param(_FailingTypeCheck(), id="type-check"),
+    ],
+)
+def test_extensions_mapping_error_propagates(
+    extension_doc: turbohtml.Node,
+    evaluate: Callable[[turbohtml.Node, _Extensions | _FailingTypeCheck], XPathResult],
+    extensions: _Extensions | _FailingTypeCheck,
+) -> None:
+    with pytest.raises(_MappingError):
+        evaluate(extension_doc, extensions)
+
+
+@pytest.mark.parametrize(
+    "evaluate",
+    [
+        pytest.param(lambda node, extensions: node.xpath("count(//a[drop()])", extensions=extensions), id="xpath"),
+        pytest.param(lambda node, extensions: XPath("count(//a[drop()])", extensions=extensions)(node), id="compiled"),
+    ],
+)
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(MappingProxyType, id="mapping-proxy"),
+        pytest.param(_Extensions, id="chain-map-subclass"),
+    ],
+)
+def test_extensions_mapping_read_once_per_evaluation(
+    extension_doc: turbohtml.Node,
+    evaluate: Callable[[turbohtml.Node, ExtensionMapping], XPathResult],
+    wrap: Callable[[ExtensionItems], ExtensionMapping],
+) -> None:
+    # the first call empties the mapping it was found in; the copy taken before the evaluation still finds it
+    items: ExtensionItems = {}
+
+    def drop(_context: SimpleNamespace) -> bool:
+        items.clear()
+        gc.collect()
+        return True
+
+    items[None, "drop"] = drop
+    assert evaluate(extension_doc, wrap(items)) == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(
+    ("expression", "prepare", "expected"),
+    [
+        pytest.param("count(//a[f()])", lambda root: root.children[1].extract, 2.0, id="gathered-keeps-removed"),
+        pytest.param(
+            "count(//a[f()])", lambda root: partial(root.append, Element("a")), 2.0, id="gathered-misses-added"
+        ),
+        pytest.param("count(/r[f()]/a)", lambda root: root.children[1].extract, 1.0, id="later-step-sees-removal"),
+        pytest.param(
+            "count(/r[f()]/a)", lambda root: partial(root.append, Element("a")), 3.0, id="later-step-sees-addition"
+        ),
+    ],
+)
+def test_extension_editing_the_queried_tree(
+    expression: str, prepare: Callable[[Element], Callable[[], object]], expected: float
+) -> None:
+    # the how-to's guarantee: memory-safe, later steps see the edit, node-sets gathered before it are not refreshed;
+    # each edit leaves the tree as it was after its first run, however often the function is called
+    document = parse_xml("<r><a/><a/></r>")
+    root = document.xpath_one("/r")
+    assert isinstance(root, Element)
+    edit = prepare(root)
+
+    def change(_context: SimpleNamespace) -> bool:
+        edit()
+        gc.collect()
+        return True
+
+    assert document.xpath(expression, extensions={(None, "f"): change}) == pytest.approx(expected)
+
+
+def test_extensions_dict_emptied_mid_query_stops_finding_the_function(extension_doc: turbohtml.Node) -> None:
+    # a dict is read live, so the second call no longer finds the function the first call removed
+    items: ExtensionItems = {}
+
+    def drop(_context: SimpleNamespace) -> bool:
+        items.clear()
+        gc.collect()
+        return True
+
+    items[None, "drop"] = drop
+    with pytest.raises(ValueError, match=r"^xpath: unknown function 'drop'$"):
+        extension_doc.xpath("count(//a[drop()])", extensions=items)
 
 
 def test_extension_receiving_an_element_from_a_nodeset(extension_doc: turbohtml.Node) -> None:

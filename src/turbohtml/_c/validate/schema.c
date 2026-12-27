@@ -930,6 +930,7 @@ typedef struct th_schema {
     const Py_UCS4 *target_ns;
     Py_ssize_t target_ns_len;
     int element_qualified, attribute_qualified;
+    int xsd_target; /* the target namespace is the XML Schema namespace, where the built-in types are too */
     named_vec elements, complex_types, simple_types, attributes, groups, attr_groups;
     /* RELAX NG */
     pattern *start;
