@@ -5056,6 +5056,9 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->table_end = -1;
     ctx->html_head = -1;
     ctx->lead_in = lead_in;
+    /* a block element's result goes past the end of the paragraph a result left a backtick run open in, outside a
+       table cell, which holds it on the cell's line */
+    ctx->code_raw &= ctx->in_cell || !(node->ns == TH_NS_HTML && is_md_block(node->atom));
     ctx->lead_bracket = lead_bracket;
     ctx->lead_scan = 0;
     ctx->result_end = -1;

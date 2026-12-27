@@ -9435,6 +9435,28 @@ def test_converter_raw_html_before_a_span_keeps_the_span(
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param(
+            "<p><i>a</i></p><h2><code>{}</code></h2>", "`a\n\n<?`<img src=x onerror=alert(1)>`\n?>", id="next-block"
+        ),
+        pytest.param(
+            "<table><tr><td><i>a</i><h2><code>{}</code></h2></td></tr></table>",
+            "| `a \\<?<code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code> |\n| --- |",
+            id="table-cell",
+        ),
+    ],
+)
+def test_converter_block_after_a_backtick_left_open_writes_its_span_as_the_line_needs(html: str, expected: str) -> None:
+    # the backtick run ends with its paragraph, so a heading after it gets a plain span, which the processing
+    # instruction its converter opens keeps inside up to the first `>`; a table cell holds the heading on the run's line
+    converters = {"i": lambda _element, text: f"`{text}", "h2": lambda _element, text: f"<?{text}"}
+    markdown = parse(html.format("&lt;img src=x onerror=alert(1)&gt;")).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
 def test_converter_fencing_a_pre_keeps_the_spans_in_its_fence() -> None:
     # inside the converter's fence a span shows as written, where its code as HTML would show character references
     converters = {"pre": lambda _element, text: f"```py\n{text}\n```"}
