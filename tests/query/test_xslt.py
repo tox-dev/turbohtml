@@ -13887,10 +13887,11 @@ def test_transform_copied_html_names_with_a_colon_nest() -> None:
 
 
 def test_transform_copied_html_name_with_a_colon_keeps_its_text_run_once() -> None:
-    # text beside CDATA is one XPath text node, copied whole from its first part
-    sheet = _sheet('<xsl:template match="/"><r><xsl:copy-of select="//svg/*"/></r></xsl:template>', method="xml")
-    page = turbohtml.parse("<svg><foo:bar>a<![CDATA[b]]>c<g/>d</foo:bar></svg>")
-    assert Transform(sheet)(page) == f'<r>abc<g xmlns="{_SVG_URI}"/>d</r>'
+    # adjacent text nodes, which only an edit leaves in an HTML parse, are one XPath text node, copied whole once
+    sheet = _sheet('<xsl:template match="/"><r><xsl:copy-of select="//body/*"/></r></xsl:template>', method="xml")
+    page = turbohtml.parse("<foo:bar>a<i>c</i></foo:bar>")
+    page.select("body > *")[0].insert(1, Text("b"))
+    assert Transform(sheet)(page) == "<r>ab<i>c</i></r>"
 
 
 _NAMES_PAGE: Final[str] = '<div class="c" ab="1" xmlnsq="2" xmlns="u" xmlns:p="v" p:x="3">t</div>'
