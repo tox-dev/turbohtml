@@ -9350,8 +9350,7 @@ def test_converter_result_code_tab_in_list_item(body: str, expected: str) -> Non
 )
 def test_converter_result_opening_loose_list_item_stays_in_it(html: str, expected: str) -> None:
     # the result goes on the item's marker line, where a blank line would end an item that starts with one (5.2)
-    converters = {"div": lambda _element, text: text}
-    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    markdown = parse(html).to_markdown(Markdown(converters={"div": lambda _element, text: text}))
     assert markdown == expected
     assert MarkdownIt("commonmark").render(markdown).count("</li>") == 1
 
