@@ -1128,6 +1128,7 @@ def test_namespace_uri_context_node_counts_svg_subtree(foreign: turbohtml.Node) 
         pytest.param("xml:lang", "lang|http://www.w3.org/XML/1998/namespace", id="xml-lang"),
         pytest.param("xml:space", "space|http://www.w3.org/XML/1998/namespace", id="xml-space"),
         pytest.param("xlink:foo", "xlink:foo|", id="xlink-prefix-not-adjusted"),
+        pytest.param("xlink:hreg", "xlink:hreg|", id="xlink-name-length-not-adjusted"),
         pytest.param("xml:base", "xml:base|", id="xml-prefix-not-adjusted"),
         pytest.param("xml:other", "xml:other|", id="xml-prefix-long-not-adjusted"),
         pytest.param("xlinkhref", "xlinkhref|", id="no-prefix"),

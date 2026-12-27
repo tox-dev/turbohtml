@@ -3859,7 +3859,8 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
-    int html_xmlns = number_has_namespaces(eng) && !th_tree_is_xml(eng->src_tree);
+    int html_source = !th_tree_is_xml(eng->src_tree);
+    int html_xmlns = html_source && number_has_namespaces(eng);
     /* read before the copy joins the result, whose method its xmlns attributes could otherwise settle */
     int known_xml = html_xmlns && result_known_xml(eng);
     th_node_append_child(out_parent, copy);
@@ -3873,7 +3874,7 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
             return -1;
         }
     }
-    if (!th_tree_is_xml(eng->src_tree)) {
+    if (html_source && th_tree_has_foreign(eng->src_tree)) {
         if (rebind_copied_xlink(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                            /* GCOVR_EXCL_LINE */
         }
@@ -4923,8 +4924,8 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
         /* An XML parse marks no element foreign, so its default namespace declaration decides. */
-        int xml_namespaced = namespaced && namespaced - 1 != SOURCE_XHTML && th_tree_is_xml(eng->src_tree) &&
-                             !name_is_prefixed(node->text, node->text_len);
+        int xml_namespaced =
+            namespaced && namespaced - 1 != SOURCE_XHTML && !name_is_prefixed(node->text, node->text_len);
         uint16_t atom = xml_namespaced ? TH_TAG_UNKNOWN : atom_for_name(node->text, node->text_len);
         th_node *element = th_tree_make_element(eng->out_tree, node->text, node->text_len, atom, 0);
         if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
@@ -9869,7 +9870,7 @@ static int copied_xmlns_writable(engine *eng, const th_node *element) {
     if (name_is_prefixed(element->text, element->text_len)) {
         return 0;
     }
-    for (const th_node *node = element; node != NULL && node->type == TH_NODE_ELEMENT; node = node->parent) {
+    for (const th_node *node = element; node->type == TH_NODE_ELEMENT; node = node->parent) {
         if (node->ns != TH_NS_HTML || node->atom == TH_TAG_SVG || node->atom == TH_TAG_MATH) {
             return 0;
         }

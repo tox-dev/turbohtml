@@ -13581,6 +13581,29 @@ def test_transform_html_method_drops_copied_xmlns_off_html_elements(body: str, e
 
 
 @pytest.mark.parametrize(
+    ("page", "body"),
+    [
+        pytest.param(
+            f'<div xmlns="{_XHTML}"><p xmlns="urn:p">t</p></div>',
+            '<xsl:copy-of select="//body/*"/>',
+            id="xmlns-under-xhtml-xmlns",
+        ),
+        pytest.param(
+            '<div xmlns:foo="urn:f" k="1"><svg xmlns:bar="urn:b" j="2"></svg></div>',
+            '<xsl:copy-of select="//body/*"/>',
+            id="prefixed-xmlns",
+        ),
+        pytest.param(
+            '<svg foo:x="1" k="2"></svg>', '<svg><xsl:copy-of select="//svg/@*"/></svg>', id="unbound-prefix-on-svg"
+        ),
+    ],
+)
+def test_transform_html_method_copies_html_attributes_as_parsed(page: str, body: str) -> None:
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="html")
+    assert Transform(sheet)(turbohtml.parse(page)) == page
+
+
+@pytest.mark.parametrize(
     "copy",
     [
         pytest.param('<xsl:copy-of select="//p | //g"/>', id="deep"),
@@ -13672,12 +13695,32 @@ _COPY_K: Final[str] = '<xsl:for-each select="//*[@k]"><xsl:copy><xsl:copy-of sel
             f'<e xmlns:xlink="{_XLINK_URI}"><svg xmlns="{_SVG_URI}"><g xlink:href="#a" k="1">t</g></svg></e>',
             id="deep-copy-under-xlink",
         ),
+        pytest.param(
+            '<svg xml:lang="en"><g xlink:href="#a" k="1">t</g></svg>',
+            '<xlink:out xmlns:xlink="urn:2"><xsl:copy-of select="//svg"/></xlink:out>',
+            f'<xlink:out xmlns:xlink="urn:2"><svg xml:lang="en" xmlns="{_SVG_URI}"><g xlink:href="#a" k="1"'
+            f' xmlns:xlink="{_XLINK_URI}">t</g></svg></xlink:out>',
+            id="deep-copy-beside-xml-lang",
+        ),
     ],
 )
 def test_transform_copied_foreign_xlink_attribute_stays_in_xlink(source: str, body: str, expected: str) -> None:
     # HTML "adjust foreign attributes" puts xlink:href on an SVG element in XLink, whatever xmlns:xlink says
     sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml")
     assert Transform(sheet)(turbohtml.parse(source)) == expected
+
+
+def test_transform_copied_xlink_attribute_in_xml_document_follows_its_declaration() -> None:
+    # adjust foreign attributes belongs to HTML parsing: an XML document resolves xlink: by declarations, also on an
+    # SVG element moved in from an HTML parse
+    page = turbohtml.parse_xml("<r/>")
+    root = page.find("r")
+    svg = turbohtml.parse('<svg xlink:href="#a" xmlns:xlink="urn:o"></svg>').find("svg")
+    assert root is not None
+    assert svg is not None
+    root.append(svg)
+    sheet = _sheet('<xsl:template match="/"><o><xsl:copy-of select="//svg/@*"/></o></xsl:template>', method="xml")
+    assert Transform(sheet)(page) == '<o xmlns:xlink="urn:o" xlink:href="#a"/>'
 
 
 def test_transform_copied_html_document_element_keeps_html_method() -> None:
