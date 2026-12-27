@@ -8811,46 +8811,17 @@ static int emit_literal_text(engine *eng, th_node *out_parent, const th_node *li
     return 0;
 }
 
-/* Whether every member of the stylesheet text run that node belongs to is whitespace (section 3.4 strips the text
-   node, not its members one by one), -1 out of memory. */
-static int sheet_run_blank(engine *eng, th_node *node) {
-    for (th_node *member = xp_text_head(node); member != NULL && xp_is_text(member); member = member->next_sibling) {
-        const Py_UCS4 *text = th_node_realize_text(eng->sheet_tree, member);
-        if (text == NULL && member->text_len != 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                               /* GCOVR_EXCL_LINE */
-        }
-        if (!ucs4_blank(text, member->text_len)) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 static int instantiate_non_element(engine *eng, th_node *node, th_node *out_parent) {
-    if (node->type == TH_NODE_TEXT) {
+    if (xp_is_text(node)) {
+        /* emitted as text, which cdata-section-elements may later wrap again */
         Py_ssize_t text_len = node->text_len;
         const Py_UCS4 *text = th_node_realize_text(eng->sheet_tree, node);
         if (text == NULL && text_len != 0) {   /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
-        int blank = ucs4_blank(text, text_len);
-        if (blank && (xp_text_continues(node) || xp_text_is_run(node))) {
-            blank = sheet_run_blank(eng, node);
-            if (blank < 0) {                       /* GCOVR_EXCL_BR_LINE: alloc */
-                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-            }
-        }
-        return blank && th_node_map_find(&eng->preserving, node) == 0 ? 0 : emit_literal_text(eng, out_parent, node);
-    }
-    if (node->type == TH_NODE_CDATA) {
-        /* A CDATA section in the stylesheet is significant character data (never stripped as
-           whitespace); it emits as text, which cdata-section-elements may later re-wrap. */
-        Py_ssize_t text_len = node->text_len;
-        const Py_UCS4 *text = th_node_realize_text(eng->sheet_tree, node);
-        if (text == NULL && text_len != 0) {   /* GCOVR_EXCL_BR_LINE: alloc */
-            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
-        }
-        return emit_literal_text(eng, out_parent, node);
+        return ucs4_blank(text, text_len) && th_node_map_find(&eng->preserving, node) == 0
+                   ? 0
+                   : emit_literal_text(eng, out_parent, node);
     }
     return 0;
 }
@@ -11131,7 +11102,7 @@ static int node_is_xsl(const engine *eng, const th_node *node) {
 /* Keep the text nodes of the run of non-element siblings that ends at last, inside an element that preserves space. */
 static int keep_text_run(engine *eng, th_node *last) {
     for (th_node *node = last; node != NULL && node->type != TH_NODE_ELEMENT; node = node->prev_sibling) {
-        if (node->type != TH_NODE_TEXT) {
+        if (!xp_is_text(node)) {
             continue;
         }
         if (th_node_map_insert(&eng->preserving, node, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -11141,9 +11112,34 @@ static int keep_text_run(engine *eng, th_node *last) {
     return 0;
 }
 
+/* Keep every member of the stylesheet text node that head starts when one of them holds a character other than
+   whitespace: section 3.4 strips a whitespace-only text node, and adjacent text and CDATA form one (section 5.7 of
+   XPath 1.0), so a member that is whitespace on its own stays. */
+static int keep_significant_run(engine *eng, th_node *head) {
+    for (th_node *member = head; member != NULL && xp_is_text(member); member = member->next_sibling) {
+        const Py_UCS4 *text = th_node_realize_text(eng->sheet_tree, member);
+        if (text == NULL && member->text_len != 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                               /* GCOVR_EXCL_LINE */
+        }
+        if (!ucs4_blank(text, member->text_len)) {
+            for (member = head; member != NULL && xp_is_text(member); member = member->next_sibling) {
+                if (th_node_map_insert(&eng->preserving, member, 1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;                                             /* GCOVR_EXCL_LINE */
+                }
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
 static int precompile_stylesheet(engine *eng, th_node *root) {
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
         if (node->type != TH_NODE_ELEMENT) {
+            if (xp_text_is_run(node) && xp_is_text(node) && !xp_text_continues(node) &&
+                keep_significant_run(eng, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                return -1;                             /* GCOVR_EXCL_LINE */
+            }
             /* A run of text is kept once, by the element that follows it or, here, by the end of its parent. */
             if (node->next_sibling != NULL || th_node_map_find(&eng->preserving, node->parent) == 0) {
                 continue;

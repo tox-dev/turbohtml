@@ -128,8 +128,11 @@ def test_strip_space_tests_the_whole_run() -> None:
         pytest.param("<xsl:text>a<![CDATA[b]]>c</xsl:text>", "abc", id="text-instruction-run"),
         pytest.param("<o> <![CDATA[y]]> </o>", " y ", id="spaces-around-a-section"),
         pytest.param("<o><i/> <![CDATA[y]]><i/></o>", " y", id="space-before-a-section"),
-        pytest.param("<o> <![CDATA[ ]]> </o>", " ", id="blank-run"),
-        pytest.param("<o><i/> <![CDATA[ ]]><i/></o>", " ", id="blank-run-before-an-element"),
+        pytest.param("<o> <![CDATA[ ]]> </o>", "", id="blank-run"),
+        pytest.param("<o><![CDATA[ ]]></o>", "", id="blank-section"),
+        pytest.param("<o><i/> <![CDATA[ ]]><i/></o>", "", id="blank-run-before-an-element"),
+        pytest.param('<o xml:space="preserve"> <![CDATA[ ]]> </o>', "   ", id="preserved-blank-run"),
+        pytest.param("<xsl:text> <![CDATA[ ]]> </xsl:text>", "   ", id="blank-text-instruction"),
     ],
 )
 def test_stylesheet_reads_cdata_as_text(content: str, expected: str) -> None:
