@@ -1629,6 +1629,27 @@ static int xsd_require_derivation(th_schema *schema, th_node *node, const qname 
     return -1;
 }
 
+/* The local name of a QName-valued attribute of `node` when it names a component this schema defines (§3.15.3): the
+   prefix, or for none the default namespace when one is declared, resolves in `node`'s scope to the target namespace.
+   NULL for an undeclared prefix or another namespace: the schema reads no other document, xs:import included, so no
+   component there is known. */
+static const Py_UCS4 *xsd_target_local(th_schema *schema, th_node *node, const Py_UCS4 *value, Py_ssize_t value_len,
+                                       Py_ssize_t *local_len) {
+    const Py_UCS4 *local, *prefix, *uri;
+    Py_ssize_t prefix_len = 0, uri_len = 0;
+    split_prefix(value, value_len, &local, local_len, &prefix, &prefix_len);
+    resolve_ns(schema->tree_ns, node, prefix, prefix_len, &uri, &uri_len);
+    const int bound = prefix_len == 0 || uri != NULL;
+    return bound && u_eq_u(uri, uri_len, schema->target_ns, schema->target_ns_len) ? local : NULL;
+}
+
+/* Whether a QName the schema cache resolved from the `value` an attribute holds names something in `uri`: a name
+   whose prefix is undeclared comes back with no namespace, like an unprefixed one, but its local part starts past
+   the prefix. */
+static int xsd_written_in(const qname *written, const Py_UCS4 *value, const Py_UCS4 *uri, Py_ssize_t uri_len) {
+    return (written->uri != NULL || written->local == value) && u_eq_u(written->uri, written->uri_len, uri, uri_len);
+}
+
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required) {
     xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
     own->reference = NULL;
@@ -1641,10 +1662,9 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
         }
         return 0;
     }
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(ref, ref_len, &local, &local_len, &prefix, &prefix_len);
-    own->reference = named_find(table, local, local_len);
+    Py_ssize_t local_len = 0;
+    const Py_UCS4 *local = xsd_target_local(schema, node, ref, ref_len, &local_len);
+    own->reference = local != NULL ? named_find(table, local, local_len) : NULL;
     if (own->reference != NULL) {
         return 0;
     }
@@ -1672,13 +1692,9 @@ static int xsd_require_head(th_schema *schema, th_node *node) {
         PyErr_SetString(PyExc_ValueError, "substitutionGroup is allowed only on a global element declaration");
         return -1;
     }
-    const Py_UCS4 *local, *prefix, *uri;
-    Py_ssize_t local_len = 0, prefix_len = 0, uri_len = 0;
-    split_prefix(group, group_len, &local, &local_len, &prefix, &prefix_len);
-    resolve_ns(schema->tree_ns, node, prefix, prefix_len, &uri, &uri_len);
-    if ((prefix_len == 0 || uri != NULL) && u_eq_u(uri, uri_len, schema->target_ns, schema->target_ns_len)) {
-        own->head = named_find(&schema->elements, local, local_len);
-    }
+    Py_ssize_t local_len = 0;
+    const Py_UCS4 *local = xsd_target_local(schema, node, group, group_len, &local_len);
+    own->head = local != NULL ? named_find(&schema->elements, local, local_len) : NULL;
     if (own->head != NULL) {
         return 0;
     }
@@ -1688,16 +1704,8 @@ static int xsd_require_head(th_schema *schema, th_node *node) {
     return -1;
 }
 
-/* Whether a name, given by its namespace URI and local part, names a built-in type or a declared simple type. */
-static int xsd_names_type(th_schema *schema, const Py_UCS4 *uri, Py_ssize_t uri_len, const Py_UCS4 *local,
-                          Py_ssize_t local_len) {
-    if (is_xsd_uri(uri, uri_len)) {
-        return xsd_is_builtin_type(local, local_len);
-    }
-    return named_find(&schema->simple_types, local, local_len) != NULL;
-}
-
-/* allow_complex matches where the element and attribute validators look a type up. */
+/* allow_complex matches where the element and attribute validators look a type up. A built-in type is named in the
+   XML Schema namespace and a declared one in the target namespace. */
 static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex) {
     Py_ssize_t type_len = 0;
     const Py_UCS4 *type = xsd_attr(schema->tree, node, "type", &type_len);
@@ -1709,7 +1717,7 @@ static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex)
         if (xsd_is_builtin_type(written.local, written.local_len)) {
             return 0;
         }
-    } else {
+    } else if (xsd_written_in(&written, type, schema->target_ns, schema->target_ns_len)) {
         xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
         own->complex_type = allow_complex ? named_find(&schema->complex_types, written.local, written.local_len) : NULL;
         own->simple_type = named_find(&schema->simple_types, written.local, written.local_len);
@@ -1729,7 +1737,11 @@ static int xsd_require_member(th_schema *schema, th_node *node, const Py_UCS4 *n
     Py_ssize_t local_len = 0, prefix_len = 0, uri_len = 0;
     split_prefix(name, name_len, &local, &local_len, &prefix, &prefix_len);
     resolve_ns(schema->tree_ns, node, prefix, prefix_len, &uri, &uri_len);
-    if (xsd_names_type(schema, uri, uri_len, local, local_len)) {
+    const int found = is_xsd_uri(uri, uri_len) ? xsd_is_builtin_type(local, local_len)
+                                               : (prefix_len == 0 || uri != NULL) &&
+                                                     u_eq_u(uri, uri_len, schema->target_ns, schema->target_ns_len) &&
+                                                     named_find(&schema->simple_types, local, local_len) != NULL;
+    if (found) {
         return 0;
     }
     char buffer[256];
@@ -1797,6 +1809,8 @@ static int xsd_require_base(th_schema *schema, th_node *node) {
     int found;
     if (is_xsd_uri(uri, uri_len)) {
         found = xsd_is_builtin_type(local, local_len);
+    } else if (!xsd_written_in(&written, base, schema->target_ns, schema->target_ns_len)) {
+        found = 0;
     } else if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {
         found = named_find(&schema->simple_types, local, local_len) != NULL;
     } else {

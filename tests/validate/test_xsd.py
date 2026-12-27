@@ -7,6 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from timeit import repeat
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, cast
 
 import pytest
@@ -8265,6 +8266,115 @@ def test_schema_rejected_at_compile(schema: str, message: str) -> None:
         XMLSchema(schema)
 
 
+_QNAME_DEFINITIONS: Final[str] = (
+    '<xs:element name="e"/><xs:attribute name="a"/><xs:group name="g"><xs:sequence><xs:element name="x"/>'
+    '</xs:sequence></xs:group><xs:attributeGroup name="ag"><xs:attribute name="b"/></xs:attributeGroup>'
+    '<xs:simpleType name="S"><xs:restriction base="xs:int"/></xs:simpleType><xs:complexType name="C"/>'
+)
+_QNAME_USES: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
+    "element-ref": (
+        (
+            '<xs:element name="r"><xs:complexType><xs:sequence><xs:element ref="{}e"/></xs:sequence>'
+            "</xs:complexType></xs:element>"
+        ),
+        "element reference '{}e' does not resolve to a declared element",
+    ),
+    "attribute-ref": (
+        '<xs:element name="r"><xs:complexType><xs:attribute ref="{}a"/></xs:complexType></xs:element>',
+        "attribute reference '{}a' does not resolve to a declared attribute",
+    ),
+    "group-ref": (
+        '<xs:element name="r"><xs:complexType><xs:group ref="{}g"/></xs:complexType></xs:element>',
+        "group reference '{}g' does not resolve to a declared group",
+    ),
+    "attribute-group-ref": (
+        '<xs:element name="r"><xs:complexType><xs:attributeGroup ref="{}ag"/></xs:complexType></xs:element>',
+        "attribute group reference '{}ag' does not resolve to a declared attribute group",
+    ),
+    "element-simple-type": ('<xs:element name="r" type="{}S"/>', "type '{}S' does not resolve to a declared type"),
+    "element-complex-type": ('<xs:element name="r" type="{}C"/>', "type '{}C' does not resolve to a declared type"),
+    "attribute-type": (
+        '<xs:element name="r"><xs:complexType><xs:attribute name="v" type="{}S"/></xs:complexType></xs:element>',
+        "type '{}S' does not resolve to a declared type",
+    ),
+    "simple-type-base": (
+        '<xs:element name="r"><xs:simpleType><xs:restriction base="{}S"/></xs:simpleType></xs:element>',
+        "base type '{}S' does not resolve to a declared type",
+    ),
+    "complex-content-base": (
+        (
+            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="{}C"/>'
+            "</xs:complexContent></xs:complexType></xs:element>"
+        ),
+        "base type '{}C' does not resolve to a declared type",
+    ),
+    "simple-content-base": (
+        (
+            '<xs:element name="r"><xs:complexType><xs:simpleContent><xs:extension base="{}S"/>'
+            "</xs:simpleContent></xs:complexType></xs:element>"
+        ),
+        "base type '{}S' does not resolve to a declared type",
+    ),
+    "list-item-type": (
+        '<xs:element name="r"><xs:simpleType><xs:list itemType="{}S"/></xs:simpleType></xs:element>',
+        "type '{}S' does not resolve to a declared type",
+    ),
+    "union-member-type": (
+        '<xs:element name="r"><xs:simpleType><xs:union memberTypes="xs:int {}S"/></xs:simpleType></xs:element>',
+        "type '{}S' does not resolve to a declared type",
+    ),
+})
+
+
+@pytest.mark.parametrize("use", list(_QNAME_USES))
+@pytest.mark.parametrize(
+    ("bindings", "imports", "prefix"),
+    [
+        pytest.param('targetNamespace="urn:t" xmlns:o="urn:o"', "", "o:", id="prefix-of-another-namespace"),
+        pytest.param(
+            'targetNamespace="urn:t" xmlns:o="urn:o"', '<xs:import namespace="urn:o"/>', "o:", id="imported-namespace"
+        ),
+        pytest.param('targetNamespace="urn:t"', "", "n:", id="undeclared-prefix"),
+        pytest.param('targetNamespace="urn:t" xmlns:t="urn:t"', "", "", id="unprefixed-without-default-namespace"),
+        pytest.param('xmlns="urn:o"', "", "", id="unprefixed-in-another-default-namespace"),
+        pytest.param("", "", "xs:", id="prefix-of-the-schema-namespace"),
+    ],
+)
+def test_qname_reference_outside_the_target_namespace_is_refused(
+    use: str, bindings: str, imports: str, prefix: str
+) -> None:
+    # XSD 1.0 3.15.3: a QName names a component by namespace and local name, and the schema defines components only
+    # in its target namespace; it reads no other document, xs:import included
+    body, message = _QNAME_USES[use]
+    with pytest.raises(ValueError, match=re.escape(message.format(prefix))):
+        XMLSchema(f"<xs:schema {_XS} {bindings}>{imports}{_QNAME_DEFINITIONS}{body.format(prefix)}</xs:schema>")
+
+
+@pytest.mark.parametrize("use", list(_QNAME_USES))
+@pytest.mark.parametrize(
+    ("bindings", "prefix"),
+    [
+        pytest.param('targetNamespace="urn:t" xmlns:t="urn:t"', "t:", id="prefix-of-the-target-namespace"),
+        pytest.param('targetNamespace="urn:t" xmlns="urn:t"', "", id="default-namespace-is-the-target"),
+        pytest.param("", "", id="no-target-namespace"),
+    ],
+)
+def test_qname_reference_in_the_target_namespace_resolves(use: str, bindings: str, prefix: str) -> None:
+    body, _ = _QNAME_USES[use]
+    assert XMLSchema(f"<xs:schema {_XS} {bindings}>{_QNAME_DEFINITIONS}{body.format(prefix)}</xs:schema>")
+
+
+def test_qname_reference_resolves_in_the_scope_of_its_element() -> None:
+    # a prefix declared on the referring element binds there, not on the schema element
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:p="urn:o"><xs:element name="e" type="xs:int"/>'
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element xmlns:p="urn:t" ref="p:e"/></xs:sequence>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert check(schema, '<r xmlns="urn:t"><e>1</e></r>').valid
+    assert not check(schema, '<r xmlns="urn:t"><e>x</e></r>').valid
+
+
 _ANY_TYPE_EXTENSION: Final[str] = (
     f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:complexContent>'
     '<xs:extension base="xs:anyType"><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>'
@@ -8716,21 +8826,24 @@ def test_ordinary_patterns_fit_the_step_budget(pattern: str, value: str, *, vali
 @pytest.mark.parametrize("padding", [pytest.param(0, id="few-attributes"), pytest.param(40, id="many-attributes")])
 def test_xsd_type_prefixes_resolve_below_many_attributes(padding: int) -> None:
     # b is the XSD namespace only where an element redeclares it; elsewhere b:int names the string type declared here
+    # in the target namespace
     pad: Final[str] = _padding(padding)
     xsd: Final[str] = 'xmlns:b="http://www.w3.org/2001/XMLSchema"'
     schema: Final[XMLSchema] = XMLSchema(
-        f'<xs:schema {pad} {_XS} xmlns:b="urn:t">'
+        f'<xs:schema {pad} {_XS} xmlns:b="urn:t" targetNamespace="urn:t">'
         '<xs:simpleType name="int"><xs:restriction base="xs:string"/></xs:simpleType>'
         f'<xs:simpleType name="small"><xs:restriction base="b:int" {pad} {xsd}>'
         '<xs:maxInclusive value="5"/></xs:restriction></xs:simpleType>'
         '<xs:element name="r"><xs:complexType><xs:sequence>'
         f'<xs:element name="c" type="b:int" {pad} {xsd}/><xs:element name="d" type="b:int"/>'
-        '<xs:element name="s" type="small"/></xs:sequence>'
+        '<xs:element name="s" type="b:small"/></xs:sequence>'
         f'<xs:attribute name="e" type="b:int" {pad} {xsd}/><xs:attribute name="f" type="b:int"/>'
         "</xs:complexType></xs:element></xs:schema>"
     )
-    assert schema.validate(parse_xml('<r e="1" f="x"><c>1</c><d>x</d><s>3</s></r>')).valid
-    result: Final[ValidationResult] = schema.validate(parse_xml('<r e="x" f="x"><c>x</c><d>x</d><s>7</s></r>'))
+    assert schema.validate(parse_xml('<t:r xmlns:t="urn:t" e="1" f="x"><c>1</c><d>x</d><s>3</s></t:r>')).valid
+    result: Final[ValidationResult] = schema.validate(
+        parse_xml('<t:r xmlns:t="urn:t" e="x" f="x"><c>x</c><d>x</d><s>7</s></t:r>')
+    )
     assert len(result.errors) == 3
 
 
