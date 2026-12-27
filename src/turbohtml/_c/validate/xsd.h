@@ -4568,8 +4568,8 @@ static Py_ssize_t xsd_chain_next(th_schema *schema, int kind, xchain_frame *fram
         if (level > frame->longest.levels) {
             frame->longest.levels = level;
         }
-        const qname *ref = is_schema_el(schema, child, XSD_NS, ref_el) ? &schema_node_refs(schema, child)->ref : NULL;
-        if (ref != NULL && ref->local != NULL) {
+        const qname *ref = &schema_node_refs(schema, child)->ref;
+        if (ref->local != NULL && is_schema_el(schema, child, XSD_NS, ref_el)) {
             frame->ref_level = level;
             return named_find_index(vec, ref->local, ref->local_len);
         }

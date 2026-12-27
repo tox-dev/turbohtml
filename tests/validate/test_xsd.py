@@ -8549,6 +8549,21 @@ def test_qname_reference_resolves_in_the_scope_of_its_element() -> None:
     assert not check(schema, '<r xmlns="urn:t"><e>x</e></r>').valid
 
 
+@pytest.mark.parametrize(
+    ("derivation", "valid", "invalid"),
+    [
+        pytest.param('<xs:list id="l" itemType="xs:int"/>', "1 2", "1 x", id="list"),
+        pytest.param('<xs:union id="u" memberTypes="xs:int xs:boolean"/>', "true", "x", id="union"),
+    ],
+)
+def test_member_types_resolve_beside_other_attributes(derivation: str, valid: str, invalid: str) -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:simpleType>{derivation}</xs:simpleType></xs:element></xs:schema>'
+    )
+    assert check(schema, f"<r>{valid}</r>").valid
+    assert not check(schema, f"<r>{invalid}</r>").valid
+
+
 _ANY_TYPE_EXTENSION: Final[str] = (
     f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:complexContent>'
     '<xs:extension base="xs:anyType"><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>'

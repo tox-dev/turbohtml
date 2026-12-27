@@ -1240,9 +1240,10 @@ static int schema_fill_qname(th_schema *schema, th_node *element, Py_ssize_t at)
                                                                         : NULL;
         if (slot != NULL) {
             *slot = value_qname_scoped(schema, attr->value, attr->value_len);
-        } else if (members != NULL && attr_name_is(abytes, alen, members) &&
-                   schema_fill_members(schema, attr, refs) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-            return -1;                                            /* GCOVR_EXCL_LINE */
+        } else if (members != NULL && attr_name_is(abytes, alen, members)) {
+            if (schema_fill_members(schema, attr, refs) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;                                     /* GCOVR_EXCL_LINE */
+            }
         }
     }
     return 0;
