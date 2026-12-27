@@ -188,6 +188,24 @@ int xp_name_eq(const lexer *lx, const char *kw);
 #define XP_MATHML_NS_URI "http://www.w3.org/1998/Math/MathML"
 /* The XHTML namespace, whose elements the XSLT html output method still writes by HTML rules. */
 #define XP_XHTML_NS_URI "http://www.w3.org/1999/xhtml"
+#define XP_XLINK_NS_URI "http://www.w3.org/1999/xlink"
+
+/* The namespace HTML's "adjust foreign attributes" puts an SVG or MathML element's attribute named `name` in, an HTML
+   tree storing it under that prefixed name, or NULL for one it leaves in no namespace. The table's xmlns and
+   xmlns:xlink entries are left out: an HTML tree has no attribute node for them (DOM Level 3 XPath). */
+static inline const char *xp_adjusted_attr_uri(const char *name, Py_ssize_t len) {
+    static const char *const XLINK[] = {"actuate", "arcrole", "href", "role", "show", "title", "type"};
+    if (len > 6 && memcmp(name, "xlink:", 6) == 0) {
+        for (size_t index = 0; index < sizeof(XLINK) / sizeof(XLINK[0]); index++) {
+            if ((Py_ssize_t)strlen(XLINK[index]) == len - 6 && memcmp(XLINK[index], name + 6, (size_t)len - 6) == 0) {
+                return XP_XLINK_NS_URI;
+            }
+        }
+        return NULL;
+    }
+    int xml_name = (len == 8 && memcmp(name, "xml:lang", 8) == 0) || (len == 9 && memcmp(name, "xml:space", 9) == 0);
+    return xml_name ? XP_XML_NS_URI : NULL;
+}
 
 /* An upper bound on parser nesting and evaluator recursion. A single group or
    operator level costs a bounded number of C stack frames, so this caps the stack a

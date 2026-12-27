@@ -3135,6 +3135,9 @@ static int written_as_xml(const Py_UCS4 *uri, Py_ssize_t length) {
     return length > 0 && !ucs4_ascii_eq(uri, length, XP_XHTML_NS_URI);
 }
 
+static Py_UCS4 XLINK_URI[] = U"" XP_XLINK_NS_URI;
+#define XLINK_URI_LEN ((Py_ssize_t)(sizeof(XLINK_URI) / sizeof(XLINK_URI[0])) - 1)
+
 /* The kind source_namespaced gives an XHTML default namespace, past result_namespace's node kinds. */
 enum { SOURCE_XHTML = TH_NS_MATHML + 1 };
 
@@ -3357,9 +3360,13 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
         if (match_set_add(seen, src, decl->name_atom) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory");               /* GCOVR_EXCL_LINE */
         }
-        /* an HTML parse's xmlns attribute declares nothing (source_namespaced) */
+        /* an HTML parse's xmlns attribute declares nothing (source_namespaced), nor does a foreign element's
+           xmlns:xlink binding another URI than XLink, where adjust foreign attributes keeps the element's xlink:
+           attributes */
         if (decl->value_len == 0 || (name_len == 9 && memcmp(name, "xmlns:xml", 9) == 0) || (verbatim && node == src) ||
-            (name_len == 5 && !th_tree_is_xml(eng->src_tree))) {
+            (!th_tree_is_xml(eng->src_tree) &&
+             (name_len == 5 || (node->ns != TH_NS_HTML && name_eq(name, name_len, "xmlns:xlink", 11) &&
+                                !ucs4_ascii_eq(decl->value, decl->value_len, XP_XLINK_NS_URI))))) {
             continue;
         }
         if (cache != NULL) {
@@ -3838,6 +3845,7 @@ static int mark_copied_void_names(engine *eng, th_node *copy) {
 static int result_known_xml(engine *eng);
 static int copied_xmlns_writable(engine *eng, const th_node *element);
 static int place_copied_xmlns(engine *eng, th_node *root, int known_xml);
+static int rebind_copied_xlink(engine *eng, th_node *copy);
 
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
@@ -3865,6 +3873,11 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
         if (copy_namespaces(eng, out_parent, copy, item.node, 1) < 0) {
             return -1;
+        }
+    }
+    if (!th_tree_is_xml(eng->src_tree)) {
+        if (rebind_copied_xlink(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                            /* GCOVR_EXCL_LINE */
         }
     }
     /* a prefixed copy too: its namespace nodes are its source's, and the default the output parent binds is not one */
@@ -8146,6 +8159,12 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
         if (resolved < 0) {                    /* GCOVR_EXCL_BR_LINE: allocation failure */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
+        /* HTML's adjust foreign attributes puts these in XLink, whatever an xmlns:xlink attribute in the source says */
+        th_node_attr xlink = {.value = XLINK_URI, .value_len = XLINK_URI_LEN};
+        if (owner->ns != TH_NS_HTML && !th_tree_is_xml(eng->src_tree) && xp_adjusted_attr_uri(name, name_len) != NULL &&
+            (source_decl == NULL || !ns_binding_matches(source_decl, XLINK_URI, XLINK_URI_LEN))) {
+            source_decl = &xlink;
+        }
         if (source_decl != NULL) {
             int replaced;
             int status = replace_attribute(eng, out_parent, source_decl->value, source_decl->value_len, colon + 1,
@@ -8156,14 +8175,16 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
             if (replaced) {
                 return 0;
             }
-            Py_ssize_t decl_len = 0;
-            const char *decl = th_attr_name(eng->src_tree, source_decl->name_atom, &decl_len);
+            Py_ssize_t decl_len = 11;
+            const char *decl =
+                source_decl == &xlink ? "xmlns:xlink" : th_attr_name(eng->src_tree, source_decl->name_atom, &decl_len);
             const th_node_attr *output_decl;
             if (output_binding(eng, out_parent, decl, decl_len, &output_decl) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 return fail(eng, "out of memory");                                   /* GCOVR_EXCL_LINE */
             }
             if (output_decl == NULL) {
-                if (add_copied_declaration(eng, out_parent, decl, decl_len, source_decl) < 0) {
+                /* the serializers declare XLink for an xlink: name nothing binds, as for the source */
+                if (source_decl != &xlink && add_copied_declaration(eng, out_parent, decl, decl_len, source_decl) < 0) {
                     return -1;
                 }
             } else if (!ns_binding_matches(output_decl, source_decl->value, source_decl->value_len)) {
@@ -9862,10 +9883,51 @@ static int copied_xmlns_writable(engine *eng, const th_node *element) {
     return 1;
 }
 
+/* Whether result element `element` carries an attribute adjust foreign attributes put in XLink. */
+static int carries_xlink_attr(engine *eng, const th_node *element) {
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(eng->out_tree, element->attrs[index].name_atom, &name_len);
+        const char *uri = xp_adjusted_attr_uri(name, name_len);
+        if (uri != NULL && strcmp(uri, XP_XLINK_NS_URI) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Declares XLink on each foreign element of copy, a deep copy from an HTML parse in the result, that carries an
+   attribute adjust foreign attributes put in XLink where the xlink prefix is bound to another URI: the serializer
+   leaves the attribute to whatever binding is in scope. A result that declares no xlink prefix needs no walk. */
+static int rebind_copied_xlink(engine *eng, th_node *copy) {
+    uint32_t atom = th_attr_lookup(eng->out_tree, "xmlns:xlink", 11);
+    for (th_node *node = copy; node != NULL && atom != UINT32_MAX; node = preorder_next(node, copy)) {
+        if (node->type != TH_NODE_ELEMENT || node->ns == TH_NS_HTML || !carries_xlink_attr(eng, node)) {
+            continue;
+        }
+        const th_node_attr *bound;
+        if (output_binding_atom(eng, node, atom, &bound) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory");                  /* GCOVR_EXCL_LINE */
+        }
+        if (bound != NULL && !ns_binding_matches(bound, XLINK_URI, XLINK_URI_LEN)) {
+            int rc = th_node_attr_set(eng->out_tree, node, "xmlns:xlink", 11, XLINK_URI, XLINK_URI_LEN, 1);
+            if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
+                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
+    return 0;
+}
+
 /* Treats each xmlns attribute in root, a deep copy from an HTML parse, as copy_attribute treats one copied alone, with
-   known_xml read before the copy joined the result. */
+   known_xml read before the copy joined the result. A foreign element's xmlns:xlink binding another URI is dropped:
+   adjust foreign attributes keeps the element's xlink: attributes in XLink, where it would move them. */
 static int place_copied_xmlns(engine *eng, th_node *root, int known_xml) {
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        Py_ssize_t xlink = node->ns == TH_NS_HTML ? -1 : th_node_attr_find(eng->out_tree, node, "xmlns:xlink", 11);
+        if (xlink >= 0 && !ucs4_ascii_eq(node->attrs[xlink].value, node->attrs[xlink].value_len, XP_XLINK_NS_URI)) {
+            th_node_attr_del_at(eng->out_tree, node, xlink);
+        }
         Py_ssize_t index = th_node_attr_find(eng->out_tree, node, "xmlns", 5);
         if (index < 0 || (eng->method_seen && !known_xml && copied_xmlns_writable(eng, node))) {
             continue;

@@ -521,8 +521,43 @@ static int concat(xp_ctx *ctx, xp_result *args, int argc, xp_result *out) {
     return rc;
 }
 
-/* namespace-uri(): empty for HTML elements, attributes, namespace nodes, and
-   non-elements; the foreign-content URI for an SVG or MathML element. */
+/* The namespace of the attribute the arguments (or the context) name in an HTML tree, which only HTML's "adjust
+   foreign attributes" gives one, or NULL for any other node. */
+static const char *adjusted_attr_uri(xp_ctx *ctx, xp_result *args, int argc) {
+    xp_item item = {ctx->node, ctx->attr};
+    if (argc >= 1) {
+        if (args[0].kind != XP_NODESET || args[0].nodes.len == 0) {
+            return NULL;
+        }
+        item = args[0].nodes.items[0];
+    }
+    if (!xp_is_attribute(item.attr) || item.node->ns == TH_NS_HTML) {
+        return NULL;
+    }
+    Py_ssize_t name_len;
+    const char *name = xp_item_attr_name(ctx->tree, item, &name_len);
+    return xp_adjusted_attr_uri(name, name_len);
+}
+
+/* local-name() of a node of an HTML tree: its name, less the prefix of an attribute in a namespace. */
+static Py_UCS4 *html_local_name(xp_ctx *ctx, xp_result *args, int argc, Py_ssize_t *len) {
+    Py_UCS4 *name = node_name_string(ctx, args, argc, len);
+    if (name == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    if (adjusted_attr_uri(ctx, args, argc) != NULL) {
+        Py_ssize_t colon = 0;
+        while (name[colon] != ':') {
+            colon++;
+        }
+        *len -= colon + 1;
+        memmove(name, name + colon + 1, (size_t)*len * sizeof(Py_UCS4));
+    }
+    return name;
+}
+
+/* namespace-uri(): empty for HTML elements, namespace nodes, and non-elements; the foreign-content URI for an SVG or
+   MathML element, and for an attribute adjust foreign attributes puts in a namespace, that namespace. */
 static Py_UCS4 *node_namespace_uri(xp_ctx *ctx, xp_result *args, int argc, Py_ssize_t *len) {
     struct th_node *node = ctx->node;
     Py_ssize_t attr = ctx->attr;
@@ -543,6 +578,12 @@ static Py_UCS4 *node_namespace_uri(xp_ctx *ctx, xp_result *args, int argc, Py_ss
         } else if (node->ns == TH_NS_MATHML) {
             uri = XP_MATHML_NS_URI;
             uri_len = sizeof(XP_MATHML_NS_URI) - 1;
+        }
+    } else {
+        const char *adjusted = adjusted_attr_uri(ctx, args, argc);
+        if (adjusted != NULL) {
+            uri = adjusted;
+            uri_len = (Py_ssize_t)strlen(adjusted);
         }
     }
     return ucs4_from_ascii(uri, uri_len, len);
@@ -2737,9 +2778,9 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
         PyMem_Free(text);
     } else if (func_is(fn, "local-name") || func_is(fn, "name")) {
         Py_ssize_t length;
-        Py_UCS4 *text = func_is(fn, "local-name") && th_tree_is_xml(ctx->tree)
-                            ? xml_name_part(ctx, args, argc, 0, &length)
-                            : node_name_string(ctx, args, argc, &length);
+        Py_UCS4 *text = !func_is(fn, "local-name")  ? node_name_string(ctx, args, argc, &length)
+                        : th_tree_is_xml(ctx->tree) ? xml_name_part(ctx, args, argc, 0, &length)
+                                                    : html_local_name(ctx, args, argc, &length);
         rc = text == NULL ? -1 : 0; /* GCOVR_EXCL_BR_LINE: alloc */
         if (rc == 0) {              /* GCOVR_EXCL_BR_LINE: alloc */
             result_string(out, text, length);

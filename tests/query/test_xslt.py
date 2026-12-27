@@ -13580,6 +13580,85 @@ def test_transform_html_method_drops_copied_xmlns_off_html_elements(body: str, e
     assert Transform(sheet)(page) == f"<html>{expected}</html>"
 
 
+_XLINK_URI: Final[str] = "http://www.w3.org/1999/xlink"
+_PLAIN_XLINK: Final[str] = '<svg><g xlink:href="#a" k="1">t</g></svg><p>q</p>'
+_OTHER_XLINK: Final[str] = '<svg xmlns:xlink="urn:o"><g xlink:href="#a" k="1">t</g></svg>'
+_XLINK_DECLARED: Final[str] = f'<svg xmlns:xlink="{_XLINK_URI}"><g xlink:href="#a" k="1">t</g></svg>'
+_COPY_K: Final[str] = '<xsl:for-each select="//*[@k]"><xsl:copy><xsl:copy-of select="@*"/></xsl:copy></xsl:for-each>'
+
+
+@pytest.mark.parametrize(
+    ("source", "body", "expected"),
+    [
+        pytest.param(
+            _PLAIN_XLINK,
+            '<xlink:out xmlns:xlink="urn:2"><xsl:copy-of select="//*[@k]/@*"/></xlink:out>',
+            f'<xlink:out xmlns:xlink="urn:2" xmlns:ns_1="{_XLINK_URI}" ns_1:href="#a" k="1"/>',
+            id="attribute-under-other-binding",
+        ),
+        pytest.param(
+            _OTHER_XLINK,
+            '<xlink:out xmlns:xlink="urn:2"><xsl:copy-of select="//*[@k]/@*"/></xlink:out>',
+            f'<xlink:out xmlns:xlink="urn:2" xmlns:ns_1="{_XLINK_URI}" ns_1:href="#a" k="1"/>',
+            id="source-binds-other-uri",
+        ),
+        pytest.param(
+            _OTHER_XLINK,
+            '<e><xsl:copy-of select="//*[@k]/@*"/></e>',
+            f'<e xmlns:xlink="{_XLINK_URI}" xlink:href="#a" k="1"/>',
+            id="attribute-unbound",
+        ),
+        pytest.param(
+            _XLINK_DECLARED,
+            '<e><xsl:copy-of select="//*[@k]/@*"/></e>',
+            f'<e xmlns:xlink="{_XLINK_URI}" xlink:href="#a" k="1"/>',
+            id="source-declares-xlink",
+        ),
+        pytest.param(
+            _OTHER_XLINK,
+            f"<e>{_COPY_K}</e>",
+            f'<e><g xmlns:xlink="{_XLINK_URI}" xlink:href="#a" k="1" xmlns="{_SVG_URI}"/></e>',
+            id="shallow-copy",
+        ),
+        pytest.param(
+            _XLINK_DECLARED,
+            f"<e>{_COPY_K}</e>",
+            f'<e><g xmlns:xlink="{_XLINK_URI}" xlink:href="#a" k="1" xmlns="{_SVG_URI}"/></e>',
+            id="shallow-copy-declared",
+        ),
+        pytest.param(
+            _OTHER_XLINK,
+            '<xsl:copy-of select="//svg"/>',
+            f'<svg xmlns="{_SVG_URI}"><g xmlns:xlink="{_XLINK_URI}" xlink:href="#a" k="1">t</g></svg>',
+            id="deep-copy",
+        ),
+        pytest.param(
+            _XLINK_DECLARED,
+            '<xsl:copy-of select="//svg"/>',
+            f'<svg xmlns:xlink="{_XLINK_URI}" xmlns="{_SVG_URI}"><g xlink:href="#a" k="1">t</g></svg>',
+            id="deep-copy-declared",
+        ),
+        pytest.param(
+            _PLAIN_XLINK,
+            '<xlink:out xmlns:xlink="urn:2"><xsl:copy-of select="//body"/></xlink:out>',
+            f'<xlink:out xmlns:xlink="urn:2"><body><svg xmlns="{_SVG_URI}"><g xlink:href="#a" k="1"'
+            f' xmlns:xlink="{_XLINK_URI}">t</g></svg><p>q</p></body></xlink:out>',
+            id="deep-copy-under-other-binding",
+        ),
+        pytest.param(
+            _PLAIN_XLINK,
+            f'<e xmlns:xlink="{_XLINK_URI}"><xsl:copy-of select="//svg"/></e>',
+            f'<e xmlns:xlink="{_XLINK_URI}"><svg xmlns="{_SVG_URI}"><g xlink:href="#a" k="1">t</g></svg></e>',
+            id="deep-copy-under-xlink",
+        ),
+    ],
+)
+def test_transform_copied_foreign_xlink_attribute_stays_in_xlink(source: str, body: str, expected: str) -> None:
+    # HTML "adjust foreign attributes" puts xlink:href on an SVG element in XLink, whatever xmlns:xlink says
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml")
+    assert Transform(sheet)(turbohtml.parse(source)) == expected
+
+
 def test_transform_copied_html_document_element_keeps_html_method() -> None:
     page = turbohtml.parse('<html xmlns="urn:p"><body><p>t</p></body></html>')
     sheet = _sheet('<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>', method="")
