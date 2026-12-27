@@ -9086,6 +9086,24 @@ def test_converter_result_code_blocks_written_as_html_in_linear_steps(work_steps
 
 
 @pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param("", id="pass-through"),
+        pytest.param("x", id="text-after"),
+    ],
+)
+def test_converter_result_code_after_fence_an_earlier_result_left_open(after: str) -> None:
+    # the writer's opening fence may close the fence an earlier result left open, which leaves the code text out of
+    # code, so a block the result starts with is checked too
+    converters = {"p": lambda _element, text: f"````{text}", "section": lambda _element, text: f"{text}{after}"}
+    html = "<ul><li><p>p</p><section><pre>&lt;img src=x onerror=qx1z&gt;\n````</pre></section></li></ul>"
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    code = "&#60;img&#32;src&#61;x&#32;onerror&#61;qx1z&#62;&#10;&#96;&#96;&#96;&#96;"
+    assert markdown == f"- ````p\n  <pre><code>{code}</code></pre>{after}"
+    assert "<img" not in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
     ("wrap", "pre", "expected"),
     [
         pytest.param("> {}", "&gt; x", "> <pre><code>&#62;&#32;x</code></pre>", id="quote-marker"),

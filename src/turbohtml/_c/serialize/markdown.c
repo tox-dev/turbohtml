@@ -8834,10 +8834,11 @@ static void md_reading_past_block(md_label_reading *reading, Py_ssize_t fence) {
    writer's closing fence opens a fence of its own. Each block is read as the blocks before it are written. A block's
    marks move to its end, the others with the text. As a new reference, or NULL on failure. */
 static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin *marks, Py_ssize_t mark_count) {
-    /* the first block after text of the converter's, before which the result is left as it is */
+    /* the first block after text of the converter's, before which the result is left as it is, unless the output
+       before the result may hold a block open that the result goes on in */
     Py_ssize_t first = 0;
-    for (int rewritten = marks[0].at > 0; first < mark_count && (marks[first].id >= MD_ORIGIN_EITHER || !rewritten);
-         first++) {
+    for (int rewritten = marks[0].at > 0 || ctx->scan.at >= 0;
+         first < mark_count && (marks[first].id >= MD_ORIGIN_EITHER || !rewritten); first++) {
         TH_WORK_STEP();
         rewritten |= marks[first].id > MD_ORIGIN_WRITER || marks[first].id == MD_ORIGIN_EITHER;
     }
