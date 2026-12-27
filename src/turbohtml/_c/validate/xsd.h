@@ -1532,6 +1532,7 @@ static int xsd_require_head(th_schema *schema, th_node *node);
 static int xsd_require_derivation(th_schema *schema, th_node *node, const qname *name);
 static int xsd_require_attr_group_ref(th_schema *schema, th_node *node);
 static int xsd_require_boolean(th_schema *schema, th_node *node, const char *attr);
+static int xsd_require_whitespace(th_schema *schema, th_node *node);
 static int xsd_in_annotation(th_schema *schema, th_node *node);
 static int xsd_is_definition(th_schema *schema, th_node *node);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
@@ -1597,6 +1598,9 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         }
         if (xsd_fixable_facet(local, local_len) && xsd_require_boolean(schema, node, "fixed") < 0) {
             return -1;
+        }
+        if (u_eq_ascii(local, local_len, "whiteSpace")) {
+            return xsd_require_whitespace(schema, node);
         }
         if (u_eq_ascii(local, local_len, "list")) {
             return xsd_require_members(schema, node, "itemType", 1);
@@ -1699,6 +1703,28 @@ static int xsd_require_boolean(th_schema *schema, th_node *node, const char *att
     }
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "%s must be true, false, 1 or 0, not '%s'", attr,
+                 name_utf8(written, written_len, buffer, sizeof(buffer)));
+    return -1;
+}
+
+/* The value of a whiteSpace facet, which it needs, is preserve, replace or collapse (XSD 1.0 Part 2 section 4.3.6.2),
+   an NMTOKEN, so whitespace around it is no part of it. */
+static int xsd_require_whitespace(th_schema *schema, th_node *node) {
+    static const Py_UCS4 nothing[1] = {0};
+    Py_ssize_t len = 0;
+    const Py_UCS4 *value = xsd_attr(schema->tree, node, "value", &len);
+    if (value == NULL) {
+        value = nothing;
+    }
+    const Py_UCS4 *written = value;
+    const Py_ssize_t written_len = len;
+    dt_trim_bound(&value, &len);
+    if (u_eq_ascii(value, len, "preserve") || u_eq_ascii(value, len, "replace") || u_eq_ascii(value, len, "collapse") ||
+        xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    char buffer[256];
+    PyErr_Format(PyExc_ValueError, "whiteSpace must be preserve, replace or collapse, not '%s'",
                  name_utf8(written, written_len, buffer, sizeof(buffer)));
     return -1;
 }

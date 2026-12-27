@@ -2057,6 +2057,44 @@ def test_facet_fixed_compiles(facet: str) -> None:
     assert check(schema, "<r>ab</r>").valid
 
 
+@pytest.mark.parametrize(
+    ("facet", "message"),
+    [
+        pytest.param('<xs:whiteSpace value="bogus"/>', "not 'bogus'", id="unknown"),
+        pytest.param('<xs:whiteSpace value="Collapse"/>', "not 'Collapse'", id="case"),
+        pytest.param("<xs:whiteSpace/>", "not ''", id="missing"),
+    ],
+)
+def test_white_space_facet_outside_its_values_is_refused(facet: str, message: str) -> None:
+    # XSD 1.0 Part 2 section 4.3.6.2: value is required and one of preserve, replace or collapse
+    schema = (
+        f'<xs:schema {_XS}><xs:simpleType name="s"><xs:restriction base="xs:string">{facet}</xs:restriction>'
+        "</xs:simpleType></xs:schema>"
+    )
+    with pytest.raises(ValueError, match=f"^whiteSpace must be preserve, replace or collapse, {re.escape(message)}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("facet", "valid"),
+    [
+        pytest.param('<xs:whiteSpace value=" collapse "/>', True, id="collapse-written-with-spaces"),
+        pytest.param('<xs:whiteSpace value="preserve"/>', False, id="preserve"),
+        pytest.param(
+            '<xs:annotation><xs:appinfo><xs:whiteSpace value="bogus"/></xs:appinfo></xs:annotation>',
+            False,
+            id="in-annotation-content",
+        ),
+    ],
+)
+def test_white_space_facet_value_is_read_as_a_token(facet: str, *, valid: bool) -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:simpleType><xs:restriction base="xs:string">{facet}'
+        '<xs:pattern value="a b"/></xs:restriction></xs:simpleType></xs:element></xs:schema>'
+    )
+    assert check(schema, "<r>  a   b </r>").valid is valid
+
+
 def test_boolean_schema_attribute_in_annotation_content_is_ignored() -> None:
     schema = (
         f'<xs:schema {_XS}><xs:annotation><xs:appinfo><xs:complexType mixed="yes"/></xs:appinfo></xs:annotation>'
