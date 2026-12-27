@@ -10538,6 +10538,20 @@ static int write_html_xlink_names(engine *eng, th_node *root) {
     return rc;
 }
 
+static int declare_foreign_default(engine *eng, th_node *element, enum th_ns ns);
+
+/* A copy of a foreign element from an HTML parse under a result element with a default namespace carries xmlns="",
+   which tells XML output that the HTML elements below it are in no namespace; XML output then declares the foreign
+   namespace on it instead. The html method writes the same declaration, as an empty one would take the element out of
+   its namespace for an XML reader. Returns -1 on allocation failure. */
+static int write_html_foreign_default(engine *eng, th_node *element) {
+    const th_node_attr *own = xmlns_decl(eng->out_tree, element);
+    if (own == NULL || own->value_len != 0) {
+        return 0;
+    }
+    return declare_foreign_default(eng, element, element->ns);
+}
+
 /* HTML has no escape inside a comment or processing instruction, and the output method is final only once the result
    tree exists, so created and copied nodes get checked here; a PI's `>` is Serialization 3.1 err:SERE0015. A CDATA
    section copied from the source is text in the data model, and an HTML parser reads `<![CDATA[` outside foreign
@@ -10548,7 +10562,12 @@ static int prepare_html_leaves(engine *eng, th_node *root) {
         return -1;                               /* GCOVR_EXCL_LINE */
     }
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
-        if (node->type == TH_NODE_CDATA) {
+        if (node->type == TH_NODE_ELEMENT && node->ns != TH_NS_HTML) {
+            if (write_html_foreign_default(eng, node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                PyErr_NoMemory();                            /* GCOVR_EXCL_LINE */
+                return -1;                                   /* GCOVR_EXCL_LINE */
+            }
+        } else if (node->type == TH_NODE_CDATA) {
             node->type = TH_NODE_TEXT;
         } else if (node->type == TH_NODE_PI) {
             for (Py_ssize_t index = 0; index < node->text_len; index++) {
