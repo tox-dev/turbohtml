@@ -1122,6 +1122,34 @@ def test_namespace_uri_context_node_counts_svg_subtree(foreign: turbohtml.Node) 
 
 
 @pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        pytest.param("xlink:href", "href|http://www.w3.org/1999/xlink", id="xlink"),
+        pytest.param("xml:lang", "lang|http://www.w3.org/XML/1998/namespace", id="xml-lang"),
+        pytest.param("xml:space", "space|http://www.w3.org/XML/1998/namespace", id="xml-space"),
+        pytest.param("xlink:foo", "xlink:foo|", id="xlink-prefix-not-adjusted"),
+        pytest.param("xlink:hreg", "xlink:hreg|", id="xlink-name-length-not-adjusted"),
+        pytest.param("xml:base", "xml:base|", id="xml-prefix-not-adjusted"),
+        pytest.param("xml:other", "xml:other|", id="xml-prefix-long-not-adjusted"),
+        pytest.param("xlinkhref", "xlinkhref|", id="no-prefix"),
+        pytest.param("k", "k|", id="short-name"),
+    ],
+)
+def test_adjusted_foreign_attribute_names(name: str, expected: str) -> None:
+    # HTML "adjust foreign attributes" puts these in a namespace on an SVG or MathML element only
+    document = turbohtml.parse(f'<svg><a {name}="1"></a></svg><p {name}="1"></p>')
+    parts = "concat(local-name({0}), '|', namespace-uri({0}))"
+    assert document.xpath(parts.format(f"//svg//@*[name() = '{name}']")) == expected
+    assert document.xpath(parts.format(f"//p/@*[name() = '{name}']")) == f"{name}|"
+
+
+def test_adjusted_foreign_attribute_names_of_context_node() -> None:
+    document = turbohtml.parse('<math><mi xlink:href="#m" xml:lang="en">x</mi></math><p xlink:href="#p"></p>')
+    found = document.xpath("//@*[local-name() = 'href' and namespace-uri() = 'http://www.w3.org/1999/xlink']")
+    assert found == ["#m"]
+
+
+@pytest.mark.parametrize(
     ("expr", "expected"),
     [
         pytest.param("name(//processing-instruction())", "a", id="name"),
