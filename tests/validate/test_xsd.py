@@ -2785,7 +2785,7 @@ _ALL_MEMBERS: Final[str] = (
     '<xs:element name="b"/>'
     '<xs:element ref="t:a"/>'
     '<xs:element name="a" minOccurs="0"/>'
-    '<xs:element name="b" type="xs:int"/>'
+    '<xs:element name="b"/>'
     '<xs:element name="long"/>'
     "</xs:all></xs:complexType></xs:element>"
     '<xs:element name="a" type="xs:int"/></xs:schema>'
@@ -8489,6 +8489,356 @@ def _identity_constraint(constraint: str) -> str:
 def test_schema_rejected_at_compile(schema: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         XMLSchema(schema)
+
+
+def _edc_schema(content: str, definitions: str = "", attributes: str = "") -> str:
+    return (
+        f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:t="urn:t"{attributes}>{definitions}<xs:element name="r">'
+        f"<xs:complexType>{content}</xs:complexType></xs:element></xs:schema>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "name"),
+    [
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="c" type="xs:string"/><xs:element name="c" type="xs:int"/></xs:sequence>'
+            ),
+            "c",
+            id="two-named-types",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element ref="t:c"/><xs:element name="c" form="qualified" type="xs:int"/>'
+                "</xs:sequence>",
+                '<xs:element name="c" type="xs:string"/>',
+            ),
+            "c",
+            id="reference-and-qualified-local",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:choice><xs:element name="c"><xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
+                '</xs:element><xs:element name="c"><xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
+                "</xs:element></xs:choice>"
+            ),
+            "c",
+            id="two-anonymous-types",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="c" type="xs:int"/><xs:element name="c"><xs:simpleType>'
+                '<xs:restriction base="xs:int"/></xs:simpleType></xs:element></xs:sequence>'
+            ),
+            "c",
+            id="named-and-anonymous-type",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="c"/><xs:choice><xs:sequence><xs:element name="c" type="xs:int"/>'
+                "</xs:sequence></xs:choice></xs:sequence>"
+            ),
+            "c",
+            id="nested-model-group",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="c" type="xs:string"/><xs:group ref="t:g"/></xs:sequence>',
+                '<xs:group name="g"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence></xs:group>',
+            ),
+            "c",
+            id="group-after-element",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:group ref="t:g"/><xs:element name="c" type="xs:string"/></xs:sequence>',
+                '<xs:group name="g"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence></xs:group>',
+            ),
+            "c",
+            id="element-after-group",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:group ref="t:g"/><xs:group ref="t:h"/></xs:sequence>',
+                '<xs:group name="g"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence></xs:group>'
+                '<xs:group name="h"><xs:choice><xs:element name="c" type="xs:string"/></xs:choice></xs:group>',
+            ),
+            "c",
+            id="two-groups",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:complexContent><xs:extension base="t:b"><xs:sequence><xs:element name="c" type="xs:string"/>'
+                "</xs:sequence></xs:extension></xs:complexContent>",
+                '<xs:complexType name="b"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence>'
+                "</xs:complexType>",
+            ),
+            "c",
+            id="extension-and-base",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:complexContent><xs:extension base="t:b"><xs:group ref="t:h"/></xs:extension></xs:complexContent>',
+                '<xs:complexType name="b"><xs:group ref="t:g"/></xs:complexType><xs:group name="g"><xs:sequence>'
+                '<xs:element name="c" type="xs:int"/></xs:sequence></xs:group><xs:group name="h"><xs:sequence>'
+                '<xs:element name="c" type="xs:string"/></xs:sequence></xs:group>',
+            ),
+            "c",
+            id="base-and-group-merged",
+        ),
+        pytest.param(
+            _edc_schema(
+                "<xs:sequence/>",
+                '<xs:complexType name="d"><xs:complexContent><xs:extension base="t:b"/></xs:complexContent>'
+                '</xs:complexType><xs:complexType name="b"><xs:sequence><xs:element name="c" type="xs:int"/>'
+                '<xs:element name="c" type="xs:string"/></xs:sequence></xs:complexType>',
+            ),
+            "c",
+            id="base-defined-after-its-use",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:group ref="t:g"/>',
+                '<xs:complexType name="u"><xs:group ref="t:g"/></xs:complexType><xs:group name="g"><xs:choice>'
+                '<xs:element name="c" type="xs:int"/><xs:element name="c" type="xs:string"/></xs:choice></xs:group>',
+            ),
+            "c",
+            id="group-defined-after-its-use",
+        ),
+        pytest.param(
+            _edc_schema(
+                "<xs:sequence/>",
+                '<xs:group name="g"><xs:choice><xs:element name="c" type="xs:int"/><xs:element name="c"/>'
+                "</xs:choice></xs:group>",
+            ),
+            "c",
+            id="unused-group",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element ref="t:h"/><xs:element name="m" form="qualified" type="xs:string"/>'
+                "</xs:sequence>",
+                '<xs:element name="h" type="xs:string"/><xs:element name="m" type="xs:token" substitutionGroup="t:h"/>',
+            ),
+            "m",
+            id="local-after-substitution-group",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="m" form="qualified" type="xs:string"/><xs:element ref="t:h"/>'
+                "</xs:sequence>",
+                '<xs:element name="h" type="xs:string"/><xs:element name="i" type="xs:string" abstract="true" '
+                'substitutionGroup="t:h"/><xs:element name="m" type="xs:token" substitutionGroup="t:i"/>',
+            ),
+            "m",
+            id="substitution-group-member-after-local",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="d"><xs:complexType><xs:sequence><xs:element name="c" type="xs:int"/>'
+                '<xs:element name="c" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence>'
+            ),
+            "c",
+            id="type-of-a-local-declaration",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="c" type="xs:int"/><xs:element name="c" type="xs:int"/>'
+                '<xs:element name="c" type="xs:string"/><xs:element name="c" type="xs:token"/></xs:sequence>'
+            ),
+            "c",
+            id="third-type-of-a-name",
+        ),
+        pytest.param(
+            _edc_schema(
+                '<xs:sequence><xs:element name="c" type="xs:int"/><xs:element name="c"/></xs:sequence>',
+                attributes=' elementFormDefault="qualified"',
+            ),
+            "c",
+            id="declared-and-default-type",
+        ),
+    ],
+)
+def test_element_declarations_consistent_refuses_two_types(schema: str, name: str) -> None:
+    # XSD 1.0 3.8.6: element declarations of one expanded name in a content model, through its model groups, group
+    # references, extension base and substitution groups, must have the same top-level type definition
+    with pytest.raises(
+        ValueError, match=f"^elements named '{name}' in one content model must have the same named type$"
+    ):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("content", "definitions", "children"),
+    [
+        pytest.param(
+            '<xs:sequence><xs:element name="c" type="xs:int"/><xs:element name="c" type="xs:int"/></xs:sequence>',
+            "",
+            "<c>1</c><c>2</c>",
+            id="same-named-type",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element name="c"/><xs:element name="c" type="xs:anyType"/></xs:sequence>',
+            "",
+            "<c>x</c><c/>",
+            id="default-type-is-any-type",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element ref="t:a"/><xs:element ref="t:a"/></xs:sequence>',
+            '<xs:element name="a"><xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType></xs:element>'
+            '<xs:element name="c" type="xs:int"/>',
+            "<t:a>1</t:a><t:a>2</t:a>",
+            id="one-declaration-twice",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:group ref="t:g"/><xs:group ref="t:g"/></xs:sequence>',
+            '<xs:group name="g"><xs:sequence><xs:element name="c"><xs:simpleType><xs:restriction base="xs:int"/>'
+            "</xs:simpleType></xs:element></xs:sequence></xs:group>",
+            "<c>1</c><c>2</c>",
+            id="one-group-twice",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:group ref="t:g"/><xs:element name="c" type="xs:int"/></xs:sequence>',
+            '<xs:group name="g"><xs:sequence><xs:element name="e"/></xs:sequence></xs:group>',
+            "<e/><c>1</c>",
+            id="group-without-a-shared-name",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element ref="t:c"/><xs:element name="c" type="xs:int"/></xs:sequence>',
+            '<xs:element name="c" type="xs:string"/>',
+            "<t:c>x</t:c><c>1</c>",
+            id="other-namespace",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element name="c" type="xs:int"/><xs:element name="d"><xs:complexType><xs:sequence>'
+            '<xs:element name="c" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:sequence>',
+            "",
+            "<c>1</c><d><c>x</c></d>",
+            id="nested-content-model",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element name="c" form="qualified" type="xs:int"/><xs:any namespace="##targetNamespace"/>'
+            "</xs:sequence>",
+            '<xs:element name="c" type="xs:string"/>',
+            "<t:c>1</t:c><t:c>2</t:c>",
+            id="wildcard",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element name="c" type="xs:int"/><xs:element name="c" type="xs:string" minOccurs="0"'
+            ' maxOccurs="0"/><xs:group ref="t:g" minOccurs="0" maxOccurs="0"/></xs:sequence>',
+            '<xs:group name="g"><xs:sequence><xs:element name="c" type="xs:token"/></xs:sequence></xs:group>',
+            "<c>1</c>",
+            id="particle-that-never-occurs",
+        ),
+        pytest.param(
+            '<xs:complexContent><xs:restriction base="t:b"><xs:sequence><xs:element name="c" type="xs:int"/>'
+            "</xs:sequence></xs:restriction></xs:complexContent>",
+            '<xs:complexType name="b"><xs:sequence><xs:element name="c" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<c>1</c>",
+            id="restriction-leaves-out-the-base",
+        ),
+        pytest.param(
+            '<xs:complexContent><xs:extension base="t:p"><xs:sequence><xs:element name="c" type="xs:int"/>'
+            "</xs:sequence></xs:extension></xs:complexContent>",
+            "",
+            "<c>1</c><c>2</c>",
+            id="extension-repeats-a-base-name",
+        ),
+        pytest.param(
+            '<xs:complexContent><xs:extension base="xs:anyType"><xs:sequence><xs:element name="c" type="xs:int"/>'
+            "</xs:sequence></xs:extension></xs:complexContent>",
+            '<xs:complexType name="b"><xs:complexContent><xs:extension base="t:p"/></xs:complexContent>'
+            "</xs:complexType>",
+            "<c>1</c>",
+            id="extension-of-any-type",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element ref="t:h"/><xs:element name="m" form="qualified" type="xs:token"/></xs:sequence>',
+            '<xs:element name="h" type="xs:string"/><xs:element name="m" type="xs:token" substitutionGroup="t:h"/>'
+            '<xs:element name="m0"><xs:complexType><xs:sequence><xs:element name="m" type="xs:int"/></xs:sequence>'
+            "</xs:complexType></xs:element>",
+            "<t:m>x</t:m><t:m>y</t:m>",
+            id="substitution-group-member-same-type",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element ref="t:h"/><xs:element name="m" form="qualified" type="xs:string"/>'
+            "</xs:sequence>",
+            '<xs:element name="h" type="xs:string"/><xs:element name="m" type="xs:token" substitutionGroup="t:h"'
+            ' abstract="true"/>',
+            "<t:h>x</t:h><t:m>y</t:m>",
+            id="abstract-member",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element ref="t:h"/><xs:element name="m" form="qualified" type="xs:string"/>'
+            "</xs:sequence>",
+            '<xs:element name="h" type="xs:string" block="substitution"/><xs:element name="m" type="xs:token"'
+            ' substitutionGroup="t:h"/>',
+            "<t:h>x</t:h><t:m>y</t:m>",
+            id="blocked-member",
+        ),
+        pytest.param(
+            '<xs:simpleContent><xs:extension base="xs:int"><xs:attribute name="a"/></xs:extension></xs:simpleContent>',
+            '<xs:simpleType name="s"><xs:restriction base="xs:int"/></xs:simpleType><xs:attribute name="b"/>',
+            "1",
+            id="simple-content",
+        ),
+        pytest.param(
+            "\n  <xs:sequence>\n    <!-- c -->\n    <xs:element name='c' type='xs:int'/>\n    <xs:sequence/>\n"
+            "  </xs:sequence>\n",
+            "\n",
+            "<c>1</c>",
+            id="text-and-comments",
+        ),
+    ],
+)
+def test_element_declarations_consistent_accepts(content: str, definitions: str, children: str) -> None:
+    # one declaration reached twice keeps its one type; wildcards, particles that never occur, the base a restriction
+    # replaces and members a substitution group excludes take no part. Types p and q declare c with two types, which a
+    # schema needs before any content model is checked
+    split = (
+        '<xs:complexType name="p"><xs:sequence><xs:element name="c" type="xs:int"/></xs:sequence></xs:complexType>'
+        '<xs:complexType name="q"><xs:sequence><xs:element name="c" type="xs:string"/></xs:sequence>'
+        "</xs:complexType>"
+    )
+    schema = _edc_schema(content, split + definitions)
+    assert check(schema, f"<t:r xmlns:t='urn:t'>{children}</t:r>").valid
+
+
+def test_element_declarations_consistent_tells_many_names_apart() -> None:
+    # names enough to share hash slots, each declared with two types in separate content models
+    names = [f"n{index}" for index in range(64)]
+    first = "".join(f'<xs:element name="{name}" type="xs:int"/>' for name in names)
+    second = "".join(f'<xs:element name="{name}" type="xs:string" form="qualified"/>' for name in names)
+    third = "".join(f'<xs:element name="{name}" type="xs:token"/>' for name in names)
+    schema = _edc_schema(
+        f"<xs:sequence>{first}{second}</xs:sequence>",
+        f'<xs:complexType name="p"><xs:sequence>{third}</xs:sequence></xs:complexType>',
+    )
+    children = "".join(f"<{name}>1</{name}>" for name in names) + "".join(f"<t:{name}>x</t:{name}>" for name in names)
+    assert check(schema, f"<t:r xmlns:t='urn:t'>{children}</t:r>").valid
+
+
+def test_element_declarations_consistent_compiles_linearly(work_steps: WorkSteps) -> None:
+    def build(count: int) -> Callable[[], XMLSchema]:
+        # every type references the same groups and adds a name the group declares with another type elsewhere
+        types = "".join(
+            f'<xs:complexType name="t{index}"><xs:sequence><xs:group ref="t:g"/><xs:element name="d{index % 7}"'
+            ' type="xs:int"/></xs:sequence></xs:complexType>'
+            for index in range(count)
+        )
+        group = "".join(f'<xs:element name="c{index}" type="xs:int"/>' for index in range(50))
+        return partial(
+            XMLSchema,
+            _edc_schema(
+                '<xs:sequence><xs:element name="c0" type="xs:string"/><xs:element name="d0" type="xs:string"/>'
+                "</xs:sequence>",
+                f'<xs:group name="g"><xs:sequence><xs:group ref="t:h"/></xs:sequence></xs:group><xs:group name="h">'
+                f"<xs:sequence>{group}</xs:sequence></xs:group>{types}",
+            ),
+        )
+
+    work_steps.assert_linear(build, (200, 800))
 
 
 _QNAME_DEFINITIONS: Final[str] = (

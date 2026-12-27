@@ -4336,6 +4336,370 @@ static void xsd_validate_tree(valctx *ctx, th_node *instance, th_node *decl, Py_
     ns_scope_leave(ctx->schema, frame.ns_mark);
 }
 
+/* ---- Element Declarations Consistent ---- */
+
+/* XSD 1.0 §3.8.6 Element Declarations Consistent: the element declarations a model group contains, directly, through
+   the model groups it contains, or as members of the substitution group of one it contains, must agree on the type of
+   each expanded name, and that type must be a top-level definition. An entry is one such declaration: a named type is
+   kept by its index and an anonymous one by the declaration holding it, since two anonymous types are never the same
+   top-level definition while one declaration reached twice still has its one type. */
+typedef struct {
+    const xnode *own; /* the particle or substitution group member, whose name an error shows */
+    th_node *decl;    /* the declaration of an anonymous type, else NULL */
+    int type;         /* the named type, else -1 */
+    int name;         /* the expanded name's index among the names declared with more than one type */
+} xedc_entry;
+
+/* The entries of a group definition or of a complexType's content, one per expanded name. */
+typedef struct {
+    const xedc_entry *items;
+    Py_ssize_t count;
+} xedc_table;
+
+/* A member of a head's substitution group whose name is declared with more than one type. */
+typedef struct xedc_member {
+    xedc_entry entry;
+    struct xedc_member *next;
+} xedc_member;
+
+/* A schema element's state, by its xnodes index: a definition's table once measured, a head's members. */
+typedef struct {
+    const xedc_table *table;
+    xedc_member *members;
+} xedc_node;
+
+/* A name's place in the merge under way: the merge that last placed it, so a merge needs no clearing, and where. */
+typedef struct {
+    int visit;
+    Py_ssize_t at;
+} xedc_mark;
+
+typedef struct {
+    xedc_entry *names; /* each expanded name with the first declaration found in own; name turns to its index once a
+                          second type turns up */
+    Py_ssize_t name_count;
+    Py_ssize_t *slots; /* a name's index plus one, by the hash of its local name; 0 for an empty slot */
+    size_t cap;
+    int ambiguous; /* the names declared with more than one type */
+    xedc_node *nodes;
+    th_node **pending; /* complexTypes of local declarations, checked after the walk that met them */
+    Py_ssize_t pending_count;
+    xedc_mark *marks;    /* by name */
+    xedc_entry *scratch; /* a merge's entries, at most one per name */
+    int visit;
+} xedc_state;
+
+/* The kinds a walk of a definition's particles enters: its model groups. */
+static const unsigned char XEDC_MODEL_GROUPS[XSD_CHILD_KINDS + 1] = {
+    [XSD_SEQUENCE] = 1, [XSD_CHOICE] = 1, [XSD_ALL] = 1};
+
+static const xedc_table XEDC_EMPTY = {NULL, 0};
+
+static xedc_entry xsd_edc_entry(const th_schema *schema, const xnode *own) {
+    const int type = xsd_xnode(schema, schema_node_qname(schema, own->want.decl))->type;
+    const th_node *definition = schema->types[type].node;
+    if (definition == NULL || definition->parent == schema->root) {
+        return (xedc_entry){own, NULL, type, -1};
+    }
+    return (xedc_entry){own, own->want.decl, -1, -1};
+}
+
+static int xsd_edc_same(const xedc_entry *left, const xedc_entry *right) {
+    return left->type == right->type && left->decl == right->decl;
+}
+
+/* The record of the expanded name `own` declares, entered with own as its first declaration when it is new; its type
+   is read only once a second declaration of the name turns up, as most names have one. */
+static xedc_entry *xsd_edc_name(xedc_state *state, const xnode *own) {
+    const edecl *want = &own->want;
+    const int qualified = want->uri != NULL;
+    size_t slot = (size_t)(named_hash(want->local, want->local_len) ^ (uint64_t)qualified) & (state->cap - 1);
+    while (state->slots[slot] != 0) {
+        TH_WORK_STEP();
+        xedc_entry *name = &state->names[state->slots[slot] - 1];
+        const edecl *seen = &name->own->want;
+        if ((seen->uri != NULL) == qualified && u_eq_u(seen->local, seen->local_len, want->local, want->local_len)) {
+            return name;
+        }
+        slot = (slot + 1) & (state->cap - 1);
+    }
+    state->names[state->name_count] = (xedc_entry){own, NULL, -1, -1};
+    state->slots[slot] = ++state->name_count;
+    return &state->names[state->name_count - 1];
+}
+
+/* Enters every element declaration and particle under its expanded name, and numbers the names declared with more than
+   one type: only those can break the constraint. 0 when there is none, -1 with an exception when out of memory. */
+static int xsd_edc_names(th_schema *schema, xedc_state *state) {
+    Py_ssize_t count = 0;
+    for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
+        count += schema->xnodes[index].kind == XSD_ELEMENT;
+    }
+    if (count < 2) {
+        return 0;
+    }
+    state->cap = 8;
+    while (state->cap < (size_t)count * 2) {
+        state->cap *= 2;
+    }
+    state->names = arena_alloc(&schema->mem, (size_t)count * sizeof(xedc_entry));
+    state->slots = arena_alloc(&schema->mem, state->cap * sizeof(Py_ssize_t));
+    if (state->names == NULL || state->slots == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory();                               /* GCOVR_EXCL_LINE */
+        return -1;                                      /* GCOVR_EXCL_LINE */
+    }
+    memset(state->slots, 0, state->cap * sizeof(Py_ssize_t));
+    for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
+        const xnode *own = &schema->xnodes[index];
+        if (own->kind != XSD_ELEMENT) {
+            continue;
+        }
+        xedc_entry *name = xsd_edc_name(state, own);
+        if (name->name < 0 && name->own != own) {
+            const xedc_entry first = xsd_edc_entry(schema, name->own), entry = xsd_edc_entry(schema, own);
+            if (!xsd_edc_same(&first, &entry)) {
+                name->name = state->ambiguous++;
+            }
+        }
+    }
+    return state->ambiguous;
+}
+
+static int xsd_edc_add(xedc_state *state, Py_ssize_t *count, const xedc_entry *entry) {
+    TH_WORK_STEP();
+    xedc_mark *mark = &state->marks[entry->name];
+    if (mark->visit != state->visit) {
+        *mark = (xedc_mark){state->visit, *count};
+        state->scratch[(*count)++] = *entry;
+        return 0;
+    }
+    if (xsd_edc_same(&state->scratch[mark->at], entry)) {
+        return 0;
+    }
+    char buffer[256];
+    PyErr_Format(PyExc_ValueError, "elements named '%s' in one content model must have the same named type",
+                 name_utf8(entry->own->want.local, entry->own->want.local_len, buffer, sizeof(buffer)));
+    return -1;
+}
+
+static int xsd_edc_add_table(xedc_state *state, Py_ssize_t *count, const xedc_table *table) {
+    for (Py_ssize_t index = 0; index < table->count; index++) {
+        if (xsd_edc_add(state, count, &table->items[index]) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* The entries an element particle adds: its own declaration's, and those of the members of its substitution group,
+   for each whose name is declared with more than one type. */
+static int xsd_edc_add_particle(th_schema *schema, xedc_state *state, Py_ssize_t *count, const xnode *own) {
+    const xedc_entry *name = xsd_edc_name(state, own);
+    if (name->name >= 0) {
+        xedc_entry entry = xsd_edc_entry(schema, own);
+        entry.name = name->name;
+        if (xsd_edc_add(state, count, &entry) < 0) {
+            return -1;
+        }
+    }
+    const Py_ssize_t decl = xsd_xnode(schema, schema_node_qname(schema, own->want.decl)) - schema->xnodes;
+    for (const xedc_member *member = state->nodes[decl].members; member != NULL; member = member->next) {
+        if (xsd_edc_add(state, count, &member->entry) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* The node after `node` in a walk of the particles `root` states itself: it enters model groups only, so neither the
+   definition a group ref names nor the type of a local declaration is walked here. */
+static th_node *xsd_edc_next(const th_node *root, th_node *node, int descend) {
+    if (descend && node->first_child != NULL) {
+        return node->first_child;
+    }
+    while (node->next_sibling == NULL) {
+        node = node->parent;
+        if (node == root) {
+            return NULL;
+        }
+    }
+    return node->next_sibling;
+}
+
+/* The kind of a node a walk meets, XSD_CHILD_KINDS for text, a foreign element and a particle that occurs at most zero
+   times, which §3.3.2, §3.7.2 and §3.8.2 make no component at all. */
+static int xsd_edc_kind(th_schema *schema, th_node *node) {
+    if (node->type != TH_NODE_ELEMENT) {
+        return XSD_CHILD_KINDS;
+    }
+    const xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+    return own->kind >= XSD_SEQUENCE && own->kind <= XSD_ELEMENT && own->maximum == 0 ? XSD_CHILD_KINDS : own->kind;
+}
+
+/* Where a definition states its particles: a group definition and a complexType without complexContent hold them, a
+   complexContent derivation holds them for its type, and an extension adds those of its base type (§3.4.2). */
+static th_node *xsd_edc_root(th_schema *schema, th_node *definition, th_node **base) {
+    th_node *content = xsd_child(schema, definition, XSD_COMPLEX_CONTENT);
+    if (content == NULL) {
+        return definition;
+    }
+    th_node *extension = xsd_child(schema, content, XSD_EXTENSION);
+    if (extension == NULL) {
+        return xsd_child(schema, content, XSD_RESTRICTION);
+    }
+    *base = xsd_xnode(schema, schema_node_qname(schema, extension))->reference;
+    return extension;
+}
+
+static const xedc_table *xsd_edc_table(th_schema *schema, xedc_state *state, th_node *definition);
+
+/* The entries of a definition whose particles add some or that references more than one definition that has some:
+   the walk xsd_edc_table made has measured each one it references. */
+static const xedc_table *xsd_edc_merge(th_schema *schema, xedc_state *state, th_node *root, th_node *base) {
+    state->visit++;
+    Py_ssize_t count = 0;
+    if (base != NULL) {
+        /* a table holds each name once, so the first one merged cannot disagree */
+        (void)xsd_edc_add_table(state, &count, xsd_edc_table(schema, state, base));
+    }
+    int descend = 0;
+    for (th_node *node = root->first_child; node != NULL; node = xsd_edc_next(root, node, descend)) {
+        const int kind = xsd_edc_kind(schema, node);
+        descend = XEDC_MODEL_GROUPS[kind];
+        if (kind == XSD_GROUP) {
+            if (xsd_edc_add_table(state, &count, xsd_edc_table(schema, state, xsd_group_target(schema, node))) < 0) {
+                return NULL;
+            }
+        } else if (kind == XSD_ELEMENT &&
+                   xsd_edc_add_particle(schema, state, &count, xsd_xnode(schema, schema_node_qname(schema, node))) <
+                       0) {
+            return NULL;
+        }
+    }
+    xedc_table *table = arena_alloc(&schema->mem, sizeof(xedc_table));
+    xedc_entry *items = arena_alloc(&schema->mem, (size_t)count * sizeof(xedc_entry));
+    if (table == NULL || items == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory();                 /* GCOVR_EXCL_LINE */
+        return NULL;                      /* GCOVR_EXCL_LINE */
+    }
+    memcpy(items, state->scratch, (size_t)count * sizeof(xedc_entry));
+    *table = (xedc_table){items, count};
+    return table;
+}
+
+/* The entries of a group definition or a complexType, each definition measured once. One that adds none of its own and
+   references a single definition with entries shares that definition's table, so a chain of definitions costs a walk
+   of each, not a copy of everything below it. The definitions a walk references come first; group and base chains are
+   bounded by xsd_check_chains, so the recursion is too. NULL with an exception set when two entries disagree. */
+static const xedc_table *xsd_edc_table(th_schema *schema, xedc_state *state, th_node *definition) {
+    const Py_ssize_t index = xsd_xnode(schema, schema_node_qname(schema, definition)) - schema->xnodes;
+    if (state->nodes[index].table != NULL) {
+        return state->nodes[index].table;
+    }
+    th_node *base = NULL;
+    th_node *root = xsd_edc_root(schema, definition, &base);
+    const xedc_table *only = &XEDC_EMPTY;
+    Py_ssize_t refs = 0, direct = 0;
+    if (base != NULL) {
+        only = xsd_edc_table(schema, state, base);
+        if (only == NULL) {
+            return NULL;
+        }
+        refs = only->count > 0;
+    }
+    int descend = 0;
+    for (th_node *node = root->first_child; node != NULL; node = xsd_edc_next(root, node, descend)) {
+        TH_WORK_STEP();
+        const int kind = xsd_edc_kind(schema, node);
+        descend = XEDC_MODEL_GROUPS[kind];
+        if (kind == XSD_GROUP) {
+            const xedc_table *table = xsd_edc_table(schema, state, xsd_group_target(schema, node));
+            if (table == NULL) {
+                return NULL;
+            }
+            if (table->count > 0) {
+                only = table;
+                refs++;
+            }
+        } else if (kind == XSD_ELEMENT) {
+            const xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+            th_node *anonymous = xsd_child(schema, node, XSD_COMPLEX_TYPE);
+            if (anonymous != NULL) {
+                state->pending[state->pending_count++] = anonymous;
+            }
+            const Py_ssize_t decl = xsd_xnode(schema, schema_node_qname(schema, own->want.decl)) - schema->xnodes;
+            direct += xsd_edc_name(state, own)->name >= 0 || state->nodes[decl].members != NULL;
+        }
+    }
+    const xedc_table *table = direct == 0 && refs <= 1 ? only : xsd_edc_merge(schema, state, root, base);
+    state->nodes[index].table = table;
+    return table;
+}
+
+/* Checks Element Declarations Consistent on every group definition and complexType content of the schema: a
+   definition's entries hold those of every model group within it, so no model group needs a check of its own. Only
+   names declared with more than one type are kept, so a schema with none costs one pass over its declarations. Runs
+   once the types and substitution groups are built. */
+static int xsd_check_consistent(th_schema *schema) {
+    xedc_state state = {0};
+    const int ambiguous = xsd_edc_names(schema, &state);
+    if (ambiguous <= 0) {
+        return ambiguous;
+    }
+    const size_t nodes = (size_t)schema->sqname_count;
+    state.nodes = arena_alloc(&schema->mem, nodes * sizeof(xedc_node));
+    state.pending = arena_alloc(&schema->mem, nodes * sizeof(th_node *));
+    state.marks = arena_alloc(&schema->mem, (size_t)ambiguous * sizeof(xedc_mark));
+    state.scratch = arena_alloc(&schema->mem, (size_t)ambiguous * sizeof(xedc_entry));
+    if (!state.nodes || !state.pending || !state.marks || !state.scratch) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+        PyErr_NoMemory();                                                   /* GCOVR_EXCL_LINE */
+        return -1;                                                          /* GCOVR_EXCL_LINE */
+    }
+    memset(state.nodes, 0, nodes * sizeof(xedc_node));
+    memset(state.marks, 0, (size_t)ambiguous * sizeof(xedc_mark));
+    /* a head's substitution group holds each element whose chain reaches it and that may stand in for it, abstract ones
+       excepted (§3.3.6) */
+    for (Py_ssize_t index = 0; index < schema->elements.len; index++) {
+        const xnode *member = xsd_xnode(schema, schema_node_qname(schema, schema->elements.items[index].node));
+        const xedc_entry *name = xsd_edc_name(&state, member);
+        if (member->abstract || name->name < 0) {
+            continue;
+        }
+        int up = 1;
+        for (th_node *head = member->head; head != NULL;
+             head = xsd_xnode(schema, schema_node_qname(schema, head))->head) {
+            TH_WORK_STEP();
+            if (xsd_stands_in(schema, member, up++)) {
+                xedc_member *link = arena_alloc(&schema->mem, sizeof(xedc_member));
+                if (link == NULL) {   /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                    PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+                    return -1;        /* GCOVR_EXCL_LINE */
+                }
+                const Py_ssize_t at = xsd_xnode(schema, schema_node_qname(schema, head)) - schema->xnodes;
+                link->entry = xsd_edc_entry(schema, member);
+                link->entry.name = name->name;
+                link->next = state.nodes[at].members;
+                state.nodes[at].members = link;
+            }
+        }
+    }
+    for (th_node *child = schema->root->first_child; child != NULL; child = child->next_sibling) {
+        const int kind = xsd_edc_kind(schema, child);
+        th_node *definition = kind == XSD_ELEMENT ? xsd_child(schema, child, XSD_COMPLEX_TYPE)
+                              : kind == XSD_GROUP || kind == XSD_COMPLEX_TYPE ? child
+                                                                              : NULL;
+        if (definition != NULL && xsd_edc_table(schema, &state, definition) == NULL) {
+            return -1;
+        }
+    }
+    while (state.pending_count > 0) {
+        if (xsd_edc_table(schema, &state, state.pending[--state.pending_count]) == NULL) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* ---- compile & entry ---- */
 
 enum { CHAIN_GROUP, CHAIN_ATTRGROUP, CHAIN_TYPE };
@@ -4458,6 +4822,9 @@ static int xsd_compile(th_schema *schema) {
     }
     xsd_resolve_decls(schema);
     if (xsd_build_types(schema) < 0) {
+        return 0;
+    }
+    if (xsd_check_consistent(schema) < 0) {
         return 0;
     }
     if (xsd_index_choices(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
