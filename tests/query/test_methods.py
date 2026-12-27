@@ -4,7 +4,7 @@ import gc
 import re
 import sys
 import threading
-from collections.abc import Mapping
+from collections import ChainMap
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias, assert_type, cast
@@ -16,7 +16,7 @@ from turbohtml import Document, Element, XPath, XPathString, parse, parse_xml
 from turbohtml.query import Query, select
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from types import SimpleNamespace
 
 
@@ -1190,18 +1190,8 @@ def test_extensions_must_be_a_mapping(
         evaluate(extension_doc, extensions)
 
 
-class _Extensions(Mapping[tuple[str | None, str], "Callable[[SimpleNamespace], ExtensionValue]"]):
-    def __init__(self, items: ExtensionItems) -> None:
-        self._items = items
-
-    def __getitem__(self, key: tuple[str | None, str]) -> Callable[[SimpleNamespace], ExtensionValue]:
-        return self._items[key]
-
-    def __iter__(self) -> Iterator[tuple[str | None, str]]:
-        return iter(self._items)
-
-    def __len__(self) -> int:
-        return len(self._items)
+class _Extensions(ChainMap[tuple[str | None, str], "Callable[[SimpleNamespace], ExtensionValue]"]):
+    pass
 
 
 class _MappingError(Exception):
@@ -1237,7 +1227,7 @@ _EVALUATIONS: Final[list[pytest.ParameterSet]] = [
     "wrap",
     [
         pytest.param(MappingProxyType, id="mapping-proxy"),
-        pytest.param(_Extensions, id="mapping-subclass"),
+        pytest.param(_Extensions, id="chain-map-subclass"),
     ],
 )
 def test_extensions_take_any_mapping(
@@ -1286,7 +1276,7 @@ def test_extensions_mapping_error_propagates(
     "wrap",
     [
         pytest.param(MappingProxyType, id="mapping-proxy"),
-        pytest.param(_Extensions, id="mapping-subclass"),
+        pytest.param(_Extensions, id="chain-map-subclass"),
     ],
 )
 def test_extensions_mapping_read_once_per_evaluation(
