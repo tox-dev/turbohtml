@@ -1,11 +1,10 @@
 # Subsystem: query (_c/query) — XPath compilation hooks, smart-string registration, and the compiled expression object.
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import TypeAlias, TypeVar, final
+from typing import TypeAlias, final
 
 from .dom import Element, Node
 
-_XPathReturn = TypeVar("_XPathReturn", bound=str | float | bool | Element | Iterable[Element])
 _CssDeclaration: TypeAlias = tuple[str, str, bool] | tuple[str, str, bool, str]
 
 def _xpath_parse(expression: str, /) -> str: ...
@@ -53,10 +52,11 @@ class XPath:
         /,
         *,
         smart_strings: bool = ...,
-        extensions: dict[tuple[str | None, str], Callable[..., _XPathReturn]] | None = ...,
+        extensions: Mapping[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
+        | None = ...,
     ) -> None: ...
     def __call__(
-        self, node: Node, /, **variables: str | float | bool | Element | Iterable[Element]
+        self, node: Node, /, **variables: str | float | bool | Node | Iterable[Node]
     ) -> list[Node | str] | float | bool | str: ...
     @property
     def path(self) -> str: ...

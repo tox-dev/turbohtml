@@ -69,8 +69,8 @@ What turbohtml adds
 - A WHATWG-conformant parse: malformed input lands in the same tree a browser builds, where libxml2's HTML parser does
   not follow the HTML5 tree-construction algorithm.
 - One node API. XPath, CSS, and the ``find``/``find_all`` grammar are methods on every node rather than three separate
-  extension entry points, and a callable or ``extensions=`` mapping that returns an :class:`~turbohtml.Element` is
-  marshaled straight back into the evaluator's node-set.
+  extension entry points, and a callable or ``extensions=`` mapping that returns a :class:`~turbohtml.Node` is marshaled
+  straight back into the evaluator's node-set.
 - Built-in EXSLT. The ``re:``, ``set:``, ``str:``, ``math:``, and ``date:`` namespaces dispatch in the compiled-C XPath
   engine with no per-call registration; lxml has to register ``libexslt`` and re-resolve the namespace map on each
   evaluation.
@@ -274,7 +274,7 @@ so you iterate :attr:`~turbohtml.Node.children` instead of reading two string fi
       - :class:`~turbohtml.XPath` (``XPath("//a[@href=$u]")(el, u=v)``)
     - - ``el.xpath("$rows/td", rows=el.xpath("//tr"))``
       - :meth:`el.xpath("$rows/td", rows=el.xpath("//tr")) <turbohtml.Node.xpath>` (a ``$name`` variable binds a scalar,
-        an :class:`~turbohtml.Element`, or an iterable of elements; :meth:`~turbohtml.Node.xpath_one` and
+        a :class:`~turbohtml.Node`, or an iterable of nodes; :meth:`~turbohtml.Node.xpath_one` and
         :meth:`~turbohtml.Node.xpath_iter` take the same bindings)
     - - ``el.xpath("//svg:rect", namespaces={"svg": SVG})``
       - :meth:`~turbohtml.Node.xpath` with the same ``namespaces={"svg": SVG}`` (the prefix binds at evaluation time)
@@ -282,7 +282,7 @@ so you iterate :attr:`~turbohtml.Node.children` instead of reading two string fi
       - :meth:`~turbohtml.Node.select`
     - - ``etree.FunctionNamespace(None)["f"] = fn``; ``el.xpath("f(//a)")``
       - :meth:`el.xpath("f(//a)", extensions={(None, "f"): fn}) <turbohtml.Node.xpath>` (the function may return a
-        scalar, an :class:`~turbohtml.Element`, or an iterable of elements)
+        scalar, a :class:`~turbohtml.Node`, or an iterable of nodes)
     - - ``el.getroottree().getpath(el)``
       - :meth:`el.xpath_path() <turbohtml.Element.xpath_path>` (or :meth:`el.css_path() <turbohtml.Element.css_path>`
         for a CSS selector)

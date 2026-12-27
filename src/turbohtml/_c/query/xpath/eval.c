@@ -1863,8 +1863,8 @@ static int drop_repeats(xp_nodeset *set, Py_ssize_t from, xp_seen *seen) {
 
 /* The following or preceding axis for several contexts at once. Each walk runs to an end of the document, so it also
    yields every node that a context it passes on the way would. Contexts in document order let one walk pass all the
-   others. One that no walk passed (an extension function can return them unordered, and a variable can hold nodes of
-   several trees) gets a walk of its own, less the nodes an earlier walk yielded. */
+   others. One that no walk passed (a variable or an extension function can hold nodes of several trees) gets a walk
+   of its own, less the nodes an earlier walk yielded. */
 static int apply_document_step(xp_nodeset *out, const xn *step, const step_match *match, const xp_nodeset *contexts,
                                xp_seen *seen) {
     const xp_item *items = contexts->items;
@@ -2701,6 +2701,15 @@ static Py_ssize_t node_depth(struct th_node *node, Py_ssize_t *budget) {
     return depth;
 }
 
+/* A sort shares xp_order_budget(len) steps across one set of len items for comparing positions through the tree links.
+   A set whose order the links settle only after long walks (a wide sibling list, a deep chain) is ranked once instead,
+   and so are nodes in separate trees, which no link orders. */
+#define XP_ORDER_UNKNOWN 2
+
+static inline Py_ssize_t xp_order_budget(Py_ssize_t len) {
+    return 64 * len + 256;
+}
+
 /* The order of two children of one parent. The budget the caller shares across a whole sort keeps a long list from
    paying the sibling walk for every pair. */
 static int sibling_order(struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
@@ -2723,8 +2732,10 @@ static int sibling_order(struct th_node *left, struct th_node *right, Py_ssize_t
 }
 
 /* Negative when left precedes right in document (pre-order); positive otherwise; XP_ORDER_UNKNOWN once the walks spend
-   the budget or the nodes lie in separate trees. Never called with left == right. */
-static int node_before(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
+   the budget or the nodes lie in separate trees. Never called with left == right. Out of line, so item_order stays
+   small enough to inline into the sort's loop. */
+static TH_NOINLINE int node_before(xp_caches **caches, struct th_node *left, struct th_node *right,
+                                   Py_ssize_t *budget) {
     if (*caches != NULL && (*caches)->ranks.count != 0) {
         if (ranks_stale(*caches)) {
             xp_order_forget(*caches);
@@ -2782,11 +2793,6 @@ static int node_before(xp_caches **caches, struct th_node *left, struct th_node 
         return 1;
     }
     return sibling_order(walk_left, walk_right, budget);
-}
-
-/* Out of line, so the sort's own calls of node_before inline as they did. */
-TH_NOINLINE int xp_node_order(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
-    return node_before(caches, left, right, budget);
 }
 
 /* Order items sharing a node: the node itself first, then its namespace nodes, then its attributes, as XPath 1.0
@@ -3222,28 +3228,6 @@ static int sort_ranked(xp_caches **caches, xp_nodeset *ns, int unsorted) {
     return 0;
 }
 
-Py_ssize_t xp_first_out_of_order(xp_caches **caches, const xp_nodeset *set, Py_ssize_t start) {
-    const xp_nodeset none = {0};
-    ranked_item *ranked = rank_sets(caches, set, &none);
-    if (ranked == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-        return -1;        /* GCOVR_EXCL_LINE */
-    }
-    Py_ssize_t previous = start;
-    Py_ssize_t index = start + 1;
-    for (; index < set->len; index++) {
-        if (set->items[index].attr != -1 || set->items[index].node == set->items[previous].node) {
-            continue;
-        }
-        if (ranked_order(&ranked[previous], &ranked[index]) > 0) {
-            break;
-        }
-        previous = index;
-    }
-    PyMem_Free(ranked);
-    return index;
-}
-
 static int sort_unique(xp_caches **caches, xp_nodeset *ns) {
     if (ns->len < 2) {
         return 0;
@@ -3304,6 +3288,10 @@ static int sort_unique(xp_caches **caches, xp_nodeset *ns) {
     }
     ns->len = write_pos;
     return 0;
+}
+
+int xp_sort_unique(xp_caches **caches, xp_nodeset *set) {
+    return sort_unique(caches, set);
 }
 
 void xp_result_free(xp_result *result) {
@@ -4593,7 +4581,7 @@ static TH_NOINLINE uint32_t resolve_xml_attr_atom(struct th_tree *tree, const Py
 /* Resolve a step's name test once: the local part after any prefix, its interned atoms,
    and the namespace the prefix binds. Returns 0, or -3 (with *feature set) for an
    unbound prefix. */
-static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
+static int resolve_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step, step_match *match) {
     memset(match, 0, sizeof(*match));
     match->attr_atom = UINT32_MAX;
     match->local = step->str;
@@ -4607,10 +4595,15 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     if (step->test != NT_NAME && step->test != NT_NS_STAR) {
         if (step->axis == AX_ATTRIBUTE) {
             match->declarations = tree_declarations(ctx->tree);
-        } else if ((step->test == NT_TEXT || (step->axis != AX_SELF && step->test == NT_NODE)) &&
-                   !th_tree_text_plain(ctx->tree)) {
-            /* self::node(), the "." of a predicate, never meets a later run member: a context node is a run's first */
-            match->test = step->test == NT_TEXT ? NT_TEXT_RUNS : NT_NODE_RUNS;
+        } else if (step->test == NT_TEXT || (step->axis != AX_SELF && step->test == NT_NODE)) {
+            /* self::node(), the "." of a predicate, never meets a later run member: a context node is a run's first.
+               Outside XSLT, whose own functions edit nothing, a function the engine does not implement runs Python,
+               which can make a run while the walks this test serves still go on, so the tree being plain now does not
+               settle it. Only 3.11, PyPy and free-threaded builds have built-ins that call Python. */
+            int calls = prog->has_extensions || prog->has_python_calls; /* GCOVR_EXCL_BR_LINE: see above */
+            if ((calls && ctx->before_python != NULL) || !th_tree_text_plain(ctx->tree)) {
+                match->test = step->test == NT_TEXT ? NT_TEXT_RUNS : NT_NODE_RUNS;
+            }
         }
         return 0;
     }
@@ -4665,7 +4658,7 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
 
 static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step, step_match *match) {
     if (step->test != NT_NAME || ctx->name_test != NULL || (step->prefix_len == 0 && step->str_len < 64)) {
-        return resolve_step_match(ctx, step, match);
+        return resolve_step_match(prog, ctx, step, match);
     }
     xp_name_memo *memo;
     if (ctx->names != NULL) {
@@ -4699,7 +4692,7 @@ static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step,
     }
     size_t index = (size_t)(step - prog->nodes);
     if (!slot->known[index]) {
-        int rc = resolve_step_match(ctx, step, &slot->matches[index]);
+        int rc = resolve_step_match(prog, ctx, step, &slot->matches[index]);
         if (rc < 0) {
             return rc;
         }
@@ -8146,7 +8139,6 @@ static TH_NOINLINE int union_order(xp_caches **caches, const xp_nodeset *target,
 }
 
 static int nodeset_union(xp_caches **caches, xp_nodeset *target, xp_nodeset *source, int defer) {
-    /* Extension functions can return unordered nodes and duplicates. */
     if (defer || target->snapshots || source->snapshots) {
         for (Py_ssize_t index = 0; index < source->len; index++) {
             TH_WORK_STEP();

@@ -126,9 +126,9 @@ class Node:
         *,
         namespaces: dict[str, str] | None = ...,
         smart_strings: bool = ...,
-        extensions: dict[tuple[str | None, str], Callable[..., str | float | bool | Element | Iterable[Element]]]
+        extensions: Mapping[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
         | None = ...,
-        **variables: str | float | bool | Element | Iterable[Element],
+        **variables: str | float | bool | Node | Iterable[Node],
     ) -> list[Node | str] | float | bool | str: ...
     def xpath_iter(
         self,
@@ -137,9 +137,9 @@ class Node:
         *,
         namespaces: dict[str, str] | None = ...,
         smart_strings: bool = ...,
-        extensions: dict[tuple[str | None, str], Callable[..., str | float | bool | Element | Iterable[Element]]]
+        extensions: Mapping[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
         | None = ...,
-        **variables: str | float | bool | Element | Iterable[Element],
+        **variables: str | float | bool | Node | Iterable[Node],
     ) -> Iterator[Node | str | float | bool]: ...
     def xpath_one(
         self,
@@ -148,9 +148,9 @@ class Node:
         *,
         namespaces: dict[str, str] | None = ...,
         smart_strings: bool = ...,
-        extensions: dict[tuple[str | None, str], Callable[..., str | float | bool | Element | Iterable[Element]]]
+        extensions: Mapping[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
         | None = ...,
-        **variables: str | float | bool | Element | Iterable[Element],
+        **variables: str | float | bool | Node | Iterable[Node],
     ) -> Node | str | float | bool | None: ...
     def equals(self, other: Node, /) -> bool: ...
     def matches(self, selector: str, /) -> bool: ...

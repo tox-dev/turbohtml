@@ -1174,13 +1174,13 @@ _SVG_NS: Final[dict[str, str]] = {"svg": "http://www.w3.org/2000/svg"}
 _COUNT_EXTENSIONS: Final[
     dict[
         tuple[str | None, str],
-        Callable[[SimpleNamespace, list[Element]], str | float | bool | Element | Iterable[Element]],
+        Callable[[SimpleNamespace, list[Element]], str | float | bool | Node | Iterable[Node]],
     ]
 ] = {(None, "ext_count"): _count_ext}
 _NODESET_EXTENSIONS: Final[
     dict[
         tuple[str | None, str],
-        Callable[[SimpleNamespace, list[Element]], str | float | bool | Element | Iterable[Element]],
+        Callable[[SimpleNamespace, list[Element]], str | float | bool | Node | Iterable[Node]],
     ]
 ] = {(None, "ext_first_two"): _first_two_ext}
 _REUSE: Final[turbohtml.XPath] = turbohtml.XPath("//a[@href]")

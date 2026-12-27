@@ -125,7 +125,7 @@ quotes or special characters cannot break the query:
 
     ['out']
 
-A variable can also hold a node-set: bind an :class:`~turbohtml.Element` or any iterable of elements (a prior
+A variable can also hold a node-set: bind a :class:`~turbohtml.Node` or any iterable of nodes (a prior
 :meth:`~turbohtml.Node.xpath` result) and feed it back into a later expression instead of re-walking the tree. The
 node-set joins path steps, ``count()``, unions, and predicates like any other node-set:
 
@@ -209,10 +209,12 @@ limits:
 - ``\B`` matches the empty string, and ``\b`` never does.
 
 Register your own functions under ``extensions={(namespace, name): callable}`` (use ``None`` for the namespace to call
-the function unprefixed). The callable receives a context whose ``context_node`` is the current element, then the
-evaluated arguments: a node-set arrives as a ``list`` of :class:`~turbohtml.Element`, and a string, number, or boolean
-as the matching Python scalar. Returning a ``str``, number, or ``bool`` produces a scalar; returning an element or an
-iterable of elements produces a node-set that feeds later path steps and predicates, exactly as in ``lxml``:
+the function unprefixed). The callable receives a context whose ``context_node`` is the current node (an attribute's
+owner element when the context is an attribute), then the evaluated arguments: a node-set arrives as a ``list`` holding
+each node as a :class:`~turbohtml.Node` and each text or attribute node as its ``str`` value, and a string, number, or
+boolean as the matching Python scalar. Returning a ``str``, number, or ``bool`` produces a scalar; returning a node or
+an iterable of nodes produces a node-set that feeds later path steps and predicates, exactly as in ``lxml``. Like every
+XPath node-set, it is in document order and holds each node once, whatever order and repeats the function returned:
 
 .. testcode::
 
@@ -234,7 +236,8 @@ iterable of elements produces a node-set that feeds later path steps and predica
     ['a', 'b']
 
 Every element in a returned node-set must belong to the document being queried; returning one from another parse raises
-``ValueError``. So does a node-set variable whose iterable moves the context node into another tree while it is read.
+``ValueError``. So does a node-set variable whose iterable moves the context node into another tree while it is read,
+and a :class:`~turbohtml.Doctype` in a variable or a returned node-set, since the XPath data model has no doctype node.
 Already-selected attributes retain their names and values across callbacks; later selections see current values, and
 unions keep the first selected value for each owner and attribute name. The order in which an extension function is
 called across context nodes is unspecified and may change between releases, so do not rely on it.
@@ -290,8 +293,7 @@ read from document data can request.
 element's string-value is the text of all its descendants, so a member inside another member repeats text, and a set of
 nested elements such as ``//div`` holds the innermost text once for each level. One call may gather 2,621,440 characters
 (10 MiB) of such repeated text before it raises :exc:`ValueError`. Members that do not contain one another spend none of
-it. A node-set an extension function returns out of document order spends it on every member from the first one out of
-place.
+it.
 
 ``str:tokenize`` and ``str:split`` are not built in: they would have to synthesize token nodes, and the engine's
 node-sets only reference nodes that already exist in the tree. Likewise ``date:`` reads an explicit date string rather
