@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import copy
 import inspect
+import traceback
 import types
 from collections.abc import Callable
-from typing import Any, Final, TypeAlias
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, TypeAlias
 
 import html5lib
 from html5lib import html5parser
@@ -15,12 +17,16 @@ from html5lib.html5parser import impliedTagToken
 from html5lib.treebuilders import base as treebuilder_base
 from html5lib.treebuilders.base import Marker
 
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
+
 _Untyped: TypeAlias = Any  # simplint: ignore[imprecise-annotation]  # html5lib ships no types for its phases
 _Token: TypeAlias = dict[str, Any]  # simplint: ignore[imprecise-annotation]  # html5lib token dictionaries
 _Kwargs: TypeAlias = Any  # simplint: ignore[imprecise-annotation]  # html5lib keyword arguments pass through unchanged
 _Process: TypeAlias = Callable[[_Untyped, _Token], _Token | None]
 
 
+_HTML5LIB: Final[Path] = Path(html5lib.__file__).parent
 _TEMPLATE: Final[tuple[str, str]] = (namespaces["html"], "template")
 # html5lib's special category and scope lists omit template, which the standard includes in both; the tree builder
 # reads these sets at parse time, so they are replaced once for every parser.
@@ -38,8 +44,16 @@ treebuilder_base.listElementsMap = {
 }
 
 
-def parse_reference(markup: str) -> _Untyped:
-    return html5lib_parser(namespaceHTMLElements=False).parse(markup)
+def parse_reference(markup: str) -> Element | None:
+    # None when an assert inside html5lib fires: the reference has no answer for that input, and the caller skips the
+    # comparison rather than report html5lib's own failure as a turbohtml finding. An assert raised from the corrections
+    # in this module, or any other exception, still propagates.
+    try:
+        return html5lib_parser(namespaceHTMLElements=False).parse(markup)
+    except AssertionError as error:
+        if not Path(traceback.extract_tb(error.__traceback__)[-1].filename).is_relative_to(_HTML5LIB):
+            raise
+        return None
 
 
 def html5lib_parser(**kwargs: _Kwargs) -> html5lib.HTMLParser:
@@ -678,12 +692,19 @@ def _table_body_end_table(self: _Untyped, token: _Token) -> _Token | None:
 
 
 def _clear_stack_to(names: tuple[str, ...]) -> Callable[[_Untyped], None]:
-    # WHATWG "clear the stack back to a table ... context": pops until one of the names, which include template.
+    # WHATWG "clear the stack back to a table ... context": pops until an HTML element of one of the names, which
+    # include template. A foreign element of the same name, like the MathML html in
+    # `<table><tbody><math><html></table>`, is popped too; stopping there leaves the table body open and the end tag
+    # is reprocessed forever.
     def clear(self: _Untyped) -> None:
-        while self.tree.openElements[-1].name not in names:
+        while not _is_html(self, self.tree.openElements[-1], names):
             self.tree.openElements.pop()
 
     return clear
+
+
+def _is_html(self: _Untyped, node: _Untyped, names: tuple[str, ...]) -> bool:
+    return node.name in names and node.namespace == self.tree.defaultNamespace
 
 
 def _end_tag_tr(self: _Untyped, _token: _Token) -> None:
