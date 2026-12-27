@@ -9135,7 +9135,7 @@ def test_element_declarations_consistent_limits_its_work() -> None:
 _UPA_HEADS: Final[str] = '<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>'
 _UPA_ELEMENT: Final[str] = "two particles can take element '{}'"
 _UPA_WILDCARD: Final[str] = "a wildcard and an element particle can both take element '{}'"
-_UPA_WILDCARDS: Final[str] = "two wildcards can take an element of the same namespace"
+_UPA_WILDCARDS: Final[str] = "wildcards of namespace '{}' and '{}' can both take an element of the same namespace"
 _UPA_UNREACHED: Final[str] = '<xs:element name="a" minOccurs="0"/>{}<xs:element name="a"/>'
 _UPA_GROUP_A: Final[str] = '<xs:group name="g"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>'
 _UPA_AMBIGUOUS_GROUP: Final[str] = (
@@ -9268,13 +9268,13 @@ _UPA_SMALL_HEADS: Final[str] = (
         pytest.param(
             "",
             '<xs:sequence><xs:any namespace="##other" minOccurs="0"/><xs:any namespace="urn:x"/></xs:sequence>',
-            _UPA_WILDCARDS,
+            _UPA_WILDCARDS.format("##other", "urn:x"),
             id="other-wildcard-meets-listed-namespace",
         ),
         pytest.param(
             "",
             '<xs:choice><xs:any namespace="##local urn:x"/><xs:any namespace="urn:y urn:x"/></xs:choice>',
-            _UPA_WILDCARDS,
+            _UPA_WILDCARDS.format("##local urn:x", "urn:y urn:x"),
             id="lists-share-a-namespace",
         ),
         pytest.param(
@@ -9351,13 +9351,13 @@ _UPA_SMALL_HEADS: Final[str] = (
         pytest.param(
             "",
             '<xs:choice><xs:any/><xs:any namespace="##other"/></xs:choice>',
-            _UPA_WILDCARDS,
+            _UPA_WILDCARDS.format("##any", "##other"),
             id="open-wildcards",
         ),
         pytest.param(
             "",
             '<xs:choice><xs:any/><xs:any namespace="urn:x"/></xs:choice>',
-            _UPA_WILDCARDS,
+            _UPA_WILDCARDS.format("##any", "urn:x"),
             id="any-beside-listed-namespace",
         ),
         pytest.param(
@@ -9401,7 +9401,7 @@ _UPA_SMALL_HEADS: Final[str] = (
         pytest.param(
             '<xs:group name="g"><xs:sequence><xs:any namespace="##other"/></xs:sequence></xs:group>',
             '<xs:sequence><xs:any minOccurs="0"/><xs:group ref="g"/></xs:sequence>',
-            _UPA_WILDCARDS,
+            _UPA_WILDCARDS.format("##other", "##any"),
             id="wildcard-then-group-of-wildcard",
         ),
         pytest.param(
@@ -9415,7 +9415,7 @@ _UPA_SMALL_HEADS: Final[str] = (
             '<xs:group name="g1"><xs:sequence><xs:any namespace="##other"/></xs:sequence></xs:group>'
             '<xs:group name="g2"><xs:sequence><xs:any namespace="urn:x"/></xs:sequence></xs:group>',
             '<xs:choice><xs:group ref="g1"/><xs:group ref="g2"/></xs:choice>',
-            _UPA_WILDCARDS,
+            _UPA_WILDCARDS.format("##other", "urn:x"),
             id="groups-start-with-wildcards-alike",
         ),
         pytest.param(
@@ -9448,13 +9448,13 @@ _UPA_SMALL_HEADS: Final[str] = (
         pytest.param(
             '<xs:group name="g"><xs:sequence><xs:any namespace="##other"/></xs:sequence></xs:group>',
             '<xs:sequence><xs:any minOccurs="0" maxOccurs="unbounded"/><xs:group ref="g"/></xs:sequence>',
-            _UPA_WILDCARDS,
+            _UPA_WILDCARDS.format("##other", "##any"),
             id="open-wildcard-before-a-group-of-another",
         ),
         pytest.param(
             '<xs:group name="g"><xs:sequence><xs:any namespace="urn:y urn:x urn:x"/></xs:sequence></xs:group>',
             '<xs:sequence><xs:any namespace="urn:x" maxOccurs="unbounded"/><xs:group ref="g"/></xs:sequence>',
-            _UPA_WILDCARDS,
+            _UPA_WILDCARDS.format("urn:y urn:x urn:x", "urn:x"),
             id="wildcard-before-a-group-of-one-listing-its-namespace",
         ),
         pytest.param(
@@ -9859,11 +9859,36 @@ _UPA_TARGET: Final[str] = ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormD
 @pytest.mark.parametrize(
     ("extra", "wildcard", "clash"),
     [
-        pytest.param('<xs:any namespace="##other"/>', 'namespace="##other"', _UPA_WILDCARDS, id="open-beside-open"),
-        pytest.param('<xs:any namespace="urn:y urn:x"/>', 'namespace="urn:x"', _UPA_WILDCARDS, id="list-beside-list"),
-        pytest.param('<xs:any namespace="##local"/>', 'namespace="##local"', _UPA_WILDCARDS, id="local-beside-local"),
-        pytest.param('<xs:any namespace="urn:x"/>', 'namespace="##other"', _UPA_WILDCARDS, id="open-beside-list"),
-        pytest.param('<xs:any namespace="##other"/>', 'namespace="urn:q"', _UPA_WILDCARDS, id="list-beside-open"),
+        pytest.param(
+            '<xs:any namespace="##other"/>',
+            'namespace="##other"',
+            _UPA_WILDCARDS.format("##other", "##other"),
+            id="open-beside-open",
+        ),
+        pytest.param(
+            '<xs:any namespace="urn:y urn:x"/>',
+            'namespace="urn:x"',
+            _UPA_WILDCARDS.format("urn:y urn:x", "urn:x"),
+            id="list-beside-list",
+        ),
+        pytest.param(
+            '<xs:any namespace="##local"/>',
+            'namespace="##local"',
+            _UPA_WILDCARDS.format("##local", "##local"),
+            id="local-beside-local",
+        ),
+        pytest.param(
+            '<xs:any namespace="urn:x"/>',
+            'namespace="##other"',
+            _UPA_WILDCARDS.format("urn:x", "##other"),
+            id="open-beside-list",
+        ),
+        pytest.param(
+            '<xs:any namespace="##other"/>',
+            'namespace="urn:q"',
+            _UPA_WILDCARDS.format("##other", "urn:q"),
+            id="list-beside-open",
+        ),
         pytest.param("", 'namespace="##targetNamespace"', _UPA_WILDCARD.format("g_32"), id="target-beside-names"),
     ],
 )

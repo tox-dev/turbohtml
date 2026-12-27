@@ -5060,6 +5060,12 @@ static int xsd_check_consistent(th_schema *schema) {
 
 enum { XUPA_ELEMENT = 1, XUPA_WILD, XUPA_TABLE, XUPA_END, XUPA_LIMIT, XUPA_LINK, XUPA_URI, XUPA_SHOWN };
 
+/* What a clash names: the element two particles can take, or the two wildcards that can take one namespace. */
+typedef struct {
+    const edecl *name;
+    th_node *wilds[2];
+} xupa_clash;
+
 /* Tables smaller than this are copied into the one a definition builds and join a state as their entries; larger ones
    are shared by reference. */
 #define XUPA_SHARED_TABLE 32
@@ -5138,7 +5144,7 @@ typedef struct {
     Py_ssize_t first_count, tail_count;
     int nullable, passable;
     int conflict; /* a state inside it is ambiguous: the kind of the clash, else 0 */
-    const edecl *name;
+    xupa_clash clash;
     int built;
     int frozen; /* first and tail are built: a type's are only once an extension names it as its base */
 } xupa_summary;
@@ -5205,7 +5211,7 @@ typedef struct {
     th_node **pending; /* complexTypes of local declarations, checked after the walk that met them */
     Py_ssize_t pending_count;
     int conflict;
-    const edecl *name;
+    xupa_clash clash;
     int tables;
     int64_t steps, limit;
 } xupa_state;
@@ -5319,7 +5325,13 @@ static Py_ssize_t xsd_upa_uri_link(xupa_state *state, const named_node *uri, uin
 /* Records the first clash the walk meets; the caller unwinds with -1. */
 static int xsd_upa_clash(xupa_state *state, int kind, const edecl *name) {
     state->conflict = kind;
-    state->name = name;
+    state->clash = (xupa_clash){name, {NULL, NULL}};
+    return -1;
+}
+
+static int xsd_upa_wilds_clash(xupa_state *state, th_node *wild, th_node *met) {
+    state->conflict = XUPA_WILD;
+    state->clash = (xupa_clash){&XUPA_NO_NAME, {wild, met}};
     return -1;
 }
 
@@ -5481,7 +5493,8 @@ static int xsd_upa_query_wild(xupa_state *state, const th_schema *schema, th_nod
         latest = xsd_upa_later(latest, xsd_upa_link(state, XUPA_OPEN_LINK));
     }
     if (latest >= 0) {
-        return state->log[latest].item.particle == wild ? 1 : xsd_upa_clash(state, XUPA_WILD, &XUPA_NO_NAME);
+        th_node *met = state->log[latest].item.particle;
+        return met == wild ? 1 : xsd_upa_wilds_clash(state, wild, met);
     }
     for (int space = 0; space < 2; space++) {
         const edecl *name = admits[space] ? xsd_upa_space_name(state, space) : NULL;
@@ -5506,7 +5519,7 @@ static int xsd_upa_query_wild(xupa_state *state, const th_schema *schema, th_nod
             met = entry != NULL ? xsd_upa_other(entry->wilds, wild) : NULL;
         }
         if (met != NULL) {
-            return xsd_upa_clash(state, XUPA_WILD, &XUPA_NO_NAME);
+            return xsd_upa_wilds_clash(state, wild, met);
         }
     }
     return 0;
@@ -6218,7 +6231,9 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
 static int xsd_upa_reference(th_schema *schema, xupa_state *state, th_node *particle) {
     const xupa_summary *summary = xsd_upa_summary(schema, state, xsd_group_target(schema, particle), 1);
     if (summary->conflict != 0) {
-        return xsd_upa_clash(state, summary->conflict, summary->name);
+        state->conflict = summary->conflict;
+        state->clash = summary->clash;
+        return -1;
     }
     for (Py_ssize_t index = 0; index < summary->tail_count; index++) {
         if (xsd_upa_query(state, schema, &summary->tail[index]) < 0) {
@@ -6432,7 +6447,7 @@ static int xsd_upa_keep_clash(xupa_state *state, xupa_summary *summary) {
         return xsd_upa_overspent(state);
     }
     summary->conflict = state->conflict;
-    summary->name = state->name;
+    summary->clash = state->clash;
     return 0;
 }
 
@@ -6454,7 +6469,7 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
     }
     if (inherited != NULL && inherited->conflict != 0) {
         summary->conflict = inherited->conflict;
-        summary->name = inherited->name;
+        summary->clash = inherited->clash;
         return summary;
     }
     if (model != NULL && xsd_upa_prepare(schema, state, model) < 0) {
@@ -6490,7 +6505,7 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
             if (xsd_upa_query(state, schema, &first->items[index]) < 0) {
                 xsd_upa_undo(state, 0);
                 summary->conflict = state->conflict;
-                summary->name = state->name;
+                summary->clash = state->clash;
                 return summary;
             }
         }
@@ -6534,6 +6549,17 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
 }
 
 /* How an error names a complexType: by its name, or by the element whose anonymous type it is. */
+/* A wildcard's namespace attribute as written, ##any when it has none. */
+static const char *xsd_upa_wild_spec(th_schema *schema, th_node *wild, char *buffer, size_t size) {
+    Py_ssize_t len = 0;
+    const Py_UCS4 *spec = xsd_attr(schema->tree, wild, "namespace", &len);
+    if (spec == NULL) {
+        snprintf(buffer, size, "##any");
+        return buffer;
+    }
+    return name_utf8(spec, len, buffer, size);
+}
+
 static const char *xsd_upa_subject(th_schema *schema, th_node *type, char *buffer, size_t size) {
     char name[200];
     Py_ssize_t len = 0;
@@ -6559,22 +6585,29 @@ static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
         return 0;
     }
     char subject[256], name[200];
-    const char *shown = name_utf8(summary->name->local, summary->name->local_len, name, sizeof(name));
+    const edecl *clashed = summary->clash.name;
+    const char *shown = name_utf8(clashed->local, clashed->local_len, name, sizeof(name));
     if (summary->conflict == XUPA_ELEMENT) {
         PyErr_Format(PyExc_ValueError,
                      "the content model of %s is ambiguous: two particles can take element '%s' (Unique Particle "
                      "Attribution)",
                      xsd_upa_subject(schema, type, subject, sizeof(subject)), shown);
-    } else if (summary->name != &XUPA_NO_NAME) {
+    } else if (clashed != &XUPA_NO_NAME) {
         PyErr_Format(PyExc_ValueError,
                      "the content model of %s is ambiguous: a wildcard and an element particle can both take element "
                      "'%s' (Unique Particle Attribution)",
                      xsd_upa_subject(schema, type, subject, sizeof(subject)), shown);
     } else {
+        /* document order names them, whichever the walk met first */
+        th_node *const *wilds = summary->clash.wilds;
+        const int later = wilds[0]->seq > wilds[1]->seq;
+        char first[200], second[200];
         PyErr_Format(PyExc_ValueError,
-                     "the content model of %s is ambiguous: two wildcards can take an element of the same namespace "
-                     "(Unique Particle Attribution)",
-                     xsd_upa_subject(schema, type, subject, sizeof(subject)));
+                     "the content model of %s is ambiguous: wildcards of namespace '%s' and '%s' can both take an "
+                     "element of the same namespace (Unique Particle Attribution)",
+                     xsd_upa_subject(schema, type, subject, sizeof(subject)),
+                     xsd_upa_wild_spec(schema, wilds[later], first, sizeof(first)),
+                     xsd_upa_wild_spec(schema, wilds[!later], second, sizeof(second)));
     }
     return -1;
 }
