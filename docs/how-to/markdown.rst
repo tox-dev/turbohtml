@@ -333,9 +333,16 @@ happens where readers may take the lines apart in different ways (for example af
 with a link reference definition, a line that opens a fence, heading, quote or list item and holds a ``|`` above a table
 delimiter row, which markdown-it reads as a table, or a tab in the indentation of a quote or list item) and a result
 could have opened a fence or HTML block there, with an HTML block still open, and in a converted element whose children
-hold a result that left a fence open, as the converter may move or repeat that text. A renderer that escapes raw HTML
-shows that block as its markup, and one that drops it shows nothing; a document without converters, or whose results
-close the blocks they open, never leads to it.
+hold a result that left a fence open, as the converter may move or repeat that text. The same goes for a code block in
+a result that holds the text the converter was handed once and unchanged, where text before the block, the converter's
+own or an earlier result's, leaves the block's lines out of the writer's fence, such as a quote, list or heading marker,
+a tab, a fence line, or indentation the fence would strip from a code line; each space and ASCII punctuation character
+of the code becomes a character reference, so the block takes up to six times as many characters. A fence that holds
+keeps the text as written, and a result that rewrites or repeats the text it was handed keeps its blocks as the
+converter wrote them. Where the converter's text also puts the line four columns in, as a tab does, a reader takes the
+line for an indented code block and shows the markup as code. A renderer that escapes raw HTML shows that block as its
+markup, and one that drops it shows nothing; a document without converters, or whose results close the blocks they open,
+never leads to it.
 
 To unwrap whole tags without a callable, set the ``strip`` or ``convert`` field, the two mutually exclusive filters
 ``markdownify`` exposes under the same names (passing both raises ``ValueError`` when the ``Markdown`` is built).
