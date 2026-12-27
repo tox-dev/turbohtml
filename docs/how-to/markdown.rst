@@ -285,9 +285,9 @@ result whose backtick run has no closer, or whose link destination is still open
 writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart. A code span the writer put in
 a converted element becomes ``<code>`` HTML too, its code as character references, when the converters' text may break
 it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code block written as
-such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. On a line where the converters
-wrote a run of three backticks before it, the span gets a ``<!--`-->`` comment before it, whose backtick keeps that run
-from opening a code fence.
+such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a run of three
+backticks or tildes that may open a code fence stays a span, since without its backticks the run might open one, and so
+do the spans inside such a fence.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level

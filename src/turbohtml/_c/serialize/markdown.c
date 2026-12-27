@@ -9000,6 +9000,28 @@ static void md_put_span_code(md_ctx *ctx, sbuf *out, const md_span_source *sourc
     PyMem_Free(content.data);
 }
 
+/* Text read a character at a time for a run of three backticks or tildes that only container markers and spaces lead
+   on its line, so that it may open a code fence (CommonMark 4.5). */
+typedef struct {
+    Py_UCS4 last;   /* the character read last */
+    Py_ssize_t run; /* the length of the run of backticks or tildes it ends */
+    int lead;       /* the line holds only container markers and spaces so far */
+    int head;       /* the run starts where it does */
+    int fence;      /* a run that may open a code fence was read */
+} md_fence_lead;
+
+static void md_fence_lead_step(md_fence_lead *read, Py_UCS4 character) {
+    int mark = character == '`' || character == '~';
+    read->head = mark && character == read->last ? read->head : read->lead;
+    read->run = mark && character == read->last ? read->run + 1 : mark;
+    read->lead = character == '\n' ||
+                 (read->lead && (character == ' ' || character == '\t' || character == '>' || character == '-' ||
+                                 character == '*' || character == '+' || character == '.' || character == ')' ||
+                                 (character >= '0' && character <= '9')));
+    read->fence |= read->run >= 3 && read->head;
+    read->last = character;
+}
+
 /* The result with each code span the writer put in a converted element (MD_ORIGIN_SPAN) that the converters' text may
    break written as md_put_span_code writes it: a backtick of theirs before the span may open a span that the span's
    own run closes, or that a run in its code does, or lengthen its opening run, and a backtick right after it, or an
@@ -9008,7 +9030,8 @@ static void md_put_span_code(md_ctx *ctx, sbuf *out, const md_span_source *sourc
    after whose closing run it writes a span raw, so without such text (span_doubt) no span needs it. Marks move with the
    text. As a new reference, or NULL on failure. */
 static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks, Py_ssize_t mark_count) {
-    if (!ctx->span_doubt) {
+    /* an earlier result may have left a code fence open where the result goes */
+    if (!ctx->span_doubt || ctx->scan.at >= 0) {
         return Py_NewRef(result);
     }
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
@@ -9019,13 +9042,20 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
     }
     sbuf text = {0}; /* from the first span rewritten on, the result as rewritten up to copied */
     Py_ssize_t copied = 0;
-    Py_ssize_t scanned = 0; /* the result is read up to here for a run of three backticks on its line */
-    Py_ssize_t run = 0;
-    int fence = 0;
-    int ticked = 0; /* the converters' text so far holds a backtick, from the text before the first mark on */
-    for (Py_ssize_t index = 0; !ticked && index < marks[0].at; index++) {
+    /* past a run of three backticks or tildes, a span may sit in a code fence, where its code would show as character
+       references, or on the fence's opening line, which taking the span's backticks off the line may let open
+       (CommonMark 4.5). From there on the spans are left as the writer wrote them */
+    int raw = 0;
+    md_fence_lead read = {.lead = 1};
+    for (Py_ssize_t index = ctx->line_start; index < ctx->out.len; index++) {
         TH_WORK_STEP();
-        ticked = data[index] == '`';
+        md_fence_lead_step(&read, ctx->out.data[index]);
+    }
+    Py_ssize_t scanned = 0; /* the result is read up to here for a run that may open a code fence */
+    int ticked = 0;         /* the converters' text so far holds a backtick, from the text before the first mark on */
+    for (Py_ssize_t index = 0; index < marks[0].at; index++) {
+        TH_WORK_STEP();
+        ticked |= data[index] == '`';
     }
     for (Py_ssize_t mark = 0; mark < mark_count; mark++) {
         TH_WORK_STEP();
@@ -9033,11 +9063,15 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         Py_ssize_t id = marks[mark].id;
         Py_ssize_t past = mark + 1 < mark_count ? marks[mark + 1].at : len;
         marks[mark].at += text.len - copied;
-        for (Py_ssize_t index = at; !ticked && (id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER) && index < past;
-             index++) {
+        for (Py_ssize_t index = at; (id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER) && index < past; index++) {
             TH_WORK_STEP();
-            ticked = data[index] == '`';
+            ticked |= data[index] == '`';
         }
+        for (; scanned < at; scanned++) {
+            TH_WORK_STEP();
+            md_fence_lead_step(&read, data[scanned]);
+        }
+        raw |= read.fence;
         if (id > MD_ORIGIN_SPAN) {
             continue;
         }
@@ -9046,20 +9080,10 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
             TH_WORK_STEP();
             slashes++;
         }
-        if (!ticked && slashes % 2 == 0 && (past == len || data[past] != '`')) {
+        if (raw || (!ticked && slashes % 2 == 0 && (past == len || data[past] != '`'))) {
             continue;
         }
         sbuf_put_run(&text, &data[copied], at - copied);
-        /* a run of three backticks before the span on its line may open a code fence that only a backtick past it in
-           its info string keeps from opening (CommonMark 4.5), so a comment holding one stands in for the span's */
-        for (; scanned < at; scanned++) {
-            TH_WORK_STEP();
-            run = data[scanned] == '`' ? run + 1 : 0;
-            fence = data[scanned] != '\n' && (fence || run >= 3);
-        }
-        if (fence) {
-            md_puts8(&text, "<!--`-->");
-        }
         if (slashes % 2 == 1) {
             sbuf_putc(&text, '\\'); /* the converter's backslash would escape the `<`; paired, it shows as written */
         }
