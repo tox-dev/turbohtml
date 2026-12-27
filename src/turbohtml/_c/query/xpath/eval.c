@@ -1381,11 +1381,11 @@ static int apply_descendant_step(xp_nodeset *out, struct th_node *root, const xn
    operations. */
 #define XP_NAMESPACE_EIGHTHS 16
 
-/* The namespace nodes one step's node-set may hold: 64 MiB, the allowance of the evaluation's kept values. Every
-   element has a namespace node per prefix in scope, so a document declaring a few thousand prefixes on its root gives a
-   step over its elements a node-set of elements times prefixes, which no other axis reaches: 150 million items and 2 GB
-   from 217 KB of input. */
-#define XP_NAMESPACE_HELD_ITEMS (((size_t)64 * 1024 * 1024) / sizeof(xp_item))
+/* The namespace nodes one step's node-set may hold: the documented count, 64 MiB of items on a 64-bit build, the
+   allowance of the evaluation's kept values. Every element has a namespace node per prefix in scope, so a document
+   declaring a few thousand prefixes on its root gives a step over its elements a node-set of elements times prefixes,
+   which no other axis reaches: 150 million items and 2 GB from 217 KB of input. */
+#define XP_NAMESPACE_HELD_ITEMS ((size_t)4 * 1024 * 1024)
 
 /* The namespace nodes of element (xp_namespace_count) the node test passes: a name test passes the one whose prefix it
    names, compared as UTF-8. They go to out, or with tally set are only counted there, which holds none of them. A node

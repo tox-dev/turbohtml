@@ -688,6 +688,70 @@ def test_schema_source_of_another_type_names_the_argument(
         schema_type(source)  # ty: ignore[invalid-argument-type]  # wrong type on purpose
 
 
+_INT_TYPE: Final[str] = '<xs:simpleType name="R"><xs:restriction base="xs:int"/></xs:simpleType>'
+
+
+@pytest.mark.parametrize(
+    ("schema_type", "document", "valid", "invalid"),
+    [
+        pytest.param(
+            XMLSchema,
+            f'<w:d xmlns:w="urn:w" xmlns:tns="urn:t"><xs:schema {_XS} targetNamespace="urn:t">'
+            f'<xs:element name="r" type="tns:R"/>{_INT_TYPE}</xs:schema></w:d>',
+            '<t:r xmlns:t="urn:t">1</t:r>',
+            '<t:r xmlns:t="urn:t">x</t:r>',
+            id="xsd-prefix",
+        ),
+        pytest.param(
+            XMLSchema,
+            f'<d xmlns="urn:t"><xs:schema {_XS} targetNamespace="urn:t"><xs:element name="r" type="R"/>{_INT_TYPE}'
+            "</xs:schema></d>",
+            '<r xmlns="urn:t">1</r>',
+            '<r xmlns="urn:t">x</r>',
+            id="xsd-default-namespace",
+        ),
+        pytest.param(
+            XMLSchema,
+            f'<w:d xmlns:w="urn:w" {_XS}><w:types><xs:schema><xs:element name="r" type="xs:int"/></xs:schema>'
+            "</w:types></w:d>",
+            "<r>1</r>",
+            "<r>x</r>",
+            id="xsd-schema-prefix",
+        ),
+        pytest.param(
+            XMLSchema,
+            '<d xmlns:tns="urn:x"><e xmlns:tns="urn:a&amp;&quot;b">'
+            f'<xs:schema {_XS} targetNamespace="urn:a&amp;&quot;b"><xs:element name="r" type="tns:R"/>{_INT_TYPE}'
+            "</xs:schema></e></d>",
+            '<t:r xmlns:t="urn:a&amp;&quot;b">1</t:r>',
+            '<t:r xmlns:t="urn:a&amp;&quot;b">x</t:r>',
+            id="xsd-nearest-declaration-escaped",
+        ),
+        pytest.param(
+            XMLSchema,
+            f'<d xmlns:tns="urn:x"><xs:schema {_XS} xmlns:tns="urn:t" targetNamespace="urn:t">'
+            f'<xs:element name="r" type="tns:R"/>{_INT_TYPE}</xs:schema></d>',
+            '<t:r xmlns:t="urn:t">1</t:r>',
+            '<t:r xmlns:t="urn:t">x</t:r>',
+            id="xsd-own-declaration",
+        ),
+        pytest.param(
+            RelaxNG,
+            f'<d xmlns="{_RELAXNG_NS}" xmlns:t="urn:t"><element name="t:r"><text/></element></d>',
+            '<t:r xmlns:t="urn:t">x</t:r>',
+            "<r>x</r>",
+            id="relax-ng",
+        ),
+    ],
+)
+def test_schema_node_resolves_names_against_its_ancestors(
+    schema_type: type[XMLSchema | RelaxNG], document: str, valid: str, invalid: str
+) -> None:
+    schema = schema_type(next(parse_xml(document).iter_elements(("xs:schema", "element"))))
+    assert schema.is_valid(parse_xml(valid))
+    assert not schema.is_valid(parse_xml(invalid))
+
+
 @pytest.mark.parametrize(
     "schema",
     [
