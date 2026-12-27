@@ -1228,5 +1228,10 @@ def _parse5_verdict(tree: Node, policy: Policy, dump: str) -> str:
     return "html5lib-only" if dump == _normalized_dump(tree, policy) else "confirmed"
 
 
+__all__ = [
+    "main",
+]
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
