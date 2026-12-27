@@ -106,6 +106,12 @@ static inline int xp_text_hidden(const struct th_node *node) {
     return xp_is_text(node) && (xp_text_continues(node) || (node->text_len == 0 && xp_text_empty(node)));
 }
 
+/* Whether a node of the data model stands for a child: neither a doctype, which XPath 1.0 has no node type for, nor
+   hidden text. */
+static inline int xp_child_is_node(const struct th_node *node) {
+    return node->type != TH_NODE_DOCTYPE && !xp_text_hidden(node);
+}
+
 /* The first member of the run node belongs to, or node when it is not text. */
 static inline struct th_node *xp_text_head(struct th_node *node) {
     while (xp_text_continues(node)) {

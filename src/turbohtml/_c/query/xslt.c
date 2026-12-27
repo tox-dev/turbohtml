@@ -7954,13 +7954,13 @@ static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_U
         Py_ssize_t child_pos = 0;
         Py_ssize_t child_count = 0;
         for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
-            child_count += !xp_text_hidden(child);
+            child_count += xp_child_is_node(child);
         }
         int rc = 0;
         /* Only a wildcard-chain rule can match a text node, so without one a text child takes its built-in rule. */
         const int text_builtin = group == NULL || group->wild < 0;
         for (th_node *child = node->first_child; child != NULL && rc == 0; child = child->next_sibling) {
-            if (xp_text_hidden(child)) {
+            if (!xp_child_is_node(child)) {
                 continue;
             }
             child_pos++;
@@ -7999,7 +7999,7 @@ static int apply_templates(engine *eng, th_node *instruction, th_node *out_paren
         value.kind = XP_NODESET;
         if (eng->cur_attr == -1) {
             for (th_node *child = eng->cur_node->first_child; child != NULL; child = child->next_sibling) {
-                if (xp_text_hidden(child)) {
+                if (!xp_child_is_node(child)) {
                     continue;
                 }
                 if (ns_push(&value.nodes, child, -1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
