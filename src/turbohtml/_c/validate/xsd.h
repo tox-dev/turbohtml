@@ -1647,31 +1647,27 @@ static int xsd_require_form(th_schema *schema, th_node *node, const char *kind) 
     return -1;
 }
 
-/* The schema for schemas holds no attribute group definition inside another definition: an xs:attributeGroup within an
-   attribute group or group definition is a reference (attributeGroupRef), so one without ref there defines nothing
-   that can be used. The definition is the ancestor at the top level of xs:schema or xs:redefine; only such a node
+/* Whether node sits in xs:appinfo or xs:documentation, whose content the schema for schemas leaves free. */
+static int xsd_in_annotation(th_schema *schema, th_node *node) {
+    for (th_node *above = node->parent; above != schema->root; above = above->parent) {
+        if (is_schema_el(schema, above, XSD_NS, "appinfo") || is_schema_el(schema, above, XSD_NS, "documentation")) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The schema for schemas defines an attribute group only at the top level of xs:schema or xs:redefine; anywhere else
+   an xs:attributeGroup is a reference (attributeGroupRef), whose ref is required. Only a refless one off the top level
    walks its ancestors. */
 static int xsd_require_attr_group_ref(th_schema *schema, th_node *node) {
     Py_ssize_t ref_len = 0;
-    if (node->parent == schema->root || xsd_attr(schema->tree, node, "ref", &ref_len) != NULL) {
-        return 0;
-    }
-    th_node *definition = NULL;
-    for (th_node *above = node->parent; above != schema->root; above = above->parent) {
-        if (is_schema_el(schema, above, XSD_NS, "appinfo") || is_schema_el(schema, above, XSD_NS, "documentation")) {
-            return 0;
-        }
-        if (definition == NULL &&
-            (above->parent == schema->root || is_schema_el(schema, above->parent, XSD_NS, "redefine"))) {
-            definition = above;
-        }
-    }
-    if (!is_schema_el(schema, definition, XSD_NS, "attributeGroup") &&
-        !is_schema_el(schema, definition, XSD_NS, "group")) {
+    if (node->parent == schema->root || is_schema_el(schema, node->parent, XSD_NS, "redefine") ||
+        xsd_attr(schema->tree, node, "ref", &ref_len) != NULL || xsd_in_annotation(schema, node)) {
         return 0;
     }
     PyErr_SetString(PyExc_ValueError,
-                    "an xs:attributeGroup inside an attribute group or group definition must have a ref attribute");
+                    "an xs:attributeGroup that is not a top-level definition must have a ref attribute");
     return -1;
 }
 
@@ -1684,10 +1680,8 @@ static int xsd_require_derivation(th_schema *schema, th_node *node, const qname 
             return 0;
         }
     }
-    for (th_node *above = node->parent; above != schema->root; above = above->parent) {
-        if (is_schema_el(schema, above, XSD_NS, "appinfo") || is_schema_el(schema, above, XSD_NS, "documentation")) {
-            return 0;
-        }
+    if (xsd_in_annotation(schema, node)) {
+        return 0;
     }
     char buffer[32];
     PyErr_Format(PyExc_ValueError, "xs:%s requires an xs:extension or xs:restriction child",

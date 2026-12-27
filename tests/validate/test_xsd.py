@@ -6640,15 +6640,6 @@ def test_extension_without_base_attr() -> None:
     assert xsd_ok(schema, "<r><a>x</a></r>")
 
 
-def test_xsd_attribute_group_without_ref_is_skipped() -> None:
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType>'
-        "<xs:attributeGroup/>"  # no ref: nothing to pull in
-        '<xs:attribute name="a" type="xs:string"/></xs:complexType></xs:element></xs:schema>'
-    )
-    assert xsd_ok(schema, '<r a="x"/>')
-
-
 @pytest.mark.parametrize(
     "model",
     [
@@ -6710,14 +6701,27 @@ def test_xsd_group_definition_without_ref_still_compiles() -> None:
             "</xs:attributeGroup></xs:redefine>",
             id="redefined-attribute-group",
         ),
+        pytest.param(
+            '<xs:complexType name="t"><xs:attributeGroup/><xs:attribute name="a"/></xs:complexType>',
+            id="complex-type",
+        ),
+        pytest.param(
+            '<xs:complexType name="t"><xs:complexContent><xs:extension base="xs:anyType"><xs:attributeGroup/>'
+            "</xs:extension></xs:complexContent></xs:complexType>",
+            id="extension",
+        ),
+        pytest.param(
+            '<xs:complexType name="t"><xs:simpleContent><xs:restriction base="xs:anyType"><xs:attributeGroup/>'
+            "</xs:restriction></xs:simpleContent></xs:complexType>",
+            id="simple-content-restriction",
+        ),
     ],
 )
 def test_xsd_nested_attribute_group_without_ref_raises(definitions: str) -> None:
-    # within an attribute group or group definition the schema for schemas has only attributeGroupRef, whose ref is
+    # off the top level of xs:schema and xs:redefine the schema for schemas has only attributeGroupRef, whose ref is
     # required
     with pytest.raises(
-        ValueError,
-        match=r"^an xs:attributeGroup inside an attribute group or group definition must have a ref attribute$",
+        ValueError, match=r"^an xs:attributeGroup that is not a top-level definition must have a ref attribute$"
     ):
         XMLSchema(f'<xs:schema {_XS}>{definitions}<xs:element name="r"/></xs:schema>')
 
