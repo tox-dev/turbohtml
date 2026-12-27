@@ -584,7 +584,8 @@ static PyObject *string_walker_next(PyObject *self) {
     while (walker->current != NULL) {
         th_node *node = walker->current;
         walker->current = preorder_next(node, walker->root);
-        if (!th_node_is_text(node)) {
+        /* an empty CDATA section, which a parse keeps where an empty text node never forms, holds no string */
+        if (!th_node_is_text(node) || (node->type == TH_NODE_CDATA && node->text_len == 0)) {
             continue;
         }
         Py_ssize_t len;
