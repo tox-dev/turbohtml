@@ -613,7 +613,8 @@ typedef struct {
     Py_ssize_t fence_tail;      /* where a backtick fence opener a result wrote ends, whose info string text joins */
     int raw_lost;               /* a result left a fence or HTML block open, which a later result's line may end */
     int result_tag;             /* a result holds a `<` at a line's head, which may have left an HTML block open */
-    int result_lt;              /* a result holds a `<`, which may have left raw HTML open */
+    int result_lt;              /* a converter wrote a `<` in a result, which may have left raw HTML open */
+    int lt_written;             /* a converter wrote one in the outermost result being written */
     int html_nested;   /* a result wrote a container marker at the head of a line, which its lines may sit in */
     int g_bold;        /* google_doc: a CSS font-weight bold is in force from an ancestor */
     int g_italic;      /* google_doc: a CSS font-style italic is in force from an ancestor */
@@ -9677,6 +9678,38 @@ static TH_NOINLINE int md_result_adds_ticks(PyObject *result, const md_origin *m
     return ticks;
 }
 
+/* Whether converter call own wrote a `<` in result, 1 or 0, or -1 on failure: in its own text, which marks tell
+   (md_result_origins), or without marks anywhere but the one place that holds the text it was handed, whose `<` the
+   writer wrote, escaped or in code. Text that could be either its own or the children's counts as its own. */
+static TH_NOINLINE int md_result_own_lt(PyObject *result, PyObject *content, const md_origin *marks,
+                                        Py_ssize_t mark_count, Py_ssize_t own) {
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_ssize_t size = PyUnicode_GET_LENGTH(content);
+    Py_ssize_t from = len;
+    Py_ssize_t to = len;
+    if (mark_count == 0 && result != content && size > 0) {
+        Py_ssize_t found = PyUnicode_Find(result, content, 0, len, 1);
+        Py_ssize_t again = found >= 0 ? PyUnicode_Find(result, content, found + 1, len, 1) : -1;
+        if (found < -1 || again < -1) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            return -1;                  /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        from = found >= 0 && again < 0 ? found : len;
+        to = found >= 0 && again < 0 ? found + size : len;
+    }
+    int lt = 0;
+    for (Py_ssize_t mark = -1; !lt && result != content && mark < mark_count; mark++) {
+        Py_ssize_t id = mark < 0 ? own : marks[mark].id;
+        Py_ssize_t past = mark + 1 < mark_count ? marks[mark + 1].at : len;
+        for (Py_ssize_t index = mark < 0 ? 0 : marks[mark].at;
+             !lt && (id == own || id == MD_ORIGIN_EITHER) && index < past; index++) {
+            TH_WORK_STEP();
+            index = index == from ? to : index;
+            lt = index < past && PyUnicode_READ_CHAR(result, index) == '<';
+        }
+    }
+    return lt;
+}
+
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -9847,7 +9880,16 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         mark_count = md_result_origins(result, content, children, child_origin_count, own, &marks, room);
     }
     int handed_back = result == content; /* the converter's own text is none */
+    int own_lt = (seen & MD_RESULT_LT) ? md_result_own_lt(result, content, marks, mark_count, own) : 0;
     Py_DECREF(content);
+    if (own_lt < 0) {                             /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(result);                        /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    /* the `<` a converter at any depth wrote may leave raw HTML open past the outermost result it goes into */
+    ctx->lt_written |= own_lt > 0;
     if (mark_count < 0) {  /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
         ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -10107,7 +10149,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->scan.risky |= ctx->scan.at >= 0 && seen & (MD_RESULT_TICK | MD_RESULT_TILDE | MD_RESULT_LT);
     /* a result in a converter's text is read again as part of the result that text goes into */
     ctx->result_tag |= !ctx->converting && (seen & MD_RESULT_LT) && !ctx->result_tag && md_result_tag_head(result);
-    ctx->result_lt |= !ctx->converting && (seen & MD_RESULT_LT);
+    ctx->result_lt |= !ctx->converting && ctx->lt_written;
+    ctx->lt_written &= ctx->converting;
     PyMem_Free(open);
     Py_DECREF(result);
 }

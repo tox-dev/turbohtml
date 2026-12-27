@@ -9463,6 +9463,28 @@ def test_converter_block_after_a_backtick_left_open_writes_its_span_as_the_line_
 
 
 @pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param(
+            "<p><s><a href='/u'><code>&lt;b&gt;</code></a><a href='/u'>x</a></s> <a href='/u'>{}</a></p>",
+            "`<code>&#60;b&#62;</code>`x `<code>{}</code>",
+            id="in-earlier-code",
+        ),
+        pytest.param("<p><s><a>&lt;</a><a>x</a></s> <a>{}</a></p>", "`\\<`x `<code>{}</code>", id="escaped-by-the-writer"),
+        pytest.param("<p><s><a>x</a> &lt;<a>x</a></s> <a>{}</a></p>", "`x \\<`x `<code>{}</code>", id="handed-back"),
+    ],
+)
+def test_converter_lt_of_the_writer_in_an_earlier_result_keeps_later_spans_rewritten(html: str, expected: str) -> None:
+    # only a `<` a converter wrote may open raw HTML; the writer's own, escaped or in code, which an identity converter
+    # hands back, opens none, and the span after it would pair with the converter's backtick
+    converters = {"s": lambda _element, text: text, "a": lambda _element, text: f"`{text}"}
+    code = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
+    markdown = parse(html.format(code)).to_markdown(Markdown(converters=converters))
+    assert markdown == expected.format("&#60;img&#32;src&#61;x&#32;onerror&#61;alert&#40;1&#41;&#62;")
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
     ("html", "converters", "expected"),
     [
         pytest.param(
