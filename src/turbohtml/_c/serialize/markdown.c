@@ -111,6 +111,8 @@ typedef struct {
    span may not hold (md_unspan_code); block marks a code block written inline. */
 typedef struct {
     th_node *node;
+    Py_ssize_t
+        length; /* of the span as written, its backtick runs included, which no later step of the writer changes */
     int block;
 } md_span_source;
 
@@ -359,8 +361,8 @@ typedef struct {
 enum { MD_ORIGIN_CODE = -3, MD_ORIGIN_FENCE = -2, MD_ORIGIN_EITHER = -1, MD_ORIGIN_WRITER = 0 };
 
 /* A code span the writer put in a converted element, from its opening backtick run on, takes an origin from this one
-   down, MD_ORIGIN_SPAN less the origin indexing its element in span_sources; it reads as the writer's text, and lies
-   far below the negated length of any code fence. */
+   down, MD_ORIGIN_SPAN less the origin indexing its element in span_sources; it reads as the writer's text, as the text
+   past the span that it goes on to cover does, and lies far below the negated length of any code fence. */
 #define MD_ORIGIN_SPAN (PY_SSIZE_T_MIN / 2)
 
 /* The part of an sbuf the writer uses. It fills its buffers through sbuf_reserve and the append helpers, which
@@ -556,8 +558,10 @@ typedef struct {
        with no origin recorded reads as the writer's, which can only add escapes */
     int tracing;
     md_span_source *span_sources; /* the elements of the code spans written in converted elements (MD_ORIGIN_SPAN) */
-    Py_ssize_t span_source_count;
+    Py_ssize_t span_source_count; /* cleared as each outermost converted element's result lands */
     Py_ssize_t span_source_cap;
+    int span_doubt;  /* a converter's own text around such spans holds a backtick or backslash (md_unspan_code) */
+    int code_traced; /* under the outermost converted element, a code block's fence took an origin (md_unfence_code) */
     md_code_span *code_spans;  /* the code spans written in the current cell, in output order */
     Py_ssize_t code_span_base; /* spans below it belong to the output a converter set aside */
     Py_ssize_t code_span_count;
@@ -3317,7 +3321,7 @@ static void md_add_span_origin(md_ctx *ctx, Py_ssize_t at, th_node *node, int bl
         ctx->span_source_cap = (Py_ssize_t)cap;
     }
     md_add_origin(ctx, at, MD_ORIGIN_SPAN - ctx->span_source_count);
-    ctx->span_sources[ctx->span_source_count++] = (md_span_source){node, block};
+    ctx->span_sources[ctx->span_source_count++] = (md_span_source){node, 0, block};
     ctx->tracing = 1;
 }
 
@@ -3406,7 +3410,7 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         }
         ctx->code_end = ctx->out.len;
         if (ctx->converting) {
-            md_add_origin(ctx, ctx->out.len, MD_ORIGIN_WRITER);
+            ctx->span_sources[ctx->span_source_count - 1].length = ctx->out.len - start;
         }
         if (label) {
             ctx->label = (md_label_span){start, text, text + len, text + colon, ctx->out.len};
@@ -9002,14 +9006,10 @@ static void md_put_span_code(md_ctx *ctx, sbuf *out, const md_span_source *sourc
    own run closes, or that a run in its code does, or lengthen its opening run, and a backtick right after it, or an
    odd run of backslashes right before it, changes the run that ends or opens it. Any of them leaves the code to read as
    Markdown, its markup live. The writer's own text holds a backtick only escaped, in a code fence or in a code span,
-   after whose closing run it writes a span raw. Marks move with the text. As a new reference, or NULL on failure. */
+   after whose closing run it writes a span raw, so without such text (span_doubt) no span needs it. Marks move with the
+   text. As a new reference, or NULL on failure. */
 static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks, Py_ssize_t mark_count) {
-    Py_ssize_t first = 0;
-    while (first < mark_count && marks[first].id > MD_ORIGIN_SPAN) {
-        TH_WORK_STEP();
-        first++;
-    }
-    if (first == mark_count) {
+    if (!ctx->span_doubt) {
         return Py_NewRef(result);
     }
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
@@ -9042,6 +9042,13 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         if (id > MD_ORIGIN_SPAN) {
             continue;
         }
+        const md_span_source *source = &ctx->span_sources[MD_ORIGIN_SPAN - id];
+        past = at + source->length;
+#ifdef MD_CHECK_PASSES
+        if (past > len || data[past - 1] != '`') {
+            abort();
+        }
+#endif
         Py_ssize_t slashes = 0;
         while (slashes < at && data[at - 1 - slashes] == '\\') {
             TH_WORK_STEP();
@@ -9064,7 +9071,7 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         if (slashes % 2 == 1) {
             sbuf_putc(&text, '\\'); /* the converter's backslash would escape the `<`; paired, it shows as written */
         }
-        md_put_span_code(ctx, &text, &ctx->span_sources[MD_ORIGIN_SPAN - id]);
+        md_put_span_code(ctx, &text, source);
         copied = past;
     }
     PyObject *written = NULL;
@@ -9115,8 +9122,12 @@ static void md_unfence_check(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t 
    hold a line of the block out of the writer's code fence: there the text reads as Markdown, its markup live, and the
    writer's closing fence opens a fence of its own. So is a block whose closing fence the result goes on past on its
    line (md_fence_tailed). Each block is read as the blocks before it are written. A block's marks move to its end, the
-   others with the text. As a new reference, or NULL on failure. */
+   others with the text. Without a code block's fence traced (code_traced) it is left as it is. As a new reference, or
+   NULL on failure. */
 static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin *marks, Py_ssize_t mark_count) {
+    if (!ctx->code_traced) {
+        return Py_NewRef(result);
+    }
     /* the first block after text of the converter's, or with text after its closing fence, before which the result is
        left as it is, unless the output before the result may hold a block open that the result goes on in */
     Py_ssize_t first = 0;
@@ -9517,7 +9528,7 @@ static const Py_UCS4 *md_pre_language(md_ctx *ctx, th_node *node, th_node *code,
    the head of a line may open an HTML block (CommonMark 4.6), and one on the text's first line a tag it sits in, where
    the backslashes that escape the prose do not apply. Elsewhere the text reads as prose, as it does unconverted. As a
    new reference, or NULL on failure. */
-static PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject *result, PyObject *content) {
+static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject *result, PyObject *content) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     Py_ssize_t found = result == content ? 0 : PyUnicode_Find(result, content, 0, len, 1);
     if (found < -1) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
@@ -9565,6 +9576,26 @@ static PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject *result, PyO
     PyMem_Free(text.data);
     PyMem_Free(written.data);
     return replaced;
+}
+
+/* Whether the text of converter call own in result, which marks tell (md_result_origins), holds a backtick or a
+   backslash, which may break a code span the writer wrote in the text it was handed (md_unspan_code). Text that could
+   be either its own or the children's counts as its own. */
+static TH_NOINLINE int md_result_adds_ticks(PyObject *result, const md_origin *marks, Py_ssize_t mark_count,
+                                            Py_ssize_t own) {
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    int ticks = 0;
+    for (Py_ssize_t mark = -1; !ticks && mark < mark_count; mark++) {
+        Py_ssize_t id = mark < 0 ? own : marks[mark].id;
+        Py_ssize_t past = mark + 1 < mark_count ? marks[mark + 1].at : len;
+        for (Py_ssize_t index = mark < 0 ? 0 : marks[mark].at;
+             !ticks && (id == own || id == MD_ORIGIN_EITHER) && index < past; index++) {
+            TH_WORK_STEP();
+            Py_UCS4 character = PyUnicode_READ_CHAR(result, index);
+            ticks = character == '`' || character == '\\';
+        }
+    }
+    return ticks;
 }
 
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
@@ -9736,12 +9767,18 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         const md_origin *children = child_origin_count > 0 ? &ctx->origins[child_origins] : NULL;
         mark_count = md_result_origins(result, content, children, child_origin_count, own, &marks, room);
     }
+    int handed_back = result == content; /* the converter's own text is none */
     Py_DECREF(content);
     if (mark_count < 0) {  /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
         ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
         return;            /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    /* code spans the writer put in the children, which keep the origins traced, are checked against the converters'
+       text around them only once the outermost result lands, and only where some of that text holds a backtick or
+       backslash */
+    ctx->span_doubt |= ctx->span_source_count > 0 && !ctx->span_doubt && !handed_back &&
+                       md_result_adds_ticks(result, marks, mark_count, own);
     if (ctx->line_has_content && block_start) {
         ctx->block_ended = 1;
     }
@@ -9781,6 +9818,11 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         }
         Py_DECREF(result);
         result = unfenced;
+    }
+    if (!ctx->converting) {
+        ctx->span_doubt = 0;
+        ctx->code_traced = 0;
+        ctx->span_source_count = 0;
     }
     int has_tag = (seen & MD_RESULT_LT) != 0;
     int has_run = (seen & MD_RESULT_TICK) != 0;
@@ -11979,6 +12021,7 @@ static void md_render_pre_content(md_ctx *ctx, Py_UCS4 *text, Py_ssize_t text_le
         if (ctx->converting) {
             md_add_origin(ctx, ctx->out.len, end > 0 ? -fence : MD_ORIGIN_FENCE);
             ctx->tracing = 1;
+            ctx->code_traced = 1;
         }
         if (text_len > 0) {
             md_emit_pre_text(ctx, text, end);

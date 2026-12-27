@@ -8974,6 +8974,13 @@ def test_converter_result_broken_fence_writes_code_as_html(wrap: str, pre: str, 
     assert environment.get("references", {}) == {}
 
 
+def test_converter_result_holding_its_code_block_twice_keeps_both_code() -> None:
+    # neither copy can be told for the writer's, and both sit in code fences of their own
+    converters = {"div": lambda _element, text: f"{text}\n\n{text}"}
+    markdown = parse("<div><p>a</p><pre>&lt;b&gt;</pre></div>").to_markdown(Markdown(converters=converters))
+    assert markdown == "a\n\n```\n<b>\n```\n\na\n\n```\n<b>\n```"
+
+
 @pytest.mark.parametrize(
     ("html", "after", "expected"),
     [
@@ -9408,6 +9415,13 @@ def test_converter_backtick_left_open_reaches_a_span_in_a_later_result(
     markdown = parse(html.format(f"<i>i</i> <b>w {code}</b>")).to_markdown(Markdown(converters=converters))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+def test_converter_backtick_a_later_result_writes_in_place_of_its_text_keeps_the_span() -> None:
+    # the result owns all its text, whose backtick comes after the span and pairs with no run of its
+    converters = {"s": lambda _element, _text: "`", "u": lambda _element, text: text}
+    markdown = parse("<p><u><code>&lt;b&gt;</code> <s>x</s></u></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == "`<b>` `"
 
 
 def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSteps) -> None:
