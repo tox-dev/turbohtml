@@ -9012,6 +9012,9 @@ def test_converter_result_code_renders_its_text(wrap: str) -> None:
         pytest.param("{}", f"```\n{_CODE_SYNTAX}\n```", id="pass-through"),
         pytest.param("x\n\n{}", f"x\n\n```\n{_CODE_SYNTAX}\n```", id="paragraph-before"),
         pytest.param("  {}", f"  ```\n{_CODE_SYNTAX}\n```", id="indent"),
+        pytest.param("> q\n{}", f"> q\n```\n{_CODE_SYNTAX}\n```", id="quote-before"),
+        pytest.param("> q\nlazy\n{}", f"> q\nlazy\n```\n{_CODE_SYNTAX}\n```", id="lazy-line-before"),
+        pytest.param("a|b\n-|-\n{}", f"a|b\n-|-\n```\n{_CODE_SYNTAX}\n```", id="table-before"),
     ],
 )
 def test_converter_result_fence_that_holds_keeps_code_verbatim(wrap: str, expected: str) -> None:
