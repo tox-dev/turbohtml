@@ -9026,6 +9026,43 @@ static void md_fence_lead_step(md_fence_lead *read, Py_UCS4 character) {
     read->last = character;
 }
 
+/* Whether a code span of the result may sit where its HTML would break what holds it, so that all its spans are left
+   as the writer wrote them: past a `<` of the converters, in a comment, a processing instruction, a declaration, a tag
+   or an HTML block, which the `>` of its HTML would end early; past a run of three backticks or tildes, in a code
+   fence or on its opening line, which taking the span's backticks off the line may let open (CommonMark 4.5). Writing
+   the spans before such a place and not the ones after would leave a backtick of the converters that the earlier ones
+   paired with to pair with a later one instead. */
+static int md_unspan_raw(const md_ctx *ctx, const Py_UCS4 *data, const md_origin *marks, Py_ssize_t mark_count) {
+    Py_ssize_t last = mark_count - 1;
+    while (last >= 0 && marks[last].id > MD_ORIGIN_SPAN) {
+        TH_WORK_STEP();
+        last--;
+    }
+    md_fence_lead read = {.lead = 1};
+    for (Py_ssize_t index = ctx->line_start; index < ctx->out.len; index++) {
+        TH_WORK_STEP();
+        md_fence_lead_step(&read, ctx->out.data[index]);
+    }
+    int lt = 0;
+    for (Py_ssize_t index = 0; last >= 0 && index < marks[last].at; index++) {
+        TH_WORK_STEP();
+        md_fence_lead_step(&read, data[index]);
+    }
+    for (Py_ssize_t index = 0; last >= 0 && index < marks[0].at; index++) {
+        TH_WORK_STEP();
+        lt |= data[index] == '<';
+    }
+    for (Py_ssize_t mark = 0; mark < last; mark++) {
+        Py_ssize_t id = marks[mark].id;
+        for (Py_ssize_t index = marks[mark].at;
+             (id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER) && index < marks[mark + 1].at; index++) {
+            TH_WORK_STEP();
+            lt |= data[index] == '<';
+        }
+    }
+    return lt || read.fence;
+}
+
 /* The result with each code span the writer put in a converted element (MD_ORIGIN_SPAN) that the converters' text may
    break written as md_put_span_code writes it: a backtick of theirs before the span may open a span that the span's
    own run closes, or that a run in its code does, or lengthen its opening run, and a backtick right after it, or an
@@ -9044,24 +9081,18 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
     if (data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
     }
+    if (md_unspan_raw(ctx, data, marks, mark_count)) {
+        if (data != room) {
+            PyMem_Free(data);
+        }
+        return Py_NewRef(result);
+    }
     sbuf text = {0}; /* from the first span rewritten on, the result as rewritten up to copied */
     Py_ssize_t copied = 0;
-    /* past a `<` of the converters, a span may sit in a comment, a processing instruction, a declaration, a tag or an
-       HTML block, which the `>` of its HTML would end early; past a run of three backticks or tildes, in a code fence
-       or on its opening line, which taking the span's backticks off the line may let open (CommonMark 4.5). From
-       there on the spans are left as the writer wrote them */
-    int raw = 0;
-    md_fence_lead read = {.lead = 1};
-    for (Py_ssize_t index = ctx->line_start; index < ctx->out.len; index++) {
+    int ticked = 0; /* the converters' text so far holds a backtick, from the text before the first mark on */
+    for (Py_ssize_t index = 0; !ticked && index < marks[0].at; index++) {
         TH_WORK_STEP();
-        md_fence_lead_step(&read, ctx->out.data[index]);
-    }
-    Py_ssize_t scanned = 0; /* the result is read up to here for a run that may open a code fence */
-    int ticked = 0;         /* the converters' text so far holds a backtick, from the text before the first mark on */
-    for (Py_ssize_t index = 0; index < marks[0].at; index++) {
-        TH_WORK_STEP();
-        ticked |= data[index] == '`';
-        raw |= data[index] == '<';
+        ticked = data[index] == '`';
     }
     for (Py_ssize_t mark = 0; mark < mark_count; mark++) {
         TH_WORK_STEP();
@@ -9069,16 +9100,11 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         Py_ssize_t id = marks[mark].id;
         Py_ssize_t past = mark + 1 < mark_count ? marks[mark + 1].at : len;
         marks[mark].at += text.len - copied;
-        for (Py_ssize_t index = at; (id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER) && index < past; index++) {
+        for (Py_ssize_t index = at; !ticked && (id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER) && index < past;
+             index++) {
             TH_WORK_STEP();
-            ticked |= data[index] == '`';
-            raw |= data[index] == '<';
+            ticked = data[index] == '`';
         }
-        for (; scanned < at; scanned++) {
-            TH_WORK_STEP();
-            md_fence_lead_step(&read, data[scanned]);
-        }
-        raw |= read.fence;
         if (id > MD_ORIGIN_SPAN) {
             continue;
         }
@@ -9087,7 +9113,7 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
             TH_WORK_STEP();
             slashes++;
         }
-        if (raw || (!ticked && slashes % 2 == 0 && (past == len || data[past] != '`'))) {
+        if (!ticked && slashes % 2 == 0 && (past == len || data[past] != '`')) {
             continue;
         }
         sbuf_put_run(&text, &data[copied], at - copied);

@@ -9487,6 +9487,23 @@ def test_converter_lt_of_the_writer_in_an_earlier_result_keeps_later_spans_rewri
 
 
 @pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<p><u><code>``a</code> x {}</u></p>", id="span-run-after-a-tick"),
+        pytest.param("<p><u><code>``a</code>1. {}</u></p>", id="before-a-list-marker"),
+    ],
+)
+def test_converter_span_rewrite_stopping_partway_leaves_every_span(html: str) -> None:
+    # the first span's own run makes a fence-like run with the converter's backtick, which stops the rewrite before the
+    # second span; writing the first as HTML alone would leave the converter's backtick to pair with the second's run
+    converters = {"u": lambda _element, text: f"`{text}"}
+    code = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
+    markdown = parse(html.format(code)).to_markdown(Markdown(converters=converters))
+    assert markdown.startswith("```` ``a ```")
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
     ("html", "converters", "expected"),
     [
         pytest.param(
