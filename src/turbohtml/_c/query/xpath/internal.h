@@ -186,7 +186,8 @@ int xp_name_eq(const lexer *lx, const char *kw);
    subtrees carry the real URI the tree builder tagged them with. */
 #define XP_SVG_NS_URI "http://www.w3.org/2000/svg"
 #define XP_MATHML_NS_URI "http://www.w3.org/1998/Math/MathML"
-/* The XHTML namespace, whose elements the XSLT html output method still writes by HTML rules. */
+/* The XHTML namespace: an HTML parse's HTML elements are in it, and the XSLT html output method writes its elements
+   by HTML rules. */
 #define XP_XHTML_NS_URI "http://www.w3.org/1999/xhtml"
 #define XP_XLINK_NS_URI "http://www.w3.org/1999/xlink"
 

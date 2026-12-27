@@ -1103,7 +1103,7 @@ def foreign() -> turbohtml.Node:
 @pytest.mark.parametrize(
     ("expr", "expected"),
     [
-        pytest.param("namespace-uri(//p)", "", id="html-element"),
+        pytest.param("namespace-uri(//p)", "http://www.w3.org/1999/xhtml", id="html-element"),
         pytest.param("namespace-uri(//*[local-name()='svg'])", "http://www.w3.org/2000/svg", id="svg-element"),
         pytest.param("namespace-uri(//*[local-name()='math'])", "http://www.w3.org/1998/Math/MathML", id="mathml"),
         pytest.param("namespace-uri(//p/@id)", "", id="attribute"),
