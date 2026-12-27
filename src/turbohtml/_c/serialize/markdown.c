@@ -8840,9 +8840,10 @@ static void md_reading_past_block(md_label_reading *reading, Py_ssize_t fence) {
    a run of backticks or tildes, or on a line that may open a code fence past whitespace and container markers, it would
    go into the fence. Where every reading of the lines before (held, at the line where it holds any) takes the line up
    to start alone for an opening backtick fence, the whole line opens none, as its info string holds a backtick past
-   the block (CommonMark 4.5), and a line of its own would make the line before it one: there it stays. The block holds
-   no backtick. A result's first line goes on the output's, and so holds the block only where the writer put the result
-   at the head of a line of its own, which the readings start at. */
+   the block (CommonMark 4.5), and a line of its own would make the line before it one: there it stays, unless a run
+   past it as long as the opening one pairs with that into a code span (6.1), which would show the block as its HTML
+   source. The block holds no backtick. A result's first line goes on the output's, and so holds the block only where
+   the writer put the result at the head of a line of its own, which the readings start at. */
 static int md_line_opens_fence(const md_label_reading *held, const Py_UCS4 *data, Py_ssize_t line, Py_ssize_t start,
                                const Py_UCS4 *after, Py_ssize_t after_len) {
     Py_ssize_t at = line;
@@ -8851,16 +8852,25 @@ static int md_line_opens_fence(const md_label_reading *held, const Py_UCS4 *data
         at++;
     }
     Py_UCS4 mark = 0;
-    if (md_fence_run(data, at, start, &mark) == 0) {
+    Py_ssize_t run = md_fence_run(data, at, start, &mark);
+    if (run == 0) {
         return data[start - 1] == '`' || data[start - 1] == '~';
     }
     int ticked = 0;
-    for (Py_ssize_t index = 0; mark == '`' && index < after_len; index++) {
-        TH_WORK_STEP();
-        ticked |= after[index] == '`';
+    int paired = 0;
+    for (Py_ssize_t index = 0; mark == '`' && index < after_len;) {
+        Py_ssize_t ticks = 0;
+        while (index < after_len && after[index] == '`') {
+            TH_WORK_STEP();
+            ticks++;
+            index++;
+        }
+        ticked |= ticks > 0;
+        paired |= ticks == run;
+        index += ticks == 0;
     }
     /* a tab among the indentation and markers stops at a column the readings do not count */
-    int opens = ticked && held->count > 0;
+    int opens = ticked && !paired && held->count > 0;
     for (Py_ssize_t index = line; opens && held->tabbed && index < at; index++) {
         TH_WORK_STEP();
         opens = data[index] != '\t';

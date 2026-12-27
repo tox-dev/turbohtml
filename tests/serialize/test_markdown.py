@@ -9255,13 +9255,26 @@ def test_converter_result_code_on_run_with_backtick_after_it_in_list_item() -> N
             "1. a\n   \tq\n   ```x\n   <pre><code>a</code></pre>`",
             id="tab-off-stop-before",
         ),
+        pytest.param(
+            "<section><pre>a</pre></section>",
+            "```x{}``` y",
+            "```x\n<pre><code>a</code></pre>``` y",
+            id="run-pairs-into-code-span",
+        ),
+        pytest.param(
+            "<section><pre>a</pre></section>",
+            "```x{}` ``` y",
+            "```x\n<pre><code>a</code></pre>` ``` y",
+            id="later-run-pairs-into-code-span",
+        ),
     ],
 )
 def test_converter_result_code_on_run_the_reading_cannot_keep_starts_its_own_line(
     html: str, wrap: str, expected: str
 ) -> None:
     # a fence the line is in, or a tab whose stop moves with the prefix, leaves the line's opening run as code or as
-    # an opening fence, which the block would join
+    # an opening fence, which the block would join; a run as long as the opening one pairs with it into a code span,
+    # which would show the block's HTML source
     converters = {"section": lambda _element, text: wrap.format(text)}
     assert parse(html).to_markdown(Markdown(converters=converters)) == expected
 
