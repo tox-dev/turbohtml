@@ -1545,6 +1545,8 @@ static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex)
 static int xsd_require_head(th_schema *schema, th_node *node);
 static int xsd_require_derivation(th_schema *schema, th_node *node, const qname *name);
 static int xsd_require_attr_group_ref(th_schema *schema, th_node *node);
+static int xsd_in_annotation(th_schema *schema, th_node *node);
+static int xsd_is_definition(th_schema *schema, th_node *node);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
 static int xsd_require_base(th_schema *schema, th_node *node);
 
@@ -1611,7 +1613,9 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
             return -1;
         }
     } else if (kind == XSD_GROUP) {
-        if (xsd_require_ref(schema, node, &schema->groups, "group", node->parent != schema->root) < 0) {
+        /* a group defined at the top level or in xs:redefine, or written in annotation content, needs no ref */
+        const int particle = !xsd_is_definition(schema, node) && !xsd_in_annotation(schema, node);
+        if (xsd_require_ref(schema, node, &schema->groups, "group", particle) < 0) {
             return -1;
         }
         if (xsd_check_all_slot(schema, node) < 0) {
@@ -1666,13 +1670,18 @@ static int xsd_in_annotation(th_schema *schema, th_node *node) {
     return 0;
 }
 
+/* Whether a node is a definition: at the top level of xs:schema or xs:redefine. */
+static int xsd_is_definition(th_schema *schema, th_node *node) {
+    return node->parent == schema->root || is_schema_el(schema, node->parent, XSD_NS, "redefine");
+}
+
 /* The schema for schemas defines an attribute group only at the top level of xs:schema or xs:redefine; anywhere else
    an xs:attributeGroup is a reference (attributeGroupRef), whose ref is required. Only a refless one off the top level
    walks its ancestors. */
 static int xsd_require_attr_group_ref(th_schema *schema, th_node *node) {
     Py_ssize_t ref_len = 0;
-    if (node->parent == schema->root || is_schema_el(schema, node->parent, XSD_NS, "redefine") ||
-        xsd_attr(schema->tree, node, "ref", &ref_len) != NULL || xsd_in_annotation(schema, node)) {
+    if (xsd_is_definition(schema, node) || xsd_attr(schema->tree, node, "ref", &ref_len) != NULL ||
+        xsd_in_annotation(schema, node)) {
         return 0;
     }
     PyErr_SetString(PyExc_ValueError,

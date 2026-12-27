@@ -6708,6 +6708,33 @@ def test_xsd_group_definition_without_ref_still_compiles() -> None:
     "definitions",
     [
         pytest.param(
+            "<xs:annotation><xs:appinfo><xs:group/></xs:appinfo></xs:annotation>",
+            id="appinfo",
+        ),
+        pytest.param(
+            "<xs:annotation><xs:documentation><xs:group><xs:sequence/></xs:group></xs:documentation></xs:annotation>",
+            id="documentation",
+        ),
+        pytest.param(
+            '<xs:redefine schemaLocation="o.xsd"><xs:group name="h"><xs:sequence><xs:element name="b"/>'
+            "</xs:sequence></xs:group></xs:redefine>",
+            id="redefine",
+        ),
+    ],
+)
+def test_xsd_group_without_ref_outside_a_content_model_compiles(definitions: str) -> None:
+    # annotation content is free, and a group in xs:redefine is a definition, so neither needs a ref
+    schema = (
+        f'<xs:schema {_XS}>{definitions}<xs:element name="r"><xs:complexType><xs:sequence>'
+        '<xs:element name="a" type="xs:int"/></xs:sequence></xs:complexType></xs:element></xs:schema>'
+    )
+    assert xsd_ok(schema, "<r><a>1</a></r>")
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        pytest.param(
             '<xs:attributeGroup name="g"><xs:attributeGroup name="h"><xs:attribute name="a"/></xs:attributeGroup>'
             "</xs:attributeGroup>",
             id="attribute-group",
