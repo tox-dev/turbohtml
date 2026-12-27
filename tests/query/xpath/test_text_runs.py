@@ -158,3 +158,28 @@ def test_text_left_by_an_edit_reads_as_runs(markup: str, edit: Callable[[Element
     assert root.xpath("string(text()[2])") == "c"
     edit(root)
     assert (root.xpath("text()"), root.xpath("count(node()) - count(*)")) == (expected, float(len(expected)))
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("count(/r/p/text()[grow()])", id="child-text"),
+        pytest.param("count(//p/text()[grow()])", id="descendant-path"),
+        pytest.param("count(//text()[grow()])", id="descendant-text"),
+        pytest.param("count(/r/p/node()[grow()])", id="child-node"),
+    ],
+)
+def test_text_an_extension_adds_mid_query_reads_as_its_run(expression: str) -> None:
+    # the second <p> gains a text node beside its own while the predicate tests the first <p>'s text, so the step
+    # chose its text test on a tree with no runs, then walks one
+    document = parse_xml("<r><p>a</p><p>b</p></r>")
+    later = document.xpath_one("/r/p[2]")
+    assert isinstance(later, Element)
+    pending: list[Text] = [Text("c")]
+
+    def grow(_context: SimpleNamespace) -> bool:
+        later.extend(pending)
+        pending.clear()
+        return True
+
+    assert document.xpath(expression, extensions={(None, "grow"): grow}) == pytest.approx(2.0)

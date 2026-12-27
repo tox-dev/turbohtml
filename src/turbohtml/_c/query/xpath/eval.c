@@ -4579,7 +4579,7 @@ static TH_NOINLINE uint32_t resolve_xml_attr_atom(struct th_tree *tree, const Py
 /* Resolve a step's name test once: the local part after any prefix, its interned atoms,
    and the namespace the prefix binds. Returns 0, or -3 (with *feature set) for an
    unbound prefix. */
-static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
+static int resolve_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step, step_match *match) {
     memset(match, 0, sizeof(*match));
     match->attr_atom = UINT32_MAX;
     match->local = step->str;
@@ -4593,10 +4593,15 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
     if (step->test != NT_NAME && step->test != NT_NS_STAR) {
         if (step->axis == AX_ATTRIBUTE) {
             match->declarations = tree_declarations(ctx->tree);
-        } else if ((step->test == NT_TEXT || (step->axis != AX_SELF && step->test == NT_NODE)) &&
-                   !th_tree_text_plain(ctx->tree)) {
-            /* self::node(), the "." of a predicate, never meets a later run member: a context node is a run's first */
-            match->test = step->test == NT_TEXT ? NT_TEXT_RUNS : NT_NODE_RUNS;
+        } else if (step->test == NT_TEXT || (step->axis != AX_SELF && step->test == NT_NODE)) {
+            /* self::node(), the "." of a predicate, never meets a later run member: a context node is a run's first. A
+               function the engine does not implement runs Python, which can make a run while the walks this test
+               serves still go on, so the tree being plain now does not settle it; where a built-in calls Python too
+               (3.11, PyPy, free-threaded), xp_compile stops marking extensions at the first such call. */
+            int python = prog->has_extensions || prog->has_python_calls; /* GCOVR_EXCL_BR_LINE: see above */
+            if (python || !th_tree_text_plain(ctx->tree)) {
+                match->test = step->test == NT_TEXT ? NT_TEXT_RUNS : NT_NODE_RUNS;
+            }
         }
         return 0;
     }
@@ -4651,7 +4656,7 @@ static int resolve_step_match(xp_ctx *ctx, const xn *step, step_match *match) {
 
 static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step, step_match *match) {
     if (step->test != NT_NAME || ctx->name_test != NULL || (step->prefix_len == 0 && step->str_len < 64)) {
-        return resolve_step_match(ctx, step, match);
+        return resolve_step_match(prog, ctx, step, match);
     }
     xp_name_memo *memo;
     if (ctx->names != NULL) {
@@ -4685,7 +4690,7 @@ static int build_step_match(const xp_program *prog, xp_ctx *ctx, const xn *step,
     }
     size_t index = (size_t)(step - prog->nodes);
     if (!slot->known[index]) {
-        int rc = resolve_step_match(ctx, step, &slot->matches[index]);
+        int rc = resolve_step_match(prog, ctx, step, &slot->matches[index]);
         if (rc < 0) {
             return rc;
         }
