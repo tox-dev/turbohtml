@@ -166,6 +166,25 @@ static int xsd_read_occurs(th_tree *tree, th_node *particle, int maximum, int *r
     return 0;
 }
 
+/* The significant digits of an occurs count xsd_read_occurs saturated, past its sign and leading zeros, so two such
+   counts compare by length, then digit by digit; `text` gets them, cut to its size, to name the count. */
+static strspan xsd_occurs_digits(th_tree *tree, th_node *particle, const char *name, char *text, size_t size) {
+    const th_node_attr *attr = attr_exact(tree, particle, name, (Py_ssize_t)strlen(name));
+    const Py_UCS4 *digits = attr->value;
+    Py_ssize_t len = attr->value_len;
+    dt_trim_bound(&digits, &len);
+    while (*digits == '+' || *digits == '0') {
+        digits++;
+        len--;
+    }
+    size_t index = 0;
+    for (; index + 1 < size && (Py_ssize_t)index < len; index++) {
+        text[index] = (char)digits[index];
+    }
+    text[index] = '\0';
+    return (strspan){.ptr = digits, .len = len};
+}
+
 /* Whether a form value, a formChoice, says qualified: 1 for qualified, 0 for unqualified and -1 for any other value,
    which xsd_require_form and xsd_form_default refuse. formChoice derives from NMTOKEN, so the value is
    whitespace-collapsed first. */
@@ -1594,12 +1613,28 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
             xsd_read_occurs(schema->tree, node, 1, &own->maximum) < 0) {
             return NULL;
         }
-        /* p-props-correct 2.1 (XSD 1.0 section 3.9.6): only minOccurs="0" with maxOccurs="0" makes no particle */
-        if (own->maximum >= 0 && own->minimum > own->maximum) {
+        /* p-props-correct 2.1 (XSD 1.0 section 3.9.6): only minOccurs="0" with maxOccurs="0" makes no particle; counts
+           past INT_MAX saturate, so those compare and read as stated */
+        char minimum[48], maximum[48];
+        snprintf(minimum, sizeof(minimum), "%d", own->minimum);
+        snprintf(maximum, sizeof(maximum), "%d", own->maximum);
+        int past = own->maximum >= 0 && own->minimum > own->maximum;
+        if (own->minimum == INT_MAX) {
+            const strspan low = xsd_occurs_digits(schema->tree, node, "minOccurs", minimum, sizeof(minimum));
+            if (own->maximum == INT_MAX) {
+                const strspan high = xsd_occurs_digits(schema->tree, node, "maxOccurs", maximum, sizeof(maximum));
+                int order = (low.len > high.len) - (low.len < high.len);
+                for (Py_ssize_t index = 0; order == 0 && index < low.len; index++) {
+                    order = (low.ptr[index] > high.ptr[index]) - (low.ptr[index] < high.ptr[index]);
+                }
+                past = order > 0;
+            }
+        }
+        if (past) {
             char particle[512];
             xsd_name_particle(schema, node, kind, particle, sizeof(particle));
-            PyErr_Format(PyExc_ValueError, "minOccurs %d is greater than maxOccurs %d on %s", own->minimum,
-                         own->maximum, particle);
+            PyErr_Format(PyExc_ValueError, "minOccurs %s is greater than maxOccurs %s on %s", minimum, maximum,
+                         particle);
             return NULL;
         }
     }

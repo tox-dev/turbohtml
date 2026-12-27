@@ -2822,12 +2822,38 @@ _OCCURS_IN_R: Final[str] = "in the complex type of element 'r'"
             "minOccurs 2 is greater than maxOccurs 1 on element 'e'",
             id="global-element",
         ),
+        pytest.param(
+            _repeated_schema(
+                '<xs:sequence><xs:element name="x" minOccurs=" +099999999999" maxOccurs="99999999998"/></xs:sequence>'
+            ),
+            f"minOccurs 99999999999 is greater than maxOccurs 99999999998 on element 'x' {_OCCURS_IN_R}",
+            id="both-past-int-max",
+        ),
+        pytest.param(
+            _repeated_schema('<xs:sequence><xs:element name="x" minOccurs="100000000000"/></xs:sequence>'),
+            f"minOccurs 100000000000 is greater than maxOccurs 1 on element 'x' {_OCCURS_IN_R}",
+            id="minimum-past-int-max",
+        ),
     ],
 )
 def test_occurrence_minimum_above_maximum_is_refused(schema: str, message: str) -> None:
     # XSD 1.0 section 3.9.6, p-props-correct 2.1; only minOccurs="0" maxOccurs="0" maps to no particle at all
     with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("minimum", "maximum"),
+    [
+        pytest.param("99999999998", "99999999999", id="below"),
+        pytest.param("+0099999999999", "99999999999", id="equal-as-stated-otherwise"),
+        pytest.param("2147483647", "2147483647", id="int-max"),
+    ],
+)
+def test_occurrence_counts_past_int_max_compare_as_stated(minimum: str, maximum: str) -> None:
+    # p-props-correct 2.1 compares the counts themselves, however far past what the matcher counts to
+    model = f'<xs:sequence><xs:element name="x" minOccurs="{minimum}" maxOccurs="{maximum}"/></xs:sequence>'
+    assert XMLSchema(_repeated_schema(model))
 
 
 @pytest.mark.parametrize("maximum", [pytest.param("100", id="bounded"), pytest.param("unbounded", id="unbounded")])
