@@ -115,7 +115,7 @@ def _install(release: str) -> Path:
         Path(tempfile.gettempdir())
         / f"turbohtml-release-{release or 'latest'}-{sys.version_info[0]}.{sys.version_info[1]}"
     )
-    python = venv / ("Scripts" if os.name == "nt" else "bin") / "python"
+    python = venv / "Scripts" / "python.exe" if os.name == "nt" else venv / "bin" / "python"
     if not python.exists():
         subprocess.run(["uv", "venv", "--quiet", "--python", sys.executable, str(venv)], check=True)
     requirement = f"turbohtml=={release}" if release else "turbohtml"

@@ -83,6 +83,17 @@ commands = [
     "turbohtml",
     "--cov",
     "{tox_root}{/}tests",
+    # the first-party tools the tests import; tools/bench is left out because its competitor modules need the bench
+    # group this env does not install, and the generate_* and phone_dfa generators because they only run to rewrite
+    # committed sources, never under the tests
+    "--cov",
+    "{tox_root}{/}tools{/}fuzz",
+    "--cov",
+    "work_steps",
+    "--cov",
+    "traced_bytes",
+    "--cov",
+    "wpt_tree_corpus",
     "--cov-config",
     "{tox_root}{/}pyproject.toml",
     "--cov-report",
