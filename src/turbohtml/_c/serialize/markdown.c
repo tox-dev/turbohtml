@@ -5539,10 +5539,11 @@ enum {
 
 typedef struct {
     int state;
-    int start;     /* the tag being read is a start tag */
-    int text;      /* the MD_HTML_TEXT_NAMES entry it names, or -1 */
-    int dashes;    /* in a comment, how many `-` came last */
-    Py_UCS4 quote; /* the quote of a quoted value */
+    int start;      /* the tag being read is a start tag */
+    int text;       /* the MD_HTML_TEXT_NAMES entry it names, or -1 */
+    int dashes;     /* in a comment, how many `-` came last */
+    unsigned loose; /* bit n: an end tag with more than spaces before its `>` ended the text of entry n */
+    Py_UCS4 quote;  /* the quote of a quoted value */
     Py_ssize_t name;
 } md_tok;
 
@@ -5668,6 +5669,12 @@ static void md_tok_line(md_tok *tok, const Py_UCS4 *data, Py_ssize_t at, Py_ssiz
             break;
         default: /* MD_TOK_TEXT */
             if (md_tok_text_ends(tok, data, at, end)) {
+                Py_ssize_t after = at + 2 + (Py_ssize_t)strlen(MD_HTML_TEXT_NAMES[tok->text]);
+                while (after < end && md_tok_space(data[after])) {
+                    TH_WORK_STEP();
+                    after++;
+                }
+                tok->loose |= (unsigned)(after == end || data[after] != '>') << tok->text;
                 tok->state = MD_TOK_END_LT;
                 at++;
             }
@@ -9661,7 +9668,8 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
     if (raw && data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;           /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    if (!raw || md_tok_state(data, found).state != MD_TOK_DATA) {
+    md_tok read = raw ? md_tok_state(data, found) : (md_tok){.state = MD_TOK_TEXT};
+    if (read.state != MD_TOK_DATA) {
         if (data != room) {
             PyMem_Free(data);
         }
@@ -9679,6 +9687,15 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
     const Py_UCS4 *lang = md_pre_language(ctx, node, code, &lang_len);
     sbuf written = {0};
     sbuf_put_run(&written, data, found);
+    /* a reader that takes an end tag only as `</name>` with spaces before the `>`, as CommonMark's inline HTML does
+       (6.6), reads the one that ended the element for text and leaves the element open over the rest of the document */
+    for (int index = 0; index < (int)(sizeof(MD_HTML_TEXT_NAMES) / sizeof(char *)); index++) {
+        if (read.loose >> index & 1U) {
+            sbuf_puts(&written, "</");
+            sbuf_puts(&written, MD_HTML_TEXT_NAMES[index]);
+            sbuf_putc(&written, '>');
+        }
+    }
     md_put_raw_code(&written, text.data, end, 0, lang, lang_len, NULL, 0);
     sbuf_put_run(&written, &data[found + size], len - found - size);
     PyObject *replaced = NULL;

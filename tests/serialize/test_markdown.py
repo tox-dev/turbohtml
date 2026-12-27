@@ -9703,6 +9703,27 @@ def test_converter_on_pre_putting_its_text_where_html_reads_text_keeps_it_prose(
     assert "color" not in "".join(element.text for element in rendered.select("style, script, textarea"))
 
 
+@pytest.mark.parametrize(
+    ("opener", "expected"),
+    [
+        pytest.param("<textarea>x</textarea x>", "<textarea>x</textarea x></textarea>", id="textarea-attribute"),
+        pytest.param("<textarea>x</textarea/>", "<textarea>x</textarea/></textarea>", id="textarea-slash"),
+        pytest.param("<textarea>x</TEXTAREA x>", "<textarea>x</TEXTAREA x></textarea>", id="textarea-upper"),
+        pytest.param("<title>x</title x>", "<title>x</title x></title>", id="title"),
+        pytest.param("<style>x</style x>", "<style>x</style x></style>", id="style"),
+        pytest.param("<textarea>x</textarea\t>", "<textarea>x</textarea\t>", id="textarea-space"),
+    ],
+)
+def test_converter_on_pre_after_an_end_tag_with_more_than_its_name_closes_the_element(
+    opener: str, expected: str
+) -> None:
+    # a browser ends the element at that end tag, but CommonMark's inline HTML (6.6) reads it for text, and a reader
+    # that starts no HTML block on the opener leaves the element open over the rest of the document
+    converters = {"pre": lambda _element, text: f"{opener}{text}"}
+    markdown = parse("<pre>&lt;b&gt;</pre><p>c</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{expected}<pre><code>&#60;b&#62;</code></pre>\n\nc"
+
+
 def test_converter_on_foreign_element_putting_its_text_after_a_tag_keeps_it_prose() -> None:
     # only an HTML pre holds code; a foreign element's text stays the escaped prose it was handed
     converters = {"svg": lambda _element, text: f"<i>{text}"}
