@@ -19,7 +19,7 @@ from turbohtml import Node, parse, parse_xml
 from turbohtml.validate import RelaxNG, SchemaValidationError, ValidationResult, XMLSchema
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
     from types import ModuleType
 
     import lxml.etree
@@ -9157,6 +9157,33 @@ def _upa_large_head(head: str, member: str) -> str:
 _UPA_LARGE_HEAD: Final[str] = _upa_large_head("h", "m")
 
 
+def _upa_names(prefix: str, count: int) -> str:
+    return "".join(f'<xs:element name="{prefix}{index}"/>' for index in range(count))
+
+
+def _upa_wide(group: str, extra: str = "", size: int = 33) -> str:
+    # first particles past the 32 a table copies, so a model takes the group's table whole
+    return f'<xs:group name="{group}"><xs:choice>{_upa_names(f"{group}_", size)}{extra}</xs:choice></xs:group>'
+
+
+_UPA_NINE_WIDE: Final[str] = "".join(_upa_wide(f"g{index}") for index in range(9))
+_UPA_NINE_WIDE_REFS: Final[str] = "".join(f'<xs:group ref="g{index}" minOccurs="0"/>' for index in range(9))
+_UPA_SHARED_SMALL: Final[str] = f'<xs:group name="s"><xs:choice>{_upa_names("s", 20)}</xs:choice></xs:group>'
+_UPA_WIDE_MEMBER: Final[str] = _upa_wide("g", '<xs:element ref="m5"/>')
+_UPA_WIDE_SMALL: Final[str] = _upa_wide("g", '<xs:group ref="s"/>')
+_UPA_WIDE_LOCAL: Final[str] = _upa_wide("g", '<xs:any namespace="##local"/>')
+_UPA_WIDE_A: Final[str] = _upa_wide("g1", _A_ELEMENT)
+_UPA_WIDE_ONE_WILDCARD: Final[str] = _upa_wide("g1", '<xs:group ref="w"/>') + _upa_wide("g2", '<xs:group ref="w"/>')
+_UPA_TWENTY_OPTIONAL: Final[str] = "".join(f'<xs:element name="z{index}" minOccurs="0"/>' for index in range(20))
+# 41 groups larger than the 41 names of a large substitution group: once all are tables, the group joins name by name
+_UPA_FORTY_ONE_WIDE: Final[str] = "".join(_upa_wide(f"g{index}", size=42) for index in range(41))
+_UPA_FORTY_ONE_WIDE_REFS: Final[str] = "".join(f'<xs:group ref="g{index}" minOccurs="0"/>' for index in range(41))
+_UPA_SMALL_HEADS: Final[str] = (
+    '<xs:element name="ha"/><xs:element name="ma" substitutionGroup="ha"/>'
+    '<xs:element name="hb"/><xs:element name="mb" substitutionGroup="hb"/>'
+)
+
+
 @pytest.mark.parametrize(
     ("definitions", "content", "clash"),
     [
@@ -9430,6 +9457,60 @@ _UPA_LARGE_HEAD: Final[str] = _upa_large_head("h", "m")
             _UPA_WILDCARDS,
             id="wildcard-before-a-group-of-one-listing-its-namespace",
         ),
+        pytest.param(
+            _upa_wide("g", _A_ELEMENT),
+            '<xs:sequence><xs:element name="a" minOccurs="0"/><xs:group ref="g"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="element-before-a-wide-group-of-its-name",
+        ),
+        pytest.param(
+            _UPA_NINE_WIDE,
+            f'<xs:choice>{_UPA_NINE_WIDE_REFS}<xs:element name="g8_0"/></xs:choice>',
+            _UPA_ELEMENT.format("g8_0"),
+            id="element-after-nine-wide-groups-one-of-its-name",
+        ),
+        pytest.param(
+            f"{_UPA_LARGE_HEAD}{_UPA_FORTY_ONE_WIDE}",
+            '<xs:sequence><xs:element name="x"/><xs:element ref="h" minOccurs="0"/><xs:element ref="h" minOccurs="0"/>'
+            f"{_UPA_FORTY_ONE_WIDE_REFS}</xs:sequence>",
+            _UPA_ELEMENT.format("h"),
+            id="large-substitution-group-twice-past-many-tables",
+        ),
+        pytest.param(
+            f"{_UPA_LARGE_HEAD}{_UPA_WIDE_MEMBER}",
+            '<xs:choice><xs:element ref="h"/><xs:group ref="g"/></xs:choice>',
+            _UPA_ELEMENT.format("m5"),
+            id="large-substitution-group-then-wide-group-with-a-member",
+        ),
+        pytest.param(
+            f"{_UPA_LARGE_HEAD}{_UPA_WIDE_MEMBER}",
+            '<xs:choice><xs:group ref="g"/><xs:element ref="h"/></xs:choice>',
+            _UPA_ELEMENT.format("m5"),
+            id="wide-group-with-a-member-then-large-substitution-group",
+        ),
+        pytest.param(
+            f"{_UPA_SMALL_HEADS}{_upa_wide('g0')}{_upa_wide('g1')}",
+            '<xs:sequence><xs:element ref="ha" minOccurs="0"/><xs:element ref="ha" minOccurs="0"/>'
+            '<xs:group ref="g0" minOccurs="0"/><xs:group ref="g1" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("ha"),
+            id="small-substitution-group-twice-past-wide-groups",
+        ),
+        pytest.param(
+            '<xs:complexType name="b"><xs:sequence><xs:element name="x"/><xs:element name="a" minOccurs="0"/>'
+            '</xs:sequence></xs:complexType><xs:complexType name="m"><xs:complexContent><xs:extension base="b">'
+            '<xs:sequence><xs:element name="y" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent>'
+            "</xs:complexType>",
+            '<xs:complexContent><xs:extension base="m"><xs:sequence><xs:element name="a"/></xs:sequence>'
+            "</xs:extension></xs:complexContent>",
+            _UPA_ELEMENT.format("a"),
+            id="extension-after-an-extension-that-may-add-nothing",
+        ),
+        pytest.param(
+            f"{_UPA_WIDE_A}{_upa_wide('g2', _A_ELEMENT)}",
+            '<xs:choice><xs:group ref="g1"/><xs:group ref="g2"/></xs:choice>',
+            _UPA_ELEMENT.format("a"),
+            id="wide-groups-sharing-a-name",
+        ),
     ],
 )
 def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
@@ -9674,6 +9755,52 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             '<a:z xmlns:a="urn:a"/><x:z xmlns:x="urn:x"/>',
             id="wildcard-before-a-group-of-one-listing-other-namespaces",
         ),
+        pytest.param(
+            f'{_UPA_NINE_WIDE}<xs:complexType name="c"><xs:sequence>{_UPA_TWENTY_OPTIONAL}'
+            f"{_UPA_NINE_WIDE_REFS}</xs:sequence></xs:complexType>",
+            "<z3/><g8_0/>",
+            id="element-before-nine-wide-groups",
+        ),
+        pytest.param(
+            f'{_UPA_SHARED_SMALL}<xs:group name="ga"><xs:choice><xs:group ref="s"/>{_upa_names("a", 20)}</xs:choice>'
+            f'</xs:group><xs:group name="gb"><xs:choice><xs:group ref="s"/>{_upa_names("b", 20)}</xs:choice>'
+            '</xs:group><xs:complexType name="c"><xs:choice><xs:group ref="ga"/><xs:group ref="gb"/></xs:choice>'
+            "</xs:complexType>",
+            "<s0/>",
+            id="wide-groups-sharing-a-group",
+        ),
+        pytest.param(
+            f'{_UPA_SHARED_SMALL}{_UPA_WIDE_SMALL}<xs:complexType name="c"><xs:choice>'
+            '<xs:group ref="s"/><xs:group ref="g"/></xs:choice></xs:complexType>',
+            "<s3/>",
+            id="group-beside-a-wide-group-around-it",
+        ),
+        pytest.param(
+            f'{_UPA_SHARED_SMALL}{_UPA_WIDE_SMALL}<xs:complexType name="c"><xs:choice>'
+            '<xs:group ref="g"/><xs:group ref="s"/></xs:choice></xs:complexType>',
+            "<s3/>",
+            id="wide-group-beside-a-group-it-holds",
+        ),
+        pytest.param(
+            f'{_UPA_SMALL_HEADS}<xs:complexType name="c"><xs:choice><xs:element ref="hb"/><xs:element ref="ha"/>'
+            "</xs:choice></xs:complexType>",
+            "<ma/>",
+            id="substitution-groups-apart-in-either-order",
+        ),
+        pytest.param(
+            '<xs:group name="w"><xs:sequence><xs:any namespace="##other" processContents="skip"/></xs:sequence>'
+            f'</xs:group>{_UPA_WIDE_ONE_WILDCARD}<xs:complexType name="c"><xs:choice><xs:group ref="g1"/>'
+            '<xs:group ref="g2"/></xs:choice></xs:complexType>',
+            '<o:x xmlns:o="urn:o"/>',
+            id="wide-groups-sharing-a-wildcard",
+        ),
+        pytest.param(
+            '<xs:element name="e" abstract="true"/><xs:complexType name="c"><xs:sequence>'
+            '<xs:element ref="e" minOccurs="0"/><xs:element ref="e" minOccurs="0"/><xs:element name="z"/>'
+            "</xs:sequence></xs:complexType>",
+            "<z/>",
+            id="abstract-head-without-members-twice",
+        ),
     ],
 )
 def test_unique_particle_attribution_accepts(definitions: str, children: str) -> None:
@@ -9724,6 +9851,89 @@ def test_unique_particle_attribution_accepts_in_a_target_namespace(definitions: 
         ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified"',
     )
     assert check(schema, f'<t:r xmlns:t="urn:t">{children}</t:r>').valid
+
+
+_UPA_TARGET: Final[str] = ' targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified"'
+
+
+@pytest.mark.parametrize(
+    ("extra", "wildcard", "clash"),
+    [
+        pytest.param('<xs:any namespace="##other"/>', 'namespace="##other"', _UPA_WILDCARDS, id="open-beside-open"),
+        pytest.param('<xs:any namespace="urn:y urn:x"/>', 'namespace="urn:x"', _UPA_WILDCARDS, id="list-beside-list"),
+        pytest.param('<xs:any namespace="##local"/>', 'namespace="##local"', _UPA_WILDCARDS, id="local-beside-local"),
+        pytest.param('<xs:any namespace="urn:x"/>', 'namespace="##other"', _UPA_WILDCARDS, id="open-beside-list"),
+        pytest.param('<xs:any namespace="##other"/>', 'namespace="urn:q"', _UPA_WILDCARDS, id="list-beside-open"),
+        pytest.param("", 'namespace="##targetNamespace"', _UPA_WILDCARD.format("g_32"), id="target-beside-names"),
+    ],
+)
+def test_unique_particle_attribution_refuses_a_wildcard_before_a_wide_group(
+    extra: str, wildcard: str, clash: str
+) -> None:
+    message = f"the content model of complex type 'c' is ambiguous: {clash} (Unique Particle Attribution)"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(
+            _xsd(
+                f'{_upa_wide("g", extra)}<xs:complexType name="c"><xs:sequence>'
+                f'<xs:any {wildcard} minOccurs="0" maxOccurs="unbounded"/><xs:group ref="t:g"/></xs:sequence>'
+                "</xs:complexType>",
+                _UPA_TARGET,
+            )
+        )
+
+
+def test_unique_particle_attribution_refuses_a_name_before_a_wide_group_of_its_namespace() -> None:
+    schema = _xsd(
+        f'{_UPA_WIDE_LOCAL}<xs:complexType name="c"><xs:sequence>'
+        '<xs:element name="q" form="unqualified" minOccurs="0"/><xs:group ref="t:g"/></xs:sequence></xs:complexType>',
+        _UPA_TARGET,
+    )
+    message = (
+        f"the content model of complex type 'c' is ambiguous: {_UPA_WILDCARD.format('q')} (Unique Particle Attribution)"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("extra", "wildcard", "children"),
+    [
+        pytest.param(
+            '<xs:any namespace="urn:x urn:y" processContents="skip"/>',
+            'namespace="urn:a urn:z"',
+            '<a:z xmlns:a="urn:a"/><x:z xmlns:x="urn:x"/>',
+            id="lists-apart",
+        ),
+        pytest.param(
+            '<xs:any namespace="##local" processContents="skip"/>',
+            'namespace="##other"',
+            '<o:z xmlns:o="urn:o"/><z/>',
+            id="other-beside-local",
+        ),
+    ],
+)
+def test_unique_particle_attribution_accepts_a_wildcard_before_a_wide_group(
+    extra: str, wildcard: str, children: str
+) -> None:
+    schema = _xsd(
+        f'{_upa_wide("g", extra)}<xs:complexType name="c"><xs:sequence>'
+        f'<xs:any {wildcard} processContents="skip" minOccurs="0" maxOccurs="unbounded"/><xs:group ref="t:g"/>'
+        '</xs:sequence></xs:complexType><xs:element name="r" type="t:c"/>',
+        _UPA_TARGET,
+    )
+    assert check(schema, f'<t:r xmlns:t="urn:t">{children}</t:r>').valid
+
+
+def test_unique_particle_attribution_tells_apart_names_that_share_a_hash_slot() -> None:
+    # urn:v1 and urn:v30, and urn:u0 and the names e63 and e250, share slots of a small schema's 64 slot name table
+    wildcards = "".join(
+        f'<xs:any namespace="{uri}" processContents="skip" minOccurs="0"/>' for uri in ("urn:u0", "urn:v1", "urn:v30")
+    )
+    schema = _xsd(
+        f'<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="e250" minOccurs="0"/>{wildcards}'
+        '<xs:element name="e63" minOccurs="0"/></xs:sequence></xs:complexType></xs:element>'
+    )
+    assert check(schema, '<r><e250/><v:x xmlns:v="urn:v30"/><e63/></r>').valid
 
 
 def test_unique_particle_attribution_compares_nested_substitution_groups() -> None:
@@ -9944,44 +10154,54 @@ def test_unique_particle_attribution_keeps_no_copy_per_type(peak_bytes: PeakByte
     assert peak_bytes(script, ("300",)) < peak_bytes(script, ("1",)) * 3 // 2
 
 
-def _upa_table_names(group: int) -> Iterator[str]:
-    return (f'<xs:element name="n{group}_{name}"/>' for name in range(33))
+def _upa_group_names(prefix: str, count: int) -> str:
+    return "".join(f'<xs:element name="{prefix}{name}"/>' for name in range(count))
 
 
-_UPA_TABLE_RUN: Final[str] = "".join(f'<xs:group ref="t{index}" minOccurs="0"/>' for index in range(300))
-_UPA_TABLES: Final[str] = "".join(
-    f'<xs:group name="t{group}"><xs:choice>{"".join(_upa_table_names(group))}</xs:choice></xs:group>'
-    for group in range(300)
-)
+_UPA_TABLES: Final[str] = "".join([
+    *(
+        f'<xs:group name="t{group}"><xs:choice>{_upa_group_names(f"n{group}_", 65)}</xs:choice></xs:group>'
+        for group in range(64)
+    ),
+    *(
+        f'<xs:group name="h{group}"><xs:choice>{_upa_group_names("x", 50)}</xs:choice></xs:group>'
+        for group in range(400)
+    ),
+])
+_UPA_TABLE_RUN: Final[str] = "".join([
+    *(f'<xs:element name="x{index}" minOccurs="0"/>' for index in range(50)),
+    *(f'<xs:group ref="t{group}" minOccurs="0"/>' for group in range(64)),
+])
 
 
 @pytest.mark.parametrize(
-    "definitions",
+    "definition",
     [
         pytest.param(
-            f'<xs:complexType name="c"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:complexType>', id="type"
+            f'<xs:complexType name="c{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:complexType>', id="type"
         ),
         pytest.param(
-            f'<xs:group name="g"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>'
-            '<xs:complexType name="c"><xs:group ref="g"/></xs:complexType>',
+            f'<xs:group name="g{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>'
+            '<xs:complexType name="c{0}"><xs:group ref="g{0}"/></xs:complexType>',
             id="group-before-its-type",
         ),
         pytest.param(
-            '<xs:complexType name="c"><xs:group ref="g"/></xs:complexType>'
-            f'<xs:group name="g"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>',
+            '<xs:complexType name="c{0}"><xs:group ref="g{0}"/></xs:complexType>'
+            f'<xs:group name="g{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>',
             id="type-before-its-group",
         ),
         pytest.param(
-            '<xs:complexType name="c"><xs:complexContent><xs:extension base="b"/></xs:complexContent>'
-            f'</xs:complexType><xs:complexType name="b"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence>'
+            '<xs:complexType name="c{0}"><xs:complexContent><xs:extension base="b{0}"/></xs:complexContent>'
+            f'</xs:complexType><xs:complexType name="b{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence>'
             "</xs:complexType>",
             id="type-before-its-base",
         ),
     ],
 )
-def test_unique_particle_attribution_limits_its_work(definitions: str) -> None:
-    # 300 optional references in a row to groups of 33 names meet each other's tables in one state, a comparison per
-    # pair of groups
+def test_unique_particle_attribution_limits_its_work(definition: str) -> None:
+    # 64 optional references to groups of 65 names stay tables, as each is larger than the tables before it, so each of
+    # the 50 optional names before them is looked up in the tables that hold its name: the 400 groups that list all 50
+    definitions = "".join(definition.format(index) for index in range(200))
     with pytest.raises(ValueError, match=r"^content models need more than \d+ steps to check that each element has"):
         XMLSchema(_xsd(f"{_UPA_TABLES}{definitions}"))
 
