@@ -11011,11 +11011,11 @@ static int settle_binds(const settle_frame *frame, enum th_ns ns) {
    XPath puts an element with a foreign enum (xsl:element, or a copy from an HTML parse) in that namespace, and any
    other unprefixed element where its own or the nearest ancestor's xmlns attribute says. The XML writer would
    otherwise declare a namespace wherever the enum changes and drop the element's own declaration, which moves an
-   element below a foreign one into the wrong namespace. The html method declares no namespace of its own, so for it
-   only the xmlns attribute a foreign element carries changes, such as the xmlns="" a copy from an HTML parse carries
-   for the HTML elements below it: it names the namespace XML output gives the element, as an XML reader of html output
-   would otherwise take the element out of it, and the elements below that read the old default get their own. A
-   declaration the default in scope already makes is dropped.
+   element below a foreign one into the wrong namespace. The html method declares no namespace where no xmlns attribute
+   is in scope, as HTML needs none. Below one, such as a literal result element's default or the xmlns="" a copy from
+   an HTML parse carries for the HTML elements below it, it declares what the xml method does, as an XML reader of html
+   output would otherwise take an element out of its namespace. A declaration the default in scope already makes is
+   dropped.
    Returns whether the run may have put a foreign element in the result, or -1 on allocation failure. */
 static int settle_default_namespaces(engine *eng, th_node *root, int html) {
     if (!eng->foreign_out && !th_tree_has_foreign(eng->out_tree)) {
@@ -11043,7 +11043,7 @@ static int settle_default_namespaces(engine *eng, th_node *root, int html) {
                 rc = th_node_attr_set(eng->out_tree, node, "xmlns", 5, frame.stored, frame.stored_len, 1);
                 frame.written = TH_NS_HTML;
             } else if (unprefixed && node->ns != TH_NS_HTML && !settle_binds(&frame, node->ns) &&
-                       (!html || declared != NULL)) {
+                       (!html || frame.stored != NULL)) {
                 frame.retarget = declared == NULL                 ? SETTLE_KEEP
                                  : settle_binds(parent, node->ns) ? SETTLE_DROP
                                                                   : SETTLE_RETARGET;

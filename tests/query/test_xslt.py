@@ -14155,6 +14155,24 @@ def test_transform_html_method_declares_no_namespace_on_copied_foreign_element_o
 
 
 @pytest.mark.parametrize(
+    ("method", "ends"),
+    [pytest.param("xml", ("/>", "/>"), id="xml"), pytest.param("html", ("></g>", "></mo>"), id="html")],
+)
+def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_default(
+    method: str, ends: tuple[str, str]
+) -> None:
+    # below the xmlns="" of the first HTML element, an XML reader of either output reads the SVG and MathML elements of
+    # a deeper level in their namespaces only if each declares its own
+    page = turbohtml.parse("<svg><foreignObject><div><svg><g/></svg><math><mo/></math></div></foreignObject></svg>")
+    body = '<r xmlns="urn:lit"><xsl:copy-of select="(//*[local-name() = \'svg\'])[1]"/></r>'
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method=method)
+    assert Transform(sheet)(page) == (
+        f'<r xmlns="urn:lit"><svg xmlns="{_SVG_URI}"><foreignObject><div xmlns=""><svg xmlns="{_SVG_URI}"><g{ends[0]}'
+        f'</svg><math xmlns="{_MATHML_URI}"><mo{ends[1]}</math></div></foreignObject></svg></r>'
+    )
+
+
+@pytest.mark.parametrize(
     ("body", "html", "xml"),
     [
         pytest.param(
