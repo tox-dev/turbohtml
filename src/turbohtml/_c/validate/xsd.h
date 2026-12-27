@@ -1526,6 +1526,7 @@ static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, c
 static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex);
 static int xsd_require_head(th_schema *schema, th_node *node);
 static int xsd_require_derivation(th_schema *schema, th_node *node, const qname *name);
+static int xsd_require_attr_group_ref(th_schema *schema, th_node *node);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
 static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t local_len);
 static int xsd_require_base(th_schema *schema, th_node *node);
@@ -1601,6 +1602,9 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         }
         return xsd_check_all_occurs(schema, node);
     } else if (kind == XSD_ATTRIBUTE_GROUP) {
+        if (xsd_require_attr_group_ref(schema, node) < 0) {
+            return -1;
+        }
         return xsd_require_ref(schema, node, &schema->attr_groups, "attribute group", 0);
     } else if (kind == XSD_COMPLEX_CONTENT || kind == XSD_SIMPLE_CONTENT) {
         return xsd_require_derivation(schema, node, name);
@@ -1632,6 +1636,34 @@ static int xsd_require_form(th_schema *schema, th_node *node, const char *kind) 
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "form must be qualified or unqualified, not '%s'",
                  name_utf8(form, form_len, buffer, sizeof(buffer)));
+    return -1;
+}
+
+/* The schema for schemas holds no attribute group definition inside another definition: an xs:attributeGroup within an
+   attribute group or group definition is a reference (attributeGroupRef), so one without ref there defines nothing
+   that can be used. The definition is the ancestor at the top level of xs:schema or xs:redefine; only such a node
+   walks its ancestors. */
+static int xsd_require_attr_group_ref(th_schema *schema, th_node *node) {
+    Py_ssize_t ref_len = 0;
+    if (node->parent == schema->root || xsd_attr(schema->tree, node, "ref", &ref_len) != NULL) {
+        return 0;
+    }
+    th_node *definition = NULL;
+    for (th_node *above = node->parent; above != schema->root; above = above->parent) {
+        if (is_schema_el(schema, above, XSD_NS, "appinfo") || is_schema_el(schema, above, XSD_NS, "documentation")) {
+            return 0;
+        }
+        if (definition == NULL &&
+            (above->parent == schema->root || is_schema_el(schema, above->parent, XSD_NS, "redefine"))) {
+            definition = above;
+        }
+    }
+    if (!is_schema_el(schema, definition, XSD_NS, "attributeGroup") &&
+        !is_schema_el(schema, definition, XSD_NS, "group")) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError,
+                    "an xs:attributeGroup inside an attribute group or group definition must have a ref attribute");
     return -1;
 }
 

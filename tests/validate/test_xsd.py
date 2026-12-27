@@ -6688,6 +6688,59 @@ def test_xsd_group_definition_without_ref_still_compiles() -> None:
     assert xsd_ok(schema, "<r><a>1</a></r>")
 
 
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        pytest.param(
+            '<xs:attributeGroup name="g"><xs:attributeGroup name="h"><xs:attribute name="a"/></xs:attributeGroup>'
+            "</xs:attributeGroup>",
+            id="attribute-group",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="c"/></xs:sequence><xs:attributeGroup name="h"/>'
+            "</xs:group>",
+            id="group",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="c"/><xs:attributeGroup/></xs:sequence></xs:group>',
+            id="group-model",
+        ),
+        pytest.param(
+            '<xs:redefine schemaLocation="o.xsd"><xs:attributeGroup name="g"><xs:attributeGroup name="h"/>'
+            "</xs:attributeGroup></xs:redefine>",
+            id="redefined-attribute-group",
+        ),
+    ],
+)
+def test_xsd_nested_attribute_group_without_ref_raises(definitions: str) -> None:
+    # within an attribute group or group definition the schema for schemas has only attributeGroupRef, whose ref is
+    # required
+    with pytest.raises(
+        ValueError,
+        match=r"^an xs:attributeGroup inside an attribute group or group definition must have a ref attribute$",
+    ):
+        XMLSchema(f'<xs:schema {_XS}>{definitions}<xs:element name="r"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        pytest.param('<xs:attributeGroup name="g"><xs:attribute name="a"/></xs:attributeGroup>', id="top-level"),
+        pytest.param('<xs:redefine schemaLocation="o.xsd"><xs:attributeGroup name="g"/></xs:redefine>', id="redefine"),
+        pytest.param(
+            '<xs:annotation><xs:appinfo><xs:attributeGroup name="g"/></xs:appinfo></xs:annotation>', id="appinfo"
+        ),
+        pytest.param(
+            '<xs:element name="e"><xs:annotation><xs:documentation><xs:attributeGroup name="g"/></xs:documentation>'
+            "</xs:annotation></xs:element>",
+            id="documentation",
+        ),
+    ],
+)
+def test_xsd_attribute_group_without_ref_compiles_at_top_level_or_in_annotation(definitions: str) -> None:
+    assert xsd_ok(f'<xs:schema {_XS}>{definitions}<xs:element name="r"/></xs:schema>', "<r/>")
+
+
 @pytest.mark.parametrize("xml", ["<r><e/></r>", "<r><e><a/></e></r>"])
 def test_xsd_group_ref_without_model_group_matches_nothing_beside_a_group_all(xml: str) -> None:
     # the group ref to an xs:all makes validation resolve every group ref content model, the empty one included
