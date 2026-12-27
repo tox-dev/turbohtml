@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import CData, Element, Html, etree, parse_xml
+from turbohtml import CData, Element, Html, parse_xml
+from turbohtml.etree import ElementView, strip_elements
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -25,10 +26,10 @@ _EITHER_ELEMENT: Final[re.Pattern[str]] = re.compile(r"^(abc d e| d )$")
         pytest.param(lambda root: root.children[1].text, "b", id="section-text"),
         pytest.param(lambda root: list(root.strings), ["a", "b", "c", " d ", "e"], id="strings"),
         pytest.param(lambda root: list(root.stripped_strings), ["a", "b", "c", "d", "e"], id="stripped-strings"),
-        pytest.param(lambda root: etree.ElementView(root).text, "abc", id="etree-text"),
-        pytest.param(lambda root: etree.ElementView(root)[0].tail, "e", id="etree-tail"),
-        pytest.param(lambda root: etree.ElementView(root).text_content(), "abc d e", id="etree-text-content"),
-        pytest.param(lambda root: list(etree.ElementView(root).itertext()), ["abc", " d ", "e"], id="etree-itertext"),
+        pytest.param(lambda root: ElementView(root).text, "abc", id="etree-text"),
+        pytest.param(lambda root: ElementView(root)[0].tail, "e", id="etree-tail"),
+        pytest.param(lambda root: ElementView(root).text_content(), "abc d e", id="etree-text-content"),
+        pytest.param(lambda root: list(ElementView(root).itertext()), ["abc", " d ", "e"], id="etree-itertext"),
     ],
 )
 def test_text_accessors_read_cdata(
@@ -55,14 +56,14 @@ def test_find_text_reads_cdata(find: Callable[[Document], list[Element]], expect
 def test_etree_text_assignment_replaces_the_sections() -> None:
     root = parse_xml(_MIXED).root
     assert isinstance(root, Element)
-    etree.ElementView(root).text = "z"
+    ElementView(root).text = "z"
     assert root.serialize(Html(xml=True)) == "<r>z<s><![CDATA[ d ]]></s><![CDATA[e]]></r>"
 
 
 def test_etree_strip_elements_takes_a_section_tail() -> None:
     root = parse_xml(_MIXED).root
     assert isinstance(root, Element)
-    etree.strip_elements(etree.ElementView(root), "s", with_tail=True)
+    strip_elements(ElementView(root), "s", with_tail=True)
     assert root.serialize(Html(xml=True)) == "<r>a<![CDATA[b]]>c</r>"
 
 
