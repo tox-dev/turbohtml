@@ -106,3 +106,18 @@ def test_strip_space_tests_the_whole_run() -> None:
     )
     assert Transform(sheet)(source) == "<r><a/><b> <![CDATA[x]]> </b></r>|1"
     assert source.serialize(Html(xml=True)) == "<r><a> <![CDATA[ ]]> </a><b> <![CDATA[x]]> </b></r>"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param("<xsl:text><![CDATA[<x>]]></xsl:text>", "<x>", id="text-instruction"),
+        pytest.param("<xsl:text>a<![CDATA[b]]>c</xsl:text>", "abc", id="text-instruction-run"),
+        pytest.param("<o> <![CDATA[y]]> </o>", " y ", id="spaces-around-a-section"),
+        pytest.param("<o><i/> <![CDATA[y]]><i/></o>", " y", id="space-before-a-section"),
+        pytest.param("<o> <![CDATA[ ]]> </o>", " ", id="blank-run"),
+        pytest.param("<o><i/> <![CDATA[ ]]><i/></o>", " ", id="blank-run-before-an-element"),
+    ],
+)
+def test_stylesheet_reads_cdata_as_text(content: str, expected: str) -> None:
+    assert _transform("<r/>", f'<xsl:template match="/">{content}</xsl:template>') == expected

@@ -8808,6 +8808,21 @@ static int emit_literal_text(engine *eng, th_node *out_parent, const th_node *li
     return 0;
 }
 
+/* Whether every member of the stylesheet text run that node belongs to is whitespace (section 3.4 strips the text
+   node, not its members one by one), -1 out of memory. */
+static int sheet_run_blank(engine *eng, th_node *node) {
+    for (th_node *member = xp_text_head(node); member != NULL && xp_is_text(member); member = member->next_sibling) {
+        const Py_UCS4 *text = th_node_realize_text(eng->sheet_tree, member);
+        if (text == NULL && member->text_len != 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                               /* GCOVR_EXCL_LINE */
+        }
+        if (!ucs4_blank(text, member->text_len)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int instantiate_non_element(engine *eng, th_node *node, th_node *out_parent) {
     if (node->type == TH_NODE_TEXT) {
         Py_ssize_t text_len = node->text_len;
@@ -8815,9 +8830,14 @@ static int instantiate_non_element(engine *eng, th_node *node, th_node *out_pare
         if (text == NULL && text_len != 0) {   /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
-        return ucs4_blank(text, text_len) && th_node_map_find(&eng->preserving, node) == 0
-                   ? 0
-                   : emit_literal_text(eng, out_parent, node);
+        int blank = ucs4_blank(text, text_len);
+        if (blank && (xp_text_continues(node) || xp_text_is_run(node))) {
+            blank = sheet_run_blank(eng, node);
+            if (blank < 0) {                       /* GCOVR_EXCL_BR_LINE: alloc */
+                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+            }
+        }
+        return blank && th_node_map_find(&eng->preserving, node) == 0 ? 0 : emit_literal_text(eng, out_parent, node);
     }
     if (node->type == TH_NODE_CDATA) {
         /* A CDATA section in the stylesheet is significant character data (never stripped as
@@ -8881,7 +8901,7 @@ static int instantiate_classified(engine *eng, th_node *node, th_node *out_paren
         return 0;
     case XSL_TEXT: {
         for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
-            if (child->type == TH_NODE_TEXT) {
+            if (xp_is_text(child)) {
                 Py_ssize_t text_len = child->text_len;
                 const Py_UCS4 *text = th_node_realize_text(eng->sheet_tree, child);
                 if (text == NULL && text_len != 0) {   /* GCOVR_EXCL_BR_LINE: alloc */
