@@ -9334,6 +9334,17 @@ def test_converter_text_that_cannot_break_a_code_span_keeps_it(wrap: str, expect
     assert parse("<p><u><code>&lt;b&gt;</code></u></p>").to_markdown(Markdown(converters=converters)) == expected
 
 
+def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSteps) -> None:
+    # one pass over the result reads the converters' text before each span, however many spans it holds
+    converters = {"u": lambda _element, text: f"`{text}", "i": lambda _element, text: f"{text}`"}
+    work_steps.assert_linear(
+        lambda n: partial(
+            parse(f"<p><u>{'<i><code>a</code></i>' * n}</u></p>").to_markdown, Markdown(converters=converters)
+        ),
+        (400, 1600),
+    )
+
+
 @pytest.mark.parametrize(
     ("html", "expected"),
     [
