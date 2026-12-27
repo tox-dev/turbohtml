@@ -1892,6 +1892,52 @@ def test_form_outside_its_values_is_refused(content: str, form: str, shown: str)
 
 
 @pytest.mark.parametrize(
+    ("declarations", "content", "kind"),
+    [
+        pytest.param(
+            '<xs:element name="g" type="xs:int" form="qualified"/>', "<xs:sequence/>", "element", id="global-element"
+        ),
+        pytest.param(
+            '<xs:attribute name="a" type="xs:int" form="unqualified"/>',
+            "<xs:sequence/>",
+            "attribute",
+            id="global-attribute",
+        ),
+        pytest.param(
+            '<xs:element name="g" type="xs:int"/>',
+            '<xs:sequence><xs:element ref="t:g" form="qualified"/></xs:sequence>',
+            "element",
+            id="element-ref",
+        ),
+        pytest.param(
+            '<xs:attribute name="a" type="xs:int"/>',
+            '<xs:sequence/><xs:attribute ref="t:a" form="qualified"/>',
+            "attribute",
+            id="attribute-ref",
+        ),
+    ],
+)
+def test_form_outside_a_local_declaration_is_refused(declarations: str, content: str, kind: str) -> None:
+    # the schema for schemas gives a global declaration no form, and src-element.2.2 and src-attribute.3.2 forbid it
+    # beside ref
+    with pytest.raises(ValueError, match=f"^form is allowed only on a local {kind} declaration$"):
+        XMLSchema(
+            f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t">{declarations}<xs:element name="r">'
+            f"<xs:complexType>{content}</xs:complexType></xs:element></xs:schema>"
+        )
+
+
+def test_form_on_an_attribute_group_member_qualifies_it() -> None:
+    schema = (
+        f'<xs:schema {_XS} xmlns:t="urn:t" targetNamespace="urn:t"><xs:attributeGroup name="g">'
+        '<xs:attribute name="l" type="xs:int" form="qualified"/></xs:attributeGroup><xs:element name="r">'
+        '<xs:complexType><xs:sequence/><xs:attributeGroup ref="t:g"/></xs:complexType></xs:element></xs:schema>'
+    )
+    assert check(schema, "<t:r xmlns:t='urn:t' t:l='12'/>").valid
+    assert not check(schema, "<t:r xmlns:t='urn:t' l='12'/>").valid
+
+
+@pytest.mark.parametrize(
     ("attribute", "valid"),
     [
         pytest.param("t:g='12'", True, id="wildcard-declaration-valid"),

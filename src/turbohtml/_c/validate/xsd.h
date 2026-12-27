@@ -1520,7 +1520,7 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     return own;
 }
 
-static int xsd_require_form(th_schema *schema, th_node *node);
+static int xsd_require_form(th_schema *schema, th_node *node, const char *kind);
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required);
 static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex);
 static int xsd_require_head(th_schema *schema, th_node *node);
@@ -1580,12 +1580,13 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
             return xsd_require_members(schema, node, "memberTypes", 0);
         }
     } else if (kind == XSD_ELEMENT) {
-        if (xsd_require_form(schema, node) < 0 || xsd_require_ref(schema, node, &schema->elements, "element", 0) < 0 ||
+        if (xsd_require_form(schema, node, "element") < 0 ||
+            xsd_require_ref(schema, node, &schema->elements, "element", 0) < 0 ||
             xsd_require_type(schema, node, 1) < 0 || xsd_require_head(schema, node) < 0) {
             return -1;
         }
     } else if (kind == XSD_ATTRIBUTE) {
-        if (xsd_require_form(schema, node) < 0 ||
+        if (xsd_require_form(schema, node, "attribute") < 0 ||
             xsd_require_ref(schema, node, &schema->attributes, "attribute", 0) < 0 ||
             xsd_require_type(schema, node, 0) < 0) {
             return -1;
@@ -1611,12 +1612,18 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
     return 0;
 }
 
-/* A form other than qualified or unqualified would leave the declaration's namespace unknown. */
-static int xsd_require_form(th_schema *schema, th_node *node) {
-    Py_ssize_t form_len = 0;
+/* A form other than qualified or unqualified would leave the declaration's namespace unknown. Only a local declaration
+   takes one: the schema for schemas gives a global declaration none, and src-element.2.2 and src-attribute.3.2 forbid
+   it beside ref. */
+static int xsd_require_form(th_schema *schema, th_node *node, const char *kind) {
+    Py_ssize_t form_len = 0, ref_len = 0;
     const Py_UCS4 *form = xsd_attr(schema->tree, node, "form", &form_len);
     if (form == NULL) {
         return 0;
+    }
+    if (is_schema_el(schema, node->parent, XSD_NS, "schema") || xsd_attr(schema->tree, node, "ref", &ref_len) != NULL) {
+        PyErr_Format(PyExc_ValueError, "form is allowed only on a local %s declaration", kind);
+        return -1;
     }
     if (xsd_form_qualified(form, form_len) >= 0) {
         return 0;
