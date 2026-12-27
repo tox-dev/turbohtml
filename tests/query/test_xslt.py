@@ -14184,6 +14184,29 @@ def test_transform_html_method_xlink_names_scale_linearly(work_steps: WorkSteps)
     work_steps.assert_linear(build, (100, 400))
 
 
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        pytest.param("xml", f'<g xmlns:xlink="{_XLINK_URI}" xlink:href="GEN"{{rest}}/>', id="xml"),
+        pytest.param("html", '<g xlink:href="GEN"{rest}></g>', id="html"),
+    ],
+)
+@pytest.mark.parametrize("count", [pytest.param(0, id="few-attributes"), pytest.param(40, id="many-attributes")])
+def test_transform_attribute_replaces_copied_xlink_attribute_of_the_same_name(
+    method: str, expected: str, count: int
+) -> None:
+    # XSLT 1.0 7.1.3: an attribute added with the expanded-name of one the element has replaces it, and xlink:href
+    # copied from an HTML parse is in XLink even where no declaration binds xlink
+    rest = "".join(f' a{index}="{index}"' for index in range(count))
+    page = turbohtml.parse(f'<svg><a xlink:href="SRC"{rest}/></svg>')
+    body = (
+        f'<svg xmlns="{_SVG_URI}"><g><xsl:copy-of select="//*[local-name() = \'a\']/@*"/>'
+        f'<xsl:attribute name="q:href" namespace="{_XLINK_URI}">GEN</xsl:attribute></g></svg>'
+    )
+    result = Transform(_sheet(f'<xsl:template match="/">{body}</xsl:template>', method=method))(page)
+    assert result == f'<svg xmlns="{_SVG_URI}">{expected.format(rest=rest)}</svg>'
+
+
 @pytest.mark.parametrize(("method", "child"), [("xml", "<c/>"), ("html", "<c></c>")])
 @pytest.mark.parametrize(
     ("instruction", "expected"),

@@ -4560,6 +4560,22 @@ static int out_bindings_reserve(engine *eng) {
     return 0;
 }
 
+static const th_node_attr IMPLICIT_XLINK = {.value = XLINK_URI, .value_len = XLINK_URI_LEN};
+
+/* The declaration giving the namespace of a result attribute whose name has prefix `prefix`. The serializers declare
+   XLink for an xlink: name nothing binds, which only a copy of an attribute adjust foreign attributes named carries, so
+   that name is in XLink. Returns -1 on allocation failure. */
+static int output_attr_binding(engine *eng, th_node *element, const char *prefix, Py_ssize_t prefix_len,
+                               const th_node_attr **declared) {
+    if (output_prefix_binding(eng, element, prefix, prefix_len, declared) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return -1;                                                               /* GCOVR_EXCL_LINE */
+    }
+    if (*declared == NULL && name_eq(prefix, prefix_len, "xlink", 5)) {
+        *declared = &IMPLICIT_XLINK;
+    }
+    return 0;
+}
+
 /* Record the xmlns:prefix and namespaced attributes element gained since the last call. The first position recorded for
    a URI is kept, which is the declaration a scan of the array meets first. */
 static int out_bindings_record(engine *eng, th_node *element) {
@@ -4586,8 +4602,8 @@ static int out_bindings_record(engine *eng, th_node *element) {
             if (colon == NULL) {
                 continue;
             }
-            if (output_prefix_binding(eng, element, name, colon - name, &declared) < 0) { /* GCOVR_EXCL_BR_LINE */
-                return -1;                                                                /* GCOVR_EXCL_LINE */
+            if (output_attr_binding(eng, element, name, colon - name, &declared) < 0) { /* GCOVR_EXCL_BR_LINE */
+                return -1;                                                              /* GCOVR_EXCL_LINE */
             }
             if (declared == NULL) {
                 continue;
@@ -4717,8 +4733,8 @@ static int output_attr_position(engine *eng, th_node *out_parent, const Py_UCS4 
             continue;
         }
         const th_node_attr *declared;
-        if (output_prefix_binding(eng, out_parent, name, colon - name, &declared) < 0) { /* GCOVR_EXCL_BR_LINE */
-            return -1;                                                                   /* GCOVR_EXCL_LINE */
+        if (output_attr_binding(eng, out_parent, name, colon - name, &declared) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return -1;                                                                 /* GCOVR_EXCL_LINE */
         }
         if (declared != NULL && str_eq(declared->value, declared->value_len, uri, uri_len)) {
             *position = index;
