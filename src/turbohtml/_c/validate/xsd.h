@@ -5245,12 +5245,21 @@ typedef struct {
     Py_ssize_t inner; /* the floor the child being walked started from */
     Py_ssize_t heavy; /* the child of a choice with the most first items, walked last, or -1 */
     int keeps;        /* the walk leaves the state that follows what comes before the particle, not the one before it */
+    /* once a reuse inside the walk took the entries between floor and mark away, state->copies holds the items of
+       what follows the particle from `copy`, `copied` of them, and the entries from `cut` up are the walk's alone;
+       copied is -1 while the entries hold it */
+    Py_ssize_t copy, copied, cut;
+    Py_ssize_t bears; /* the lowest entry a reuse may take away with nothing to do for this particle or one outside */
+    int reads; /* the walk reads what follows the particle from the entries again when it ends: as the particle may be
+                  empty, or as the walk is undone; cleared once copied */
 } xupa_frame;
 
-/* A particle whose first items are being pushed, and whether its children's are in already. */
+/* A particle whose first items are being pushed, whether its children's are in already, and for a model group the
+   log entry its items start at and the misses before them. */
 typedef struct {
     th_node *node;
     int done;
+    Py_ssize_t start, misses;
 } xupa_step;
 
 /* A table that holds a name and the entry it holds it in, chained by the name's hash slot: the tables an element name
@@ -5290,6 +5299,9 @@ typedef struct {
     Py_ssize_t flat_cap;
     Py_ssize_t end_top; /* the latest entry of the end of the definition, or -1 */
     th_node *kept;      /* the particle whose walk left the state that follows the one before it, or NULL */
+    Py_ssize_t misses;  /* items a push found held already, which leave a gap in the entries of a group's items */
+    xupa_item *copies;  /* what follows each group the walk is in whose walk reused entries */
+    Py_ssize_t copies_top, copies_cap;
     Py_ssize_t kept_floor;
     int recording; /* the walk of a definition gathers its tail */
     xupa_pair *pairs;
@@ -5333,10 +5345,11 @@ static int xsd_upa_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssi
 
 /* Frees the arrays the walk reuses once a type's check is over; the next type grows them again. */
 static void xsd_upa_release(xupa_state *state) {
-    void **arrays[] = {(void **)&state->log,     (void **)&state->tail, (void **)&state->frames, (void **)&state->trail,
-                       (void **)&state->pushing, (void **)&state->flat, (void **)&state->shown};
+    void **arrays[] = {(void **)&state->log,   (void **)&state->tail,    (void **)&state->frames,
+                       (void **)&state->trail, (void **)&state->pushing, (void **)&state->flat,
+                       (void **)&state->shown, (void **)&state->copies};
     Py_ssize_t *caps[] = {&state->cap,         &state->tail_cap, &state->frame_cap, &state->trail_cap,
-                          &state->pushing_cap, &state->flat_cap, &state->shown_cap};
+                          &state->pushing_cap, &state->flat_cap, &state->shown_cap, &state->copies_cap};
     for (size_t index = 0; index < sizeof(arrays) / sizeof(arrays[0]); index++) {
         PyMem_Free(*arrays[index]);
         *arrays[index] = NULL;
@@ -5918,6 +5931,7 @@ static int xsd_upa_push(xupa_state *state, const th_schema *schema, const xupa_i
             return -1;                     /* GCOVR_EXCL_LINE */
         }
         if (state->shown[id] >= state->floor && state->log[state->shown[id]].item.particle == item->particle) {
+            state->misses++;
             return 0;
         }
         if (xsd_upa_push_entries(state, schema, item->table, item->particle) < 0) {
@@ -5932,6 +5946,7 @@ static int xsd_upa_push(xupa_state *state, const th_schema *schema, const xupa_i
         return 0;
     }
     const int found = xsd_upa_query(state, schema, item);
+    state->misses += found > 0;
     return found != 0 ? Py_MIN(found, 0) : xsd_upa_place(state, schema, item);
 }
 
@@ -6362,7 +6377,7 @@ static int xsd_upa_flatten(th_schema *schema, xupa_state *state, th_node *partic
     /* GCOVR_EXCL_BR_STOP */
     xsd_upa_spend(state, total);
     Py_ssize_t depth = 0, filled = 0;
-    state->pushing[depth++] = (xupa_step){particle, 0};
+    state->pushing[depth++] = (xupa_step){particle, 0, 0, 0};
     while (depth > 0) {
         th_node *node = state->pushing[--depth].node;
         const xupa_first *first = &state->firsts[xsd_upa_index(schema, node)];
@@ -6382,7 +6397,7 @@ static int xsd_upa_flatten(th_schema *schema, xupa_state *state, th_node *partic
         }
         /* GCOVR_EXCL_BR_STOP */
         for (Py_ssize_t index = leading - 1; index >= 0; index--) {
-            state->pushing[depth++] = (xupa_step){members->particles[index].node, 0};
+            state->pushing[depth++] = (xupa_step){members->particles[index].node, 0, 0, 0};
         }
     }
     return 0;
@@ -6394,14 +6409,16 @@ static int xsd_upa_holds(const xupa_state *state, const xupa_first *first) {
     return first->held >= state->floor;
 }
 
-/* Records that the state holds every first item of a model group; -1 when out of memory. */
-static int xsd_upa_mark_held(th_schema *schema, xupa_state *state, th_node *group) {
+/* Records that the state holds every first item of a model group, placed one after another from log entry `start`,
+   or -1 when some sit elsewhere; -1 when out of memory. */
+static int xsd_upa_mark_held(th_schema *schema, xupa_state *state, th_node *group, Py_ssize_t start) {
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
     if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1, sizeof(xupa_log)) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
     xsd_upa_chain(state, XUPA_HELD, xsd_upa_index(schema, group), group, NULL);
+    state->log[state->top - 1].space_prev = start;
     return 0;
 }
 
@@ -6414,13 +6431,14 @@ static int xsd_upa_push_first(th_schema *schema, xupa_state *state, th_node *par
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
-    state->pushing[depth++] = (xupa_step){particle, 0};
+    state->pushing[depth++] = (xupa_step){particle, 0, 0, 0};
     while (depth > 0) {
         const xupa_step step = state->pushing[--depth];
         const xupa_first *first = &state->firsts[xsd_upa_index(schema, step.node)];
         if (step.done) {
-            if (xsd_upa_mark_held(schema, state, step.node) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
-                return -1;                                         /* GCOVR_EXCL_LINE */
+            const Py_ssize_t start = state->misses == step.misses ? step.start : -1;
+            if (xsd_upa_mark_held(schema, state, step.node, start) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                return -1;                                                /* GCOVR_EXCL_LINE */
             }
             continue;
         }
@@ -6432,6 +6450,7 @@ static int xsd_upa_push_first(th_schema *schema, xupa_state *state, th_node *par
         }
         xsd_upa_spend(state, 1);
         if (xsd_upa_holds(state, first)) {
+            state->misses++;
             continue;
         }
         const xchild_entry *members = xsd_child_entry(schema, step.node);
@@ -6442,9 +6461,9 @@ static int xsd_upa_push_first(th_schema *schema, xupa_state *state, th_node *par
             return -1; /* GCOVR_EXCL_LINE */
         }
         /* GCOVR_EXCL_BR_STOP */
-        state->pushing[depth++] = (xupa_step){step.node, 1};
+        state->pushing[depth++] = (xupa_step){step.node, 1, state->top, state->misses};
         for (Py_ssize_t index = leading - 1; index >= 0; index--) {
-            state->pushing[depth++] = (xupa_step){members->particles[index].node, 0};
+            state->pushing[depth++] = (xupa_step){members->particles[index].node, 0, 0, 0};
         }
     }
     return 0;
@@ -6467,12 +6486,101 @@ static int xsd_upa_reference(th_schema *schema, xupa_state *state, th_node *part
     return 0;
 }
 
+/* Copies the items of log entries [from, to) to the end of state->copies; -1 when out of memory. */
+static int xsd_upa_copy(xupa_state *state, Py_ssize_t from, Py_ssize_t to) {
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_grow(state, (void **)&state->copies, &state->copies_cap, state->copies_top + to - from + 1,
+                     sizeof(xupa_item)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    xsd_upa_spend(state, to - from);
+    for (Py_ssize_t at = from; at < to; at++) {
+        if (state->log[at].item.kind <= XUPA_TABLE) {
+            state->copies[state->copies_top++] = state->log[at].item;
+        }
+    }
+    return 0;
+}
+
+/* The lowest entry a reuse may take away with nothing to do for `frame` or a particle outside it: one whose walk
+   reads what follows it again copies it once a reuse takes an entry from its mark up. */
+static void xsd_upa_bear(xupa_state *state, xupa_frame *frame) {
+    const Py_ssize_t own = frame->reads ? frame->mark + 1 : 0;
+    frame->bears = Py_MAX(own, frame > state->frames ? frame[-1].bears : 0);
+}
+
+/* Makes the state a repeated group's walk starts from out of the entries a push of an enclosing group's first items
+   placed for the group's own, when a floor hides them: what follows the group and what follows each group the walk
+   entered since that push is copied aside, the entries above the group's go, and what follows the group is checked
+   again over them, or placed unchecked for a count that stays closed. A group nested in many repeated groups each
+   followed by a required particle is so pushed once rather than once per level. The groups whose entries went take
+   back what follows them from the copies when their walk ends. 1 when it does, 0 when the copies would cost no less
+   than pushing the group's items, which happens instead, -1 on a clash. */
+static int xsd_upa_reuse(th_schema *schema, xupa_state *state, const xupa_first *first, xupa_frame *frame, int open) {
+    const Py_ssize_t held = first->held;
+    /* the group's entries must lie whole below the floor, with no end of the definition above them, whose items the
+       tail holds already */
+    if (held < 0 || held >= state->floor || state->log[held].space_prev < 0 || state->end_top > held) {
+        return 0;
+    }
+    /* each group entered since the push whose walk reads what follows it again copies it, which must lie whole above
+       the group's entries; the walk goes out only as far as a particle needs that, and never past the definition's
+       own particle, whose mark is below every entry a push placed. Marks grow inwards from the outermost particle the
+       walk reaches, so each one that reads entered after the push. */
+    const Py_ssize_t cut = held + 1;
+    Py_ssize_t cost = state->top - state->floor;
+    xupa_frame *outer = frame;
+    for (xupa_frame *up = frame - 1; up->bears > cut; up--) {
+        xsd_upa_spend(state, 1);
+        if (up->reads && up->floor <= held) {
+            return 0;
+        }
+        cost += up->reads ? up->mark - up->floor : 0;
+        outer = up;
+    }
+    if (cost >= first->count) {
+        return 0;
+    }
+    for (xupa_frame *up = outer; up < frame; up++) {
+        if (up->reads) {
+            up->copy = state->copies_top;
+            if (xsd_upa_copy(state, up->floor, up->mark) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                return -1;                                      /* GCOVR_EXCL_LINE */
+            }
+            up->copied = state->copies_top - up->copy;
+            up->cut = cut;
+            up->reads = 0;
+        }
+        xsd_upa_bear(state, up);
+    }
+    frame->copy = state->copies_top;
+    if (xsd_upa_copy(state, state->floor, state->top) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+        return -1;                                           /* GCOVR_EXCL_LINE */
+    }
+    frame->copied = state->copies_top - frame->copy;
+    xsd_upa_undo(state, held + 1);
+    state->floor = state->log[held].space_prev;
+    for (Py_ssize_t index = frame->copy; index < frame->copy + frame->copied; index++) {
+        const xupa_item item = state->copies[index];
+        if ((open ? xsd_upa_push(state, schema, &item) : xsd_upa_place(state, schema, &item)) < 0) {
+            return -1;
+        }
+    }
+    frame->mark = state->top;
+    frame->inner = state->floor;
+    frame->cut = cut;
+    frame->reads = 0;
+    xsd_upa_bear(state, frame);
+    return 1;
+}
+
 /* Enters a particle: what may follow each of its rounds is its first items as well, beside what follows it when the
    count stays open. 1 when the walk goes into its children, 0 when it is done, -1 on a clash. `keeps` asks the walk of
    a model group to leave what follows the particle before it rather than what follows it. */
 static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle, xupa_frame *frame, int keeps) {
     const xnode *own = xsd_xnode(schema, schema_node_qname(schema, particle));
-    *frame = (xupa_frame){particle, 0, state->top, state->floor, 0, state->floor, -1, keeps};
+    *frame = (xupa_frame){particle, 0, state->top, state->floor, 0, state->floor, -1, keeps, 0, -1, 0, 0, 0};
     if (!xsd_upa_occurs(own)) {
         return 0;
     }
@@ -6480,6 +6588,8 @@ static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle
     if (first == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;       /* GCOVR_EXCL_LINE */
     }
+    frame->reads = !keeps || first->nullable;
+    xsd_upa_bear(state, frame);
     const xchild_entry *members = xsd_child_entry(schema, particle);
     const Py_ssize_t count = (Py_ssize_t)members->particle_count;
     if (own->kind == XSD_SEQUENCE) {
@@ -6491,13 +6601,18 @@ static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle
         frame->index = frame->start = limit < count ? count - 1 - limit : 0;
     }
     if ((own->maximum < 0 || own->maximum > 1) && first->complete) {
-        if (!xsd_upa_open_count(own, first->empty)) {
-            state->floor = state->top;
-        }
-        if (xsd_upa_push_first(schema, state, particle) < 0) {
+        const int open = xsd_upa_open_count(own, first->empty);
+        const int reused = xsd_upa_reuse(schema, state, first, frame, open);
+        if (reused < 0) {
             return -1;
         }
-        state->floor = frame->floor;
+        if (!reused && !open) {
+            state->floor = state->top;
+        }
+        if (!reused && xsd_upa_push_first(schema, state, particle) < 0) {
+            return -1;
+        }
+        state->floor = frame->inner;
     }
     if (own->kind == XSD_GROUP) {
         return xsd_upa_reference(schema, state, particle) < 0 ? -1 : 0;
@@ -6557,16 +6672,19 @@ static int xsd_upa_follow(th_schema *schema, xupa_state *state, th_node *child) 
    and the first items are pushed again, whichever is fewer. */
 static int xsd_upa_rebuild(th_schema *schema, xupa_state *state, const xupa_frame *frame) {
     const Py_ssize_t floor = state->floor, top = state->top;
-    if (frame->mark - frame->floor > top - floor) {
+    /* once a reuse took the entries away, the copies hold what follows the group, which never meets the end */
+    const int copied = frame->copied >= 0;
+    if (!copied && frame->mark - frame->floor > top - floor) {
         xsd_upa_undo(state, frame->mark);
         state->floor = frame->floor;
         return xsd_upa_push_first(schema, state, frame->node);
     }
     /* what follows the group met the end of the definition already: its items are in the tail */
-    const int recording = state->recording, ends = state->end_top >= frame->floor;
+    const int recording = state->recording, ends = !copied && state->end_top >= frame->floor;
+    const Py_ssize_t count = copied ? frame->copied : frame->mark - frame->floor;
     state->recording = 0;
-    for (Py_ssize_t at = frame->floor; at < frame->mark; at++) {
-        const xupa_item item = state->log[at].item;
+    for (Py_ssize_t index = 0; index < count; index++) {
+        const xupa_item item = copied ? state->copies[frame->copy + index] : state->log[frame->floor + index].item;
         if (item.kind == XUPA_END && xsd_upa_place(state, schema, &item) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
             return -1;                                                          /* GCOVR_EXCL_LINE */
         }
@@ -6584,7 +6702,20 @@ static int xsd_upa_rebuild(th_schema *schema, xupa_state *state, const xupa_fram
 
 /* Ends the walk of a model group: the state goes back to what follows the group, or, when the walk keeps, becomes what
    follows the particle before it: the group's first items, beside what follows the group when it may be empty. */
-static int xsd_upa_finish(th_schema *schema, xupa_state *state, const xupa_frame *frame) {
+static int xsd_upa_finish(th_schema *schema, xupa_state *state, xupa_frame *frame) {
+    if (!frame->keeps && frame->copied >= 0) {
+        /* a reuse took the entries what follows the particle sat in: the copies lay it out again, for the particle's
+           parent too, which walks its next child from it */
+        xsd_upa_undo(state, frame->cut);
+        state->floor = state->top;
+        for (Py_ssize_t index = frame->copy; index < frame->copy + frame->copied; index++) {
+            if (xsd_upa_place(state, schema, &state->copies[index]) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                return -1;                                                 /* GCOVR_EXCL_LINE */
+            }
+        }
+        frame[-1].inner = state->floor;
+        return 0;
+    }
     if (!frame->keeps) {
         xsd_upa_undo(state, frame->mark);
         state->floor = frame->floor;
@@ -6610,12 +6741,14 @@ static int xsd_upa_finish(th_schema *schema, xupa_state *state, const xupa_frame
             }
         }
     }
-    /* the first items sit above the floor, and what follows the group below it only when the floor is the group's */
-    if (state->floor != frame->floor && first->nullable && xsd_upa_rebuild(schema, state, frame) < 0) {
+    /* the first items sit above the floor, and what follows the group below it only when the floor is the group's and
+       no reuse took it out of the entries */
+    if ((frame->copied >= 0 || state->floor != frame->floor) && first->nullable &&
+        xsd_upa_rebuild(schema, state, frame) < 0) {
         return -1;
     }
-    if (xsd_upa_mark_held(schema, state, frame->node) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
-        return -1;                                           /* GCOVR_EXCL_LINE */
+    if (xsd_upa_mark_held(schema, state, frame->node, -1) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+        return -1;                                               /* GCOVR_EXCL_LINE */
     }
     state->kept = frame->node;
     state->kept_floor = state->floor;
@@ -6634,6 +6767,7 @@ static int xsd_upa_walk(th_schema *schema, xupa_state *state, th_node *root) {
     }
     /* GCOVR_EXCL_BR_STOP */
     state->kept = NULL;
+    state->copies_top = 0;
     int entered = xsd_upa_enter(schema, state, root, &state->frames[0], 1);
     if (entered < 0) {
         return -1;

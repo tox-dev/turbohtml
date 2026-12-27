@@ -9231,6 +9231,13 @@ _UPA_AMBIGUOUS_GROUP: Final[str] = (
 )
 _UPA_OPTIONAL_PROPERTIES: Final[str] = "".join(f'<xs:element name="p{index}" minOccurs="0"/>' for index in range(30))
 _UPA_TWENTY_NAMES: Final[str] = "".join(f'<xs:element name="e{index}"/>' for index in range(20))
+_UPA_RECORDS: Final[str] = f'<xs:sequence {{}}>{_UPA_OPTIONAL_PROPERTIES}<xs:element name="c"/></xs:sequence>'
+_UPA_ANY_RECORDS: Final[str] = _UPA_RECORDS.format('minOccurs="0" maxOccurs="unbounded"')
+_UPA_TWICE_RECORDS: Final[str] = _UPA_RECORDS.format('minOccurs="2" maxOccurs="2"')
+_UPA_FEW_RECORDS: Final[str] = (
+    '<xs:sequence minOccurs="0" maxOccurs="unbounded"><xs:element name="b0" minOccurs="0"/>'
+    '<xs:element name="b1" minOccurs="0"/><xs:element name="b2" minOccurs="0"/><xs:element name="c"/></xs:sequence>'
+)
 # more members than a content model copies name by name
 
 
@@ -9619,6 +9626,14 @@ _UPA_SMALL_HEADS: Final[str] = (
             _UPA_ELEMENT.format("a"),
             id="repeated-group-reference-ending-as-it-starts",
         ),
+        pytest.param(
+            "",
+            '<xs:sequence minOccurs="0" maxOccurs="unbounded"><xs:element name="y" minOccurs="0"/>'
+            '<xs:sequence maxOccurs="unbounded"><xs:element name="a" minOccurs="0"/>'
+            f'{_UPA_OPTIONAL_PROPERTIES}<xs:element name="c"/></xs:sequence><xs:element name="a"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="repeated-group-starting-with-the-name-after-it",
+        ),
     ],
 )
 def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
@@ -9936,6 +9951,54 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             '<xs:element name="z" minOccurs="0"/></xs:sequence></xs:complexType>',
             "<c/><d/><z/>",
             id="choices-inside-a-choice",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence minOccurs="0" maxOccurs="unbounded">'
+            f'<xs:element name="a" minOccurs="0"/>{_UPA_ANY_RECORDS}'
+            '<xs:any namespace="##other" processContents="skip"/></xs:sequence></xs:complexType>',
+            '<p1/><c/><c/><o:w xmlns:o="urn:o"/>',
+            id="repeated-group-before-a-wildcard",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="e"/></xs:sequence></xs:group><xs:complexType name="c">'
+            '<xs:sequence minOccurs="0" maxOccurs="unbounded"><xs:group ref="g" minOccurs="0"/>'
+            '<xs:sequence minOccurs="0" maxOccurs="unbounded"><xs:group ref="g" minOccurs="0"/>'
+            f'{_UPA_OPTIONAL_PROPERTIES}<xs:element name="c"/></xs:sequence><xs:element name="z"/></xs:sequence>'
+            "</xs:complexType>",
+            "<e/><e/><c/><z/>",
+            id="repeated-group-sharing-a-group-with-the-group-around-it",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence minOccurs="0" maxOccurs="unbounded">'
+            '<xs:element name="x" minOccurs="0"/><xs:sequence minOccurs="0" maxOccurs="unbounded">'
+            '<xs:element name="b" minOccurs="0"/><xs:element name="c"/></xs:sequence><xs:element name="q"/>'
+            f'<xs:sequence minOccurs="0"><xs:choice>{_UPA_TWENTY_NAMES}</xs:choice><xs:element name="w"/>'
+            '</xs:sequence><xs:element name="y" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<b/><c/><q/><e3/><w/>",
+            id="repeated-group-before-an-optional-group-that-may-end-the-content",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence minOccurs="0" maxOccurs="unbounded">'
+            '<xs:element name="x" minOccurs="0"/><xs:choice><xs:sequence><xs:element name="v" minOccurs="0"/>'
+            f'<xs:sequence>{_UPA_FEW_RECORDS}<xs:element name="u"/></xs:sequence><xs:element name="w"/>'
+            f'</xs:sequence><xs:choice>{_UPA_TWENTY_NAMES}</xs:choice></xs:choice><xs:element name="z"/>'
+            "</xs:sequence></xs:complexType>",
+            "<v/><b1/><c/><u/><w/><z/><e3/><z/>",
+            id="repeated-group-in-a-choice-beside-a-larger-one",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice minOccurs="0" maxOccurs="unbounded"><xs:sequence>'
+            f'{_UPA_FEW_RECORDS}<xs:element name="w"/></xs:sequence><xs:choice>{_UPA_TWENTY_NAMES}</xs:choice>'
+            "</xs:choice></xs:complexType>",
+            "<b1/><c/><w/><e3/>",
+            id="repeated-group-in-a-repeated-choice-beside-a-larger-one",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence minOccurs="0" maxOccurs="unbounded">'
+            f'<xs:element name="y" minOccurs="0"/>{_UPA_TWICE_RECORDS}<xs:element name="z"/></xs:sequence>'
+            "</xs:complexType>",
+            "<c/><p1/><c/><z/>",
+            id="group-taken-twice-before-a-name",
         ),
     ],
 )
@@ -10314,6 +10377,18 @@ _UPA_LEVELS: Final[MappingProxyType[str, str]] = MappingProxyType({
     "optional-sequences-ending-in-a-name": '<xs:sequence minOccurs="0">{names}{inner}<xs:element name="r{level}"/>'
     "</xs:sequence>",
     "choices-in-sequences": "<xs:sequence><xs:choice>{required}{inner}</xs:choice></xs:sequence>",
+    "repeated-sequences-ending-in-a-name": '<xs:sequence minOccurs="0" maxOccurs="unbounded">{names}{inner}'
+    '<xs:element name="r{level}"/></xs:sequence>',
+    "sequences-taken-twice-ending-in-a-name": '<xs:sequence minOccurs="0" maxOccurs="2">{names}{inner}'
+    '<xs:element name="r{level}"/></xs:sequence>',
+    "sequences-taken-two-to-five-times-ending-in-a-name": '<xs:sequence minOccurs="2" maxOccurs="5">{names}{inner}'
+    '<xs:element name="r{level}"/></xs:sequence>',
+    "repeated-sequences-in-optional-sequences": '<xs:sequence minOccurs="0">{names}'
+    '<xs:sequence minOccurs="0" maxOccurs="unbounded">{inner}<xs:element name="r{level}"/></xs:sequence></xs:sequence>',
+    "repeated-sequences-in-choices": '<xs:choice><xs:sequence minOccurs="0" maxOccurs="unbounded">{names}{inner}'
+    '<xs:element name="r{level}"/></xs:sequence><xs:element name="c{level}"/></xs:choice>',
+    "repeated-choices-of-sequences-ending-in-a-name": '<xs:choice minOccurs="0" maxOccurs="unbounded"><xs:sequence>'
+    '{names}{inner}<xs:element name="r{level}"/></xs:sequence><xs:element name="c{level}"/></xs:choice>',
 })
 
 
