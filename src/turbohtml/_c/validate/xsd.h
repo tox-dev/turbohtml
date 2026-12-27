@@ -1471,6 +1471,41 @@ static int xsd_cache_facets(th_schema *schema, th_node *root) {
     return 0;
 }
 
+/* Names a particle and the complexType or group definition it sits in for an error, from attributes alone: the
+   records of the definitions are not built yet. */
+static void xsd_name_particle(th_schema *schema, th_node *node, int kind, char *buffer, size_t size) {
+    static const char *const groups[] = {"sequence", "choice", "all"};
+    char name[200], outer[200], where[260] = "";
+    Py_ssize_t len = 0;
+    const Py_UCS4 *own = kind == XSD_ELEMENT ? xsd_attr(schema->tree, node, "name", &len) : NULL;
+    if (own == NULL) {
+        own = xsd_attr(schema->tree, node, "ref", &len);
+    }
+    for (th_node *up = node->parent; up != schema->root && where[0] == '\0'; up = up->parent) {
+        const int up_kind = xsd_xnode(schema, schema_node_qname(schema, up))->kind;
+        Py_ssize_t up_len = 0;
+        const Py_UCS4 *up_name = xsd_attr(schema->tree, up, "name", &up_len);
+        if (up_kind == XSD_COMPLEX_TYPE && up_name != NULL) {
+            snprintf(where, sizeof(where), " in complex type '%s'", name_utf8(up_name, up_len, outer, sizeof(outer)));
+        } else if (up_kind == XSD_COMPLEX_TYPE) {
+            up_name = xsd_attr(schema->tree, up->parent, "name", &up_len);
+            snprintf(where, sizeof(where), " in the complex type of element '%s'",
+                     name_utf8(up_name, up_len, outer, sizeof(outer)));
+        } else if (up_kind == XSD_GROUP) {
+            snprintf(where, sizeof(where), " in group '%s'", name_utf8(up_name, up_len, outer, sizeof(outer)));
+        }
+    }
+    if (kind == XSD_ELEMENT) {
+        snprintf(buffer, size, "element '%s'%s", name_utf8(own, len, name, sizeof(name)), where);
+    } else if (kind == XSD_GROUP) {
+        snprintf(buffer, size, "group reference '%s'%s", name_utf8(own, len, name, sizeof(name)), where);
+    } else if (kind == XSD_ANY) {
+        snprintf(buffer, size, "wildcard%s", where);
+    } else {
+        snprintf(buffer, size, "%s%s", groups[kind - XSD_SEQUENCE], where);
+    }
+}
+
 /* Classify node once and enter it under its parent, whose record the walk passes in: the walk reaches a parent before
    its children. Returns node's record, or NULL with an exception set. */
 static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *parent) {
@@ -1493,7 +1528,10 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
         }
         /* p-props-correct 2.1 (XSD 1.0 section 3.9.6): only minOccurs="0" with maxOccurs="0" makes no particle */
         if (own->maximum >= 0 && own->minimum > own->maximum) {
-            PyErr_Format(PyExc_ValueError, "minOccurs %d is greater than maxOccurs %d", own->minimum, own->maximum);
+            char particle[512];
+            xsd_name_particle(schema, node, kind, particle, sizeof(particle));
+            PyErr_Format(PyExc_ValueError, "minOccurs %d is greater than maxOccurs %d on %s", own->minimum,
+                         own->maximum, particle);
             return NULL;
         }
     }

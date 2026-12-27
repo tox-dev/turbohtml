@@ -2439,35 +2439,66 @@ def test_bounded_nullable_repeats_scale_linearly(work_steps: WorkSteps) -> None:
     assert not build(1001)()
 
 
+_OCCURS_IN_R: Final[str] = "in the complex type of element 'r'"
+
+
 @pytest.mark.parametrize(
-    ("particle", "message"),
+    ("schema", "message"),
     [
         pytest.param(
-            '<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>',
-            "minOccurs 2 is greater than maxOccurs 1",
+            _repeated_schema('<xs:sequence minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:sequence>'),
+            f"minOccurs 2 is greater than maxOccurs 1 on sequence {_OCCURS_IN_R}",
             id="sequence",
         ),
         pytest.param(
-            '<xs:sequence><xs:element name="x" minOccurs="2" maxOccurs="1"/></xs:sequence>',
-            "minOccurs 2 is greater than maxOccurs 1",
+            _repeated_schema('<xs:choice minOccurs="3" maxOccurs="2"><xs:element name="x"/></xs:choice>'),
+            f"minOccurs 3 is greater than maxOccurs 2 on choice {_OCCURS_IN_R}",
+            id="choice",
+        ),
+        pytest.param(
+            _repeated_schema('<xs:all minOccurs="2" maxOccurs="1"><xs:element name="x"/></xs:all>'),
+            f"minOccurs 2 is greater than maxOccurs 1 on all {_OCCURS_IN_R}",
+            id="all",
+        ),
+        pytest.param(
+            _repeated_schema('<xs:sequence><xs:element name="x" minOccurs="2" maxOccurs="1"/></xs:sequence>'),
+            f"minOccurs 2 is greater than maxOccurs 1 on element 'x' {_OCCURS_IN_R}",
             id="element",
         ),
         pytest.param(
-            '<xs:sequence><xs:any minOccurs="2" maxOccurs="1"/></xs:sequence>',
-            "minOccurs 2 is greater than maxOccurs 1",
+            _repeated_schema('<xs:sequence><xs:any minOccurs="2" maxOccurs="1"/></xs:sequence>'),
+            f"minOccurs 2 is greater than maxOccurs 1 on wildcard {_OCCURS_IN_R}",
             id="wildcard",
         ),
         pytest.param(
-            '<xs:sequence><xs:element name="x" maxOccurs="0"/></xs:sequence>',
-            "minOccurs 1 is greater than maxOccurs 0",
+            _repeated_schema('<xs:sequence><xs:element name="x" maxOccurs="0"/></xs:sequence>'),
+            f"minOccurs 1 is greater than maxOccurs 0 on element 'x' {_OCCURS_IN_R}",
             id="default-minimum-above-zero",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="e"/><xs:complexType name="t"><xs:sequence>'
+            '<xs:element ref="e" minOccurs="2" maxOccurs="1"/></xs:sequence></xs:complexType></xs:schema>',
+            "minOccurs 2 is greater than maxOccurs 1 on element 'e' in complex type 't'",
+            id="element-reference-in-a-named-type",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:group name="g"><xs:sequence><xs:element name="x"/></xs:sequence></xs:group>'
+            '<xs:group name="h"><xs:sequence><xs:group ref="g" minOccurs="2" maxOccurs="1"/></xs:sequence>'
+            "</xs:group></xs:schema>",
+            "minOccurs 2 is greater than maxOccurs 1 on group reference 'g' in group 'h'",
+            id="group-reference-in-a-group",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="e" minOccurs="2" maxOccurs="1"/></xs:schema>',
+            "minOccurs 2 is greater than maxOccurs 1 on element 'e'",
+            id="global-element",
         ),
     ],
 )
-def test_occurrence_minimum_above_maximum_is_refused(particle: str, message: str) -> None:
+def test_occurrence_minimum_above_maximum_is_refused(schema: str, message: str) -> None:
     # XSD 1.0 section 3.9.6, p-props-correct 2.1; only minOccurs="0" maxOccurs="0" maps to no particle at all
-    with pytest.raises(ValueError, match=f"^{message}$"):
-        XMLSchema(_repeated_schema(particle))
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(schema)
 
 
 @pytest.mark.parametrize("maximum", [pytest.param("100", id="bounded"), pytest.param("unbounded", id="unbounded")])
