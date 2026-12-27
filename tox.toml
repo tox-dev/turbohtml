@@ -83,10 +83,28 @@ commands = [
     "turbohtml",
     "--cov",
     "{tox_root}{/}tests",
+    # the first-party tools the tests import; tools/bench is left out because its competitor modules need the bench
+    # group this env does not install, and the generate_* and phone_dfa generators because they only run to rewrite
+    # committed sources, never under the tests
+    "--cov",
+    "{tox_root}{/}tools{/}fuzz",
+    "--cov",
+    "work_steps",
+    "--cov",
+    "traced_bytes",
+    "--cov",
+    "wpt_tree_corpus",
     "--cov-config",
     "{tox_root}{/}pyproject.toml",
-    "--cov-report",
-    "term-missing:skip-covered",
+    # the free-threaded builds go without lxml (see deps), so the lxml differential oracles under tools/fuzz cannot
+    # import there; their gate is the coverage report command below, which leaves those modules out
+    { replace = "if", condition = "factor['3.14t'] or factor['3.15t']", then = [
+      "--cov-fail-under",
+      "0",
+    ], else = [
+      "--cov-report",
+      "term-missing:skip-covered",
+    ], extend = true },
     "--cov-report",
     "html:{env_tmp_dir}{/}htmlcov",
     # the tests/conformance suites validate a feature against a competitor's or standards body's own suite,
@@ -99,6 +117,17 @@ commands = [
     "--ignore={tox_root}{/}tests{/}_html{/}fuzz{/}test_self_test.py",
     { replace = "posargs", default = [ "tests" ], extend = true },
   ],
+  { replace = "if", condition = "factor['3.14t'] or factor['3.15t']", then = [
+    [
+      "coverage",
+      "report",
+      "--rcfile",
+      "{tox_root}{/}pyproject.toml",
+      "--omit",
+      # each imports lxml.etree as the reference engine it compares turbohtml against
+      "{tox_root}{/}tools{/}fuzz{/}_schema_inline.py,{tox_root}{/}tools{/}fuzz{/}rng_inline.py,{tox_root}{/}tools{/}fuzz{/}rng_labels.py,{tox_root}{/}tools{/}fuzz{/}schema_mutation.py,{tox_root}{/}tools{/}fuzz{/}xpath_anchored.py,{tox_root}{/}tools{/}fuzz{/}xsd_inline.py,{tox_root}{/}tools{/}fuzz{/}xslt_inline.py",
+    ],
+  ], else = [], extend = true },
   # gcov merges every process into the same .gcda files, so a lost process changes neither their number nor their
   # size; the per-file run count (one per process that wrote it) is what drops when a process exits without writing
   { replace = "if", condition = "factor.win32 or factor['3.15'] or factor['3.14t'] or factor['3.15t']", then = [], else = [
