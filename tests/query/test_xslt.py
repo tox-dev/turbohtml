@@ -13496,8 +13496,60 @@ def test_transform_copied_xmlns_keeps_element_namespace(declare: str, body: str,
             '<html><f xmlns="urn:p" k="1"></f></html>',
             id="html-method",
         ),
+        pytest.param(
+            "html",
+            '<xsl:template match="/"><html><xsl:copy-of select="//x"/></html></xsl:template>',
+            '<html><x xmlns="urn:p" k="1"></x></html>',
+            id="html-method-deep-copy",
+        ),
+        pytest.param(
+            "",
+            '<xsl:template match="/"><html><xsl:copy-of select="//x"/></html></xsl:template>',
+            '<html><x k="1" xmlns="urn:p"></x></html>',
+            id="deep-copy-before-html-method",
+        ),
     ],
 )
 def test_transform_copied_xmlns_stays_an_html_attribute(method: str, body: str, expected: str) -> None:
     page = turbohtml.parse('<x xmlns="urn:p" k="1"></x>')
     assert Transform(_sheet(body, method=method))(page) == expected
+
+
+@pytest.mark.parametrize("method", ["xml", ""])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param('<e><xsl:copy-of select="//x"/></e>', '<e><x k="1"><y>t</y></x></e>', id="deep-copy"),
+        pytest.param(
+            '<e><xsl:for-each select="//x"><xsl:copy><xsl:copy-of select="@*|node()"/></xsl:copy></xsl:for-each></e>',
+            '<e><x k="1"><y>t</y></x></e>',
+            id="shallow-copy",
+        ),
+        pytest.param('<e><xsl:copy-of select="//y"/></e>', "<e><y>t</y></e>", id="ancestor-attribute"),
+        pytest.param(
+            '<e xmlns="urn:d"><xsl:copy-of select="//y"/></e>',
+            '<e xmlns="urn:d"><y xmlns="">t</y></e>',
+            id="deep-copy-under-default",
+        ),
+        pytest.param(
+            '<e xmlns="urn:d"><xsl:for-each select="//y"><xsl:copy/></xsl:for-each></e>',
+            '<e xmlns="urn:d"><y xmlns=""/></e>',
+            id="shallow-copy-under-default",
+        ),
+        pytest.param(
+            '<xsl:copy-of select="/"/>', '<html><head/><body><x k="1"><y>t</y></x></body></html>', id="document"
+        ),
+    ],
+)
+def test_transform_copied_html_element_keeps_no_namespace(body: str, expected: str, method: str) -> None:
+    # the HTML parse leaves x and y in no namespace: its xmlns attribute declares nothing for their copies either
+    page = turbohtml.parse('<x xmlns="urn:p" k="1"><y>t</y></x>')
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method=method)
+    assert _CANON_PATTERN.sub("", Transform(sheet)(page)) == expected
+
+
+def test_transform_copied_html_document_element_keeps_html_method() -> None:
+    page = turbohtml.parse('<html xmlns="urn:p"><body><p>t</p></body></html>')
+    sheet = _sheet('<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>', method="")
+    expected = '<html xmlns="urn:p"><head><meta charset="UTF-8"></head><body><p>t</p></body></html>'
+    assert Transform(sheet)(page) == expected

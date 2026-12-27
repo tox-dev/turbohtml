@@ -3141,8 +3141,12 @@ enum { SOURCE_XHTML = TH_NS_MATHML + 1 };
 /* Whether the nearest default namespace declaration on source node `node` or an ancestor is non-empty: 0 when it is
    not, else one plus the node kind of its URI per result_namespace, or SOURCE_XHTML for XHTML. A walk stops at a node
    an earlier walk answered and records its answer for the nodes it passed, so a run answers each node once rather than
-   rewalking a deep ancestor chain for every copy. Returns -1 when the memo cannot grow. */
+   rewalking a deep ancestor chain for every copy. An HTML parse declares nothing: its xmlns attribute is an ordinary
+   one, and the parser alone gives an element its namespace. Returns -1 when the memo cannot grow. */
 static int source_namespaced(engine *eng, const th_node *node) {
+    if (!th_tree_is_xml(eng->src_tree)) {
+        return 0;
+    }
     const th_node *stop = node;
     int namespaced = 0;
     for (; stop != NULL; stop = stop->parent) {
@@ -3353,7 +3357,9 @@ static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_nod
         if (match_set_add(seen, src, decl->name_atom) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory");               /* GCOVR_EXCL_LINE */
         }
-        if (decl->value_len == 0 || (name_len == 9 && memcmp(name, "xmlns:xml", 9) == 0) || (verbatim && node == src)) {
+        /* an HTML parse's xmlns attribute declares nothing (source_namespaced) */
+        if (decl->value_len == 0 || (name_len == 9 && memcmp(name, "xmlns:xml", 9) == 0) || (verbatim && node == src) ||
+            (name_len == 5 && !th_tree_is_xml(eng->src_tree))) {
             continue;
         }
         if (cache != NULL) {
@@ -3829,6 +3835,8 @@ static int mark_copied_void_names(engine *eng, th_node *copy) {
     return 0;
 }
 
+static int place_copied_xmlns(engine *eng, th_node *root);
+
 /* Deep-copy a source subtree into the output tree, appended to out_parent. */
 static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     if (xp_is_namespace(item.attr)) {
@@ -3842,6 +3850,12 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     th_node *copy = th_tree_copy_node(eng->out_tree, eng->src_tree, item.node);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    /* before the copy joins the result, whose method its xmlns attribute could otherwise settle */
+    if (number_has_namespaces(eng) && !th_tree_is_xml(eng->src_tree)) {
+        if (place_copied_xmlns(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                           /* GCOVR_EXCL_LINE */
+        }
     }
     th_node_append_child(out_parent, copy);
     if (item.node->type == TH_NODE_ELEMENT && number_has_namespaces(eng)) {
@@ -9823,6 +9837,32 @@ static void auto_select_method(engine *eng) {
     if (!eng->method_seen && default_method_html(eng) == 1) {
         eng->output_method = OUT_HTML;
     }
+}
+
+/* Treats each xmlns attribute in root, a deep copy from an HTML parse, as copy_attribute treats one copied alone. */
+static int place_copied_xmlns(engine *eng, th_node *root) {
+    int known_xml = result_known_xml(eng);
+    if (eng->method_seen && !known_xml) {
+        return 0;
+    }
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        Py_ssize_t index = th_node_attr_find(eng->out_tree, node, "xmlns", 5);
+        if (index < 0) {
+            continue;
+        }
+        const th_node_attr copied = node->attrs[index];
+        th_node_attr_del_at(eng->out_tree, node, index);
+        if (known_xml) {
+            continue;
+        }
+        int rc = th_node_attr_set(eng->out_tree, node, COPIED_XMLNS, sizeof(COPIED_XMLNS) - 1, copied.value,
+                                  copied.value_len, 1);
+        if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+        eng->copied_xmlns = 1;
+    }
+    return 0;
 }
 
 /* Settles the xmlns attributes copied while the default method had not picked a method: XML output leaves them out, as
