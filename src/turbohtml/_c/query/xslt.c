@@ -2732,9 +2732,9 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
             if (last->axis == AX_ATTRIBUTE ? !xp_is_attribute(attr) : attr != -1) {
                 continue;
             }
+            /* no doctype reaches template dispatch: the data model has no node for it (xp_child_is_node) */
             if (last->axis != AX_ATTRIBUTE && ((last->test == NT_STAR && node->type != TH_NODE_ELEMENT) ||
-                                               (last->test == NT_TEXT && !xp_is_text(node)) ||
-                                               (last->test == NT_NODE && node->type == TH_NODE_DOCTYPE))) {
+                                               (last->test == NT_TEXT && !xp_is_text(node)))) {
                 continue;
             }
             th_node *ancestor = node;
@@ -11136,9 +11136,10 @@ static int keep_significant_run(engine *eng, th_node *head) {
 static int precompile_stylesheet(engine *eng, th_node *root) {
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
         if (node->type != TH_NODE_ELEMENT) {
-            if (xp_text_is_run(node) && xp_is_text(node) && !xp_text_continues(node) &&
-                keep_significant_run(eng, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1;                             /* GCOVR_EXCL_LINE */
+            if (xp_is_text(node) && xp_text_is_run(node) && !xp_text_continues(node)) {
+                if (keep_significant_run(eng, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                    return -1;                             /* GCOVR_EXCL_LINE */
+                }
             }
             /* A run of text is kept once, by the element that follows it or, here, by the end of its parent. */
             if (node->next_sibling != NULL || th_node_map_find(&eng->preserving, node->parent) == 0) {
