@@ -9963,9 +9963,12 @@ def test_unique_particle_attribution_refuses_a_wildcard_before_a_wide_group(
         )
 
 
-def test_unique_particle_attribution_refuses_a_name_before_a_wide_group_of_its_namespace() -> None:
+@pytest.mark.parametrize(
+    "lead", [pytest.param("", id="at-the-start"), pytest.param('<xs:element name="x"/>', id="past-a-required-element")]
+)
+def test_unique_particle_attribution_refuses_a_name_before_a_wide_group_of_its_namespace(lead: str) -> None:
     schema = _xsd(
-        f'{_UPA_WIDE_LOCAL}<xs:complexType name="c"><xs:sequence>'
+        f'{_UPA_WIDE_LOCAL}<xs:complexType name="c"><xs:sequence>{lead}'
         '<xs:element name="q" form="unqualified" minOccurs="0"/><xs:group ref="t:g"/></xs:sequence></xs:complexType>',
         _UPA_TARGET,
     )

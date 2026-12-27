@@ -5407,8 +5407,7 @@ static const xupa_uri *xsd_upa_find_uri(xupa_state *state, const xupa_table *tab
 
 /* Whether a visible wildcard or table admits a name of `space`. */
 static int xsd_upa_wilds_take(xupa_state *state, int space) {
-    return (xsd_upa_link(state, XUPA_SPACE_LINK + space) >= 0) |
-           (xsd_upa_link(state, XUPA_TABLE_SPACE_LINK + space) >= 0);
+    return xsd_upa_link(state, XUPA_SPACE_LINK + space) >= 0 || xsd_upa_link(state, XUPA_TABLE_SPACE_LINK + space) >= 0;
 }
 
 /* The particle that takes a table entry's name: the element particle that owns the table, else the entry's own. */
@@ -5704,8 +5703,8 @@ static Py_ssize_t *xsd_upa_head(xupa_state *state, int kind, size_t slot) {
 static void xsd_upa_chain(xupa_state *state, int kind, size_t slot, th_node *particle, const named_node *uri) {
     xsd_upa_spend(state, 1);
     Py_ssize_t *head = xsd_upa_head(state, kind, slot);
-    state->log[state->top] = (xupa_log){{kind, particle, NULL, 0, NULL}, *head, -1, slot, uri};
-    state->log[state->top].tables = state->log[state->top - 1].tables;
+    state->log[state->top] =
+        (xupa_log){{kind, particle, NULL, 0, NULL}, *head, -1, slot, uri, state->log[state->top - 1].tables};
     *head = state->top++;
 }
 
