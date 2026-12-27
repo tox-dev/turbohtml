@@ -319,23 +319,22 @@ def _deep_left_out_run(depth: int) -> Element:
     ],
 )
 def test_serialize_xml_refuses_declaration_copies_past_their_allowance(write: Callable[[Node], str]) -> None:
-    with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
-        write(_wide_left_out())
-
-
-def _wide_left_out() -> Node:
     declarations = " ".join(f'xmlns:n{index}="urn:{"x" * 60}{index}"' for index in range(64))
-    return parse(f"<a\x01b {declarations}>{'<i></i>' * 64}</a\x01b>")
+    with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
+        write(parse(f"<a\x01b {declarations}>{'<i></i>' * 64}</a\x01b>"))
 
 
 def test_xslt_reports_declaration_copies_past_their_allowance() -> None:
+    # xmlns attributes of an HTML parse declare nothing, so the declarations come from namespaced xsl:attribute
     sheet = parse_xml(
         '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
         '<xsl:output method="xml" omit-xml-declaration="yes"/>'
-        '<xsl:template match="/"><out><xsl:copy-of select="//body/node()"/></out></xsl:template></xsl:stylesheet>'
+        '<xsl:template match="/"><out><xsl:for-each select="//body/*"><xsl:copy><xsl:for-each select="i">'
+        f'<xsl:attribute name="n" namespace="urn:{"x" * 60}{{position()}}">1</xsl:attribute></xsl:for-each>'
+        '<xsl:copy-of select="node()"/></xsl:copy></xsl:for-each></out></xsl:template></xsl:stylesheet>'
     )
     with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
-        Transform(sheet)(_wide_left_out())
+        Transform(sheet)(parse(f"<a\x01b>{'<i></i>' * 64}</a\x01b>"))
 
 
 def test_minify_xml_writes_markup_inside_raw_text() -> None:
