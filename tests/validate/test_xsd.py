@@ -1813,6 +1813,15 @@ def test_prefixed_attribute_follows_any_attribute_namespace_and_processing(
             False,
             id="form-unqualified-rejects-prefixed",
         ),
+        pytest.param(
+            '<xs:attribute name="l" type="xs:int" form=" qualified&#9;"/>', "t:l='12'", True, id="form-collapsed"
+        ),
+        pytest.param(
+            '<xs:attribute name="l" type="xs:int" form=" qualified&#9;"/>',
+            "l='12'",
+            False,
+            id="form-collapsed-rejects-bare",
+        ),
     ],
 )
 def test_declared_prefixed_attribute_is_validated(declaration: str, attribute: str, *, valid: bool) -> None:
@@ -1842,6 +1851,10 @@ def test_attribute_form_default_qualifies_local_declarations() -> None:
         pytest.param("qualified", "unqualified", "<t:c>1</t:c>", False, id="unqualified-rejects-qualified-child"),
         pytest.param("qualified", "qualified", "<t:c>1</t:c>", True, id="qualified-as-the-default"),
         pytest.param("unqualified", "unqualified", "<c>1</c>", True, id="unqualified-as-the-default"),
+        pytest.param("unqualified", " qualified&#10;", "<t:c>1</t:c>", True, id="collapsed-qualified"),
+        pytest.param("unqualified", " qualified&#10;", "<c>1</c>", False, id="collapsed-qualified-rejects"),
+        pytest.param("qualified", "&#9;unqualified ", "<c>1</c>", True, id="collapsed-unqualified"),
+        pytest.param("qualified", "&#9;unqualified ", "<t:c>1</t:c>", False, id="collapsed-unqualified-rejects"),
     ],
 )
 def test_local_element_form_overrides_the_default(default: str, form: str, child: str, *, valid: bool) -> None:
@@ -1852,6 +1865,30 @@ def test_local_element_form_overrides_the_default(default: str, form: str, child
         "</xs:sequence></xs:complexType></xs:element></xs:schema>"
     )
     assert check(schema, f"<t:r xmlns:t='urn:t'>{child}</t:r>").valid is valid
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param('<xs:sequence><xs:element name="l" type="xs:int" form="{form}"/></xs:sequence>', id="element"),
+        pytest.param('<xs:sequence/><xs:attribute name="l" type="xs:int" form="{form}"/>', id="attribute"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("form", "shown"),
+    [
+        pytest.param("QUALIFIED", "QUALIFIED", id="case"),
+        pytest.param("", "", id="empty"),
+        pytest.param("qualified unqualified", "qualified unqualified", id="two-tokens"),
+        pytest.param("qualified&#160;", "qualified\u00a0", id="non-xml-space"),
+    ],
+)
+def test_form_outside_its_values_is_refused(content: str, form: str, shown: str) -> None:
+    with pytest.raises(ValueError, match=f"^form must be qualified or unqualified, not '{shown}'$"):
+        XMLSchema(
+            f'<xs:schema {_XS} targetNamespace="urn:t"><xs:element name="r"><xs:complexType>'
+            f"{content.format(form=form)}</xs:complexType></xs:element></xs:schema>"
+        )
 
 
 @pytest.mark.parametrize(

@@ -176,6 +176,19 @@ static int xsd_read_occurs(th_tree *tree, th_node *particle, int maximum, int *r
     return 0;
 }
 
+/* Whether a form value, a formChoice, says qualified: 1 for qualified, 0 for unqualified and -1 for any other value,
+   which xsd_require_form refuses. formChoice derives from NMTOKEN, so the value is whitespace-collapsed first. */
+static int xsd_form_qualified(const Py_UCS4 *form, Py_ssize_t len) {
+    while (len > 0 && is_xml_space(form[len - 1])) {
+        len--;
+    }
+    while (len > 0 && is_xml_space(*form)) {
+        form++;
+        len--;
+    }
+    return u_eq_ascii(form, len, "qualified") ? 1 : u_eq_ascii(form, len, "unqualified") ? 0 : -1;
+}
+
 /* The (uri, local) an element particle expects, plus the declaration carrying its type
    (the referenced global element for a ref, else the particle itself). */
 static void xsd_element_resolve(th_schema *schema, th_node *particle, edecl *out) {
@@ -200,7 +213,7 @@ static void xsd_element_resolve(th_schema *schema, th_node *particle, edecl *out
     int global = is_schema_el(schema, particle->parent, XSD_NS, "schema");
     Py_ssize_t form_len = 0;
     const Py_UCS4 *form = global ? NULL : xsd_attr(tree, particle, "form", &form_len);
-    if (global || (form != NULL ? u_eq_ascii(form, form_len, "qualified") : schema->element_qualified)) {
+    if (global || (form != NULL ? xsd_form_qualified(form, form_len) == 1 : schema->element_qualified)) {
         out->uri = schema->target_ns;
         out->uri_len = schema->target_ns_len;
     } else {
@@ -1507,6 +1520,7 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     return own;
 }
 
+static int xsd_require_form(th_schema *schema, th_node *node);
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required);
 static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex);
 static int xsd_require_head(th_schema *schema, th_node *node);
@@ -1566,12 +1580,13 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
             return xsd_require_members(schema, node, "memberTypes", 0);
         }
     } else if (kind == XSD_ELEMENT) {
-        if (xsd_require_ref(schema, node, &schema->elements, "element", 0) < 0 ||
+        if (xsd_require_form(schema, node) < 0 || xsd_require_ref(schema, node, &schema->elements, "element", 0) < 0 ||
             xsd_require_type(schema, node, 1) < 0 || xsd_require_head(schema, node) < 0) {
             return -1;
         }
     } else if (kind == XSD_ATTRIBUTE) {
-        if (xsd_require_ref(schema, node, &schema->attributes, "attribute", 0) < 0 ||
+        if (xsd_require_form(schema, node) < 0 ||
+            xsd_require_ref(schema, node, &schema->attributes, "attribute", 0) < 0 ||
             xsd_require_type(schema, node, 0) < 0) {
             return -1;
         }
@@ -1594,6 +1609,22 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         return xsd_require_base(schema, node);
     }
     return 0;
+}
+
+/* A form other than qualified or unqualified would leave the declaration's namespace unknown. */
+static int xsd_require_form(th_schema *schema, th_node *node) {
+    Py_ssize_t form_len = 0;
+    const Py_UCS4 *form = xsd_attr(schema->tree, node, "form", &form_len);
+    if (form == NULL) {
+        return 0;
+    }
+    if (xsd_form_qualified(form, form_len) >= 0) {
+        return 0;
+    }
+    char buffer[256];
+    PyErr_Format(PyExc_ValueError, "form must be qualified or unqualified, not '%s'",
+                 name_utf8(form, form_len, buffer, sizeof(buffer)));
+    return -1;
 }
 
 /* The schema for schemas gives xs:complexContent and xs:simpleContent the content (annotation?, (restriction |
@@ -2446,7 +2477,7 @@ static int xsd_attr_exempt(const xattr_name *name) {
 static const Py_UCS4 *xsd_attr_decl_uri(th_schema *schema, th_node *decl, Py_ssize_t *len) {
     Py_ssize_t form_len = 0;
     const Py_UCS4 *form = xsd_attr(schema->tree, decl, "form", &form_len);
-    const int qualified = form != NULL ? u_eq_ascii(form, form_len, "qualified") : schema->attribute_qualified;
+    const int qualified = form != NULL ? xsd_form_qualified(form, form_len) == 1 : schema->attribute_qualified;
     if (is_schema_el(schema, decl->parent, XSD_NS, "schema") || qualified) {
         *len = schema->target_ns_len;
         return schema->target_ns;
