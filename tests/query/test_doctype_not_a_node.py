@@ -17,8 +17,16 @@ from turbohtml.transform import Transform
         pytest.param("count(/comment()/following-sibling::node())", 1.0, id="following-sibling"),
     ],
 )
-def test_xpath_root_has_no_doctype_node(expression: str, expected: str | float) -> None:
-    assert parse_xml("<!DOCTYPE r><!--c--><r/>").xpath(expression) == expected
+@pytest.mark.parametrize(
+    "markup",
+    [
+        pytest.param("<!DOCTYPE r><!--c--><r/>", id="plain"),
+        # a CDATA section sends the node tests down the path that tells text runs apart
+        pytest.param("<!DOCTYPE r><!--c--><r><![CDATA[x]]></r>", id="with-cdata"),
+    ],
+)
+def test_xpath_root_has_no_doctype_node(markup: str, expression: str, expected: str | float) -> None:
+    assert parse_xml(markup).xpath(expression) == expected
 
 
 @pytest.mark.parametrize(
