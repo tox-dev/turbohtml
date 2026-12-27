@@ -1081,7 +1081,11 @@ static void md_start_line(md_ctx *ctx, int loose) {
     ctx->code_end = -1;
     ctx->fence_tail = -1;
     if (ctx->started || !md_lead_continues(ctx)) {
+        /* a converted element's first line is the line its result goes on, which a backtick run an earlier result
+           left open still pairs on, so the code spans in it stay raw */
+        int raw = ctx->code_raw && !ctx->started;
         md_close_open_syntax(ctx);
+        ctx->code_raw = raw;
     }
     if (!ctx->started) {
         ctx->started = 1;

@@ -9369,6 +9369,47 @@ def test_converter_fence_opener_before_a_span_written_as_html_stays_text(
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<p>{}</p>",
+            {"b": lambda _element, text: text},
+            "i`\nw <code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code>",
+            id="paragraph",
+        ),
+        pytest.param(
+            "<article><p>{}</p></article>",
+            {"b": lambda _element, text: text, "article": lambda _element, text: text},
+            "i`\nw <code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code>",
+            id="in-converted-element",
+        ),
+        pytest.param(
+            "<blockquote><p>{}</p></blockquote>",
+            {"b": lambda _element, text: text},
+            "> i`\n> w <code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code>",
+            id="quote",
+        ),
+        pytest.param(
+            "<ul><li>{}</li></ul>",
+            {"b": lambda _element, text: text},
+            "- i`\n  w <code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code>",
+            id="list-item",
+        ),
+    ],
+)
+def test_converter_backtick_left_open_reaches_a_span_in_a_later_result(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # the line ending the earlier result writes does not end its paragraph, where its backtick still pairs with the
+    # span's opening run, so the span in the later converted element is written raw too
+    converters = {"i": lambda _element, text: f"{text}`\n"} | converters
+    code = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
+    markdown = parse(html.format(f"<i>i</i> <b>w {code}</b>")).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
 def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSteps) -> None:
     # one pass over the result reads the converters' text before each span, however many spans it holds
     converters = {"u": lambda _element, text: f"`{text}", "i": lambda _element, text: f"{text}`"}
