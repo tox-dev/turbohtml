@@ -31,6 +31,15 @@ if TYPE_CHECKING:
     from traced_bytes import PeakBytes
     from work_steps import WorkSteps
 
+    # how user code annotates what it binds: each member must pass where the stubs take extensions or variables
+    NodeExtensions: TypeAlias = (
+        dict[tuple[str | None, str], Callable[[SimpleNamespace], Element]]
+        | dict[tuple[str | None, str], Callable[[SimpleNamespace], list[Element]]]
+        | dict[tuple[str | None, str], Callable[[SimpleNamespace], turbohtml.Node]]
+        | dict[tuple[str | None, str], Callable[[SimpleNamespace], Iterable[turbohtml.Node]]]
+    )
+    NodeVariable: TypeAlias = Element | list[Element] | turbohtml.Node | Iterable[turbohtml.Node]
+
 
 XPathResult: TypeAlias = "Sequence[turbohtml.Node | str | float] | float | bool | str"
 XPathValue: TypeAlias = "str | float | bool | turbohtml.Node | Iterable[turbohtml.Node]"
@@ -3847,6 +3856,38 @@ def test_extension_node_set_in_document_order(picks: list[int]) -> None:
     nodes: Final[list[Element]] = [elements[index] for index in picks]
     extensions: Final[XPathExtensions] = {(None, "picked"): lambda _context: nodes}
     assert XPath("picked()", extensions=extensions)(document) == _in_document_order(document, nodes)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda node: {(None, "f"): lambda _context: node}, id="node"),
+        pytest.param(lambda node: {(None, "f"): lambda _context: [node]}, id="node-list"),
+    ],
+)
+def test_extensions_annotated_with_any_node_return(build: Callable[[Element], NodeExtensions]) -> None:
+    document: Final[Document] = parse_xml("<r><a/><b/></r>")
+    extensions: Final[NodeExtensions] = build(element_list(document.xpath("//a"))[0])
+    assert document.xpath("name(f())", extensions=extensions) == "a"
+    assert list(document.xpath_iter("name(f())", extensions=extensions)) == ["a"]
+    assert document.xpath_one("name(f())", extensions=extensions) == "a"
+    assert XPath("name(f())", extensions=extensions)(document) == "a"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda node: node, id="node"),
+        pytest.param(lambda node: [node], id="node-list"),
+    ],
+)
+def test_variables_annotated_with_any_node(build: Callable[[Element], NodeVariable]) -> None:
+    document: Final[Document] = parse_xml("<r><a/><b/></r>")
+    value: Final[NodeVariable] = build(element_list(document.xpath("//a"))[0])
+    assert document.xpath("name($v)", v=value) == "a"
+    assert list(document.xpath_iter("name($v)", v=value)) == ["a"]
+    assert document.xpath_one("name($v)", v=value) == "a"
+    assert XPath("name($v)")(document, v=value) == "a"
 
 
 @pytest.mark.parametrize(

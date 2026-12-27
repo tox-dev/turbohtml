@@ -126,7 +126,7 @@ class Node:
         *,
         namespaces: dict[str, str] | None = ...,
         smart_strings: bool = ...,
-        extensions: dict[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
+        extensions: Mapping[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
         | None = ...,
         **variables: str | float | bool | Node | Iterable[Node],
     ) -> list[Node | str] | float | bool | str: ...
@@ -137,7 +137,7 @@ class Node:
         *,
         namespaces: dict[str, str] | None = ...,
         smart_strings: bool = ...,
-        extensions: dict[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
+        extensions: Mapping[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
         | None = ...,
         **variables: str | float | bool | Node | Iterable[Node],
     ) -> Iterator[Node | str | float | bool]: ...
@@ -148,7 +148,7 @@ class Node:
         *,
         namespaces: dict[str, str] | None = ...,
         smart_strings: bool = ...,
-        extensions: dict[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
+        extensions: Mapping[tuple[str | None, str], Callable[..., str | float | bool | Node | Iterable[Node]]]
         | None = ...,
         **variables: str | float | bool | Node | Iterable[Node],
     ) -> Node | str | float | bool | None: ...
