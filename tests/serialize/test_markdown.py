@@ -9071,6 +9071,17 @@ def test_converter_result_code_blocks_read_after_one_written_as_html(
     assert parse(html).to_markdown(Markdown(converters=converters)) == expected
 
 
+def test_converter_result_code_blocks_written_as_html_in_linear_steps(work_steps: WorkSteps) -> None:
+    # each block written as HTML leaves the reading of the lines before it as it was, so no block reads them again
+    converters = {"section": lambda _element, text: f"x\n{text}", "div": lambda _element, text: f"> {text}"}
+    work_steps.assert_linear(
+        lambda n: partial(
+            parse(f"<section>{'<div><pre>a</pre></div>' * n}</section>").to_markdown, Markdown(converters=converters)
+        ),
+        (400, 1600),
+    )
+
+
 @pytest.mark.parametrize(
     ("wrap", "pre", "expected"),
     [

@@ -8542,6 +8542,18 @@ static int md_writer_item_start(const md_ctx *ctx, Py_ssize_t head) {
     return -1;
 }
 
+/* Copy the reading from to into, with the readings it keeps alone. */
+static void md_reading_copy(md_label_reading *into, const md_label_reading *from) {
+    into->count = from->count;
+    into->at = from->at;
+    into->tabbed = from->tabbed;
+    into->code = from->code;
+    into->item = from->item;
+    for (int index = 0; index < from->count; index++) {
+        into->scan[index] = from->scan[index];
+    }
+}
+
 /* Read the lines of data, a result the writer puts at the end of out, that start before stop, for md_label_fenced. */
 static void md_fence_reading_to(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, Py_ssize_t stop,
                                 md_label_reading *reading) {
@@ -8718,6 +8730,8 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
     md_label_reading reading;
     reading.count = 0;
     reading.at = 0;
+    reading.tabbed = reading.code = reading.item = 0;
+    md_label_reading held; /* the reading up to the line a block opens on, which a rewrite leaves as it is */
     int unfenced = 0;
     for (Py_ssize_t mark = first; mark < mark_count; mark++) {
         TH_WORK_STEP();
@@ -8763,6 +8777,12 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
         }
         const Py_UCS4 *lines = unfenced ? text.data : data;
         Py_ssize_t lines_len = unfenced ? text.len : len;
+        if (ctx->scan.at < 0) {
+            md_fence_reading_to(ctx, lines, lines_len, line + shift, &reading);
+        }
+        Py_ssize_t start = info - fence;
+        Py_ssize_t close = empty ? past : end + 1 + skip + fence;
+        md_reading_copy(&held, &reading);
         int fenced;
         int marked = empty; /* the closing line may be read in other containers than the text's lines */
         if (empty) {
@@ -8793,8 +8813,6 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
                 fenced = md_reading_holds(&reading, fence, indented);
             }
         }
-        Py_ssize_t start = info - fence;
-        Py_ssize_t close = empty ? past : end + 1 + skip + fence;
         /* the closing line closes the fence rather than opens one: it would not where the result goes on past it on its
            line, or where text on a line of the block put it in a container the opening line opened, as a reader takes
            the whitespace or `>` the text starts with for the container's, which the closing line lacks */
@@ -8808,8 +8826,7 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
             continue;
         }
         /* the readings read the line the block is on again, as rewritten */
-        reading.count = 0;
-        reading.at = 0;
+        md_reading_copy(&reading, &held);
         if (unfenced) {
             text.len = start + shift;
         } else {
