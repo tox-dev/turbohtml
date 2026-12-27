@@ -88,3 +88,26 @@ def test_section_inside_a_run_evaluates_as_the_run(expression: str, expected: st
     section = root.children[1]
     assert isinstance(section, CData)
     assert section.xpath(expression) == expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        pytest.param("$v", ["abcd"], id="variable"),
+        pytest.param("count($v | text())", 2.0, id="union"),
+        pytest.param("count($v/self::node())", 1.0, id="self"),
+        pytest.param("count($both)", 1.0, id="variable-deduplicated"),
+        pytest.param("string(member())", "abcd", id="extension-string-value"),
+        pytest.param("count(member() | text())", 2.0, id="extension-union"),
+    ],
+)
+def test_section_from_python_enters_as_its_run(expression: str, expected: str | float | list[str]) -> None:
+    root = parse_xml("<r>a<![CDATA[b]]>c<![CDATA[d]]><e/>f</r>").root
+    assert isinstance(root, Element)
+    first, section = root.children[0], root.children[1]
+
+    def member(_context: SimpleNamespace) -> list[Node]:
+        return [section]
+
+    found = root.xpath(expression, v=section, both=[section, first], extensions={(None, "member"): member})
+    assert found == expected

@@ -2103,7 +2103,8 @@ static int xpath_append_result_node(xpath_ext_ctx *ec, PyObject *obj, xp_nodeset
     if (xpath_check_result_owner(ec, obj) < 0) {
         return -1;
     }
-    th_node *node = ((NodeObject *)obj)->node;
+    /* a later member of a text run is the run's text node, which its first member stands for */
+    th_node *node = xp_text_head(((NodeObject *)obj)->node);
     if (xpath_capture_owner(ec, node) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return -1;                           /* GCOVR_EXCL_LINE */
     }
@@ -2465,9 +2466,10 @@ static int xpath_push_element(PyObject *obj, module_state *state, PyObject *refe
         PyErr_SetString(PyExc_ValueError, "xpath variable refers to a node from a different tree");
         return -1;
     }
-    if (ns_push(ns, element->node, -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
-        PyErr_NoMemory();                     /* GCOVR_EXCL_LINE */
-        return -1;                            /* GCOVR_EXCL_LINE */
+    /* a later member of a text run is the run's text node, which its first member stands for */
+    if (ns_push(ns, xp_text_head(element->node), -1) < 0) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
+        PyErr_NoMemory();                                   /* GCOVR_EXCL_LINE */
+        return -1;                                          /* GCOVR_EXCL_LINE */
     }
     return 0;
 }
