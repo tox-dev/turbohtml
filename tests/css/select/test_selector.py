@@ -3427,8 +3427,9 @@ def test_select_bounds_nth_count_maps_before_direct_fallback(pointer_scale: int)
         "    except ValueError as error:\n"
         "        print(error)\n"
     )
+    # emulated 32-bit ARM runs the doubled document several times slower than a native build
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # argv is a fixed list, so no shell is involved
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=600, check=False
     )
     assert (result.returncode, result.stdout.splitlines()) == (
         0,
