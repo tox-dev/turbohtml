@@ -4850,8 +4850,12 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
         return -1;
     }
     /* eval_avt yields a NULL buffer for an empty result, so a namespace="" attribute leaves nsuri
-       NULL and falls through to the name's local part; a non-NULL nsuri always has a positive length. */
-    if (!computed_name_valid(nsuri != NULL ? NAME_NAMESPACED_ATTRIBUTE : NAME_ATTRIBUTE, name, resolved_len)) {
+       NULL and falls through to the name's local part; a non-NULL nsuri always has a positive length. A namespace
+       attribute drops the name's prefix: section 7.1.3 makes xmlns:p with one no error, and an empty one leaves p:xmlns
+       named xmlns, which is skipped as that string is, since XML output could only write it as a declaration. */
+    Py_ssize_t local_start = ns_avt == NULL ? 0 : qname_colon(name, resolved_len) + 1;
+    if (!computed_name_valid(ns_avt != NULL ? NAME_NAMESPACED_ATTRIBUTE : NAME_ATTRIBUTE, name, resolved_len) ||
+        (ns_avt != NULL && nsuri == NULL && ucs4_ascii_eq(name + local_start, resolved_len - local_start, "xmlns"))) {
         PyMem_Free(name);
         PyMem_Free(nsuri);
         return 0; /* XSLT 1.0 7.1.3 recovery: skip the attribute */
@@ -4891,7 +4895,6 @@ static int do_attribute(engine *eng, th_node *instruction, th_node *out_parent) 
         PyMem_Free(prefix);
         return rc;
     }
-    Py_ssize_t local_start = ns_avt == NULL ? 0 : qname_colon(name, resolved_len) + 1;
     Py_ssize_t utf8_len = 0;
     char *utf8 = ucs4_to_utf8(name + local_start, resolved_len - local_start, &utf8_len);
     PyMem_Free(name);

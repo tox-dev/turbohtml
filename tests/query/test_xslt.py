@@ -13750,3 +13750,25 @@ def test_transform_copied_foreign_elements_keep_their_namespace(page: str, selec
     # the parser puts svg and math in SVG and MathML wherever they sit, also in a template's content
     sheet = _sheet(f'<xsl:template match="/"><r><xsl:copy-of select="{select}"/></r></xsl:template>', method="xml")
     assert Transform(sheet)(turbohtml.parse(page)) == expected
+
+
+@pytest.mark.parametrize("method", ["xml", "html"])
+@pytest.mark.parametrize(
+    ("instruction", "expected"),
+    [
+        pytest.param('<xsl:attribute name="q:xmlns" namespace="">v</xsl:attribute>', "<r>", id="local-xmlns"),
+        pytest.param(
+            '<xsl:for-each select="//div/@*"><xsl:attribute name="{name()}" namespace="{namespace-uri()}">'
+            '<xsl:value-of select="."/></xsl:attribute></xsl:for-each>',
+            '<r k="2">',
+            id="rebuilt-html-attribute",
+        ),
+        pytest.param('<xsl:attribute name="xmlns:q" namespace="">v</xsl:attribute>', '<r q="v">', id="xmlns-prefix"),
+    ],
+)
+def test_transform_attribute_named_with_namespace_declares_nothing(instruction: str, expected: str, method: str) -> None:
+    # XSLT 1.0 7.1.3: with a namespace attribute only the local part names the attribute, so q:xmlns in no namespace
+    # is the name xmlns, which is skipped, and xmlns:q is no error
+    page = turbohtml.parse('<div foo:xmlns="urn:evil" k="2"></div><svg xml:lang="en"></svg>')
+    sheet = _sheet(f'<xsl:template match="/"><r>{instruction}<c/></r></xsl:template>', method=method)
+    assert Transform(sheet)(page) == f"{expected}{'<c/>' if method == 'xml' else '<c></c>'}</r>"
