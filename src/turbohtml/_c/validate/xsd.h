@@ -2749,10 +2749,8 @@ static void xsd_collect_attrs(valctx *ctx, th_node *instance, th_node *scope, ed
                     edecl_push(schema, declared, &use->want);
                 }
             } else if (kind == XSD_ATTRIBUTE_GROUP) {
-                th_node *group = entry->own->reference;
-                if (group != NULL) {
-                    nested[count++] = group;
-                }
+                /* xsd_require_attr_group_ref gave every attribute group a type or group holds a ref, which resolves */
+                nested[count++] = entry->own->reference;
             } else if (kind == XSD_ANY_ATTRIBUTE) {
                 edecl item = {NULL, 0, NULL, 0, child};
                 edecl_push_wild(schema, wilds, &item);
