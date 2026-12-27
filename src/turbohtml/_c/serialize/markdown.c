@@ -9198,6 +9198,14 @@ done:
     return closed;
 }
 
+/* Keep the origin of the text from emitted on, a result converter call own returned that may leave a block open,
+   where no origin was kept yet: the parent's result is read for the blocks after it (md_unfence_code). */
+static TH_NOINLINE void md_trace_open_result(md_ctx *ctx, Py_ssize_t emitted, Py_ssize_t own) {
+    md_add_origin(ctx, emitted, own);
+    md_add_origin(ctx, ctx->out.len, MD_ORIGIN_WRITER);
+    ctx->tracing = 1;
+}
+
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -9570,6 +9578,9 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         closed &= heads == starts || md_result_closed(ctx, result, seen, 1);
         if (!closed) {
             md_scan_start(ctx);
+            if (ctx->converting && !traced) {
+                md_trace_open_result(ctx, emitted, own);
+            }
         }
     }
     ctx->scan.risky |= ctx->scan.at >= 0 && seen & (MD_RESULT_TICK | MD_RESULT_TILDE | MD_RESULT_LT);

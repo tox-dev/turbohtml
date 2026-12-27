@@ -9104,6 +9104,26 @@ def test_converter_result_code_after_fence_an_earlier_result_left_open(after: st
 
 
 @pytest.mark.parametrize(
+    ("html", "tags"),
+    [
+        pytest.param("<article>{}</article>", ("article",), id="in-converted-element"),
+        pytest.param("<main><article>{}</article></main>", ("main", "article"), id="two-levels-in"),
+        pytest.param("<article>{}</article>", ("article", "div"), id="nested-twice"),
+    ],
+)
+def test_converter_result_code_after_fence_a_sibling_result_left_open(html: str, tags: tuple[str, ...]) -> None:
+    # inside a converted element the sibling's result keeps its origin up to the outermost result, which reads the
+    # block after the fence that result left open
+    converters: dict[str, Converter] = dict.fromkeys((*tags, "section"), lambda _element, text: text)
+    converters["p"] = lambda _element, text: f"```{text}"
+    inner = "<p>p</p><div><section><pre>&lt;img src=x onerror=qx1z&gt;\n````</pre></section></div>"
+    markdown = parse(html.format(inner)).to_markdown(Markdown(converters=converters))
+    code = "&#60;img&#32;src&#61;x&#32;onerror&#61;qx1z&#62;&#10;&#96;&#96;&#96;&#96;"
+    assert markdown == f"```p\n\n<pre><code>{code}</code></pre>"
+    assert "<img" not in MarkdownIt("commonmark").render(markdown)
+
+
+@pytest.mark.parametrize(
     ("wrap", "expected"),
     [
         pytest.param("~~~{}", "~~~\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="tildes"),
