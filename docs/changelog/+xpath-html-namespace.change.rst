@@ -1,2 +1,2 @@
-On HTML trees, XPath and XSLT ``namespace-uri()`` report the XHTML namespace for HTML elements, and a prefix bound to it
-matches them, as the HTML and DOM standards define. Unprefixed tests match as before.
+``namespace-uri()`` of an HTML element in an HTML tree is now the XHTML URI, and an XHTML-bound prefix matches it; XPath
+filters comparing ``namespace-uri()`` with ``''`` no longer select HTML elements.

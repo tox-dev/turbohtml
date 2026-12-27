@@ -85,11 +85,13 @@ cached program serves every mapping. A prefixed name test matches the foreign-co
 (SVG or MathML), and on the attribute axis the XLink or XML namespace the parser gives an adjusted foreign attribute
 such as ``xlink:href`` on an SVG element. A name the parser leaves in no namespace matches no prefixed test:
 ``xml:base``, which HTML does not adjust, or ``xlink:href`` on an HTML element. HTML elements sit in the XHTML
-namespace, as the HTML and DOM standards define, so a prefix bound to it matches them. Unprefixed tests stay
-namespace-agnostic over an HTML tree, the rule HTML gives XPath 1.0, so every query written without a prefix keeps its
-result. XSLT match patterns and expressions resolve the stylesheet's prefixes the same way on an HTML source. A
-:func:`~turbohtml.parse_xml` tree keeps its own declarations, so there the XHTML prefix matches only elements a
-declaration puts in that namespace.
+namespace, as the HTML and DOM standards define, so a prefix bound to it matches them and ``namespace-uri()`` returns
+it. A filter that compares ``namespace-uri()`` with the empty string, such as ``//*[namespace-uri()='']`` or
+``//*[not(namespace-uri())]``, therefore selects no HTML element. An unprefixed name test on an HTML tree matches by
+local name in any namespace, so ``a`` or ``title`` also selects an SVG element of that name. The HTML standard's XPath
+rule is narrower: there an unprefixed test matches only elements in the XHTML namespace. XSLT match patterns and
+expressions resolve the stylesheet's prefixes the same way on an HTML source. A :func:`~turbohtml.parse_xml` tree keeps
+its own declarations, so there the XHTML prefix matches only elements a declaration puts in that namespace.
 
 The core API keeps one name per concept and returns plain lists. jQuery-style chaining lives in an optional Python-side
 wrapper, :class:`turbohtml.query.Query`, whose traversal and mutation methods each return a wrapper.
