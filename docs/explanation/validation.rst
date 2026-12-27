@@ -41,7 +41,11 @@ the square of the schema. The attribution check reads a content model as the Glu
 state is the set of particles that may take the next child, and no state may hold two particles that admit one expanded
 name. It builds the states right to left in one hash table with an undo log, so a run of optional particles costs a
 probe per particle rather than one per pair, and it reads a group or an extended base once, keeping the particles it
-starts with and those it can end with for every reference. It spends the same allowance as the consistency check.
+starts with and those it can end with for every reference. A model group refers to its children's first particles rather
+than copying them, and the walk of a group leaves the state that follows the particle before it, so groups nested many
+levels deep cost time and memory in step with their particles. A repeated group whose parent requires a particle after
+it is the exception: its first particles go into the state once per level, so many such levels nested in each other can
+exhaust the allowance. It spends the same allowance as the consistency check.
 
 **RELAX NG** is a pattern algebra -- ``element``, ``attribute``, ``group``, ``choice``, ``interleave``, ``oneOrMore``,
 ``text``, ``data``, ``value``, ``list``, and ``ref`` -- and it is validated by James Clark's *derivative* algorithm
