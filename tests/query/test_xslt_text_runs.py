@@ -21,6 +21,13 @@ _MIXED: Final[str] = "<r>a<![CDATA[b]]>c<s><![CDATA[x]]></s><t><![CDATA[p]]><![C
             '<xsl:template match="text()">[<xsl:value-of select="."/>]</xsl:template>', "[abc][x][pq]", id="text-rule"
         ),
         pytest.param(
+            '<xsl:template match="*"><xsl:apply-templates/></xsl:template>'
+            '<xsl:template match="text()">[<xsl:value-of select="position()"/><xsl:value-of select="."/>]'
+            "</xsl:template>",
+            "[1abc][1x][1pq]",
+            id="apply-templates-children",
+        ),
+        pytest.param(
             '<xsl:template match="/"><xsl:for-each select="//text()"><xsl:value-of select="position()"/>='
             '<xsl:value-of select="."/>;</xsl:for-each></xsl:template>',
             "1=abc;2=x;3=pq;",

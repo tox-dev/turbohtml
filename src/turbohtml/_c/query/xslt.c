@@ -7999,6 +7999,9 @@ static int apply_templates(engine *eng, th_node *instruction, th_node *out_paren
         value.kind = XP_NODESET;
         if (eng->cur_attr == -1) {
             for (th_node *child = eng->cur_node->first_child; child != NULL; child = child->next_sibling) {
+                if (xp_text_hidden(child)) {
+                    continue;
+                }
                 if (ns_push(&value.nodes, child, -1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                     xp_result_free(&value);                 /* GCOVR_EXCL_LINE */
                     return fail(eng, "out of memory");      /* GCOVR_EXCL_LINE */
