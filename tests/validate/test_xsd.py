@@ -1950,6 +1950,89 @@ def test_form_defaults_are_whitespace_collapsed(instance: str, *, valid: bool) -
 
 
 @pytest.mark.parametrize(
+    ("element", "instance", "valid"),
+    [
+        pytest.param('<xs:complexType mixed=" 1 "><xs:sequence/></xs:complexType>', "<r>t</r>", True, id="mixed-one"),
+        pytest.param('<xs:complexType mixed="0"><xs:sequence/></xs:complexType>', "<r>t</r>", False, id="mixed-zero"),
+        pytest.param(
+            '<xs:complexType mixed="&#9;true&#10;"><xs:sequence/></xs:complexType>', "<r>t</r>", True, id="mixed-true"
+        ),
+        pytest.param(
+            '<xs:complexType><xs:complexContent mixed="1"><xs:restriction base="xs:anyType"><xs:sequence/>'
+            "</xs:restriction></xs:complexContent></xs:complexType>",
+            "<r>t</r>",
+            True,
+            id="complex-content-mixed-one",
+        ),
+        pytest.param('<xs:complexType abstract=" 0"/>', "<r/>", True, id="abstract-zero"),
+    ],
+)
+def test_boolean_schema_attributes_take_every_lexical_form(element: str, instance: str, *, valid: bool) -> None:
+    # abstract, nillable and mixed are xs:boolean: true, false, 1 and 0, whitespace collapsed
+    schema = f'<xs:schema {_XS}><xs:element name="r">{element}</xs:element></xs:schema>'
+    assert check(schema, instance).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("attribute", "valid"),
+    [
+        pytest.param('nillable=" 1"', True, id="nillable-one"),
+        pytest.param('nillable="0 "', False, id="nillable-zero"),
+    ],
+)
+def test_nillable_one_admits_xsi_nil(attribute: str, *, valid: bool) -> None:
+    schema = f'<xs:schema {_XS}><xs:element name="r" type="xs:int" {attribute}/></xs:schema>'
+    assert check(schema, f"<r {_XSI} xsi:nil='true'/>").valid is valid
+
+
+def test_abstract_one_makes_an_element_abstract() -> None:
+    schema = f'<xs:schema {_XS}><xs:element name="r" abstract="1"/></xs:schema>'
+    assert not check(schema, "<r/>").valid
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        pytest.param(
+            '<xs:element name="r" abstract="True"/>',
+            "abstract must be true, false, 1 or 0, not 'True'",
+            id="element-abstract",
+        ),
+        pytest.param(
+            '<xs:element name="r" nillable=""/>', "nillable must be true, false, 1 or 0, not ''", id="element-nillable"
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType mixed="yes"/></xs:element>',
+            "mixed must be true, false, 1 or 0, not 'yes'",
+            id="complex-type-mixed",
+        ),
+        pytest.param(
+            '<xs:complexType name="t" abstract="yes no"/><xs:element name="r"/>',
+            "abstract must be true, false, 1 or 0, not 'yes no'",
+            id="complex-type-abstract",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:complexContent mixed="on"><xs:extension base="xs:anyType"/>'
+            "</xs:complexContent></xs:complexType></xs:element>",
+            "mixed must be true, false, 1 or 0, not 'on'",
+            id="complex-content-mixed",
+        ),
+    ],
+)
+def test_boolean_schema_attribute_outside_its_lexical_space_is_refused(declaration: str, message: str) -> None:
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(f"<xs:schema {_XS}>{declaration}</xs:schema>")
+
+
+def test_boolean_schema_attribute_in_annotation_content_is_ignored() -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:annotation><xs:appinfo><xs:complexType mixed="yes"/></xs:appinfo></xs:annotation>'
+        '<xs:element name="r"/></xs:schema>'
+    )
+    assert check(schema, "<r/>").valid
+
+
+@pytest.mark.parametrize(
     ("declarations", "content", "kind"),
     [
         pytest.param(

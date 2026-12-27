@@ -133,16 +133,6 @@ static inline const Py_UCS4 *xsd_attr(th_tree *tree, th_node *node, const char *
     return attr->value;
 }
 
-/* Whether `node` carries attribute `name` with exactly `value`. */
-static int xsd_attr_is(th_tree *tree, th_node *node, const char *name, const char *value) {
-    Py_ssize_t len = 0;
-    const Py_UCS4 *attr = xsd_attr(tree, node, name, &len);
-    if (attr == NULL) {
-        return 0;
-    }
-    return u_eq_ascii(attr, len, value);
-}
-
 /* Whether a resolved namespace URI is the XSD namespace. */
 static int is_xsd_uri(const Py_UCS4 *uri, Py_ssize_t uri_len) {
     if (uri == NULL) {
@@ -1545,6 +1535,7 @@ static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex)
 static int xsd_require_head(th_schema *schema, th_node *node);
 static int xsd_require_derivation(th_schema *schema, th_node *node, const qname *name);
 static int xsd_require_attr_group_ref(th_schema *schema, th_node *node);
+static int xsd_require_boolean(th_schema *schema, th_node *node, const char *attr);
 static int xsd_in_annotation(th_schema *schema, th_node *node);
 static int xsd_is_definition(th_schema *schema, th_node *node);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
@@ -1603,7 +1594,12 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
     } else if (kind == XSD_ELEMENT) {
         if (xsd_require_form(schema, node, "element") < 0 ||
             xsd_require_ref(schema, node, &schema->elements, "element", 0) < 0 ||
-            xsd_require_type(schema, node, 1) < 0 || xsd_require_head(schema, node) < 0) {
+            xsd_require_type(schema, node, 1) < 0 || xsd_require_head(schema, node) < 0 ||
+            xsd_require_boolean(schema, node, "abstract") < 0 || xsd_require_boolean(schema, node, "nillable") < 0) {
+            return -1;
+        }
+    } else if (kind == XSD_COMPLEX_TYPE) {
+        if (xsd_require_boolean(schema, node, "abstract") < 0 || xsd_require_boolean(schema, node, "mixed") < 0) {
             return -1;
         }
     } else if (kind == XSD_ATTRIBUTE) {
@@ -1628,6 +1624,9 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         }
         return xsd_require_ref(schema, node, &schema->attr_groups, "attribute group", 0);
     } else if (kind == XSD_COMPLEX_CONTENT || kind == XSD_SIMPLE_CONTENT) {
+        if (kind == XSD_COMPLEX_CONTENT && xsd_require_boolean(schema, node, "mixed") < 0) {
+            return -1;
+        }
         return xsd_require_derivation(schema, node, name);
     } else if (kind == XSD_EXTENSION || kind == XSD_RESTRICTION) {
         if (kind == XSD_EXTENSION && is_schema_el(schema, node->parent, XSD_NS, "complexContent")) {
@@ -1668,6 +1667,27 @@ static int xsd_in_annotation(th_schema *schema, th_node *node) {
         }
     }
     return 0;
+}
+
+/* The schema for schemas types abstract, nillable and mixed as xs:boolean, whose lexical space is true, false, 1 and 0
+   after whitespace collapses; xsd_attr_true reads them so. Annotation content is free. */
+static int xsd_require_boolean(th_schema *schema, th_node *node, const char *attr) {
+    Py_ssize_t len = 0;
+    const Py_UCS4 *value = xsd_attr(schema->tree, node, attr, &len);
+    if (value == NULL) {
+        return 0;
+    }
+    const Py_UCS4 *written = value;
+    const Py_ssize_t written_len = len;
+    dt_trim_bound(&value, &len);
+    if (u_eq_ascii(value, len, "true") || u_eq_ascii(value, len, "false") || u_eq_ascii(value, len, "1") ||
+        u_eq_ascii(value, len, "0") || xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    char buffer[256];
+    PyErr_Format(PyExc_ValueError, "%s must be true, false, 1 or 0, not '%s'", attr,
+                 name_utf8(written, written_len, buffer, sizeof(buffer)));
+    return -1;
 }
 
 /* Whether a node is a definition: at the top level of xs:schema or xs:redefine. */
@@ -3736,12 +3756,12 @@ static int xsd_content_empty(th_schema *schema, th_node *ctype) {
 
 static int xsd_is_mixed(const th_schema *schema, th_node *ctype) {
     th_tree *tree = schema->tree;
-    if (xsd_attr_is(tree, ctype, "mixed", "true")) {
+    if (xsd_attr_true(tree, ctype, "mixed")) {
         return 1;
     }
     th_node *complex_content = xsd_child(schema, ctype, XSD_COMPLEX_CONTENT);
     if (complex_content != NULL) {
-        return xsd_attr_is(tree, complex_content, "mixed", "true");
+        return xsd_attr_true(tree, complex_content, "mixed");
     }
     return 0;
 }
