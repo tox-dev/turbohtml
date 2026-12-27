@@ -19,7 +19,7 @@ from turbohtml import Node, parse, parse_xml
 from turbohtml.validate import RelaxNG, SchemaValidationError, ValidationResult, XMLSchema
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from types import ModuleType
 
     import lxml.etree
@@ -9378,6 +9378,18 @@ _UPA_LARGE_HEAD: Final[str] = _upa_large_head("h", "m")
             _UPA_ELEMENT.format("m5"),
             id="group-starts-with-a-member-of-a-large-substitution-group",
         ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="##other"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:any minOccurs="0" maxOccurs="unbounded"/><xs:group ref="g"/></xs:sequence>',
+            _UPA_WILDCARDS,
+            id="open-wildcard-before-a-group-of-another",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="urn:y urn:x urn:x"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:any namespace="urn:x" maxOccurs="unbounded"/><xs:group ref="g"/></xs:sequence>',
+            _UPA_WILDCARDS,
+            id="wildcard-before-a-group-of-one-listing-its-namespace",
+        ),
     ],
 )
 def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
@@ -9614,6 +9626,14 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             "<y/><m3/><z/>",
             id="large-substitution-group-ends-a-group-twice",
         ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="urn:x urn:y" processContents="skip"/></xs:sequence>'
+            '</xs:group><xs:complexType name="c"><xs:sequence>'
+            '<xs:any namespace="urn:a urn:z" processContents="skip" maxOccurs="unbounded"/>'
+            '<xs:group ref="g"/></xs:sequence></xs:complexType>',
+            '<a:z xmlns:a="urn:a"/><x:z xmlns:x="urn:x"/>',
+            id="wildcard-before-a-group-of-one-listing-other-namespaces",
+        ),
     ],
 )
 def test_unique_particle_attribution_accepts(definitions: str, children: str) -> None:
@@ -9646,6 +9666,15 @@ def test_unique_particle_attribution_accepts(definitions: str, children: str) ->
             '<xs:any namespace="##other" processContents="skip"/></xs:sequence></xs:complexType>',
             '<t:a/><o:a xmlns:o="urn:o"/>',
             id="other-wildcard-beside-target-name",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="urn:t" processContents="skip" minOccurs="0"/>'
+            '</xs:sequence></xs:group><xs:complexType name="c"><xs:sequence>'
+            '<xs:any namespace="##local" processContents="skip" minOccurs="0" maxOccurs="unbounded"/>'
+            '<xs:group ref="t:g"/></xs:sequence>'
+            "</xs:complexType>",
+            "<t:q/>",
+            id="wildcard-listing-the-target-namespace",
         ),
     ],
 )
@@ -9781,6 +9810,10 @@ def _upa_optional_names(count: int) -> str:
     return "".join(f'<xs:element name="e{index}" minOccurs="0"/>' for index in range(count))
 
 
+def _upa_wildcards(count: int, prefix: str) -> str:
+    return "".join(f'<xs:any namespace="urn:{prefix}{index}" minOccurs="0"/>' for index in range(count))
+
+
 def _upa_heads(count: int, members: int) -> str:
     refs = "".join(f'<xs:element ref="h{index}"/>' for index in range(count))
     heads = "".join(
@@ -9835,6 +9868,20 @@ def _upa_heads(count: int, members: int) -> str:
             ),
             id="group-every-type-uses",
         ),
+        pytest.param(
+            lambda count: _xsd(
+                f'<xs:complexType name="c"><xs:sequence>{_upa_wildcards(count, "n")}</xs:sequence></xs:complexType>'
+            ),
+            id="wildcards-of-distinct-namespaces",
+        ),
+        pytest.param(
+            lambda count: _xsd(
+                f'<xs:group name="g"><xs:sequence>{_upa_wildcards(count, "n")}</xs:sequence></xs:group>'
+                f'<xs:complexType name="c"><xs:sequence>{_upa_wildcards(count, "m")}<xs:group ref="g"/></xs:sequence>'
+                "</xs:complexType>"
+            ),
+            id="wildcards-before-a-group-of-wildcards",
+        ),
     ],
 )
 def test_unique_particle_attribution_compiles_linearly(shape: Callable[[int], str], work_steps: WorkSteps) -> None:
@@ -9857,37 +9904,46 @@ def test_unique_particle_attribution_keeps_no_copy_per_type(peak_bytes: PeakByte
     assert peak_bytes(script, ("300",)) < peak_bytes(script, ("1",)) * 3 // 2
 
 
-_UPA_WILDCARD_RUN: Final[str] = "".join(f'<xs:any namespace="urn:n{index}" minOccurs="0"/>' for index in range(3000))
+def _upa_table_names(group: int) -> Iterator[str]:
+    return (f'<xs:element name="n{group}_{name}"/>' for name in range(33))
+
+
+_UPA_TABLE_RUN: Final[str] = "".join(f'<xs:group ref="t{index}" minOccurs="0"/>' for index in range(300))
+_UPA_TABLES: Final[str] = "".join(
+    f'<xs:group name="t{group}"><xs:choice>{"".join(_upa_table_names(group))}</xs:choice></xs:group>'
+    for group in range(300)
+)
 
 
 @pytest.mark.parametrize(
     "definitions",
     [
         pytest.param(
-            f'<xs:complexType name="c"><xs:sequence>{_UPA_WILDCARD_RUN}</xs:sequence></xs:complexType>', id="type"
+            f'<xs:complexType name="c"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:complexType>', id="type"
         ),
         pytest.param(
-            f'<xs:group name="g"><xs:sequence>{_UPA_WILDCARD_RUN}</xs:sequence></xs:group>'
+            f'<xs:group name="g"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>'
             '<xs:complexType name="c"><xs:group ref="g"/></xs:complexType>',
             id="group-before-its-type",
         ),
         pytest.param(
             '<xs:complexType name="c"><xs:group ref="g"/></xs:complexType>'
-            f'<xs:group name="g"><xs:sequence>{_UPA_WILDCARD_RUN}</xs:sequence></xs:group>',
+            f'<xs:group name="g"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>',
             id="type-before-its-group",
         ),
         pytest.param(
             '<xs:complexType name="c"><xs:complexContent><xs:extension base="b"/></xs:complexContent>'
-            f'</xs:complexType><xs:complexType name="b"><xs:sequence>{_UPA_WILDCARD_RUN}</xs:sequence>'
+            f'</xs:complexType><xs:complexType name="b"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence>'
             "</xs:complexType>",
             id="type-before-its-base",
         ),
     ],
 )
 def test_unique_particle_attribution_limits_its_work(definitions: str) -> None:
-    # 3000 optional wildcards of distinct namespaces in a row meet each other in one state, a comparison per pair
+    # 300 optional references in a row to groups of 33 names meet each other's tables in one state, a comparison per
+    # pair of groups
     with pytest.raises(ValueError, match=r"^content models need more than \d+ steps to check that each element has"):
-        XMLSchema(_xsd(definitions))
+        XMLSchema(_xsd(f"{_UPA_TABLES}{definitions}"))
 
 
 _QNAME_DEFINITIONS: Final[str] = (
