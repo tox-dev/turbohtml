@@ -4932,8 +4932,6 @@ static Py_UCS4 md_previous_list_marker(md_ctx *ctx);
    built-in rendering replaced, or the walk aborted by an error that leaves
    ctx->failed and a Python exception set), 0 when no converter applies and the
    caller should render the element normally. */
-static void md_render_pre(md_ctx *ctx, th_node *node);
-
 static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     PyObject *tag = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, node->text, node->text_len);
     if (tag == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
@@ -4954,12 +4952,11 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     }
     md_converting *saved = PyMem_Malloc(sizeof(md_converting));
     md_frame *frame = NULL;
-    int pre = node->ns == TH_NS_HTML && node->atom == TH_TAG_PRE;
     if (saved != NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         /* link text, a heading and a cell hold no block, so there the content flattens as it does unconverted: a
            code block laid out here would put its fence mid-line, where it opens nothing and leaves the code raw */
         int flat = ctx->inline_only || ctx->in_heading || ctx->in_cell;
-        frame = md_push(ctx, node, pre ? MD_WALK_NONE : flat ? MD_WALK_INLINE : MD_WALK_BLOCK, MD_LEAVE_CONVERT);
+        frame = md_push(ctx, node, flat ? MD_WALK_INLINE : MD_WALK_BLOCK, MD_LEAVE_CONVERT);
     }
     if (frame == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         PyMem_Free(saved); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -5073,15 +5070,6 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
         }
         *saved->scan = ctx->scan;
         ctx->scan.at = -1;
-    }
-    /* a pre's text is code, which laid out as prose would lose its whitespace and read as Markdown, so the converter
-       gets what the writer writes for the element, as code a result goes on to keep only where it holds as code */
-    if (pre && !(node->attr_count > 0 && md_render_whitespace(ctx, node, TH_WS_NORMAL))) {
-        if (ctx->inline_only || ctx->in_heading || ctx->in_cell) {
-            md_emit_code_span(ctx, node, 1);
-        } else {
-            md_render_pre(ctx, node);
-        }
     }
     return 1;
 }
@@ -9521,6 +9509,64 @@ static TH_NOINLINE void md_trace_open_result(md_ctx *ctx, Py_ssize_t emitted, Py
     ctx->tracing = 1;
 }
 
+static th_node *md_pre_code(md_ctx *ctx, th_node *node);
+static const Py_UCS4 *md_pre_language(md_ctx *ctx, th_node *node, th_node *code, Py_ssize_t *length);
+
+/* The result a pre's converter returned, with the text it was handed, the pre's code laid out as escaped prose, written
+   as md_put_raw_code writes the code wherever the converter's text before it may put that text in raw HTML: a `<` at
+   the head of a line may open an HTML block (CommonMark 4.6), and one on the text's first line a tag it sits in, where
+   the backslashes that escape the prose do not apply. Elsewhere the text reads as prose, as it does unconverted. As a
+   new reference, or NULL on failure. */
+static PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject *result, PyObject *content) {
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_ssize_t found = result == content ? 0 : PyUnicode_Find(result, content, 0, len, 1);
+    if (found < -1) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        return NULL;  /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    Py_ssize_t line = found;
+    while (line > 0 && PyUnicode_READ_CHAR(result, line - 1) != '\n') {
+        TH_WORK_STEP();
+        line--;
+    }
+    int raw = 0;
+    int lead = 1;
+    for (Py_ssize_t index = 0; !raw && index < found; index++) {
+        TH_WORK_STEP();
+        Py_UCS4 character = PyUnicode_READ_CHAR(result, index);
+        raw = character == '<' && (lead || index >= line);
+        lead = character == '\n' || (lead && md_line_lead(character));
+    }
+    if (!raw) {
+        return Py_NewRef(result);
+    }
+    th_node *code = md_pre_code(ctx, node);
+    th_node *source = code != NULL && code == node->first_child && code->next_sibling == NULL ? code : node;
+    sbuf text = {0};
+    md_collect_code_text(ctx->tree, source, &text, '\n');
+    Py_ssize_t end = md_code_newlines(text.data, text.len);
+    if (end > 0 && text.data[end - 1] == '\n') {
+        end--;
+    }
+    Py_ssize_t lang_len = 0;
+    const Py_UCS4 *lang = md_pre_language(ctx, node, code, &lang_len);
+    sbuf written = {0};
+    md_put_raw_code(&written, text.data, end, 0, lang, lang_len, NULL, 0);
+    PyObject *replacement = NULL;
+    PyObject *replaced = NULL;
+    /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
+    if (!(text.failed || written.failed)) {
+        replacement = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, written.data, written.len);
+    }
+    if (replacement != NULL) {
+        replaced = PyUnicode_Replace(result, content, replacement, -1);
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    Py_XDECREF(replacement);
+    PyMem_Free(text.data);
+    PyMem_Free(written.data);
+    return replaced;
+}
+
 static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -9664,6 +9710,18 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             return;             /* GCOVR_EXCL_LINE: allocation-failure path */
         }
         seen = (seen & ~MD_RESULT_RETURN) | MD_RESULT_NEWLINE;
+    }
+    if (ctx->escape_prose && (seen & MD_RESULT_LT) && node->ns == TH_NS_HTML && node->atom == TH_TAG_PRE) {
+        PyObject *coded = md_pre_result(ctx, node, result, content);
+        if (coded == NULL) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            Py_DECREF(result);  /* GCOVR_EXCL_LINE: allocation-failure path */
+            Py_DECREF(content); /* GCOVR_EXCL_LINE: allocation-failure path */
+            ctx->failed = 1;    /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;             /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+        seen = coded != result ? md_result_chars(coded) : seen;
+        Py_DECREF(result);
+        result = coded;
     }
     md_origin room[MD_MARKS_ROOM];
     md_origin *marks = room;
