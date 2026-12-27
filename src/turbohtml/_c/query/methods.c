@@ -2664,6 +2664,51 @@ static int build_xpath_vars(PyObject *self, PyObject *kwds, int reserve_options,
     return 0;
 }
 
+/* The extensions= argument as the evaluation reads it, a new reference in *out or NULL when it binds nothing. A dict is
+   used as given; any other collections.abc.Mapping is copied into a dict once, so its own __iter__ and __getitem__ run
+   here, where an exception they raise can propagate, and not once per call of an extension. */
+static int xpath_extensions_arg(PyObject *value, PyObject **out) {
+    *out = NULL;
+    if (value == NULL || value == Py_None) {
+        return 0;
+    }
+    if (PyDict_Check(value)) {
+        *out = PyDict_GET_SIZE(value) > 0 ? Py_NewRef(value) : NULL;
+        return 0;
+    }
+    PyObject *abc = PyImport_ImportModule("collections.abc");
+    if (abc == NULL) { /* GCOVR_EXCL_BR_LINE: collections.abc is always importable */
+        return -1;     /* GCOVR_EXCL_LINE */
+    }
+    PyObject *mapping_type = PyObject_GetAttrString(abc, "Mapping");
+    Py_DECREF(abc);
+    if (mapping_type == NULL) { /* GCOVR_EXCL_BR_LINE: collections.abc always has Mapping */
+        return -1;              /* GCOVR_EXCL_LINE */
+    }
+    int is_mapping = PyObject_IsInstance(value, mapping_type);
+    Py_DECREF(mapping_type);
+    if (is_mapping <= 0) {
+        if (is_mapping == 0) {
+            PyErr_SetString(PyExc_TypeError, "xpath extensions must be a mapping of (namespace, name) -> callable");
+        }
+        return -1;
+    }
+    PyObject *copy = PyDict_New();
+    if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    if (PyDict_Merge(copy, value, 1) < 0) {
+        Py_DECREF(copy);
+        return -1;
+    }
+    if (PyDict_GET_SIZE(copy) == 0) {
+        Py_DECREF(copy);
+        return 0;
+    }
+    *out = copy;
+    return 0;
+}
+
 /* Shared front end for xpath/xpath_iter/xpath_one: the expression is positional,
    every keyword argument is a $name variable binding. */
 static PyObject *xpath_eval_with_vars(PyObject *self, PyObject *args, PyObject *kwds, const char *fname) {
@@ -2683,25 +2728,22 @@ static PyObject *xpath_eval_with_vars(PyObject *self, PyObject *args, PyObject *
                 return NULL;         /* GCOVR_EXCL_LINE */
             }
         }
-        PyObject *ext = PyDict_GetItemString(kwds, "extensions"); /* borrowed */
-        if (ext != NULL && ext != Py_None) {
-            if (!PyDict_Check(ext)) {
-                PyErr_SetString(PyExc_TypeError, "xpath extensions must be a dict of (namespace, name) -> callable");
-                return NULL;
-            }
-            extensions = PyDict_GET_SIZE(ext) > 0 ? ext : NULL;
+        if (xpath_extensions_arg(PyDict_GetItemString(kwds, "extensions"), &extensions) < 0) {
+            return NULL;
         }
     }
     xp_namespace *ns_items;
     Py_ssize_t ns_len;
     PyObject *ns_arg = kwds == NULL ? NULL : PyDict_GetItemString(kwds, "namespaces"); /* borrowed */
     if (build_xpath_namespaces(ns_arg, &ns_items, &ns_len) < 0) {
+        Py_XDECREF(extensions);
         return NULL;
     }
     xp_binding *items;
     Py_ssize_t len;
     if (build_xpath_vars(self, kwds, 1, &items, &len) < 0) {
         free_xpath_namespaces(ns_items, ns_len);
+        Py_XDECREF(extensions);
         return NULL;
     }
     xp_bindings vars = {.items = items, .len = len};
@@ -2710,6 +2752,7 @@ static PyObject *xpath_eval_with_vars(PyObject *self, PyObject *args, PyObject *
                                          smart_strings, extensions);
     free_xpath_vars(items, len);
     free_xpath_namespaces(ns_items, ns_len);
+    Py_XDECREF(extensions);
     return result;
 }
 
@@ -2768,20 +2811,15 @@ static PyObject *xpath_compiled_new(PyTypeObject *type, PyObject *args, PyObject
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "U|$pO:XPath", keywords, &expr_obj, &smart_strings, &extensions)) {
         return NULL;
     }
-    PyObject *bound_extensions = NULL;
-    if (extensions != NULL && extensions != Py_None) {
-        if (!PyDict_Check(extensions)) {
-            PyErr_SetString(PyExc_TypeError, "xpath extensions must be a dict of (namespace, name) -> callable");
-            return NULL;
-        }
-        if (PyDict_GET_SIZE(extensions) > 0) {
-            bound_extensions = extensions; /* an empty mapping binds nothing, like Node.xpath */
-        }
+    PyObject *bound_extensions; /* an empty mapping binds nothing, like Node.xpath */
+    if (xpath_extensions_arg(extensions, &bound_extensions) < 0) {
+        return NULL;
     }
     Py_ssize_t len = PyUnicode_GET_LENGTH(expr_obj);
     Py_UCS4 *src = PyUnicode_AsUCS4Copy(expr_obj);
-    if (src == NULL) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
-        return NULL;   /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (src == NULL) {                /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
+        Py_XDECREF(bound_extensions); /* GCOVR_EXCL_LINE: allocation-failure path */
+        return NULL;                  /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     char err[128];
     module_state *state = PyType_GetModuleState(type);
@@ -2791,17 +2829,19 @@ static PyObject *xpath_compiled_new(PyTypeObject *type, PyObject *args, PyObject
         if (!PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: allocation error */
             PyErr_SetString(PyExc_ValueError, err);
         }
+        Py_XDECREF(bound_extensions);
         return NULL;
     }
     XPathObject *self = (XPathObject *)type->tp_alloc(type, 0);
-    if (self == NULL) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
-        xp_free(prog);  /* GCOVR_EXCL_LINE: allocation-failure path */
-        return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (self == NULL) {               /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
+        xp_free(prog);                /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_XDECREF(bound_extensions); /* GCOVR_EXCL_LINE: allocation-failure path */
+        return NULL;                  /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     self->prog = prog;
     self->expression = Py_NewRef(expr_obj);
     self->smart_strings = smart_strings;
-    self->extensions = bound_extensions == NULL ? NULL : Py_NewRef(bound_extensions);
+    self->extensions = bound_extensions;
     return (PyObject *)self;
 }
 
