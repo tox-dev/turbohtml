@@ -4065,11 +4065,14 @@ def test_transform_key_use_builds_the_key_it_calls() -> None:
 
 
 def test_transform_key_use_chain_is_depth_limited() -> None:
-    # PyPy's recursion limit answers the key chain before the 400-level cap does
+    # PyPy's recursion limit answers the key chain before the 400-level cap does. CPython on musl ignores the thread's
+    # real stack and budgets a fixed one, 1 MB in the python:alpine images, which the chain's ~3 kB per level fills
+    # before the cap, whatever stack the test gives the thread
     message: Final[str] = (
         "maximum recursion depth exceeded while applying an XSLT stylesheet"
         if sys.implementation.name == "pypy"
-        else "building an xsl:key exceeds the nesting limit of 400 levels"
+        else r"building an xsl:key exceeds the nesting limit of 400 levels"
+        r"|Stack overflow \(used \d+ kB\) while applying an XSLT stylesheet"
     )
     with pytest.raises(RecursionError, match=message):
         _run("<r><a>x</a></r>", _key_chain(400 + 2) + _KEY_LOOKUP)
