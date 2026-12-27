@@ -2732,8 +2732,10 @@ static int sibling_order(struct th_node *left, struct th_node *right, Py_ssize_t
 }
 
 /* Negative when left precedes right in document (pre-order); positive otherwise; XP_ORDER_UNKNOWN once the walks spend
-   the budget or the nodes lie in separate trees. Never called with left == right. */
-static int node_before(xp_caches **caches, struct th_node *left, struct th_node *right, Py_ssize_t *budget) {
+   the budget or the nodes lie in separate trees. Never called with left == right. Out of line, so item_order stays
+   small enough to inline into the sort's loop. */
+static TH_NOINLINE int node_before(xp_caches **caches, struct th_node *left, struct th_node *right,
+                                   Py_ssize_t *budget) {
     if (*caches != NULL && (*caches)->ranks.count != 0) {
         if (ranks_stale(*caches)) {
             xp_order_forget(*caches);
