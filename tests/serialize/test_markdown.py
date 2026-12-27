@@ -9424,6 +9424,18 @@ def test_converter_backtick_a_later_result_writes_in_place_of_its_text_keeps_the
     assert markdown == "`<b>` `"
 
 
+def test_converter_span_whose_pipes_a_cell_escapes_gets_inline_html_whole() -> None:
+    # a cell escapes each `|` of the inner result as it lands, so the span ends where its origins say, not where its
+    # written length would put it, which would leave the tail of its code as Markdown
+    code = f"{'|' * 40}&lt;img src=x onerror=alert(1)&gt;"
+    html = f"<table><tr><th>h</th></tr><tr><td><s><b><code>{code}</code></b></s></td></tr></table>"
+    converters = {"b": lambda _element, text: text, "s": lambda _element, text: f"{text}`"}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    refs = f"{'&#124;' * 40}&#60;img&#32;src&#61;x&#32;onerror&#61;alert&#40;1&#41;&#62;"
+    assert markdown == f"| h |\n| --- |\n| <code>{refs}</code>` |"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
 def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSteps) -> None:
     # one pass over the result reads the converters' text before each span, however many spans it holds
     converters = {"u": lambda _element, text: f"`{text}", "i": lambda _element, text: f"{text}`"}

@@ -111,8 +111,6 @@ typedef struct {
    span may not hold (md_unspan_code); block marks a code block written inline. */
 typedef struct {
     th_node *node;
-    Py_ssize_t
-        length; /* of the span as written, its backtick runs included, which no later step of the writer changes */
     int block;
 } md_span_source;
 
@@ -361,8 +359,9 @@ typedef struct {
 enum { MD_ORIGIN_CODE = -3, MD_ORIGIN_FENCE = -2, MD_ORIGIN_EITHER = -1, MD_ORIGIN_WRITER = 0 };
 
 /* A code span the writer put in a converted element, from its opening backtick run on, takes an origin from this one
-   down, MD_ORIGIN_SPAN less the origin indexing its element in span_sources; it reads as the writer's text, as the text
-   past the span that it goes on to cover does, and lies far below the negated length of any code fence. */
+   down, MD_ORIGIN_SPAN less the origin indexing its element in span_sources; it reads as the writer's text, and lies
+   far below the negated length of any code fence. The writer's origin follows the span: a table cell escapes the `|`
+   in a result as it lands, which moves the origins past it but changes the span's length. */
 #define MD_ORIGIN_SPAN (PY_SSIZE_T_MIN / 2)
 
 /* The part of an sbuf the writer uses. It fills its buffers through sbuf_reserve and the append helpers, which
@@ -3321,7 +3320,7 @@ static void md_add_span_origin(md_ctx *ctx, Py_ssize_t at, th_node *node, int bl
         ctx->span_source_cap = (Py_ssize_t)cap;
     }
     md_add_origin(ctx, at, MD_ORIGIN_SPAN - ctx->span_source_count);
-    ctx->span_sources[ctx->span_source_count++] = (md_span_source){node, 0, block};
+    ctx->span_sources[ctx->span_source_count++] = (md_span_source){node, block};
     ctx->tracing = 1;
 }
 
@@ -3410,7 +3409,7 @@ static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
         }
         ctx->code_end = ctx->out.len;
         if (ctx->converting) {
-            ctx->span_sources[ctx->span_source_count - 1].length = ctx->out.len - start;
+            md_add_origin(ctx, ctx->out.len, MD_ORIGIN_WRITER);
         }
         if (label) {
             ctx->label = (md_label_span){start, text, text + len, text + colon, ctx->out.len};
@@ -9042,13 +9041,6 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         if (id > MD_ORIGIN_SPAN) {
             continue;
         }
-        const md_span_source *source = &ctx->span_sources[MD_ORIGIN_SPAN - id];
-        past = at + source->length;
-#ifdef MD_CHECK_PASSES
-        if (past > len || data[past - 1] != '`') {
-            abort();
-        }
-#endif
         Py_ssize_t slashes = 0;
         while (slashes < at && data[at - 1 - slashes] == '\\') {
             TH_WORK_STEP();
@@ -9071,7 +9063,7 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         if (slashes % 2 == 1) {
             sbuf_putc(&text, '\\'); /* the converter's backslash would escape the `<`; paired, it shows as written */
         }
-        md_put_span_code(ctx, &text, source);
+        md_put_span_code(ctx, &text, &ctx->span_sources[MD_ORIGIN_SPAN - id]);
         copied = past;
     }
     PyObject *written = NULL;
