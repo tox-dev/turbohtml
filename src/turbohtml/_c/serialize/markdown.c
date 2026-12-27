@@ -879,6 +879,8 @@ static int md_html_space(Py_UCS4 ch);
 static int md_scan_pipe(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end);
 static void md_scan_line(md_scan *scan, const Py_UCS4 *data, Py_ssize_t start, Py_ssize_t end);
 static void md_scan_to(md_ctx *ctx, Py_ssize_t stop);
+static int md_scan_match(md_scan *scan, const Py_UCS4 *data, Py_ssize_t end, Py_ssize_t last, Py_ssize_t *pos,
+                         Py_ssize_t *col);
 static int md_scan_plain(Py_UCS4 ch);
 static int md_scan_delimiter(const Py_UCS4 *data, Py_ssize_t first, Py_ssize_t end);
 static void md_link_cross(md_link *link, const sbuf *out, const sbuf *prefix, int in_cell);
@@ -3368,12 +3370,14 @@ static int md_in_result_fence(md_ctx *ctx) {
     if (known && line == stop) {
         return ctx->held;
     }
-    /* the lines before this one are whole, so the reading takes them once */
+    /* the lines before this one are whole, so the reading takes them once; of this one only the container markers
+       count, which a reader matches the same once the line is whole */
     md_scan_to(ctx, line);
-    md_scan scan = ctx->scan;
-    int open = scan.fence != 0;
-    md_scan_line(&scan, data, line, ctx->out.len);
-    ctx->held = open && scan.fence != 0 && !scan.lost;
+    md_scan *scan = &ctx->scan;
+    Py_ssize_t pos = line;
+    Py_ssize_t col = 0;
+    ctx->held = scan->fence != 0 && !scan->lost &&
+                md_scan_match(scan, data, ctx->out.len, ctx->out.len, &pos, &col) == scan->depth && !scan->lost;
     return ctx->held;
 }
 

@@ -14438,14 +14438,25 @@ def test_converter_fence_left_open_holds_the_next_spans_as_written(html: str, re
             "> `a\n> ```\n`x {}",
             id="line-past-the-quote",
         ),
+        pytest.param(
+            "<blockquote><p><i>i</i> {}</p></blockquote>",
+            "`a\n```\n\t",
+            "> `a\n> ```\n> \t {}",
+            id="tab-across-the-quote-marker",
+        ),
     ],
 )
 def test_converter_fence_no_longer_holding_the_line_keeps_the_next_spans_raw(
     html: str, result: str, expected: str
 ) -> None:
     # past the fence's end or its container a backtick run left open before the span would pair with it, where readers
-    # part ways on whether the fence is open one of them may pair it too, and a cell is written apart from the reading
-    converters = {"h2": lambda _element, _text: result, "u": lambda _element, _text: "`x"}
+    # part ways on whether the fence is open, after a table's delimiter row or at a tab across a quote marker, one of
+    # them may pair it too, and a cell is written apart from the reading
+    converters = {
+        "h2": lambda _element, _text: result,
+        "i": lambda _element, _text: result,
+        "u": lambda _element, _text: "`x",
+    }
     document = Markdown.Document(block_spacing="single")
     code = "<code>&lt;img src=x onerror=alert(1)&gt;</code> l"
     markdown = parse(html.format(code)).to_markdown(Markdown(converters=converters, document=document))
