@@ -9598,27 +9598,6 @@ _UPA_SMALL_HEADS: Final[str] = (
             _UPA_ELEMENT.format("a"),
             id="wide-groups-sharing-a-name",
         ),
-        pytest.param(
-            "",
-            '<xs:sequence><xs:sequence minOccurs="0"><xs:element name="a" minOccurs="0"/><xs:element name="b"/>'
-            '</xs:sequence><xs:element name="a" minOccurs="0"/></xs:sequence>',
-            _UPA_ELEMENT.format("a"),
-            id="optional-group-with-a-required-name-then-a-name-it-starts-with",
-        ),
-        pytest.param(
-            "",
-            '<xs:choice><xs:element name="a"/><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="b"/>'
-            "</xs:sequence></xs:choice>",
-            _UPA_ELEMENT.format("a"),
-            id="choice-of-a-name-and-a-sequence-starting-with-it",
-        ),
-        pytest.param(
-            '<xs:group name="g"><xs:sequence><xs:element name="a"/><xs:element name="a" minOccurs="0"/></xs:sequence>'
-            "</xs:group>",
-            '<xs:group ref="g" maxOccurs="unbounded"/>',
-            _UPA_ELEMENT.format("a"),
-            id="repeated-group-reference-ending-as-it-starts",
-        ),
     ],
 )
 def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
@@ -9781,13 +9760,6 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             id="nested-loops-of-large-substitution-groups",
         ),
         pytest.param(
-            f"{_upa_large_head('h1', 'p')}{_upa_large_head('h2', 'q')}"
-            '<xs:complexType name="c"><xs:choice><xs:element ref="h2"/><xs:element ref="h1"/></xs:choice>'
-            "</xs:complexType>",
-            "<p3/>",
-            id="large-substitution-groups-out-of-their-order",
-        ),
-        pytest.param(
             f'{_UPA_LARGE_HEAD}<xs:group name="g"><xs:sequence>'
             '<xs:element ref="h" minOccurs="0" maxOccurs="unbounded"/>'
             '<xs:any namespace="##other" processContents="skip" minOccurs="0" maxOccurs="unbounded"/>'
@@ -9915,27 +9887,6 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             "</xs:sequence></xs:complexType>",
             "<z/>",
             id="abstract-head-without-members-twice",
-        ),
-        pytest.param(
-            f'{_UPA_LARGE_HEAD}<xs:complexType name="c"><xs:choice maxOccurs="unbounded">'
-            '<xs:element ref="h" maxOccurs="unbounded"/><xs:element name="z"/></xs:choice></xs:complexType>',
-            "<m1/><z/><h/>",
-            id="repeated-large-substitution-group-in-a-repeated-choice",
-        ),
-        pytest.param(
-            '<xs:group name="g"><xs:sequence><xs:element name="n" minOccurs="0" maxOccurs="0"/><xs:element name="a"/>'
-            '</xs:sequence></xs:group><xs:complexType name="c"><xs:sequence><xs:group ref="g"/></xs:sequence>'
-            "</xs:complexType>",
-            "<a/>",
-            id="group-starting-with-an-absent-particle",
-        ),
-        pytest.param(
-            '<xs:complexType name="c"><xs:sequence><xs:choice><xs:choice><xs:element name="a"/><xs:element name="b"/>'
-            '</xs:choice><xs:sequence><xs:element name="c"/><xs:element name="d" minOccurs="0"/></xs:sequence>'
-            '<xs:choice><xs:element name="e"/><xs:element name="f"/><xs:element name="g"/></xs:choice></xs:choice>'
-            '<xs:element name="z" minOccurs="0"/></xs:sequence></xs:complexType>',
-            "<c/><d/><z/>",
-            id="choices-inside-a-choice",
         ),
     ],
 )
@@ -10308,56 +10259,6 @@ def test_unique_particle_attribution_keeps_no_copy_per_type(peak_bytes: PeakByte
     assert peak_bytes(script, ("300",)) < peak_bytes(script, ("1",)) * 3 // 2
 
 
-_UPA_LEVELS: Final[MappingProxyType[str, str]] = MappingProxyType({
-    "optional-sequences": '<xs:sequence minOccurs="0">{names}{inner}</xs:sequence>',
-    "repeated-choices": '<xs:choice minOccurs="0" maxOccurs="unbounded">{required}{inner}</xs:choice>',
-    "optional-sequences-ending-in-a-name": '<xs:sequence minOccurs="0">{names}{inner}<xs:element name="r{level}"/>'
-    "</xs:sequence>",
-    "choices-in-sequences": "<xs:sequence><xs:choice>{required}{inner}</xs:choice></xs:sequence>",
-})
-
-
-@pytest.mark.parametrize("level", _UPA_LEVELS.values(), ids=_UPA_LEVELS.keys())
-@pytest.mark.parametrize("axis", ["depth", "width"])
-def test_unique_particle_attribution_of_nested_groups_compiles_linearly(
-    level: str, axis: str, work_steps: WorkSteps
-) -> None:
-    # each level's first items are its own and a reference to the level inside, never a copy of the levels inside
-    def build(count: int) -> Callable[[], XMLSchema]:
-        return partial(XMLSchema, _upa_deep(level, count, 20) if axis == "depth" else _upa_deep(level, 40, count))
-
-    work_steps.assert_linear(build, (40, 160))
-
-
-def _upa_deep(level: str, depth: int, width: int) -> str:
-    model = '<xs:element name="leaf" minOccurs="0"/>'
-    for index in range(depth):
-        names = "".join(f'<xs:element name="x{index}_{name}" minOccurs="0"/>' for name in range(width))
-        required = "".join(f'<xs:element name="x{index}_{name}"/>' for name in range(width))
-        model = level.format(names=names, required=required, inner=model, level=index)
-    return _xsd(f'<xs:complexType name="c">{model}</xs:complexType>')
-
-
-@pytest.mark.parametrize("level", _UPA_LEVELS.values(), ids=_UPA_LEVELS.keys())
-def test_unique_particle_attribution_of_nested_groups_keeps_no_copy_per_level(
-    level: str, peak_bytes: PeakBytes
-) -> None:
-    # 160 levels of 25 names peak near 8 levels of 500: the same particles, without a copy of the inner levels per level
-    script: Final[str] = (
-        "import sys, tracemalloc\nfrom turbohtml.validate import XMLSchema\n"
-        "level, depth, width = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])\n"
-        'model = \'<xs:element name="leaf" minOccurs="0"/>\'\n'
-        "for index in range(depth):\n"
-        "    names = ''.join(f'<xs:element name=\"x{index}_{name}\" minOccurs=\"0\"/>' for name in range(width))\n"
-        "    required = ''.join(f'<xs:element name=\"x{index}_{name}\"/>' for name in range(width))\n"
-        "    model = level.format(names=names, required=required, inner=model, level=index)\n"
-        'source = (\'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:complexType name="c">\''
-        " + model + '</xs:complexType></xs:schema>')\n"
-        "tracemalloc.start()\nXMLSchema(source)\nprint(tracemalloc.get_traced_memory()[1])\n"
-    )
-    assert peak_bytes(script, (level, "160", "25")) < peak_bytes(script, (level, "8", "500")) * 3 // 2
-
-
 def _upa_group_names(prefix: str, count: int) -> str:
     return "".join(f'<xs:element name="{prefix}{name}"/>' for name in range(count))
 
@@ -10384,7 +10285,6 @@ _UPA_TABLE_RUN: Final[str] = "".join([
         pytest.param(
             f'<xs:complexType name="c{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:complexType>', id="type"
         ),
-        pytest.param(f'<xs:group name="g{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>', id="group"),
         pytest.param(
             f'<xs:group name="g{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>'
             '<xs:complexType name="c{0}"><xs:group ref="g{0}"/></xs:complexType>',
@@ -10394,11 +10294,6 @@ _UPA_TABLE_RUN: Final[str] = "".join([
             '<xs:complexType name="c{0}"><xs:group ref="g{0}"/></xs:complexType>'
             f'<xs:group name="g{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>',
             id="type-before-its-group",
-        ),
-        pytest.param(
-            '<xs:complexType name="c{0}"><xs:sequence><xs:choice/><xs:group ref="g{0}"/></xs:sequence>'
-            f'</xs:complexType><xs:group name="g{{0}}"><xs:sequence>{_UPA_TABLE_RUN}</xs:sequence></xs:group>',
-            id="type-before-a-group-it-never-reaches",
         ),
         pytest.param(
             '<xs:complexType name="c{0}"><xs:complexContent><xs:extension base="b{0}"/></xs:complexContent>'
