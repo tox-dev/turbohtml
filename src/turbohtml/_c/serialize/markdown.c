@@ -9033,10 +9033,10 @@ static void md_fence_lead_step(md_fence_lead *read, Py_UCS4 character) {
    the spans before such a place and not the ones after would leave a backtick of the converters that the earlier ones
    paired with to pair with a later one instead. */
 static int md_unspan_raw(const md_ctx *ctx, const Py_UCS4 *data, const md_origin *marks, Py_ssize_t mark_count) {
-    Py_ssize_t last = mark_count - 1;
-    while (last >= 0 && marks[last].id > MD_ORIGIN_SPAN) {
+    Py_ssize_t last = 0; /* the last span's mark, or the first mark when none is a span */
+    for (Py_ssize_t mark = 0; mark < mark_count; mark++) {
         TH_WORK_STEP();
-        last--;
+        last = marks[mark].id <= MD_ORIGIN_SPAN ? mark : last;
     }
     md_fence_lead read = {.lead = 1};
     for (Py_ssize_t index = ctx->line_start; index < ctx->out.len; index++) {
@@ -9044,11 +9044,11 @@ static int md_unspan_raw(const md_ctx *ctx, const Py_UCS4 *data, const md_origin
         md_fence_lead_step(&read, ctx->out.data[index]);
     }
     int lt = 0;
-    for (Py_ssize_t index = 0; last >= 0 && index < marks[last].at; index++) {
+    for (Py_ssize_t index = 0; index < marks[last].at; index++) {
         TH_WORK_STEP();
         md_fence_lead_step(&read, data[index]);
     }
-    for (Py_ssize_t index = 0; last >= 0 && index < marks[0].at; index++) {
+    for (Py_ssize_t index = 0; index < marks[0].at; index++) {
         TH_WORK_STEP();
         lt |= data[index] == '<';
     }
@@ -9961,11 +9961,17 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     int ticks_open = 0;
     if (!ctx->converting && ctx->escape_prose && mark_count > 0) {
         PyObject *unspanned = md_unspan_code(ctx, result, marks, mark_count);
+        if (unspanned == NULL) {                      /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
+            Py_DECREF(result);                        /* GCOVR_EXCL_LINE: allocation-failure path */
+            ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
+            return;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
         /* a backtick run the result as the converter wrote it leaves open pairs with a later result's code span as
            main writes it, so the spans after it go raw as on main, though the spans written as HTML here close it */
-        ticks_open = unspanned != NULL && unspanned != result ? md_ticks_left_open(result) : 0;
-        if (unspanned == NULL || ticks_open < 0) {    /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
-            Py_XDECREF(unspanned);                    /* GCOVR_EXCL_LINE: allocation-failure path */
+        ticks_open = unspanned != result ? md_ticks_left_open(result) : 0;
+        if (ticks_open < 0) {                         /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+            Py_DECREF(unspanned);                     /* GCOVR_EXCL_LINE: allocation-failure path */
             PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
             Py_DECREF(result);                        /* GCOVR_EXCL_LINE: allocation-failure path */
             ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */

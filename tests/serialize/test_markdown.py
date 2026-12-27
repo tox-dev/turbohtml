@@ -9530,6 +9530,12 @@ def test_converter_backtick_its_spans_as_html_closed_keeps_later_spans_raw(html:
             id="own-fence",
         ),
         pytest.param(
+            f"<pre><code>a</code> {'b' * 300}</pre>",
+            {"pre": lambda _element, text: f"```py\n{text}\n```"},
+            f"```py\n`a` {'b' * 300}\n```",
+            id="long-fence",
+        ),
+        pytest.param(
             "<p><b>x</b> <i><code>y</code></i></p>",
             {"b": lambda _element, text: f"~~~\n{text}", "i": lambda _element, text: f"`{text}"},
             "~~~\nx ``y`",
