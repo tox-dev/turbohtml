@@ -9564,9 +9564,6 @@ def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSt
         pytest.param("{}", "<b>{}", "<b><pre><code>{}</code></pre>", id="inline-tag"),
         pytest.param("{}", "x <i>{}", "x <i><pre><code>{}</code></pre>", id="tag-mid-line"),
         pytest.param("{}", "<span title='{}'>", "<span title='<pre><code>{}</code></pre>'>", id="attribute"),
-        pytest.param(
-            "{}", "<div>\n{}\n{}", "<div>\n<pre><code>{0}</code></pre>\n<pre><code>{0}</code></pre>", id="twice"
-        ),
     ],
 )
 def test_converter_on_pre_putting_its_text_in_raw_html_gets_the_code_as_html(
@@ -9601,6 +9598,24 @@ def test_converter_on_pre_in_raw_html_gets_the_code_as_the_writer_reads_it(html:
     # the code goes out as the writer's own code block holds it: its language, its text, no final line break
     converters = {"pre": lambda _element, text: f"<div>\n{text}"}
     assert parse(html).to_markdown(Markdown(converters=converters)) == f"<div>\n{expected}"
+
+
+@pytest.mark.parametrize(
+    ("wrap", "expected"),
+    [
+        pytest.param("<style>{}</style>", "<style>/</style>", id="closing-tag"),
+        pytest.param("<div>\n{}\n</div>", "<div>\n/\n</div>", id="html-block"),
+        pytest.param("<div>\n{}\n{}", "<div>\n/\n/", id="twice"),
+    ],
+)
+def test_converter_on_pre_whose_text_its_markup_holds_too_keeps_the_markup(wrap: str, expected: str) -> None:
+    # which of the places holding the pre's text the converter was handed is unknown, and writing the code in one inside
+    # its markup would break a tag: an end tag that no longer closes a style leaves the rest of the document as CSS
+    converters = {"pre": lambda _element, text: wrap.format(text, text)}
+    markdown = parse("<pre>/</pre><p>x{color:red}</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"{expected}\n\nx{{color:red}}"
+    rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
+    assert "color" not in "".join(style.text for style in rendered.select("style"))
 
 
 def test_converter_on_foreign_element_putting_its_text_after_a_tag_keeps_it_prose() -> None:

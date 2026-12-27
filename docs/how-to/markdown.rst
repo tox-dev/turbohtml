@@ -194,7 +194,8 @@ nothing when the mapping is omitted.
 A ``pre`` converter receives its code laid out as escaped prose, whose backslashes do not apply inside raw HTML. When
 the result may put that text in raw HTML, after a ``<`` that heads a line or after one on the line the text starts, the
 writer writes the code as a ``<pre><code>`` element with character references instead, so ``"<div>\n" + content`` shows
-the code rather than running it.
+the code rather than running it. A result that holds the text twice, as ``"<style>" + content + "</style>"`` does for the
+text ``/``, is left as written, since the writer cannot tell which place the converter put it in.
 
 A converter may change attributes. Adding, removing or moving nodes invalidates the saved positions of nodes and table
 cells, so :meth:`~turbohtml.Node.to_markdown` raises :exc:`RuntimeError` if a converter changes the tree structure or

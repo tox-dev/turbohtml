@@ -9565,13 +9565,20 @@ static const Py_UCS4 *md_pre_language(md_ctx *ctx, th_node *node, th_node *code,
 /* The result a pre's converter returned, with the text it was handed, the pre's code laid out as escaped prose, written
    as md_put_raw_code writes the code wherever the converter's text before it may put that text in raw HTML: a `<` at
    the head of a line may open an HTML block (CommonMark 4.6), and one on the text's first line a tag it sits in, where
-   the backslashes that escape the prose do not apply. Elsewhere the text reads as prose, as it does unconverted. As a
-   new reference, or NULL on failure. */
+   the backslashes that escape the prose do not apply. Elsewhere the text reads as prose, as it does unconverted. Only
+   the one place that holds the text is written, so the converter's own markup stays as it wrote it. As a new
+   reference, or NULL on failure. */
 static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject *result, PyObject *content) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_ssize_t size = PyUnicode_GET_LENGTH(content);
     Py_ssize_t found = result == content ? 0 : PyUnicode_Find(result, content, 0, len, 1);
-    if (found < -1) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
-        return NULL;  /* GCOVR_EXCL_LINE: allocation-failure path */
+    /* a converter's text that holds the pre's text twice leaves which one it was handed unknown */
+    Py_ssize_t again = found >= 0 && found + 1 + size <= len ? PyUnicode_Find(result, content, found + 1, len, 1) : -1;
+    if (found < -1 || again < -1) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        return NULL;                /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    if (again >= 0) {
+        return Py_NewRef(result);
     }
     Py_ssize_t line = found;
     while (line > 0 && PyUnicode_READ_CHAR(result, line - 1) != '\n') {
@@ -9586,7 +9593,15 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
         raw = character == '<' && (lead || index >= line);
         lead = character == '\n' || (lead && md_line_lead(character));
     }
+    Py_UCS4 room[MD_STACK_TEXT];
+    Py_UCS4 *data = raw ? md_ucs4(result, room) : NULL;
+    if (raw && data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        return NULL;           /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
     if (!raw) {
+        if (data != room) {
+            PyMem_Free(data);
+        }
         return Py_NewRef(result);
     }
     th_node *code = md_pre_code(ctx, node);
@@ -9600,20 +9615,26 @@ static TH_NOINLINE PyObject *md_pre_result(md_ctx *ctx, th_node *node, PyObject 
     Py_ssize_t lang_len = 0;
     const Py_UCS4 *lang = md_pre_language(ctx, node, code, &lang_len);
     sbuf written = {0};
+    sbuf_put_run(&written, data, found);
     md_put_raw_code(&written, text.data, end, 0, lang, lang_len, NULL, 0);
-    PyObject *replacement = NULL;
+    sbuf_put_run(&written, &data[found + size], len - found - size);
     PyObject *replaced = NULL;
-    /* GCOVR_EXCL_BR_START: only an unforceable allocation fails */
-    if (!(text.failed || written.failed)) {
-        replacement = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, written.data, written.len);
+    if (!(text.failed || written.failed)) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        replaced = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, written.data, written.len);
     }
-    if (replacement != NULL) {
-        replaced = PyUnicode_Replace(result, content, replacement, -1);
+#ifdef MD_CHECK_PASSES
+    /* the converter's text around the code stays as it wrote it */
+    Py_ssize_t tail = len - found - size;
+    if (memcmp(written.data, data, (size_t)found * sizeof(Py_UCS4)) != 0 ||
+        memcmp(&written.data[written.len - tail], &data[found + size], (size_t)tail * sizeof(Py_UCS4)) != 0) {
+        abort();
     }
-    /* GCOVR_EXCL_BR_STOP */
-    Py_XDECREF(replacement);
+#endif
     PyMem_Free(text.data);
     PyMem_Free(written.data);
+    if (data != room) {
+        PyMem_Free(data);
+    }
     return replaced;
 }
 
