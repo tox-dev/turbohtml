@@ -15,13 +15,15 @@ from __future__ import annotations
 
 __lazy_modules__ = [
     "itertools",
+    "xml.sax.saxutils",
     f"{__spec__.parent}._html",  # ty: ignore[missing-union-attribute]  # imported modules have a spec
 ]
 
 from itertools import starmap
 from typing import TYPE_CHECKING, Final, NamedTuple
+from xml.sax.saxutils import quoteattr
 
-from ._html import Node, schema_compile, schema_validate
+from ._html import Element, Node, schema_compile, schema_validate
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -147,7 +149,8 @@ class XMLSchema(_Schema):
         """
         Compile the schema once; every validation reuses the result.
 
-        :param source: the schema as XSD text, or a schema document parsed with :func:`turbohtml.parse_xml`.
+        :param source: the schema as XSD text, or a schema document or element parsed with :func:`turbohtml.parse_xml`;
+            an element embedded in another document, such as a WSDL, keeps the namespace declarations of its ancestors.
         """
         super().__init__(schema_compile(0, _text(source)))
 
@@ -155,10 +158,33 @@ class XMLSchema(_Schema):
 def _text(source: str | Node) -> str:
     if isinstance(source, str):
         return source
+    if isinstance(source, Element):
+        return _with_ancestor_namespaces(source)
     if isinstance(source, Node):
         return source.serialize()
     msg = f"source must be a str or a parsed Node, not {type(source).__name__}"
     raise TypeError(msg)
+
+
+def _with_ancestor_namespaces(element: Element) -> str:
+    # The schema's QNames, its element names included, resolve against every namespace declaration in scope, the
+    # ancestors' as well. Serialized alone the element drops those, so its start tag gains each one it lacks.
+    declared = {name for name in element.attrs if _declares_namespace(name)}
+    inherited: list[str] = []
+    ancestor = element.parent
+    while isinstance(ancestor, Element):
+        for name, value in ancestor.attrs.items():
+            if _declares_namespace(name) and name not in declared and isinstance(value, str):
+                declared.add(name)
+                inherited.append(f" {name}={quoteattr(value)}")
+        ancestor = ancestor.parent
+    text = element.serialize()
+    cut = len(element.tag) + 1
+    return f"{text[:cut]}{''.join(inherited)}{text[cut:]}"
+
+
+def _declares_namespace(name: str) -> bool:
+    return name == "xmlns" or name.startswith("xmlns:")
 
 
 class RelaxNG(_Schema):
@@ -181,7 +207,8 @@ class RelaxNG(_Schema):
         """
         Compile the schema, reading the files it references, once; every validation reuses the result.
 
-        :param source: the schema as RELAX NG text, or a schema document parsed with :func:`turbohtml.parse_xml`.
+        :param source: the schema as RELAX NG text, or a schema document or element parsed with
+            :func:`turbohtml.parse_xml`; an embedded element keeps the namespace declarations of its ancestors.
         :param base_url: the schema's path or file URL, against which each ``include`` and ``externalRef`` href resolves
             (after any ``xml:base``); required only when the schema references other files.
         :param include_root: when set, referenced files must resolve inside this directory, including through nested
