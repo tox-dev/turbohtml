@@ -1334,6 +1334,8 @@ static int xsd_gather_variety(th_schema *schema, xfacet_entry *entry) {
     return derivation != NULL ? xsd_gather_members(schema, entry, derivation) : 0;
 }
 
+static unsigned char xsd_attr_true(th_tree *tree, th_node *node, const char *name);
+
 static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content) {
     th_tree *tree = schema->tree;
     th_node *extension = content ? first_schema_child(schema, entry->node, XSD_NS, "extension") : NULL;
@@ -1385,6 +1387,9 @@ static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content
             const int status = facet_add(schema, entry->own, name.local, name.local_len, value, value_len);
             if (status < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
                 return -1;    /* GCOVR_EXCL_LINE */
+            }
+            if (xsd_attr_true(tree, facet, "fixed")) {
+                entry->own->fixed |= facet_fix_bit(name.local, name.local_len);
             }
         }
     }
@@ -6876,6 +6881,7 @@ static int xsd_check_chains(th_schema *schema, int kind);
 static int xsd_check_expansion(th_schema *schema);
 static int xsd_check_all_extension(th_schema *schema, th_node *node);
 static int xsd_check_varieties(th_schema *schema);
+static int xsd_check_restrictions(th_schema *schema);
 
 /* The schema's elementFormDefault or attributeFormDefault, a formChoice like form: 1 for qualified, 0 for unqualified
    or when absent, and -1 with an exception for any other value, which would leave every local declaration's namespace
@@ -6985,7 +6991,7 @@ static int xsd_compile(th_schema *schema) {
         PyErr_NoMemory();              /* GCOVR_EXCL_LINE */
         return 0;                      /* GCOVR_EXCL_LINE */
     }
-    if (xsd_check_varieties(schema) < 0) {
+    if (xsd_check_varieties(schema) < 0 || xsd_check_restrictions(schema) < 0) {
         return 0;
     }
     xsd_resolve_decls(schema);
@@ -7569,6 +7575,88 @@ static int xsd_measure_root(th_schema *schema, const xfacet_entry *start, xsd_re
             top->deepest = reached->depth;
         }
         top->next++;
+    }
+    return 0;
+}
+
+/* How an error names the simple type a facet entry derives: by its name, the complex type whose simple content it is,
+   or as anonymous. */
+static const char *xsd_facet_subject(th_schema *schema, th_node *node, char *buffer, size_t size) {
+    char name[200];
+    Py_ssize_t len = 0;
+    const Py_UCS4 *own = xsd_attr(schema->tree, node, "name", &len);
+    const Py_UCS4 *outer = own == NULL ? xsd_attr(schema->tree, node->parent, "name", &len) : NULL;
+    if (own != NULL) {
+        snprintf(buffer, size, "simple type '%s'", name_utf8(own, len, name, sizeof(name)));
+    } else if (outer != NULL && is_schema_el(schema, node, XSD_NS, "simpleContent")) {
+        snprintf(buffer, size, "the simple content of complex type '%s'", name_utf8(outer, len, name, sizeof(name)));
+    } else {
+        snprintf(buffer, size, "an anonymous simple type");
+    }
+    return buffer;
+}
+
+/* The folded facets a derivation restricts: its named base's, its inline type's when it has no base attribute, or a
+   built-in type's, with the integer types' fractionDigits of 0 that Datatypes 3.3.13 fixes. NULL for a simple content
+   restriction that names a base and narrows an inline type too, whose inline type need not derive from that base. */
+static const facetset *xsd_restricted(const xfacet_entry *entry, facetset *builtin, facet_limits *limits) {
+    if (entry->inner != NULL) {
+        return entry->base_id < 0 ? &entry->inner->facets : NULL;
+    }
+    if (entry->base != NULL) {
+        return &entry->base->facets;
+    }
+    facetset_init(builtin, entry->base_id);
+    if (entry->base_id >= DT_INTEGER && entry->base_id <= DT_UNSIGNED_BYTE) {
+        *limits = (facet_limits){0};
+        builtin->limits = limits;
+        builtin->has_fraction_digits = 1;
+        builtin->fixed = FACET_FIX_FRACTION_DIGITS;
+    }
+    return builtin;
+}
+
+/* Whether two folded facetsets give the facet of FACET_FIX_NAMES index `facet` one value, bounds read for `id`. */
+static int xsd_facet_same(int id, const facetset *left, const facetset *right, int facet) {
+    switch (facet) {
+    case 0:
+        return left->limits->length == right->limits->length;
+    case 1:
+        return left->limits->min_length == right->limits->min_length;
+    case 2:
+        return left->limits->max_length == right->limits->max_length;
+    case 3:
+        return left->ws == right->ws;
+    case 8:
+        return left->limits->total_digits == right->limits->total_digits;
+    case 9:
+        return left->limits->fraction_digits == right->limits->fraction_digits;
+    default:
+        return facet_bound_cmp(id, left, facet - 4, right, facet - 4) == 0;
+    }
+}
+
+/* A derivation keeps each facet its base fixes at the base's value (Datatypes 4.3.1-4.3.12, {fixed}). Runs once the
+   facets are folded, so each side reads as its whole chain does. */
+static int xsd_check_restrictions(th_schema *schema) {
+    for (size_t index = 0; index < schema->facet_count; index++) {
+        const xfacet_entry *entry = &schema->facet_entries[index];
+        const unsigned stated = entry->own != NULL ? facet_stated(entry->own) : 0;
+        facetset builtin;
+        facet_limits limits;
+        const facetset *base = stated != 0 ? xsd_restricted(entry, &builtin, &limits) : NULL;
+        if (base == NULL) {
+            continue;
+        }
+        const unsigned kept = base->fixed & stated;
+        for (int facet = 0; kept != 0 && facet < (int)(sizeof(FACET_FIX_NAMES) / sizeof(FACET_FIX_NAMES[0])); facet++) {
+            if ((kept >> facet & 1) && !xsd_facet_same(entry->facets.base_id, &entry->facets, base, facet)) {
+                char subject[256];
+                PyErr_Format(PyExc_ValueError, "%s changes %s, which its base type fixes",
+                             xsd_facet_subject(schema, entry->node, subject, sizeof(subject)), FACET_FIX_NAMES[facet]);
+                return -1;
+            }
+        }
     }
     return 0;
 }

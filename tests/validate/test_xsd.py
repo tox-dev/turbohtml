@@ -2074,6 +2074,63 @@ def test_facet_without_fixed_property_refuses_fixed(facet: str, name: str) -> No
         XMLSchema(schema)
 
 
+def _restricts(name: str, base: str, facets: str) -> str:
+    return f'<xs:simpleType name="{name}"><xs:restriction base="{base}">{facets}</xs:restriction></xs:simpleType>'
+
+
+@pytest.mark.parametrize(
+    ("types", "facet"),
+    [
+        pytest.param(
+            _restricts("b", "xs:string", '<xs:maxLength value="5" fixed="true"/>')
+            + _restricts("d", "b", '<xs:maxLength value="3"/>'),
+            "maxLength",
+            id="max-length",
+        ),
+        pytest.param(
+            _restricts("b", "xs:int", '<xs:minInclusive value="5" fixed="1"/>')
+            + _restricts("m", "b", '<xs:maxInclusive value="9"/>')
+            + _restricts("d", "m", '<xs:minInclusive value="6"/>'),
+            "minInclusive",
+            id="min-inclusive-two-levels",
+        ),
+        pytest.param(
+            _restricts("b", "xs:string", '<xs:whiteSpace value="replace" fixed="true"/>')
+            + _restricts("d", "b", '<xs:whiteSpace value="collapse"/>'),
+            "whiteSpace",
+            id="white-space",
+        ),
+        pytest.param(_restricts("d", "xs:integer", '<xs:fractionDigits value="2"/>'), "fractionDigits", id="integer"),
+    ],
+)
+def test_restriction_changing_a_fixed_facet_is_refused(types: str, facet: str) -> None:
+    # Datatypes 4.3.1-4.3.12: a facet whose {fixed} is true keeps its value in every type derived from the one fixing it
+    with pytest.raises(ValueError, match=f"^simple type 'd' changes {facet}, which its base type fixes$"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    "types",
+    [
+        pytest.param(
+            _restricts("b", "xs:decimal", '<xs:maxInclusive value="5" fixed="true"/>')
+            + _restricts("d", "b", '<xs:maxInclusive value="5.0"/>'),
+            id="same-value-spelled-otherwise",
+        ),
+        pytest.param(
+            _restricts("b", "xs:string", '<xs:maxLength value="5" fixed="true"/>')
+            + _restricts("m", "b", '<xs:maxLength value="5"/>')
+            + _restricts("d", "m", '<xs:maxLength value="4"/>'),
+            id="restated-without-fixed",
+        ),
+        pytest.param(_restricts("d", "xs:integer", '<xs:fractionDigits value="0"/>'), id="integer-zero"),
+    ],
+)
+def test_restriction_keeping_a_fixed_facet_compiles(types: str) -> None:
+    # the type that restates a fixed facet without fixed="true" lets the types derived from it change the facet again
+    assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', "<r>4</r>").valid
+
+
 _COLLAPSING: Final[str] = (
     '<xs:simpleType name="b"><xs:restriction base="xs:string"><xs:whiteSpace value="collapse"/></xs:restriction>'
     "</xs:simpleType>"
