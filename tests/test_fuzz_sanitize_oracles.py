@@ -74,6 +74,7 @@ def test_css_danger_reads_nested_values_and_at_rules(
 
 
 def test_template_content_dumps_under_its_template() -> None:
+    # the safety baseline escapes every template, so only an unsanitized tree or a mutated re-parse dumps one here;
     # html5lib's minidom builder keeps a template's children in place, with no content fragment line
     tree = parse_fragment("<template><p>x</p></template>", "div", positions=False)
     assert _mutation_detail(tree, tree.inner_html, Policy()) == "turbohtml @content != html5lib <p>"
